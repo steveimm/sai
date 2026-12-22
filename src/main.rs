@@ -15,6 +15,7 @@ mod subagent;
 mod text;
 mod tools;
 mod tui;
+mod update;
 mod web;
 
 use std::process::ExitCode;
@@ -25,6 +26,7 @@ const HELP: &str = "\
 sai, a lean coding agent for any OpenAI-compatible endpoint
 
 Usage: sai [options] [prompt]
+       sai update             install the latest version
 
   -c, --continue         continue the latest session of this folder
   -r, --resume [id]      choose a session to continue, or continue the given one
@@ -57,6 +59,7 @@ enum Command {
     Run(Options),
     Help,
     Version,
+    Update,
 }
 
 fn parse_args() -> Result<Command> {
@@ -78,6 +81,9 @@ fn parse_args() -> Result<Command> {
             Value(word) => words.push(word.string()?),
             other => return Err(other.unexpected().into()),
         }
+    }
+    if words == ["update"] && !options.print {
+        return Ok(Command::Update);
     }
     options.prompt = words.join(" ");
     Ok(Command::Run(options))
@@ -111,6 +117,7 @@ fn run() -> Result<ExitCode> {
             println!("sai {}", env!("CARGO_PKG_VERSION"));
             return Ok(ExitCode::SUCCESS);
         }
+        Command::Update => return update::run(),
     };
     if options.print && options.open == Open::Choose {
         bail!("--print needs a session ID after --resume.");
