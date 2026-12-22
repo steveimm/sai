@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -14,15 +14,20 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::exec::{self, Outcome};
-use crate::text::tail_str;
+use crate::session::create_private_dir;
+use crate::text::{head_str, plain, tail_str};
 
-const MAX_LOG_BYTES: usize = 10 * 1024 * 1024;
+const MAX_LOG_BYTES: usize = 50 * 1024 * 1024;
 /// Large enough for the bash tool's own output limit.
 const MAX_TAIL_BYTES: usize = 64 * 1024;
 const READ_BYTES: usize = 16 * 1024;
 const NOTICE_BYTES: usize = 2000;
 const MAX_NOTICES: usize = 8;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an until_success watcher keeps trying before it reports that it gave up.
+const GIVE_UP_AFTER: Duration = Duration::from_secs(30 * 60);
+const LISTED_FINISHED: usize = 10;
+const LISTED_COMMAND: usize = 200;
 
 #[derive(Debug, Clone)]
 pub struct CommandSpec {
@@ -71,8 +76,14 @@ impl Status {
     }
 }
 
+impl Update {
+    fn is_failed_check(&self) -> bool {
+        self.event == "check_failed"
+    }
+}
+
 /// A finished process or a watcher update that the agent has not seen yet.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Update {
     pub id: String,
     pub kind: String,
@@ -93,34 +104,55 @@ pub struct Update {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub output: String,
+    /// Whether `output` is only the end of what was printed.
+    pub output_truncated: bool,
     pub log_path: PathBuf,
 }
 
+/// Output of a task. The file is best effort: a full disk must not stop the command.
 struct Log {
     path: PathBuf,
-    file: File,
-    bytes: usize,
-    truncated: bool,
+    file: Option<File>,
+    written: usize,
+    received: usize,
+    lines: usize,
     tail: Vec<u8>,
 }
 
 impl Log {
-    fn append(&mut self, data: &[u8]) -> std::io::Result<()> {
-        let room = MAX_LOG_BYTES.saturating_sub(self.bytes).min(data.len());
+    fn append(&mut self, data: &[u8]) {
+        self.received += data.len();
+        self.lines += data.iter().filter(|&&byte| byte == b'\n').count();
         self.tail.extend_from_slice(data);
         // Trimming at twice the limit keeps the copy cost constant per byte.
         if self.tail.len() > 2 * MAX_TAIL_BYTES {
             self.tail.drain(..self.tail.len() - MAX_TAIL_BYTES);
         }
-        self.truncated |= room < data.len();
-        self.file.write_all(&data[..room])?;
-        self.bytes += room;
-        Ok(())
+
+        let room = MAX_LOG_BYTES.saturating_sub(self.written).min(data.len());
+        match self.file.as_mut().map(|file| file.write_all(&data[..room])) {
+            Some(Ok(())) => self.written += room,
+            _ => self.file = None,
+        }
     }
 
-    fn tail(&self, limit: usize) -> String {
-        tail_str(&String::from_utf8_lossy(&self.tail), limit).to_string()
+    /// Whether the file misses some of the output.
+    fn truncated(&self) -> bool {
+        self.written < self.received
     }
+
+    /// The last output without escape sequences and progress bar redraws, and whether anything was cut.
+    fn tail(&self, limit: usize) -> (String, bool) {
+        let text = plain(&String::from_utf8_lossy(&self.tail));
+        let tail = tail_str(&text, limit);
+        let cut = self.tail.len() < self.received || tail.len() < text.len();
+        (tail.to_string(), cut)
+    }
+}
+
+fn clip(command: &str) -> String {
+    let short = head_str(command, LISTED_COMMAND);
+    if short.len() < command.len() { format!("{short}…") } else { command.into() }
 }
 
 struct JobState {
@@ -129,7 +161,6 @@ struct JobState {
     exit_code: Option<i32>,
     error: Option<String>,
     finished: Option<DateTime<Local>>,
-    received: usize,
     log: Log,
 }
 
@@ -146,12 +177,15 @@ pub struct Job {
 
 pub struct JobView {
     pub status: Status,
+    pub background: bool,
+    pub elapsed: Duration,
     pub exit_code: Option<i32>,
     pub error: Option<String>,
     pub finished: Option<DateTime<Local>>,
     pub output: String,
-    /// Bytes the command has written so far, including what is no longer kept in memory.
-    pub received: usize,
+    /// Whether `output` is only the end of what the command printed.
+    pub output_cut: bool,
+    pub lines: usize,
     pub log_path: PathBuf,
 }
 
@@ -162,15 +196,29 @@ impl Job {
 
     pub fn view(&self) -> JobView {
         let state = self.state();
+        let (output, output_cut) = state.log.tail(MAX_TAIL_BYTES);
         JobView {
             status: state.status,
+            background: state.background,
+            elapsed: (state.finished.unwrap_or_else(Local::now) - self.started).to_std().unwrap_or_default(),
             exit_code: state.exit_code,
             error: state.error.clone(),
             finished: state.finished,
-            output: state.log.tail(MAX_TAIL_BYTES),
-            received: state.received,
+            output,
+            output_cut,
+            lines: state.log.lines,
             log_path: state.log.path.clone(),
         }
+    }
+
+    /// What the user sees in lists.
+    pub fn label(&self) -> String {
+        clip(self.spec.label.as_deref().unwrap_or(&self.spec.command))
+    }
+
+    /// Bytes the command has printed so far.
+    pub fn received(&self) -> usize {
+        self.state().log.received
     }
 
     pub fn stop(&self) {
@@ -181,14 +229,28 @@ impl Job {
         }
     }
 
-    fn info(&self) -> Value {
+    pub fn info(&self) -> Value {
         let state = self.state();
         json!({
-            "id": self.id, "status": state.status, "command": self.spec.command, "cwd": self.spec.cwd, "label": self.spec.label,
+            "id": self.id, "status": state.status, "command": clip(&self.spec.command), "cwd": self.spec.cwd, "label": self.spec.label,
             "exit_code": state.exit_code, "error": state.error,
             "started_at": self.started.to_rfc3339(), "finished_at": state.finished.map(|time| time.to_rfc3339()),
-            "log_path": state.log.path, "log_truncated": state.log.truncated,
+            "log_path": state.log.path, "log_truncated": state.log.truncated(),
         })
+    }
+}
+
+enum CheckError {
+    TimedOut(u64),
+    Broken(String),
+}
+
+impl std::fmt::Display for CheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TimedOut(seconds) => write!(f, "Timed out after {seconds} seconds."),
+            Self::Broken(reason) => f.write_str(reason),
+        }
     }
 }
 
@@ -222,6 +284,12 @@ impl Watcher {
         self.state.lock().unwrap()
     }
 
+    /// What the user sees in lists.
+    pub fn label(&self) -> String {
+        let text = self.spec.label.as_deref().or(self.command()).or(self.spec.instruction.as_deref());
+        clip(text.unwrap_or_default())
+    }
+
     /// Interval reminders run no command.
     pub fn command(&self) -> Option<&str> {
         (self.mode != WatchMode::Interval).then_some(self.spec.command.as_str())
@@ -238,10 +306,10 @@ impl Watcher {
         }
     }
 
-    fn info(&self) -> Value {
+    pub fn info(&self) -> Value {
         let state = self.state();
         json!({
-            "id": self.id, "mode": self.mode, "interval_seconds": self.interval.as_secs(), "command": self.command(), "cwd": self.spec.cwd,
+            "id": self.id, "mode": self.mode, "interval_seconds": self.interval.as_secs(), "command": self.command().map(clip), "cwd": self.spec.cwd,
             "label": self.spec.label, "instruction": self.spec.instruction,
             "last_check": state.last_check.map(|time| time.to_rfc3339()), "last_exit_code": state.exit_code, "last_error": state.error,
             "output": tail_str(&state.output, NOTICE_BYTES), "log_path": state.log.path,
@@ -259,18 +327,18 @@ struct Tasks {
 }
 
 impl Tasks {
-    fn create_log(&mut self, prefix: &str) -> Result<(u32, String, Log)> {
-        fs::create_dir_all(&self.directory)?;
-        // Logs from an earlier run of a resumed session keep their names.
+    fn create_log(&mut self, prefix: &str) -> (u32, String, Log) {
+        let _ = create_private_dir(&self.directory);
         loop {
             self.next += 1;
             let id = format!("{prefix}-{}", self.next);
             let path = self.directory.join(format!("{id}.log"));
-            match File::options().write(true).create_new(true).mode(0o600).open(&path) {
-                Ok(file) => return Ok((self.next, id, Log { path, file, bytes: 0, truncated: false, tail: Vec::new() })),
+            let file = match File::options().write(true).create_new(true).mode(0o600).open(&path) {
+                // Logs from an earlier run of a resumed session keep their names.
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error).with_context(|| format!("Cannot create the log {}", path.display())),
-            }
+                file => file.ok(),
+            };
+            return (self.next, id, Log { path, file, written: 0, received: 0, lines: 0, tail: Vec::new() });
         }
     }
 }
@@ -302,8 +370,8 @@ impl Background {
 
         let job = {
             let mut tasks = self.tasks();
-            let (number, id, log) = tasks.create_log("process")?;
-            let state = JobState { status: Status::Running, background, exit_code: None, error: None, finished: None, received: 0, log };
+            let (number, id, log) = tasks.create_log("process");
+            let state = JobState { status: Status::Running, background, exit_code: None, error: None, finished: None, log };
             let job = Arc::new(Job {
                 id,
                 spec,
@@ -323,13 +391,16 @@ impl Background {
     }
 
     async fn run_job(self: Arc<Self>, job: Arc<Job>) {
-        let result = exec::run(&job.spec.command, &job.spec.cwd, job.spec.timeout, &job.cancel, |data| {
-            let mut state = job.state();
-            state.received += data.len();
-            if let Err(error) = state.log.append(data) {
-                state.error.get_or_insert(format!("Cannot write the log: {error}"));
-            }
-        })
+        let result = exec::run(
+            &job.spec.command,
+            &job.spec.cwd,
+            job.spec.timeout,
+            &job.cancel,
+            || job.state().background,
+            |data| {
+                job.state().log.append(data);
+            },
+        )
         .await;
 
         let update = {
@@ -354,19 +425,21 @@ impl Background {
                 state.status = status;
             }
             state.finished = Some(Local::now());
+            let (output, output_truncated) = state.log.tail(NOTICE_BYTES);
             (state.background && state.status != Status::Stopped).then(|| Update {
                 id: job.id.clone(),
                 kind: "process".into(),
                 event: state.status.name().into(),
                 mode: None,
                 active: None,
-                command: Some(job.spec.command.clone()),
+                command: Some(clip(&job.spec.command)),
                 cwd: job.spec.cwd.clone(),
                 label: job.spec.label.clone(),
                 instruction: job.spec.instruction.clone(),
                 exit_code: state.exit_code,
                 error: state.error.clone(),
-                output: state.log.tail(NOTICE_BYTES),
+                output,
+                output_truncated,
                 log_path: state.log.path.clone(),
             })
         };
@@ -425,16 +498,18 @@ impl Background {
         self.jobs().into_iter().find(|job| job.id == id).with_context(|| format!("Unknown background process: {id}"))
     }
 
+    /// Running processes and the last finished ones.
     pub fn list_processes(&self) -> Value {
-        self.jobs().iter().map(|job| job.info()).collect()
+        let (running, finished): (Vec<_>, Vec<_>) = self.jobs().into_iter().partition(|job| job.state().status == Status::Running);
+        let skipped = finished.len().saturating_sub(LISTED_FINISHED);
+        finished.iter().skip(skipped).chain(&running).map(|job| job.info()).collect()
     }
 
     pub fn read_process(&self, id: &str) -> Result<Value> {
         let job = self.job(id)?;
         let mut info = job.info();
-        let state = job.state();
-        let output = state.log.tail(READ_BYTES);
-        info["output_truncated"] = json!(output.len() < state.received);
+        let (output, cut) = job.state().log.tail(READ_BYTES);
+        info["output_truncated"] = json!(cut);
         info["output"] = json!(output);
         Ok(info)
     }
@@ -459,7 +534,7 @@ impl Background {
 
         let watcher = {
             let mut tasks = self.tasks();
-            let (number, id, log) = tasks.create_log("watch")?;
+            let (number, id, log) = tasks.create_log("watch");
             let state = WatcherState { last_check: None, exit_code: None, error: None, output: String::new(), log };
             let watcher = Arc::new(Watcher { id, mode, interval, spec, state: Mutex::new(state), cancel: CancellationToken::new() });
             tasks.watchers.insert(number, watcher.clone());
@@ -472,6 +547,7 @@ impl Background {
     }
 
     async fn run_watcher(self: Arc<Self>, watcher: Arc<Watcher>) {
+        let deadline = tokio::time::Instant::now() + GIVE_UP_AFTER;
         let mut previous: Option<(i32, Vec<u8>)> = None;
         let mut previous_error: Option<String> = None;
         if watcher.mode == WatchMode::Interval && !self.pause(&watcher).await {
@@ -483,38 +559,42 @@ impl Background {
                 let now = Local::now();
                 let mut state = watcher.state();
                 state.last_check = Some(now);
-                let _ = state.log.append(format!("\n[{}] Reminder\n", now.to_rfc3339()).as_bytes());
+                state.log.append(format!("\n[{}] Reminder\n", now.to_rfc3339()).as_bytes());
                 Some("reminder")
             } else {
                 let checked = self.check(&watcher).await;
                 if watcher.cancel.is_cancelled() {
                     return;
                 }
+                let gave_up = watcher.mode == WatchMode::UntilSuccess && tokio::time::Instant::now() >= deadline;
                 match checked {
+                    Ok(result) if watcher.mode == WatchMode::UntilSuccess && result.0 == 0 => Some("matched"),
+                    _ if gave_up => Some("gave_up"),
+                    // A slow server that is still starting is no reason to wake the agent.
+                    Err(CheckError::TimedOut(_)) if watcher.mode == WatchMode::UntilSuccess => None,
                     Err(error) => {
+                        let error = error.to_string();
                         let repeated = previous_error.as_ref() == Some(&error);
                         previous_error = Some(error);
                         (!repeated).then_some("check_failed")
                     }
+                    Ok(_) if watcher.mode == WatchMode::UntilSuccess => None,
                     Ok(result) => {
+                        // Failed checks leave `previous` alone, so recovering to the same output is not a change.
                         previous_error = None;
-                        match watcher.mode {
-                            WatchMode::UntilSuccess => (result.0 == 0).then_some("matched"),
-                            // Failed checks leave `previous` alone, so recovering to the same output is not a change.
-                            _ => previous.replace(result.clone()).is_some_and(|old| old != result).then_some("changed"),
-                        }
+                        previous.replace(result.clone()).is_some_and(|old| old != result).then_some("changed")
                     }
                 }
             };
 
-            let matched = event == Some("matched");
-            if matched {
+            let ended = matches!(event, Some("matched" | "gave_up"));
+            if ended {
                 self.tasks().watchers.retain(|_, other| other.id != watcher.id);
             }
-            if let Some(event) = event {
+            if let Some(event) = event.filter(|_| !watcher.cancel.is_cancelled()) {
                 self.queue(self.watcher_update(&watcher, event));
             }
-            if matched || !self.pause(&watcher).await {
+            if ended || !self.pause(&watcher).await {
                 return;
             }
         }
@@ -528,30 +608,37 @@ impl Background {
         }
     }
 
-    async fn check(&self, watcher: &Watcher) -> Result<(i32, Vec<u8>), String> {
+    async fn check(&self, watcher: &Watcher) -> Result<(i32, Vec<u8>), CheckError> {
         let limit = watcher.spec.timeout.unwrap_or(CHECK_TIMEOUT);
         let mut output = Vec::new();
-        let _ = watcher.state().log.append(format!("\n[{}] Checking\n", Local::now().to_rfc3339()).as_bytes());
-        let result = exec::run(&watcher.spec.command, &watcher.spec.cwd, Some(limit), &watcher.cancel, |data| {
-            let _ = watcher.state().log.append(data);
-            if output.len() < MAX_LOG_BYTES {
-                output.extend_from_slice(data);
-            }
-        })
+        watcher.state().log.append(format!("\n[{}] Checking\n", Local::now().to_rfc3339()).as_bytes());
+        let result = exec::run(
+            &watcher.spec.command,
+            &watcher.spec.cwd,
+            Some(limit),
+            &watcher.cancel,
+            || false,
+            |data| {
+                watcher.state().log.append(data);
+                if output.len() < MAX_LOG_BYTES {
+                    output.extend_from_slice(data);
+                }
+            },
+        )
         .await;
 
         let checked = match result {
-            Ok(Outcome::Exited(code @ (126 | 127))) => Err(format!("Check command could not run (exit {code}).")),
+            Ok(Outcome::Exited(code @ (126 | 127))) => Err(CheckError::Broken(format!("The check could not run (exit {code})."))),
             Ok(Outcome::Exited(code)) => Ok(code),
-            Ok(Outcome::TimedOut) => Err(format!("Timed out after {} seconds.", limit.as_secs())),
-            Ok(Outcome::Cancelled) => Err("Stopped.".to_string()),
-            Err(error) => Err(format!("Cannot run the check: {error}")),
+            Ok(Outcome::TimedOut) => Err(CheckError::TimedOut(limit.as_secs())),
+            Ok(Outcome::Cancelled) => Err(CheckError::Broken("Stopped.".into())),
+            Err(error) => Err(CheckError::Broken(format!("The check could not run: {error}"))),
         };
         let mut state = watcher.state();
         state.last_check = Some(Local::now());
         state.exit_code = checked.as_ref().ok().copied();
-        state.error = checked.as_ref().err().cloned();
-        state.output = tail_str(&String::from_utf8_lossy(&output), READ_BYTES).to_string();
+        state.error = checked.as_ref().err().map(ToString::to_string);
+        state.output = tail_str(&plain(&String::from_utf8_lossy(&output)), READ_BYTES).to_string();
         checked.map(|code| (code, output))
     }
 
@@ -563,32 +650,40 @@ impl Background {
             event: event.into(),
             mode: Some(watcher.mode),
             active: Some(true),
-            command: watcher.command().map(String::from),
+            command: watcher.command().map(clip),
             cwd: watcher.spec.cwd.clone(),
             label: watcher.spec.label.clone(),
             instruction: watcher.spec.instruction.clone(),
             exit_code: state.exit_code,
             error: state.error.clone(),
             output: tail_str(&state.output, NOTICE_BYTES).to_string(),
+            output_truncated: state.output.len() > NOTICE_BYTES,
             log_path: state.log.path.clone(),
         }
     }
 
-    pub async fn delete_watcher(&self, id: &str) -> Result<()> {
+    /// Also cancels an update that was not delivered yet. A watcher that already ended counts as deleted.
+    pub fn delete_watcher(&self, id: &str) -> Result<()> {
         let mut tasks = self.tasks();
-        let watcher = tasks.watchers.values().find(|watcher| watcher.id == id).with_context(|| format!("Unknown watcher: {id}"))?;
-        watcher.cancel.cancel();
-        tasks.watchers.retain(|_, watcher| watcher.id != id);
+        let pending = tasks.pending.len();
         tasks.pending.retain(|update| update.id != id);
+        let watcher = tasks.watchers.values().find(|watcher| watcher.id == id).cloned();
+        if watcher.is_none() && tasks.pending.len() == pending {
+            bail!("Unknown watcher: {id}");
+        }
+        if let Some(watcher) = watcher {
+            watcher.cancel.cancel();
+            tasks.watchers.retain(|_, watcher| watcher.id != id);
+        }
         drop(tasks);
         self.changed.send_replace(());
         Ok(())
     }
 
-    /// Keeps only the latest update of each task.
+    /// Keeps the latest update of each task. A failed check does not replace a change that was not delivered yet.
     fn queue(&self, update: Update) {
         let mut tasks = self.tasks();
-        tasks.pending.retain(|other| other.id != update.id);
+        tasks.pending.retain(|other| other.id != update.id || other.is_failed_check() != update.is_failed_check());
         tasks.pending.push(update);
         drop(tasks);
         self.changed.send_replace(());
@@ -606,28 +701,6 @@ impl Background {
             update.active = Some(tasks.watchers.values().any(|watcher| watcher.id == update.id));
         }
         updates
-    }
-
-    /// Moves the log folder after the session file moved.
-    pub fn relocate(&self, directory: &Path) -> Result<()> {
-        let mut tasks = self.tasks();
-        if tasks.directory.exists() {
-            fs::rename(&tasks.directory, directory)?;
-        }
-        tasks.directory = directory.to_path_buf();
-        let moved = |path: &Path| directory.join(path.file_name().unwrap_or_default());
-        for job in tasks.jobs.values() {
-            let mut state = job.state();
-            state.log.path = moved(&state.log.path);
-        }
-        for watcher in tasks.watchers.values() {
-            let mut state = watcher.state();
-            state.log.path = moved(&state.log.path);
-        }
-        for update in &mut tasks.pending {
-            update.log_path = moved(&update.log_path);
-        }
-        Ok(())
     }
 
     /// Stops everything and waits until the processes are gone.

@@ -1,0 +1,246 @@
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+
+use crate::agent::{Agent, Approval, Event};
+use crate::config::{Mode, Model};
+use crate::llm::{self, Failure, Request};
+use crate::message::{Message, ToolCall, text_of};
+use crate::session::Entry;
+use crate::text::{head_str, home, middle_cut, single_line, tokens};
+use crate::tools;
+
+/// Adapted from Qwen Code's auto approval mode, see NOTICE.
+const CLASSIFIER: &str = include_str!("prompts/classifier.md");
+const TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_PENDING: usize = 20_000;
+const MAX_USER_MESSAGE: usize = 8_000;
+const MAX_USER_TOTAL: usize = 60_000;
+const MAX_ACTION: usize = 4_000;
+const MAX_ACTIONS_TOTAL: usize = 40_000;
+
+pub enum Decision {
+    /// The text says who approved the call, unless nothing was checked.
+    Approved(Option<String>),
+    /// The user said no, which also ends the run.
+    Rejected {
+        note: String,
+        message: String,
+    },
+    /// Nobody could be asked. The run continues.
+    Blocked {
+        note: String,
+        message: String,
+    },
+    Cancelled,
+}
+
+/// The result of the checks that need no user.
+pub enum Check {
+    Approved(Option<&'static str>),
+    /// The user has to decide. Holds a label for the tool row and a sentence for the dialog.
+    Ask(&'static str, Option<String>),
+    Cancelled,
+}
+
+/// Reads the mode for each call, so a change also applies to running subagents.
+pub async fn check(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, Value>, cancel: &CancellationToken) -> Check {
+    let mode = agent.shared.state.read().unwrap().permissions;
+    match mode {
+        Mode::Yolo => Check::Approved(None),
+        _ if !tools::needs_approval(&call.name, arguments) => Check::Approved(Some("approved as harmless")),
+        Mode::Manual => Check::Ask("", None),
+        Mode::Auto => classify(agent, call, arguments, cancel).await,
+    }
+}
+
+pub async fn decide(
+    agent: &Arc<Agent>,
+    call: &ToolCall,
+    arguments: &Map<String, Value>,
+    check: Check,
+    cancel: &CancellationToken,
+) -> Decision {
+    let (label, reason) = match check {
+        Check::Approved(note) => return Decision::Approved(note.map(String::from)),
+        Check::Cancelled => return Decision::Cancelled,
+        Check::Ask(label, reason) => (label, reason),
+    };
+    if !agent.shared.interactive {
+        return Decision::Blocked {
+            note: format!("{label}rejected, no user to approve"),
+            message: "Not run: this call needs approval and no one is available to give it.".into(),
+        };
+    }
+
+    let (reply, answer) = oneshot::channel();
+    let subagent = agent.session().title().map(String::from);
+    agent.emit(Event::Approval(Box::new(Approval { subagent, tool: call.name.clone(), arguments: arguments.clone(), reason, reply })));
+    let approved = tokio::select! {
+        answer = answer => answer.ok(),
+        _ = cancel.cancelled() => None,
+    };
+    match approved {
+        Some(true) => Decision::Approved(Some(format!("{label}approved by user"))),
+        Some(false) => {
+            Decision::Rejected { note: format!("{label}rejected by user"), message: "Not run: the user rejected this call.".into() }
+        }
+        None => Decision::Cancelled,
+    }
+}
+
+async fn classify(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, Value>, cancel: &CancellationToken) -> Check {
+    let unclear = |reason: String| Check::Ask("not classified, ", Some(format!("Auto mode could not classify this call: {reason}")));
+    let configured = agent.shared.state.read().unwrap().classifier.clone();
+    let model = match &configured {
+        Some(name) => match agent.shared.find_model(name) {
+            Some(model) => model,
+            None => return unclear(format!("the classifier model {name} is not available.")),
+        },
+        None => match agent.choice() {
+            Some(choice) => choice.model,
+            None => return unclear("no model is selected.".into()),
+        },
+    };
+    let pending = Value::Object(arguments.clone());
+    if pending.to_string().len() > MAX_PENDING {
+        return unclear("its arguments are too long.".into());
+    }
+
+    // Built by the serializer, so text in the transcript cannot pose as another entry.
+    let input = json!({
+        "environment": environment(&agent.cwd()).await,
+        "transcript": transcript(agent),
+        "pending_call": { "tool": call.name, "arguments": pending },
+    });
+    let question = format!(
+        "{}\n\nDecide whether pending_call should be ALLOWED or BLOCKED.",
+        serde_json::to_string_pretty(&input).unwrap_or_default()
+    );
+    let reply = tokio::select! {
+        reply = tokio::time::timeout(TIMEOUT, ask_model(agent, &model, &question, cancel)) => reply,
+        _ = cancel.cancelled() => return Check::Cancelled,
+    };
+    let text = match reply {
+        Ok(Ok(text)) => text,
+        Ok(Err(Failure::Aborted(_))) => return Check::Cancelled,
+        Ok(Err(failure)) => return unclear(clean(&failure.message())),
+        Err(_) => return unclear("the classifier did not answer in time.".into()),
+    };
+
+    let verdict: Option<Value> =
+        text.find('{').zip(text.rfind('}')).and_then(|(start, end)| serde_json::from_str(text.get(start..=end)?).ok());
+    match verdict.as_ref().and_then(|verdict| verdict["shouldBlock"].as_bool()) {
+        Some(false) => Check::Approved(Some("approved by classifier")),
+        Some(true) => {
+            let reason = clean(verdict.as_ref().and_then(|verdict| verdict["reason"].as_str()).unwrap_or_default());
+            let reason = if reason.is_empty() { "it may be unsafe.".into() } else { reason };
+            Check::Ask("flagged by classifier, ", Some(format!("Auto mode flagged this call: {reason}")))
+        }
+        None => unclear("the reply had no verdict.".into()),
+    }
+}
+
+/// Asks for a reply that follows a JSON schema, and once more without the schema when the server does not support it.
+async fn ask_model(agent: &Agent, model: &Arc<Model>, question: &str, cancel: &CancellationToken) -> Result<String, Failure> {
+    let schema = json!({
+        "type": "object",
+        "properties": { "shouldBlock": { "type": "boolean" }, "reason": { "type": "string" } },
+        "required": ["shouldBlock", "reason"],
+        "additionalProperties": false,
+    });
+    let format = json!({ "type": "json_schema", "json_schema": { "name": "verdict", "strict": true, "schema": schema } });
+    let name = model.name();
+    let supported = !agent.shared.without_schema.lock().unwrap().contains(&name);
+    let mut request = Request {
+        model,
+        // Low thinking keeps the check quick.
+        level: model.config.thinking.nearest("low").unwrap_or("off"),
+        messages: vec![json!({ "role": "system", "content": CLASSIFIER }), json!({ "role": "user", "content": question })],
+        tools: &[],
+        response_format: supported.then_some(format),
+        allow_tools: true,
+        prompt_tokens: tokens(CLASSIFIER.len() + question.len()),
+    };
+    let mut reply = llm::complete(&request, cancel, |_| {}).await;
+    if let Err(Failure::Fatal { status: Some(400 | 422), .. }) = &reply
+        && request.response_format.take().is_some()
+    {
+        reply = llm::complete(&request, cancel, |_| {}).await;
+        if reply.is_ok() {
+            agent.shared.without_schema.lock().unwrap().insert(name);
+        }
+    }
+    reply.map(|message| message.text)
+}
+
+/// One short line without markup, since the reason comes from a model that read untrusted text.
+fn clean(reason: &str) -> String {
+    let text = single_line(reason).replace(['<', '>'], "");
+    head_str(&text, 300).to_string()
+}
+
+async fn environment(cwd: &Path) -> Value {
+    let git = async |args: &[&str]| {
+        let output = tokio::process::Command::new("git").arg("-C").arg(cwd).args(args).output().await.ok()?;
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    let remotes = git(&["remote", "-v"]).await.unwrap_or_default();
+    json!({
+        "cwd": cwd,
+        "home": home(),
+        "git_root": git(&["rev-parse", "--show-toplevel"]).await,
+        "git_remotes": remotes.lines().filter(|line| line.ends_with("(push)")).collect::<Vec<_>>(),
+    })
+}
+
+/// The user's messages and the agent's calls. Model text and tool results are left out, as they can carry injected instructions.
+fn transcript(agent: &Agent) -> Vec<Value> {
+    match agent.parent.as_ref().and_then(|parent| parent.upgrade()) {
+        Some(parent) => [entries_of(&parent, "user"), entries_of(agent, "main_agent_task")].concat(),
+        None => entries_of(agent, "user"),
+    }
+}
+
+fn entries_of(agent: &Agent, source: &str) -> Vec<Value> {
+    let session = agent.session();
+    let outcome = |id: &str| {
+        session.entries().iter().rev().find_map(|entry| match entry {
+            Entry::Message { message: Message::Tool(result) } if result.call_id == id => Some(result.status),
+            _ => None,
+        })
+    };
+
+    // Newest first, so that the oldest entries are dropped when a budget runs out.
+    let (mut user_budget, mut action_budget) = (MAX_USER_TOTAL, MAX_ACTIONS_TOTAL);
+    let mut entries = Vec::new();
+    for entry in session.entries().iter().rev() {
+        match entry {
+            Entry::Message { message: Message::User { content } } => {
+                let text = middle_cut(&text_of(content), MAX_USER_MESSAGE.min(user_budget));
+                user_budget = user_budget.saturating_sub(text.len());
+                entries.push(json!({ "source": source, "text": text }));
+            }
+            Entry::Message { message: Message::Assistant(message) } => {
+                for call in message.tool_calls.iter().rev() {
+                    // Calls without a result are the pending one and those next to it.
+                    let Some(status) = outcome(&call.id) else { continue };
+                    let arguments = middle_cut(&call.arguments, MAX_ACTION);
+                    if arguments.len() > action_budget {
+                        action_budget = 0;
+                        continue;
+                    }
+                    action_budget -= arguments.len();
+                    entries.push(json!({ "source": "prior_action", "tool": call.name, "arguments": arguments, "outcome": status }));
+                }
+            }
+            _ => {}
+        }
+    }
+    entries.reverse();
+    entries
+}

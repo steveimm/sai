@@ -76,7 +76,10 @@ pub struct ModelConfig {
     pub images: bool,
     #[serde(default)]
     pub thinking: Thinking,
-    /// Merged into the request body. `$thinking` becomes the value of the current level.
+    /// Whether past reasoning is sent back to the server.
+    #[serde(default)]
+    pub reasoning: Replay,
+    /// Merged into the request body. `$thinking` becomes true or false, `$effort` the value of the current level.
     #[serde(default)]
     pub extra_body: serde_json::Map<String, Value>,
 }
@@ -85,12 +88,39 @@ fn default_context_window() -> u64 {
     128_000
 }
 
+impl ModelConfig {
+    /// A model known only by its name.
+    pub fn named(id: &str) -> Self {
+        Self {
+            id: id.into(),
+            context_window: default_context_window(),
+            max_tokens: None,
+            images: false,
+            thinking: Thinking::default(),
+            reasoning: Replay::default(),
+            extra_body: serde_json::Map::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Replay {
+    /// Send it back in the field it arrived in.
+    #[default]
+    Auto,
+    /// Also send an empty `reasoning_content` where a message has none, as DeepSeek requires.
+    Always,
+    /// For servers that reject the field, such as Mistral and Cerebras.
+    Never,
+}
+
 /// Supported thinking levels, either as names or as a map from name to the value the server expects.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum Thinking {
     Names(Vec<String>),
-    Values(BTreeMap<String, String>),
+    Values(BTreeMap<String, Value>),
 }
 
 impl Default for Thinking {
@@ -112,9 +142,9 @@ impl Thinking {
     }
 
     /// The value sent to the server. A listed `off` without a value sends nothing.
-    pub fn value(&self, level: &str) -> Option<String> {
+    pub fn value(&self, level: &str) -> Option<Value> {
         match self {
-            Self::Names(_) => (level != "off" && self.supports(level)).then(|| level.to_string()),
+            Self::Names(_) => (level != "off" && self.supports(level)).then(|| level.into()),
             Self::Values(values) => values.get(level).cloned(),
         }
     }
@@ -143,6 +173,16 @@ pub struct McpServer {
     pub tools: Vec<String>,
     #[serde(default)]
     pub disabled: bool,
+}
+
+impl Compaction {
+    pub fn reserve(&self, window: u64) -> u64 {
+        self.reserve_tokens.min(window / 4)
+    }
+
+    pub fn keep(&self, window: u64) -> u64 {
+        self.keep_tokens.min(window / 4)
+    }
 }
 
 /// A model together with the provider it belongs to.
@@ -272,13 +312,23 @@ impl State {
         sai_dir().join("state.json")
     }
 
-    pub fn load() -> Self {
-        fs::read_to_string(Self::path()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    pub fn load() -> Result<Self> {
+        let path = Self::path();
+        match fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).with_context(|| format!("{} is damaged", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error).with_context(|| format!("Cannot read {}", path.display())),
+        }
+    }
+
+    /// Used when the state cannot be read, because yolo must never be the result of a damaged file.
+    pub fn cautious() -> Self {
+        Self { permissions: Mode::Manual, ..Self::default() }
     }
 
     /// Applies one change on top of what other running sai processes saved.
     pub fn update(change: impl FnOnce(&mut Self)) -> Result<Self> {
-        let mut state = Self::load();
+        let mut state = Self::load()?;
         change(&mut state);
         fs::create_dir_all(sai_dir())?;
         let temporary = Self::path().with_extension(format!("tmp-{}", std::process::id()));

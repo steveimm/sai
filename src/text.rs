@@ -11,6 +11,16 @@ pub fn tail_str(text: &str, limit: usize) -> &str {
     &text[text.ceil_char_boundary(text.len().saturating_sub(limit))..]
 }
 
+/// Keeps the start and the end of a long text and says how much is missing between them.
+pub fn middle_cut(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.into();
+    }
+    let (head, tail) = (head_str(text, limit / 2), tail_str(text, limit / 2));
+    let omitted = text[head.len()..text.len() - tail.len()].chars().count();
+    format!("{head}[{omitted} characters omitted]{tail}")
+}
+
 pub fn format_duration(duration: Duration) -> String {
     let seconds = duration.as_secs();
     match seconds {
@@ -23,6 +33,11 @@ pub fn format_duration(duration: Duration) -> String {
 /// Durations of tool calls, where tenths of a second matter.
 pub fn format_seconds(duration: Duration) -> String {
     if duration.as_secs() < 60 { format!("{:.1}s", duration.as_secs_f64()) } else { format_duration(duration) }
+}
+
+/// Estimates the tokens in a text, at 3.5 bytes per token.
+pub fn tokens(bytes: usize) -> u64 {
+    bytes as u64 * 2 / 7
 }
 
 pub fn format_tokens(count: u64) -> String {
@@ -51,6 +66,19 @@ pub fn expand_home(path: &str) -> PathBuf {
         Some(rest) if rest.starts_with('/') => home().join(&rest[1..]),
         _ => PathBuf::from(path),
     }
+}
+
+/// Replaces `${NAME}` by the environment variable, so that keys can stay out of the config file.
+pub fn expand_env(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("${") {
+        let Some((name, after)) = after.split_once('}') else { break };
+        out.push_str(before);
+        out.push_str(&std::env::var(name).unwrap_or_default());
+        rest = after;
+    }
+    out + rest
 }
 
 /// Resolves a path the model or the user wrote against the working directory.
@@ -104,4 +132,11 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) {
 /// One line with runs of whitespace collapsed.
 pub fn single_line(text: &str) -> String {
     plain(text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Eight random hex digits.
+pub fn new_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let random = std::hash::RandomState::new().build_hasher().finish();
+    format!("{:08x}", random as u32)
 }
