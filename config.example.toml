@@ -1,0 +1,68 @@
+# Copy this file to ~/.sai/config.toml and keep what you need.
+
+# Used until you choose a model with /model. Written as provider/model.
+model = "local/Qwen/Qwen3.6-27B"
+# Thinking level to start with: off, minimal, low, medium, high, xhigh or max.
+thinking = "high"
+# More folders with skills, besides ~/.sai/skills, ~/.agents/skills, .sai/skills and .agents/skills.
+skills = ["~/Git/no-slop-101/skills"]
+
+[compaction]
+auto = true
+# Compact when fewer tokens than this are left, and keep about this much of the recent conversation.
+reserve_tokens = 16384
+keep_tokens = 20000
+# Replaces the built-in instructions for the summary.
+# prompt = "Summarize the conversation. Keep file paths, decisions and open tasks."
+
+# A server without a list of models. sai asks it which models it has.
+[providers.lmstudio]
+base_url = "http://localhost:1234/v1"
+
+# Qwen on vLLM or SGLang.
+[providers.local]
+base_url = "http://localhost:8000/v1"
+
+[[providers.local.models]]
+id = "Qwen/Qwen3.6-27B"
+# What the server was started with, such as --max-model-len of vLLM.
+context_window = 131072
+images = true
+# Two levels. "$thinking" below becomes false for off and true for the others.
+thinking = ["off", "high"]
+extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_thinking = true }, temperature = 0.6, top_p = 0.95 }
+
+# gpt-oss on vLLM. The level goes into reasoning_effort.
+[[providers.local.models]]
+id = "openai/gpt-oss-120b"
+context_window = 131072
+thinking = ["low", "medium", "high"]
+extra_body = { reasoning_effort = "$effort" }
+
+# A hosted service. The key comes from an environment variable.
+[providers.deepseek]
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+
+[[providers.deepseek.models]]
+id = "deepseek-v4-pro"
+context_window = 1000000
+# A map sends another value than the name of the level.
+thinking = { off = "disabled", high = "enabled" }
+# DeepSeek rejects past messages without reasoning_content while thinking is on.
+reasoning = "always"
+extra_body = { thinking = { type = "$effort" } }
+
+# An MCP server that sai starts itself.
+[mcp.files]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
+# Only these tools. Leave it out for all of them.
+tools = ["read_text_file"]
+disabled = true
+
+# An MCP server over HTTP. ${NAME} is replaced by the environment variable.
+[mcp.github]
+url = "https://api.githubcopilot.com/mcp/"
+headers = { Authorization = "Bearer ${GITHUB_TOKEN}" }
+disabled = true

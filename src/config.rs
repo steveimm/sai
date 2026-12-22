@@ -337,3 +337,23 @@ impl State {
         Ok(state)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_example_config_is_valid() {
+        let config: Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
+        config.validate().unwrap();
+        let name = config.model.clone().unwrap();
+        assert!(config.models().iter().any(|model| model.name() == name));
+    }
+
+    #[test]
+    fn levels_map_to_the_nearest_supported_one() {
+        let two = Thinking::Names(vec!["off".into(), "high".into()]);
+        assert_eq!((two.nearest("medium"), two.nearest("minimal"), two.nearest("max")), (Some("high"), Some("off"), Some("high")));
+        assert_eq!((two.value("off"), two.value("high")), (None, Some("high".into())));
+    }
+}

@@ -1,0 +1,7 @@
+sai is licensed under the MIT License, see LICENSE.
+
+src/prompts/classifier.md is adapted from the auto approval mode of Qwen Code
+(https://github.com/QwenLM/qwen-code), licensed under the Apache License 2.0, see LICENSE-APACHE.
+The rules were shortened and changed to fit the tools and the transcript format of sai.
+
+src/prompts/style.md is condensed from no-slop-101 by the same author.

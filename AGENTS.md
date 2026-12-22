@@ -1,0 +1,159 @@
+# Working on sai
+
+sai is a lean, opinionated coding agent for the terminal, written in Rust.
+It follows the philosophy of [pi](https://github.com/earendil-works/pi) and the look of [codex](https://github.com/openai/codex).
+This file holds the rules and the reasons behind the structure. Read it before you change anything.
+
+## Principles
+
+- **Few features, each finished.** Add only what the user of this repository asks for. No plugins, themes, telemetry or settings for taste.
+- **Any OpenAI-compatible endpoint.** Never require a feature that only one server has. What a server may lack has a fallback.
+- **The prompt prefix is stable.** A request repeats the previous one and adds to its end. This keeps the KV cache of local servers valid.
+- **Nothing is lost.** What the user typed returns to the input box when it was not sent. What the agent did is in the session file.
+- **Boring code.** Take the simplest solution that is robust. No special case for one server, model or input.
+
+## Structure
+
+```text
+src/main.rs          command line, chooses between interface, print mode and update
+src/start.rs         what both modes need to start: shared state, session, model
+src/print.rs         sai -p
+src/update.rs        sai update, runs the embedded install.sh
+
+src/agent.rs         the agent loop, message queue, interruption, tool execution, events
+src/compact.rs       compaction
+src/permissions.rs   permission modes and the classifier
+src/subagent.rs      subagents and their tool
+src/llm.rs           request body, streaming, retries, error classes
+src/message.rs       conversation types and their conversion to Chat Completions messages
+src/session.rs       session files
+src/config.rs        config.toml (written by the user) and state.json (written by sai)
+src/prompt.rs        system prompt, AGENTS.md files, skills
+src/prompts/*.md     texts for the model
+
+src/tools/           one file per tool, or per group of similar tools
+src/exec.rs          runs shell commands in their own process group
+src/background.rs    background processes and watchers
+src/mcp.rs           MCP client for stdio and HTTP
+src/web.rs           web search and page reading
+src/text.rs          small text helpers, always look here first
+
+src/tui/app.rs         state of the interface, event loop, keys, mouse, layout
+src/tui/commands.rs    slash commands and the content of all dialogs
+src/tui/transcript.rs  list of cells with scrolling, selection and the live response
+src/tui/cell.rs        how each kind of cell looks
+src/tui/dialog.rs      dialog frame, list, pager, approval question
+src/tui/composer.rs    input box, complete.rs has its popup
+src/tui/markdown.rs    markdown, with stream.rs for unfinished text
+src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
+```
+
+### How the parts talk
+
+- `Agent` owns the conversation. The interface calls its methods and never changes the session itself, except through `Agent::push`.
+- An agent reports through `Event`s on one channel, tagged with its ID. Subagents are agents too and use the same channel.
+- `Agent::drive` is the only place where runs of the main agent start. Everything else changes the queue and wakes it.
+- `Shared` holds what all agents have in common. It never holds the state of one agent.
+- The interface builds each transcript from session entries, live or loaded, with the same code.
+  Text that streams in is shown in live cells, which the finished entry replaces.
+
+## Rules that are easy to break
+
+### Model requests
+
+- Past reasoning goes back in the field it arrived in, byte for byte. See `Reasoning` and `to_wire`.
+- Never change or reorder earlier messages. Changing facts, such as finished tasks or a new folder, are new messages.
+- The system prompt changes only with the folder or the model. It has the date and no time.
+- Every tool call gets exactly one result, also when it was rejected, interrupted or invalid. Results keep the order of the calls.
+- Compaction sends the same system prompt, tools and messages and adds an instruction, so it uses the cache too.
+- Text from tools, subagents and web pages is data. It is wrapped or serialized so that it cannot pose as the user.
+
+### Processes
+
+- Every command runs in its own process group, and the whole group ends with it.
+- Time limits and interruption also apply while children still write after the shell has ended.
+- Nothing started by sai survives it, except clipboard tools.
+
+### Sessions
+
+- A session is a folder with `session.jsonl`, `meta.json`, subagent transcripts and command logs.
+- `session.jsonl` only grows. Entries refer to each other by index, so a line is never removed and never half written.
+- New fields need `#[serde(default)]`, so that old sessions still open. Unknown entry types are kept as `Unknown`.
+
+### Interface
+
+- Full screen only. All drawing goes through `Terminal::draw`, which makes one synchronized frame.
+- Draw only on events. The animation tick runs only while something runs, so an idle sai uses no CPU.
+- Lay out only what is on screen. `Transcript::rows` caches the rows of each block by width.
+- Use `row::wrap`, `row::truncate` and `row::width`. Never count characters or bytes for columns.
+- Text from outside goes through `text::plain` before it is drawn. In approvals, hidden characters are shown with `reveal`.
+- Colors come from `theme.rs`. A list, dialog or hint is never drawn by hand.
+- Restore the terminal on every way out. `Terminal` does this when it is dropped and on panic.
+
+## Style
+
+### Interface text
+
+- Hints are a **bold key** and a dim action, joined by ` · `. Use `theme::hints`. Keys are lowercase, such as `enter`, `esc` and `ctrl+o`.
+  Actions are short verbs without "to". `theme::ALT` shows `option` on macOS.
+- Icons: `○` waiting, `●` running, on or viewed, `✓` success, `✗` error, `■` stopped or warning. Use `cell::Icon`.
+- `›` marks the cursor of a list and the input. `│` and `╰` frame the output of a tool.
+- Dialogs have a rounded frame, an accent title, dim dividers and a hint line. `esc` closes them or goes back.
+- Full sentences end with a period. Messages that end in a value do not, such as `Permissions: auto`.
+- Write "approved" and "rejected". Titles in sentences are in double quotes.
+- Cut text ends in `…`.
+
+### Writing
+
+This applies to the interface, prompts, documentation, comments and commit messages. It comes from the skills in no-slop-101.
+
+- Plain, short and neutral. No emoji, no em dash, no semicolon inside a sentence, no jargon, no hype.
+- Say what something does. Do not advertise it and do not describe the obvious.
+- Put each sentence on its own line in Markdown files. Break a line only at the end of a sentence or after a comma.
+
+### Code
+
+- Lines have up to 140 columns, see `rustfmt.toml`.
+- Write a comment only where the code cannot show the reason. At most two lines, one sentence where possible.
+- Leave blank lines between the steps of a function.
+- Look for an existing helper before you write one, and move code that is needed twice to one place.
+- Names say what a thing is. No abbreviations except common ones such as `cwd` and `id`.
+- Errors are for the user or the model. They name the thing, say what is wrong and, if useful, what to do. Use `anyhow` with context.
+- Do not add a dependency for something small. Add one with `cargo add`, never by editing `Cargo.toml` or `Cargo.lock`.
+- `cargo fmt` and `cargo clippy --all-targets` leave nothing to change.
+
+## Tests
+
+- Test real use and edge cases that broke or could break. Do not test that code does what it says line by line.
+- Unit tests are at the end of a file. `tests/cli.rs` runs the real program against a mock server and needs no model.
+- Check changes of the interface in a real terminal, for example with tmux, at a normal and a narrow size, on a dark and a light background.
+- Tests must not touch `~/.sai`, so set `SAI_HOME`. Unset `DISPLAY` and `WAYLAND_DISPLAY`, or a test replaces the user's clipboard.
+
+## Commits and releases
+
+- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org), such as `fix: keep the draft when a prompt fails`.
+  Put related files into one commit.
+- Add every change that a user notices to `Unreleased` in `CHANGELOG.md`, in the same commit.
+- Versions follow Semantic Versioning. Before 1.0, a minor version may change the config or the session format in a way that needs action.
+
+To release:
+
+1. Set the version in `Cargo.toml` and run `cargo check`, which updates `Cargo.lock`.
+2. Rename `Unreleased` in `CHANGELOG.md` to `[x.y.z] - YYYY-MM-DD` and add a new empty `Unreleased` above it.
+3. Commit as `chore: release x.y.z`, then tag it as `vx.y.z` and push the commit and the tag.
+
+The `release` workflow checks the tag, builds all targets and publishes them with the notes from the changelog.
+`install.sh` and `sai update` take the latest release from there.
+
+## Decisions
+
+These were considered and decided. Ask before you change one.
+
+- No `rmcp`: the client that sai needs is one file, and the crate would add many dependencies.
+- Alternate screen instead of terminal scrollback: only an application-owned transcript can fold cells, pin messages and redraw on resize.
+- Compaction keeps recent messages as they are and replaces the rest by one summary.
+- A rejected call stops the run, because the user usually wants to say something. In print mode it does not.
+- Subagents cannot start subagents, and up to four run at once.
+- The default permission mode is yolo, as in pi. A damaged `state.json` leads to manual mode.
+- `/cd` keeps the session and its files where they are and records the new folder.
+- The per-file lock of pi is not needed, because calls that change something run one after another.
