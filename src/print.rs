@@ -1,0 +1,75 @@
+use std::io::{IsTerminal, Read};
+use std::process::ExitCode;
+
+use anyhow::{Result, bail};
+
+use crate::Options;
+use crate::agent::{Event, Outcome};
+use crate::message::Part;
+use crate::start;
+
+/// Answers one prompt on standard output. Warnings go to standard error.
+pub async fn run(options: Options) -> Result<ExitCode> {
+    let mut prompt = options.prompt.clone();
+    if !std::io::stdin().is_terminal() {
+        let mut piped = String::new();
+        std::io::stdin().read_to_string(&mut piped)?;
+        prompt = format!("{prompt}\n\n{piped}").trim().to_string();
+    }
+    if prompt.is_empty() {
+        bail!("--print needs a prompt.");
+    }
+
+    let (shared, mut events, warning) = start::shared(false)?;
+    if let Some(warning) = warning {
+        eprintln!("sai: {warning}");
+    }
+    let failed = start::discover_models(&shared).await;
+    let session = start::open_session(&options.open, &start::current_dir()?)?;
+    let asked = options.model.as_deref();
+    let choice = start::choose(&shared, asked, &session).filter(|choice| asked.is_none_or(|name| choice.model.name() == name));
+    let Some(choice) = choice else { return Err(start::no_model(&shared, asked, &failed)) };
+
+    let agent = start::agent(&shared, session, Some(choice));
+    agent.submit(vec![Part::text(prompt)]);
+    let driver = tokio::spawn(agent.clone().drive());
+    let mut outcome = Outcome::Done;
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Some((_, Event::Warning(text))) => eprintln!("sai: {text}"),
+                Some((_, Event::Retry { attempt, error, .. })) => eprintln!("sai: {error} Retry {attempt}."),
+                Some((id, Event::RunEnded { outcome: ended })) if id == agent.id => {
+                    outcome = ended;
+                    // The answers of subagents start another run.
+                    if agent.subagents.active().is_empty() && !agent.subagents.has_results() {
+                        break;
+                    }
+                }
+                Some(_) => {}
+                None => break,
+            },
+            _ = tokio::signal::ctrl_c() => {
+                outcome = Outcome::Interrupted;
+                break;
+            }
+        }
+    }
+    let answer = agent.last_answer();
+    agent.close();
+    driver.await?;
+    shared.mcp.close().await;
+
+    match outcome {
+        Outcome::Done => {
+            println!("{}", answer.unwrap_or_default());
+            Ok(ExitCode::SUCCESS)
+        }
+        Outcome::Cut => {
+            println!("{}", answer.unwrap_or_default());
+            bail!("The answer was cut by the output limit.")
+        }
+        Outcome::Failed(error) => bail!(error),
+        Outcome::Interrupted | Outcome::Rejected => bail!("Interrupted."),
+    }
+}

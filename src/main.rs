@@ -1,7 +1,120 @@
+mod agent;
 mod background;
+mod compact;
 mod config;
 mod exec;
+mod llm;
+mod mcp;
+mod message;
+mod permissions;
+mod print;
+mod prompt;
+mod session;
+mod start;
+mod subagent;
 mod text;
+mod tools;
 mod tui;
+mod web;
 
-fn main() {}
+use std::process::ExitCode;
+
+use anyhow::{Context, Result, bail};
+
+const HELP: &str = "\
+sai, a lean coding agent for any OpenAI-compatible endpoint
+
+Usage: sai [options] [prompt]
+
+  -c, --continue         continue the latest session of this folder
+  -r, --resume [id]      choose a session to continue, or continue the given one
+  -m, --model <name>     use this model, written as provider/model
+  -p, --print <prompt>   print the answer without opening the interface
+  -h, --help             show this help
+  -V, --version          show the version
+
+Config: ~/.sai/config.toml";
+
+/// Which session to open.
+#[derive(Debug, Default, PartialEq)]
+pub enum Open {
+    #[default]
+    New,
+    Latest,
+    Choose,
+    Id(String),
+}
+
+#[derive(Debug, Default)]
+pub struct Options {
+    pub open: Open,
+    pub model: Option<String>,
+    pub print: bool,
+    pub prompt: String,
+}
+
+enum Command {
+    Run(Options),
+    Help,
+    Version,
+}
+
+fn parse_args() -> Result<Command> {
+    use lexopt::prelude::*;
+    let mut parser = lexopt::Parser::from_env();
+    let mut options = Options::default();
+    let mut words: Vec<String> = Vec::new();
+    while let Some(arg) = parser.next()? {
+        match arg {
+            Short('c') | Long("continue") => options.open = Open::Latest,
+            Short('r') | Long("resume") => {
+                options.open =
+                    parser.optional_value().or_else(|| next_id(&mut parser)).map_or(Ok(Open::Choose), |id| id.string().map(Open::Id))?;
+            }
+            Short('m') | Long("model") => options.model = Some(parser.value()?.string()?),
+            Short('p') | Long("print") => options.print = true,
+            Short('h') | Long("help") => return Ok(Command::Help),
+            Short('V') | Long("version") => return Ok(Command::Version),
+            Value(word) => words.push(word.string()?),
+            other => return Err(other.unexpected().into()),
+        }
+    }
+    options.prompt = words.join(" ");
+    Ok(Command::Run(options))
+}
+
+/// The value after `--resume`, when it looks like a session ID and not like a prompt.
+fn next_id(parser: &mut lexopt::Parser) -> Option<std::ffi::OsString> {
+    let mut rest = parser.try_raw_args()?;
+    let is_id = rest.peek()?.to_str().is_some_and(|word| word.len() >= 4 && word.chars().all(|c| c.is_ascii_hexdigit()));
+    if is_id { rest.next() } else { None }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("sai: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<ExitCode> {
+    let options = match parse_args()? {
+        Command::Run(options) => options,
+        Command::Help => {
+            println!("{HELP}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Version => {
+            println!("sai {}", env!("CARGO_PKG_VERSION"));
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
+    if options.print && options.open == Open::Choose {
+        bail!("--print needs a session ID after --resume.");
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("Cannot start the async runtime")?;
+    runtime.block_on(async { if options.print { print::run(options).await } else { bail!("The interface is not built yet.") } })
+}

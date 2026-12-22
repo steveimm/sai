@@ -1,0 +1,141 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use ignore::WalkBuilder;
+
+use crate::config::{Config, sai_dir};
+use crate::text::{display_path, single_line};
+
+const SYSTEM: &str = include_str!("prompts/system.md");
+/// Condensed from the general and coding skills of no-slop-101.
+const STYLE: &str = include_str!("prompts/style.md");
+const SUBAGENT: &str = "You are a subagent. Your messages are written by the main agent, not by the user. \
+    Only your last message is returned to it, so that message must contain all findings and name the files you changed.";
+/// Files with instructions for agents, in order of preference within one folder.
+const CONTEXT_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
+const SKILL_DEPTH: usize = 4;
+
+#[derive(Debug, Clone)]
+pub struct Skill {
+    pub name: String,
+    pub description: String,
+    pub path: PathBuf,
+    /// Hidden skills are only started by the user.
+    hidden: bool,
+}
+
+/// Built once per session and directory, because any change makes the server process the whole prompt again.
+pub fn system(config: &Config, cwd: &Path, subagent: bool) -> String {
+    let mut sections = vec![SYSTEM.trim().to_string(), STYLE.trim().to_string()];
+    if subagent {
+        sections.push(SUBAGENT.into());
+    }
+
+    let files = context_files(cwd);
+    if !files.is_empty() {
+        let file = |(path, text): &(PathBuf, String)| format!("<file path={:?}>\n{}\n</file>", path.display().to_string(), text.trim());
+        let files = files.iter().map(file).collect::<Vec<_>>().join("\n\n");
+        sections.push(format!("# Project instructions\nLater files take precedence.\n\n{files}"));
+    }
+    let skills: Vec<Skill> = skills(config, cwd).into_iter().filter(|skill| !skill.hidden).collect();
+    if !skills.is_empty() {
+        let line = |skill: &Skill| format!("- {} ({}): {}", skill.name, skill.path.display(), skill.description);
+        let list = skills.iter().map(line).collect::<Vec<_>>().join("\n");
+        let intro = "When a task matches a skill, read its file first and follow it. Paths in a skill are relative to its folder, so use absolute paths in tool calls.";
+        sections.push(format!("# Skills\n{intro}\n{list}"));
+    }
+    let date = chrono::Local::now().format("%Y-%m-%d");
+    sections.push(format!("# Environment\nWorking directory: {}\nPlatform: {}\nDate: {date}", cwd.display(), std::env::consts::OS));
+    sections.join("\n\n")
+}
+
+/// The user's own file, then those of every folder from the root to the working directory.
+pub fn context_files(cwd: &Path) -> Vec<(PathBuf, String)> {
+    let mut folders = vec![sai_dir()];
+    folders.extend(cwd.ancestors().map(PathBuf::from).collect::<Vec<_>>().into_iter().rev());
+    let read = |folder: PathBuf| {
+        CONTEXT_FILES.iter().find_map(|name| {
+            let path = folder.join(name);
+            let text = fs::read_to_string(&path).ok()?;
+            let text = text.trim_start_matches('\u{feff}').to_string();
+            (!text.trim().is_empty()).then_some((path, text))
+        })
+    };
+    // One file can be reached twice, for example when ~/.sai/AGENTS.md is a link into the project.
+    let mut seen = HashSet::new();
+    folders.into_iter().filter_map(read).filter(|(path, _)| seen.insert(path.canonicalize().ok())).collect()
+}
+
+/// All skills, sorted by name. The first folder that has a name wins.
+pub fn skills(config: &Config, cwd: &Path) -> Vec<Skill> {
+    let mut skills: Vec<Skill> = Vec::new();
+    for folder in config.skill_dirs(cwd).into_iter().filter(|folder| folder.is_dir()) {
+        let files = WalkBuilder::new(folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();
+        let mut paths: Vec<PathBuf> = files.flatten().map(|entry| entry.into_path()).filter(|path| path.ends_with("SKILL.md")).collect();
+        paths.sort();
+        for skill in paths.iter().filter_map(|path| read_skill(path)) {
+            if !skills.iter().any(|other| other.name == skill.name) {
+                skills.push(skill);
+            }
+        }
+    }
+    skills.sort_by(|a, b| a.name.cmp(&b.name));
+    skills
+}
+
+fn read_skill(path: &Path) -> Option<Skill> {
+    let text = fs::read_to_string(path).ok()?;
+    let (header, _) = split_header(&text);
+    let folder = path.parent()?.file_name()?.to_string_lossy().into_owned();
+    Some(Skill {
+        name: field(header, "name").filter(|name| !name.is_empty()).unwrap_or(folder),
+        description: field(header, "description")?,
+        path: path.into(),
+        hidden: field(header, "disable-model-invocation").as_deref() == Some("true"),
+    })
+}
+
+fn split_header(text: &str) -> (&str, &str) {
+    let inner = text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---"));
+    match inner {
+        Some((header, body)) => (header, body.trim_start_matches('-').trim_start()),
+        None => ("", text),
+    }
+}
+
+/// A top-level field of the YAML header. Continuation lines are joined, which covers folded and quoted text.
+fn field(header: &str, name: &str) -> Option<String> {
+    let mut lines = header.lines().skip_while(|line| !line.strip_prefix(name).is_some_and(|rest| rest.starts_with(':')));
+    let first = lines.next()?[name.len() + 1..].trim();
+    let first = if matches!(first, ">" | "|" | ">-" | "|-") { "" } else { first };
+    let rest = lines.take_while(|line| line.starts_with([' ', '\t']) || line.is_empty());
+    let value = single_line(&std::iter::once(first).chain(rest).collect::<Vec<_>>().join(" "));
+    let unquoted = ['"', '\''].iter().find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote));
+    Some(unquoted.unwrap_or(&value).to_string())
+}
+
+/// The message for `/<skill name> <request>`.
+pub fn invoke_skill(skill: &Skill, request: &str) -> Result<String> {
+    let text = fs::read_to_string(&skill.path).with_context(|| format!("Cannot read {}", display_path(&skill.path)))?;
+    let folder = skill.path.parent().unwrap_or(Path::new("/")).display();
+    let body = split_header(&text).1.trim();
+    Ok(format!("Follow this skill. Its paths are relative to {folder}.\n\n<skill name={:?}>\n{body}\n</skill>\n\n{request}", skill.name)
+        .trim()
+        .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_common_forms_of_skill_headers() {
+        let header = "name: review\ndescription: >\n  Reviews code.\n  Use it before a merge.\nlicense: MIT";
+        assert_eq!(field(header, "name").unwrap(), "review");
+        assert_eq!(field(header, "description").unwrap(), "Reviews code. Use it before a merge.");
+        assert_eq!(field("description: \"Has: a colon\"", "description").unwrap(), "Has: a colon");
+        assert_eq!(split_header("---\nname: a\n---\n\nBody").1, "Body");
+    }
+}

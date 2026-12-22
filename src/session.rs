@@ -1,0 +1,308 @@
+use std::fs::{self, File};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Local};
+use serde::{Deserialize, Serialize};
+
+use crate::config::sai_dir;
+use crate::message::{Message, text_of};
+use crate::text::{head_str, new_id, single_line};
+
+const VERSION: u32 = 1;
+const FILE: &str = "session.jsonl";
+const META: &str = "meta.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Entry {
+    Session {
+        version: u32,
+        id: String,
+        cwd: PathBuf,
+        created: DateTime<Local>,
+        /// Set for subagents.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    Message {
+        #[serde(flatten)]
+        message: Message,
+    },
+    /// Entries before `first_kept` are replaced by the summary in model requests.
+    Compaction {
+        summary: String,
+        first_kept: usize,
+        tokens_before: u64,
+    },
+    /// How long a run took, shown below its last response.
+    Timing {
+        duration_ms: u64,
+        finished: DateTime<Local>,
+    },
+    Pin {
+        entry: Option<usize>,
+    },
+    Model {
+        model: String,
+        level: String,
+    },
+    /// The session continued in another directory.
+    Cwd {
+        cwd: PathBuf,
+    },
+    /// Keeps the position of a line that could not be read.
+    #[serde(other)]
+    Unknown,
+}
+
+pub struct Session {
+    pub id: String,
+    pub cwd: PathBuf,
+    pub path: PathBuf,
+    entries: Vec<Entry>,
+    /// Opened when the first message arrives, so unused sessions leave no file.
+    file: Option<File>,
+    /// How many entries the file holds. Entries that could not be written are written with the next one.
+    saved: usize,
+}
+
+/// Kept next to the session file, so listing sessions does not read their content.
+#[derive(Serialize, Deserialize)]
+struct Meta {
+    id: String,
+    cwd: PathBuf,
+    title: String,
+}
+
+/// What the session list shows.
+#[derive(Debug, Clone)]
+pub struct Info {
+    pub id: String,
+    pub path: PathBuf,
+    pub cwd: PathBuf,
+    pub title: String,
+    pub modified: SystemTime,
+}
+
+fn sessions_dir() -> PathBuf {
+    sai_dir().join("sessions")
+}
+
+/// Creates a folder that other users cannot read.
+pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+impl Session {
+    pub fn new(cwd: &Path) -> Self {
+        let created = Local::now();
+        let id = new_id();
+        let path = sessions_dir().join(format!("{}_{id}", created.format("%Y%m%d-%H%M%S"))).join(FILE);
+        Self::create(id, cwd, path, created, None)
+    }
+
+    /// A subagent's session, kept in the folder of the session that started it.
+    pub fn child(cwd: &Path, folder: &Path, title: &str) -> Self {
+        let id = new_id();
+        let path = folder.join(format!("{id}.jsonl"));
+        Self::create(id, cwd, path, Local::now(), Some(title.into()))
+    }
+
+    fn create(id: String, cwd: &Path, path: PathBuf, created: DateTime<Local>, title: Option<String>) -> Self {
+        let header = Entry::Session { version: VERSION, id: id.clone(), cwd: cwd.into(), created, title };
+        Self { id, cwd: cwd.into(), path, entries: vec![header], file: None, saved: 0 }
+    }
+
+    /// Reads a session without the intent to continue it.
+    pub fn read(path: &Path) -> Result<Self> {
+        let data = fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
+        let lines = data.split(|&byte| byte == b'\n').filter(|line| !line.is_empty());
+        let entries: Vec<Entry> = lines.map(|line| serde_json::from_slice(line).unwrap_or(Entry::Unknown)).collect();
+        let Some(Entry::Session { version, id, cwd, .. }) = entries.first() else {
+            bail!("{} is not a sai session.", path.display());
+        };
+        if *version > VERSION {
+            bail!("{} was written by a newer version of sai.", path.display());
+        }
+        let last_cwd = entries.iter().rev().find_map(|entry| match entry {
+            Entry::Cwd { cwd } => Some(cwd),
+            _ => None,
+        });
+        Ok(Self { id: id.clone(), cwd: last_cwd.unwrap_or(cwd).clone(), path: path.into(), saved: entries.len(), entries, file: None })
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let file = File::options().read(true).append(true).open(path).with_context(|| format!("Cannot open {}", path.display()))?;
+        if file.try_lock().is_err() {
+            bail!("This session is open in another sai process.");
+        }
+
+        // A crash can leave half a line at the end, which would swallow the next entry.
+        let data = fs::read(path)?;
+        let complete = data.iter().rposition(|&byte| byte == b'\n').map_or(0, |index| index + 1);
+        if complete < data.len() {
+            file.set_len(complete as u64)?;
+        }
+        let mut session = Self::read(path)?;
+        session.file = Some(file);
+        Ok(session)
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    pub fn is_saved(&self) -> bool {
+        self.file.is_some()
+    }
+
+    /// Folder for everything that belongs to this session: subagent transcripts and command logs.
+    pub fn folder(&self) -> PathBuf {
+        self.path.parent().unwrap_or(Path::new(".")).into()
+    }
+
+    /// Stores an entry and returns its index.
+    pub fn push(&mut self, entry: Entry) -> Result<usize> {
+        self.entries.push(entry);
+        let index = self.entries.len() - 1;
+        let is_first = self.file.is_none();
+        if is_first && matches!(self.entries[index], Entry::Message { .. }) {
+            self.file = Some(self.create_file()?);
+        }
+        self.write_entries()?;
+        if is_first && self.is_saved() {
+            self.write_meta()?;
+        }
+        Ok(index)
+    }
+
+    fn write_entries(&mut self) -> Result<()> {
+        let Some(file) = &mut self.file else { return Ok(()) };
+        for entry in &self.entries[self.saved..] {
+            let length = file.metadata()?.len();
+            let mut line = serde_json::to_vec(entry)?;
+            line.push(b'\n');
+            if let Err(error) = file.write_all(&line) {
+                // Entries refer to each other by line number, so half a line must not stay.
+                let _ = file.set_len(length);
+                return Err(error).context("Cannot write the session file");
+            }
+            self.saved += 1;
+        }
+        Ok(())
+    }
+
+    fn create_file(&self) -> Result<File> {
+        create_private_dir(&self.folder())?;
+        let file = File::options()
+            .append(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&self.path)
+            .with_context(|| format!("Cannot create {}", self.path.display()))?;
+        let _ = file.try_lock();
+        Ok(file)
+    }
+
+    fn write_meta(&self) -> Result<()> {
+        if self.title().is_some() {
+            return Ok(());
+        }
+        let title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| single_line(head_str(prompt, 300)));
+        let meta = Meta { id: self.id.clone(), cwd: self.cwd.clone(), title };
+        let temporary = self.folder().join(format!("{META}.tmp"));
+        fs::write(&temporary, serde_json::to_vec(&meta)?)?;
+        Ok(fs::rename(&temporary, self.folder().join(META))?)
+    }
+
+    /// The title of a subagent.
+    pub fn title(&self) -> Option<&str> {
+        match self.entries.first() {
+            Some(Entry::Session { title, .. }) => title.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Continues the session in another directory. Its files stay where they are.
+    pub fn set_cwd(&mut self, cwd: &Path) -> Result<()> {
+        self.cwd = cwd.into();
+        self.push(Entry::Cwd { cwd: cwd.into() })?;
+        if self.is_saved() { self.write_meta() } else { Ok(()) }
+    }
+
+    /// The messages the model should see, with the entry each one came from.
+    pub fn context(&self) -> Vec<(usize, Message)> {
+        let compaction = self.entries.iter().enumerate().rev().find_map(|(index, entry)| match entry {
+            Entry::Compaction { summary, first_kept, .. } => Some((index, summary, *first_kept)),
+            _ => None,
+        });
+        let start = compaction.as_ref().map_or(0, |(_, _, first_kept)| *first_kept);
+        let summary = compaction.map(|(index, summary, _)| (index, Message::Summary { text: summary.clone() }));
+        let messages = self.entries.iter().enumerate().skip(start).filter_map(|(index, entry)| match entry {
+            Entry::Message { message } => Some((index, message.clone())),
+            _ => None,
+        });
+        summary.into_iter().chain(messages).collect()
+    }
+
+    pub fn last_model(&self) -> Option<(&str, &str)> {
+        self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Model { model, level } => Some((model.as_str(), level.as_str())),
+            _ => None,
+        })
+    }
+
+    /// The entry of the pinned message, if one is pinned.
+    pub fn pinned(&self) -> Option<usize> {
+        self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Pin { entry } => Some(*entry),
+            _ => None,
+        })?
+    }
+
+    pub fn prompts(&self) -> Vec<String> {
+        let prompt = |entry: &Entry| match entry {
+            Entry::Message { message: Message::User { content } } => Some(text_of(content)),
+            _ => None,
+        };
+        self.entries.iter().filter_map(prompt).filter(|text| !text.trim().is_empty()).collect()
+    }
+}
+
+fn info(folder: &Path) -> Option<Info> {
+    let path = folder.join(FILE);
+    let modified = fs::metadata(&path).ok()?.modified().ok()?;
+    let Meta { id, cwd, title } = serde_json::from_slice(&fs::read(folder.join(META)).ok()?).ok()?;
+    Some(Info { id, path, cwd, title, modified })
+}
+
+/// Saved sessions, newest first, of one project or of all.
+pub fn list(cwd: Option<&Path>) -> Vec<Info> {
+    let folders = fs::read_dir(sessions_dir()).into_iter().flatten().flatten().map(|entry| entry.path());
+    let wanted = |session: &Info| cwd.is_none_or(|cwd| session.cwd == cwd);
+    let mut sessions: Vec<Info> = folders.filter_map(|folder| info(&folder)).filter(wanted).collect();
+    sessions.sort_by_key(|session| std::cmp::Reverse(session.modified));
+    sessions
+}
+
+/// The transcripts of a session's subagents, oldest first.
+pub fn subagents(folder: &Path) -> Vec<PathBuf> {
+    let files = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    let mut files: Vec<PathBuf> =
+        files.filter(|path| path.extension().is_some_and(|ext| ext == "jsonl") && !path.ends_with(FILE)).collect();
+    files.sort_by_key(|path| fs::metadata(path).and_then(|meta| meta.created().or_else(|_| meta.modified())).ok());
+    files
+}
+
+pub fn find(id: &str) -> Result<Info> {
+    let mut matches = list(None).into_iter().filter(|session| session.id.starts_with(id));
+    let found = matches.next().with_context(|| format!("No session with ID {id}."))?;
+    if matches.next().is_some() {
+        bail!("Several sessions start with {id}. Use the full ID.");
+    }
+    Ok(found)
+}

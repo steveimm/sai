@@ -1,0 +1,104 @@
+use std::path::Path;
+use std::sync::{Arc, Mutex, RwLock};
+
+use anyhow::{Context, Result, bail};
+use futures_util::future::join_all;
+use tokio::sync::mpsc;
+
+use crate::Open;
+use crate::agent::{Agent, Choice, Event, Shared};
+use crate::config::{Config, Model, State};
+use crate::llm::list_models;
+use crate::mcp::Mcp;
+use crate::prompt;
+use crate::session::{self, Session};
+use crate::web::Web;
+
+pub type Events = mpsc::UnboundedReceiver<(String, Event)>;
+
+/// Everything that lives as long as the process.
+pub fn shared(interactive: bool) -> Result<(Arc<Shared>, Events, Option<String>)> {
+    let config = Config::load()?;
+    let (state, warning) = match State::load() {
+        Ok(state) => (state, None),
+        Err(error) => (State::cautious(), Some(format!("{error:#}. Permissions are set to manual."))),
+    };
+    let (events, receiver) = mpsc::unbounded_channel();
+    let shared = Shared {
+        models: RwLock::new(config.models().into_iter().map(Arc::new).collect()),
+        mcp: Mcp::start(&config.mcp),
+        config,
+        state: RwLock::new(state),
+        without_schema: Mutex::default(),
+        web: Web::default(),
+        events,
+        interactive,
+    };
+    Ok((Arc::new(shared), receiver, warning))
+}
+
+pub fn open_session(open: &Open, cwd: &Path) -> Result<Session> {
+    match open {
+        Open::New | Open::Choose => Ok(Session::new(cwd)),
+        Open::Latest => match session::list(Some(cwd)).first() {
+            Some(info) => Session::open(&info.path),
+            None => bail!("There is no session in this folder yet."),
+        },
+        Open::Id(id) => Session::open(&session::find(id)?.path),
+    }
+}
+
+/// Asks the servers of providers without configured models what they offer. Returns what failed.
+pub async fn discover_models(shared: &Shared) -> Vec<String> {
+    let open = shared.config.providers.iter().filter(|(_, provider)| provider.models.is_empty());
+    let lists = join_all(open.map(|(name, provider)| async move { (name, list_models(name, provider).await) })).await;
+    let mut failed = Vec::new();
+    for (name, list) in lists {
+        match list {
+            Ok(models) => {
+                let mut known = shared.models.write().unwrap();
+                known.retain(|model| model.provider != *name);
+                known.extend(models.into_iter().map(Arc::new));
+            }
+            Err(error) => failed.push(format!("Cannot list the models of {name}. {error}")),
+        }
+    }
+    failed
+}
+
+/// The model to start with: the one asked for, that of the session, the last one used, the configured one, or the first.
+pub fn choose(shared: &Shared, asked: Option<&str>, session: &Session) -> Option<Choice> {
+    let last = session.last_model();
+    let state = shared.state.read().unwrap();
+    let names = [asked, last.map(|(model, _)| model), state.model.as_deref(), shared.config.model.as_deref()];
+    let first = || shared.models.read().unwrap().first().cloned();
+    let model = names.into_iter().flatten().find_map(|name| shared.find_model(name)).or_else(first)?;
+    let level = last.filter(|(name, _)| *name == model.name()).map(|(_, level)| level.to_string());
+    let level = level.unwrap_or_else(|| default_level(shared, &state, &model));
+    Some(Choice { model, level })
+}
+
+/// The level last used with this model, or the configured one, as far as the model supports it.
+pub fn default_level(shared: &Shared, state: &State, model: &Model) -> String {
+    let wanted = state.thinking.get(&model.name()).or(shared.config.thinking.as_ref());
+    model.config.thinking.nearest(wanted.map_or("medium", String::as_str)).unwrap_or("off").into()
+}
+
+pub fn agent(shared: &Arc<Shared>, session: Session, choice: Option<Choice>) -> Arc<Agent> {
+    let system = prompt::system(&shared.config, &session.cwd, false);
+    Agent::new(shared.clone(), session, system, choice, None)
+}
+
+pub fn no_model(shared: &Shared, asked: Option<&str>, failed: &[String]) -> anyhow::Error {
+    let path = Config::path();
+    let text = match asked {
+        _ if shared.config.providers.is_empty() => format!("Add a provider to {} first. The README shows how.", path.display()),
+        Some(name) => format!("There is no model named {name}."),
+        None => "No model is available.".into(),
+    };
+    anyhow::anyhow!("{}", [&[text], failed].concat().join("\n"))
+}
+
+pub fn current_dir() -> Result<std::path::PathBuf> {
+    std::env::current_dir().context("The current folder no longer exists")
+}
