@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::sai_dir;
 use crate::message::{Message, text_of};
+use crate::prompt::shorten_skill;
 use crate::text::{head_str, new_id, single_line};
 
 const VERSION: u32 = 1;
@@ -42,6 +43,8 @@ pub enum Entry {
     Timing {
         duration_ms: u64,
         finished: DateTime<Local>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        interrupted: bool,
     },
     Pin {
         entry: Option<usize>,
@@ -174,7 +177,9 @@ impl Session {
             self.file = Some(self.create_file()?);
         }
         self.write_entries()?;
-        if is_first && self.is_saved() {
+        // The first prompt is the title, and a session can start with something else.
+        let is_prompt = matches!(self.entries[index], Entry::Message { message: Message::User { .. } });
+        if self.is_saved() && (is_first || (is_prompt && self.prompts().len() == 1)) {
             self.write_meta()?;
         }
         Ok(index)
@@ -264,9 +269,10 @@ impl Session {
         })?
     }
 
+    /// What the user typed, oldest first.
     pub fn prompts(&self) -> Vec<String> {
         let prompt = |entry: &Entry| match entry {
-            Entry::Message { message: Message::User { content } } => Some(text_of(content)),
+            Entry::Message { message: Message::User { content } } => Some(shorten_skill(&text_of(content)).into_owned()),
             _ => None,
         };
         self.entries.iter().filter_map(prompt).filter(|text| !text.trim().is_empty()).collect()

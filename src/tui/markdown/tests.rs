@@ -12,6 +12,7 @@ fn copied(rows: &[Row]) -> String {
     let mut out = String::new();
     for (index, row) in rows.iter().enumerate() {
         out.push_str(match row.join {
+            Join::Decoration => continue,
             _ if index == 0 => "",
             Join::Newline => "\n",
             Join::Space => " ",

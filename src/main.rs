@@ -116,5 +116,5 @@ fn run() -> Result<ExitCode> {
         bail!("--print needs a session ID after --resume.");
     }
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("Cannot start the async runtime")?;
-    runtime.block_on(async { if options.print { print::run(options).await } else { bail!("The interface is not built yet.") } })
+    runtime.block_on(async { if options.print { print::run(options).await } else { tui::app::run(options).await } })
 }

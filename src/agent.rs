@@ -22,6 +22,7 @@ use crate::session::{Entry, Session};
 use crate::subagent::Subagents;
 use crate::text::{format_duration, head_str, new_id, tokens};
 use crate::tools;
+use crate::tui::diff::DiffLine;
 use crate::web::Web;
 
 /// What all agents of a running sai share.
@@ -89,6 +90,8 @@ pub struct Approval {
     pub subagent: Option<String>,
     pub tool: String,
     pub arguments: Map<String, Value>,
+    /// What a file change would do.
+    pub preview: Vec<DiffLine>,
     pub reason: Option<String>,
     pub reply: oneshot::Sender<bool>,
 }
@@ -119,8 +122,8 @@ pub struct Queue {
     pub delivery: Delivery,
     /// Send everything as one message as soon as the interrupted run ends.
     force: bool,
-    /// After an interruption, results of background work wait for the user's next message.
-    hold: bool,
+    /// After an interruption, everything waits for the user's next message.
+    pub hold: bool,
     compact: Option<String>,
     /// Messages for the model that do not start a run.
     notes: Vec<Message>,
@@ -357,10 +360,10 @@ impl Agent {
     }
 
     /// Runs a command for the user and adds its output to the conversation.
-    pub async fn shell(self: Arc<Self>, command: String, id: String) {
+    pub async fn shell(self: Arc<Self>, command: String, id: String, cancel: CancellationToken) {
         let started = Instant::now();
         let cwd = self.cwd();
-        let context = self.tool_context(&id, CancellationToken::new());
+        let context = self.tool_context(&id, cancel);
         let outcome = tools::shell(&command, &context).await;
         let (output, exit_code) = outcome.unwrap_or_else(|error| (format!("{error:#}"), Some(1)));
         self.note(Message::Shell { command, cwd, output, exit_code, duration_ms: millis(started.elapsed()) });
@@ -473,11 +476,12 @@ impl Agent {
         let started = Instant::now();
         let cancel = self.begin();
         let outcome = self.steps(&cancel).await;
+        let interrupted = matches!(outcome, Outcome::Interrupted | Outcome::Rejected);
         if !matches!(outcome, Outcome::Done | Outcome::Cut) {
             let mut queue = self.queue();
             queue.hold |= !queue.force;
         }
-        self.push(Entry::Timing { duration_ms: millis(started.elapsed()), finished: Local::now() });
+        self.push(Entry::Timing { duration_ms: millis(started.elapsed()), finished: Local::now(), interrupted });
         self.end();
         self.emit(Event::RunEnded { outcome: outcome.clone() });
         outcome

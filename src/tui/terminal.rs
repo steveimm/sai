@@ -1,0 +1,177 @@
+use std::io::{self, BufWriter, Read, Stdout, Write};
+use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use crossterm::event::{
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
+use crossterm::terminal::{
+    BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode, enable_raw_mode,
+};
+use crossterm::{cursor, execute, queue};
+use ratatui::Frame;
+use ratatui::backend::CrosstermBackend;
+
+use crate::tui::theme::Theme;
+
+const QUERY_TIMEOUT: Duration = Duration::from_millis(200);
+/// How long input must be quiet before the shell gets the terminal back.
+const DRAIN_QUIET: i32 = 30;
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+type Inner = ratatui::Terminal<CrosstermBackend<BufWriter<Stdout>>>;
+
+/// Starts with an empty screen, which is what the terminal shows after `enter`.
+fn blank() -> io::Result<Inner> {
+    ratatui::Terminal::new(CrosstermBackend::new(BufWriter::with_capacity(64 * 1024, io::stdout())))
+}
+
+/// The full-screen terminal. The shell's screen comes back when it is dropped, also after a panic.
+pub struct Terminal {
+    inner: Inner,
+}
+
+fn enter() -> io::Result<()> {
+    enable_raw_mode()?;
+    ACTIVE.store(true, Ordering::SeqCst);
+    execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableFocusChange,
+        EnableMouseCapture,
+        // Without this, esc followed quickly by a letter arrives as alt and that letter.
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    )
+}
+
+pub fn restore() {
+    if !ACTIVE.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let _ = execute!(
+        io::stdout(),
+        PopKeyboardEnhancementFlags,
+        DisableMouseCapture,
+        DisableFocusChange,
+        DisableBracketedPaste,
+        EndSynchronizedUpdate,
+        cursor::SetCursorStyle::DefaultUserShape,
+        cursor::Show,
+        LeaveAlternateScreen
+    );
+    // Reports that are still on their way must not end up in the shell's prompt.
+    let mut buffer = [0; 1024];
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(500) && wait_for_input(DRAIN_QUIET) {
+        if !matches!(io::stdin().read(&mut buffer), Ok(1..)) {
+            break;
+        }
+    }
+    let _ = disable_raw_mode();
+}
+
+fn wait_for_input(millis: i32) -> bool {
+    let mut poll = libc::pollfd { fd: io::stdin().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    unsafe { libc::poll(&mut poll, 1, millis) > 0 && poll.revents & libc::POLLIN != 0 }
+}
+
+impl Terminal {
+    pub fn new(title: &str) -> Result<Self> {
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            restore();
+            hook(info);
+        }));
+
+        enable_raw_mode()?;
+        let truecolor = std::env::var("COLORTERM").is_ok_and(|value| value == "truecolor" || value == "24bit")
+            && !std::env::var("TERM").is_ok_and(|term| term.starts_with("screen"));
+        Theme::new(background_color(), truecolor).install();
+        enter()?;
+        execute!(io::stdout(), SetTitle(title.replace(char::is_control, " ")))?;
+        Ok(Self { inner: blank()? })
+    }
+
+    /// Draws one frame. The terminal shows it at once, so no half-drawn state is visible.
+    pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> io::Result<()> {
+        queue!(self.inner.backend_mut(), BeginSynchronizedUpdate)?;
+        self.inner.draw(render)?;
+        queue!(self.inner.backend_mut(), EndSynchronizedUpdate)?;
+        io::Write::flush(self.inner.backend_mut())
+    }
+
+    /// Gives the terminal to another program and takes it back afterwards.
+    pub fn suspended<T>(&mut self, work: impl FnOnce() -> T) -> Result<T> {
+        restore();
+        let result = work();
+        enter()?;
+        self.inner = blank()?;
+        Ok(result)
+    }
+
+    /// Stops sai like ctrl+z does in the shell, until it is continued.
+    pub fn stop(&mut self) -> Result<()> {
+        self.suspended(|| unsafe { libc::kill(0, libc::SIGTSTP) }).map(drop)
+    }
+
+    pub fn write(&mut self, sequence: &str) -> io::Result<()> {
+        let backend = self.inner.backend_mut();
+        backend.write_all(sequence.as_bytes())?;
+        io::Write::flush(backend)
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        restore();
+    }
+}
+
+/// Asks the terminal for its background color. Every terminal answers the second question, which ends the wait.
+fn background_color() -> Option<(u8, u8, u8)> {
+    let mut stdout = io::stdout();
+    stdout.write_all(b"\x1b]11;?\x1b\\\x1b[c").ok()?;
+    stdout.flush().ok()?;
+
+    let mut reply = Vec::new();
+    let mut buffer = [0; 256];
+    let started = Instant::now();
+    let answered = |reply: &[u8]| reply.windows(3).position(|bytes| bytes == b"\x1b[?").is_some_and(|at| reply[at..].contains(&b'c'));
+    while !answered(&reply) {
+        let left = QUERY_TIMEOUT.saturating_sub(started.elapsed()).as_millis() as i32;
+        if left == 0 || !wait_for_input(left) {
+            break;
+        }
+        let count = io::stdin().read(&mut buffer).ok().filter(|&count| count > 0)?;
+        reply.extend_from_slice(&buffer[..count]);
+    }
+    parse_color(&String::from_utf8_lossy(&reply))
+}
+
+/// Reads `rgb:RRRR/GGGG/BBBB` with 1 to 4 digits per channel.
+fn parse_color(reply: &str) -> Option<(u8, u8, u8)> {
+    let digits = |text: &str| text.chars().take_while(char::is_ascii_hexdigit).collect::<String>();
+    let mut channels = reply.split_once("rgb:")?.1.splitn(3, '/').map(|channel| {
+        let hex = digits(channel);
+        let largest = 16_u32.checked_pow(hex.len() as u32)?.checked_sub(1).filter(|&largest| largest > 0)?;
+        Some((u32::from_str_radix(&hex, 16).ok()? * 255 / largest) as u8)
+    });
+    Some((channels.next()??, channels.next()??, channels.next()??))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_background_colors_of_any_precision() {
+        assert_eq!(parse_color("\x1b]11;rgb:1e1e/2020/ffff\x1b\\\x1b[?62;c"), Some((30, 32, 255)));
+        assert_eq!(parse_color("\x1b]11;rgb:f/0/8\x07"), Some((255, 0, 136)));
+        assert_eq!(parse_color("\x1b[?62;c"), None);
+    }
+}

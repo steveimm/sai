@@ -1,0 +1,626 @@
+use std::time::{Duration, Instant};
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::background::Update;
+use crate::message::{Assistant, Message, Part, Stop, SubagentResult, ToolResult, ToolStatus, text_of};
+use crate::prompt::shorten_skill;
+use crate::session::Entry;
+use crate::subagent::Status;
+use crate::text::{format_duration, format_tokens, single_line};
+use crate::tui::cell::{Cell, Icon, SHELL, Tool};
+use crate::tui::markdown::Stream;
+use crate::tui::row::{self, Join, Row};
+use crate::tui::theme::{bold, dim, theme};
+
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
+/// A row of the transcript, counted inside its block so that it stays valid while other blocks change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Position {
+    block: usize,
+    row: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Point {
+    at: Position,
+    column: usize,
+}
+
+/// Selected text between two points. The end is not included.
+#[derive(Debug, Clone, Copy)]
+struct Selection {
+    anchor: Point,
+    head: Point,
+}
+
+struct Block {
+    cell: Cell,
+    /// Part of the response that is still arriving. The finished response replaces it.
+    live: bool,
+    /// Set when the user clicked this block. Otherwise ctrl+o decides for all.
+    expanded: Option<bool>,
+    /// Rows for a width and expansion.
+    layout: Option<(usize, bool, Vec<Row>)>,
+}
+
+/// A scrollable list of cells. Only the cells on screen are laid out.
+#[derive(Default)]
+pub struct Transcript {
+    blocks: Vec<Block>,
+    /// Entries before this index are already shown.
+    next: usize,
+    expanded: bool,
+    /// The first row on screen. `None` follows the end.
+    top: Option<Position>,
+    area: Rect,
+    /// The transcript row at each screen row of the last frame.
+    visible: Vec<Position>,
+    selection: Option<Selection>,
+    click: Option<(Instant, Point, u8)>,
+}
+
+impl Transcript {
+    pub fn load(entries: &[Entry]) -> Self {
+        let mut transcript = Self::default();
+        for (index, entry) in entries.iter().enumerate() {
+            transcript.add(index, entry);
+        }
+        transcript
+    }
+
+    pub fn of_cell(cell: Cell) -> Self {
+        let mut transcript = Self::default();
+        transcript.push(cell);
+        transcript.top = Some(Position::default());
+        transcript
+    }
+
+    pub fn push(&mut self, cell: Cell) {
+        self.blocks.push(Block { cell, live: false, expanded: None, layout: None });
+    }
+
+    /// Shows a session entry, unless it is already shown.
+    pub fn add(&mut self, index: usize, entry: &Entry) {
+        if index < self.next {
+            return;
+        }
+        self.next = index + 1;
+        match entry {
+            Entry::Message { message } => self.add_message(message),
+            Entry::Compaction { summary, tokens_before, .. } => {
+                let title = vec![
+                    Span::styled("Compacted the conversation", bold()),
+                    Span::styled(format!(" · {} tokens before", format_tokens(*tokens_before)), dim()),
+                ];
+                self.push(Cell::Event { icon: Icon::Done, title: title.into(), details: summary.clone() });
+            }
+            Entry::Timing { duration_ms, finished, interrupted } => {
+                let word = if *interrupted { "Interrupted after" } else { "Worked for" };
+                let duration = format_duration(Duration::from_millis(*duration_ms));
+                self.push(Cell::Timing(format!("{word} {duration} · {}", finished.format("%-I:%M %p"))));
+            }
+            Entry::Session { .. } | Entry::Pin { .. } | Entry::Model { .. } | Entry::Cwd { .. } | Entry::Unknown => {}
+        }
+    }
+
+    fn add_message(&mut self, message: &Message) {
+        match message {
+            Message::User { content } => self.push(Cell::Prompt(prompt_text(content))),
+            Message::Assistant(message) => self.finish_response(message),
+            Message::Tool(result) => self.finish_tool(&result.call_id, result.clone()),
+            Message::Updates { updates } => updates.iter().for_each(|update| self.push(update_cell(update))),
+            Message::Subagents { results } => results.iter().for_each(|result| self.push(subagent_cell(result))),
+            Message::Shell { command, output, exit_code, duration_ms, .. } => {
+                let result = ToolResult {
+                    call_id: String::new(),
+                    name: SHELL.into(),
+                    content: vec![Part::text(output)],
+                    status: if *exit_code == Some(0) { ToolStatus::Completed } else { ToolStatus::Failed },
+                    diff: Vec::new(),
+                    duration_ms: *duration_ms,
+                    note: exit_code.filter(|&code| code != 0).map(|code| format!("exit code {code}")),
+                };
+                let arguments = Tool::shell_arguments(command);
+                let running = |tool: &Tool| tool.name == SHELL && tool.arguments == arguments;
+                let id = self.tools().find(|tool| tool.result.is_none() && running(tool)).map(|tool| tool.id.clone());
+                let id = id.unwrap_or_else(|| {
+                    self.push(Cell::Tool(Box::new(Tool::new("", SHELL, &arguments))));
+                    String::new()
+                });
+                self.finish_tool(&id, result);
+            }
+            Message::Note { text } => self.push(Cell::Note(text.clone())),
+            Message::Summary { .. } => {}
+        }
+    }
+
+    // The response that is arriving.
+
+    pub fn text(&mut self, delta: &str) {
+        let last = self.blocks.iter_mut().rfind(|block| block.live);
+        if let Some(Block { cell: Cell::Answer { live: Some(stream), .. }, layout, .. }) = last {
+            stream.push(delta);
+            *layout = None;
+        } else if !delta.trim().is_empty() {
+            let mut stream = Stream::new();
+            stream.push(delta.trim_start());
+            self.push_live(Cell::Answer { source: String::new(), live: Some(Box::new(stream)) });
+        }
+    }
+
+    pub fn reasoning(&mut self, delta: &str) {
+        let last = self.blocks.iter_mut().rfind(|block| block.live);
+        if let Some(Block { cell: Cell::Thinking { text, live: true }, layout, .. }) = last {
+            text.push_str(delta);
+            *layout = None;
+        } else if !delta.trim().is_empty() {
+            self.push_live(Cell::Thinking { text: delta.trim_start().into(), live: true });
+        }
+    }
+
+    pub fn draft(&mut self, index: usize, name: &str, arguments: &str) {
+        let id = format!("draft-{index}");
+        let draft = self.blocks.iter_mut().rfind(|block| block.live && matches!(&block.cell, Cell::Tool(tool) if tool.id == id));
+        match draft {
+            Some(block) => {
+                block.cell = Cell::Tool(Box::new(Tool::new(&id, name, arguments)));
+                block.layout = None;
+            }
+            None => self.push_live(Cell::Tool(Box::new(Tool::new(&id, name, arguments)))),
+        }
+    }
+
+    fn push_live(&mut self, cell: Cell) {
+        for block in self.blocks.iter_mut().filter(|block| block.live) {
+            if let Cell::Thinking { live, .. } = &mut block.cell {
+                *live = false;
+                block.layout = None;
+            }
+        }
+        let at = self.blocks.iter().rposition(|block| block.live).map_or(self.blocks.len(), |index| index + 1);
+        self.blocks.insert(at, Block { cell, live: true, expanded: None, layout: None });
+    }
+
+    /// Removes the unfinished response, for example before a retry. Returns where it started.
+    pub fn discard_live(&mut self) -> usize {
+        let start = self.blocks.iter().position(|block| block.live);
+        self.blocks.retain(|block| !block.live);
+        start.unwrap_or(self.blocks.len())
+    }
+
+    pub fn is_thinking(&self) -> bool {
+        self.blocks.iter().rfind(|block| block.live).is_some_and(|block| matches!(block.cell, Cell::Thinking { .. }))
+    }
+
+    fn finish_response(&mut self, message: &Assistant) {
+        let mut cells = Vec::new();
+        if let Some(reasoning) = message.reasoning.as_ref().filter(|reasoning| !reasoning.text.trim().is_empty()) {
+            cells.push(Cell::Thinking { text: reasoning.text.clone(), live: false });
+        }
+        if !message.text.trim().is_empty() {
+            cells.push(Cell::answer(message.text.trim()));
+        }
+        cells.extend(message.tool_calls.iter().map(|call| Cell::Tool(Box::new(Tool::new(&call.id, &call.name, &call.arguments)))));
+        if let Some(error) = &message.error {
+            cells.push(Cell::Problem { text: error.clone(), severe: true });
+        }
+        if message.stop == Stop::Length {
+            cells.push(Cell::Problem { text: "The answer was cut by the output limit.".into(), severe: false });
+        }
+        let at = self.discard_live();
+        let blocks = cells.into_iter().map(|cell| Block { cell, live: false, expanded: None, layout: None });
+        self.blocks.splice(at..at, blocks);
+    }
+
+    // Tool calls.
+
+    fn tools(&mut self) -> impl Iterator<Item = &mut Tool> {
+        self.blocks.iter_mut().rev().filter_map(|block| match &mut block.cell {
+            Cell::Tool(tool) => {
+                block.layout = None;
+                Some(&mut **tool)
+            }
+            _ => None,
+        })
+    }
+
+    fn tool(&mut self, id: &str) -> Option<&mut Tool> {
+        self.tools().find(|tool| tool.id == id && tool.result.is_none())
+    }
+
+    fn finish_tool(&mut self, id: &str, result: ToolResult) {
+        if let Some(tool) = self.tool(id) {
+            tool.output.clear();
+            tool.result = Some(result);
+        }
+    }
+
+    pub fn start_shell(&mut self, id: &str, command: &str) {
+        self.push(Cell::Tool(Box::new(Tool::new(id, SHELL, &Tool::shell_arguments(command)))));
+        self.start_tool(id);
+    }
+
+    pub fn start_tool(&mut self, id: &str) {
+        if let Some(tool) = self.tool(id) {
+            tool.started = Some(Instant::now());
+        }
+    }
+
+    pub fn set_output(&mut self, id: &str, output: String) {
+        if let Some(tool) = self.tool(id) {
+            tool.output = output;
+        }
+    }
+
+    pub fn set_note(&mut self, id: &str, note: String) {
+        if let Some(tool) = self.tool(id) {
+            tool.note = Some(note);
+        }
+    }
+
+    pub fn has_running(&self, id: &str) -> bool {
+        self.blocks.iter().rev().any(|block| matches!(&block.cell, Cell::Tool(tool) if tool.id == id && tool.is_running()))
+    }
+
+    /// Marks the running command that alt+b would move to the background.
+    pub fn set_movable(&mut self, movable: bool) {
+        let running = |block: &&mut Block| matches!(&block.cell, Cell::Tool(tool) if tool.is_command() && tool.is_running());
+        let mut first = movable;
+        for block in self.blocks.iter_mut().rev().filter(running) {
+            if let Cell::Tool(tool) = &mut block.cell {
+                tool.can_move = std::mem::take(&mut first);
+            }
+        }
+    }
+
+    // Layout and scrolling.
+
+    fn rows(&mut self, index: usize) -> &[Row] {
+        let width = usize::from(self.area.width);
+        let block = &mut self.blocks[index];
+        let expanded = block.expanded.unwrap_or(self.expanded);
+        let is_current = block.layout.as_ref().is_some_and(|layout| (layout.0, layout.1) == (width, expanded));
+        if !is_current || block.cell.is_running() {
+            let mut rows = block.cell.rows(width, expanded);
+            if index > 0 && !rows.is_empty() {
+                rows.insert(0, Row::blank());
+            }
+            block.layout = Some((width, expanded, rows));
+        }
+        &block.layout.as_ref().unwrap().2
+    }
+
+    fn row(&mut self, at: Position) -> Option<&Row> {
+        if at.block < self.blocks.len() { self.rows(at.block).get(at.row) } else { None }
+    }
+
+    /// The first row on screen when the end is in view.
+    fn last_top(&mut self) -> Position {
+        let mut left = usize::from(self.area.height);
+        for block in (0..self.blocks.len()).rev() {
+            let count = self.rows(block).len();
+            if count >= left {
+                return Position { block, row: count - left };
+            }
+            left -= count;
+        }
+        Position::default()
+    }
+
+    fn step(&mut self, mut at: Position, rows: isize) -> Position {
+        let mut left = rows.unsigned_abs();
+        while rows < 0 && left > at.row {
+            if at.block == 0 {
+                return Position::default();
+            }
+            left -= at.row;
+            at.block -= 1;
+            at.row = self.rows(at.block).len();
+        }
+        if rows < 0 {
+            return Position { row: at.row - left, ..at };
+        }
+        while at.block < self.blocks.len() {
+            let after = self.rows(at.block).len().saturating_sub(at.row);
+            if left < after {
+                return Position { row: at.row + left, ..at };
+            }
+            left -= after;
+            at = Position { block: at.block + 1, row: 0 };
+        }
+        at
+    }
+
+    fn scroll_to(&mut self, at: Position) {
+        let last = self.last_top();
+        self.top = (at < last).then_some(at);
+    }
+
+    pub fn scroll(&mut self, rows: isize) {
+        let from = self.top.unwrap_or_else(|| self.last_top());
+        let to = self.step(from, rows);
+        self.scroll_to(to);
+    }
+
+    /// Two rows stay in view, one of them below the sticky prompt.
+    pub fn page(&self) -> isize {
+        isize::try_from(self.area.height.saturating_sub(2).max(1)).unwrap_or(1)
+    }
+
+    pub fn scroll_to_start(&mut self) {
+        self.scroll_to(Position::default());
+    }
+
+    pub fn follow(&mut self) {
+        self.top = None;
+    }
+
+    pub fn is_following(&self) -> bool {
+        self.top.is_none()
+    }
+
+    /// Scrolls to the start of the previous or next answer.
+    pub fn jump(&mut self, forward: bool) {
+        let from = self.top.unwrap_or_else(|| self.last_top());
+        let answers = self.blocks.iter().enumerate().filter(|(_, block)| matches!(block.cell, Cell::Answer { .. }));
+        let mut starts = answers.map(|(block, _)| Position { block, row: 0 });
+        let found = if forward { starts.find(|start| *start > from) } else { starts.rfind(|start| *start < from) };
+        match found {
+            Some(start) => self.scroll_to(start),
+            None if forward => self.follow(),
+            None => {}
+        }
+    }
+
+    /// Shows or hides the details of all cells.
+    pub fn toggle_details(&mut self) {
+        self.expanded = !self.expanded;
+        self.blocks.iter_mut().for_each(|block| block.expanded = None);
+        self.selection = None;
+    }
+
+    /// Keeps the text at the top in view when the width changes.
+    fn resize(&mut self, area: Rect) {
+        let old = std::mem::replace(&mut self.area, area).width;
+        if let Some(top) = self.top.filter(|top| old != area.width && top.block < self.blocks.len()) {
+            let text = |row: &Row| row.line.width().saturating_sub(row.gutter);
+            let before: usize = self.blocks[top.block].layout.iter().flat_map(|layout| layout.2.iter().take(top.row)).map(text).sum();
+            let mut passed = 0;
+            let row = self.rows(top.block).iter().position(|row| {
+                passed += text(row);
+                passed > before
+            });
+            self.top = Some(Position { row: row.unwrap_or(0), ..top });
+        }
+        if old != area.width {
+            self.selection = None;
+        }
+    }
+
+    pub fn draw(&mut self, buffer: &mut Buffer, area: Rect) {
+        self.resize(area);
+        let last = self.last_top();
+        self.top = self.top.filter(|top| *top < last);
+        let mut at = self.top.unwrap_or(last);
+        self.visible.clear();
+        let selected = self.selected_range();
+        for y in area.y..area.bottom() {
+            while at.block < self.blocks.len() && at.row >= self.rows(at.block).len() {
+                at = Position { block: at.block + 1, row: 0 };
+            }
+            let Some(row) = self.row(at) else { break };
+            buffer.set_style(Rect { y, height: 1, ..area }, row.line.style);
+            buffer.set_line(area.x, y, &row.line, area.width);
+            if let Some((start, end)) = selected
+                && let Some((from, to)) = columns(row, at, start, end)
+            {
+                let to = to.min(row.line.width()).min(area.width.into()) as u16;
+                let from = (from as u16).min(to);
+                let marked = Rect { x: area.x + from, y, width: to - from, height: 1 };
+                buffer.set_style(marked, Style::new().add_modifier(Modifier::REVERSED));
+            }
+            self.visible.push(at);
+            at.row += 1;
+        }
+        self.draw_sticky_prompt(buffer, area);
+    }
+
+    /// Shows the prompt that the text at the top belongs to, when it is scrolled out of view.
+    fn draw_sticky_prompt(&mut self, buffer: &mut Buffer, area: Rect) {
+        let Some(top) = self.visible.first().map(|at| at.block) else { return };
+        let prompt = self.blocks[..=top].iter().enumerate().rev().find_map(|(index, block)| match &block.cell {
+            Cell::Prompt(text) => Some((index, text)),
+            _ => None,
+        });
+        let Some((index, text)) = prompt else { return };
+        if index == top || area.height < 5 {
+            return;
+        }
+        let line = Line::from(vec![Span::styled("› ", bold().patch(dim())), Span::raw(single_line(text))]);
+        let row = Rect { height: 1, ..area };
+        buffer.set_string(area.x, area.y, " ".repeat(area.width.into()), Style::reset());
+        if let Some(tint) = theme().prompt_bg {
+            buffer.set_style(row, Style::new().bg(tint));
+        }
+        buffer.set_line(area.x, area.y, &row::truncate(&line, area.width.saturating_sub(1).into()), area.width);
+    }
+
+    // Mouse.
+
+    pub fn contains(&self, x: u16, y: u16) -> bool {
+        self.area.contains((x, y).into())
+    }
+
+    fn point(&self, x: u16, y: u16) -> Option<Point> {
+        let index = usize::from(y.saturating_sub(self.area.y));
+        let column = usize::from(x.saturating_sub(self.area.x));
+        match self.visible.get(index) {
+            Some(&at) if y >= self.area.y => Some(Point { at, column }),
+            Some(&at) => Some(Point { at, column: 0 }),
+            None => self.visible.last().map(|&at| Point { at, column: usize::MAX }),
+        }
+    }
+
+    pub fn press(&mut self, x: u16, y: u16) {
+        self.selection = None;
+        let Some(point) = self.point(x, y) else { return };
+        let count = match self.click {
+            Some((time, last, count)) if last == point && time.elapsed() < DOUBLE_CLICK => count % 3 + 1,
+            _ => 1,
+        };
+        self.click = Some((Instant::now(), point, count));
+        self.selection = match count {
+            2 => self.word_at(point),
+            3 => self.line_at(point),
+            _ => None,
+        };
+    }
+
+    pub fn drag(&mut self, x: u16, y: u16) {
+        if y < self.area.y {
+            self.scroll(-1);
+        } else if y >= self.area.bottom() {
+            self.scroll(1);
+        }
+        let (Some(head), Some((_, anchor, _))) = (self.point(x, y), self.click) else { return };
+        if head != anchor || self.selection.is_some() {
+            // The character under the pointer is part of the selection in both directions.
+            let after = |point: Point| Point { column: point.column.saturating_add(1), ..point };
+            let (anchor, head) = if head < anchor { (after(anchor), head) } else { (anchor, after(head)) };
+            self.selection = Some(Selection { anchor, head });
+        }
+    }
+
+    /// Ends a click or drag. A plain click opens or closes the details of a cell. Returns the selected text.
+    pub fn release(&mut self) -> Option<String> {
+        if self.selection.is_some() {
+            return self.selected_text().filter(|text| !text.is_empty());
+        }
+        let (_, point, _) = self.click?;
+        let block = self.blocks.get_mut(point.at.block).filter(|block| block.cell.is_expandable())?;
+        block.expanded = Some(!block.expanded.unwrap_or(self.expanded));
+        // The clicked cell stays in place.
+        self.top = self.visible.first().copied();
+        None
+    }
+
+    pub fn clear_selection(&mut self) -> bool {
+        self.selection.take().is_some()
+    }
+
+    fn selected_range(&self) -> Option<(Point, Point)> {
+        self.selection.map(|Selection { anchor, head }| (anchor.min(head), anchor.max(head)))
+    }
+
+    fn selected_text(&mut self) -> Option<String> {
+        let (start, end) = self.selected_range()?;
+        let mut text = String::new();
+        let mut at = start.at;
+        while at <= end.at && at.block < self.blocks.len() {
+            let Some(row) = self.row(at) else {
+                at = Position { block: at.block + 1, row: 0 };
+                continue;
+            };
+            if let Some((from, to)) = columns(row, at, start, end) {
+                if !text.is_empty() {
+                    match row.join {
+                        Join::Newline => {
+                            text.truncate(text.trim_end_matches(' ').len());
+                            text.push('\n');
+                        }
+                        Join::Space => text.push(' '),
+                        Join::Nothing | Join::Decoration => {}
+                    }
+                }
+                text.push_str(&row::slice(&row.line, from, to));
+            }
+            at.row += 1;
+        }
+        Some(text.trim_end().into())
+    }
+
+    fn word_at(&mut self, point: Point) -> Option<Selection> {
+        let row = self.row(point.at)?;
+        let text = row.line.to_string();
+        let is_word = |letter: &str| letter.chars().all(|c| c.is_alphanumeric() || "_-./~:@+%#=?&".contains(c));
+        let mut column = 0;
+        let mut start = 0;
+        for letter in text.graphemes(true) {
+            let next = column + row::width(letter);
+            if !is_word(letter) {
+                if column > point.column {
+                    break;
+                }
+                start = next;
+            }
+            column = next;
+        }
+        let select = |column| Point { at: point.at, column };
+        let end = if start > point.column { start } else { column };
+        (start <= point.column && end > start).then(|| Selection { anchor: select(start), head: select(end) })
+    }
+
+    /// The whole line of the source, also when it was wrapped.
+    fn line_at(&mut self, point: Point) -> Option<Selection> {
+        let rows = self.rows(point.at.block);
+        let first = (0..=point.at.row).rev().find(|&row| rows[row].join == Join::Newline)?;
+        let last = (point.at.row + 1..rows.len()).find(|&row| rows[row].join == Join::Newline).unwrap_or(rows.len()) - 1;
+        let select = |row, column| Point { at: Position { row, ..point.at }, column };
+        Some(Selection { anchor: select(first, 0), head: select(last, usize::MAX) })
+    }
+}
+
+/// The selected columns of a row, without its decoration.
+fn columns(row: &Row, at: Position, start: Point, end: Point) -> Option<(usize, usize)> {
+    if at < start.at || at > end.at || row.join == Join::Decoration {
+        return None;
+    }
+    let from = if at == start.at { start.column.max(row.gutter) } else { row.gutter };
+    let to = if at == end.at { end.column } else { usize::MAX };
+    Some((from, to.max(from)))
+}
+
+/// What the user typed. Images are named by labels in the text.
+pub fn prompt_text(content: &[Part]) -> String {
+    shorten_skill(&text_of(content)).into_owned()
+}
+
+fn event_title(what: String, name: &str) -> Line<'static> {
+    vec![Span::styled(what, bold()), Span::raw(format!(" {}", single_line(name)))].into()
+}
+
+fn code_block(output: &str) -> String {
+    if output.trim().is_empty() { String::new() } else { format!("````\n{}\n````", output.trim_end()) }
+}
+
+fn update_cell(update: &Update) -> Cell {
+    let failed = update.error.is_some() || (update.kind == "process" && update.exit_code != Some(0));
+    let text = update.label.as_deref().or(update.command.as_deref()).or(update.instruction.as_deref()).unwrap_or_default();
+    Cell::Event {
+        icon: if failed { Icon::Failed } else { Icon::Done },
+        title: event_title(format!("{} {}", update.id, update.event.replace('_', " ")), text),
+        details: code_block(&update.output),
+    }
+}
+
+fn subagent_cell(result: &SubagentResult) -> Cell {
+    let mut title = event_title(format!("subagent {}", result.status.name()), &result.title);
+    title.push_span(Span::styled(format!(" · {}", format_duration(Duration::from_millis(result.duration_ms))), dim()));
+    Cell::Event { icon: status_icon(result.status), title, details: result.answer.clone() }
+}
+
+pub fn status_icon(status: Status) -> Icon {
+    match status {
+        Status::Queued => Icon::Waiting,
+        Status::Running => Icon::Running,
+        Status::Completed => Icon::Done,
+        Status::Rejected | Status::Failed => Icon::Failed,
+        Status::Incomplete | Status::Stopped => Icon::Stopped,
+    }
+}

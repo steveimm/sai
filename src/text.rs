@@ -30,6 +30,12 @@ pub fn format_duration(duration: Duration) -> String {
     }
 }
 
+/// How often something happens. Without the seconds or minutes when they are zero.
+pub fn format_interval(duration: Duration) -> String {
+    let text = format_duration(duration);
+    text.strip_suffix(" 0s").or(text.strip_suffix(" 0m")).unwrap_or(&text).into()
+}
+
 /// Durations of tool calls, where tenths of a second matter.
 pub fn format_seconds(duration: Duration) -> String {
     if duration.as_secs() < 60 { format!("{:.1}s", duration.as_secs_f64()) } else { format_duration(duration) }
@@ -83,7 +89,7 @@ pub fn expand_env(text: &str) -> String {
 
 /// Resolves a path the model or the user wrote against the working directory.
 pub fn resolve(path: &str, cwd: &Path) -> PathBuf {
-    cwd.join(expand_home(path))
+    cwd.join(expand_home(path)).components().collect()
 }
 
 /// Shortens the home directory to `~` for display.

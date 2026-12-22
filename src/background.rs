@@ -181,7 +181,6 @@ pub struct JobView {
     pub elapsed: Duration,
     pub exit_code: Option<i32>,
     pub error: Option<String>,
-    pub finished: Option<DateTime<Local>>,
     pub output: String,
     /// Whether `output` is only the end of what the command printed.
     pub output_cut: bool,
@@ -203,7 +202,6 @@ impl Job {
             elapsed: (state.finished.unwrap_or_else(Local::now) - self.started).to_std().unwrap_or_default(),
             exit_code: state.exit_code,
             error: state.error.clone(),
-            finished: state.finished,
             output,
             output_cut,
             lines: state.log.lines,

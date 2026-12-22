@@ -1,0 +1,768 @@
+use std::process::Command as Process;
+use std::time::SystemTime;
+
+use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Local};
+use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+
+use crate::agent::Choice;
+use crate::background::{Status, WatchMode};
+use crate::config::{Config, Mode, State};
+use crate::mcp;
+use crate::message::Message;
+use crate::session::{self, Entry, Session};
+use crate::subagent::Subagent;
+use crate::text::{display_path, format_duration, format_interval, format_tokens, head_str, plain, plural, resolve};
+use crate::tui::app::{App, Focus, PIN_WIDTH, View};
+use crate::tui::cell::{Cell, Icon};
+use crate::tui::complete::{Command, unquote};
+use crate::tui::composer::Input as Draft;
+use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, title};
+use crate::tui::theme::{ALT, bold, dim, hint, hints};
+use crate::tui::transcript::{Transcript, prompt_text, status_icon};
+use crate::{prompt, start};
+
+const PAGER_ROWS: u16 = 24;
+/// The classifier entry that means the model of the session.
+const SESSION_MODEL: &str = "";
+
+/// Name, description and whether an argument is required.
+const COMMANDS: [(&str, &str, bool); 14] = [
+    ("agents", "view subagents", false),
+    ("bg", "view and stop background tasks", false),
+    ("cd", "change the working directory", true),
+    ("compact", "summarize the conversation to free context", false),
+    ("copy", "copy the last answer", false),
+    ("help", "show keys and commands", false),
+    ("mcp", "show MCP servers", false),
+    ("model", "choose the model", false),
+    ("new", "start a new session", false),
+    ("permissions", "choose which tool calls need approval", false),
+    ("pin", "keep a message in view", false),
+    ("quit", "quit sai", false),
+    ("resume", "continue another session", false),
+    ("thinking", "choose the thinking level", false),
+];
+
+pub enum Dialog {
+    List { kind: Kind, title: &'static str, list: List },
+    Text { title: String, pager: Pager, task: Option<String> },
+    Confirm { title: String, lines: Vec<Line<'static>>, then: Next },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Agents,
+    Classifier,
+    Models,
+    Permissions,
+    Pins,
+    Servers,
+    Sessions { all: bool },
+    Tasks,
+    Thinking,
+}
+
+/// What happens once the user accepts that background work ends.
+pub enum Next {
+    New,
+    Open(std::path::PathBuf),
+    Quit,
+}
+
+fn ago(time: SystemTime) -> String {
+    let seconds = time.elapsed().unwrap_or_default().as_secs();
+    match seconds {
+        0..60 => "just now".into(),
+        60..3600 => format!("{}m ago", seconds / 60),
+        3600..86_400 => format!("{}h ago", seconds / 3600),
+        86_400..2_592_000 => format!("{}d ago", seconds / 86_400),
+        _ => DateTime::<Local>::from(time).format("%Y-%m-%d").to_string(),
+    }
+}
+
+impl App {
+    /// Runs a built-in command. Returns whether there is one with this name.
+    pub fn command(&mut self, name: &str, argument: &str) -> bool {
+        match name {
+            "agents" => self.open_agents(),
+            "bg" => self.open_tasks(),
+            "cd" => self.change_dir(argument).unwrap_or_else(|error| self.notify(format!("{error:#}"))),
+            "compact" => self.agent.request_compaction(argument.into()),
+            "copy" => match self.agent.last_answer() {
+                Some(answer) => self.copy(&answer),
+                None => self.notify("There is no answer to copy yet."),
+            },
+            "help" => self.open_help(),
+            "mcp" => self.open_list(Kind::Servers, "MCP servers", List::new(self.servers(), "No MCP servers are configured.")),
+            "model" if argument.is_empty() => self.open_models(),
+            "model" => self.set_model(argument),
+            "new" => self.leave(Next::New),
+            "permissions" => match Mode::ALL.into_iter().find(|mode| mode.name() == argument) {
+                Some(mode) => self.set_mode(mode),
+                None => self.open_list(Kind::Permissions, "Permissions", List::new(self.modes(), "").select(self.mode().name())),
+            },
+            "pin" => self.open_pins(),
+            "quit" => self.quit(),
+            "resume" => self.open_sessions(false),
+            "thinking" if argument.is_empty() => {
+                let level = self.agent.choice().map(|choice| choice.level).unwrap_or_default();
+                self.open_list(Kind::Thinking, "Thinking", List::new(self.levels(), "No model is selected.").select(&level));
+            }
+            "thinking" => self.set_level(argument),
+            _ => return false,
+        }
+        true
+    }
+
+    fn open_list(&mut self, kind: Kind, title: &'static str, list: List) {
+        self.dialog = Some(Dialog::List { kind, title, list });
+    }
+
+    // Model and thinking level.
+
+    fn save(&mut self, change: impl FnOnce(&mut State)) {
+        let state = State::update(change);
+        match state {
+            Ok(state) => *self.shared.state.write().unwrap() = state,
+            Err(error) => self.notify(format!("The choice is not saved. {error:#}")),
+        }
+    }
+
+    pub fn open_models(&mut self) {
+        let current = self.agent.choice().map(|choice| choice.model.name()).unwrap_or_default();
+        let list = List::new(self.models(&current), "No model is available.").filterable().select(&current);
+        self.open_list(Kind::Models, "Model", list);
+    }
+
+    fn models(&self, current: &str) -> Vec<Item> {
+        let models = self.shared.models.read().unwrap();
+        let item = |model: &std::sync::Arc<crate::config::Model>| {
+            let name = model.name();
+            let window = format!("{} context", format_tokens(model.config.context_window));
+            Item::new(&name, &name, window).current(name == current)
+        };
+        models.iter().map(item).collect()
+    }
+
+    fn set_model(&mut self, name: &str) {
+        let Some(model) = self.shared.find_model(name) else {
+            return self.notify(format!("There is no model named {name}."));
+        };
+        let level = start::default_level(&self.shared, &self.shared.state.read().unwrap(), &model);
+        self.agent.set_choice(Choice { model, level });
+        self.notify(format!("Model: {name}"));
+        let name = name.to_string();
+        self.save(|state| state.model = Some(name));
+    }
+
+    fn levels(&self) -> Vec<Item> {
+        let Some(Choice { model, level }) = self.agent.choice() else { return Vec::new() };
+        model.config.thinking.levels().into_iter().map(|name| Item::new(name, name, "").current(name == level)).collect()
+    }
+
+    fn set_level(&mut self, level: &str) {
+        let Some(mut choice) = self.agent.choice() else { return self.notify("No model is selected.") };
+        if !choice.model.config.thinking.levels().contains(&level) {
+            return self.notify(format!("{} has no thinking level {level}.", choice.model.name()));
+        }
+        choice.level = level.into();
+        let name = choice.model.name();
+        self.agent.set_choice(choice);
+        self.notify(format!("Thinking: {level}"));
+        let level = level.to_string();
+        self.save(|state| drop(state.thinking.insert(name, level)));
+    }
+
+    pub fn cycle_thinking(&mut self) {
+        let Some(choice) = self.agent.choice() else { return };
+        let levels = choice.model.config.thinking.levels();
+        let index = levels.iter().position(|level| *level == choice.level).map_or(0, |index| (index + 1) % levels.len());
+        match levels.get(index) {
+            Some(level) if levels.len() > 1 => self.set_level(level),
+            _ => self.notify(format!("{} has one thinking level.", choice.model.name())),
+        }
+    }
+
+    // Permissions.
+
+    fn mode(&self) -> Mode {
+        self.shared.state.read().unwrap().permissions
+    }
+
+    fn modes(&self) -> Vec<Item> {
+        let current = self.mode();
+        let mut items: Vec<Item> =
+            Mode::ALL.iter().map(|mode| Item::new(mode.name(), mode.name(), mode.describe()).current(*mode == current)).collect();
+        let classifier = self.shared.state.read().unwrap().classifier.clone();
+        items.push(Item::new("classifier", "auto mode classifier", classifier.as_deref().unwrap_or("session model")));
+        items
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        self.save(|state| state.permissions = mode);
+        // The choice also counts for this process when it cannot be saved.
+        self.shared.state.write().unwrap().permissions = mode;
+        self.notify(format!("Permissions: {}", mode.name()));
+    }
+
+    fn open_classifier(&mut self) {
+        let current = self.shared.state.read().unwrap().classifier.clone().unwrap_or_default();
+        let mut items = self.models(&current);
+        items.insert(0, Item::new(SESSION_MODEL, "session model", "").current(current.is_empty()));
+        self.open_list(Kind::Classifier, "Auto mode classifier", List::new(items, "").filterable().select(&current));
+    }
+
+    // Sessions and folders.
+
+    pub fn open_sessions(&mut self, all: bool) {
+        let cwd = self.agent.cwd();
+        let sessions = session::list((!all).then_some(cwd.as_path())).into_iter().filter(|session| session.id != self.agent.id);
+        let item = |session: session::Info| {
+            let place = if all { format!(" · {}", display_path(&session.cwd)) } else { String::new() };
+            Item::new(session.path.to_string_lossy(), session.title, format!("{}{place}", ago(session.modified)))
+        };
+        let empty = if all { "There are no other sessions." } else { "There are no other sessions in this folder." };
+        self.open_list(Kind::Sessions { all }, "Resume a session", List::new(sessions.map(item).collect(), empty).filterable());
+    }
+
+    /// Asks first when background work would end.
+    fn leave(&mut self, next: Next) {
+        if !matches!(next, Next::Quit) && self.agent.is_running() {
+            return self.notify("The agent is working. Press esc to interrupt it first.");
+        }
+        let tasks = self.agent.task_labels();
+        if tasks.is_empty() {
+            return self.proceed(next);
+        }
+        let what = plural(tasks.len(), "background task ends", "background tasks end");
+        let lines = tasks.into_iter().take(8).map(Line::raw).collect();
+        self.dialog = Some(Dialog::Confirm { title: format!("{what} with this session"), lines, then: next });
+    }
+
+    fn proceed(&mut self, next: Next) {
+        match next {
+            Next::New => self.switch(Session::new(&self.agent.cwd())),
+            Next::Open(path) => match start::resume(&path, &self.agent.cwd()) {
+                Ok(session) => self.switch(session),
+                Err(error) => self.notify(format!("{error:#}")),
+            },
+            Next::Quit => self.exit = Some(0),
+        }
+    }
+
+    pub fn quit(&mut self) {
+        self.leave(Next::Quit);
+    }
+
+    fn change_dir(&mut self, argument: &str) -> Result<()> {
+        if argument.is_empty() {
+            self.notify(display_path(&self.agent.cwd()));
+            return Ok(());
+        }
+        if self.agent.is_running() || !self.agent.queue().messages.is_empty() {
+            bail!("The agent is working. Press esc to interrupt it first.");
+        }
+        let (_, path) = unquote(argument);
+        let path = resolve(path, &self.agent.cwd()).canonicalize().with_context(|| format!("Cannot open {path}"))?;
+        std::fs::read_dir(&path).with_context(|| format!("Cannot open {}", display_path(&path)))?;
+        self.agent.change_dir(&path);
+        self.enter_folder();
+        self.notify(format!("Working directory: {}", display_path(&path)));
+        Ok(())
+    }
+
+    /// Loads what depends on the working directory.
+    pub fn enter_folder(&mut self) {
+        let cwd = self.agent.cwd();
+        self.skills = prompt::skills(&self.shared.config, &cwd);
+        let builtin = COMMANDS.map(|(name, description, takes_argument)| Command {
+            name: name.into(),
+            description: description.into(),
+            takes_argument,
+        });
+        let is_free = |skill: &&prompt::Skill| COMMANDS.iter().all(|(name, ..)| *name != skill.name);
+        let skills = self.skills.iter().filter(is_free).map(|skill| Command {
+            name: skill.name.clone(),
+            description: skill.description.clone(),
+            takes_argument: false,
+        });
+        self.composer.set_commands(builtin.into_iter().chain(skills).collect());
+        self.composer.set_cwd(cwd);
+    }
+
+    /// What a new session starts with.
+    pub fn header(&self) -> Vec<Line<'static>> {
+        let cwd = self.agent.cwd();
+        let mut facts: Vec<String> = prompt::context_files(&cwd).iter().map(|(path, _)| display_path(path)).collect();
+        if !self.skills.is_empty() {
+            facts.push(plural(self.skills.len(), "skill", "skills"));
+        }
+        let servers = self.shared.config.mcp.values().filter(|server| !server.disabled).count();
+        if servers > 0 {
+            facts.push(plural(servers, "MCP server", "MCP servers"));
+        }
+        let name = vec![Span::styled("sai", bold()), Span::styled(format!(" {}", env!("CARGO_PKG_VERSION")), dim())];
+        let mut lines = vec![name.into(), Line::styled(display_path(&cwd), dim())];
+        lines.extend(facts.into_iter().map(|fact| Line::styled(fact, dim())));
+        let [key, action] = hint("/help", "show keys and commands");
+        lines.extend([Line::default(), vec![key, action].into()]);
+        lines
+    }
+
+    // Pinned message.
+
+    fn open_pins(&mut self) {
+        let pinned = self.pin.as_ref().map(|(index, _)| index.to_string()).unwrap_or_default();
+        let list = List::new(self.pins(), "There are no messages yet.").select(&pinned);
+        self.open_list(Kind::Pins, "Pin a message", list);
+    }
+
+    fn pins(&self) -> Vec<Item> {
+        let pinned = self.pin.as_ref().map(|(index, _)| *index);
+        let session = self.agent.session();
+        let item = |(index, entry): (usize, &Entry)| {
+            let (author, text) = message_text(entry)?;
+            let label = format!("{author}: {}", head_str(text.trim(), 300));
+            Some(Item::new(index.to_string(), label, "").current(Some(index) == pinned))
+        };
+        session.entries().iter().enumerate().rev().filter_map(item).collect()
+    }
+
+    /// Shows the message of a session entry in the pinned pane.
+    pub fn set_pin(&mut self, index: Option<usize>) {
+        self.pin = index.and_then(|index| {
+            let (author, text) = message_text(self.agent.session().entries().get(index)?)?;
+            let cell = if author == "You" { Cell::Prompt(text) } else { Cell::answer(text) };
+            Some((index, Transcript::of_cell(cell)))
+        });
+    }
+
+    pub fn unpin(&mut self) {
+        self.set_pin(None);
+        self.agent.push(Entry::Pin { entry: None });
+    }
+
+    fn pin(&mut self, index: usize) {
+        self.set_pin(Some(index));
+        self.agent.push(Entry::Pin { entry: Some(index) });
+        if crossterm::terminal::size().is_ok_and(|(width, _)| width < PIN_WIDTH) {
+            self.notify(format!("The pinned message shows in windows of at least {PIN_WIDTH} columns."));
+        }
+    }
+
+    // Subagents.
+
+    pub fn agent_item(&self, child: &Subagent) -> Item {
+        let progress = child.progress();
+        let mut detail = progress.status.name().to_string();
+        if progress.started.is_some() {
+            detail.push_str(&format!(" {}", format_duration(progress.elapsed())));
+        }
+        let tokens = child.agent.generated.load(std::sync::atomic::Ordering::Relaxed);
+        if tokens > 0 {
+            detail.push_str(&format!(" · {} tokens", format_tokens(tokens)));
+        }
+        Item::new(child.id(), &child.title, detail).icon(status_icon(progress.status))
+    }
+
+    fn agents(&self) -> Vec<Item> {
+        let live = self.agent.subagents.list();
+        let folder = self.agent.session().folder();
+        let id = |path: &std::path::PathBuf| path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let saved = session::subagents(&folder).into_iter().filter(|path| !live.iter().any(|child| child.id() == id(path)));
+        let saved = saved.filter_map(|path| {
+            let session = Session::read(&path).ok()?;
+            Some(Item::new(id(&path), session.title().unwrap_or("(no title)"), "earlier"))
+        });
+        saved.chain(live.iter().map(|child| self.agent_item(child))).collect()
+    }
+
+    fn open_agents(&mut self) {
+        self.open_list(Kind::Agents, "Subagents", List::new(self.agents(), "This session has no subagents."));
+    }
+
+    fn view_agent(&mut self, item: &Item) {
+        if !self.agent.subagents.list().iter().any(|child| child.id() == item.id) {
+            let path = self.agent.session().folder().join(format!("{}.jsonl", item.id));
+            match Session::read(&path) {
+                Ok(session) => {
+                    self.earlier.insert(item.id.clone(), item.label.clone());
+                    self.views.insert(item.id.clone(), View::new(Transcript::load(session.entries())));
+                }
+                Err(error) => return self.notify(format!("{error:#}")),
+            }
+        }
+        self.view(&item.id);
+    }
+
+    pub fn stop_agent(&mut self, id: &str) {
+        if let Some(child) = self.agent.subagents.active().into_iter().find(|child| child.id() == id) {
+            child.stop(&self.agent);
+        }
+    }
+
+    // Background tasks.
+
+    fn tasks(&self) -> Vec<Item> {
+        let mut items = Vec::new();
+        for job in self.agent.background.jobs() {
+            let view = job.view();
+            let icon = match view.status {
+                Status::Running => Icon::Running,
+                Status::Completed => Icon::Done,
+                Status::Failed => Icon::Failed,
+                Status::Stopped => Icon::Stopped,
+            };
+            let detail = format!("{} · {} {}", job.id, view.status.name(), format_duration(view.elapsed));
+            items.push(Item::new(&job.id, job.label(), detail).icon(icon));
+        }
+        for watcher in self.agent.background.watchers() {
+            let detail = format!("{} · {} every {}", watcher.id, watcher.mode.name(), format_interval(watcher.interval));
+            items.push(Item::new(&watcher.id, watcher.label(), detail).icon(Icon::Running));
+        }
+        items
+    }
+
+    pub fn open_tasks(&mut self) {
+        self.open_list(Kind::Tasks, "Background tasks", List::new(self.tasks(), "There are no background tasks."));
+    }
+
+    fn task_details(&self, id: &str) -> Option<Vec<Line<'static>>> {
+        let field = |name: &str, value: String| Line::from(vec![Span::styled(format!("{name} "), dim()), Span::raw(plain(&value))]);
+        let mut lines = Vec::new();
+        let (spec, error, output, log) = if let Some(job) = self.agent.background.jobs().into_iter().find(|job| job.id == id) {
+            let view = job.view();
+            let code = view.exit_code.map(|code| format!(", exit code {code}")).unwrap_or_default();
+            lines.push(field("Status", format!("{} {}{code}", view.status.name(), format_duration(view.elapsed))));
+            lines.push(field("Command", job.spec.command.clone()));
+            (job.spec.clone(), view.error, view.output, view.log_path)
+        } else {
+            let watcher = self.agent.background.watchers().into_iter().find(|watcher| watcher.id == id)?;
+            let view = watcher.view();
+            lines.push(field("Mode", format!("{} every {}", watcher.mode.name(), format_interval(watcher.interval))));
+            if watcher.mode != WatchMode::Interval {
+                lines.push(field("Command", watcher.spec.command.clone()));
+            }
+            if let Some(time) = view.last_check {
+                let code = view.exit_code.map(|code| format!(", exit code {code}")).unwrap_or_default();
+                lines.push(field("Last check", format!("{}{code}", time.format("%-I:%M:%S %p"))));
+            }
+            (watcher.spec.clone(), view.error, view.output, view.log_path)
+        };
+        lines.extend(spec.instruction.map(|text| field("Instruction", text)));
+        lines.push(field("Folder", display_path(&spec.cwd)));
+        lines.push(field("Log", display_path(&log)));
+        lines.extend(error.map(|text| field("Error", text)));
+        let output = plain(&output);
+        if !output.trim().is_empty() {
+            lines.push(Line::default());
+            lines.extend(output.trim_end().lines().map(|line| Line::raw(line.to_string())));
+        }
+        Some(lines)
+    }
+
+    /// Stops a task for the user and tells the model, without starting a run.
+    fn stop_task(&mut self, id: &str) {
+        let background = self.agent.background.clone();
+        let agent = self.agent.clone();
+        let label = self.tasks().into_iter().find(|item| item.id == id).map(|item| item.label).unwrap_or_default();
+        let text = format!("The user stopped the background task {id}: {label}");
+        if let Some(job) = background.running_jobs().into_iter().find(|job| job.id == id) {
+            tokio::spawn(async move {
+                if background.stop_process(&job.id).await.is_ok() {
+                    agent.note(Message::Note { text });
+                }
+            });
+        } else if background.watchers().iter().any(|watcher| watcher.id == id) && background.delete_watcher(id).is_ok() {
+            agent.note(Message::Note { text });
+        }
+    }
+
+    fn servers(&self) -> Vec<Item> {
+        let item = |server: mcp::ServerInfo| {
+            let (icon, detail) = match server.status {
+                mcp::Status::Connecting => (Icon::Waiting, "connecting".into()),
+                mcp::Status::Connected => (Icon::Done, plural(server.tools, "tool", "tools")),
+                mcp::Status::Failed(error) => (Icon::Failed, error),
+                mcp::Status::Disabled => (Icon::Stopped, "disabled".into()),
+            };
+            Item::new(&server.name, &server.name, detail).icon(icon)
+        };
+        self.shared.mcp.servers().into_iter().map(item).collect()
+    }
+
+    fn open_help(&mut self) {
+        let (send, edit, background) = (format!("{ALT}+s"), format!("{ALT}+↑"), format!("{ALT}+b"));
+        let answers = format!("ctrl+{ALT}+↑/↓");
+        let keys = [
+            ("enter", "send, or queue while the agent works"),
+            ("shift+enter", "add a line, also ctrl+j"),
+            ("esc", "interrupt, or go back"),
+            ("ctrl+c", "clear the input, twice to quit"),
+            ("tab", "switch queued messages between steering and follow-up"),
+            (send.as_str(), "interrupt and send queued messages now"),
+            (edit.as_str(), "edit queued messages"),
+            (background.as_str(), "send the running command to the background"),
+            ("↓", "select a subagent or the background tasks"),
+            ("shift+tab", "change the thinking level"),
+            ("ctrl+l", "choose the model"),
+            ("ctrl+o", "show or hide details"),
+            ("ctrl+g", "edit the input in $EDITOR"),
+            ("ctrl+v", "paste an image"),
+            ("pgup/pgdn", "scroll"),
+            (answers.as_str(), "previous or next answer"),
+            ("@", "complete a file"),
+            ("!", "run a command and show its output to the model"),
+        ];
+        let mut lines: Vec<Line> = keys.iter().map(|(key, action)| Line::from(hint(key, action).to_vec())).collect();
+        lines.push(Line::default());
+        lines.extend(COMMANDS.iter().map(|(name, description, _)| Line::from(hint(&format!("/{name}"), description).to_vec())));
+        lines.push(Line::default());
+        lines.push(Line::styled(format!("Config: {}", display_path(&Config::path())), dim()));
+        self.dialog = Some(Dialog::Text { title: "Help".into(), pager: Pager::new(lines), task: None });
+    }
+
+    // Dialogs.
+
+    pub fn dialog_key(&mut self, key: KeyEvent) {
+        let Some(mut dialog) = self.dialog.take() else { return };
+        let is_x = key.code == KeyCode::Char('x') && key.modifiers.is_empty();
+        match &mut dialog {
+            Dialog::List { kind, list, .. } => match key.code {
+                KeyCode::Esc => {
+                    if *kind == Kind::Classifier {
+                        self.command("permissions", "");
+                    }
+                    return;
+                }
+                KeyCode::Enter => {
+                    let Some(item) = list.selected().cloned() else { return self.dialog = Some(dialog) };
+                    return self.choose(*kind, item);
+                }
+                KeyCode::Tab => {
+                    if let Kind::Sessions { all } = *kind {
+                        return self.open_sessions(!all);
+                    }
+                }
+                KeyCode::Char('p') if *kind == Kind::Pins => {
+                    if let Some(index) = list.selected().and_then(|item| item.id.parse().ok()) {
+                        self.pin(index);
+                    }
+                }
+                _ if is_x && matches!(kind, Kind::Pins | Kind::Tasks | Kind::Agents) => {
+                    if let Some(item) = list.selected() {
+                        self.remove(*kind, &item.id.clone());
+                    }
+                }
+                _ => drop(list.key(key)),
+            },
+            Dialog::Text { pager, task, .. } => match key.code {
+                KeyCode::Esc => {
+                    if let Some(task) = task {
+                        self.open_list(
+                            Kind::Tasks,
+                            "Background tasks",
+                            List::new(self.tasks(), "There are no background tasks.").select(task),
+                        );
+                    }
+                    return;
+                }
+                _ if is_x => {
+                    if let Some(task) = task {
+                        self.stop_task(task);
+                    }
+                }
+                code => drop(pager.key(code)),
+            },
+            Dialog::Confirm { .. } => match key.code {
+                KeyCode::Enter => {
+                    if let Dialog::Confirm { then, .. } = dialog {
+                        self.proceed(then);
+                    }
+                    return;
+                }
+                KeyCode::Esc => return,
+                _ => {}
+            },
+        }
+        self.dialog = Some(dialog);
+    }
+
+    /// Enter on an item of a list.
+    fn choose(&mut self, kind: Kind, item: Item) {
+        match kind {
+            Kind::Agents => self.view_agent(&item),
+            Kind::Models => self.set_model(&item.id),
+            Kind::Classifier => {
+                self.save(|state| state.classifier = Some(item.id.clone()).filter(|id| id != SESSION_MODEL));
+                self.command("permissions", "");
+            }
+            Kind::Permissions if item.id == "classifier" => self.open_classifier(),
+            Kind::Permissions => drop(self.command("permissions", &item.id)),
+            Kind::Pins => {
+                if let Ok(index) = item.id.parse() {
+                    self.pin(index);
+                }
+            }
+            Kind::Servers => {
+                let lines = vec![Line::raw(plain(&item.detail))];
+                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), task: None });
+            }
+            Kind::Sessions { .. } => self.leave(Next::Open(item.id.into())),
+            Kind::Tasks => {
+                let lines = self.task_details(&item.id).unwrap_or_default();
+                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), task: Some(item.id) });
+            }
+            Kind::Thinking => self.set_level(&item.id),
+        }
+    }
+
+    /// `x` on an item of a list.
+    fn remove(&mut self, kind: Kind, id: &str) {
+        match kind {
+            Kind::Pins if self.pin.as_ref().is_some_and(|(index, _)| index.to_string() == id) => self.unpin(),
+            Kind::Tasks => self.stop_task(id),
+            Kind::Agents => self.stop_agent(id),
+            _ => {}
+        }
+    }
+
+    /// Updates lists and details that change while they are open.
+    pub fn refresh_dialog(&mut self) {
+        let Some(mut dialog) = self.dialog.take() else { return };
+        match &mut dialog {
+            Dialog::List { kind, list, .. } => match kind {
+                Kind::Agents => list.set_items(self.agents()),
+                Kind::Models => {
+                    let current = self.agent.choice().map(|choice| choice.model.name()).unwrap_or_default();
+                    list.set_items(self.models(&current));
+                }
+                Kind::Pins => list.set_items(self.pins()),
+                Kind::Servers => list.set_items(self.servers()),
+                Kind::Tasks => list.set_items(self.tasks()),
+                Kind::Classifier | Kind::Permissions | Kind::Sessions { .. } | Kind::Thinking => {}
+            },
+            Dialog::Text { pager, task: Some(task), .. } => {
+                // The details stay when the task is gone.
+                if let Some(lines) = self.task_details(task) {
+                    pager.lines = lines;
+                }
+            }
+            Dialog::Text { .. } | Dialog::Confirm { .. } => {}
+        }
+        self.dialog = Some(dialog);
+    }
+
+    pub fn dialog_height(&self, width: u16) -> u16 {
+        match &self.dialog {
+            Some(Dialog::List { list, .. }) => list.rows() + frame_rows(1),
+            Some(Dialog::Text { pager, .. }) => {
+                let rows = pager.rows(width.saturating_sub(4).into());
+                u16::try_from(rows).unwrap_or(u16::MAX).min(PAGER_ROWS) + frame_rows(1)
+            }
+            Some(Dialog::Confirm { lines, .. }) => lines.len() as u16 + frame_rows(1),
+            None => 0,
+        }
+    }
+
+    pub fn draw_dialog(&mut self, frame: &mut Frame, area: Rect) {
+        let pinned = self.pin.as_ref().map(|(index, _)| index.to_string());
+        let Some(dialog) = &mut self.dialog else { return };
+        let height = usize::from(area.height.saturating_sub(frame_rows(1)));
+        match dialog {
+            Dialog::List { kind, title: name, list } => {
+                let selected = list.selected();
+                let id = selected.map(|item| item.id.as_str());
+                let is_active = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Running | Icon::Waiting)));
+                let mut keys = Vec::new();
+                if list.len() > 0 {
+                    keys.push(("↑/↓", "select"));
+                }
+                match kind {
+                    _ if id.is_none() => {}
+                    Kind::Pins if id == pinned.as_deref() => keys.push(("x", "unpin")),
+                    Kind::Pins => keys.push(("p", "pin")),
+                    Kind::Agents => keys.push(("enter", "view")),
+                    Kind::Tasks | Kind::Servers => keys.push(("enter", "details")),
+                    Kind::Sessions { .. } => keys.push(("enter", "resume")),
+                    _ => keys.push(("enter", "choose")),
+                }
+                if matches!(kind, Kind::Tasks | Kind::Agents) && is_active {
+                    keys.push(("x", "stop"));
+                }
+                if let Kind::Sessions { all } = kind {
+                    keys.push(("tab", if *all { "this folder" } else { "all folders" }));
+                }
+                keys.push(("esc", if *kind == Kind::Classifier { "back" } else { "close" }));
+                let mut heading = title(name);
+                if list.len() > usize::from(list.rows()) {
+                    heading.push_span(Span::styled(format!(" · {}", list.len()), dim()));
+                }
+                draw_frame(frame, area, heading, vec![list.lines(height)], hints(keys));
+            }
+            Dialog::Text { title: name, pager, task } => {
+                let body = pager.view(area.width.saturating_sub(4).into(), height);
+                let mut keys = Vec::new();
+                if pager.is_scrollable() {
+                    keys.push(("↑/↓", "scroll"));
+                }
+                if let Some(task) = task {
+                    let background = &self.agent.background;
+                    if background.running_jobs().iter().any(|job| job.id == *task) || background.watchers().iter().any(|w| w.id == *task) {
+                        keys.push(("x", "stop"));
+                    }
+                }
+                keys.push(("esc", if task.is_some() { "back" } else { "close" }));
+                draw_frame(frame, area, title(name), vec![body], hints(keys));
+            }
+            Dialog::Confirm { title: name, lines, .. } => {
+                draw_frame(frame, area, title(name), vec![lines.clone()], hints([("enter", "continue"), ("esc", "cancel")]));
+            }
+        }
+    }
+
+    /// Opens the draft in the user's editor.
+    pub fn edit_draft(&mut self) -> Result<()> {
+        let editor = ["VISUAL", "EDITOR"].iter().find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()));
+        let editor = editor.unwrap_or_else(|| "vi".into());
+        let draft = self.composer.take();
+        let edited = edit(&editor, &draft.text);
+        let text = edited.as_ref().map_or_else(|_| draft.text.clone(), |text| text.trim_end().to_string());
+        self.composer.set(Draft { text, images: draft.images });
+        self.focus = Focus::Input;
+        edited.map(drop)
+    }
+}
+
+/// Lets a program change a text in a private temporary file.
+fn edit(editor: &str, text: &str) -> Result<String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::env::temp_dir().join(format!("sai-{}.md", crate::text::new_id()));
+    let mut file =
+        std::fs::File::options().write(true).create_new(true).mode(0o600).open(&path).context("Cannot create a temporary file")?;
+    file.write_all(text.as_bytes())?;
+    drop(file);
+    // The variable can contain arguments, as in `code --wait`.
+    let status = Process::new("sh").args(["-c", &format!("{editor} \"$1\""), "sh"]).arg(&path).status();
+    let edited = std::fs::read_to_string(&path);
+    let _ = std::fs::remove_file(&path);
+    if !status.with_context(|| format!("Cannot start {editor}"))?.success() {
+        bail!("{editor} failed, so the input is unchanged.");
+    }
+    edited.context("Cannot read the edited text")
+}
+
+/// Author and text of messages that can be pinned.
+fn message_text(entry: &Entry) -> Option<(&'static str, String)> {
+    let (author, text) = match entry {
+        Entry::Message { message: Message::User { content } } => ("You", prompt_text(content)),
+        Entry::Message { message: Message::Assistant(message) } => ("sai", message.text.trim().to_string()),
+        _ => return None,
+    };
+    (!text.trim().is_empty()).then_some((author, text))
+}
