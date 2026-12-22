@@ -1,0 +1,22 @@
+# Changelog
+
+All notable changes to sai are listed here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- Agent for any OpenAI-compatible Chat Completions endpoint, with past reasoning sent back in the field it arrived in.
+- Full-screen interface with markdown, syntax highlighting, diffs, mouse selection, sticky prompts and a pinned message.
+- Tools: `read`, `grep`, `find`, `bash`, `edit`, `write`, `web_search`, `web_fetch`, `subagent`, `bg_process` and `bg_watch`.
+- MCP servers over stdio and HTTP as additional tools.
+- Subagents that run in the background, with their own transcripts.
+- Background commands, watchers and reminders, and `alt+b` to move a running command to the background.
+- Permission modes yolo, manual and auto, where auto asks a classifier model first.
+- Automatic compaction with an optional custom prompt, and `/compact` with a focus.
+- Sessions that can be continued with `sai -c` and `sai --resume`, and `/cd` to continue in another folder.
+- Message queue with steering, follow-up and force send.
+- Skills and `AGENTS.md` files.
+- `sai -p` to answer one prompt without the interface.
+- `sai update` and an install script.

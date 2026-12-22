@@ -1,0 +1,210 @@
+# sai
+
+A lean coding agent for the terminal.
+It works with any OpenAI-compatible endpoint, such as vLLM, SGLang, llama.cpp, LM Studio or a hosted service.
+
+- One binary, no runtime. The first frame is on screen in about 20 ms.
+- Past reasoning is sent back in the field it arrived in, and requests only grow at the end, so prefix caches stay valid.
+- Subagents, background tasks, MCP servers, web search, permissions and compaction are built in.
+- One look and one set of defaults. There are no themes and no plugins.
+
+## Install
+
+Linux and macOS, x86_64 and arm64:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/steveimm/sai/main/install.sh | sh
+```
+
+This downloads the latest release, checks its checksum and puts `sai` into `~/.local/bin`.
+Set `SAI_INSTALL_DIR` for another folder or `SAI_VERSION` for another version.
+
+While the repository is private, use the GitHub CLI to get the script:
+
+```bash
+gh api repos/steveimm/sai/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
+```
+
+To build it yourself with [Rust](https://rustup.rs) 1.91 or later and a C compiler:
+
+```bash
+cargo install --locked --git https://github.com/steveimm/sai
+```
+
+### Update
+
+```bash
+sai update
+```
+
+This installs the latest release over the running program.
+If you build from source, run the `cargo install` command again.
+[CHANGELOG.md](CHANGELOG.md) lists what changed.
+
+### Uninstall
+
+Delete the program. Delete `~/.sai` as well to remove the config and all sessions.
+
+```bash
+rm "$(command -v sai)"
+```
+
+## Set up
+
+Create `~/.sai/config.toml` with at least one provider:
+
+```toml
+[providers.local]
+base_url = "http://localhost:8000/v1"
+```
+
+sai asks the server which models it has.
+Describe a model yourself to set its context window, thinking levels, image support and request options:
+
+```toml
+model = "local/Qwen/Qwen3.6-27B"
+
+[[providers.local.models]]
+id = "Qwen/Qwen3.6-27B"
+context_window = 131072
+images = true
+thinking = ["off", "high"]
+extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_thinking = true }, temperature = 0.6 }
+```
+
+[config.example.toml](config.example.toml) shows every option, with examples for Qwen, gpt-oss and DeepSeek.
+
+### Model options
+
+| Option | Meaning |
+| --- | --- |
+| `id` | Name of the model on the server. |
+| `context_window` | Size in tokens, 128000 by default. Compaction depends on it. |
+| `max_tokens` | Limit for one response. Left out, the server decides. |
+| `images` | Whether the model accepts images. |
+| `thinking` | Supported levels, as a list or as a map from level to the value the server expects. |
+| `reasoning` | `auto` sends past reasoning back. `always` adds an empty field where a message has none. `never` leaves it out. |
+| `extra_body` | Added to every request. `$thinking` becomes `true` or `false`, `$effort` the value of the current level. |
+
+Without a placeholder in `extra_body`, the level is sent as `reasoning_effort`.
+Providers take `base_url`, `api_key` or `api_key_env`, and `headers`.
+
+## Use
+
+```bash
+sai                        # new session
+sai "fix the failing test" # new session with a prompt
+sai -c                     # continue the latest session of this folder
+sai --resume               # choose a session
+sai -p "explain main.rs"   # print the answer and exit, also reads standard input
+sai -m local/other-model   # use another model
+```
+
+### Keys
+
+| Key | Action |
+| --- | --- |
+| **enter** | Send. While the agent works, the message is queued. |
+| **shift+enter**, **ctrl+j** | Add a line. |
+| **esc** | Interrupt, close or go back. Queued messages return to the input. |
+| **ctrl+c** | Clear the input or interrupt. Twice to quit. |
+| **tab** | Switch queued messages between steering and follow-up. |
+| **alt+s** | Interrupt and send the queued messages now. |
+| **alt+↑** | Edit the queued messages. |
+| **alt+b** | Move the running command to the background. |
+| **↓** | Select a subagent or the background tasks below the input. |
+| **shift+tab** | Change the thinking level. |
+| **ctrl+l** | Choose the model. |
+| **ctrl+o** | Show or hide the details of all tool calls and thoughts. A click does this for one. |
+| **ctrl+g** | Edit the input in `$EDITOR`. |
+| **ctrl+v** | Paste an image. |
+| **pgup**, **pgdn**, wheel | Scroll. |
+| **ctrl+alt+↑**, **ctrl+alt+↓** | Go to the previous or next answer. |
+
+On macOS, **alt** is **option**.
+Selected text is copied when the mouse button is released. A double click selects a word and a triple click a line.
+Steering messages reach the model after its current tool calls, follow-ups once it is done.
+
+Type `@` to complete a file and `!` to run a command yourself. The model sees the command and its output with your next message.
+
+### Commands
+
+| Command | Action |
+| --- | --- |
+| `/model`, `/thinking` | Choose the model or the thinking level. |
+| `/permissions` | Choose which tool calls need approval. |
+| `/new`, `/resume` | Start or continue a session. |
+| `/cd <folder>` | Continue the session in another folder. |
+| `/compact [focus]` | Summarize the conversation to free context. |
+| `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
+| `/pin` | Keep a message in view on the right. |
+| `/copy` | Copy the last answer. |
+| `/mcp` | Show MCP servers and their state. |
+| `/help`, `/quit` | Show keys and commands, or quit. |
+| `/<skill>` | Use a skill. |
+
+## Permissions
+
+| Mode | Behavior |
+| --- | --- |
+| **yolo** | Runs every tool call without asking. This is the default. |
+| **manual** | Asks before every call that can change something or send data. |
+| **auto** | Asks a classifier model first and you only when it flags a call or fails. |
+
+Rejecting a call stops the run, so you can say what to do instead.
+The mode applies to all sessions and subagents. `sai -p` cannot ask, so it refuses calls that need approval.
+
+These modes are not a sandbox. An approved command can do anything that you can do.
+
+## Project instructions and skills
+
+sai reads `AGENTS.md`, or `CLAUDE.md` where there is none, from `~/.sai` and from every folder between the root and the working directory.
+Skills are folders with a `SKILL.md`, found in `skills` below `~/.sai`, `~/.agents`, `.sai` and `.agents`.
+The model reads a skill when it needs it, and `/<skill>` uses one directly.
+
+## MCP servers
+
+```toml
+[mcp.files]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
+
+[mcp.github]
+url = "https://api.githubcopilot.com/mcp/"
+headers = { Authorization = "Bearer ${GITHUB_TOKEN}" }
+tools = ["search_code", "get_file_contents"]
+```
+
+The tools of a server are named `mcp__<server>__<tool>`. Every definition takes context, so list the `tools` you need.
+Standard error of a server goes to `~/.sai/logs`.
+
+## Web access
+
+`web_search` uses the hosted MCP service of [Exa](https://exa.ai/docs), which works without a key up to its free limit.
+Set `EXA_API_KEY` to use your account.
+`web_fetch` loads public pages directly and turns them into Markdown.
+
+## Files
+
+| Path | Content |
+| --- | --- |
+| `~/.sai/config.toml` | Your config. sai never changes it. |
+| `~/.sai/state.json` | Choices made in the interface: model, thinking levels, permissions. |
+| `~/.sai/sessions` | One folder for each session, with its subagents and command logs. |
+| `~/.sai/logs` | Output of MCP servers. |
+
+Set `SAI_HOME` to use another folder than `~/.sai`.
+
+## Development
+
+See [AGENTS.md](AGENTS.md) for the structure and the rules of this repository.
+
+```bash
+cargo run
+cargo test
+cargo clippy --all-targets
+```
+
+## License
+
+MIT. Parts are adapted from other projects, see [NOTICE](NOTICE).
