@@ -14,16 +14,27 @@ lexopt = "0.3.2"
 libc = "0.2.192"
 nucleo-matcher = "0.3.1"
 pulldown-cmark = "0.13.6"
-ratatui = "0.30.2"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "http2", "gzip", "json"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 similar = "3.3.0"
-syntect = "5.3.0"
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-fancy"] }
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "process", "time", "sync", "io-util", "signal", "fs", "net"] }
 tokio-util = "0.7.20"
 toml = "1.2.3"
-two-face = "0.5.3"
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-default-fancy"] }
 unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1

@@ -1,0 +1,289 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::text::{expand_home, home};
+
+pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+pub fn sai_dir() -> PathBuf {
+    std::env::var_os("SAI_HOME").map_or_else(|| home().join(".sai"), PathBuf::from)
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// Default model as `provider/model`.
+    pub model: Option<String>,
+    /// Default thinking level.
+    pub thinking: Option<String>,
+    pub compaction: Compaction,
+    pub providers: BTreeMap<String, Provider>,
+    pub mcp: BTreeMap<String, McpServer>,
+    /// Extra folders to search for skills.
+    pub skills: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Compaction {
+    pub auto: bool,
+    /// Compact when fewer than this many tokens are left.
+    pub reserve_tokens: u64,
+    /// How much of the recent conversation stays as is.
+    pub keep_tokens: u64,
+    /// Replaces the built-in summary instructions.
+    pub prompt: Option<String>,
+}
+
+impl Default for Compaction {
+    fn default() -> Self {
+        Self { auto: true, reserve_tokens: 16_384, keep_tokens: 20_000, prompt: None }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Provider {
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub api_key_env: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// Left empty, the models come from the server's `/models` list.
+    #[serde(default)]
+    pub models: Vec<ModelConfig>,
+}
+
+impl Provider {
+    pub fn key(&self) -> Option<String> {
+        self.api_key.clone().or_else(|| std::env::var(self.api_key_env.as_ref()?).ok()).filter(|key| !key.is_empty())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelConfig {
+    pub id: String,
+    #[serde(default = "default_context_window")]
+    pub context_window: u64,
+    pub max_tokens: Option<u64>,
+    #[serde(default)]
+    pub images: bool,
+    #[serde(default)]
+    pub thinking: Thinking,
+    /// Merged into the request body. `$thinking` becomes the value of the current level.
+    #[serde(default)]
+    pub extra_body: serde_json::Map<String, Value>,
+}
+
+fn default_context_window() -> u64 {
+    128_000
+}
+
+/// Supported thinking levels, either as names or as a map from name to the value the server expects.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Thinking {
+    Names(Vec<String>),
+    Values(BTreeMap<String, String>),
+}
+
+impl Default for Thinking {
+    fn default() -> Self {
+        Self::Names(Vec::new())
+    }
+}
+
+impl Thinking {
+    pub fn levels(&self) -> Vec<&'static str> {
+        LEVELS.into_iter().filter(|level| self.supports(level)).collect()
+    }
+
+    fn supports(&self, level: &str) -> bool {
+        match self {
+            Self::Names(names) => names.iter().any(|name| name == level),
+            Self::Values(values) => values.contains_key(level),
+        }
+    }
+
+    /// The value sent to the server. A listed `off` without a value sends nothing.
+    pub fn value(&self, level: &str) -> Option<String> {
+        match self {
+            Self::Names(_) => (level != "off" && self.supports(level)).then(|| level.to_string()),
+            Self::Values(values) => values.get(level).cloned(),
+        }
+    }
+
+    /// The supported level closest to the wanted one, preferring the higher of two equally close levels.
+    pub fn nearest(&self, wanted: &str) -> Option<&'static str> {
+        let rank = |level: &str| LEVELS.iter().position(|other| *other == level).unwrap_or(4) as i32;
+        self.levels().into_iter().rev().min_by_key(|level| (rank(level) - rank(wanted)).abs())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpServer {
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    pub cwd: Option<String>,
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// Only these tools are given to the model. Empty means all of them.
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+/// A model together with the provider it belongs to.
+#[derive(Debug, Clone)]
+pub struct Model {
+    pub provider: String,
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub config: ModelConfig,
+}
+
+impl Model {
+    pub fn new(name: &str, provider: &Provider, config: ModelConfig) -> Self {
+        Self {
+            provider: name.into(),
+            base_url: provider.base_url.trim_end_matches('/').into(),
+            api_key: provider.key(),
+            headers: provider.headers.clone(),
+            config,
+        }
+    }
+
+    pub fn name(&self) -> String {
+        format!("{}/{}", self.provider, self.config.id)
+    }
+}
+
+impl Config {
+    pub fn path() -> PathBuf {
+        sai_dir().join("config.toml")
+    }
+
+    pub fn load() -> Result<Self> {
+        let path = Self::path();
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(error).with_context(|| format!("Cannot read {}", path.display())),
+        };
+        let config: Self = toml::from_str(&text).with_context(|| format!("Invalid config in {}", path.display()))?;
+        config.validate().with_context(|| format!("Invalid config in {}", path.display()))?;
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<()> {
+        for (name, server) in &self.mcp {
+            if server.command.is_some() == server.url.is_some() {
+                bail!("mcp.{name} needs either `command` or `url`.");
+            }
+        }
+        let known = |level: &str| LEVELS.contains(&level);
+        for (name, provider) in &self.providers {
+            for model in &provider.models {
+                let bad = match &model.thinking {
+                    Thinking::Names(names) => names.iter().find(|level| !known(level)),
+                    Thinking::Values(values) => values.keys().find(|level| !known(level)),
+                };
+                if let Some(level) = bad {
+                    bail!("Unknown thinking level `{level}` for {name}/{}. Use one of {}.", model.id, LEVELS.join(", "));
+                }
+            }
+        }
+        if let Some(level) = self.thinking.as_deref().filter(|level| !known(level)) {
+            bail!("Unknown thinking level `{level}`. Use one of {}.", LEVELS.join(", "));
+        }
+        Ok(())
+    }
+
+    pub fn models(&self) -> Vec<Model> {
+        let listed = |(name, provider): (&String, &Provider)| -> Vec<Model> {
+            provider.models.iter().map(|model| Model::new(name, provider, model.clone())).collect()
+        };
+        self.providers.iter().flat_map(listed).collect()
+    }
+
+    pub fn skill_dirs(&self, cwd: &Path) -> Vec<PathBuf> {
+        let mut dirs = vec![sai_dir().join("skills"), home().join(".agents/skills"), cwd.join(".sai/skills"), cwd.join(".agents/skills")];
+        dirs.extend(self.skills.iter().map(|dir| expand_home(dir)));
+        dirs
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Yolo,
+    Manual,
+    Auto,
+}
+
+impl Mode {
+    pub const ALL: [Self; 3] = [Self::Yolo, Self::Manual, Self::Auto];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Yolo => "yolo",
+            Self::Manual => "manual",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Yolo => "run every tool call without asking",
+            Self::Manual => "ask before tool calls that can change things",
+            Self::Auto => "a model approves safe calls and asks about the rest",
+        }
+    }
+}
+
+/// Choices made inside sai, kept apart from the hand-written config.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    pub model: Option<String>,
+    /// Thinking level per model.
+    pub thinking: BTreeMap<String, String>,
+    pub permissions: Mode,
+    /// Model that judges tool calls in auto mode. The session model when unset.
+    pub classifier: Option<String>,
+}
+
+impl State {
+    fn path() -> PathBuf {
+        sai_dir().join("state.json")
+    }
+
+    pub fn load() -> Self {
+        fs::read_to_string(Self::path()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    /// Applies one change on top of what other running sai processes saved.
+    pub fn update(change: impl FnOnce(&mut Self)) -> Result<Self> {
+        let mut state = Self::load();
+        change(&mut state);
+        fs::create_dir_all(sai_dir())?;
+        let temporary = Self::path().with_extension(format!("tmp-{}", std::process::id()));
+        fs::write(&temporary, serde_json::to_string_pretty(&state)?)?;
+        fs::rename(&temporary, Self::path())?;
+        Ok(state)
+    }
+}
