@@ -11,6 +11,8 @@ pub enum Join {
     Space,
     /// Wrapped inside a word.
     Nothing,
+    /// Not part of the text, such as a hint. It is never copied.
+    Decoration,
 }
 
 /// One screen row of the transcript.
@@ -25,6 +27,11 @@ pub struct Row {
 impl Row {
     pub fn new(line: impl Into<Line<'static>>) -> Self {
         Self { line: line.into(), join: Join::Newline, gutter: 0 }
+    }
+
+    /// A row that is never copied.
+    pub fn decoration(line: impl Into<Line<'static>>) -> Self {
+        Self { join: Join::Decoration, ..Self::new(line) }
     }
 
     pub fn blank() -> Self {

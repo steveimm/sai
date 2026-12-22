@@ -11,7 +11,7 @@ use crate::config::{Config, Model, State};
 use crate::llm::list_models;
 use crate::mcp::Mcp;
 use crate::prompt;
-use crate::session::{self, Session};
+use crate::session::{self, Entry, Session};
 use crate::web::Web;
 
 pub type Events = mpsc::UnboundedReceiver<(String, Event)>;
@@ -41,11 +41,20 @@ pub fn open_session(open: &Open, cwd: &Path) -> Result<Session> {
     match open {
         Open::New | Open::Choose => Ok(Session::new(cwd)),
         Open::Latest => match session::list(Some(cwd)).first() {
-            Some(info) => Session::open(&info.path),
+            Some(info) => resume(&info.path, cwd),
             None => bail!("There is no session in this folder yet."),
         },
-        Open::Id(id) => Session::open(&session::find(id)?.path),
+        Open::Id(id) => resume(&session::find(id)?.path, cwd),
     }
+}
+
+/// Opens a saved session. It continues in `cwd` when its own folder no longer exists.
+pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {
+    let mut session = Session::open(path)?;
+    if !session.cwd.is_dir() {
+        session.set_cwd(cwd)?;
+    }
+    Ok(session)
 }
 
 /// Asks the servers of providers without configured models what they offer. Returns what failed.
@@ -84,7 +93,13 @@ pub fn default_level(shared: &Shared, state: &State, model: &Model) -> String {
     model.config.thinking.nearest(wanted.map_or("medium", String::as_str)).unwrap_or("off").into()
 }
 
-pub fn agent(shared: &Arc<Shared>, session: Session, choice: Option<Choice>) -> Arc<Agent> {
+pub fn agent(shared: &Arc<Shared>, mut session: Session, choice: Option<Choice>) -> Arc<Agent> {
+    if let Some(Choice { model, level }) = &choice
+        && session.last_model() != Some((&model.name(), level))
+    {
+        // Kept for resuming. Nothing is written before the first message, so this cannot fail for a new session.
+        let _ = session.push(Entry::Model { model: model.name(), level: level.clone() });
+    }
     let system = prompt::system(&shared.config, &session.cwd, false);
     Agent::new(shared.clone(), session, system, choice, None)
 }

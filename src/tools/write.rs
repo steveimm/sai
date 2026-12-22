@@ -1,11 +1,12 @@
 use std::fs;
+use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Context, Output, tool};
-use crate::text::resolve;
+use super::{Change, Context, Output, tool};
+use crate::text::{plural, resolve};
 use crate::tui::diff::diff;
 
 /// Larger files are written without showing what changed.
@@ -29,17 +30,23 @@ pub fn definition() -> Value {
     )
 }
 
-pub fn run(args: Value, context: &Context) -> Result<Output> {
-    let args: Args = super::parse("write", args)?;
-    let path = resolve(&args.path, &context.cwd);
+pub(super) fn plan(args: Value, cwd: &Path) -> Result<Change> {
+    let Args { path: name, content } = super::parse("write", args)?;
+    let path = resolve(&name, cwd);
     let old = fs::read(&path).ok().map(|data| String::from_utf8_lossy(&data).into_owned());
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("Cannot create the folder of {}", args.path))?;
-    }
-    fs::write(&path, &args.content).with_context(|| format!("Cannot write {}", args.path))?;
-
-    let text = format!("{} {} ({} lines).", if old.is_some() { "Replaced" } else { "Created" }, args.path, args.content.lines().count());
+    let is_new = old.is_none();
     let old = old.unwrap_or_default();
-    let small = old.len() + args.content.len() <= MAX_DIFF_BYTES;
-    Ok(Output { diff: if small { diff(&old, &args.content, 3) } else { Vec::new() }, ..Output::text(text) })
+    let is_small = old.len() + content.len() <= MAX_DIFF_BYTES;
+    let diff = if is_small { diff(&old, &content, 3) } else { Vec::new() };
+    Ok(Change { name, path, content, is_new, diff })
+}
+
+pub fn run(args: Value, context: &Context) -> Result<Output> {
+    let Change { name, path, content, is_new, diff } = plan(args, &context.cwd)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("Cannot create the folder of {name}"))?;
+    }
+    fs::write(&path, &content).with_context(|| format!("Cannot write {name}"))?;
+    let verb = if is_new { "Created" } else { "Replaced" };
+    Ok(Output { diff, ..Output::text(format!("{verb} {name} ({}).", plural(content.lines().count(), "line", "lines"))) })
 }

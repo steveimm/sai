@@ -5,7 +5,7 @@ pub mod read;
 mod search;
 mod write;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
@@ -105,6 +105,28 @@ pub fn needs_approval(name: &str, arguments: &Map<String, Value>) -> bool {
         "bg_watch" => action == "create" && arguments.contains_key("command"),
         _ => true,
     }
+}
+
+/// What a call of edit or write does to a file.
+struct Change {
+    /// The path as the model wrote it.
+    name: String,
+    path: PathBuf,
+    content: String,
+    is_new: bool,
+    /// Empty for large files.
+    diff: Vec<DiffLine>,
+}
+
+/// What a file change would do, for the question to the user. Empty for other tools and for calls that will fail.
+pub fn preview(name: &str, args: Value, cwd: &Path) -> Vec<DiffLine> {
+    match name {
+        "edit" => edit::plan(args, cwd),
+        "write" => write::plan(args, cwd),
+        _ => return Vec::new(),
+    }
+    .map(|change| change.diff)
+    .unwrap_or_default()
 }
 
 /// Rough size of all tool definitions in tokens.

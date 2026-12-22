@@ -391,7 +391,8 @@ impl Composer {
         self.draft.text.is_empty()
     }
 
-    pub fn text(&self) -> String {
+    #[cfg(test)]
+    fn text(&self) -> String {
         self.draft.expand().text
     }
 

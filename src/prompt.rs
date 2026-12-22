@@ -1,9 +1,12 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use ignore::WalkBuilder;
+use regex::Regex;
 
 use crate::config::{Config, sai_dir};
 use crate::text::{display_path, single_line};
@@ -124,6 +127,16 @@ pub fn invoke_skill(skill: &Skill, request: &str) -> Result<String> {
     Ok(format!("Follow this skill. Its paths are relative to {folder}.\n\n<skill name={:?}>\n{body}\n</skill>\n\n{request}", skill.name)
         .trim()
         .into())
+}
+
+/// Shows a prompt made by `invoke_skill` the way the user typed it.
+pub fn shorten_skill(prompt: &str) -> Cow<'_, str> {
+    static SKILL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?s)\AFollow this skill\. .*?<skill name="([^"]+)">\n.*\n</skill>\s*(.*)\z"#).unwrap());
+    match SKILL.captures(prompt) {
+        Some(found) => format!("/{} {}", &found[1], &found[2]).trim_end().to_string().into(),
+        None => prompt.into(),
+    }
 }
 
 #[cfg(test)]

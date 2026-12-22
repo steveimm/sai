@@ -40,10 +40,6 @@ impl Stream {
         self.changed = true;
     }
 
-    pub fn source(&self) -> &str {
-        &self.source
-    }
-
     pub fn rows(&mut self, width: usize) -> &[Row] {
         if width != self.width {
             self.width = width;

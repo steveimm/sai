@@ -78,8 +78,14 @@ pub async fn decide(
     }
 
     let (reply, answer) = oneshot::channel();
-    let subagent = agent.session().title().map(String::from);
-    agent.emit(Event::Approval(Box::new(Approval { subagent, tool: call.name.clone(), arguments: arguments.clone(), reason, reply })));
+    agent.emit(Event::Approval(Box::new(Approval {
+        subagent: agent.session().title().map(String::from),
+        tool: call.name.clone(),
+        arguments: arguments.clone(),
+        preview: tools::preview(&call.name, Value::Object(arguments.clone()), &agent.cwd()),
+        reason,
+        reply,
+    })));
     let approved = tokio::select! {
         answer = answer => answer.ok(),
         _ = cancel.cancelled() => None,
