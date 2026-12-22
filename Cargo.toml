@@ -2,6 +2,10 @@
 name = "sai"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.91"
+description = "A lean coding agent for any OpenAI-compatible endpoint"
+license = "MIT"
+repository = "https://github.com/steveimm/sai"
 
 [dependencies]
 anyhow = "1.0.105"
@@ -31,8 +35,8 @@ unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
 
 [profile.release]
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 strip = true
 
 [profile.dev]
