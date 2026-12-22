@@ -1,0 +1,119 @@
+use std::sync::OnceLock;
+
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+
+type Rgb = (u8, u8, u8);
+
+/// Colors derived once from the terminal's own background, so sai fits light and dark terminals.
+#[derive(Debug, Clone, Copy)]
+pub struct Theme {
+    pub dark: bool,
+    pub accent: Color,
+    pub code: Color,
+    /// Background of the input box and of dialogs.
+    pub input_bg: Option<Color>,
+    /// Background of submitted prompts.
+    pub prompt_bg: Option<Color>,
+    pub added_bg: Option<Color>,
+    pub removed_bg: Option<Color>,
+}
+
+static THEME: OnceLock<Theme> = OnceLock::new();
+
+fn blend(top: Rgb, bottom: Rgb, alpha: f32) -> Color {
+    let mix = |a: u8, b: u8| (f32::from(a) * alpha + f32::from(b) * (1.0 - alpha)).round() as u8;
+    Color::Rgb(mix(top.0, bottom.0), mix(top.1, bottom.1), mix(top.2, bottom.2))
+}
+
+impl Theme {
+    pub fn new(background: Option<Rgb>, truecolor: bool) -> Self {
+        let luma = |(r, g, b): Rgb| 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
+        let dark = background.is_none_or(|color| luma(color) <= 128.0);
+        if !truecolor {
+            return Self {
+                dark,
+                accent: Color::Cyan,
+                code: Color::Cyan,
+                input_bg: None,
+                prompt_bg: None,
+                added_bg: None,
+                removed_bg: None,
+            };
+        }
+
+        let tint = |on_dark: f32, on_light: f32| {
+            background.map(|color| if dark { blend((255, 255, 255), color, on_dark) } else { blend((0, 0, 0), color, on_light) })
+        };
+        let rgb = |on_dark: Rgb, on_light: Rgb| {
+            let (r, g, b) = if dark { on_dark } else { on_light };
+            Color::Rgb(r, g, b)
+        };
+        Self {
+            dark,
+            accent: rgb((99, 168, 248), (28, 100, 200)),
+            code: rgb((137, 190, 250), (28, 100, 200)),
+            input_bg: tint(0.10, 0.05),
+            prompt_bg: tint(0.14, 0.07),
+            added_bg: Some(rgb((33, 58, 43), (218, 251, 225))),
+            removed_bg: Some(rgb((74, 34, 29), (255, 235, 233))),
+        }
+    }
+
+    pub fn install(self) {
+        let _ = THEME.set(self);
+    }
+}
+
+pub fn theme() -> &'static Theme {
+    THEME.get_or_init(|| Theme::new(None, false))
+}
+
+pub fn text() -> Style {
+    Style::new()
+}
+
+pub fn bold() -> Style {
+    Style::new().add_modifier(Modifier::BOLD)
+}
+
+/// Secondary text, hint actions, dividers and waiting items.
+pub fn dim() -> Style {
+    Style::new().add_modifier(Modifier::DIM)
+}
+
+/// Dialog titles, list cursors, running items and the viewed item.
+pub fn accent() -> Style {
+    Style::new().fg(theme().accent)
+}
+
+pub fn success() -> Style {
+    Style::new().fg(Color::Green)
+}
+
+pub fn error() -> Style {
+    Style::new().fg(Color::Red)
+}
+
+pub fn warning() -> Style {
+    Style::new().fg(Color::Yellow)
+}
+
+/// A key and what it does. The only way hints are drawn: bold key, dim action.
+pub fn hint(key: &str, action: &str) -> [Span<'static>; 2] {
+    [Span::styled(key.to_string(), bold()), Span::styled(format!(" {action}"), dim())]
+}
+
+pub fn hints<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (key, action) in pairs {
+        if !spans.is_empty() {
+            spans.push(Span::styled(" · ", dim()));
+        }
+        spans.extend(hint(key, action));
+    }
+    Line::from(spans)
+}
+
+/// `alt` is named `option` on macOS keyboards.
+pub const ALT: &str = if cfg!(target_os = "macos") { "option" } else { "alt" };
