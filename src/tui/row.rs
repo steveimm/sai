@@ -43,10 +43,10 @@ pub fn width(text: &str) -> usize {
     text.width()
 }
 
-struct Glyph<'a> {
-    text: &'a str,
-    style: Style,
-    width: usize,
+pub(super) struct Glyph<'a> {
+    pub text: &'a str,
+    pub style: Style,
+    pub width: usize,
 }
 
 fn glyphs<'a>(line: &'a Line<'_>) -> Vec<Glyph<'a>> {
@@ -58,7 +58,7 @@ fn glyphs<'a>(line: &'a Line<'_>) -> Vec<Glyph<'a>> {
     out
 }
 
-fn collect(glyphs: &[Glyph]) -> Vec<Span<'static>> {
+pub(super) fn collect(glyphs: &[Glyph]) -> Vec<Span<'static>> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     for glyph in glyphs {
         match spans.last_mut() {
@@ -93,33 +93,24 @@ pub fn wrap(line: &Line<'_>, width: usize, first: &[Span<'static>], rest: &[Span
 }
 
 /// Finds where the row starting at `start` ends, where the next one starts, and how they connect.
-fn break_at(glyphs: &[Glyph], start: usize, room: usize) -> (usize, usize, Join) {
+pub(super) fn break_at(glyphs: &[Glyph], start: usize, room: usize) -> (usize, usize, Join) {
     let mut used = 0;
     let mut last_break = None;
-    let mut index = start;
-    while index < glyphs.len() {
-        let glyph = &glyphs[index];
+    let mut blank = true;
+    for (index, glyph) in glyphs.iter().enumerate().skip(start) {
         let space = glyph.text == " ";
-        // Wide characters, as in Chinese or Japanese text, can be separated anywhere.
-        if glyph.width == 2 && index > start {
+        if space && !blank {
+            last_break = Some((index, index + 1, Join::Space));
+        } else if glyph.width == 2 && index > start {
+            // Wide characters, as in Chinese or Japanese text, can be separated anywhere.
             last_break = Some((index, index, Join::Nothing));
         }
-        if used + glyph.width > room && !space {
-            return match last_break {
-                Some(found) => found,
-                None if index == start => (index + 1, index + 1, Join::Nothing),
-                None => (index, index, Join::Nothing),
-            };
-        }
-        if space && index > start && glyphs[start..index].iter().any(|glyph| glyph.text != " ") {
-            let next = (index..glyphs.len()).find(|&i| glyphs[i].text != " ").unwrap_or(glyphs.len());
-            last_break = Some((index, next, Join::Space));
-            used += glyphs[index..next].iter().map(|glyph| glyph.width).sum::<usize>();
-            index = next;
-            continue;
+        if used + glyph.width > room {
+            let end = index.max(start + 1);
+            return last_break.unwrap_or((end, end, Join::Nothing));
         }
         used += glyph.width;
-        index += 1;
+        blank &= space;
     }
     (glyphs.len(), glyphs.len(), Join::Newline)
 }
@@ -175,6 +166,7 @@ mod tests {
             [("    inde".into(), Join::Newline), ("nted".into(), Join::Nothing), ("code".into(), Join::Space)]
         );
         assert_eq!(wrapped("", 5), [(String::new(), Join::Newline)]);
+        assert_eq!(wrapped("a     b", 4), [("a   ".into(), Join::Newline), (" b".into(), Join::Space)]);
         assert_eq!(
             wrapped("日本語テキスト", 6),
             [("日本語".into(), Join::Newline), ("テキス".into(), Join::Nothing), ("ト".into(), Join::Nothing)]

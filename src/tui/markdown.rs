@@ -1,0 +1,316 @@
+use std::ops::Range;
+
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+
+use super::highlight::Highlighter;
+use super::row::{Join, Row, width, wrap};
+use super::theme::{accent, bold, dim, theme};
+use crate::text::plain;
+
+mod stream;
+mod table;
+
+pub use stream::Stream;
+
+/// Decoration is left out when it would leave less room than this for the text.
+const MIN_ROOM: usize = 4;
+
+/// Renders GitHub flavored markdown.
+pub fn render(source: &str, max_width: usize) -> Vec<Row> {
+    let mut document = Document::new(source);
+    let mut rows = Vec::new();
+    while document.position().is_some() {
+        append(&mut rows, document.block(max_width), true);
+    }
+    rows
+}
+
+/// Adds a block, with a blank row in front when `spaced`. Blocks without rows are skipped.
+fn append(rows: &mut Vec<Row>, block: Vec<Row>, spaced: bool) {
+    if spaced && !rows.is_empty() && !block.is_empty() {
+        rows.push(Row::blank());
+    }
+    rows.extend(block);
+}
+
+fn flow(lines: &[Line<'static>], max_width: usize) -> Vec<Row> {
+    lines.iter().flat_map(|line| wrap(line, max_width, &[], &[])).collect()
+}
+
+fn room(max_width: usize, decoration: usize) -> Option<usize> {
+    max_width.checked_sub(decoration).filter(|&room| room >= MIN_ROOM)
+}
+
+/// A code block that is rendered line by line.
+#[derive(Clone)]
+struct Code {
+    highlighter: Highlighter,
+    max_width: usize,
+    gutter: Vec<Span<'static>>,
+}
+
+impl Code {
+    fn new(info: &str, max_width: usize) -> Self {
+        let language = info.split([' ', ',', '{']).next().unwrap_or_default();
+        let gutter = room(max_width, 2).map(|_| Span::raw("  ")).into_iter().collect();
+        Self { highlighter: Highlighter::new(language), max_width, gutter }
+    }
+
+    fn line(&mut self, text: &str) -> Vec<Row> {
+        wrap(&self.highlighter.line(&plain(text)), self.max_width, &self.gutter, &self.gutter)
+    }
+}
+
+/// A parsed document. The methods read the events of one element and move past it.
+struct Document<'a> {
+    events: Vec<(Event<'a>, Range<usize>)>,
+    next: usize,
+    /// Whether it has `[label]: url` lines, which change links in other blocks.
+    has_definitions: bool,
+}
+
+impl<'a> Document<'a> {
+    fn new(source: &'a str) -> Self {
+        let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+        let parser = Parser::new_ext(source, options);
+        let has_definitions = parser.reference_definitions().iter().next().is_some();
+        Self { events: parser.into_offset_iter().collect(), next: 0, has_definitions }
+    }
+
+    fn peek(&self) -> Option<&Event<'a>> {
+        self.events.get(self.next).map(|(event, _)| event)
+    }
+
+    /// Where the next element starts in the source.
+    fn position(&self) -> Option<usize> {
+        self.events.get(self.next).map(|(_, range)| range.start)
+    }
+
+    fn block(&mut self, max_width: usize) -> Vec<Row> {
+        let Some(event) = self.peek().cloned() else {
+            return Vec::new();
+        };
+        if is_inline(&event) {
+            return flow(&self.inline(Style::new()), max_width);
+        }
+
+        self.next += 1;
+        match event {
+            Event::Start(Tag::Paragraph) => {
+                let lines = self.inline(Style::new());
+                self.next += 1;
+                flow(&lines, max_width)
+            }
+            Event::Start(Tag::Heading { level, .. }) => {
+                let style = match level {
+                    HeadingLevel::H1 => bold().add_modifier(Modifier::UNDERLINED),
+                    HeadingLevel::H2 => bold(),
+                    HeadingLevel::H3 => bold().add_modifier(Modifier::ITALIC),
+                    _ => Style::new().add_modifier(Modifier::ITALIC),
+                };
+                let mut lines = self.inline(style);
+                self.next += 1;
+                lines[0].spans.insert(0, Span::styled(format!("{} ", "#".repeat(level as usize)), style));
+                flow(&lines, max_width)
+            }
+            Event::Start(Tag::BlockQuote(_)) => match room(max_width, 2) {
+                Some(room) => self.blocks(room).into_iter().map(|row| row.prefixed(Span::styled("│ ", dim()))).collect(),
+                None => self.blocks(max_width),
+            },
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let info = if let CodeBlockKind::Fenced(info) = &kind { info } else { "" };
+                let mut code = Code::new(info, max_width);
+                self.verbatim().lines().flat_map(|line| code.line(line)).collect()
+            }
+            Event::Start(Tag::HtmlBlock) => {
+                self.verbatim().trim_end().lines().flat_map(|line| wrap(&Line::from(plain(line)), max_width, &[], &[])).collect()
+            }
+            Event::Start(Tag::List(first)) => self.list(first, max_width),
+            Event::Start(Tag::Table(alignments)) => {
+                let head = self.cells(bold());
+                let mut body = Vec::new();
+                while matches!(self.peek(), Some(Event::Start(Tag::TableRow))) {
+                    body.push(self.cells(Style::new()));
+                }
+                self.next += 1;
+                table::Table { alignments, head, body }.render(max_width)
+            }
+            Event::Rule => vec![Row::new(Span::styled("─".repeat(max_width), dim()))],
+            _ => Vec::new(),
+        }
+    }
+
+    /// All blocks up to the end of the element they are in.
+    fn blocks(&mut self, max_width: usize) -> Vec<Row> {
+        let mut rows = Vec::new();
+        while !matches!(self.peek(), None | Some(Event::End(_))) {
+            append(&mut rows, self.block(max_width), true);
+        }
+        self.next += 1;
+        rows
+    }
+
+    fn verbatim(&mut self) -> String {
+        let mut text = String::new();
+        while let Some((event, _)) = self.events.get(self.next) {
+            self.next += 1;
+            match event {
+                Event::Text(part) | Event::Html(part) => text.push_str(part),
+                _ => break,
+            }
+        }
+        text
+    }
+
+    fn list(&mut self, first: Option<u64>, max_width: usize) -> Vec<Row> {
+        let loose = self.is_loose();
+        let mut number = first;
+        let mut rows = Vec::new();
+        while matches!(self.peek(), Some(Event::Start(Tag::Item))) {
+            self.next += 1;
+            append(&mut rows, self.item(number, loose, max_width), loose);
+            number = number.map(|number| number + 1);
+        }
+        self.next += 1;
+        rows
+    }
+
+    /// Whether the list that just started has blank lines between its items, which the parser marks by paragraphs.
+    fn is_loose(&self) -> bool {
+        let mut depth = 0;
+        for (event, _) in &self.events[self.next..] {
+            match event {
+                Event::Start(Tag::Paragraph) if depth == 1 => return true,
+                Event::Start(_) => depth += 1,
+                Event::End(_) if depth == 0 => return false,
+                Event::End(_) => depth -= 1,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn item(&mut self, number: Option<u64>, loose: bool, max_width: usize) -> Vec<Row> {
+        let first_text = self.next + usize::from(matches!(self.peek(), Some(Event::Start(Tag::Paragraph))));
+        let task = match self.events.get(first_text) {
+            Some((Event::TaskListMarker(true), _)) => Some("☑ "),
+            Some((Event::TaskListMarker(false), _)) => Some("☐ "),
+            _ => None,
+        };
+        let marker = match number {
+            Some(number) => format!("{number}. {}", task.unwrap_or_default()),
+            None => task.unwrap_or("• ").to_string(),
+        };
+        let indent = " ".repeat(width(&marker));
+        let room = room(max_width, indent.len());
+
+        let mut rows = Vec::new();
+        while !matches!(self.peek(), None | Some(Event::End(_))) {
+            let nested = matches!(self.peek(), Some(Event::Start(Tag::List(_))));
+            let mut block = self.block(room.unwrap_or(max_width));
+            if room.is_some() {
+                for (index, row) in block.iter_mut().enumerate() {
+                    let first = rows.is_empty() && index == 0;
+                    let prefix = if first { &marker } else { &indent };
+                    // Markers are text, and so is the indentation in front of the markers of a nested list.
+                    let is_text = row.gutter == 0 && (first || nested && row.join == Join::Newline);
+                    if first || !row.line.spans.is_empty() {
+                        *row = std::mem::replace(row, Row::blank()).prefixed(Span::raw(prefix.clone()));
+                    }
+                    if is_text {
+                        row.gutter = 0;
+                    }
+                }
+            }
+            append(&mut rows, block, loose);
+        }
+        self.next += 1;
+        if rows.is_empty() && room.is_some() {
+            rows.push(Row::new(marker.trim_end().to_string()));
+        }
+        rows
+    }
+
+    fn cells(&mut self, style: Style) -> Vec<Line<'static>> {
+        self.next += 1;
+        let mut cells = Vec::new();
+        while matches!(self.peek(), Some(Event::Start(Tag::TableCell))) {
+            self.next += 1;
+            cells.extend(self.inline(style).into_iter().next());
+            self.next += 1;
+        }
+        self.next += 1;
+        cells
+    }
+
+    /// Styled text up to the end of the block, one line for each line of the source. Never empty.
+    fn inline(&mut self, base: Style) -> Vec<Line<'static>> {
+        let mut lines = vec![Line::default()];
+        let mut styles = vec![base];
+        // The target and the label so far of each open link.
+        let mut links: Vec<(String, String)> = Vec::new();
+
+        while let Some(event) = self.peek().filter(|event| is_inline(event)).cloned() {
+            self.next += 1;
+            let style = styles.last().copied().unwrap_or(base);
+            let (text, style) = match event {
+                Event::Start(tag) => {
+                    styles.push(match tag {
+                        Tag::Emphasis => style.add_modifier(Modifier::ITALIC),
+                        Tag::Strong => style.add_modifier(Modifier::BOLD),
+                        Tag::Strikethrough => style.add_modifier(Modifier::CROSSED_OUT),
+                        _ => style.patch(accent()).add_modifier(Modifier::UNDERLINED),
+                    });
+                    if let Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } = tag {
+                        links.push((dest_url.to_string(), String::new()));
+                    }
+                    continue;
+                }
+                Event::End(tag) => {
+                    styles.pop();
+                    if !matches!(tag, TagEnd::Link | TagEnd::Image) {
+                        continue;
+                    }
+                    let (url, label) = links.pop().unwrap_or_default();
+                    if url.is_empty() || url.trim_start_matches("mailto:") == label {
+                        continue;
+                    }
+                    let space = if label.is_empty() { "" } else { " " };
+                    (format!("{space}({url})"), styles.last().copied().unwrap_or(base).patch(dim()))
+                }
+                Event::Code(code) => (code.to_string(), style.fg(theme().code)),
+                Event::Text(text) | Event::InlineHtml(text) | Event::Html(text) => (text.to_string(), style),
+                Event::SoftBreak | Event::HardBreak => {
+                    lines.push(Line::default());
+                    continue;
+                }
+                _ => continue,
+            };
+            for (_, label) in &mut links {
+                label.push_str(&text);
+            }
+            if let Some(line) = lines.last_mut() {
+                line.spans.push(Span::styled(plain(&text), style));
+            }
+        }
+        lines
+    }
+}
+
+fn is_inline(event: &Event) -> bool {
+    match event {
+        Event::Start(tag) => {
+            matches!(tag, Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. })
+        }
+        Event::End(tag) => {
+            matches!(tag, TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link | TagEnd::Image)
+        }
+        Event::Rule => false,
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests;

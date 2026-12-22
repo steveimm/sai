@@ -1,0 +1,378 @@
+use std::borrow::Cow;
+
+use pulldown_cmark::{CodeBlockKind, Event, Tag};
+
+use super::{Code, Document, append, render};
+use crate::tui::row::Row;
+
+/// Longest label of an unfinished link. After that a `[` is taken as text.
+const MAX_OPEN_LABEL: usize = 80;
+
+/// A message that is still arriving. Finished blocks are kept and only the last one is rendered again.
+/// Unfinished markers at the end are closed or hidden, so use `render` for the message once it is complete.
+#[derive(Default)]
+pub struct Stream {
+    source: String,
+    width: usize,
+    rows: Vec<Row>,
+    changed: bool,
+    /// Rows before this index are final.
+    stable: usize,
+    /// Where the source of the rows after `stable` starts.
+    start: usize,
+    /// The top-level code block that `start` is in. Indented ones are rendered as any other block.
+    code: Option<OpenCode>,
+}
+
+struct OpenCode {
+    fence: Fence,
+    code: Code,
+    is_empty: bool,
+}
+
+impl Stream {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, delta: &str) {
+        self.source.push_str(delta);
+        self.changed = true;
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn rows(&mut self, width: usize) -> &[Row] {
+        if width != self.width {
+            self.width = width;
+            self.restart();
+        }
+        if self.changed {
+            self.changed = false;
+            self.rows.truncate(self.stable);
+            loop {
+                let more = if self.code.is_some() { self.finish_code() } else { self.finish_blocks() };
+                if !more {
+                    break;
+                }
+            }
+        }
+        &self.rows
+    }
+
+    fn restart(&mut self) {
+        self.rows.clear();
+        self.changed = true;
+        self.stable = 0;
+        self.start = 0;
+        self.code = None;
+    }
+
+    /// Keeps the finished blocks and renders the last one. Returns whether the rest is a code block to continue with.
+    fn finish_blocks(&mut self) -> bool {
+        let mut document = Document::new(&self.source[self.start..]);
+        if document.has_definitions {
+            self.restart();
+            self.changed = false;
+            self.rows = render(&live_end(&self.source), self.width);
+            return false;
+        }
+
+        let tail = &self.source[self.start..];
+        let starts = document.block_starts();
+        // The kind of a block, and so the end of the one before it, is only certain once the lines that decide it are complete.
+        let is_certain = |start: usize, lines: usize| tail[start..].matches('\n').nth(lines - 1).is_some();
+        let certain = starts.iter().take_while(|&&(start, lines)| is_certain(start, lines)).count();
+        for _ in 1..certain {
+            append(&mut self.rows, document.block(self.width), true);
+        }
+        self.stable = self.rows.len();
+
+        let last = certain.checked_sub(1).map_or(0, |index| starts[index].0);
+        let line_start = tail[..last].rfind('\n').map_or(0, |end| end + 1);
+        let info = match document.peek() {
+            Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))) if certain > 0 && line_start == last => Some(info.to_string()),
+            _ => None,
+        };
+        if let Some(info) = info {
+            self.code = Some(OpenCode { fence: Fence::new(&tail[last..]), code: Code::new(&info, self.width), is_empty: true });
+            self.start += line_start + tail[line_start..].find('\n').map_or(0, |end| end + 1);
+            return true;
+        }
+
+        self.start += line_start;
+        append(&mut self.rows, render(&live_end(&self.source[self.start..]), self.width), true);
+        false
+    }
+
+    /// Adds the new lines of the open code block. Returns whether the block was closed.
+    fn finish_code(&mut self) -> bool {
+        let Some(mut open) = self.code.take() else {
+            return false;
+        };
+        while let Some(length) = self.source[self.start..].find('\n') {
+            let line = self.source[self.start..self.start + length].trim_end_matches('\r');
+            let closed = open.fence.is_closed_by(line);
+            if !closed {
+                append(&mut self.rows, open.code.line(line), open.is_empty);
+                open.is_empty = false;
+            }
+            self.stable = self.rows.len();
+            self.start += length + 1;
+            if closed {
+                return true;
+            }
+        }
+
+        let partial = &self.source[self.start..];
+        if !partial.trim().chars().all(|c| c == open.fence.marker) {
+            append(&mut self.rows, open.code.clone().line(partial), open.is_empty);
+        }
+        self.code = Some(open);
+        false
+    }
+}
+
+/// The marker at the start of a code block that is not indented.
+struct Fence {
+    marker: char,
+    length: usize,
+}
+
+impl Fence {
+    fn new(line: &str) -> Self {
+        let marker = line.chars().next().unwrap_or('`');
+        Self { marker, length: line.chars().take_while(|&c| c == marker).count() }
+    }
+
+    fn is_closed_by(&self, line: &str) -> bool {
+        let text = line.trim_start_matches(' ');
+        let rest = text.trim_start_matches(self.marker);
+        line.len() - text.len() < 4 && text.len() - rest.len() >= self.length && rest.trim().is_empty()
+    }
+}
+
+impl Document<'_> {
+    /// Where each top-level block starts, and how many of its lines decide what it is.
+    fn block_starts(&self) -> Vec<(usize, usize)> {
+        let mut depth = 0;
+        let mut starts = Vec::new();
+        for (event, range) in &self.events {
+            if depth == 0 {
+                starts.push((range.start, if matches!(event, Event::Start(Tag::Table(_))) { 2 } else { 1 }));
+            }
+            match event {
+                Event::Start(_) => depth += 1,
+                Event::End(_) => depth -= 1,
+                _ => {}
+            }
+        }
+        starts
+    }
+
+    /// Where the text that is still being written starts, or None when the source ends in code or HTML.
+    fn open_text(&self, source: &str) -> Option<usize> {
+        let verbatim = |event: &Event| matches!(event, Event::Rule | Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock));
+        let is_leaf = |event: &Event| {
+            verbatim(event) || matches!(event, Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::Item | Tag::Table(_)))
+        };
+        let (event, range) = self.events.iter().rfind(|(event, _)| is_leaf(event))?;
+        if range.end < source.trim_end().len() {
+            return Some(range.end);
+        }
+        if verbatim(event) { None } else { Some(range.start) }
+    }
+}
+
+/// Closes or hides what is unfinished at the end of a message, so it does not switch between raw and styled text.
+fn live_end(source: &str) -> Cow<'_, str> {
+    let source = hide_partial_marker(source);
+    let Some(start) = Document::new(source).open_text(source) else {
+        return Cow::Borrowed(source);
+    };
+    let shown = hide_partial_table(source);
+    if shown.len() < source.len() || is_table_row(source.lines().next_back().unwrap_or_default()) {
+        return Cow::Borrowed(shown);
+    }
+    let (end, closing) = close_inline(&source[start..]);
+    if closing.is_empty() { Cow::Borrowed(&source[..start + end]) } else { Cow::Owned(format!("{}{closing}", &source[..start + end])) }
+}
+
+/// Hides a last line that is only the start of a list item, a heading, a rule or a fence.
+/// After a line of text it would be read as part of that text or as a heading underline.
+fn hide_partial_marker(source: &str) -> &str {
+    let start = source.rfind('\n').map_or(0, |end| end + 1);
+    let line = source[start..].trim();
+    let is_symbol = line.len() < 3 && line.chars().all(|c| "-=*+_#>".contains(c)) || line.chars().all(|c| c == '`' || c == '~');
+    let digits = line.trim_end_matches(['.', ')']);
+    let is_number = !digits.is_empty() && digits.len() < 4 && digits.bytes().all(|byte| byte.is_ascii_digit());
+    let after_text = source[..start].lines().next_back().is_some_and(|line| !line.trim().is_empty());
+    if is_symbol || is_number && after_text { &source[..start] } else { source }
+}
+
+fn is_table_row(line: &str) -> bool {
+    line.trim_start_matches([' ', '>']).starts_with('|')
+}
+
+/// Hides an unfinished last row, and a header until the line below it is there.
+fn hide_partial_table(source: &str) -> &str {
+    let bars = |line: &str| line.matches('|').count() - line.matches("\\|").count();
+    let rows: Vec<&str> = source.split_inclusive('\n').rev().take_while(|line| is_table_row(line)).collect();
+    let (Some(last), Some(header)) = (rows.first(), rows.last()) else {
+        return source;
+    };
+    let is_complete = last.ends_with('\n') || last.trim_end().ends_with('|') && bars(last) >= bars(header);
+    let hidden = match (rows.len(), is_complete) {
+        (1, _) => last.len(),
+        (2, false) => last.len() + header.len(),
+        (_, false) => last.len(),
+        _ => 0,
+    };
+    &source[..source.len() - hidden]
+}
+
+struct Marker {
+    symbol: char,
+    count: usize,
+    at: usize,
+}
+
+/// Returns where to cut the text and what to append, so that all inline markers in it are closed.
+fn close_inline(text: &str) -> (usize, String) {
+    let text = text.trim_end();
+    let mut open: Vec<Marker> = Vec::new();
+    let mut closing = String::new();
+    let mut end = text.len();
+    let mut at = 0;
+    while let Some(symbol) = text[at..].chars().next() {
+        let count = text[at..].chars().take_while(|&c| c == symbol).count();
+        let before = text[..at].chars().next_back();
+        let next = at + count * symbol.len_utf8();
+        match symbol {
+            '\\' => {
+                let Some(escaped) = text[at + 1..].chars().next() else {
+                    end = at;
+                    break;
+                };
+                at += 1 + escaped.len_utf8();
+            }
+            '`' => match closing_backticks(&text[next..], count) {
+                Some(length) => at = next + length,
+                None => {
+                    end = next + text[next..].trim_end_matches('`').len();
+                    if text[next..end].trim().is_empty() {
+                        end = at;
+                    } else {
+                        closing = "`".repeat(count);
+                    }
+                    break;
+                }
+            },
+            '*' | '~' => {
+                toggle(&mut open, Marker { symbol, count, at }, before, text[next..].chars().next());
+                at = next;
+            }
+            '[' => {
+                // A bracket after a word, as in `items[0]`, does not start a link.
+                if !before.is_some_and(char::is_alphanumeric) {
+                    open.push(Marker { symbol, count: 1, at });
+                }
+                at += 1;
+            }
+            ']' => {
+                if let Some(index) = open.iter().rposition(|marker| marker.symbol == '[') {
+                    open.truncate(index + 1);
+                    match text[at + 1..].chars().next() {
+                        Some('(') => match closing_parenthesis(&text[at + 1..]) {
+                            Some(length) => at += length,
+                            None => {
+                                end = at;
+                                break;
+                            }
+                        },
+                        Some(_) => {}
+                        None => {
+                            end = at;
+                            break;
+                        }
+                    }
+                    open.pop();
+                }
+                at += 1;
+            }
+            _ => at = next,
+        }
+    }
+
+    end = text[..end].trim_end().len();
+    while let Some(Marker { symbol, count, at }) = open.pop() {
+        let content = text[(at + count).min(end)..end].trim();
+        if closing.is_empty() && (content.is_empty() || symbol == '[' && content.eq_ignore_ascii_case("x")) {
+            end = text[..at].trim_end().len();
+        } else if symbol != '[' {
+            closing.extend(std::iter::repeat_n(symbol, count));
+        } else if content.len() <= MAX_OPEN_LABEL {
+            closing.push_str("]()");
+        }
+    }
+    (end, closing)
+}
+
+/// Closes open markers with a run of `*` or `~`, or opens a new one, by the rules of CommonMark.
+fn toggle(open: &mut Vec<Marker>, mut run: Marker, before: Option<char>, after: Option<char>) {
+    if run.symbol == '~' && run.count != 2 && (run.count > 2 || after.is_some()) {
+        return;
+    }
+    let is_space = |c: Option<char>| c.is_none_or(char::is_whitespace);
+    let is_punctuation = |c: Option<char>| c.is_some_and(|c| c.is_ascii_punctuation());
+    let can_close = !is_space(before) && (!is_punctuation(before) || is_space(after) || is_punctuation(after));
+    let can_open = after.is_none() || !is_space(after) && (!is_punctuation(after) || is_space(before) || is_punctuation(before));
+
+    while can_close && run.count > 0 {
+        let Some(index) = open.iter().rposition(|marker| marker.symbol == run.symbol) else {
+            break;
+        };
+        open.truncate(index + 1);
+        let closed = run.count.min(open[index].count);
+        run.count -= closed;
+        run.at += closed;
+        open[index].count -= closed;
+        if open[index].count == 0 {
+            open.pop();
+        }
+    }
+    if can_open && run.count > 0 {
+        open.push(run);
+    }
+}
+
+/// The length up to and including the backticks that close a code span.
+fn closing_backticks(text: &str, count: usize) -> Option<usize> {
+    let mut at = 0;
+    while let Some(start) = text[at..].find('`') {
+        let run = text[at + start..].bytes().take_while(|&byte| byte == b'`').count();
+        at += start + run;
+        if run == count {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// The length up to and including the parenthesis that closes the first one.
+fn closing_parenthesis(text: &str) -> Option<usize> {
+    let mut depth = 0;
+    for (index, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(index + 1);
+        }
+    }
+    None
+}

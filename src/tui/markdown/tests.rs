@@ -1,0 +1,104 @@
+use super::*;
+
+const DOCUMENT: &str = include_str!("testdata.md");
+const WIDTHS: [usize; 9] = [2, 3, 5, 8, 13, 20, 37, 80, 140];
+
+fn text(rows: &[Row]) -> Vec<String> {
+    rows.iter().map(|row| row.line.to_string()).collect()
+}
+
+/// Joins rows the way a selection copies them.
+fn copied(rows: &[Row]) -> String {
+    let mut out = String::new();
+    for (index, row) in rows.iter().enumerate() {
+        out.push_str(match row.join {
+            _ if index == 0 => "",
+            Join::Newline => "\n",
+            Join::Space => " ",
+            Join::Nothing => "",
+        });
+        out.push_str(&crate::tui::row::slice(&row.line, row.gutter, usize::MAX));
+    }
+    out
+}
+
+#[test]
+fn streaming_ends_with_the_same_rows_as_a_full_render() {
+    let characters: Vec<char> = DOCUMENT.chars().collect();
+    for (width, size) in [(80, 1), (80, 7), (23, 3), (4, 11), (140, 64)] {
+        let mut stream = Stream::new();
+        for chunk in characters.chunks(size) {
+            stream.push(&chunk.iter().collect::<String>());
+            assert!(stream.rows(width).iter().all(|row| row.line.width() <= width));
+        }
+        for width in [width, 50] {
+            let expected = render(DOCUMENT, width);
+            assert_eq!(format!("{:#?}", stream.rows(width)), format!("{expected:#?}"), "width {width}, chunks of {size}");
+        }
+    }
+}
+
+#[test]
+fn rows_fit_the_width() {
+    for width in WIDTHS {
+        for row in render(DOCUMENT, width) {
+            assert!(row.line.width() <= width, "width {width}: {:?}", row.line.to_string());
+        }
+    }
+}
+
+#[test]
+fn copied_code_is_exact() {
+    let code = "fn main() {\n    let total    = first_value + second_value;   // sum\n\n    println!(\"{total}\");\n}";
+    for source in [format!("```rust\n{code}\n```"), format!("> ```rust\n{}\n> ```", code.replace('\n', "\n> ").replacen("fn", "> fn", 1))] {
+        for width in [9, 16, 30, 100] {
+            assert_eq!(copied(&render(&source, width)), code, "width {width}");
+        }
+    }
+}
+
+#[test]
+fn copied_lists_keep_their_structure() {
+    let source = "1. one two three four\n   - five six seven eight\n     - nine\n2. ten";
+    let expected = "1. one two three four\n   • five six seven eight\n     • nine\n2. ten";
+    assert_eq!(copied(&render(source, 16)), expected);
+}
+
+#[test]
+fn wide_tables_shrink_and_narrow_ones_become_lists() {
+    let source = "| id | text |\n|---:|---|\n| 7 | some words that need more than one row |\n| 12 | short |";
+    assert_eq!(
+        text(&render(source, 24)),
+        ["id  text", "────────────────────────", " 7  some words that need", "    more than one row", "12  short"]
+    );
+    assert_eq!(text(&render("| name | text |\n|---|---|\n| a | b |", 8)), ["name: a", "text: b"]);
+}
+
+#[test]
+fn unfinished_markers_are_never_shown() {
+    let shown = |source: &str| {
+        let mut stream = Stream::new();
+        stream.push(source);
+        text(stream.rows(80)).join("\n")
+    };
+    for (source, expected) in [
+        ("a **bold", "a bold"),
+        ("a **bold*", "a bold"),
+        ("a **", "a"),
+        ("a **bold and *both", "a bold and both"),
+        ("a `co", "a co"),
+        ("a ~~gone", "a gone"),
+        ("see [the lab", "see the lab"),
+        ("see [the **lab](http://exa", "see the **lab"),
+        ("see [the docs](http://exa", "see the docs"),
+        ("2 * 3 and items[0", "2 * 3 and items[0"),
+        ("text\n-", "text"),
+        ("text\n\n| a | b |\n|--", "text"),
+        ("| a | b |\n|---|---|\n| 1 | 2 |\n| 3 ", "a  b\n────\n1  2"),
+        ("- one\n- [ ", "• one\n•"),
+        ("text\n\n```ru", "text"),
+        ("```rust\nlet a = 1;\n``", "  let a = 1;"),
+    ] {
+        assert_eq!(shown(source), expected, "{source:?}");
+    }
+}
