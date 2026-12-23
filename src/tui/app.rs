@@ -307,11 +307,6 @@ impl App {
         };
         app.show_session();
         app.list_models();
-        let (shared, done) = (app.shared.clone(), app.done.clone());
-        tokio::spawn(async move {
-            shared.mcp.ready(&CancellationToken::new()).await;
-            done.send(Done::Servers)
-        });
         app
     }
 
@@ -366,6 +361,16 @@ impl App {
         self.is_listed = false;
         let (shared, done) = (self.shared.clone(), self.done.clone());
         tokio::spawn(async move { done.send(Done::Models(start::discover_models(&shared).await)) });
+    }
+
+    /// Starts and stops MCP servers as the files for the working directory say. Problems are shown once they are known.
+    pub fn load_servers(&mut self) {
+        self.shared.mcp.load(&self.agent.cwd());
+        let (shared, done) = (self.shared.clone(), self.done.clone());
+        tokio::spawn(async move {
+            shared.mcp.ready(&CancellationToken::new()).await;
+            done.send(Done::Servers)
+        });
     }
 
     /// Leaves the current session and continues with another one.

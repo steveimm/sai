@@ -42,7 +42,7 @@ effort = ["low", "medium", "high"]
 [providers.deepseek]
 base_url = "https://api.deepseek.com/v1"
 api_key_env = "DEEPSEEK_API_KEY"
-# The key itself, if you prefer it in this file.
+# The key itself, if you prefer it in this file. ${NAME} is replaced by the environment variable, also in headers.
 # api_key = "..."
 # headers = { "X-Title" = "sai" }
 
@@ -56,20 +56,3 @@ effort = { off = "disabled", high = "enabled" }
 # DeepSeek rejects a conversation with tool calls when past messages have no reasoning_content.
 reasoning = "always"
 extra_body = { thinking = { type = "$effort" } }
-
-# An MCP server that sai starts itself.
-[mcp.files]
-command = "npx"
-args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
-# Only these tools. Leave it out for all of them.
-tools = ["read_text_file"]
-# Folder and extra environment variables of the server.
-# cwd = "~/Git/project"
-# env = { API_TOKEN = "${API_TOKEN}" }
-disabled = true
-
-# An MCP server over HTTP. ${NAME} is replaced by the environment variable, also in api_key and headers of providers.
-[mcp.github]
-url = "https://api.githubcopilot.com/mcp/"
-headers = { Authorization = "Bearer ${GITHUB_TOKEN}" }
-disabled = true

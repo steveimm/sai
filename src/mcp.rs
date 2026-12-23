@@ -1,8 +1,10 @@
+mod files;
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,17 +19,18 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{McpServer, create_private_dir, sai_dir};
+use crate::config::{create_private_dir, sai_dir};
 use crate::exec::Group;
 use crate::http::{EventLines, client, describe, error_text, event_bytes, header};
+use crate::mcp::files::{Definition, Settings};
 use crate::message::{Part, text_of};
-use crate::text::{clean, display_path, expand_env, expand_home, head_str, tail_str};
+use crate::text::{clean, display_path, expand_env, expand_home, head_str, resolve, tail_str};
 use crate::tools::{INTERRUPTED, Output};
 
 const PROTOCOL: &str = "2025-06-18";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const CALL_TIMEOUT: Duration = Duration::from_secs(600);
-/// How long the first request waits for servers that are still starting.
+/// How long requests wait for a server that is still starting.
 const FIRST_WAIT: Duration = Duration::from_secs(10);
 /// How long an interrupted call waits to tell the server, which may be busy.
 const CANCEL_TIMEOUT: Duration = Duration::from_millis(500);
@@ -62,62 +65,76 @@ impl Tool {
 }
 
 struct Server {
-    name: String,
-    config: McpServer,
+    definition: Definition,
+    /// The working directory at its start, for a server that belongs to no project.
+    cwd: PathBuf,
     status: Mutex<Status>,
     /// Kept when the server dies, so the prompt does not change.
     tools: Mutex<Vec<Arc<Tool>>>,
     connection: tokio::sync::Mutex<Option<Arc<Connection>>>,
     settled: CancellationToken,
+    /// Until when requests wait for it.
+    deadline: Instant,
+    /// Cancelled when the server is no longer needed.
+    stopped: CancellationToken,
+    /// Whether the user knows of its problems.
+    reported: AtomicBool,
 }
 
 pub struct ServerInfo {
+    /// The name, or the path of a file that cannot be used.
     pub name: String,
+    pub file: PathBuf,
     pub status: Status,
     pub tools: Vec<Arc<Tool>>,
 }
 
-/// The configured MCP servers.
+/// The MCP servers for the folder of the session.
+#[derive(Default)]
 pub struct Mcp {
-    servers: Vec<Arc<Server>>,
-    /// Until when requests wait for servers that are still starting.
-    deadline: Instant,
+    servers: Mutex<Vec<Arc<Server>>>,
 }
 
 impl Mcp {
-    /// Connects to all servers in the background.
-    pub fn start(configs: &BTreeMap<String, McpServer>) -> Arc<Self> {
-        let server = |(name, config): (&String, &McpServer)| {
-            Arc::new(Server {
-                name: name.clone(),
-                config: config.clone(),
-                status: Mutex::new(if config.disabled { Status::Disabled } else { Status::Connecting }),
-                tools: Mutex::default(),
-                connection: tokio::sync::Mutex::default(),
-                settled: CancellationToken::new(),
-            })
-        };
-        let servers: Vec<Arc<Server>> = configs.iter().map(server).collect();
-        for server in servers.iter().cloned() {
-            tokio::spawn(async move {
-                if !server.config.disabled {
-                    let _ = server.connected().await;
-                }
-                server.settled.cancel();
-            });
-        }
-        Arc::new(Self { servers, deadline: Instant::now() + FIRST_WAIT })
+    /// Reads the `mcp.json` files for a folder. Servers with the same entry keep running, others stop and new ones start.
+    pub fn load(&self, cwd: &Path) {
+        self.replace(files::read(cwd), cwd);
     }
 
-    /// Gives servers a short time to start before the first request, so that their tools are part of it.
+    fn replace(&self, definitions: Vec<Definition>, cwd: &Path) {
+        let mut servers = self.servers.lock().unwrap();
+        let mut old = std::mem::take(&mut *servers);
+        let mut new = Vec::new();
+        for definition in definitions {
+            if let Some(index) = old.iter().position(|server| server.definition == definition) {
+                servers.push(old.swap_remove(index));
+            } else {
+                let server = Arc::new(Server::new(definition, cwd));
+                new.push(server.clone());
+                servers.push(server);
+            }
+        }
+        tokio::spawn(async move {
+            // A changed server may need the port or the files that the old one still has.
+            join_all(old.iter().map(|server| server.stop())).await;
+            join_all(new.iter().map(|server| server.start())).await;
+        });
+    }
+
+    fn list(&self) -> Vec<Arc<Server>> {
+        self.servers.lock().unwrap().clone()
+    }
+
+    /// Gives servers a short time to start before a request, so that their tools are part of it.
     pub async fn ready(&self, cancel: &CancellationToken) {
-        let settled = join_all(self.servers.iter().map(|server| server.settled.cancelled()));
-        let _ = cancel.run_until_cancelled(tokio::time::timeout_at(self.deadline, settled)).await;
+        let servers = self.list();
+        let settled = join_all(servers.iter().map(|server| tokio::time::timeout_at(server.deadline, server.settled.cancelled())));
+        let _ = cancel.run_until_cancelled(settled).await;
     }
 
     /// Starts a failed server again. Returns when it is connected or has failed once more.
     pub async fn reconnect(&self, name: &str) {
-        let Some(server) = self.servers.iter().find(|server| server.name == name) else { return };
+        let Some(server) = self.list().into_iter().find(|server| server.definition.label() == name) else { return };
         {
             let mut status = server.status.lock().unwrap();
             if !matches!(*status, Status::Failed(_)) {
@@ -128,34 +145,34 @@ impl Mcp {
         let _ = server.connected().await;
     }
 
-    /// What the user should know about servers that are not as the config wants them.
+    /// What the user should know about servers that are not as their files want them. Names each server once.
     pub fn problems(&self) -> Vec<String> {
-        self.servers.iter().flat_map(|server| server.problems()).collect()
+        let is_due = |server: &Arc<Server>| server.settled.is_cancelled() || server.deadline <= Instant::now();
+        let new = self.list().into_iter().filter(|server| is_due(server) && !server.reported.swap(true, Ordering::Relaxed));
+        new.flat_map(|server| server.problems()).collect()
     }
 
-    /// Asks all servers to end. Those that do not are killed with their connection.
+    /// Ends all servers.
     pub async fn close(&self) {
-        let ended = self.servers.iter().map(|server| async {
-            let connection = server.connection.try_lock().ok().and_then(|mut slot| slot.take());
-            if let Some(Transport::Stdio(pipes)) = connection.as_ref().map(|connection| &connection.transport) {
-                pipes.group.signal(libc::SIGTERM);
-                pipes.closed.cancelled().await;
-            }
-        });
-        let _ = tokio::time::timeout(CLOSE_TIMEOUT, join_all(ended)).await;
+        join_all(self.list().iter().map(|server| server.stop())).await;
     }
 
     pub fn definitions(&self) -> Vec<Value> {
-        self.servers.iter().flat_map(|server| server.tools()).filter_map(|tool| tool.definition.clone()).collect()
+        self.list().iter().flat_map(|server| server.tools()).filter_map(|tool| tool.definition.clone()).collect()
     }
 
     pub fn servers(&self) -> Vec<ServerInfo> {
-        let info = |server: &Arc<Server>| ServerInfo { name: server.name.clone(), status: server.status(), tools: server.tools() };
-        self.servers.iter().map(info).collect()
+        let info = |server: &Arc<Server>| ServerInfo {
+            name: server.definition.label(),
+            file: server.definition.file.clone(),
+            status: server.status(),
+            tools: server.tools(),
+        };
+        self.list().iter().map(info).collect()
     }
 
-    fn find(&self, name: &str) -> Option<(&Arc<Server>, Arc<Tool>)> {
-        self.servers.iter().find_map(|server| {
+    fn find(&self, name: &str) -> Option<(Arc<Server>, Arc<Tool>)> {
+        self.list().into_iter().find_map(|server| {
             let tool = server.tools().into_iter().find(|tool| tool.exposed() == Some(name))?;
             Some((server, tool))
         })
@@ -174,6 +191,44 @@ impl Mcp {
 }
 
 impl Server {
+    fn new(definition: Definition, cwd: &Path) -> Self {
+        let status = match &definition.settings {
+            Err(error) => Status::Failed(error.clone()),
+            Ok(settings) if settings.disabled => Status::Disabled,
+            Ok(_) => Status::Connecting,
+        };
+        Self {
+            definition,
+            cwd: cwd.into(),
+            status: Mutex::new(status),
+            tools: Mutex::default(),
+            connection: tokio::sync::Mutex::default(),
+            settled: CancellationToken::new(),
+            deadline: Instant::now() + FIRST_WAIT,
+            stopped: CancellationToken::new(),
+            reported: AtomicBool::new(false),
+        }
+    }
+
+    async fn start(&self) {
+        if self.status() == Status::Connecting {
+            let _ = self.connected().await;
+        }
+        self.settled.cancel();
+    }
+
+    /// Asks the server to end and kills it when it does not. It never starts again.
+    async fn stop(&self) {
+        self.stopped.cancel();
+        let connection = self.connection.lock().await.take();
+        if let Some(Transport::Stdio(pipes)) = connection.as_ref().map(|connection| &connection.transport) {
+            pipes.group.signal(libc::SIGTERM);
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, pipes.closed.cancelled()).await;
+            // A call that still waits for its answer keeps the connection, which would otherwise do this.
+            pipes.group.signal(libc::SIGKILL);
+        }
+    }
+
     fn tools(&self) -> Vec<Arc<Tool>> {
         self.tools.lock().unwrap().clone()
     }
@@ -183,11 +238,14 @@ impl Server {
     }
 
     fn problems(&self) -> Vec<String> {
-        let name = &self.name;
+        let (name, file) = (self.definition.label(), display_path(&self.definition.file));
         match self.status() {
             Status::Disabled => return Vec::new(),
             Status::Connecting => return vec![format!("The MCP server {name} is still starting. Its tools are added when it is ready.")],
-            Status::Failed(error) => return vec![format!("The MCP server {name} is not available. {error}")],
+            Status::Failed(error) if self.definition.name.is_none() => {
+                return vec![format!("The MCP servers in {file} are not available. {error}")];
+            }
+            Status::Failed(error) => return vec![format!("The MCP server {name} in {file} is not available. {error}")],
             Status::Connected => {}
         }
         let tools = self.tools();
@@ -198,7 +256,12 @@ impl Server {
             )),
             Some(_) => None,
         };
-        self.config.tools.iter().filter_map(problem).collect()
+        self.wanted_tools().iter().filter_map(problem).collect()
+    }
+
+    /// The tools that the entry asks for. Empty means all.
+    fn wanted_tools(&self) -> &[String] {
+        self.definition.settings.as_ref().map_or(&[], |settings| &settings.tools)
     }
 
     /// The live connection. Starts the server, also when it has ended since the last call.
@@ -207,12 +270,17 @@ impl Server {
         if let Some(connection) = slot.as_ref().filter(|connection| connection.is_open()) {
             return Ok(connection.clone());
         }
+        let name = self.definition.label();
         let attempt = async {
-            let connection = Arc::new(Connection::open(&self.name, &self.config).await?);
+            let settings = self.definition.settings.as_ref().map_err(|error| anyhow!(error.clone()))?;
+            let folder = self.definition.project.as_ref().unwrap_or(&self.cwd);
+            let connection = Arc::new(Connection::open(&name, settings, folder).await?);
             let tools = connection.list_tools().await?;
             anyhow::Ok((connection, tools))
         };
-        let result = tokio::time::timeout(CONNECT_TIMEOUT, attempt).await.unwrap_or_else(|_| Err(anyhow!("It did not answer in time.")));
+        let limited = self.stopped.run_until_cancelled(tokio::time::timeout(CONNECT_TIMEOUT, attempt)).await;
+        let limited = limited.with_context(|| format!("The MCP server {name} was stopped."))?;
+        let result = limited.unwrap_or_else(|_| Err(anyhow!("It did not answer in time.")));
         match result {
             Ok((connection, tools)) => {
                 // No lock is held while the list is built or another lock is taken, because the interface reads both for every frame.
@@ -226,17 +294,19 @@ impl Server {
             }
             Err(error) => {
                 *self.status.lock().unwrap() = Status::Failed(format!("{error:#}"));
-                Err(error.context(format!("MCP server {} is not available", self.name)))
+                Err(error.context(format!("MCP server {name} is not available")))
             }
         }
     }
 
     fn describe(&self, tools: Vec<Value>) -> Vec<Arc<Tool>> {
+        let server = self.definition.label();
+        let wanted_tools = self.wanted_tools();
         let mut described: Vec<Arc<Tool>> = Vec::new();
         for tool in tools {
             let Some(name) = tool["name"].as_str() else { continue };
             let description = tool["description"].as_str().unwrap_or_default();
-            let is_wanted = self.config.tools.is_empty() || self.config.tools.iter().any(|wanted| wanted == name);
+            let is_wanted = wanted_tools.is_empty() || wanted_tools.iter().any(|wanted| wanted == name);
             let mut schema = if tool["inputSchema"].is_object() { tool["inputSchema"].clone() } else { json!({}) };
             schema["type"] = json!("object");
             if !schema["properties"].is_object() {
@@ -244,7 +314,7 @@ impl Server {
             }
             // One property name that the model server does not accept would make it refuse every request.
             let is_accepted = schema["properties"].as_object().is_some_and(|properties| properties.keys().all(|name| is_plain_name(name)));
-            let mut exposed = exposed_name(&self.name, name);
+            let mut exposed = exposed_name(&server, name);
             if described.iter().any(|other| other.exposed() == Some(&exposed)) {
                 exposed = with_hash(&exposed, name);
             }
@@ -336,11 +406,11 @@ struct Http {
 }
 
 impl Connection {
-    async fn open(name: &str, config: &McpServer) -> Result<Self> {
-        match (&config.command, &config.url) {
+    async fn open(name: &str, settings: &Settings, folder: &Path) -> Result<Self> {
+        match (&settings.command, &settings.url) {
             (Some(command), _) => {
-                let log = sai_dir().join("logs").join(format!("mcp-{name}.log"));
-                let pipes = Pipes::spawn(command, config, &log)?;
+                let log = sai_dir().join("logs").join(format!("mcp-{}.log", name.replace('/', "_")));
+                let pipes = Pipes::spawn(command, settings, folder, &log)?;
                 let closed = pipes.closed.clone();
                 let connection = Self { transport: Transport::Stdio(pipes), next_id: AtomicU64::new(1) };
                 match connection.initialize().await {
@@ -348,7 +418,7 @@ impl Connection {
                     result => result.map(|()| connection),
                 }
             }
-            (None, Some(url)) => Self::http(&expand_env(url)?, &expand_values(&config.headers)?).await,
+            (None, Some(url)) => Self::http(&expand_env(url)?, &expand_values(&settings.headers)?).await,
             (None, None) => bail!("It has neither a command nor a url."),
         }
     }
@@ -473,15 +543,13 @@ fn reply_id(message: &Value) -> Option<u64> {
 }
 
 impl Pipes {
-    fn spawn(command: &str, config: &McpServer, log: &Path) -> Result<Self> {
+    fn spawn(command: &str, settings: &Settings, folder: &Path, log: &Path) -> Result<Self> {
         log.parent().map_or(Ok(()), create_private_dir)?;
         let command = expand_env(command)?;
-        let args = config.args.iter().map(|arg| expand_env(arg)).collect::<Result<Vec<String>>>()?;
+        let args = settings.args.iter().map(|arg| expand_env(arg)).collect::<Result<Vec<String>>>()?;
         let mut process = Command::new(expand_home(&command));
-        process.args(args).envs(expand_values(&config.env)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(File::create(log)?);
-        if let Some(cwd) = &config.cwd {
-            process.current_dir(expand_home(&expand_env(cwd)?));
-        }
+        process.args(args).envs(expand_values(&settings.env)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(File::create(log)?);
+        process.current_dir(resolve(&expand_env(settings.cwd.as_deref().unwrap_or_default())?, folder));
         let (mut child, group) = Group::spawn(&mut process).with_context(|| format!("Cannot run {command}"))?;
         let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().context("no stdin")?));
         let stdout = child.stdout.take().context("no stdout")?;
@@ -595,12 +663,31 @@ impl Http {
 mod tests {
     use super::*;
 
+    fn definition(name: &str, url: &str) -> Definition {
+        let settings = Settings { url: Some(url.into()), ..Settings::default() };
+        Definition { name: Some(name.into()), file: PathBuf::new(), project: None, settings: Ok(settings) }
+    }
+
+    #[tokio::test]
+    async fn only_servers_with_another_entry_are_replaced() {
+        let mcp = Mcp::default();
+        mcp.replace(vec![definition("kept", "http://127.0.0.1:1"), definition("changed", "http://127.0.0.1:1")], Path::new("/a"));
+        let before = mcp.list();
+        mcp.replace(vec![definition("changed", "http://127.0.0.1:2"), definition("kept", "http://127.0.0.1:1")], Path::new("/b"));
+        let after = mcp.list();
+        mcp.ready(&CancellationToken::new()).await;
+
+        assert!(Arc::ptr_eq(&before[0], &after[1]) && !Arc::ptr_eq(&before[1], &after[0]));
+        assert!(before[1].stopped.is_cancelled() && !before[0].stopped.is_cancelled());
+        assert_eq!((mcp.problems().len(), mcp.problems().len()), (2, 0));
+    }
+
     #[tokio::test]
     async fn every_request_waits_for_servers_that_are_starting() {
         // Accepts connections and never answers.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = format!("[silent]\nurl = \"http://{}\"", listener.local_addr().unwrap());
-        let mcp = Mcp::start(&toml::from_str(&config).unwrap());
+        let mcp = Mcp::default();
+        mcp.replace(vec![definition("silent", &format!("http://{}", listener.local_addr().unwrap()))], Path::new("/"));
 
         let interrupted = CancellationToken::new();
         interrupted.cancel();

@@ -4,29 +4,44 @@ How to add an MCP server, choose its tools, and find out why it does not work.
 
 ## Add a server
 
-A server that sai starts itself:
+MCP servers are in `mcp.json` files:
 
-```toml
-[mcp.files]
-command = "npx"
-args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
+| File | Servers for |
+| --- | --- |
+| `~/.sai/mcp.json` | You, in every folder. |
+| `.sai/mcp.json` in the folder of a project | Everyone who works in this project or its subfolders with sai. |
+
+Create the file when there is none, and add to `mcpServers` when there is one:
+
+```json
+{
+  "mcpServers": {
+    "files": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
+    },
+    "github": {
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": { "Authorization": "Bearer ${GITHUB_TOKEN}" },
+      "tools": ["search_code", "get_file_contents"]
+    }
+  }
+}
 ```
 
-A server over HTTP:
+The first one is a program that sai starts itself, and the second one is a server over HTTP.
+Then open `/mcp`, which reads the files again and starts what is new, without a restart.
+The agent cannot open it, so it asks you to after it has added a server.
+A new server also starts with the next session, after `/cd` and in `sai -p`.
 
-```toml
-[mcp.github]
-url = "https://api.githubcopilot.com/mcp/"
-headers = { Authorization = "Bearer ${GITHUB_TOKEN}" }
-tools = ["search_code", "get_file_contents"]
-```
+Opening a folder with an `mcp.json` starts its programs without a question, so look at the file of a project that you do not trust first.
 
-| Option | Meaning |
+| Field | Meaning |
 | --- | --- |
 | `command` | Program to start, from `PATH` or with its path. A server has either `command` or `url`. |
 | `args` | List of arguments. There is no shell, so put each one into its own string and write `~` as a full path. |
-| `env` | More environment variables. The server also gets those of sai. Example: `{ API_TOKEN = "${API_TOKEN}" }`. |
-| `cwd` | Folder to start in. Left out, it is the folder in which sai was started. |
+| `env` | More environment variables, with strings as values. The server also gets those of sai. Example: `{ "API_TOKEN": "${API_TOKEN}" }`. |
+| `cwd` | Folder to start in. Left out, it is the project folder, which contains `.sai`. For your own servers it is the working directory in which they start. |
 | `url` | Address of a server that uses Streamable HTTP. |
 | `headers` | HTTP headers, such as the key. |
 | `tools` | Only these tools, with the names that the server uses. Left out, the model gets all of them. |
@@ -34,15 +49,28 @@ tools = ["search_code", "get_file_contents"]
 
 `${NAME}` is replaced by the environment variable in all of these except `tools`.
 When it is not set, the server does not start.
+The variable must be exported in the shell that starts sai.
+Use it for keys, above all in a project whose files others can read.
 
-Many servers document a JSON entry below `mcpServers` for other programs.
-`command`, `args`, `env`, `url` and `headers` mean the same here.
-Leave out other fields such as `type`, because sai does not start with an unknown option.
+This is the format of many other programs, so an entry below `mcpServers` in the documentation of a server works as it is.
+Fields that sai does not know, such as `type`, are ignored.
 
 sai has no login in the browser, so a server that needs OAuth works only with a token in `headers`.
-The older transport with a separate SSE address is not supported.
+The older transport with a separate SSE address, `"type": "sse"`, is not supported.
 
-Restart sai after a change, with `sai -c` to continue the session.
+## Which servers run
+
+sai looks for these files in this order, as for skills:
+
+1. `.sai/mcp.json` and `.agents/mcp.json` of the working directory, then of every folder above it.
+2. `~/.sai/mcp.json` and `~/.agents/mcp.json`.
+
+The servers of all files run together.
+When two files define a server with the same name, the first one is used.
+So `"github": { "disabled": true }` in a project turns off your own server there.
+
+The servers belong to the folder of the session.
+After `/cd`, `/resume` or a change of a file, servers with the same entry in the same file keep running, others stop and new ones start.
 
 ## Tools
 
@@ -55,10 +83,11 @@ In the permission modes manual and auto, every call of an MCP tool needs approva
 
 ## Find a problem
 
-- `/mcp` shows the state of each server. **enter** shows its tools or the whole error, and **r** connects a failed one again.
+- `/mcp` shows the state of each server and the file that it comes from. **enter** shows its tools or the whole error, and **r** reads the files again and connects a failed one.
+  A file that is not valid JSON or a wrong entry is a failed row there, and all other servers still start.
   Dim tools are not given to the model, because `tools` leaves them out or a parameter has a name that model servers do not accept.
-- `sai -p "List your MCP tools." < /dev/null` works without the interface and reads the changed config.
+- `sai -p "List your MCP tools." < /dev/null` works without the interface and uses the servers of the working directory.
   It prints which servers do not work and which tools of the list in `tools` are left out, each with the reason. The model names the tools it has.
 - `~/.sai/logs/mcp-<name>.log` has what the server wrote to standard error since its last start.
 - A server gets up to 60 seconds to start, for example to download a package.
-  Requests wait for it only in the first 10 seconds after sai starts. After that, sai says that it is still starting and adds its tools when it is ready.
+  Requests wait for it only in the first 10 seconds. After that, sai says that it is still starting and adds its tools when it is ready.

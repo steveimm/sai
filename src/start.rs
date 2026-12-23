@@ -33,7 +33,7 @@ pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)
     let shared = Shared {
         models: RwLock::new(config.models().into_iter().map(Arc::new).collect()),
         asked: Mutex::new(options.model.clone()),
-        mcp: Mcp::start(&config.mcp),
+        mcp: Mcp::default(),
         config,
         state: RwLock::new(state),
         without_schema: Mutex::default(),

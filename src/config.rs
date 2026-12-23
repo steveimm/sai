@@ -15,6 +15,12 @@ pub fn sai_dir() -> PathBuf {
     std::env::var_os("SAI_HOME").map_or_else(|| home().join(".sai"), PathBuf::from)
 }
 
+/// Where projects and the user keep `name` for agents, such as `skills`. The nearest folder comes first and the user's own last.
+pub fn agent_paths(name: &str, cwd: &Path) -> Vec<PathBuf> {
+    let project = cwd.ancestors().flat_map(|dir| [dir.join(".sai"), dir.join(".agents")]);
+    project.chain([sai_dir(), home().join(".agents")]).map(|folder| folder.join(name)).collect()
+}
+
 /// Creates a folder that other users cannot read.
 pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
@@ -29,7 +35,6 @@ pub struct Config {
     pub effort: Option<String>,
     pub compaction: Compaction,
     pub providers: BTreeMap<String, Provider>,
-    pub mcp: BTreeMap<String, McpServer>,
     /// Extra folders to search for skills.
     pub skills: Vec<String>,
 }
@@ -166,25 +171,6 @@ impl Effort {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct McpServer {
-    pub command: Option<String>,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-    pub cwd: Option<String>,
-    pub url: Option<String>,
-    #[serde(default)]
-    pub headers: BTreeMap<String, String>,
-    /// Only these tools are given to the model. Empty means all of them.
-    #[serde(default)]
-    pub tools: Vec<String>,
-    #[serde(default)]
-    pub disabled: bool,
-}
-
 impl Compaction {
     pub fn reserve(&self, window: u64) -> u64 {
         self.reserve_tokens.min(window / 4)
@@ -232,11 +218,6 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
-        for (name, server) in &self.mcp {
-            if server.command.is_some() == server.url.is_some() {
-                bail!("mcp.{name} needs either `command` or `url`.");
-            }
-        }
         let known = |level: &str| LEVELS.contains(&level);
         for (name, provider) in &self.providers {
             if !["http://", "https://"].iter().any(|scheme| provider.base_url.starts_with(scheme)) {
@@ -265,10 +246,9 @@ impl Config {
         self.providers.iter().flat_map(listed).collect()
     }
 
-    /// Folders with skills, those of the project first and the nearest before its parents.
+    /// Folders with skills, in the order in which they are searched.
     pub fn skill_dirs(&self, cwd: &Path) -> Vec<PathBuf> {
-        let mut dirs: Vec<PathBuf> = cwd.ancestors().flat_map(|dir| [dir.join(".sai/skills"), dir.join(".agents/skills")]).collect();
-        dirs.extend([sai_dir().join("skills"), home().join(".agents/skills")]);
+        let mut dirs = agent_paths("skills", cwd);
         dirs.extend(self.skills.iter().map(|dir| resolve(dir, cwd)));
         dirs
     }

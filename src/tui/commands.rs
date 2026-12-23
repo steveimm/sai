@@ -150,7 +150,11 @@ impl App {
             "effort" if argument.is_empty() => return Some(self.open_effort()),
             "effort" => return Some(self.set_level(argument)),
             "help" => self.open_help(),
-            "mcp" => self.open_list(Kind::Servers, "MCP servers", List::new(self.servers(), "No MCP servers are configured.")),
+            "mcp" => {
+                // The files may have changed, for example because the agent has added a server.
+                self.load_servers();
+                self.open_list(Kind::Servers, "MCP servers", List::new(self.servers(), "No MCP servers are configured."));
+            }
             "model" if argument.is_empty() => self.open_models(),
             "model" => return Some(self.set_model(argument)),
             "new" => return Some(self.leave(Next::New)),
@@ -368,6 +372,7 @@ impl App {
     /// Loads what depends on the working directory.
     pub fn enter_folder(&mut self) {
         self.load_skills();
+        self.load_servers();
         let cwd = self.agent.cwd();
         let folder = cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
         self.requests.push(Request::Title(format!("sai · {}", folder.replace(char::is_control, " "))));
@@ -427,7 +432,8 @@ impl App {
         if !self.skipped.is_empty() {
             facts.push(format!("{} not loaded · /skills", plural(self.skipped.len(), "skill", "skills")));
         }
-        let servers = self.shared.config.mcp.values().filter(|server| !server.disabled).count();
+        let is_usable = |server: &mcp::ServerInfo| !matches!(server.status, mcp::Status::Failed(_) | mcp::Status::Disabled);
+        let servers = self.shared.mcp.servers().iter().filter(|server| is_usable(server)).count();
         if servers > 0 {
             facts.push(plural(servers, "MCP server", "MCP servers"));
         }
@@ -657,32 +663,32 @@ impl App {
 
     fn servers(&self) -> Vec<Item> {
         let item = |server: mcp::ServerInfo| {
-            let (icon, detail) = match server.status {
-                mcp::Status::Connecting => (Icon::Waiting, "connecting".into()),
-                mcp::Status::Connected => {
-                    let count = server.tools.iter().filter(|tool| tool.definition.is_some()).count();
-                    (Icon::Done, plural(count, "tool", "tools"))
-                }
-                mcp::Status::Failed(error) => (Icon::Failed, error),
-                mcp::Status::Disabled => (Icon::Stopped, "disabled".into()),
-            };
+            let (icon, state) = server_state(&server);
+            let file = display_path(&server.file);
+            // A file that cannot be used has its path as the name.
+            let detail = if server.name == file { state } else { format!("{state} · {file}") };
             Item::new(&server.name, &server.name, detail).icon(icon)
         };
         self.shared.mcp.servers().into_iter().map(item).collect()
     }
 
-    /// The error of a failed server, or its tools. Those that the model does not get are dim.
+    /// Where a server comes from, then its error or its tools. Those that the model does not get are dim.
     fn server_details(&self, name: &str) -> Vec<Line<'static>> {
         let Some(server) = self.shared.mcp.servers().into_iter().find(|server| server.name == name) else { return Vec::new() };
+        let mut lines = field("Status", &server_state(&server).1);
+        lines.extend(field("File", &display_path(&server.file)));
+        lines.push(Line::default());
         if let mcp::Status::Failed(error) = server.status {
-            return text_lines(&error);
+            lines.extend(text_lines(&error));
+            return lines;
         }
         let tool = |tool: &std::sync::Arc<mcp::Tool>| {
             let style = if tool.definition.is_some() { bold() } else { dim() };
             let description = single_line(tool.description.trim().lines().next().unwrap_or_default());
             Line::from(vec![Span::styled(single_line(&tool.name), style), Span::styled(format!(" {description}"), dim())])
         };
-        server.tools.iter().map(tool).collect()
+        lines.extend(server.tools.iter().map(tool));
+        lines
     }
 
     fn reconnect_server(&self, name: String) {
@@ -765,6 +771,8 @@ impl App {
                 }
                 KeyCode::Char('r') if *kind == Kind::Servers => {
                     if let Some(item) = list.selected() {
+                        // The entry may have been corrected while the list is open.
+                        self.load_servers();
                         self.reconnect_server(item.id.clone());
                     }
                 }
@@ -825,10 +833,7 @@ impl App {
                 self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, task: None });
             }
             Kind::Servers => {
-                let mut lines = self.server_details(&item.id);
-                if lines.is_empty() {
-                    lines.push(Line::raw(item.detail));
-                }
+                let lines = self.server_details(&item.id);
                 self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, task: None });
             }
             Kind::Sessions { .. } => self.leave(Next::Open(item.id.into()))?,
@@ -956,7 +961,19 @@ fn text_lines(text: &str) -> Vec<Line<'static>> {
     plain(text).lines().map(|line| Line::raw(line.to_string())).collect()
 }
 
-/// A named value in the details of a task.
+fn server_state(server: &mcp::ServerInfo) -> (Icon, String) {
+    match server.status {
+        mcp::Status::Connecting => (Icon::Waiting, "connecting".into()),
+        mcp::Status::Connected => {
+            let count = server.tools.iter().filter(|tool| tool.definition.is_some()).count();
+            (Icon::Done, plural(count, "tool", "tools"))
+        }
+        mcp::Status::Failed(_) => (Icon::Failed, "failed".into()),
+        mcp::Status::Disabled => (Icon::Stopped, "disabled".into()),
+    }
+}
+
+/// A named value in the details of a task or a server.
 fn field(name: &str, value: &str) -> Vec<Line<'static>> {
     let mut lines = text_lines(value);
     if let Some(first) = lines.first_mut() {
