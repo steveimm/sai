@@ -165,6 +165,20 @@ fn a_server_that_does_not_name_its_limit_gets_a_shorter_conversation() {
 }
 
 #[test]
+fn a_result_that_alone_fills_an_unknown_window_is_summarized() {
+    let sandbox = Sandbox::new("large-result", |number, request| {
+        let reply = match number {
+            _ if request["tool_choice"] == "none" => text("Summary of the log."),
+            0 => calls(&[("read", json!({ "path": "log.txt" }))]),
+            _ => text("Done."),
+        };
+        within(10_000, request, reply)
+    });
+    sandbox.write("work/log.txt", &"error at line, which is a long one\n".repeat(1200));
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+}
+
+#[test]
 fn images_that_the_server_refuses_are_not_replaced_by_a_summary() {
     let sandbox = Sandbox::new("too-large", |_, request| match request["messages"].to_string().contains("data:image") {
         true => Reply::Error(413, "Request Entity Too Large"),

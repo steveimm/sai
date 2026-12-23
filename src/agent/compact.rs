@@ -19,18 +19,22 @@ const SHORT_TEXTS: [usize; 3] = [16_000, 4_000, 1_000];
 
 impl Agent {
     /// Replaces older messages by a summary. Returns false when there is nothing to replace.
-    pub async fn compact(&self, focus: Option<&str>, refused: bool, cancel: &CancellationToken) -> Result<bool, String> {
+    pub async fn compact(&self, focus: Option<&str>, cancel: &CancellationToken) -> Result<bool, String> {
         let choice = self.find_choice(cancel).await?;
         let (tokens_before, window) = self.context();
-        // Not every server says how much it takes, but what is in use now was too much. So fewer older messages stay.
-        // The limit can be one in bytes, so this is neither stored as the window nor a reason to drop the last step with its images.
-        let fitting = if refused { window.min(tokens_before) } else { window };
+        // Not every server says how much it takes, but what is in use now was too much.
+        // This is not stored as the window, because the server can also have a limit in bytes.
+        let fitting = if self.refused.load(Ordering::Relaxed) { window.min(tokens_before) } else { window };
         let system = self.system();
         // The request repeats the start of the last one, so the server can reuse its prompt cache.
         let (mut history, old_tokens, first_kept) = {
             let session = self.session();
             let context = session.context();
-            let cut = cut_point(&context, self.shared.config().compaction.keep(fitting), window / 2);
+            // Images that were just sent stay, or the model would answer without having seen them.
+            let last_step = context.iter().rposition(|(_, message)| message.starts_step()).unwrap_or(0);
+            let has_images = context[last_step..].iter().any(|(_, message)| message.has_image());
+            let most = if has_images { window } else { fitting };
+            let cut = cut_point(&context, self.shared.config().compaction.keep(fitting), most / 2);
             let old = || context[..cut].iter().map(|(_, message)| message.as_ref());
             if old().all(|message| matches!(message, Message::Summary { .. })) {
                 return Ok(false);
@@ -83,6 +87,7 @@ impl Agent {
         let first_kept = first_kept.unwrap_or_else(|| self.session().entries().len());
         let summary = format!("{summary}{}", self.appendix());
         self.push(Entry::Compaction { summary, first_kept, tokens_before });
+        self.refused.store(false, Ordering::Relaxed);
         self.update_context();
         self.emit(Event::Changed);
         Ok(true)

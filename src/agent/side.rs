@@ -76,7 +76,8 @@ impl Agent {
                 }
                 return Outcome::Interrupted;
             }
-            Err(Failure::Overflow { message, .. }) => {
+            Err(Failure::Overflow { message, limit }) => {
+                main.remember_refusal(limit);
                 return self.fail(format!("The conversation is too long for a side question. Use /compact first.\n{message}"));
             }
             Err(failure) => return self.fail(failure.message()),
