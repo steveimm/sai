@@ -38,8 +38,8 @@ const MAX_TITLE: usize = 300;
 const MIN_ARTICLE_SHARE: usize = 4;
 /// The conversion calls itself for each level, so a page with thousands of them would overflow the stack.
 const MAX_NESTING: usize = 300;
-/// Stands for a backslash of the page during the conversion. A parsed page never has this character.
-const BACKSLASH: &str = "\0";
+/// Stands for a backslash of the page during the conversion, which adds others as escapes. Unicode reserves it for such uses.
+const BACKSLASH: &str = "\u{fdd0}";
 
 pub fn search_definition() -> Value {
     let domains = |text: &str| json!({ "type": "array", "items": { "type": "string" }, "description": text });
@@ -415,25 +415,27 @@ async fn download(mut url: Url) -> Result<Page> {
 /// Uses the charset of a byte order mark, then from the header, then from the page itself.
 fn decode(data: &[u8], content_type: &str) -> String {
     static CHARSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)charset\s*=\s*["']?([\w-]+)"#).unwrap());
-    let named_in = |text: &str| CHARSET.captures(text).and_then(|found| Encoding::for_label(found[1].as_bytes()));
+    static META_CHARSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i)<meta[^>]*{}", CHARSET.as_str())).unwrap());
+    let named_in = |text: &str, pattern: &Regex| pattern.captures(text).and_then(|found| Encoding::for_label(found[1].as_bytes()));
     let named_in_page = || {
         let head = String::from_utf8_lossy(&data[..data.len().min(2048)]);
         // A page whose charset can be read like this is not in UTF-16, whatever it says.
-        named_in(&head).filter(|_| content_type.contains("html")).map(Encoding::output_encoding)
+        named_in(&head, &META_CHARSET).filter(|_| content_type.contains("html")).map(Encoding::output_encoding)
     };
-    let encoding = named_in(content_type).or_else(named_in_page).unwrap_or(encoding_rs::UTF_8);
+    let encoding = named_in(content_type, &CHARSET).or_else(named_in_page).unwrap_or(encoding_rs::UTF_8);
     encoding.decode(data).0.into_owned()
 }
 
 fn to_markdown(html: &str, url: &Url) -> Result<(Option<String>, String)> {
-    let tree = HtmlToMarkdown::new().html_to_tree(html)?;
+    static BACKSLASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\\|&(?:#0*92|#x0*5c|bsol);").unwrap());
+    let tree = HtmlToMarkdown::new().html_to_tree(&BACKSLASHES.replace_all(html, BACKSLASH))?;
     let root = tree.root();
 
     let title = root.find(named("title")).and_then(|title| title.first_child()?.text().map(|text| single_line(&text)));
-    let title = title.filter(|title| !title.is_empty()).map(|title| head_str(&title, MAX_TITLE).to_string());
+    let title = title.filter(|title| !title.is_empty()).map(|title| head_str(&unescape(&title), MAX_TITLE).to_string());
     let base = root.find(named("base")).and_then(|base| url.join(&base.attr("href")?).ok()).unwrap_or_else(|| url.clone());
 
-    let converter = converter(base);
+    let converter = converter(base, root.find(is_content).is_some());
     let body = converter.convert(&root).context("The page cannot be converted")?;
     let mut articles = 0;
     let second = root.find(|node| {
@@ -454,13 +456,17 @@ fn is_main(node: &Node<'_>) -> bool {
     node.tag_name() == Some("main") || node.attr("role").as_deref() == Some("main")
 }
 
+fn is_content(node: &Node<'_>) -> bool {
+    is_main(node) || named("article")(node)
+}
+
 /// Whether an element that fits is around the node.
 fn is_inside(node: &Node<'_>, fits: impl Fn(&Node<'_>) -> bool) -> bool {
     successors(node.parent(), Node::parent).any(|node| fits(&node))
 }
 
-/// Makes links absolute, and marks what `unescape` has to leave as it is.
-fn converter(base: Url) -> HtmlToMarkdown {
+/// Makes links absolute and leaves out what is not part of the content, which not every page marks.
+fn converter(base: Url, has_content: bool) -> HtmlToMarkdown {
     let options = Options {
         bullet_list_marker: BulletListMarker::Dash,
         ul_bullet_spacing: 1,
@@ -475,52 +481,58 @@ fn converter(base: Url) -> HtmlToMarkdown {
     // The part of a link or picture after its text. The data of a picture inside of the page is no address.
     let target = move |element: &Element, attribute: &str| {
         let address = element.node.attr(attribute).filter(|address| !address.is_empty())?;
-        let url = base.join(&address).ok().filter(|url| url.scheme() != "data")?;
+        let url = base.join(&address.replace(BACKSLASH, "\\")).ok().filter(|url| url.scheme() != "data")?;
         let title = element.node.attr("title").map(|title| format!(" \"{}\"", single_line(&title))).unwrap_or_default();
-        Some(literal(&format!("({url}{title})")))
+        Some(format!("({url}{title})").replace('\\', BACKSLASH))
     };
     let link_target = target.clone();
 
     HtmlToMarkdown::builder()
         .options(options)
         .skip_tags(skipped.to_vec())
-        .add_handler(vec!["header", "aside"], |handlers: &dyn Handlers, element: &Element| {
-            // Elsewhere, these are the top of the site and its sidebars.
-            let is_content = is_inside(element.node, |node| match node.tag_name() {
-                Some("article") => true,
-                Some("section") => element.tag == "header",
-                _ => element.tag == "aside" && is_main(node),
-            });
-            if is_content { handlers.fallback(element) } else { None }
+        .add_handler(vec!["header"], |handlers: &dyn Handlers, element: &Element| {
+            // Elsewhere, this is the top of the site.
+            let is_heading = is_inside(element.node, |node| named("article")(node) || named("section")(node));
+            if is_heading { handlers.fallback(element) } else { None }
+        })
+        .add_handler(vec!["aside"], move |handlers: &dyn Handlers, element: &Element| {
+            // Outside of the content, this is a sidebar. Where the content is not marked, it can be a note.
+            let is_note = !has_content || is_inside(element.node, is_content);
+            if is_note { handlers.fallback(element) } else { None }
         })
         .add_handler(vec!["a"], move |handlers: &dyn Handlers, element: &Element| {
-            let target = link_target(element, "href").filter(|_| !is_inside(element.node, named("code")));
+            // Code has no links. <pre> can hold more than code, so there only the links that number or name its lines are left out.
+            let is_anchor = element.node.first_child().is_none() || element.node.attr("href").is_some_and(|href| href.starts_with('#'));
+            let is_code = is_inside(element.node, |node| named("code")(node) || is_anchor && named("pre")(node));
+            let target = link_target(element, "href").filter(|_| !is_code);
             let Some(target) = target else { return Some(handlers.walk_children(element.node, element.context)) };
             let text = handlers.walk_children_content(element.node, Context { kind: ContextKind::Inline, ..element.context });
             Some(format!("[{}]{target}", text.trim_matches('\n')).into())
         })
         .add_handler(vec!["img"], move |_: &dyn Handlers, element: &Element| {
-            let text = element.node.attr("alt").map(|alt| literal(&single_line(&alt))).unwrap_or_default();
+            let text = element.node.attr("alt").map(|alt| single_line(&alt)).unwrap_or_default();
             Some(target(element, "src").map(|target| format!("![{text}]{target}")).unwrap_or(text).into())
         })
-        .add_handler(vec!["pre", "code"], |handlers: &dyn Handlers, element: &Element| {
-            // In a table cell, only a block context makes a code block of <pre>.
-            let is_cell = element.tag == "pre" && element.context == Context::INLINE;
-            let mut code = if is_cell { handlers.handle(element.node, Context::BLOCK) } else { handlers.fallback(element) }?;
-            code.content = literal(&code.content);
-            Some(code)
+        .add_handler(vec!["pre"], |handlers: &dyn Handlers, element: &Element| {
+            // In a table cell, only a block context makes a code block of it.
+            let is_cell = element.context == Context::INLINE;
+            if is_cell { handlers.handle(element.node, Context::BLOCK) } else { handlers.fallback(element) }
+        })
+        .add_handler(vec!["li", "p", "td", "th"], |handlers: &dyn Handlers, element: &Element| {
+            // Lines of code can be in these, and there they would lose their spaces.
+            if !is_inside(element.node, named("pre")) {
+                return handlers.fallback(element);
+            }
+            let line = handlers.walk_children_content(element.node, Context { literal: true, ..element.context });
+            Some(format!("\n{}\n", line.trim_matches('\n')).into())
         })
         .build()
 }
 
-/// Marks the backslashes of a text that has no escapes.
-fn literal(text: &str) -> String {
-    text.replace('\\', BACKSLASH)
-}
-
-/// Removes the escapes in front of characters that are part of the page's words, so that they can be found.
+/// Removes the escapes of the conversion, so that the words of the page can be found, and puts its own backslashes back.
 fn unescape(markdown: &str) -> String {
-    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\([\\`_\[\]*<>~#+.-])").unwrap());
+    // In a table, a `|` needs its escape.
+    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\([^|])").unwrap());
     ESCAPE.replace_all(markdown, "$1").replace(BACKSLASH, "\\")
 }
 
@@ -583,6 +595,16 @@ mod tests {
         assert_eq!(markdown(r"<ul><li><pre>a\_b</pre></li></ul><p>c_d</p>"), "- ```\n  a\\_b\n  ```\n\nc_d");
         assert_eq!(markdown("<pre>```\n\\_</pre><p>c_d</p>"), "````\n```\n\\_\n````\n\nc_d");
         assert_eq!(markdown(r"<table><tr><td><pre>~/a\_b</pre></td></tr></table>"), "```\n~/a\\_b\n```");
+        assert!(markdown("<pre>~/bin <code>ls</code></pre>").starts_with("~/bin "));
+        assert_eq!(markdown(r"<p>A&amp;B costs $5, \$HOME and <code>&#92;_</code> do not.</p>"), r"A&B costs $5, \$HOME and `\_` do not.");
+    }
+
+    #[test]
+    fn code_with_line_numbers_is_unchanged() {
+        let list = markdown(r"<pre><ol><li><div>if a_b:</div></li><li><div>    grep '\.rs$' a\_b</div></li></ol></pre>");
+        assert!(list.contains("1. if a_b:\n2.     grep '\\.rs$' a\\_b\n"), "{list}");
+        let table = markdown(r"<pre><code><table><tr><td>1</td><td>    a\_b $c_d</td></tr></table></code></pre>");
+        assert!(table.contains("\n    a\\_b $c_d\n"), "{table}");
     }
 
     #[test]
@@ -595,6 +617,7 @@ mod tests {
 
         let html = "<pre><code><a id='1' href='#1'></a>x: <a href='/str'>str</a>\n<a id='2' href='#2'></a>y</code></pre>";
         assert_eq!(markdown(html), "```\nx: str\ny\n```");
+        assert_eq!(markdown("<pre><a href='#1'>1</a> <a id='1' href='docs.html#1'></a>x</pre>"), "```\n1 x\n```");
     }
 
     #[test]
@@ -615,6 +638,8 @@ mod tests {
         );
         assert_eq!(markdown(&html), "# Delete\n\nNo way back.");
         assert_eq!(markdown("<main><header>Languages</header><aside>No way back.</aside></main>"), "No way back.");
+        assert_eq!(markdown("<section role='main'>Text<aside>No way back.</aside></section>"), "Text\n\nNo way back.");
+        assert_eq!(markdown("<div>Text</div><section><aside>No way back.</aside></section>"), "Text\n\nNo way back.");
         assert_eq!(markdown("<section><header><h2>News</h2></header>Text</section>"), "## News\n\nText");
         assert_eq!(markdown("<form><select><option>1</select><p>Open from 9 to 5.</p></form>"), "Open from 9 to 5.");
         assert_eq!(markdown("<article>Question</article><article>Answer</article>"), "Question\n\nAnswer");
@@ -647,6 +672,8 @@ mod tests {
         assert!(decode(&data, "text/html").contains("안녕하세요"));
 
         let text = "<meta charset=utf-16>안녕하세요";
+        assert_eq!(decode(text.as_bytes(), "text/html"), text);
+        let text = "<title>What is charset=euc-kr?</title><meta charset=utf-8>안녕하세요";
         assert_eq!(decode(text.as_bytes(), "text/html"), text);
         let text = "The header says charset=euc-kr. 안녕하세요";
         assert_eq!(decode(text.as_bytes(), "text/plain"), text);
