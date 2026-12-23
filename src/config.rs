@@ -25,8 +25,8 @@ pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
 pub struct Config {
     /// Default model as `provider/model`.
     pub model: Option<String>,
-    /// Default thinking level.
-    pub thinking: Option<String>,
+    /// Default effort level.
+    pub effort: Option<String>,
     pub compaction: Compaction,
     pub providers: BTreeMap<String, Provider>,
     pub mcp: BTreeMap<String, McpServer>,
@@ -84,7 +84,7 @@ pub struct ModelConfig {
     #[serde(default)]
     pub images: bool,
     #[serde(default)]
-    pub thinking: Thinking,
+    pub effort: Effort,
     /// Whether past reasoning is sent back to the server.
     #[serde(default)]
     pub reasoning: Replay,
@@ -101,7 +101,7 @@ impl ModelConfig {
             context_window: None,
             max_tokens: None,
             images: false,
-            thinking: Thinking::default(),
+            effort: Effort::default(),
             reasoning: Replay::default(),
             extra_body: serde_json::Map::new(),
         }
@@ -125,21 +125,21 @@ pub enum Replay {
     Never,
 }
 
-/// Supported thinking levels, either as names or as a map from name to the value the server expects.
+/// Supported effort levels, either as names or as a map from name to the value the server expects.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-pub enum Thinking {
+#[serde(untagged, expecting = "expected a list of levels or a map from level to value")]
+pub enum Effort {
     Names(Vec<String>),
     Values(BTreeMap<String, Value>),
 }
 
-impl Default for Thinking {
+impl Default for Effort {
     fn default() -> Self {
         Self::Names(Vec::new())
     }
 }
 
-impl Thinking {
+impl Effort {
     pub fn levels(&self) -> Vec<&'static str> {
         LEVELS.into_iter().filter(|level| self.supports(level)).collect()
     }
@@ -243,17 +243,17 @@ impl Config {
                 bail!("The base_url of {name} must start with http:// or https://.");
             }
             for model in &provider.models {
-                let bad = match &model.thinking {
-                    Thinking::Names(names) => names.iter().find(|level| !known(level)),
-                    Thinking::Values(values) => values.keys().find(|level| !known(level)),
+                let bad = match &model.effort {
+                    Effort::Names(names) => names.iter().find(|level| !known(level)),
+                    Effort::Values(values) => values.keys().find(|level| !known(level)),
                 };
                 if let Some(level) = bad {
-                    bail!("Unknown thinking level `{level}` for {name}/{}. Use one of {}.", model.id, LEVELS.join(", "));
+                    bail!("Unknown effort level `{level}` for {name}/{}. Use one of {}.", model.id, LEVELS.join(", "));
                 }
             }
         }
-        if let Some(level) = self.thinking.as_deref().filter(|level| !known(level)) {
-            bail!("Unknown thinking level `{level}`. Use one of {}.", LEVELS.join(", "));
+        if let Some(level) = self.effort.as_deref().filter(|level| !known(level)) {
+            bail!("Unknown effort level `{level}`. Use one of {}.", LEVELS.join(", "));
         }
         Ok(())
     }
@@ -313,8 +313,8 @@ impl Mode {
 #[serde(default)]
 pub struct State {
     pub model: Option<String>,
-    /// Thinking level per model.
-    pub thinking: BTreeMap<String, String>,
+    /// Effort level per model.
+    pub effort: BTreeMap<String, String>,
     pub permissions: Mode,
     /// Model that judges tool calls in auto mode. The session model when unset.
     pub classifier: Option<String>,
@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn levels_map_to_the_nearest_supported_one() {
-        let two = Thinking::Names(vec!["off".into(), "high".into()]);
+        let two = Effort::Names(vec!["off".into(), "high".into()]);
         assert_eq!((two.nearest("medium"), two.nearest("minimal"), two.nearest("max")), (Some("high"), Some("off"), Some("high")));
         assert_eq!((two.value("off"), two.value("high")), (None, Some("high".into())));
     }
@@ -388,9 +388,9 @@ mod tests {
         let path = std::env::temp_dir().join(format!("sai-state-{}.json", std::process::id()));
         fs::write(&path, b"{bad\xff").unwrap();
         State::update_file(&path, |state| state.model = Some("a/b".into())).unwrap();
-        State::update_file(&path, |state| drop(state.thinking.insert("a/b".into(), "low".into()))).unwrap();
+        State::update_file(&path, |state| drop(state.effort.insert("a/b".into(), "low".into()))).unwrap();
         let state: State = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         fs::remove_file(&path).unwrap();
-        assert_eq!((state.permissions, state.model.as_deref(), state.thinking["a/b"].as_str()), (Mode::Manual, Some("a/b"), "low"));
+        assert_eq!((state.permissions, state.model.as_deref(), state.effort["a/b"].as_str()), (Mode::Manual, Some("a/b"), "low"));
     }
 }
