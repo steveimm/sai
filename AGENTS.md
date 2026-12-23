@@ -22,7 +22,7 @@ src/update.rs          sai update, runs the embedded install.sh
 
 src/config.rs          config.toml (written by the user) and state.json (written by sai)
 src/session.rs         session files
-src/docs.rs            puts the guides of docs/ into ~/.sai/docs for the agent
+src/docs.rs            puts the guides and skills of docs/ into ~/.sai/docs for the agent
 src/http.rs            HTTP client and event streams, for models, MCP servers and web pages
 src/diff.rs            compares two texts by line
 src/text.rs            small text helpers, always look here first
@@ -209,6 +209,7 @@ Write it for a user, such as `fix: keep the draft when a prompt fails`, and not 
 These were considered and decided. Ask before you change one.
 
 - No code mode, in which the model calls tools from a script. The owner does not want it.
+- Rules for code are not part of the system prompt. They are the skill `coding` in `docs/skills`, which the model reads when it writes code.
 - Search uses the library crates of ripgrep, so there is no separate program to ship or to download.
 - MCP servers are set up only in `mcp.json`, in the format of other programs. A folder with one starts its servers without a question.
 - No `rmcp`: the client that sai needs is one file, and the crate would add many dependencies.
