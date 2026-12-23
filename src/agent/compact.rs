@@ -41,7 +41,8 @@ impl Agent {
             instruction.push_str(&format!("\n\nPay special attention to: {}", focus.trim()));
         }
         instruction.push_str(ONLY_TEXT);
-        let fixed = tokens(system.len() + instruction.len()) + tools::estimate(self);
+        let tools = tools::definitions(self);
+        let fixed = tokens(system.len() + instruction.len()) + tools::estimate(&tools);
         let mut size = fixed + old_tokens;
         let mut room = window - self.shared.config.compaction.reserve(window);
 
@@ -57,7 +58,7 @@ impl Agent {
                 model: &choice.model,
                 level: &choice.level,
                 messages,
-                tools: &tools::definitions(self),
+                tools: &tools,
                 response_format: None,
                 allow_tools: false,
                 prompt_tokens: size,

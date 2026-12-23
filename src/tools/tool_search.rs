@@ -1,0 +1,305 @@
+use std::collections::BTreeSet;
+
+use anyhow::{Context as _, Result};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{Context, INTERRUPTED, Output, parse, tool};
+use crate::mcp::{ServerInfo, Status, Tool};
+use crate::session::Entry;
+use crate::text::{head_str, single_line};
+
+const MAX_MATCHES: usize = 8;
+const MAX_DESCRIPTION: usize = 200;
+/// How much more a word counts in the name of a tool than elsewhere.
+const NAME_WEIGHT: usize = 3;
+/// From this length on, the start of a word stands for all of it, such as "repo" for "repository".
+const MIN_START: usize = 4;
+/// Words of a query that say nothing about a tool.
+const FILLERS: [&str; 16] = ["a", "an", "and", "by", "for", "from", "in", "of", "on", "or", "that", "the", "to", "tool", "tools", "with"];
+
+/// Names no server, because the text must stay the same when they change.
+pub fn definition() -> Value {
+    tool(
+        "tool_search",
+        "Find and load tools of MCP servers. They are not declared until you load them, so search before you say that you cannot do something. \
+         Loads the tools that fit best, which you can call from your next response on. They stay loaded.",
+        json!({
+            "query": {
+                "type": "string",
+                "description": "What the tools should do, in a few words such as \"create github issue\", or the name of a tool.",
+            },
+        }),
+        &["query"],
+    )
+}
+
+#[derive(Deserialize)]
+struct Args {
+    query: String,
+}
+
+pub async fn run(args: Value, context: &Context) -> Result<Output> {
+    let Args { query } = parse("tool_search", args)?;
+    let agent = &context.agent;
+    let servers = context.cancel.run_until_cancelled(agent.shared.mcp.searchable()).await.context(INTERRUPTED)?;
+
+    let before = agent.session().loaded_tools(0);
+    let (known, mut new): (Vec<Match>, Vec<Match>) = search(&query, &servers).into_iter().partition(|found| before.contains(&found.name));
+    new.truncate(MAX_MATCHES);
+    if !new.is_empty() {
+        agent.push(Entry::Loaded { tools: new.iter().map(|found| found.name.clone()).collect() });
+    }
+    Ok(Output::text(answer(&new, &known, &servers)))
+}
+
+fn answer(new: &[Match], known: &[Match], servers: &[ServerInfo]) -> String {
+    let mut parts = Vec::new();
+    if !new.is_empty() {
+        let line = |found: &Match| format!("\n- {}: {}", found.name, found.description);
+        let lines: String = new.iter().map(line).collect();
+        parts.push(format!("Loaded. You can call these tools from your next response on:{lines}"));
+    }
+    if !known.is_empty() {
+        let names: Vec<&str> = known.iter().map(|found| found.name.as_str()).collect();
+        parts.push(format!("Already loaded: {}.", names.join(", ")));
+    }
+    if parts.is_empty() {
+        parts.push("No tool matches. Try other words, or the name of a server.".into());
+        let failed: Vec<&str> =
+            servers.iter().filter(|server| server.status != Status::Connected).map(|server| server.name.as_str()).collect();
+        if !failed.is_empty() {
+            parts.push(format!("These MCP servers are not available: {}.", failed.join(", ")));
+        }
+    }
+    parts.join("\n\n")
+}
+
+/// A tool that fits a query.
+struct Match {
+    name: String,
+    description: String,
+    rank: Rank,
+}
+
+/// How well a tool fits. The first field that differs counts.
+#[derive(Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Rank {
+    /// The query is the name of the tool or of its server.
+    is_named: bool,
+    /// Words of the query that the tool has.
+    words: usize,
+    weight: usize,
+    /// Words that only its server has.
+    of_server: usize,
+}
+
+/// All tools that fit, the best first.
+fn search(query: &str, servers: &[ServerInfo]) -> Vec<Match> {
+    let query = query.trim();
+    let wanted: Vec<&str> = names_in(query).filter(|word| !FILLERS.contains(&word.to_lowercase().as_str())).collect();
+    let mut matches = Vec::new();
+    for server in servers {
+        for tool in &server.tools {
+            let Some(name) = tool.exposed() else { continue };
+            let is_named = [name, &tool.name, &server.name].iter().any(|name| name.eq_ignore_ascii_case(query));
+            let rank = Rank { is_named, ..Places::new(server, tool).rank(&wanted) };
+            let first_line = single_line(tool.description.trim().lines().next().unwrap_or_default());
+            matches.push(Match { name: name.into(), description: head_str(&first_line, MAX_DESCRIPTION).into(), rank });
+        }
+    }
+
+    let most_words = matches.iter().map(|found| found.rank.words).max().unwrap_or_default();
+    let most_weight = matches.iter().map(|found| found.rank.weight).max().unwrap_or_default();
+    // Loading a tool that hardly fits would cost more than searching again.
+    let is_close = |value: usize, best: usize| value * 3 >= best * 2;
+    let fits = |rank: &Rank| rank.is_named || is_close(rank.words, most_words) || is_close(rank.weight, most_weight);
+    matches.retain(|found| found.rank > Rank::default() && fits(&found.rank));
+    matches.sort_by(|a, b| b.rank.cmp(&a.rank));
+    matches
+}
+
+type Words = BTreeSet<String>;
+
+/// The words of a tool by where they stand.
+struct Places {
+    name: Words,
+    /// The description, and the names and descriptions of the parameters.
+    about: Words,
+    server: Words,
+    about_server: Words,
+}
+
+impl Places {
+    fn new(server: &ServerInfo, tool: &Tool) -> Self {
+        Self { name: words(&tool.name), about: words(&about(tool)), server: words(&server.name), about_server: words(&server.description) }
+    }
+
+    /// Compares each word of a query as a whole, and in its parts when nothing has the whole.
+    fn rank(&self, wanted: &[&str]) -> Rank {
+        let mut rank = Rank::default();
+        for word in wanted {
+            let parts = if self.weigh(word) == (0, 0) { split_case(word) } else { vec![*word] };
+            for (weight, of_server) in parts.into_iter().map(|part| self.weigh(part)) {
+                rank.words += usize::from(weight > 0);
+                rank.weight += weight;
+                rank.of_server += of_server;
+            }
+        }
+        rank
+    }
+
+    /// What a word adds to the weight and to the words of the server.
+    fn weigh(&self, word: &str) -> (usize, usize) {
+        let has = |words: &Words| has(words, &stem(word));
+        if has(&self.name) {
+            (NAME_WEIGHT, 0)
+        } else if has(&self.about) && !has(&self.server) {
+            // Many servers repeat their name in every description, so it does not tell their tools apart.
+            (1, 0)
+        } else {
+            (0, usize::from(has(&self.server) || has(&self.about_server)))
+        }
+    }
+}
+
+/// The description of a tool with the names and descriptions of its parameters.
+fn about(tool: &Tool) -> String {
+    let mut text = tool.description.clone();
+    let parameters = tool.definition.as_ref().and_then(|definition| definition["function"]["parameters"]["properties"].as_object());
+    for (name, parameter) in parameters.into_iter().flatten() {
+        text.push_str(&format!(" {name} {}", parameter["description"].as_str().unwrap_or_default()));
+    }
+    text
+}
+
+fn has(words: &Words, wanted: &str) -> bool {
+    let is_start = |start: &str, word: &str| start.len() >= MIN_START && word.starts_with(start);
+    words.iter().any(|word| word == wanted || is_start(wanted, word) || is_start(word, wanted))
+}
+
+/// The stems of a text. A name such as "createIssue" counts as a whole and in its parts.
+fn words(text: &str) -> Words {
+    names_in(text).flat_map(|name| [name].into_iter().chain(split_case(name))).map(stem).collect()
+}
+
+fn names_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|name| !name.is_empty())
+}
+
+/// Splits "createIssue", "HTTPServer" and "s3Bucket" where a new word starts. Digits belong to the word before them.
+fn split_case(name: &str) -> Vec<&str> {
+    let letters: Vec<(usize, char)> = name.char_indices().filter(|(_, c)| !c.is_numeric()).collect();
+    let is_lower = |at: usize| letters.get(at).is_some_and(|(_, c)| c.is_lowercase());
+    let starts_word = |&at: &usize| letters[at].1.is_uppercase() && (is_lower(at - 1) || is_lower(at + 1));
+
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for end in (1..letters.len()).filter(starts_word).map(|at| letters[at].0).chain([name.len()]) {
+        parts.push(&name[start..end]);
+        start = end;
+    }
+    parts
+}
+
+/// What the forms of a word have in common, such as "queri" for "query" and "queries", or "creat" for "create" and "creating".
+fn stem(word: &str) -> String {
+    let word = word.to_lowercase();
+    let word = word.strip_suffix('s').filter(|rest| rest.len() > 1 && !rest.ends_with('s')).unwrap_or(&word);
+    let word = word.strip_suffix('e').filter(|rest| rest.len() >= MIN_START).unwrap_or(word);
+    word.strip_suffix('y').map_or_else(|| word.into(), |rest| format!("{rest}i"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// A server with tools, each as its name, its description and a parameter.
+    fn server(name: &str, description: &str, tools: &[(&str, &str, &str)]) -> ServerInfo {
+        let tool = |(tool, description, parameter): &(&str, &str, &str)| {
+            let parameters = json!({ (*parameter): { "type": "string", "description": "Required." } });
+            let definition = Some(super::tool(&format!("mcp__{name}__{tool}"), description, parameters, &[]));
+            Arc::new(Tool { name: tool.to_string(), description: description.to_string(), definition, is_read_only: false })
+        };
+        ServerInfo {
+            name: name.into(),
+            file: Default::default(),
+            status: Status::Connected,
+            is_on_demand: true,
+            description: description.into(),
+            tools: tools.iter().map(tool).collect(),
+        }
+    }
+
+    fn servers() -> [ServerInfo; 3] {
+        [
+            server(
+                "files",
+                "",
+                &[
+                    ("read_text_file", "Read the complete contents of a file as text.", "path"),
+                    ("search_files", "Search for files that match a pattern. Does not follow links.", "pattern"),
+                    ("listDirectory", "Get all entries of a folder.", "path"),
+                ],
+            ),
+            server(
+                "github",
+                "Repositories, issues and pull requests.",
+                &[
+                    ("create_issue", "Create a new issue.\nNeeds a title.", "repo"),
+                    ("get_issue", "Get one issue.", "issue_number"),
+                    ("list_commits", "Get the commits of a branch.", "sha"),
+                    ("mergePullRequest", "Merge a pull request.", "pull_number"),
+                    ("search_code", "Find code on GitHub.", "query"),
+                ],
+            ),
+            server(
+                "notes",
+                "The notebook of the team",
+                &[("add", "Add a note.", "text"), ("search", "Find notes.", "query"), ("query-s3Bucket", "Read an object.", "key")],
+            ),
+        ]
+    }
+
+    #[test]
+    fn realistic_queries_find_their_tools() {
+        let servers = servers();
+        let found = |query: &str| -> Vec<String> {
+            let names = search(query, &servers).into_iter().map(|found| found.name);
+            names.map(|name| name.rsplit("__").next().unwrap().to_string()).collect()
+        };
+        for (query, names) in [
+            ("create a GitHub issue", &["create_issue"][..]),
+            ("read files", &["read_text_file"]),
+            ("merging pull requests", &["mergePullRequest"]),
+            ("a tool for listing a directory", &["listDirectory"]),
+            ("write a note", &["add", "search"]),
+            ("repository commits", &["list_commits"]),
+            ("S3 buckets", &["query-s3Bucket"]),
+            ("send an email", &[]),
+            ("the tool", &[]),
+            ("", &[]),
+        ] {
+            let found = found(query);
+            assert!(found.starts_with(&names.iter().map(|name| name.to_string()).collect::<Vec<_>>()), "{query}: {found:?}");
+            assert_eq!(found.is_empty(), names.is_empty(), "{query}: {found:?}");
+        }
+        // The names of parameters count too, and that of a server finds all of its tools.
+        assert_eq!(found("sha"), ["list_commits"]);
+        assert_eq!(found("notes").len(), 3);
+        // The exact name comes before tools that have more of its words.
+        assert_eq!(found("search")[0], "search");
+        assert_eq!(found("mcp__github__get_issue")[0], "get_issue");
+    }
+
+    #[test]
+    fn words_are_split_where_the_case_changes() {
+        let list = |text: &str| words(text).into_iter().collect::<Vec<_>>().join(" ");
+        assert_eq!(list("HTTPServer2Go"), "go http httpserver2go server2");
+        assert_eq!(list("list_s3Buckets"), "bucket list s3 s3bucket");
+        assert_eq!(list("GitHub"), "git github hub");
+        assert_eq!(list("queries, query: note notes not"), "not note queri");
+    }
+}

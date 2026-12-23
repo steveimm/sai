@@ -9,6 +9,7 @@ use regex::Regex;
 
 use crate::config::{Config, sai_dir};
 use crate::docs;
+use crate::mcp;
 use crate::text::{display_path, read_text, single_line};
 
 const SYSTEM: &str = include_str!("prompts/system.md");
@@ -34,8 +35,16 @@ pub struct Skill {
     pub hidden: bool,
 }
 
+/// The system prompt for a folder.
+#[derive(Debug, Default)]
+pub struct System {
+    pub text: String,
+    /// The MCP servers that it names, see `Mcp::on_demand`.
+    pub servers: Vec<String>,
+}
+
 /// Built once per session and directory, because any change makes the server process the whole prompt again.
-pub fn system(config: &Config, cwd: &Path, subagent: bool) -> String {
+pub fn system(config: &Config, cwd: &Path, subagent: bool) -> System {
     let mut sections = vec![SYSTEM.trim().to_string(), STYLE.trim().to_string(), docs::section()];
     let (files, _) = context_files(cwd);
     if !files.is_empty() {
@@ -48,13 +57,22 @@ pub fn system(config: &Config, cwd: &Path, subagent: bool) -> String {
         let intro = "When a task matches a skill, read its file first and follow it. Paths in a skill are relative to its folder, so use absolute paths in tool calls.";
         sections.push(format!("# Skills\n{intro}\n{list}"));
     }
+    let servers = mcp::on_demand(cwd);
+    if !servers.is_empty() {
+        sections.push(format!("# MCP servers\n{}", server_list(&servers)));
+    }
     let date = chrono::Local::now().format("%Y-%m-%d");
     sections.push(format!("# Environment\nWorking directory: {}\nPlatform: {}\nDate: {date}", cwd.display(), std::env::consts::OS));
     // At the end, so that the server can reuse what it has processed for the main agent.
     if subagent {
         sections.push(SUBAGENT.into());
     }
-    sections.join("\n\n")
+    System { text: sections.join("\n\n"), servers }
+}
+
+/// Tells the model which servers have tools on demand.
+pub fn server_list(servers: &[String]) -> String {
+    format!("The tools of these servers are not declared until you load them with tool_search:\n- {}", servers.join("\n- "))
 }
 
 /// One line for each skill that the model can use.

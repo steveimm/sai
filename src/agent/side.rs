@@ -4,6 +4,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::prompt::System;
 use crate::agent::{Agent, Moment, Outcome, Role};
 use crate::config::Model;
 use crate::llm::message::{Message, Part, Stop, ToolCall, ToolResult, ToolStatus, to_wire};
@@ -25,7 +26,7 @@ impl Agent {
     /// Starts a chat about the conversation of this agent, which stays as it is.
     pub fn side_chat(self: &Arc<Self>) -> Arc<Self> {
         let session = Session::side(&self.cwd(), &self.session().folder());
-        Self::new(self.shared.clone(), session, String::new(), None, Role::Side(Arc::downgrade(self)))
+        Self::new(self.shared.clone(), session, System::default(), None, Role::Side(Arc::downgrade(self)))
     }
 
     /// Answers the questions that wait with one request to the model of the main agent.
@@ -47,7 +48,7 @@ impl Agent {
             Err(error) => return self.fail(error),
         };
 
-        self.shared.mcp.ready(cancel).await;
+        tools::ready(main, cancel).await;
         let (used, window) = main.context();
         let asked: u64 = self.session().context().iter().map(|(_, message)| message.estimate()).sum();
         let messages = {

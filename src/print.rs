@@ -6,9 +6,8 @@ use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio_util::sync::CancellationToken;
 
 use crate::Options;
 use crate::agent::events::Events;
@@ -60,9 +59,12 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     let prompt = prompt::expand_skill(prompt, &skills)?.unwrap_or_else(|| prompt.trim().into());
     let agent = start::agent(shared, session, Some(choice));
     let driver = tokio::spawn(agent.clone().drive());
+    let servers = shared.clone();
+    let reported = tokio::spawn(async move {
+        servers.mcp.started().await;
+        servers.mcp.problems().into_iter().for_each(warn);
+    });
     let work = async {
-        shared.mcp.ready(&CancellationToken::new()).await;
-        shared.mcp.problems().into_iter().for_each(warn);
         agent.submit(vec![Part::text(prompt)]);
         let mut outcome = None;
         loop {
@@ -85,24 +87,24 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     };
     let (outcome, code) = tokio::select! {
         outcome = work => (outcome, 1),
-        code = stopped => (Outcome::Interrupted, code),
+        code = &mut stopped => (Outcome::Interrupted, code),
     };
     let answer = agent.final_answer();
     agent.close();
     driver.await?;
 
-    match outcome {
-        Outcome::Done => {
-            print_answer(&answer.context("The model gave no answer.")?)?;
-            Ok(ExitCode::SUCCESS)
-        }
-        Outcome::Cut => {
-            print_answer(&answer.unwrap_or_default())?;
-            bail!("The answer was cut by the output limit.")
-        }
-        Outcome::Failed(error) => bail!(error),
-        Outcome::Interrupted | Outcome::Rejected => Ok(interrupted(code)),
+    let result = match outcome {
+        Outcome::Done => answer.context("The model gave no answer.").and_then(|answer| print_answer(&answer)),
+        Outcome::Cut => print_answer(&answer.unwrap_or_default()).and(Err(anyhow!("The answer was cut by the output limit."))),
+        Outcome::Failed(error) => Err(anyhow!(error)),
+        Outcome::Interrupted | Outcome::Rejected => return Ok(interrupted(code)),
+    };
+    // Users check a changed config with this mode, so it also names a server that fails after the answer.
+    tokio::select! {
+        _ = reported => {}
+        _ = stopped => {}
     }
+    result.map(|()| ExitCode::SUCCESS)
 }
 
 /// Waits for a signal that asks sai to stop. Returns the exit code as a shell reports it: 128 and the number of the signal.

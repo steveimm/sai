@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::calls::Repeats;
 use crate::agent::events::Events;
+use crate::agent::prompt::System;
 use crate::agent::subagent::Subagents;
 use crate::config::{Config, Model, State};
 use crate::diff::DiffLine;
@@ -221,7 +222,7 @@ pub enum Role {
 /// The working directory and the system prompt that was built for it.
 struct Place {
     cwd: PathBuf,
-    system: String,
+    system: System,
 }
 
 /// When a batch of queued messages is taken.
@@ -234,7 +235,7 @@ pub enum Moment {
 }
 
 impl Agent {
-    pub fn new(shared: Arc<Shared>, session: Session, system: String, choice: Option<Choice>, role: Role) -> Arc<Self> {
+    pub fn new(shared: Arc<Shared>, session: Session, system: System, choice: Option<Choice>, role: Role) -> Arc<Self> {
         let background = Background::new(session.folder());
         let agent = Self {
             id: session.id.clone(),
@@ -270,7 +271,7 @@ impl Agent {
 
     /// Names the model, because some models skip their reasoning when the prompt does not say what they are.
     pub fn system(&self) -> String {
-        let system = self.place.read().unwrap().system.clone();
+        let system = self.place.read().unwrap().system.text.clone();
         let model = self.choice().map_or_else(String::new, |choice| format!("\nModel: {}", choice.model.config.id));
         system + &model
     }
@@ -372,6 +373,22 @@ impl Agent {
         let folder = folder.map(|folder| Message::folder_changed(&folder, &self.cwd()));
         let note = (!notes.is_empty()).then(|| Message::Note { text: notes.join("\n") });
         folder.into_iter().chain(note).chain(results).collect()
+    }
+
+    /// The servers with tools on demand, when the conversation and the system prompt name others.
+    fn changed_servers(&self) -> Option<Message> {
+        let servers = self.shared.mcp.on_demand();
+        let session = self.session();
+        let context = session.context();
+        let told = context.iter().rev().find_map(|(_, message)| match message.as_ref() {
+            Message::Servers { servers } => Some(servers),
+            _ => None,
+        });
+        let is_known = match told {
+            Some(told) => *told == servers,
+            None => self.place.read().unwrap().system.servers == servers,
+        };
+        (!is_known).then_some(Message::Servers { servers })
     }
 
     /// Stores an entry and shows it. The first thing that is said in another place comes after what has changed.
@@ -599,7 +616,7 @@ impl Agent {
         }
     }
 
-    pub fn push_all(&self, messages: Vec<Message>) {
+    pub fn push_all(&self, messages: impl IntoIterator<Item = Message>) {
         for message in messages {
             self.push(Entry::Message { message });
         }
@@ -682,6 +699,7 @@ impl Agent {
             }
             let inputs = self.take_inputs(moment, cancel);
             let is_new = inputs.iter().any(|input| !matches!(input, Message::Note { .. } | Message::Shell { .. }));
+            self.push_all(self.changed_servers());
             self.push_all(inputs);
             if cancel.is_cancelled() {
                 return Outcome::Interrupted;
@@ -834,7 +852,7 @@ impl Agent {
     }
 
     async fn request(&self, choice: &Choice, cancel: &CancellationToken) -> Result<Assistant, Failure> {
-        self.shared.mcp.ready(cancel).await;
+        tools::ready(self, cancel).await;
         let tools = tools::definitions(self);
         let request = Request {
             model: &choice.model,
@@ -935,23 +953,29 @@ impl Agent {
 
     /// The tokens in use that the server has counted, and an estimate for the rest.
     pub fn count_context(&self) -> (u64, u64) {
-        let session = self.session();
-        let compacted =
-            session.visible().iter().rfind(|(_, entry)| matches!(entry, Entry::Compaction { .. })).map_or(0, |(index, _)| *index);
-        let context = session.context();
+        // The definitions of the tools need the session too, so its lock ends before they are counted.
+        let (measured, messages) = {
+            let session = self.session();
+            let compacted =
+                session.visible().iter().rfind(|(_, entry)| matches!(entry, Entry::Compaction { .. })).map_or(0, |(index, _)| *index);
+            let context = session.context();
 
-        // The last response's usage covers everything up to it. It is void when compaction came later.
-        let measured = context.iter().enumerate().rev().find_map(|(position, (entry, message))| match message.as_ref() {
-            Message::Assistant(Assistant { usage: Some(usage), stop, .. })
-                if *entry > compacted && !matches!(stop, Stop::Aborted | Stop::Error) && usage.total() > 0 =>
-            {
-                Some((position + 1, usage.total()))
-            }
-            _ => None,
-        });
-        let (from, counted) = measured.unwrap_or_default();
-        let fixed = if measured.is_none() { tokens(self.system().len()) + tools::estimate(self) } else { 0 };
-        (counted, fixed + context[from..].iter().map(|(_, message)| message.estimate()).sum::<u64>())
+            // The last response's usage covers everything up to it. It is void when compaction came later.
+            let measured = context.iter().enumerate().rev().find_map(|(position, (entry, message))| match message.as_ref() {
+                Message::Assistant(Assistant { usage: Some(usage), stop, .. })
+                    if *entry > compacted && !matches!(stop, Stop::Aborted | Stop::Error) && usage.total() > 0 =>
+                {
+                    Some((position + 1, usage.total(), session.loaded_tools(*entry)))
+                }
+                _ => None,
+            });
+            let from = measured.as_ref().map_or(0, |(from, ..)| *from);
+            (measured, context[from..].iter().map(|(_, message)| message.estimate()).sum::<u64>())
+        };
+        match measured {
+            Some((_, counted, new_tools)) => (counted, messages + tools::estimate(&self.shared.mcp.loaded(&new_tools))),
+            None => (0, messages + tokens(self.system().len()) + tools::estimate(&tools::definitions(self))),
+        }
     }
 
     fn needs_compaction(&self) -> bool {
@@ -1025,13 +1049,19 @@ impl Shared {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn a_command_that_leaving_stops_is_in_the_session() {
-        let folder = std::env::temp_dir().join(format!("sai-test-{}-leaving", std::process::id()));
+    /// An agent whose session is in a folder of its own.
+    fn agent(name: &str, system: System) -> (Arc<Agent>, Events, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("sai-test-{}-{name}", std::process::id()));
         let shared = Shared::in_memory();
         let events = shared.events.clone();
         // The session of a subagent, because it can be in any folder.
-        let agent = Agent::new(shared, Session::child(&std::env::temp_dir(), &folder, "Test"), String::new(), None, Role::Main);
+        let session = Session::child(&std::env::temp_dir(), &folder, "Test");
+        (Agent::new(shared, session, system, None, Role::Main), events, folder)
+    }
+
+    #[tokio::test]
+    async fn a_command_that_leaving_stops_is_in_the_session() {
+        let (agent, events, folder) = agent("leaving", System::default());
         let driver = tokio::spawn(agent.clone().drive());
         agent.shell("echo part; sleep 20".into(), "a".into(), CancellationToken::new());
         while !matches!(events.recv().await, (_, Event::ToolProgress { .. })) {}
@@ -1042,6 +1072,26 @@ mod tests {
         let shell =
             |entry: &Entry| matches!(entry, Entry::Message { message: Message::Shell { output, exit_code: None, .. } } if output == "part");
         assert!(session.entries().iter().any(shell), "{:?}", session.entries());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn changed_servers_are_told_once_wherever_the_model_does_not_know_them() {
+        let (agent, _, folder) = agent("servers", System { servers: vec!["notes".into()], ..System::default() });
+        let tell = || {
+            let news = agent.changed_servers();
+            let is_new = news.is_some();
+            agent.push_all(news);
+            is_new
+        };
+        agent.push_all([Message::User { content: vec![Part::text("Hello.")] }]);
+        assert_eq!([tell(), tell()], [true, false]);
+        // It is not on this branch, and later no longer in the context.
+        agent.go_to(1);
+        assert_eq!([tell(), tell()], [true, false]);
+        let first_kept = agent.session().entries().len();
+        agent.push(Entry::Compaction { summary: "Hello.".into(), first_kept, tokens_before: 9 });
+        assert_eq!([tell(), tell()], [true, false]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

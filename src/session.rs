@@ -74,6 +74,10 @@ pub enum Entry {
     Rewind {
         entry: usize,
     },
+    /// tool_search has loaded these tools, which are part of all later requests.
+    Loaded {
+        tools: Vec<String>,
+    },
     /// The session continued in another directory.
     Cwd {
         cwd: PathBuf,
@@ -107,7 +111,10 @@ impl Entry {
 
     /// Part of the conversation, and so of one branch. All other entries are facts that count on every branch.
     pub fn is_said(&self) -> bool {
-        matches!(self, Self::Message { .. } | Self::Compaction { .. } | Self::Recap { .. } | Self::Timing { .. })
+        matches!(
+            self,
+            Self::Message { .. } | Self::Compaction { .. } | Self::Recap { .. } | Self::Timing { .. } | Self::Loaded { .. }
+        )
     }
 }
 
@@ -404,6 +411,15 @@ impl Session {
         summary.into_iter().chain(messages).collect()
     }
 
+    /// The names of the tools that were loaded on the current branch after an entry, in this order. Entry 0 is the start.
+    pub fn loaded_tools(&self, after: usize) -> Vec<String> {
+        let loaded = self.visible().into_iter().filter_map(|(index, entry)| match entry {
+            Entry::Loaded { tools } if index > after => Some(tools.as_slice()),
+            _ => None,
+        });
+        loaded.flatten().cloned().collect()
+    }
+
     /// Whether a call or a command of the user may have started background work since the session was last left.
     pub fn may_have_tasks(&self) -> bool {
         self.entries.iter().rev().take_while(|entry| !matches!(entry, Entry::Closed)).any(Entry::is_work)
@@ -574,6 +590,18 @@ mod tests {
         session.entries.push(Entry::Branch { after: 5 });
         assert_eq!((texts(&session).concat().as_str(), session.pinned()), ("[ab]cd", Some(3)));
         assert_eq!(session.last_model(), Some(("p/m", "low")));
+    }
+
+    #[test]
+    fn tools_stay_loaded_on_their_branch_also_after_compaction() {
+        let load = |names: &[&str]| Entry::Loaded { tools: names.iter().map(|name| name.to_string()).collect() };
+        let mut session = Session::of([prompt("a"), load(&["z", "y"]), answer("b"), compaction("[ab]", 5), load(&["x"])]);
+        assert_eq!((session.loaded_tools(0).concat(), session.loaded_tools(3).concat()), ("zyx".into(), "x".into()));
+
+        session.entries.extend([Entry::Branch { after: 1 }, load(&["w"]), answer("c")]);
+        assert_eq!((session.loaded_tools(0).concat(), texts(&session).concat()), ("w".into(), "ac".into()));
+        session.entries.push(Entry::Branch { after: 5 });
+        assert_eq!(session.loaded_tools(0).concat(), "zyx");
     }
 
     #[test]

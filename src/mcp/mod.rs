@@ -38,6 +38,8 @@ const CLOSE_TIMEOUT: Duration = Duration::from_millis(1000);
 /// How much of the log of a failed server its error contains.
 const MAX_LOG: usize = 500;
 const MAX_NAME: usize = 64;
+/// How much of a name stays in front of a hash.
+const MAX_HEAD: usize = MAX_NAME - 9;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
@@ -54,12 +56,12 @@ pub struct Tool {
     /// What the model gets. None for a tool that is left out.
     pub definition: Option<Value>,
     /// What the server says about it.
-    is_read_only: bool,
+    pub is_read_only: bool,
 }
 
 impl Tool {
     /// The name that the model uses.
-    fn exposed(&self) -> Option<&str> {
+    pub fn exposed(&self) -> Option<&str> {
         self.definition.as_ref().map(crate::tools::name_of)
     }
 }
@@ -86,6 +88,9 @@ pub struct ServerInfo {
     pub name: String,
     pub file: PathBuf,
     pub status: Status,
+    /// Whether the model has to load its tools with tool_search.
+    pub is_on_demand: bool,
+    pub description: String,
     pub tools: Vec<Arc<Tool>>,
 }
 
@@ -93,6 +98,11 @@ pub struct ServerInfo {
 #[derive(Default)]
 pub struct Mcp {
     servers: Mutex<Vec<Arc<Server>>>,
+}
+
+/// The servers with tools on demand in the files for a folder. `Mcp::on_demand` has those that run.
+pub fn on_demand(cwd: &Path) -> Vec<String> {
+    files::on_demand(&files::read(cwd))
 }
 
 impl Mcp {
@@ -127,10 +137,16 @@ impl Mcp {
     }
 
     /// Gives servers a short time to start before a request, so that their tools are part of it.
-    pub async fn ready(&self, cancel: &CancellationToken) {
-        let servers = self.list();
-        let settled = join_all(servers.iter().map(|server| tokio::time::timeout_at(server.deadline, server.settled.cancelled())));
-        let _ = cancel.run_until_cancelled(settled).await;
+    /// Of those with tools on demand, only the ones of loaded tools matter.
+    pub async fn ready(&self, loaded: &[String], cancel: &CancellationToken) {
+        let is_needed = |server: &Arc<Server>| !server.definition.is_on_demand() || loaded.iter().any(|name| server.may_have(name));
+        let needed = self.list().into_iter().filter(is_needed).collect();
+        let _ = cancel.run_until_cancelled(started(needed)).await;
+    }
+
+    /// Waits until `problems` knows of every server, which includes those that are slow.
+    pub async fn started(&self) {
+        started(self.list()).await;
     }
 
     /// Starts a failed server again. Returns when it is connected or has failed once more.
@@ -171,18 +187,41 @@ impl Mcp {
         join_all(self.list().iter().map(|server| server.stop())).await;
     }
 
-    pub fn definitions(&self) -> Vec<Value> {
-        self.list().iter().flat_map(|server| server.tools()).filter_map(|tool| tool.definition.clone()).collect()
+    /// The definitions that are part of every request.
+    pub fn direct(&self) -> Vec<Value> {
+        let direct = self.list().into_iter().filter(|server| !server.definition.is_on_demand());
+        direct.flat_map(|server| server.tools()).filter_map(|tool| tool.definition.clone()).collect()
+    }
+
+    /// The definitions of loaded tools in the given order. Those whose server is gone are left out.
+    pub fn loaded(&self, names: &[String]) -> Vec<Value> {
+        let definition = |name: &String| {
+            let (server, tool) = self.find(name)?;
+            tool.definition.clone().filter(|_| server.definition.is_on_demand())
+        };
+        names.iter().filter_map(definition).collect()
+    }
+
+    /// One line for the model about each server with tools on demand.
+    pub fn on_demand(&self) -> Vec<String> {
+        files::on_demand(self.list().iter().map(|server| &server.definition))
+    }
+
+    /// Whether a tool with this name has to be loaded, also before its server has told which tools it has.
+    pub fn is_on_demand(&self, name: &str) -> bool {
+        self.list().iter().any(|server| server.definition.is_on_demand() && server.may_have(name))
+    }
+
+    /// The servers with tools on demand, once each of them has connected or failed.
+    pub async fn searchable(&self) -> Vec<ServerInfo> {
+        let mut servers = self.list();
+        servers.retain(|server| server.definition.is_on_demand());
+        join_all(servers.iter().map(|server| server.settled.cancelled())).await;
+        servers.iter().map(|server| server.info()).collect()
     }
 
     pub fn servers(&self) -> Vec<ServerInfo> {
-        let info = |server: &Arc<Server>| ServerInfo {
-            name: server.definition.label(),
-            file: server.definition.file.clone(),
-            status: server.status(),
-            tools: server.tools(),
-        };
-        self.list().iter().map(info).collect()
+        self.list().iter().map(|server| server.info()).collect()
     }
 
     fn find(&self, name: &str) -> Option<(Arc<Server>, Arc<Tool>)> {
@@ -202,6 +241,11 @@ impl Mcp {
         let params = json!({ "name": tool.name, "arguments": args });
         Ok(to_output(&connection.request("tools/call", params, CALL_TIMEOUT, cancel).await?))
     }
+}
+
+/// Waits until each server has connected, has failed or has used up the time that requests give it.
+async fn started(servers: Vec<Arc<Server>>) {
+    join_all(servers.iter().map(|server| tokio::time::timeout_at(server.deadline, server.settled.cancelled()))).await;
 }
 
 impl Server {
@@ -247,6 +291,22 @@ impl Server {
         self.tools.lock().unwrap().clone()
     }
 
+    fn info(&self) -> ServerInfo {
+        ServerInfo {
+            name: self.definition.label(),
+            file: self.definition.file.clone(),
+            status: self.status(),
+            is_on_demand: self.definition.is_on_demand(),
+            description: self.definition.description().into(),
+            tools: self.tools(),
+        }
+    }
+
+    /// Whether the name looks like that of one of its tools.
+    fn may_have(&self, name: &str) -> bool {
+        name.starts_with(head_str(&full_name(&self.definition.label(), ""), MAX_HEAD))
+    }
+
     fn has_failed(&self) -> bool {
         matches!(self.status(), Status::Failed(_))
     }
@@ -259,7 +319,7 @@ impl Server {
         let (name, file) = (self.definition.label(), display_path(&self.definition.file));
         match self.status() {
             Status::Disabled => return Vec::new(),
-            Status::Connecting => return vec![format!("The MCP server {name} is still starting. Its tools are added when it is ready.")],
+            Status::Connecting => return vec![format!("The MCP server {name} is still starting. Its tools can be used when it is ready.")],
             Status::Failed(error) if self.definition.name.is_none() => {
                 return vec![format!("The MCP servers in {file} are not available. {error}")];
             }
@@ -349,10 +409,15 @@ impl Server {
     }
 }
 
-/// `mcp__server__tool` with only the characters and length that model servers accept.
-fn exposed_name(server: &str, tool: &str) -> String {
+/// `mcp__server__tool` with only the characters that model servers accept.
+fn full_name(server: &str, tool: &str) -> String {
     let clean = |c: char| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' };
-    let name: String = format!("mcp__{server}__{tool}").chars().map(clean).collect();
+    format!("mcp__{server}__{tool}").chars().map(clean).collect()
+}
+
+/// The full name, shortened to the length that model servers accept.
+fn exposed_name(server: &str, tool: &str) -> String {
+    let name = full_name(server, tool);
     if name.len() <= MAX_NAME { name } else { with_hash(&name, tool) }
 }
 
@@ -363,7 +428,7 @@ fn is_plain_name(name: &str) -> bool {
 /// Keeps shortened names apart.
 fn with_hash(name: &str, original: &str) -> String {
     let hash = original.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
-    format!("{}_{:08x}", head_str(name, MAX_NAME - 9), hash as u32)
+    format!("{}_{:08x}", head_str(name, MAX_HEAD), hash as u32)
 }
 
 fn to_output(result: &Value) -> Output {
@@ -693,7 +758,7 @@ mod tests {
         let before = mcp.list();
         mcp.replace(vec![definition("changed", "http://127.0.0.1:2"), definition("kept", "http://127.0.0.1:1")], Path::new("/b"), false);
         let after = mcp.list();
-        mcp.ready(&CancellationToken::new()).await;
+        mcp.started().await;
 
         assert!(Arc::ptr_eq(&before[0], &after[1]) && !Arc::ptr_eq(&before[1], &after[0]));
         assert!(before[1].stopped.is_cancelled() && !before[0].stopped.is_cancelled());
@@ -705,18 +770,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_request_waits_for_servers_that_are_starting() {
+    async fn loaded_tools_keep_their_order_and_are_declared_once() {
+        let mut servers = vec![definition("notes", "http://127.0.0.1:1")];
+        let mcp = Mcp::default();
+        let names = |definitions: Vec<Value>| definitions.iter().map(|tool| crate::tools::name_of(tool).to_string()).collect::<Vec<_>>();
+        let load = |mcp: &Mcp| {
+            let server = &mcp.list()[0];
+            *server.tools.lock().unwrap() =
+                server.describe(vec![json!({ "name": "add" }), json!({ "name": "find" }), json!({ "name": "list" })]);
+            let loaded = ["mcp__notes__find", "mcp__gone__add", "mcp__notes__add"].map(String::from);
+            (names(mcp.direct()), names(mcp.loaded(&loaded)))
+        };
+        mcp.replace(servers.clone(), Path::new("/"), false);
+        assert_eq!(load(&mcp), (vec![], vec!["mcp__notes__find".into(), "mcp__notes__add".into()]));
+
+        servers[0].settings.as_mut().unwrap().exposure = files::Exposure::Direct;
+        mcp.replace(servers, Path::new("/"), false);
+        assert_eq!(load(&mcp), (["add", "find", "list"].map(|name| format!("mcp__notes__{name}")).into(), vec![]));
+    }
+
+    #[tokio::test]
+    async fn a_request_waits_only_for_servers_of_declared_tools() {
         // Accepts connections and never answers.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let long = "a-server-with-a-name-that-leaves-no-room-for-that-of-a-tool";
+        let mut servers = vec![definition("my.notes", &url), definition(long, &url)];
         let mcp = Mcp::default();
-        mcp.replace(vec![definition("silent", &format!("http://{}", listener.local_addr().unwrap()))], Path::new("/"), false);
+        mcp.replace(servers.clone(), Path::new("/"), false);
 
+        let waits = async |mcp: &Mcp, loaded: &str| {
+            let (loaded, cancel) = ([loaded.to_string()], CancellationToken::new());
+            tokio::time::timeout(Duration::from_millis(50), mcp.ready(&loaded, &cancel)).await.is_err()
+        };
+        assert!(!waits(&mcp, "mcp__other__add").await);
+        assert!(waits(&mcp, "mcp__my_notes__add").await);
+        assert!(waits(&mcp, &exposed_name(long, "add")).await);
+
+        servers[0].settings.as_mut().unwrap().exposure = files::Exposure::Direct;
+        mcp.replace(servers, Path::new("/"), false);
+        assert!(waits(&mcp, "mcp__other__add").await);
         let interrupted = CancellationToken::new();
         interrupted.cancel();
-        mcp.ready(&interrupted).await;
-        for _ in 0..2 {
-            let waited = tokio::time::timeout(Duration::from_millis(50), mcp.ready(&CancellationToken::new())).await;
-            assert!(waited.is_err());
-        }
+        mcp.ready(&[], &interrupted).await;
     }
 }

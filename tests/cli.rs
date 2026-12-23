@@ -103,6 +103,17 @@ impl Sandbox {
         self.requests.lock().unwrap().clone()
     }
 
+    /// The file of the only session.
+    fn session_file(&self) -> PathBuf {
+        std::fs::read_dir(self.path("home/sessions")).unwrap().next().unwrap().unwrap().path().join("session.jsonl")
+    }
+
+    /// Writes the entry that /tree writes, to continue after an entry.
+    fn go_to(&self, after: usize) {
+        let mut file = std::fs::File::options().append(true).open(self.session_file()).unwrap();
+        writeln!(file, "{}", json!({ "type": "branch", "after": after })).unwrap();
+    }
+
     /// Input and output tokens of each request, as the session and its subagents have stored them.
     fn usage(&self) -> Vec<(u64, u64)> {
         let list = |folder: PathBuf| std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
@@ -395,6 +406,20 @@ fn the_nearest_skill_with_a_name_is_used() {
     assert!(last(&sandbox.requests()[3]).contains("Tabs only."));
 }
 
+/// Answers with string IDs and prints other text, as some servers do.
+const MCP_SERVER: &str = r#"echo "Server started"
+while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *initialize\"*) result='{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"demo","version":"1"}}' ;;
+    *tools/list*) result='{"tools":[{"name":"echo","description":"Echo.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},{"name":"shout","description":"Say it loudly.\nAnnoys people."},{"name":"odd","inputSchema":{"properties":{"bad name!":{}}}}],"nextCursor":""}' ;;
+    *long*) result='{"content":[{"type":"text","text":"start'$(printf '%030000d' 0)'end"}]}' ;;
+    *tools/call*) result='{"content":[{"type":"text","text":"heard: over here"}]}' ;;
+  esac
+  [ -n "$id" ] && printf '{"jsonrpc":"2.0","id":"%s","result":%s}\n' "$id" "$result"
+done
+"#;
+
 #[test]
 fn mcp_tools_are_offered_and_called() {
     let sandbox = Sandbox::new("mcp", |number, _| match number {
@@ -404,25 +429,10 @@ fn mcp_tools_are_offered_and_called() {
     // The server of the project is used and not the one of the user with the same name.
     std::fs::create_dir_all(sandbox.path("work/.sai")).unwrap();
     std::fs::create_dir_all(sandbox.path("work/src")).unwrap();
-    let server = json!({ "command": "sh", "args": ["server.sh"], "tools": ["echo", "nope", "odd"] });
+    let server = json!({ "command": "sh", "args": ["server.sh"], "tools": ["echo", "nope", "odd"], "exposure": "direct" });
     sandbox.write("work/.sai/mcp.json", &json!({ "mcpServers": { "demo": server } }).to_string());
     sandbox.write("home/mcp.json", r#"{ "mcpServers": { "demo": { "command": "false" }, "web": {} } }"#);
-    // Answers with string IDs and prints other text, as some servers do.
-    sandbox.write(
-        "work/server.sh",
-        r#"echo "Server started"
-while read -r line; do
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-  case "$line" in
-    *initialize\"*) result='{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"demo","version":"1"}}' ;;
-    *tools/list*) result='{"tools":[{"name":"echo","description":"Echo.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},{"name":"odd","inputSchema":{"properties":{"bad name!":{}}}}],"nextCursor":""}' ;;
-    *long*) result='{"content":[{"type":"text","text":"start'$(printf '%030000d' 0)'end"}]}' ;;
-    *tools/call*) result='{"content":[{"type":"text","text":"heard: over here"}]}' ;;
-  esac
-  [ -n "$id" ] && printf '{"jsonrpc":"2.0","id":"%s","result":%s}\n' "$id" "$result"
-done
-"#,
-    );
+    sandbox.write("work/server.sh", MCP_SERVER);
     // The server starts in the folder of its project.
     let output = sandbox.command(&["-p", "Echo"]).current_dir(sandbox.path("work/src")).output().unwrap();
     assert_eq!(output.stdout, b"Echoed.\n");
@@ -440,9 +450,78 @@ done
 }
 
 #[test]
+fn mcp_tools_on_demand_are_declared_once_they_were_searched() {
+    let sandbox = Sandbox::new("tool-search", |number, _| match number {
+        0 => calls(&[("mcp__demo__echo", json!({ "text": "too early" })), ("tool_search", json!({ "query": "weather forecast" }))]),
+        1 => calls(&[("tool_search", json!({ "query": "loudly" }))]),
+        2 => calls(&[("tool_search", json!({ "query": "demo tools" })), ("mcp__demo__shout", json!({}))]),
+        3 => calls(&[("mcp__demo__echo", json!({ "text": "over here" }))]),
+        _ => text("Done."),
+    });
+    let server = |settings: Value| {
+        let mut server = json!({ "command": "sh", "args": [sandbox.path("work/server.sh")] });
+        server.as_object_mut().unwrap().extend(settings.as_object().unwrap().clone());
+        server
+    };
+    let servers = json!({
+        "demo": server(json!({ "description": "Says things." })),
+        "gone": { "command": "false" },
+        "off": server(json!({ "disabled": true })),
+        "plain": server(json!({ "exposure": "direct", "tools": ["shout"] })),
+    });
+    sandbox.write("home/mcp.json", &json!({ "mcpServers": servers }).to_string());
+    sandbox.write("work/server.sh", MCP_SERVER);
+
+    let output = sandbox.sai(&["-p", "Shout"]);
+    assert_eq!(output.stdout, b"Done.\n");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.starts_with("sai: The MCP server gone in ~/mcp.json is not available."), "{error}");
+    sandbox.answer(&["-c", "-p", "Again"]);
+    sandbox.go_to(0);
+    sandbox.answer(&["-c", "-p", "Other"]);
+
+    let requests = sandbox.requests();
+    let tools = |request: &Value| -> Vec<String> {
+        request["tools"].as_array().unwrap().iter().map(|tool| tool["function"]["name"].as_str().unwrap().into()).collect()
+    };
+    let first = tools(&requests[0]);
+    assert_eq!(first[8..], ["tool_search", "subagent", "mcp__plain__shout"]);
+    let added: Vec<String> = requests.iter().map(|request| tools(request)[first.len()..].join(" ")).collect();
+    let both = "mcp__demo__shout mcp__demo__echo";
+    assert_eq!(added, ["", "", "mcp__demo__shout", both, both, both, ""]);
+    for request in &requests {
+        assert!(request["tools"].as_array().unwrap().starts_with(requests[0]["tools"].as_array().unwrap()));
+        assert_eq!(messages(request)[0], messages(&requests[0])[0]);
+    }
+    let system = messages(&requests[0])[0]["content"].as_str().unwrap();
+    assert!(system.contains("load them with tool_search:\n- demo: Says things.\n- gone\n\n"), "{system}");
+
+    let results: Vec<&str> = messages(&requests[4])
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .map(|message| message["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        results,
+        [
+            "Not run: mcp__demo__echo is not loaded. Load it with tool_search first, then call it.",
+            "No tool matches. Try other words, or the name of a server.\n\nThese MCP servers are not available: gone.",
+            "Loaded. You can call these tools from your next response on:\n- mcp__demo__shout: Say it loudly.",
+            "Loaded. You can call these tools from your next response on:\n- mcp__demo__echo: Echo.\n\nAlready loaded: mcp__demo__shout.",
+            "heard: over here",
+            "heard: over here",
+        ]
+    );
+}
+
+#[test]
 fn a_failed_mcp_server_is_named_with_its_last_words() {
     let sandbox = Sandbox::new("mcp-failed", |_, _| text("Hello."));
-    sandbox.write("home/mcp.json", r#"{ "mcpServers": { "demo": { "command": "sh", "args": ["-c", "echo No token. >&2; exit 3"] } } }"#);
+    sandbox.write(
+        "home/mcp.json",
+        r#"{ "mcpServers": { "demo": { "command": "sh", "args": ["-c", "sleep 0.3; echo No token. >&2; exit 3"] } } }"#,
+    );
+    // It fails after the answer has come.
     let output = sandbox.sai(&["-p", "Hello"]);
     assert_eq!((output.status.code(), output.stdout.as_slice()), (Some(0), b"Hello.\n".as_slice()));
     let error = String::from_utf8(output.stderr).unwrap();
@@ -621,17 +700,11 @@ fn each_branch_repeats_its_own_requests_and_hears_once_what_has_changed() {
     sandbox.answer(&["-p", "first"]);
     sandbox.answer(&["-c", "-p", "second"]);
 
-    // Writes the entry that /tree writes, for the entry before this line.
-    let file = std::fs::read_dir(sandbox.path("home/sessions")).unwrap().next().unwrap().unwrap().path().join("session.jsonl");
-    let go_before = |line: usize| {
-        let mut file = std::fs::File::options().append(true).open(&file).unwrap();
-        writeln!(file, "{}", json!({ "type": "branch", "after": line - 1 })).unwrap();
-    };
-    let session = std::fs::read_to_string(&file).unwrap();
-    go_before(session.lines().position(|line| line.contains("second")).unwrap());
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    sandbox.go_to(session.lines().position(|line| line.contains("second")).unwrap() - 1);
     sandbox.answer(&["-c", "-p", "other"]);
     sandbox.answer(&["-c", "-p", "more"]);
-    go_before(session.lines().count());
+    sandbox.go_to(session.lines().count() - 1);
     sandbox.answer(&["-c", "-p", "third"]);
 
     let requests = sandbox.requests();

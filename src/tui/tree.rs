@@ -64,12 +64,12 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// The last entry that belongs to a row: the results of its calls, its timing, recaps and the mark of an interruption.
+    /// The last entry that belongs to a row: the results of its calls and what they loaded, its timing, recaps and the mark of an interruption.
     fn end_of(&self, row: usize) -> usize {
         let entries = self.session.entries();
         let belongs = |entry: &Entry| match entry {
             Entry::Message { message } => matches!(message, Message::Tool(_) | Message::Interrupted),
-            entry => matches!(entry, Entry::Timing { .. } | Entry::Recap { .. }),
+            entry => matches!(entry, Entry::Timing { .. } | Entry::Recap { .. } | Entry::Loaded { .. }),
         };
         (row..entries.len()).fold(row, |end, index| if self.parents[index] == end && belongs(&entries[index]) { index } else { end })
     }
@@ -258,5 +258,12 @@ mod tests {
         let session = Session::of(entries);
         let tree = Tree::new(&session);
         assert_eq!((tree.here(), tree.place(2), tree.place(6)), (2, 5, 5));
+    }
+
+    #[test]
+    fn loaded_tools_do_not_separate_a_call_from_its_result() {
+        let [response, result] = work("2");
+        let session = Session::of([prompt("1"), response, Entry::Loaded { tools: Vec::new() }, result, answer("5")]);
+        assert_eq!(Tree::new(&session).place(2), 4);
     }
 }
