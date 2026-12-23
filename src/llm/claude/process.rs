@@ -20,11 +20,11 @@ const PROGRAM: &str = "claude";
 /// sai is a server of tools for Claude Code, which puts `mcp__sai__` in front of their names.
 const SERVER: &str = "sai";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
-const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+pub const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How much of its standard error is kept for the message when it ends.
 const MAX_ERROR: usize = 1000;
-/// sai cuts long results itself.
+/// The most that a result can have, see also `convert::tools`.
 const MAX_RESULT_TOKENS: &str = "200000";
 /// The level at which the model does not think. Claude Code has a flag of its own for it.
 pub const OFF: &str = "off";
@@ -60,7 +60,7 @@ pub struct Process {
     /// Events that came while something else was awaited.
     early: VecDeque<Value>,
     errors: Arc<Mutex<String>>,
-    tools: Vec<Value>,
+    pub tools: Vec<Value>,
     /// Calls that wait for a result, by the ID of the call. Claude Code makes the calls of one response one after the other.
     calls: HashMap<String, Call>,
     /// Results of calls that it has not made yet.
@@ -165,12 +165,13 @@ impl Process {
         }
     }
 
-    /// Changes the tools. New ones are added to the end of the conversation, so everything before them stays valid.
-    pub async fn set_tools(&mut self, tools: Vec<Value>) -> Result<()> {
-        if tools == self.tools {
+    /// Adds the tools that it does not have yet to the end of the conversation, so everything before them stays valid.
+    pub async fn add_tools(&mut self, mut tools: Vec<Value>) -> Result<()> {
+        tools.retain(|tool| self.tools.iter().all(|known| known["name"] != tool["name"]));
+        if tools.is_empty() {
             return Ok(());
         }
-        self.tools = tools;
+        self.tools.extend(tools);
         let changed = json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" });
         let request = json!({ "subtype": "mcp_message", "server_name": SERVER, "message": changed });
         self.write(&json!({ "type": "control_request", "request_id": new_id(), "request": request })).await?;
@@ -252,6 +253,7 @@ impl Process {
     }
 }
 
+pub const NOT_SIGNED_IN: &str = "Claude Code is not signed in. Run `claude auth login` in a terminal.";
 const NOT_INSTALLED: &str = "Claude Code is not installed, or its program `claude` is not in PATH. See https://code.claude.com/docs.";
 
 /// Fails when Claude Code is not installed or nobody is signed in.
@@ -267,7 +269,7 @@ pub async fn check_login() -> Result<()> {
     };
     let status: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
     if status["loggedIn"] == false {
-        bail!("Claude Code is not signed in. Run `claude auth login` in a terminal.");
+        bail!(NOT_SIGNED_IN);
     }
     Ok(())
 }
@@ -309,14 +311,20 @@ fn arguments(launch: &Launch, system: &Path) -> Vec<String> {
 }
 
 fn set_environment(command: &mut Command) {
-    // The account that is signed in is used, and not a key that is meant for other programs.
-    command.env_remove("ANTHROPIC_API_KEY").env_remove("ANTHROPIC_AUTH_TOKEN");
-    // When Claude Code has started sai, these describe that session.
-    if std::env::var_os("CLAUDECODE").is_some() {
-        let is_inherited = |name: &str| name.starts_with("CLAUDE") && name != "CLAUDE_CONFIG_DIR";
-        for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_str().is_some_and(is_inherited)) {
-            command.env_remove(name);
-        }
+    // When Claude Code has started sai, its variables describe that session.
+    let is_inside = std::env::var_os("CLAUDECODE").is_some();
+    let is_unwanted = |name: &str| match name {
+        "CLAUDE_CONFIG_DIR" => false,
+        // sai sets the effort itself.
+        "CLAUDE_CODE_EFFORT_LEVEL" | "MAX_THINKING_TOKENS" => true,
+        // Claude Code would go on without the results of long calls.
+        "MCP_TOOL_TIMEOUT" | "CLAUDE_AUTO_BACKGROUND_TASKS" => true,
+        // They are for other programs. With the address of another service, that would get the login of the account.
+        _ if name.starts_with("ANTHROPIC_") => true,
+        _ => is_inside && name.starts_with("CLAUDE"),
+    };
+    for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_str().is_some_and(is_unwanted)) {
+        command.env_remove(name);
     }
     command.envs([
         ("CLAUDE_AGENT_SDK_CLIENT_APP", concat!("sai/", env!("CARGO_PKG_VERSION"))),

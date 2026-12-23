@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -12,8 +12,8 @@ use super::message::{Assistant, Stop};
 use super::{Attempt, Delta, Failure, IDLE_TIMEOUT, Request};
 use crate::config::{Effort, Model, ModelConfig, Provider};
 use crate::text::{NO_HASH, hash};
-use convert::{blocks, changed_system, frames, instructions, tools, user_message};
-use process::{Launch, OFF, Process, Resume};
+use convert::{blocks, changed_system, frames, instructions, mcp_blocks, tools, user_message};
+use process::{Launch, OFF, Process, REPLY_TIMEOUT, Resume};
 use reply::Reply;
 
 mod convert;
@@ -26,7 +26,6 @@ pub use process::check_login;
 const REST: Duration = Duration::from_secs(5 * 60);
 /// The same while it waits for the result of a call.
 const LONG_REST: Duration = Duration::from_secs(60 * 60);
-const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long it can take until an answer with calls is in the session. Any other answer is there when it arrives.
 const WRITE_TIME: Duration = Duration::from_secs(1);
 /// How many answers it goes back to find one that Claude Code still has.
@@ -39,7 +38,7 @@ const PAID: &str = "Claude Code charges these requests as extra usage, because t
 
 /// Where Claude Code has an answer. It keeps the reasoning, which the server accepts only after exactly the same conversation.
 /// So sai never sends reasoning itself, but goes on in this session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Place {
     session: String,
     /// The ID of the last part of the answer.
@@ -48,6 +47,9 @@ pub struct Place {
     history: u64,
     /// A hash of the instructions that the model knows. The ones at the start of a session never change.
     system: u64,
+    /// All tools of the session, if they are others than at the place before this one. Reasoning is bound to them too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<Value>,
 }
 
 /// The Claude Code of one agent. Its process goes on as long as the conversation only grows.
@@ -63,6 +65,8 @@ struct State {
     running: Option<Running>,
     /// The last answer. Nothing that comes after it in its session is needed.
     latest: Option<Place>,
+    /// How many earlier thoughts were not accepted in the last request.
+    dropped: usize,
 }
 
 struct Running {
@@ -79,9 +83,7 @@ struct Running {
 impl Worker {
     /// Ends the process. The next request starts another one.
     pub async fn stop(&self) {
-        if let Some(running) = self.state.lock().await.running.take() {
-            running.stop().await;
-        }
+        self.state.lock().await.stop().await;
     }
 
     fn rest(self: &Arc<Self>, limit: Duration) {
@@ -92,6 +94,16 @@ impl Worker {
                 worker.stop().await;
             }
         });
+    }
+}
+
+impl State {
+    /// An answer with calls is in the session a moment after it has arrived, so the process may have to finish first.
+    async fn stop(&mut self) {
+        let Some(running) = self.running.take() else { return };
+        if running.called.is_some_and(|called| called.elapsed() < WRITE_TIME) {
+            running.process.finish().await;
+        }
     }
 }
 
@@ -141,13 +153,21 @@ pub(super) async fn stream(request: &Request<'_>, cancel: &CancellationToken, on
     let mut state = worker.state.lock().await;
 
     let mut reply = Reply::new(request.empty_message(), request.tools);
+    reply.dropped = state.dropped;
     let answered = cancel.run_until_cancelled(answer(request, &mut state, &mut reply, on)).await;
-    match answered {
-        // What was dropped with the future ends the process, and with it the response.
-        None => return Err(Attempt::Final(Failure::Aborted(Box::new(reply.message)))),
-        Some(result) => result?,
+    if !matches!(answered, Some(Ok(()))) {
+        // This ends the response too.
+        state.stop().await;
     }
     drop(state);
+    match answered {
+        None => {
+            // They may be cut off, and none of them was made.
+            reply.message.tool_calls.clear();
+            return Err(Attempt::Final(Failure::Aborted(Box::new(reply.message))));
+        }
+        Some(result) => result?,
+    }
     if request.worker.is_some() {
         worker.rest(if reply.message.stop == Stop::Tools { LONG_REST } else { REST });
     }
@@ -158,33 +178,40 @@ async fn answer(request: &Request<'_>, state: &mut State, reply: &mut Reply, on:
     let (system, messages) = request.messages.split_first().map_or((&Value::Null, &[][..]), |(system, messages)| (system, messages));
     let conversation = Conversation::read(instructions(system["content"].as_str().unwrap_or_default()), messages);
 
-    let running = state.running.take().filter(|running| running.can_continue(request, &conversation));
-    let mut running = match running {
-        Some(mut running) => {
+    if !state.running.as_ref().is_some_and(|running| running.can_continue(request, &conversation)) {
+        state.stop().await;
+    }
+    let running = match &mut state.running {
+        Some(running) => {
             running.go_on(request, &conversation).await.map_err(again)?;
             running
         }
-        None => begin(request, &conversation, state.latest.as_ref(), on).await?,
+        none => none.insert(begin(request, &conversation, state.latest.as_ref(), on).await?),
     };
     running.read(reply, on).await?;
 
-    if request.worker.is_some() {
+    state.dropped = reply.dropped;
+    if reply.last_part.is_empty() {
+        // Claude Code has nothing of this answer.
+        state.running = None;
+    } else if request.worker.is_some() {
+        let tools = &running.process.tools;
         let place = Place {
             session: std::mem::take(&mut reply.session),
             message: std::mem::take(&mut reply.last_part),
             history: conversation.hash,
             system: conversation.system_hash,
+            tools: if tools == conversation.tools { Vec::new() } else { tools.clone() },
         };
-        reply.message.place = Some(place.clone());
+        reply.message.place = Some(Box::new(place.clone()));
         running.tip = Some(place.clone());
         running.called = (reply.message.stop == Stop::Tools).then(Instant::now);
-        if reply.waits_for_results() {
-            state.latest = Some(place);
-            state.running = Some(running);
-        } else {
-            // Its session has other results than sai now, so the next process goes on in a copy without them.
+        state.latest = Some(place);
+        let is_waiting = reply.waits_for_results() && (request.allow_tools || reply.message.tool_calls.is_empty());
+        if !is_waiting {
+            // Its session gets other results than sai, or none, so the next process goes on in a copy without them.
             state.latest = None;
-            running.stop().await;
+            state.stop().await;
         }
     }
     Ok(())
@@ -204,22 +231,33 @@ struct Conversation<'a> {
     system_hash: u64,
     messages: &'a [Value],
     hash: u64,
-    /// The answers that are in a session of Claude Code after the same conversation, each with the number of messages up to it.
-    places: Vec<(usize, Place)>,
+    /// The answers that are in a session of Claude Code after the same conversation.
+    places: Vec<Known<'a>>,
+    /// The tools at the last place, also when that does not count.
+    tools: &'a [Value],
+}
+
+struct Known<'a> {
+    place: Place,
+    /// The number of messages up to the answer.
+    messages: usize,
+    /// The tools of its session at that time.
+    tools: &'a [Value],
 }
 
 impl<'a> Conversation<'a> {
     fn read(system: String, messages: &'a [Value]) -> Self {
-        let (mut hash_so_far, mut places) = (NO_HASH, Vec::new());
+        let (mut hash_so_far, mut places, mut tools) = (NO_HASH, Vec::new(), &[][..]);
         for (index, message) in messages.iter().enumerate() {
+            tools = message["place"]["tools"].as_array().map_or(tools, Vec::as_slice);
             let place = Place::deserialize(&message["place"]).ok().filter(|place| place.history == hash_so_far);
-            places.extend(place.map(|place| (index + 1, place)));
+            places.extend(place.map(|place| Known { place, messages: index + 1, tools }));
             // Reasoning is left out, because it depends on the model that is chosen now.
             let parts = ["role", "content", "tool_calls", "tool_call_id"].map(|key| message[key].to_string());
             hash_so_far = parts.iter().fold(hash_so_far, |before, part| hash(before, part.as_bytes()));
         }
         let system_hash = hash(NO_HASH, system.as_bytes());
-        Self { system, system_hash, messages, hash: hash_so_far, places }
+        Self { system, system_hash, messages, hash: hash_so_far, places, tools }
     }
 
     /// The instructions, when the model knows others.
@@ -229,21 +267,15 @@ impl<'a> Conversation<'a> {
 }
 
 impl Running {
-    async fn stop(self) {
-        if self.called.is_some_and(|called| called.elapsed() < WRITE_TIME) {
-            self.process.finish().await;
-        }
-    }
-
     /// Whether the conversation has only grown by results and messages of the user since the last answer.
     fn can_continue(&self, request: &Request, conversation: &Conversation) -> bool {
-        let Some((known, place)) = conversation.places.last() else { return false };
-        let is_same = self.tip.as_ref() == Some(place) && (self.level == OFF) == (request.level == OFF);
-        is_same && !conversation.messages[*known..].iter().any(|message| message["role"] == "assistant")
+        let Some(known) = conversation.places.last() else { return false };
+        let is_same = self.tip.as_ref() == Some(&known.place) && (self.level == OFF) == (request.level == OFF);
+        is_same && !conversation.messages[known.messages..].iter().any(|message| message["role"] == "assistant")
     }
 
     async fn go_on(&mut self, request: &Request<'_>, conversation: &Conversation<'_>) -> Result<()> {
-        let Some((known, place)) = conversation.places.last() else { return Ok(()) };
+        let Some(known) = conversation.places.last() else { return Ok(()) };
         if self.model != request.model.config.id {
             self.model = request.model.config.id.clone();
             self.process.control(json!({ "subtype": "set_model", "model": self.model }), REPLY_TIMEOUT).await?;
@@ -253,31 +285,36 @@ impl Running {
             let settings = json!({ "effortLevel": self.level });
             self.process.control(json!({ "subtype": "apply_flag_settings", "settings": settings }), REPLY_TIMEOUT).await?;
         }
-        self.process.set_tools(tools(request.tools)).await?;
+        self.process.add_tools(tools(request.tools, false)).await?;
 
-        let new = &conversation.messages[*known..];
-        let results: Vec<&Value> = new.iter().filter(|message| message["role"] == "tool").collect();
-        let mut content = Vec::from_iter(conversation.new_system(place).map(changed_system));
-        content.extend(new.iter().filter(|message| message["role"] == "user").flat_map(|message| blocks(&message["content"])));
+        let mut content = Vec::from_iter(conversation.new_system(&known.place).map(changed_system));
+        let mut results: Vec<(&str, Vec<Value>)> = Vec::new();
+        for message in &conversation.messages[known.messages..] {
+            match (message["tool_call_id"].as_str(), results.last_mut()) {
+                (Some(id), _) => results.push((id, mcp_blocks(&message["content"]))),
+                (None, Some((_, result))) if message["is_data"] == true => result.extend(mcp_blocks(&message["content"])),
+                _ => content.extend(blocks(&message["content"])),
+            }
+        }
         // Before the results, so that it comes together with them.
         if !content.is_empty() || results.is_empty() {
             self.process.write(&user_message(content, true)).await?;
         }
-        for result in results {
-            let content = blocks(&result["content"]);
-            self.process.give(result["tool_call_id"].as_str().unwrap_or_default(), json!({ "content": content })).await?;
+        for (id, content) in results {
+            self.process.give(id, json!({ "content": content })).await?;
         }
         Ok(())
     }
 
     /// Gives a new process what its session does not have, and asks for the answer.
-    async fn catch_up(&mut self, conversation: &Conversation<'_>, known: usize, place: Option<&Place>) -> Result<()> {
-        let calls = known.checked_sub(1).map_or(&Value::Null, |last| &conversation.messages[last]["tool_calls"]);
-        let mut frames = frames(&conversation.messages[known..], calls);
+    async fn catch_up(&mut self, conversation: &Conversation<'_>, known: Option<&Known<'_>>) -> Result<()> {
+        let (before, new) = conversation.messages.split_at(known.map_or(0, |known| known.messages));
+        let calls = before.last().map_or(&Value::Null, |answer| &answer["tool_calls"]);
+        let mut frames = frames(new, calls);
         if frames.last().is_none_or(|(role, _)| *role != "user") {
             frames.push(("user", Vec::new()));
         }
-        if let (Some(system), Some((_, content))) = (place.and_then(|place| conversation.new_system(place)), frames.last_mut()) {
+        if let (Some(system), Some((_, content))) = (known.and_then(|known| conversation.new_system(&known.place)), frames.last_mut()) {
             content.insert(0, changed_system(system));
         }
 
@@ -289,9 +326,13 @@ impl Running {
             }
             self.process.write(&user_message(content, index == last)).await?;
             // It confirms each message that asks for nothing.
-            while index < last && tokio::time::timeout(REPLY_TIMEOUT, self.process.next()).await??["type"] != "result" {}
+            while index < last && self.confirmation().await?["type"] != "result" {}
         }
         Ok(())
+    }
+
+    async fn confirmation(&mut self) -> Result<Value> {
+        tokio::time::timeout(REPLY_TIMEOUT, self.process.next()).await.context("Claude Code does not respond")?
     }
 
     async fn read(&mut self, reply: &mut Reply, on: &mut impl FnMut(Delta)) -> Result<(), Attempt> {
@@ -300,10 +341,7 @@ impl Running {
             let event = event.map_err(|_| Attempt::again("Claude Code did not answer in time."))?.map_err(again)?;
             match event["type"].as_str() {
                 Some("stream_event") if reply.take(&event["event"], on) => return Ok(()),
-                Some("assistant") => {
-                    reply.session = event["session_id"].as_str().unwrap_or_default().into();
-                    reply.last_part = event["uuid"].as_str().unwrap_or_default().into();
-                }
+                Some("assistant") => reply.confirm(&event),
                 Some("result") => return reply.end(&event),
                 Some("rate_limit_event") if event["rate_limit_info"]["isUsingOverage"] == true && !self.has_warned => {
                     self.has_warned = true;
@@ -312,8 +350,12 @@ impl Running {
                 Some("system") if event["subtype"] == "api_retry" => {
                     let attempt = event["attempt"].as_u64().and_then(|attempt| attempt.try_into().ok()).unwrap_or(1);
                     let delay = Duration::from_millis(event["retry_delay_ms"].as_f64().unwrap_or_default().max(0.0) as u64);
-                    let error = event["error"].as_str().unwrap_or("unknown error").replace('_', " ");
-                    on(Delta::Retry { attempt, delay, error: &format!("Claude Code: {error}") });
+                    let error = match (event["error"].as_str(), event["error_status"].as_u64()) {
+                        (_, Some(status)) => format!("HTTP {status}"),
+                        (None | Some("unknown"), None) => "no answer from its server".into(),
+                        (Some(error), None) => error.replace('_', " "),
+                    };
+                    reply.retry(attempt, delay, &error, on);
                 }
                 _ => {}
             }
@@ -328,20 +370,23 @@ async fn begin(
     latest: Option<&Place>,
     on: &mut impl FnMut(Delta),
 ) -> Result<Running, Attempt> {
-    let start = async |place: Option<&Place>| {
-        let resume = place.map(|place| Resume { session: &place.session, message: &place.message, is_copied: latest != Some(place) });
+    let start = async |known: Option<&Known<'_>>| {
+        let resume =
+            known.map(|Known { place, .. }| Resume { session: &place.session, message: &place.message, is_copied: latest != Some(place) });
+        // Tools that are new to the session come with the next request. Before the first one, they would change its start.
+        let tools = known.map_or_else(|| tools(request.tools, true), |known| known.tools.to_vec());
         let (model, level) = (request.model.config.id.as_str(), request.level);
         let has_levels = !request.model.config.effort.levels().is_empty();
         let level = if has_levels { level } else { "" };
-        let (tools, is_saved) = (tools(request.tools), request.worker.is_some());
+        let is_saved = request.worker.is_some();
         Process::start(Launch { model, level, system: &conversation.system, cwd: &request.cwd, tools, resume, is_saved }).await
     };
 
     let mut found = None;
-    for (known, place) in conversation.places.iter().rev().take(MAX_PLACES) {
-        match start(Some(place)).await {
+    for known in conversation.places.iter().rev().take(MAX_PLACES) {
+        match start(Some(known)).await {
             Ok((process, _)) => {
-                found = Some((process, *known, Some(place)));
+                found = Some((process, Some(known)));
                 break;
             }
             // Claude Code deletes old sessions, and the end of one is missing when it was stopped too early.
@@ -349,18 +394,18 @@ async fn begin(
             Err(error) => return Err(fatal(error)),
         }
     }
-    let newest = conversation.places.last().map(|(_, place)| place);
-    if newest.is_some() && newest != found.as_ref().and_then(|(.., place)| *place) {
+    let count = |known: Option<&Known>| known.map_or(0, |known| known.messages);
+    if count(conversation.places.last()) > count(found.as_ref().and_then(|(_, known)| *known)) {
         on(Delta::Notice(LOST));
     }
-    let (process, known, place) = match found {
+    let (process, known) = match found {
         Some(found) => found,
-        None => (start(None).await.map_err(fatal)?.0, 0, None),
+        None => (start(None).await.map_err(fatal)?.0, None),
     };
 
     let (model, level) = (request.model.config.id.clone(), request.level.to_string());
     let mut running = Running { process, tip: None, called: None, model, level, has_warned: false };
-    running.catch_up(conversation, known, place).await.map_err(again)?;
+    running.catch_up(conversation, known).await.map_err(again)?;
     Ok(running)
 }
 
@@ -379,7 +424,7 @@ mod tests {
     /// An answer that Claude Code has in its session after these messages.
     fn answer(before: &[Value], id: &str) -> Value {
         let mut message = said("assistant", id);
-        message["place"] = json!(Place { session: "s".into(), message: id.into(), history: read(before).hash, system: 0 });
+        message["place"] = json!(Place { session: "s".into(), message: id.into(), history: read(before).hash, ..Place::default() });
         message
     }
 
@@ -390,8 +435,9 @@ mod tests {
         messages.push(said("user", "c"));
         messages.push(answer(&messages, "d"));
         messages.push(said("user", "e"));
-        let places =
-            |messages: &[Value]| read(messages).places.iter().map(|(known, place)| format!("{known}{}", place.message)).collect::<Vec<_>>();
+        let places = |messages: &[Value]| -> Vec<String> {
+            read(messages).places.iter().map(|known| format!("{}{}", known.messages, known.place.message)).collect()
+        };
         assert_eq!(places(&messages), ["2b", "4d"]);
 
         // Reasoning depends on the model that is chosen, and is not part of what counts.
@@ -402,6 +448,22 @@ mod tests {
         // As after compaction.
         messages[0] = said("user", "Summary");
         assert!(places(&messages).is_empty());
+    }
+
+    #[test]
+    fn a_session_keeps_the_tools_that_it_had() {
+        let mut messages = Vec::new();
+        for (id, tools) in [("a", Some(json!(["read"]))), ("b", None), ("c", Some(json!(["read", "echo"]))), ("d", None)] {
+            messages.push(said("user", "Go on."));
+            let mut answer = answer(&messages, id);
+            if let Some(tools) = tools {
+                answer["place"]["tools"] = tools;
+            }
+            messages.push(answer);
+        }
+        let conversation = read(&messages);
+        let known: Vec<usize> = conversation.places.iter().map(|known| known.tools.len()).collect();
+        assert_eq!((known, conversation.tools.len()), (vec![1, 1, 2, 2], 2));
     }
 
     #[test]

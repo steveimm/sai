@@ -5,7 +5,7 @@ use ratatui::layout::Rect;
 use serde_json::Map;
 
 use crate::config::{self, Config, LEVELS, Model, Provider};
-use crate::llm::claude;
+use crate::llm::{claude, list_models};
 use crate::setup::{self, Entry, addresses, find_models, has};
 use crate::text::{display_path, format_tokens, new_id};
 use crate::tui::app::{App, Done};
@@ -293,7 +293,7 @@ impl Setup {
 /// Whether somebody is signed in, and whether this version works with sai.
 async fn try_claude_code() -> Result<()> {
     claude::check_login().await?;
-    claude::list_models(CLAUDE_CODE, &Provider { kind: config::Kind::ClaudeCode, ..Provider::default() }).await.map(drop)
+    list_models(CLAUDE_CODE, &Provider { kind: config::Kind::ClaudeCode, ..Provider::default() }).await.map(drop)
 }
 
 impl App {
@@ -326,16 +326,22 @@ impl App {
     pub fn claude_code_answered(&mut self, tried: Result<()>) {
         let added = tried.and_then(|()| {
             self.check_idle()?;
-            setup::add_claude_code()?;
+            let is_new = setup::add_claude_code()?;
             self.use_config(Config::load()?);
-            Ok(())
+            Ok(is_new)
         });
-        match added {
-            Ok(()) => {
-                self.notify(format!("Added Claude Code to {}.", display_path(&Config::path())));
-                self.open_models();
-            }
-            Err(error) => self.report(&error),
+        let is_new = match added {
+            Ok(is_new) => is_new,
+            Err(error) => return self.report(&error),
+        };
+        // When the user did not wait for the answer, the list would get what they type.
+        let is_busy = self.dialog.is_some() || !self.typing().is_empty();
+        if is_new {
+            let next = if is_busy { " Choose a model with /model." } else { "" };
+            self.notify(format!("Added Claude Code to {}.{next}", display_path(&Config::path())));
+        }
+        if !is_busy {
+            self.open_models();
         }
     }
 

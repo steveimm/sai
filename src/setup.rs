@@ -3,13 +3,14 @@ use std::fs::{File, Permissions};
 use std::io::Write;
 use std::net::IpAddr;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 use reqwest::Url;
 use serde_json::{Map, Value, json};
 
-use crate::config::{Config, Model, Provider, create_private_dir, sai_dir};
+use crate::config::{Config, Kind, Model, Provider, create_private_dir, sai_dir};
 use crate::llm::list_models;
 use crate::text::display_path;
 
@@ -68,7 +69,7 @@ impl Entry {
                 return Ok((lines, format!("{name}/{}", self.id)));
             }
         }
-        bail!("The model cannot be added to {} as the file is written. Add it by hand.", display_path(&Config::path()))
+        bail!(closed(&Config::path()))
     }
 
     /// An entry for the server, with the key and the headers that the config already has for it.
@@ -118,11 +119,21 @@ impl Entry {
     }
 }
 
-/// Adds Claude Code to the end of the config.
-pub fn add_claude_code() -> Result<()> {
+/// Adds Claude Code to the end of the config. Returns whether it was not there yet.
+pub fn add_claude_code() -> Result<bool> {
     let text = Config::read()?;
-    let name = free_name("claude-code", &Config::parse(&text)?.providers);
-    append(&text, &format!("{}[providers.{name}]\ntype = \"claude-code\"\n", gap(&text)), false)
+    let Some(lines) = claude_code(&text)? else { return Ok(false) };
+    append(&text, &lines, false)?;
+    Ok(true)
+}
+
+/// What adds Claude Code to the text of a config, unless it is there already.
+fn claude_code(text: &str) -> Result<Option<String>> {
+    let providers = Config::parse(text)?.providers;
+    if providers.values().any(|provider| provider.kind == Kind::ClaudeCode) {
+        return Ok(None);
+    }
+    Ok(Some(format!("{}[providers.{}]\ntype = \"claude-code\"\n", gap(text), free_name("claude-code", &providers))))
 }
 
 /// What stands between the text of the config and new lines at its end.
@@ -137,8 +148,9 @@ fn gap(text: &str) -> &'static str {
 /// Adds lines to the end of the config, whose text is `text`. A secret makes the file private.
 fn append(text: &str, lines: &str, has_secret: bool) -> Result<()> {
     let path = Config::path();
-    // What was added has to be valid in this place.
-    Config::parse(&format!("{text}{lines}"))?;
+    if Config::parse(&format!("{text}{lines}")).is_err() {
+        bail!(closed(&path));
+    }
     create_private_dir(&sai_dir())?;
     let write = || {
         let mut file = File::options().append(true).create(true).mode(0o600).open(&path)?;
@@ -148,6 +160,11 @@ fn append(text: &str, lines: &str, has_secret: bool) -> Result<()> {
         file.write_all(lines.as_bytes())
     };
     write().with_context(|| format!("Cannot write {}", display_path(&path)))
+}
+
+/// Why a valid file does not take new lines, such as one with all providers in brackets.
+fn closed(path: &Path) -> String {
+    format!("Nothing can be added to the end of {} as the file is written. Add it by hand.", display_path(path))
 }
 
 fn quote(text: &str) -> String {
@@ -234,6 +251,14 @@ mod tests {
     fn add(entry: &Entry, text: &str) -> (Config, String, String) {
         let (lines, name) = entry.lines(text).unwrap();
         (Config::parse(&format!("{text}{lines}")).unwrap(), name, lines)
+    }
+
+    #[test]
+    fn claude_code_is_added_once() {
+        let mut text = "[providers.claude-code]\nbase_url = \"http://a\"".to_string();
+        text += &claude_code(&text).unwrap().unwrap();
+        assert!(text.ends_with("\"http://a\"\n\n[providers.claude-code-2]\ntype = \"claude-code\"\n"), "{text}");
+        assert_eq!(claude_code(&text).unwrap(), None);
     }
 
     #[test]

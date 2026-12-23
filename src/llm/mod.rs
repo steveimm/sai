@@ -516,7 +516,8 @@ fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt
 /// Asks the server which models it has. Used for providers without configured models.
 pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> {
     if provider.kind == Kind::ClaudeCode {
-        return claude::list_models(name, provider).await;
+        let list = tokio::time::timeout(LIST_TIMEOUT, claude::list_models(name, provider));
+        return list.await.context("Claude Code does not respond.")?;
     }
     let sent = open(provider, Method::GET, "/models")?.timeout(LIST_TIMEOUT).send();
     let response = sent.await.map_err(|error| anyhow!(describe(&error)))?;

@@ -828,7 +828,7 @@ fn an_ended_process_that_nobody_collects_does_not_count_as_running() {
 
 /// Talks like Claude Code and writes down what it gets.
 const CLAUDE: &str = r#"#!/bin/sh
-printf '===== %s key=%s\n' "$*" "$ANTHROPIC_API_KEY" >> "$HOME/claude.log"
+printf '===== %s key=%s%s limit=%s\n' "$*" "$ANTHROPIC_API_KEY" "$ANTHROPIC_BASE_URL" "$MCP_TOOL_TIMEOUT" >> "$HOME/claude.log"
 case "$*" in *--resume*) [ -e "$HOME/gone" ] && { echo "No conversation found with session ID" >&2; exit 1; } ;; esac
 while [ $# -gt 0 ]; do [ "$1" = --system-prompt-file ] && cat "$2" > "$HOME/system.md"; shift; done
 say() { printf '%s\n' "$1"; }
@@ -852,12 +852,13 @@ while read -r line; do
       request list '"tools/list"'
       say '{"type":"control_response","response":{"request_id":"'${id%%'"'*}'","response":{"models":[{"value":"default"},{"value":"haiku"}]}}}' ;;
     *'"request_id":"list"'*) ;;
+    *tools/list_changed*) request list '"tools/list"' ;;
     *'"shouldQuery":false'*) say '{"type":"result"}' ;;
-    *'Use a wrong tool'*) message '{"type":"tool_use","id":"t2","name":"mcp__sai__gone"}' '{"type":"input_json_delta","partial_json":"{}"}' tool_use ;;
+    *'Use a wrong tool'*) message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__gone"}' '{"type":"input_json_delta","partial_json":"{}"}' tool_use ;;
     *'"mcp_response"'*) message '{"type":"text"}' '{"type":"text_delta","text":"It says walrus."}' end_turn ;;
     *'"type":"user"'*'Read a.txt'* | *'Read a.txt'*'"type":"user"'*)
-      message '{"type":"tool_use","id":"t1","name":"mcp__sai__read"}' '{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\"}"}' tool_use
-      request call '"tools/call","params":{"name":"read","arguments":{"path":"a.txt"},"_meta":{"claudecode/toolUseId":"t1"}}' ;;
+      message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__read"}' '{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\"}"}' tool_use
+      request call '"tools/call","params":{"name":"read","arguments":{"path":"a.txt"},"_meta":{"claudecode/toolUseId":"call-'$$'"}}' ;;
     *'"type":"user"'*) message '{"type":"text"}' '{"type":"text_delta","text":"Yes."}' end_turn ;;
   esac
 done
@@ -875,7 +876,9 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     // What sai prints, its errors, and each start of Claude Code with the messages that it got.
     let run = |args: &[&str]| {
         let path = format!("{}:{}", sandbox.path("bin").display(), std::env::var("PATH").unwrap());
-        let output = sandbox.command(args).env("PATH", path).env("ANTHROPIC_API_KEY", "other").output().unwrap();
+        let mut command = sandbox.command(args);
+        command.env("PATH", path).env("ANTHROPIC_API_KEY", "other").env("ANTHROPIC_BASE_URL", "http://other").env("MCP_TOOL_TIMEOUT", "1");
+        let output = command.output().unwrap();
         let log = std::fs::read_to_string(sandbox.path("home/claude.log")).unwrap();
         std::fs::remove_file(sandbox.path("home/claude.log")).unwrap();
         let start = |text: &str| {
@@ -890,7 +893,7 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
         let block = |block: &Value| match block["type"].as_str().unwrap() {
             "text" => block["text"].as_str().unwrap().to_string(),
             "tool_use" => format!("{} {}", block["name"].as_str().unwrap(), block["input"]),
-            _ => format!("{} {}", block["tool_use_id"].as_str().unwrap(), block["content"][0]["text"].as_str().unwrap()),
+            _ => format!("result {}", block["content"][0]["text"].as_str().unwrap()),
         };
         let messages = lines.iter().filter(|line| line["message"].is_object());
         let shown = |line: &Value| {
@@ -905,16 +908,17 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     assert_eq!(answer, "It says walrus.\n");
     let (arguments, lines) = starts.last().unwrap();
     assert!(arguments.contains(" --model haiku ") && arguments.contains(" --tools  --setting-sources  "), "{arguments}");
-    assert!(!arguments.contains("--resume") && arguments.ends_with(" key="), "{arguments}");
+    assert!(!arguments.contains("--resume") && arguments.ends_with(" key= limit="), "{arguments}");
     let system = std::fs::read_to_string(sandbox.path("home/system.md")).unwrap();
     assert!(system.starts_with("You are sai") && !system.contains("Working directory: "), "{system}");
     assert_eq!(conversation(lines), ["user?: Read a.txt"]);
-    let answers = |id: &str| -> Vec<&Value> {
+    let answers = |lines: &[Value], id: &str| -> Vec<Value> {
         let responses = lines.iter().map(|line| &line["response"]).filter(|response| response["request_id"] == id);
-        responses.map(|response| &response["response"]["mcp_response"]).collect()
+        responses.map(|response| response["response"]["mcp_response"]["result"].clone()).collect()
     };
-    assert_eq!(answers("list")[0]["result"]["tools"][0]["name"], "read");
-    assert_eq!(answers("call"), [&json!({ "jsonrpc": "2.0", "id": 7, "result": { "content": [{ "type": "text", "text": "walrus" }] } })]);
+    assert_eq!(answers(lines, "call"), [json!({ "content": [{ "type": "text", "text": "walrus" }] })]);
+    let first_tools = answers(lines, "list").remove(0);
+    assert_eq!(first_tools["tools"][0]["name"], "read");
 
     // Claude Code has everything up to the last answer, so it gets only what is new.
     let (answer, error, starts) = run(&["-c", "-p", "Sure?"]);
@@ -925,6 +929,25 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     assert!(resumed.starts_with(&format!("{process} --resume-session-at answer-{process}-2 ")), "{arguments}");
     assert!(arguments.contains("--fork-session"), "{arguments}");
     assert_eq!(conversation(lines), ["user?: Sure?"]);
+
+    // The session starts with its own tools, or its reasoning would be lost. New ones come after the first answer.
+    let server = json!({ "command": "sh", "args": [sandbox.path("home/server.sh")] });
+    sandbox.write("home/mcp.json", &json!({ "mcpServers": { "demo": server } }).to_string());
+    sandbox.write("home/server.sh", MCP_SERVER);
+    let (answer, error, starts) = run(&["-c", "-p", "Read a.txt again"]);
+    assert_eq!((answer.as_str(), error.as_str()), ("It says walrus.\n", ""));
+    let (_, lines) = starts.last().unwrap();
+    let told = conversation(lines).concat();
+    assert!(told.starts_with("user?: Your instructions have changed.") && told.ends_with(" | Read a.txt again"), "{told}");
+    let tools = answers(lines, "list");
+    assert_eq!((tools.len(), &tools[0]), (2, &first_tools));
+    let (known, new) = tools[1]["tools"].as_array().unwrap().split_at(first_tools["tools"].as_array().unwrap().len());
+    assert!(json!(known) == first_tools["tools"], "The tools of the session have changed.");
+    assert_eq!((&new[0]["name"], new.len()), (&json!("tool_search"), 1));
+    // Only those at the start of a session are always loaded.
+    let limit = json!({ "anthropic/maxResultSizeChars": 500000 });
+    assert_eq!(known[0]["_meta"], json!({ "anthropic/maxResultSizeChars": 500000, "anthropic/alwaysLoad": true }));
+    assert_eq!(new[0]["_meta"], limit);
 
     // It no longer has it.
     sandbox.write("home/gone", "");
@@ -938,10 +961,14 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
         [
             "user: Read a.txt",
             "assistant: mcp__sai__read {\"path\":\"a.txt\"}",
-            "user: t1 walrus",
+            "user: result walrus",
             "assistant: It says walrus.",
             "user: Sure?",
             "assistant: Yes.",
+            "user: Read a.txt again",
+            "assistant: mcp__sai__read {\"path\":\"a.txt\"}",
+            "user: result walrus",
+            "assistant: It says walrus.",
             "user?: Really?"
         ]
     );

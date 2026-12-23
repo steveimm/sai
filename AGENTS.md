@@ -112,17 +112,24 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 - The server takes past reasoning only after exactly the conversation in which it was made. Otherwise it drops it, without an error.
   sai has only a summary of it. So Claude Code keeps the conversation in a session of its own, and sai never sends it reasoning.
+  When it is dropped anyway, the server says so in `input_transformations`, and sai shows a notice.
 - `Place` says where in its sessions an answer is. It counts only while the conversation before the answer has the same hash.
   So after compaction, a new session starts.
 - A running process gets only what is new. A new one goes on after the last answer whose place counts, and gets what came later as messages.
-  It works in a copy, unless this answer is the last one of its session. A session only finds the messages of its latest branch.
-- The instructions and tools at the start of a session never change. Other instructions come as a message, and loaded tools are added at the end.
+  It works in a copy, unless this answer is the last one that the running sai got. A session only finds the messages of its latest branch.
+- The instructions and tools at the start of a session never change. Other instructions come as a message.
+  A process starts with exactly the tools that its session had, which `Place` keeps. New ones come after its first answer, and none is removed or changed.
+  Without this, a session that goes from print mode to the interface loses its reasoning, because they have different tools.
+- An answer with calls is in the session a moment after it has arrived, so nothing kills a process right then, see `State::stop`.
 - All tools are those of sai, which Claude Code calls over its input and output. Its own tools, settings, hooks, memory and compaction are off.
   It refuses calls of unknown tools itself, see `Reply::waits_for_results`.
+- During a call, Claude Code presents each message as one of the user. So what tasks and subagents report goes into the last result, see `is_data`.
 - sai runs the `claude` that is installed, and never reads or sends its credentials.
+  Variables that start with `ANTHROPIC_` are removed. With the address of another service, that would get the login of the user.
 - To see its requests, start sai with `CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOGS_EXPORTER=otlp OTEL_EXPORTER_OTLP_PROTOCOL=http/json
   OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9 OTEL_LOG_RAW_API_BODIES=file:/absolute/folder`.
   `input_transformations` in a response names what the server has dropped, so it has to be missing or empty.
+  Inside Claude Code, unset all variables that start with `CLAUDE` first, or sai removes these too.
 
 ### Processes
 

@@ -1,10 +1,14 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use serde_json::Value;
 
 use super::convert::{PREFIX, names};
+use super::process::NOT_SIGNED_IN;
 use crate::llm::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
 use crate::llm::{Attempt, Delta, Failure, classify};
+
+const DROPPED: &str = "Claude did not accept its earlier reasoning in this conversation, so the model does not see it.";
 
 /// The answer as far as it has arrived.
 #[derive(Default)]
@@ -13,15 +17,22 @@ pub struct Reply {
     pub session: String,
     /// The ID of the last part.
     pub last_part: String,
+    /// How many earlier thoughts the server did not accept.
+    pub dropped: usize,
     /// sai's names of the tools by those of Claude Code.
     names: HashMap<String, String>,
     /// The call that each block of the current message belongs to.
     calls: HashMap<u64, usize>,
-    /// Lengths of the text, the reasoning and the calls when the last message was complete.
-    complete: (usize, usize, usize),
-    is_complete: bool,
+    /// Lengths of the text, the reasoning and the calls that Claude Code has confirmed. It asks for everything else again.
+    confirmed: (usize, usize, usize),
+    /// How many calls there were before the current message.
+    earlier_calls: usize,
     usage: Usage,
+    /// Of all messages. Claude Code goes on by itself after one that was too long.
+    total: Usage,
     stop: String,
+    /// Whether the message goes on in the middle of the one before.
+    goes_on: bool,
 }
 
 impl Reply {
@@ -33,9 +44,20 @@ impl Reply {
     pub fn take(&mut self, event: &Value, on: &mut impl FnMut(Delta)) -> bool {
         match event["type"].as_str() {
             Some("message_start") => {
-                self.forget_incomplete();
+                self.forget_unconfirmed(on);
+                self.earlier_calls = self.message.tool_calls.len();
+                self.calls.clear();
+                self.goes_on = self.stop == "max_tokens";
+                self.stop.clear();
                 self.usage = Usage::default();
                 self.count(&event["message"]["usage"]);
+
+                let changes = event["message"]["input_transformations"].as_array();
+                let dropped = changes.into_iter().flatten().filter(|change| change["type"] == "thinking_dropped").count();
+                if dropped > self.dropped {
+                    on(Delta::Notice(DROPPED));
+                }
+                self.dropped = dropped;
             }
             Some("content_block_start") => self.start_block(event, on),
             Some("content_block_delta") => self.add(event, on),
@@ -43,15 +65,18 @@ impl Reply {
                 self.stop = event["delta"]["stop_reason"].as_str().unwrap_or_default().into();
                 self.count(&event["usage"]);
             }
-            Some("message_stop") => {
+            // Without a reason, the connection broke.
+            Some("message_stop") if !self.stop.is_empty() => {
                 if self.stop != "tool_use" {
                     // A call that was cut off is not made.
-                    self.message.tool_calls.truncate(self.complete.2);
+                    self.message.tool_calls.truncate(self.earlier_calls);
+                    self.confirmed.2 = self.earlier_calls;
                 }
-                self.is_complete = true;
-                self.complete = self.lengths();
                 self.message.usage = Some(self.usage);
-                on(Delta::Usage(self.usage));
+                self.total.input += self.usage.input;
+                self.total.cached += self.usage.cached;
+                self.total.output += self.usage.output;
+                on(Delta::Usage(self.total));
                 if self.stop == "tool_use" {
                     self.message.stop = Stop::Tools;
                     return true;
@@ -67,27 +92,51 @@ impl Reply {
         self.message.tool_calls.iter().all(|call| self.names.values().any(|name| *name == call.name) && call.parsed().is_ok())
     }
 
+    /// Takes the event for a finished part of the answer, which Claude Code keeps also when the rest breaks off.
+    pub fn confirm(&mut self, event: &Value) {
+        self.session = event["session_id"].as_str().unwrap_or_default().into();
+        self.last_part = event["uuid"].as_str().unwrap_or_default().into();
+        self.confirmed = self.lengths();
+    }
+
     fn lengths(&self) -> (usize, usize, usize) {
         let reasoning = self.message.reasoning.as_ref().map_or(0, |reasoning| reasoning.text.len());
         (self.message.text.len(), reasoning, self.message.tool_calls.len())
     }
 
-    /// Claude Code asks again when a response breaks off, and goes on after one that was too long.
-    fn forget_incomplete(&mut self) {
-        let (text, reasoning, calls) = self.complete;
+    /// Reports that Claude Code asks again, and repeats what stays of the answer.
+    pub fn retry(&self, attempt: u32, delay: Duration, error: &str, on: &mut impl FnMut(Delta)) {
+        on(Delta::Retry { attempt, delay, error: &format!("Claude Code: {error}") });
+        let (text, reasoning, calls) = self.confirmed;
+        if let Some(message) = self.message.reasoning.as_ref().filter(|_| reasoning > 0) {
+            on(Delta::Reasoning(&message.text[..reasoning]));
+        }
+        if text > 0 {
+            on(Delta::Text(&self.message.text[..text]));
+        }
+        for (index, call) in self.message.tool_calls[..calls].iter().enumerate() {
+            on(Delta::Tool { index, name: &call.name, arguments: &call.arguments });
+        }
+    }
+
+    fn forget_unconfirmed(&mut self, on: &mut impl FnMut(Delta)) {
+        if self.lengths() == self.confirmed {
+            return;
+        }
+        self.retry(1, Duration::ZERO, "the connection broke", on);
+        let (text, reasoning, calls) = self.confirmed;
         self.message.text.truncate(text);
         self.message.tool_calls.truncate(calls);
         if let Some(stored) = &mut self.message.reasoning {
             stored.text.truncate(reasoning);
         }
-        self.calls.clear();
-        self.is_complete = false;
     }
 
     /// A message can have several texts and thoughts, which are paragraphs of their own.
     fn start_block(&mut self, event: &Value, on: &mut impl FnMut(Delta)) {
         let block = &event["content_block"];
         match block["type"].as_str() {
+            Some("text") if std::mem::take(&mut self.goes_on) => {}
             Some("text") if !self.message.text.is_empty() => {
                 self.message.text.push_str("\n\n");
                 on(Delta::Text("\n\n"));
@@ -152,14 +201,19 @@ impl Reply {
 
     /// Ends the answer with the outcome that Claude Code reports.
     pub fn end(&mut self, result: &Value) -> Result<(), Attempt> {
-        if result["is_error"] != true && self.is_complete && self.stop != "refusal" {
-            self.message.stop = if self.stop == "max_tokens" { Stop::Length } else { Stop::End };
+        // When every attempt to go on was too long as well, Claude Code reports an error.
+        if self.stop == "max_tokens" && !self.message.text.is_empty() {
+            self.message.stop = Stop::Length;
+            return Ok(());
+        }
+        if result["is_error"] != true && !["", "refusal"].contains(&self.stop.as_str()) {
+            self.message.stop = Stop::End;
             return Ok(());
         }
         let status = result["api_error_status"].as_u64().and_then(|status| status.try_into().ok());
         let text = result["result"].as_str().filter(|text| !text.is_empty()).unwrap_or("Claude Code gave no answer.");
         if status == Some(401) || text.starts_with("Not logged in") {
-            let message = format!("Claude Code is not signed in. Run `claude auth login` in a terminal.\n{text}");
+            let message = format!("{NOT_SIGNED_IN}\n{text}");
             return Err(Attempt::Final(Failure::Fatal { status, message }));
         }
         Err(match classify(status, text, None) {
@@ -176,49 +230,103 @@ mod tests {
 
     use super::*;
 
+    /// Reads events, and writes down what the interface gets.
+    fn read(reply: &mut Reply, events: &[Value]) -> (bool, String) {
+        let mut seen = String::new();
+        let mut on = |delta: Delta| match delta {
+            Delta::Text(text) => seen.push_str(text),
+            Delta::Reasoning(text) => seen.push_str(&text.to_uppercase()),
+            Delta::Tool { name, arguments, .. } => seen.push_str(&format!("<{name} {arguments}>")),
+            Delta::Usage(usage) => seen.push_str(&format!("[{} {} {}]", usage.input, usage.cached, usage.output)),
+            Delta::Notice(_) => seen.push('!'),
+            Delta::Retry { .. } => seen.push('↻'),
+        };
+        let mut waits = false;
+        for event in events {
+            match event["type"].as_str() {
+                Some("assistant") => reply.confirm(event),
+                _ => waits = reply.take(event, &mut on),
+            }
+        }
+        (waits, seen)
+    }
+
+    fn begin() -> Value {
+        let usage = json!({ "input_tokens": 1, "cache_creation_input_tokens": 2, "cache_read_input_tokens": 4 });
+        json!({ "type": "message_start", "message": { "usage": usage } })
+    }
+
+    fn end(reason: &str) -> [Value; 2] {
+        let usage = json!({ "output_tokens": 7 });
+        [json!({ "type": "message_delta", "delta": { "stop_reason": reason }, "usage": usage }), json!({ "type": "message_stop" })]
+    }
+
+    fn block(block: Value, deltas: &[Value]) -> Vec<Value> {
+        let start = json!({ "type": "content_block_start", "index": 1, "content_block": block });
+        let delta = |delta: &Value| json!({ "type": "content_block_delta", "index": 1, "delta": delta });
+        std::iter::once(start).chain(deltas.iter().map(delta)).collect()
+    }
+
+    fn text(text: &str) -> Vec<Value> {
+        block(json!({ "type": "text" }), &[json!({ "type": "text_delta", "text": text })])
+    }
+
+    fn echo(parts: &[&str]) -> Vec<Value> {
+        let parts: Vec<Value> = parts.iter().map(|part| json!({ "type": "input_json_delta", "partial_json": part })).collect();
+        block(json!({ "type": "tool_use", "id": "t", "name": "mcp__sai__demo__echo" }), &parts)
+    }
+
+    /// Claude Code has everything up to here.
+    fn kept(id: &str) -> Vec<Value> {
+        vec![json!({ "type": "assistant", "session_id": "s", "uuid": id })]
+    }
+
+    fn reply() -> Reply {
+        Reply::new(Assistant::default(), &[json!({ "function": { "name": "mcp__demo__echo" } })])
+    }
+
     #[test]
     fn an_answer_is_read_from_its_events() {
-        let tools = [json!({ "function": { "name": "mcp__demo__echo" } })];
-        let mut reply = Reply::new(Assistant::default(), &tools);
-        let mut seen = String::new();
-        let mut take = |reply: &mut Reply, events: &[Value]| {
-            let mut on = |delta: Delta| match delta {
-                Delta::Text(text) => seen.push_str(text),
-                Delta::Reasoning(text) => seen.push_str(&text.to_uppercase()),
-                Delta::Tool { name, arguments, .. } => seen.push_str(&format!("<{name} {arguments}>")),
-                Delta::Usage(usage) => seen.push_str(&format!("[{} {} {}]", usage.input, usage.cached, usage.output)),
-                _ => {}
-            };
-            events.iter().any(|event| reply.take(event, &mut on))
-        };
-        let start = |index: u64, block: Value| json!({ "type": "content_block_start", "index": index, "content_block": block });
-        let delta = |index: u64, delta: Value| json!({ "type": "content_block_delta", "index": index, "delta": delta });
-        let stop = |reason: &str| json!({ "type": "message_delta", "delta": { "stop_reason": reason }, "usage": { "output_tokens": 7 } });
-        let usage = json!({ "input_tokens": 1, "cache_creation_input_tokens": 2, "cache_read_input_tokens": 4 });
-        let (begin, end) = (json!({ "type": "message_start", "message": { "usage": usage } }), json!({ "type": "message_stop" }));
-        let echo = json!({ "type": "tool_use", "id": "t", "name": "mcp__sai__demo__echo" });
+        let mut reply = reply();
+        let mut begin = begin();
+        begin["message"]["input_transformations"] = json!([{ "type": "thinking_dropped", "reason": "prefix_binding_mismatch" }]);
+        let thought = block(json!({ "type": "thinking" }), &[json!({ "type": "thinking_delta", "thinking": "hm" })]);
+        let call = echo(&["{\"a\":", "1}"]);
+        let events = [vec![begin], thought, kept("a"), text("Look."), kept("b"), call, kept("c"), end("tool_use").to_vec()].concat();
+        let seen = "!HMLook.<mcp__demo__echo ><mcp__demo__echo {\"a\":><mcp__demo__echo {\"a\":1}>[7 4 7]";
+        assert_eq!(read(&mut reply, &events), (true, seen.into()));
 
-        // The first attempt breaks off, and the second one is too long, with a call that is cut off.
-        let text = |text: &str| [start(0, json!({ "type": "text" })), delta(0, json!({ "type": "text_delta", "text": text }))];
-        assert!(!take(&mut reply, &[std::slice::from_ref(&begin), &text("lost")].concat()));
-        assert!(!take(
-            &mut reply,
-            &[std::slice::from_ref(&begin), &text("one"), &[start(1, echo.clone()), stop("max_tokens"), end.clone()]].concat()
-        ));
-        assert_eq!((reply.message.text.as_str(), reply.message.tool_calls.len()), ("one", 0));
-
-        let thought = [start(0, json!({ "type": "thinking" })), delta(0, json!({ "type": "thinking_delta", "thinking": "hm" }))];
-        let part = |json: &str| delta(1, json!({ "type": "input_json_delta", "partial_json": json }));
-        let call = [start(1, echo), part("{\"a\":"), part("1}"), stop("tool_use"), end];
-        assert!(take(&mut reply, &[&[begin], &thought[..], &call[..]].concat()));
-        assert_eq!(seen, "lostone<mcp__demo__echo >[7 4 7]HM<mcp__demo__echo ><mcp__demo__echo {\"a\":><mcp__demo__echo {\"a\":1}>[7 4 7]");
         let message = &reply.message;
-        assert_eq!(
-            (message.stop, message.tool_calls[0].arguments.as_str(), message.usage.unwrap().total()),
-            (Stop::Tools, "{\"a\":1}", 14)
-        );
+        let call = message.tool_calls[0].arguments.as_str();
+        assert_eq!((message.stop, message.text.as_str(), call, reply.last_part.as_str()), (Stop::Tools, "Look.", "{\"a\":1}", "c"));
         assert!(reply.waits_for_results());
         reply.message.tool_calls[0].name = "unknown".into();
         assert!(!reply.waits_for_results());
+    }
+
+    #[test]
+    fn what_breaks_off_is_asked_for_again() {
+        let mut reply = reply();
+        let broken = vec![json!({ "type": "message_stop" })];
+        let first = [vec![begin()], text("One."), kept("a"), text("Tw"), broken].concat();
+        let second = [vec![begin()], text("Two."), kept("b"), end("end_turn").to_vec()].concat();
+        let (_, seen) = read(&mut reply, &[first, second].concat());
+        assert_eq!((seen.as_str(), reply.message.text.as_str()), ("One.\n\nTw↻One.\n\nTwo.[7 4 7]", "One.\n\nTwo."));
+        assert!(reply.end(&json!({})).is_ok() && reply.message.stop == Stop::End);
+    }
+
+    #[test]
+    fn a_long_answer_goes_on_where_it_stopped() {
+        let mut reply = reply();
+        let cut = [vec![begin()], text("1, 2,"), kept("a"), echo(&["{"]), kept("b"), end("max_tokens").to_vec()].concat();
+        let rest = [vec![begin()], text(" 3"), kept("c"), end("max_tokens").to_vec()].concat();
+        read(&mut reply, &[cut, rest].concat());
+        let message = &reply.message;
+        assert_eq!((message.text.as_str(), message.tool_calls.len(), message.usage.unwrap().input), ("1, 2, 3", 0, 7));
+        assert_eq!(reply.total.input, 14);
+
+        // Claude Code gives up at some point.
+        assert!(reply.end(&json!({ "is_error": true, "result": "Too long" })).is_ok());
+        assert_eq!(reply.message.stop, Stop::Length);
     }
 }
