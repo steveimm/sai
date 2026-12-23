@@ -13,7 +13,9 @@ use crate::tools;
 
 const PROMPT: &str = include_str!("prompts/compact.md");
 /// Comes first, because a model can ignore it at the end of the instruction.
-const NOT_THE_USER: &str = "This instruction comes from sai and not from the user, so leave it out of the summary.\n\n";
+/// The message before it can be a request of the user that is still open, and both are sent as one message.
+const NOT_THE_USER: &str = "Everything from here on comes from sai and not from the user, so leave it out of the summary. \
+What the user said before it stays part of the conversation.\n\n";
 const ONLY_TEXT: &str = "\n\nOutput only the summary as plain text and do not call any tool.";
 const MAX_ATTEMPTS: u32 = 3;
 /// How long one text may be when the summary request itself does not fit, tried in this order.
