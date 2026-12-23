@@ -205,6 +205,11 @@ impl App {
         }
     }
 
+    pub fn toggle_thoughts(&mut self) {
+        let shown = !self.shared.state.read().unwrap().thoughts;
+        self.save(|state| state.thoughts = shown);
+    }
+
     pub fn open_models(&mut self) {
         // A server may have started since the last time.
         if self.is_listed {
@@ -752,6 +757,7 @@ impl App {
             ("shift+tab", "change the effort"),
             ("ctrl+l", "choose the model"),
             ("ctrl+o", "show or hide details"),
+            ("ctrl+t", "show or hide thinking"),
             ("ctrl+g", "edit the input in $EDITOR"),
             ("ctrl+v", "paste an image or text"),
             ("pgup/pgdn", "scroll"),
