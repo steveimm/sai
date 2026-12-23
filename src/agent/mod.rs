@@ -307,7 +307,7 @@ impl Agent {
 
     /// Builds the system prompt for a directory from what the files say now.
     pub fn enter(&self, cwd: &Path) {
-        let system = prompt::system(&self.shared.config(), cwd, false);
+        let system = prompt::system(&self.shared, cwd, false);
         *self.place.write().unwrap() = Place { cwd: cwd.into(), system };
         self.update_context();
         self.emit(Event::Changed);

@@ -168,7 +168,7 @@ pub fn agent(shared: &Arc<Shared>, mut session: Session, choice: Option<Choice>)
         // Kept for resuming. Nothing is written before the first message, so this cannot fail for a new session.
         let _ = session.push(Entry::Model { model: choice.model.name(), level: choice.saved_level().into() });
     }
-    let system = prompt::system(&shared.config(), &session.cwd, false);
+    let system = prompt::system(shared, &session.cwd, false);
     Agent::new(shared.clone(), session, system, choice, Role::Main)
 }
 
