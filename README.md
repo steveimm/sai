@@ -112,6 +112,7 @@ sai -m local/other-model   # use another model
 | **enter** | Send. While the agent works, the message is queued. |
 | **ctrl+j**, **alt+enter**, **shift+enter** | Add a line. A `\` before **enter** does the same. |
 | **↑** | Earlier prompts, when the input is empty. |
+| **ctrl+p**, **ctrl+n** | Same as **↑** and **↓** in the input and in lists. |
 | **ctrl+w**, **ctrl+u**, **ctrl+k** | Delete a word or to the start or end of the line. **ctrl+y** inserts it again. |
 | **ctrl+_** | Undo. |
 | **esc** | Interrupt, close or go back. Queued messages return to the input. |
