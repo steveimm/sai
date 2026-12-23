@@ -5,6 +5,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use regex::Regex;
 
+/// The hash of nothing.
+pub const NO_HASH: u64 = 0xcbf2_9ce4_8422_2325;
 /// The most names that `first_names` shows.
 const MAX_NAMES: usize = 10;
 
@@ -182,6 +184,11 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) {
 /// One line with runs of whitespace collapsed.
 pub fn single_line(text: &str) -> String {
     plain(text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// FNV-1a over some bytes, after others whose hash is `before`. The hashes of the standard library can change with its version.
+pub fn hash(before: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(before, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// Eight random hex digits.

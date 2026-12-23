@@ -57,9 +57,23 @@ impl Default for Compaction {
     }
 }
 
+/// How sai talks to a provider.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    /// A server with an OpenAI-compatible Chat Completions endpoint.
+    #[default]
+    OpenaiChatCompletions,
+    /// The Claude Code of this computer, with the account that is signed in there.
+    ClaudeCode,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
+    #[serde(default, rename = "type")]
+    pub kind: Kind,
+    #[serde(default)]
     pub base_url: String,
     pub api_key: Option<String>,
     pub api_key_env: Option<String>,
@@ -243,7 +257,12 @@ impl Config {
     fn validate(&self) -> Result<()> {
         let known = |level: &str| LEVELS.contains(&level);
         for (name, provider) in &self.providers {
-            if !["http://", "https://"].iter().any(|scheme| provider.base_url.starts_with(scheme)) {
+            if provider.kind == Kind::ClaudeCode {
+                let has_access = provider.api_key.is_some() || provider.api_key_env.is_some() || !provider.headers.is_empty();
+                if has_access || !provider.base_url.is_empty() {
+                    bail!("{name} is Claude Code, which uses its own account. Remove base_url, api_key, api_key_env and headers.");
+                }
+            } else if !["http://", "https://"].iter().any(|scheme| provider.base_url.starts_with(scheme)) {
                 bail!("The base_url of {name} must start with http:// or https://.");
             }
             for model in &provider.models {
@@ -389,6 +408,14 @@ mod tests {
     fn a_server_address_needs_its_scheme() {
         let config: Config = toml::from_str("[providers.local]\nbase_url = \"localhost:8000/v1\"").unwrap();
         assert_eq!(config.validate().unwrap_err().to_string(), "The base_url of local must start with http:// or https://.");
+    }
+
+    #[test]
+    fn claude_code_needs_no_address() {
+        let config = |more: &str| Config::parse(&format!("[providers.claude-code]\ntype = \"claude-code\"\n{more}"));
+        assert_eq!(config("").unwrap().providers["claude-code"].kind, Kind::ClaudeCode);
+        assert!(config("api_key = \"a\"").unwrap_err().root_cause().to_string().contains("uses its own account"));
+        assert!(Config::parse("[providers.a]").is_err());
     }
 
     #[test]

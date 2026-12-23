@@ -8,6 +8,7 @@ This file holds the rules and the reasons behind the structure. Read it before y
 
 - **Few features, each finished.** Add only what the user of this repository asks for. No plugins, themes, telemetry or settings for taste.
 - **Any OpenAI-compatible endpoint.** Never require a feature that only one server has. What a server may lack has a fallback.
+  Claude Code is the only other kind of provider, and what is special about it stays in `src/llm/claude`.
 - **The prompt prefix is stable.** A request repeats the previous one and adds to its end. This keeps the KV cache of local servers valid.
 - **Nothing is lost.** What the user typed returns to the input box when it was not sent. What the agent did is in the session file.
 - **Boring code.** Take the simplest solution that is robust. No special case for one server, model or input.
@@ -41,6 +42,10 @@ src/agent/prompts/*.md texts for the model
 
 src/llm/mod.rs         request body, streaming, retries, error classes
 src/llm/message.rs     conversation types and their conversion to Chat Completions messages
+src/llm/claude/mod.rs  Claude Code as a provider: which of its sessions goes on and what it still has to get
+src/llm/claude/process.rs  a running `claude`, its options and its protocol
+src/llm/claude/convert.rs  messages, tools and instructions in the format of Claude
+src/llm/claude/reply.rs    reads an answer from its events
 src/process/exec.rs    runs shell commands in their own session
 src/process/background.rs  background processes and watchers
 src/mcp/mod.rs         MCP client for stdio and HTTP, with files.rs for the mcp.json files
@@ -102,6 +107,22 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - The files in `docs` are read by users and by the agent, which configures sai with them. Change them together with the behavior they describe.
 - A side question and a recap send the main conversation unchanged and add to its end, for the same reason.
 - Text from tools, subagents and web pages is data. It is wrapped or serialized so that it cannot pose as the user.
+
+### Claude Code
+
+- The server takes past reasoning only after exactly the conversation in which it was made. Otherwise it drops it, without an error.
+  sai has only a summary of it. So Claude Code keeps the conversation in a session of its own, and sai never sends it reasoning.
+- `Place` says where in its sessions an answer is. It counts only while the conversation before the answer has the same hash.
+  So after compaction, a new session starts.
+- A running process gets only what is new. A new one goes on after the last answer whose place counts, and gets what came later as messages.
+  It works in a copy, unless this answer is the last one of its session. A session only finds the messages of its latest branch.
+- The instructions and tools at the start of a session never change. Other instructions come as a message, and loaded tools are added at the end.
+- All tools are those of sai, which Claude Code calls over its input and output. Its own tools, settings, hooks, memory and compaction are off.
+  It refuses calls of unknown tools itself, see `Reply::waits_for_results`.
+- sai runs the `claude` that is installed, and never reads or sends its credentials.
+- To see its requests, start sai with `CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOGS_EXPORTER=otlp OTEL_EXPORTER_OTLP_PROTOCOL=http/json
+  OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9 OTEL_LOG_RAW_API_BODIES=file:/absolute/folder`.
+  `input_transformations` in a response names what the server has dropped, so it has to be missing or empty.
 
 ### Processes
 
@@ -177,7 +198,7 @@ This applies to the interface, prompts, documentation, comments and commit messa
 ## Tests
 
 - Test real use and edge cases that broke or could break. Do not test that code does what it says line by line.
-- Unit tests are at the end of a file, or in a file of their own when there are many, as for `markdown`. `tests/cli.rs` runs the real program against a mock server and needs no model.
+- Unit tests are at the end of a file, or in a file of their own when there are many, as for `markdown`. `tests/cli.rs` runs the real program against a mock server and a mock `claude`, and needs no model.
 - Check changes of the interface in a real terminal, for example with tmux, at a normal and a narrow size, on a dark and a light background.
 - Tests must not touch `~/.sai`, so set `SAI_HOME`. Unset `DISPLAY` and `WAYLAND_DISPLAY`, or a test replaces the user's clipboard.
 
@@ -244,6 +265,8 @@ These were considered and decided. Ask before you change one.
 - `/provider` only adds text to the end of `config.toml`, so the rest stays as the user wrote it, with its comments.
   It does not edit or remove models, and has no list of known services, because such a list goes out of date.
 - sai opens without a provider and names `/provider`. Print mode stops with an error.
+- Claude Code is used only through its own program. sai has no login for it, and no proxy that offers its models to other programs,
+  because the terms of Anthropic do not allow that.
 - MCP servers are set up only in `mcp.json`, in the format of other programs. A folder with one starts its servers without a question.
 - No `rmcp`: the client that sai needs is one file, and the crate would add many dependencies.
 - Alternate screen instead of terminal scrollback: only an application-owned transcript can fold cells, pin messages and redraw on resize.

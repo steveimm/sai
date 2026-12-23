@@ -2,6 +2,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -823,4 +824,135 @@ fn an_ended_process_that_nobody_collects_does_not_count_as_running() {
     let adopt = || if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
     assert!(unsafe { command.pre_exec(adopt) }.output().unwrap().status.success());
     assert_eq!(last(&sandbox.requests()[1]), "started");
+}
+
+/// Talks like Claude Code and writes down what it gets.
+const CLAUDE: &str = r#"#!/bin/sh
+printf '===== %s key=%s\n' "$*" "$ANTHROPIC_API_KEY" >> "$HOME/claude.log"
+case "$*" in *--resume*) [ -e "$HOME/gone" ] && { echo "No conversation found with session ID" >&2; exit 1; } ;; esac
+while [ $# -gt 0 ]; do [ "$1" = --system-prompt-file ] && cat "$2" > "$HOME/system.md"; shift; done
+say() { printf '%s\n' "$1"; }
+count=0
+message() {
+  count=$((count + 1))
+  say '{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":5}}}}'
+  say '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":'"$1"'}}'
+  say '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":'"$2"'}}'
+  say '{"type":"assistant","session_id":"session-'$$'","uuid":"answer-'$$-$count'"}'
+  say '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"'$3'"},"usage":{"output_tokens":3}}}'
+  say '{"type":"stream_event","event":{"type":"message_stop"}}'
+  [ $3 = tool_use ] || say '{"type":"result"}'
+}
+request() { say '{"type":"control_request","request_id":"'$1'","request":{"subtype":"mcp_message","message":{"id":7,"method":'"$2"'}}}'; }
+while read -r line; do
+  say "$line" >> "$HOME/claude.log"
+  case "$line" in
+    *'"subtype":"initialize"'*)
+      id=${line#*'"request_id":"'}
+      request list '"tools/list"'
+      say '{"type":"control_response","response":{"request_id":"'${id%%'"'*}'","response":{"models":[{"value":"default"},{"value":"haiku"}]}}}' ;;
+    *'"request_id":"list"'*) ;;
+    *'"shouldQuery":false'*) say '{"type":"result"}' ;;
+    *'Use a wrong tool'*) message '{"type":"tool_use","id":"t2","name":"mcp__sai__gone"}' '{"type":"input_json_delta","partial_json":"{}"}' tool_use ;;
+    *'"mcp_response"'*) message '{"type":"text"}' '{"type":"text_delta","text":"It says walrus."}' end_turn ;;
+    *'"type":"user"'*'Read a.txt'* | *'Read a.txt'*'"type":"user"'*)
+      message '{"type":"tool_use","id":"t1","name":"mcp__sai__read"}' '{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\"}"}' tool_use
+      request call '"tools/call","params":{"name":"read","arguments":{"path":"a.txt"},"_meta":{"claudecode/toolUseId":"t1"}}' ;;
+    *'"type":"user"'*) message '{"type":"text"}' '{"type":"text_delta","text":"Yes."}' end_turn ;;
+  esac
+done
+"#;
+
+#[test]
+fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
+    let sandbox = Sandbox::new("claude-code", |_, _| text("Not asked."));
+    std::fs::create_dir_all(sandbox.path("bin")).unwrap();
+    sandbox.write("bin/claude", CLAUDE);
+    std::fs::set_permissions(sandbox.path("bin/claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    sandbox.write("home/config.toml", "[providers.claude-code]\ntype = \"claude-code\"\n");
+    sandbox.write("work/a.txt", "walrus");
+
+    // What sai prints, its errors, and each start of Claude Code with the messages that it got.
+    let run = |args: &[&str]| {
+        let path = format!("{}:{}", sandbox.path("bin").display(), std::env::var("PATH").unwrap());
+        let output = sandbox.command(args).env("PATH", path).env("ANTHROPIC_API_KEY", "other").output().unwrap();
+        let log = std::fs::read_to_string(sandbox.path("home/claude.log")).unwrap();
+        std::fs::remove_file(sandbox.path("home/claude.log")).unwrap();
+        let start = |text: &str| {
+            let (arguments, lines) = text.split_once('\n').unwrap();
+            (arguments.to_string(), lines.lines().map(|line| serde_json::from_str(line).unwrap()).collect::<Vec<Value>>())
+        };
+        let starts: Vec<(String, Vec<Value>)> = log.split("===== ").skip(1).map(start).collect();
+        (String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap(), starts)
+    };
+    // The role of each message and what it holds, with a mark when it asks for an answer.
+    let conversation = |lines: &[Value]| -> Vec<String> {
+        let block = |block: &Value| match block["type"].as_str().unwrap() {
+            "text" => block["text"].as_str().unwrap().to_string(),
+            "tool_use" => format!("{} {}", block["name"].as_str().unwrap(), block["input"]),
+            _ => format!("{} {}", block["tool_use_id"].as_str().unwrap(), block["content"][0]["text"].as_str().unwrap()),
+        };
+        let messages = lines.iter().filter(|line| line["message"].is_object());
+        let shown = |line: &Value| {
+            let blocks: Vec<String> = line["message"]["content"].as_array().unwrap().iter().map(block).collect();
+            let mark = if line["type"] == "user" && line["shouldQuery"].is_null() { "?" } else { "" };
+            format!("{}{mark}: {}", line["type"].as_str().unwrap(), blocks.join(" | "))
+        };
+        messages.map(shown).collect()
+    };
+
+    let (answer, _, starts) = run(&["-p", "Read a.txt"]);
+    assert_eq!(answer, "It says walrus.\n");
+    let (arguments, lines) = starts.last().unwrap();
+    assert!(arguments.contains(" --model haiku ") && arguments.contains(" --tools  --setting-sources  "), "{arguments}");
+    assert!(!arguments.contains("--resume") && arguments.ends_with(" key="), "{arguments}");
+    let system = std::fs::read_to_string(sandbox.path("home/system.md")).unwrap();
+    assert!(system.starts_with("You are sai") && !system.contains("Working directory: "), "{system}");
+    assert_eq!(conversation(lines), ["user?: Read a.txt"]);
+    let answers = |id: &str| -> Vec<&Value> {
+        let responses = lines.iter().map(|line| &line["response"]).filter(|response| response["request_id"] == id);
+        responses.map(|response| &response["response"]["mcp_response"]).collect()
+    };
+    assert_eq!(answers("list")[0]["result"]["tools"][0]["name"], "read");
+    assert_eq!(answers("call"), [&json!({ "jsonrpc": "2.0", "id": 7, "result": { "content": [{ "type": "text", "text": "walrus" }] } })]);
+
+    // Claude Code has everything up to the last answer, so it gets only what is new.
+    let (answer, error, starts) = run(&["-c", "-p", "Sure?"]);
+    assert_eq!((answer.as_str(), error.as_str()), ("Yes.\n", ""));
+    let (arguments, lines) = starts.last().unwrap();
+    let resumed = arguments.split_once(" --resume session-").unwrap().1;
+    let process = resumed.split(' ').next().unwrap();
+    assert!(resumed.starts_with(&format!("{process} --resume-session-at answer-{process}-2 ")), "{arguments}");
+    assert!(arguments.contains("--fork-session"), "{arguments}");
+    assert_eq!(conversation(lines), ["user?: Sure?"]);
+
+    // It no longer has it.
+    sandbox.write("home/gone", "");
+    let (answer, error, starts) = run(&["-c", "-p", "Really?"]);
+    assert_eq!(answer, "Yes.\n");
+    assert!(error.contains("the model does not see its earlier reasoning"), "{error}");
+    let (arguments, lines) = starts.last().unwrap();
+    assert!(!arguments.contains("--resume"), "{arguments}");
+    assert_eq!(
+        conversation(lines),
+        [
+            "user: Read a.txt",
+            "assistant: mcp__sai__read {\"path\":\"a.txt\"}",
+            "user: t1 walrus",
+            "assistant: It says walrus.",
+            "user: Sure?",
+            "assistant: Yes.",
+            "user?: Really?"
+        ]
+    );
+
+    // It refuses an unknown tool itself and goes on, so its session is left as it was before that.
+    std::fs::remove_file(sandbox.path("home/gone")).unwrap();
+    let (answer, error, starts) = run(&["-c", "-p", "Use a wrong tool"]);
+    assert_eq!((answer.as_str(), error.as_str()), ("Yes.\n", ""));
+    let (arguments, lines) = starts.last().unwrap();
+    assert!(arguments.contains(" --resume session-") && arguments.contains(" --fork-session "), "{arguments}");
+    let told = conversation(lines).concat();
+    assert!(told.starts_with("user?: The calls above") && told.contains("There is no tool named gone."), "{told}");
+    assert!(sandbox.requests().is_empty());
 }

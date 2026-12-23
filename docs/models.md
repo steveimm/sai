@@ -1,8 +1,8 @@
 # Models
 
-How to add a model and its server, and how effort levels and request options work.
+How to add a model and its server or Claude Code, and how effort levels and request options work.
 
-sai works with every server that has an OpenAI-compatible Chat Completions endpoint.
+sai works with every server that has an OpenAI-compatible Chat Completions endpoint, and with Claude Code.
 
 ## Add a model
 
@@ -74,6 +74,23 @@ extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_
 When neither the config nor the server says how large the context window is, sai assumes 128000 tokens, and `/model` shows it as `assumed`.
 Set `context_window` to the real size then.
 
+## Claude Code
+
+`/provider claude-code` adds the models of [Claude Code](https://code.claude.com/docs), which has to be installed and signed in.
+It adds these lines to `config.toml`:
+
+```toml
+[providers.claude-code]
+type = "claude-code"
+```
+
+sai runs `claude` only to talk to the model.
+Tools, permissions, skills and MCP servers are those of sai.
+The settings and hooks of Claude Code do not apply.
+
+Requests count against the limits of your plan.
+They use the account that is signed in, also when `ANTHROPIC_API_KEY` is set.
+
 ## Effort
 
 The effort says how much the model thinks before it answers.
@@ -123,6 +140,7 @@ Use `reasoning = "never"` for a server that rejects the reasoning field.
 - Tool calls or thoughts appear as text in the answer: the server does not parse them, see its entry above.
 - **shift+tab** changes nothing or an image is refused: describe the model with `effort` or `images`.
 - The model forgets the task or its answers are cut: `context_window` is larger than the window of the server, or `max_tokens` is too small.
+- `Claude Code no longer has all of this conversation`: Claude Code keeps the reasoning in its own sessions and deletes old ones. The conversation goes on without it.
 - `The environment variable NAME is not set.`: export it in the shell that starts sai.
 
 ## Which model is used

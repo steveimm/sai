@@ -4,8 +4,9 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use serde_json::Map;
 
-use crate::config::{Config, LEVELS, Model};
-use crate::setup::{Entry, addresses, find_models, has};
+use crate::config::{self, Config, LEVELS, Model, Provider};
+use crate::llm::claude;
+use crate::setup::{self, Entry, addresses, find_models, has};
 use crate::text::{display_path, format_tokens, new_id};
 use crate::tui::app::{App, Done};
 use crate::tui::cell::Icon;
@@ -14,8 +15,13 @@ use crate::tui::dialog::{Item, List, draw_frame, frame_rows, title};
 use crate::tui::form::{Field, Form};
 use crate::tui::theme::hints;
 
-/// The kinds of servers that `/provider` can add.
-const KINDS: [(&str, &str); 1] = [("openai-chat-completions", "any server with an OpenAI-compatible Chat Completions endpoint")];
+const OPENAI: &str = "openai-chat-completions";
+const CLAUDE_CODE: &str = "claude-code";
+/// What `/provider` can add.
+const KINDS: [(&str, &str); 2] = [
+    (OPENAI, "any server with an OpenAI-compatible Chat Completions endpoint"),
+    (CLAUDE_CODE, "the models of Claude Code, which has to be installed and signed in"),
+];
 
 // The fields of the form.
 const ADDRESS: usize = 0;
@@ -284,20 +290,53 @@ impl Setup {
     }
 }
 
+/// Whether somebody is signed in, and whether this version works with sai.
+async fn try_claude_code() -> Result<()> {
+    claude::check_login().await?;
+    claude::list_models(CLAUDE_CODE, &Provider { kind: config::Kind::ClaudeCode, ..Provider::default() }).await.map(drop)
+}
+
 impl App {
-    /// `/provider`, with the kind of server or a list of them.
+    /// `/provider`, with what to add or a list to choose from.
     pub fn add_provider(&mut self, kind: &str) -> Result<()> {
         self.check_idle()?;
-        if kind.is_empty() {
-            let items = KINDS.iter().map(|(name, detail)| Item::new(*name, *name, *detail)).collect();
-            self.open_list(Kind::Providers, "Add a provider", List::new(items, ""));
-        } else if KINDS.iter().any(|(name, _)| *name == kind) {
-            let setup = self.setup.take().map_or_else(|| Box::new(Setup::new()), Setup::reopen);
-            self.dialog = Some(Dialog::Setup(setup));
-        } else {
-            bail!("There is no provider {kind}. sai knows {}.", KINDS.map(|(name, _)| name).join(", "));
+        match kind {
+            "" => {
+                let items = KINDS.iter().map(|(name, detail)| Item::new(*name, *name, *detail)).collect();
+                self.open_list(Kind::Providers, "Add a provider", List::new(items, ""));
+            }
+            OPENAI => {
+                let setup = self.setup.take().map_or_else(|| Box::new(Setup::new()), Setup::reopen);
+                self.dialog = Some(Dialog::Setup(setup));
+            }
+            CLAUDE_CODE if self.shared.config().providers.values().any(|provider| provider.kind == config::Kind::ClaudeCode) => {
+                self.open_models();
+            }
+            CLAUDE_CODE => {
+                let done = self.done.clone();
+                self.notify("Asking Claude Code for its models.");
+                tokio::spawn(async move { done.send(Done::ClaudeCode(try_claude_code().await)) });
+            }
+            _ => bail!("There is no provider {kind}. sai knows {}.", KINDS.map(|(name, _)| name).join(" and ")),
         }
         Ok(())
+    }
+
+    /// Adds Claude Code after it was found to work, and lets the user choose one of its models.
+    pub fn claude_code_answered(&mut self, tried: Result<()>) {
+        let added = tried.and_then(|()| {
+            self.check_idle()?;
+            setup::add_claude_code()?;
+            self.use_config(Config::load()?);
+            Ok(())
+        });
+        match added {
+            Ok(()) => {
+                self.notify(format!("Added Claude Code to {}.", display_path(&Config::path())));
+                self.open_models();
+            }
+            Err(error) => self.report(&error),
+        }
     }
 
     pub fn setup_key(&mut self, mut setup: Box<Setup>, key: KeyEvent) {
@@ -384,7 +423,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ModelConfig, Provider};
+    use crate::config::ModelConfig;
 
     fn models(ids: &[&str]) -> Found {
         found("http://a/v1", ids)

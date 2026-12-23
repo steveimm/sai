@@ -6,8 +6,9 @@ use serde_json::{Map, Value, json};
 
 use crate::agent::prompt;
 use crate::agent::subagent::Status;
-use crate::config::{Model, Replay};
+use crate::config::{Kind, Model, Replay};
 use crate::diff::DiffLine;
+use crate::llm::claude::Place;
 use crate::process::background::Update;
 use crate::text::{new_id, tokens};
 
@@ -142,6 +143,9 @@ pub enum Stop {
 pub struct Assistant {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<Reasoning>,
+    /// Where Claude Code has this message, together with its reasoning. sai has only a summary of that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
     /// OpenRouter's structured reasoning, sent back as received.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_details: Vec<Value>,
@@ -426,7 +430,10 @@ fn close_tools(wire: &mut Vec<Value>, open_calls: &mut Vec<String>, images: &mut
 fn assistant_wire(message: &Assistant, model: &Model) -> Value {
     let mut wire = Map::new();
     wire.insert("role".into(), json!("assistant"));
-    replay_reasoning(message, model, &mut wire);
+    match &message.place {
+        Some(place) if model.server.kind == Kind::ClaudeCode => drop(wire.insert("place".into(), json!(place))),
+        _ => replay_reasoning(message, model, &mut wire),
+    }
 
     // Ollama rejects null content next to reasoning, other servers expect null for a message with only tool calls.
     let content = if message.text.is_empty() && wire.len() == 1 { Value::Null } else { json!(message.text) };
@@ -470,8 +477,7 @@ mod tests {
 
     #[test]
     fn of_an_interrupted_answer_only_the_text_is_sent() {
-        let provider =
-            Provider { base_url: String::new(), api_key: None, api_key_env: None, headers: Default::default(), models: Vec::new() };
+        let provider = Provider::default();
         let model = Model::new("p", &provider, ModelConfig::named("m"));
         let answer = |text: &str, stop| {
             let reasoning = Some(Reasoning { field: "reasoning".into(), text: "Hm.".into() });
