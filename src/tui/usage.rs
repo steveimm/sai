@@ -1,17 +1,20 @@
 use std::cmp::Reverse;
 use std::path::Path;
 
+use chrono::{DateTime, Local};
 use ratatui::text::{Line, Span};
 
-use crate::agent::Agent;
 use crate::agent::prompt;
+use crate::agent::{Agent, Shared};
+use crate::llm::claude::Limit;
 use crate::llm::message::{Message, ToolResult, Usage, text_of};
 use crate::mcp::ServerInfo;
 use crate::session::{self, Session};
 use crate::text::{count_tokens, format_cost, format_tokens, head_str, plural, single_line, tokens};
 use crate::tools;
 use crate::tui::cell::summary;
-use crate::tui::theme::{bold, dim};
+use crate::tui::row;
+use crate::tui::theme::{bold, dim, error, success, warning};
 
 /// How much of a message or call is enough to recognize it.
 const MAX_NAME: usize = 40;
@@ -44,7 +47,36 @@ pub fn lines(agent: &Agent) -> Vec<Line<'static>> {
         lines.push(vec![Span::raw(model), Span::styled(count, dim())].into());
         lines.push(Line::styled(used, dim()));
     }
+    lines.extend(limit_lines(&agent.shared));
     lines
+}
+
+/// How much of the plan of Claude Code is used up.
+fn limit_lines(shared: &Shared) -> Vec<Line<'static>> {
+    let limits = shared.limits();
+    if limits.is_empty() {
+        return Vec::new();
+    }
+    let width = limits.iter().map(|limit| row::width(&limit.name)).max().unwrap_or(0);
+    let mut lines = vec![Line::default(), Line::styled("Limits of the Claude plan", bold())];
+    lines.extend(limits.iter().map(|limit| {
+        let today = Local::now().date_naive();
+        let time = |reset: DateTime<Local>| reset.format(if reset.date_naive() == today { "%-I:%M %p" } else { "%b %-d, %-I:%M %p" });
+        let reset = limit.reset.map_or_else(String::new, |reset| format!(" · resets {}", time(reset)));
+        let padding = " ".repeat(width - row::width(&limit.name) + 6 - percent(limit).width());
+        Line::from(vec![Span::raw(limit.name.clone() + &padding), percent(limit), Span::styled(reset, dim())])
+    }));
+    lines
+}
+
+/// How much of a limit is used up, in the color of its urgency.
+pub fn percent(limit: &Limit) -> Span<'static> {
+    let style = match limit.percent {
+        0..50 => success(),
+        50..80 => warning(),
+        _ => error(),
+    };
+    Span::styled(format!("{}%", limit.percent), style)
 }
 
 /// The end of a line with the cost, when there is one.

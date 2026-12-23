@@ -46,6 +46,7 @@ src/llm/claude/mod.rs  Claude Code as a provider: which of its sessions goes on 
 src/llm/claude/process.rs  a running `claude`, its options and its protocol
 src/llm/claude/convert.rs  messages, tools and instructions in the format of Claude
 src/llm/claude/reply.rs    reads an answer from its events
+src/llm/claude/limits.rs   how much of the limits of the plan is used up
 src/process/exec.rs    runs shell commands in their own session
 src/process/background.rs  background processes and watchers
 src/mcp/mod.rs         MCP client for stdio and HTTP, with files.rs for the mcp.json files
@@ -131,6 +132,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - During a call, Claude Code presents each message as one of the user. So what tasks and subagents report goes into the last result, see `is_data`.
 - Other sessions of Claude Code on the same computer can write to each other. `SETTINGS` turns that off, or their messages get into the conversation.
 - A process ends with SIGTERM and in the background, see `Process::finish`. When it is killed, it leaves files and a socket behind.
+- The cost and the limits of the plan come from `get_usage`, which asks no model. sai asks for them with every request.
+  The cost counts over all processes of a session, so sai adds what is new, see `Running::add_cost`.
 - sai runs the `claude` that is installed, and never reads or sends its credentials.
   Variables that start with `ANTHROPIC_` are removed. With the address of another service, that would get the login of the user.
 - To see its requests, start sai with `CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOGS_EXPORTER=otlp OTEL_EXPORTER_OTLP_PROTOCOL=http/json

@@ -111,6 +111,9 @@ pub enum Dialog {
     Setup(Box<Setup>),
 }
 
+/// The title of the dialog that changes when the limits arrive.
+pub const USAGE: &str = "Usage";
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     Agents,
@@ -202,7 +205,10 @@ impl App {
             "tree" => return Some(self.open_tree()),
             "usage" => {
                 let pager = Pager::new(usage::lines(&self.agent));
-                self.dialog = Some(Dialog::Text { title: "Usage".into(), pager, list: None, task: None });
+                self.dialog = Some(Dialog::Text { title: USAGE.into(), pager, list: None, task: None });
+                if self.agent.uses_claude_code() || self.agent.has_used_claude_code() {
+                    self.ask_limits();
+                }
             }
             _ => return None,
         }
@@ -266,6 +272,7 @@ impl App {
         let level = start::default_level(&self.shared, &self.shared.state.read().unwrap(), &model);
         self.agent.set_choice(Choice { model, level });
         self.settled.cancel();
+        self.show_limits();
         self.save(|state| state.model = Some(name.clone()));
         Ok(())
     }

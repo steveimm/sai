@@ -24,9 +24,9 @@ use crate::agent::calls::Repeats;
 use crate::agent::events::Events;
 use crate::agent::prompt::System;
 use crate::agent::subagent::Subagents;
-use crate::config::{Config, Model, State};
+use crate::config::{Config, Kind, Model, State};
 use crate::diff::DiffLine;
-use crate::llm::claude::Worker;
+use crate::llm::claude::{Limit, Worker};
 use crate::llm::message::{Assistant, Message, Part, Stop, ToolResult, shell_result, to_wire};
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
@@ -52,6 +52,8 @@ pub struct Shared {
     pub files: tokio::sync::Mutex<()>,
     /// What the session has cost so far in dollars, with its subagents and side chats.
     pub cost: Mutex<f64>,
+    /// Those of the plan of Claude Code, as last reported.
+    pub limits: Mutex<Vec<Limit>>,
     pub events: Events,
     /// False in print mode, where nobody can answer an approval.
     pub interactive: bool,
@@ -68,6 +70,19 @@ impl Shared {
         *models = config.models().into_iter().map(Arc::new).collect();
         *self.config.write().unwrap() = Arc::new(config);
         self.without_schema.lock().unwrap().clear();
+    }
+
+    /// Takes what Claude Code says about its plan. After an answer it leaves out the limits of single models, so those stay.
+    pub fn set_limits(&self, mut limits: Vec<Limit>) {
+        let mut known = self.limits.lock().unwrap();
+        known.retain(|old| limits.iter().all(|new| new.name != old.name));
+        limits.append(&mut known);
+        *known = limits;
+    }
+
+    /// How much of the plan of Claude Code is used up. A limit that has started again since is left out.
+    pub fn limits(&self) -> Vec<Limit> {
+        self.limits.lock().unwrap().iter().filter(|limit| limit.is_current()).cloned().collect()
     }
 
     /// Finds a model by its full name, or by its ID alone when only one provider has it.
@@ -325,6 +340,20 @@ impl Agent {
 
     pub fn choice(&self) -> Option<Choice> {
         self.choice.lock().unwrap().clone()
+    }
+
+    pub fn uses_claude_code(&self) -> bool {
+        self.choice().is_some_and(|choice| choice.model.server.kind == Kind::ClaudeCode)
+    }
+
+    /// Whether some request of the session went to Claude Code, also when another model is chosen now.
+    pub fn has_used_claude_code(&self) -> bool {
+        let config = self.shared.config();
+        let is_claude_code = |model: &str| {
+            let provider = model.split_once('/').and_then(|(name, _)| config.providers.get(name));
+            provider.is_some_and(|provider| provider.kind == Kind::ClaudeCode)
+        };
+        self.session().entries().iter().any(|entry| matches!(entry, Entry::Usage { model, .. } if is_claude_code(model)))
     }
 
     pub fn set_choice(&self, choice: Choice) {
@@ -913,9 +942,13 @@ impl Agent {
     ) -> Result<Assistant, Failure> {
         let model = request.model.name();
         let store = |delta: Delta| {
-            if let Delta::Usage(usage) = delta {
-                *self.shared.cost.lock().unwrap() += usage.cost;
-                self.push(Entry::Usage { model: model.clone(), usage });
+            match &delta {
+                Delta::Usage(usage) => {
+                    *self.shared.cost.lock().unwrap() += usage.cost;
+                    self.push(Entry::Usage { model: model.clone(), usage: *usage });
+                }
+                Delta::Limits(limits) => self.shared.set_limits(limits.clone()),
+                _ => {}
             }
             on(delta);
         };
@@ -952,7 +985,7 @@ impl Agent {
                         self.emit(Event::Retry { attempt, delay, error: error.into() });
                     }
                     Delta::Notice(text) => self.emit(Event::Warning(text.into())),
-                    Delta::Usage(_) => {}
+                    Delta::Usage(_) | Delta::Limits(_) => {}
                 }
                 self.generated.store(before + tokens(bytes), Ordering::Relaxed);
             })
@@ -1078,6 +1111,7 @@ impl Shared {
             web: Web::default(),
             files: Default::default(),
             cost: Mutex::default(),
+            limits: Mutex::default(),
             events: Events::default(),
             interactive: true,
         })
@@ -1087,6 +1121,19 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limits_stay_until_there_are_new_ones() {
+        let limit = |name: &str, percent| Limit { short: name.into(), name: name.into(), percent, reset: None };
+        let shared = Shared::in_memory();
+        shared.set_limits(vec![limit("Session", 9), limit("Fable", 100)]);
+        shared.set_limits(vec![limit("Session", 10)]);
+        shared.set_limits(Vec::new());
+        assert_eq!(shared.limits(), [limit("Session", 10), limit("Fable", 100)]);
+        // It starts from 0 again, and how far it is then is not known.
+        shared.set_limits(vec![Limit { reset: Some(chrono::Local::now()), ..limit("Session", 11) }]);
+        assert_eq!(shared.limits(), [limit("Fable", 100)]);
+    }
 
     /// An agent whose session is in a folder of its own.
     fn agent(name: &str, system: System) -> (Arc<Agent>, Events, PathBuf) {

@@ -17,9 +17,11 @@ use process::{Launch, OFF, Process, REPLY_TIMEOUT, Resume, USAGE};
 use reply::Reply;
 
 mod convert;
+mod limits;
 mod process;
 mod reply;
 
+pub use limits::Limit;
 pub use process::{check_login, within};
 
 /// How long the process of an agent waits for the next request. It needs much memory, and another one starts quickly.
@@ -124,11 +126,24 @@ impl State {
     }
 }
 
-/// The models of the account that is signed in.
-pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> {
+/// Starts Claude Code to ask it something about the account that is signed in, and not a model.
+async fn start() -> Result<(Process, Value)> {
     let cwd = std::env::temp_dir();
     let launch = Launch { model: "default", level: "", system: "", cwd: &cwd, tools: Vec::new(), resume: None, is_saved: false };
-    let (process, about) = Process::start(launch).await?;
+    Process::start(launch).await
+}
+
+/// How much of the limits of the plan is used up. During a conversation, the answers come with it.
+pub async fn limits() -> Result<Vec<Limit>> {
+    let (mut process, _) = start().await?;
+    process.ask_usage().await?;
+    let answer = within(REPLY_TIMEOUT, process.wait_for(|event| event["response"]["request_id"] == USAGE)).await?;
+    tokio::spawn(process.finish());
+    Ok(Limit::read(&answer["response"]["response"]))
+}
+
+pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> {
+    let (process, about) = start().await?;
     tokio::spawn(process.finish());
     let models = about["models"].as_array().ok_or_else(|| anyhow!("Claude Code did not name its models."))?;
     Ok(models.iter().filter_map(|model| Some(Model::new(name, provider, describe(model)?))).collect())
@@ -423,7 +438,9 @@ impl Running {
                 }
                 Some("assistant") => reply.keep(&event),
                 Some("control_response") if event["response"]["request_id"] == USAGE => {
-                    self.add_cost(&event["response"]["response"]["session"]["total_cost_usd"], reply, on);
+                    let usage = &event["response"]["response"];
+                    self.add_cost(&usage["session"]["total_cost_usd"], reply, on);
+                    on(Delta::Limits(Limit::read(usage)));
                 }
                 Some("result") => {
                     self.add_cost(&event["total_cost_usd"], reply, on);
