@@ -73,8 +73,7 @@ impl Provider {
 #[serde(deny_unknown_fields)]
 pub struct ModelConfig {
     pub id: String,
-    #[serde(default = "default_context_window")]
-    pub context_window: u64,
+    pub context_window: Option<u64>,
     pub max_tokens: Option<u64>,
     #[serde(default)]
     pub images: bool,
@@ -88,22 +87,23 @@ pub struct ModelConfig {
     pub extra_body: serde_json::Map<String, Value>,
 }
 
-fn default_context_window() -> u64 {
-    128_000
-}
-
 impl ModelConfig {
     /// A model known only by its name.
     pub fn named(id: &str) -> Self {
         Self {
             id: id.into(),
-            context_window: default_context_window(),
+            context_window: None,
             max_tokens: None,
             images: false,
             thinking: Thinking::default(),
             reasoning: Replay::default(),
             extra_body: serde_json::Map::new(),
         }
+    }
+
+    /// The context window, or a usual size when neither the config nor the server gives one.
+    pub fn window(&self) -> u64 {
+        self.context_window.unwrap_or(128_000)
     }
 }
 
@@ -233,6 +233,9 @@ impl Config {
         }
         let known = |level: &str| LEVELS.contains(&level);
         for (name, provider) in &self.providers {
+            if !["http://", "https://"].iter().any(|scheme| provider.base_url.starts_with(scheme)) {
+                bail!("The base_url of {name} must start with http:// or https://.");
+            }
             for model in &provider.models {
                 let bad = match &model.thinking {
                     Thinking::Names(names) => names.iter().find(|level| !known(level)),
@@ -345,6 +348,12 @@ mod tests {
         config.validate().unwrap();
         let name = config.model.clone().unwrap();
         assert!(config.models().iter().any(|model| model.name() == name));
+    }
+
+    #[test]
+    fn a_server_address_needs_its_scheme() {
+        let config: Config = toml::from_str("[providers.local]\nbase_url = \"localhost:8000/v1\"").unwrap();
+        assert_eq!(config.validate().unwrap_err().to_string(), "The base_url of local must start with http:// or https://.");
     }
 
     #[test]

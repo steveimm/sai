@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{McpServer, sai_dir};
 use crate::exec::Group;
-use crate::http::{EventLines, client, describe, event_bytes};
+use crate::http::{EventLines, client, describe, error_text, event_bytes};
 use crate::message::{Part, text_of};
 use crate::text::{expand_env, expand_home, head_str, middle_cut};
 use crate::tools::{INTERRUPTED, Output};
@@ -499,7 +499,7 @@ impl Http {
         }
         if !response.status().is_success() {
             let body = response.text().await.unwrap_or_default();
-            bail!("HTTP {status}: {}", head_str(body.trim(), 300));
+            bail!(error_text(Some(status), &body, 300));
         }
         if let Some(id) = response.headers().get("mcp-session-id") {
             self.session.lock().unwrap().insert("mcp-session-id", id.clone());

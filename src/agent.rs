@@ -268,7 +268,7 @@ impl Agent {
     }
 
     fn window(&self) -> u64 {
-        let configured = self.choice().map_or(0, |choice| choice.model.config.context_window);
+        let configured = self.choice().map_or(0, |choice| choice.model.config.window());
         configured.min(self.window.load(Ordering::Relaxed))
     }
 
