@@ -40,7 +40,7 @@ use crate::tui::panel::Panel;
 use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
-use crate::tui::theme::{ALT, accent, bold, dim, hint, hints, warning};
+use crate::tui::theme::{ALT, EDIT_KEYS, accent, bold, dim, hint, hints, warning};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::tui::usage;
 use crate::{Open, Options, start};
@@ -975,7 +975,7 @@ impl App {
             KeyCode::BackTab => self.cycle_effort().unwrap_or_else(|error| self.report(&error)),
             KeyCode::Tab if plain && self.typing().is_empty() => return self.agent.toggle_delivery(),
             KeyCode::Up if alt => drop(self.edit_queue()),
-            // Some terminals use alt+↑ for something else. Without messages, this key moves the cursor.
+            // Without messages, this key moves the cursor.
             KeyCode::Left if key.modifiers == KeyModifiers::SHIFT => return self.edit_queue(),
             KeyCode::Char('s') if alt => drop(self.agent.force_send()),
             // On macOS, option+← arrives as alt+b too, and goes back a word in a draft.
@@ -1396,7 +1396,7 @@ impl App {
         let mut lines = waiting_lines(name, &queue.messages);
         if !self.is_covered() {
             let force = format!("{ALT}+s");
-            let other = if queue.delivery == Delivery::Steer { "switch to follow-up" } else { "switch to steering" };
+            let other = if queue.delivery == Delivery::Steer { "follow up" } else { "steer" };
             let mut keys = Vec::new();
             if is_running && is_empty {
                 keys.push(("tab", other));
@@ -1404,7 +1404,7 @@ impl App {
             if is_running {
                 keys.push((force.as_str(), "send now"));
             }
-            keys.push(("shift+←", "edit"));
+            keys.push((EDIT_KEYS, "edit"));
             let mut hint = hints(keys);
             hint.spans.insert(0, Span::raw("  "));
             lines.push(hint);
