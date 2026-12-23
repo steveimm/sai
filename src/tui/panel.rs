@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent::Agent;
 use crate::tui::app::{App, Focus, View, drive, take_rows, to_content, to_prompt, waiting_lines};
+use crate::tui::commands::{is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::draft::Prompt;
 use crate::tui::row::truncate;
@@ -231,7 +232,12 @@ impl App {
         }
         if self.typing().key(key) == Key::Submit {
             let question = self.typing().take();
-            if let Err(error) = self.ask_aside(question) {
+            // A command means the same in both inputs.
+            let result = match split_command(&question.text) {
+                Some((name, argument)) if is_builtin(&question.text) => self.command(name, argument, &question.images).unwrap_or(Ok(())),
+                _ => self.ask_aside(question),
+            };
+            if let Err(error) = result {
                 self.typing().put_back();
                 self.report(&error);
             }

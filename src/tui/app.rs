@@ -26,7 +26,7 @@ use crate::subagent::{Status, Subagent};
 use crate::text::{count_tokens, display_path, format_duration, format_tokens, new_id, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::clipboard::{self, Pasted};
-use crate::tui::commands::{Dialog, Next, is_builtin};
+use crate::tui::commands::{Dialog, Next, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Answer, Item, Question, Reply, item_line};
 use crate::tui::draft::{Image, Prompt};
@@ -995,10 +995,9 @@ impl App {
         if let Some(command) = text.strip_prefix('!').map(str::trim).filter(|command| !command.is_empty()) {
             return self.run_shell(command.into());
         }
-        if let Some(line) = text.strip_prefix('/') {
+        if let Some((name, argument)) = split_command(text) {
             self.load_skills();
-            let (name, argument) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-            if let Some(result) = self.command(name, argument.trim(), &draft.images) {
+            if let Some(result) = self.command(name, argument, &draft.images) {
                 return result.unwrap_or_else(|error| self.give_back(&error));
             }
             match prompt::expand_skill(text, &self.skills) {
