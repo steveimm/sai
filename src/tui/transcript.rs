@@ -315,7 +315,7 @@ impl Transcript {
         let at = self.blocks.iter().position(|block| block.live).unwrap_or(self.blocks.len());
         let mut live: Vec<Block> = self.blocks.extract_if(.., |block| block.live).collect();
         // Several thoughts become one, which is open when one of them was.
-        live.sort_by_key(|block| !(matches!(block.cell, Cell::Thinking { .. }) && block.expanded == Some(true)));
+        live.sort_by_key(|block| !(matches!(block.cell, Cell::Thinking { .. }) && block.expanded.unwrap_or(self.expanded)));
 
         // Each cell takes the place of the live one that it finishes, with what the user opened or closed there.
         let blocks = cells.into_iter().map(|cell| match live.iter().position(|block| discriminant(&block.cell) == discriminant(&cell)) {
@@ -408,8 +408,8 @@ impl Transcript {
             let count = rest.iter().take_while(|block| block.cell.is_step()).count();
             let is_done = count < rest.len() && rest[..count].iter().all(|block| !block.cell.is_unfinished());
             let is_group = is_done && rest[..count].iter().any(|block| matches!(block.cell, Cell::Tool(_)));
-            // What the user opened stays in view.
-            let open = rest[..count].iter().any(|block| block.open.unwrap_or(self.expanded));
+            // What the user opened stays in view, and a group that the user closed stays closed when more joins it.
+            let open = rest[..count].iter().filter_map(|block| block.open).max().unwrap_or(self.expanded);
 
             for (offset, block) in self.blocks[start..start + count].iter_mut().enumerate() {
                 let fold = match offset {
@@ -1135,6 +1135,15 @@ mod tests {
         transcript.toggle_details();
         transcript.toggle_details();
         assert_eq!(draw(&mut transcript, 40)[..3], ["  Ran 3 commands", "", "• Done."]);
+
+        // While all details are shown, a group that the user closed stays closed when more calls join it.
+        transcript.toggle_details();
+        let open = draw(&mut transcript, 40);
+        click(&mut transcript, &open, "Ran 3");
+        transcript.discard_live();
+        bash(&mut transcript, "d", 1);
+        transcript.text("Done.");
+        assert_eq!(draw(&mut transcript, 40)[..3], ["  Ran 4 commands", "", "• Done."]);
     }
 
     #[test]
@@ -1165,6 +1174,23 @@ mod tests {
         assert_eq!(shown[1..6], ["  First", "  thought", "  idea 1", "", "• Hello."]);
         assert_eq!(shown[7..13], ["○ mcp__notes__add path=a text=x y", "", "○ mcp__notes__add", "  path: a", "  text: z", "  y"]);
         assert!(!transcript.blocks.iter().any(|block| block.live));
+    }
+
+    #[test]
+    fn a_thought_in_parts_stays_open_when_one_part_was() {
+        let mut transcript = Transcript::default();
+        transcript.toggle_details();
+        transcript.reasoning("One\nuno");
+        transcript.text("Hello.");
+        transcript.reasoning("Two\ndos");
+        let open = draw(&mut transcript, 20);
+        click(&mut transcript, &open, "uno");
+        let shown = draw(&mut transcript, 20);
+        assert!(!shown.contains(&"  uno".to_string()) && shown.contains(&"  dos".to_string()));
+
+        let reasoning = Some(Reasoning { field: "reasoning".into(), text: "One\nuno\nTwo\ndos".into() });
+        transcript.finish_response(&Assistant { text: "Hello.".into(), reasoning, ..Assistant::default() });
+        assert!(draw(&mut transcript, 20).contains(&"  dos".to_string()));
     }
 
     #[test]
