@@ -29,6 +29,8 @@ pub enum Entry {
         /// Set for subagents.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_fork: bool,
     },
     Message {
         #[serde(flatten)]
@@ -116,7 +118,7 @@ impl Session {
     }
 
     fn create(id: String, cwd: &Path, path: PathBuf, created: DateTime<Local>, title: Option<String>) -> Self {
-        let header = Entry::Session { version: VERSION, id: id.clone(), cwd: cwd.into(), created, title };
+        let header = Entry::Session { version: VERSION, id: id.clone(), cwd: cwd.into(), created, title, is_fork: false };
         Self { id, cwd: cwd.into(), path, entries: vec![header], file: None, saved: 0 }
     }
 
@@ -140,6 +142,26 @@ impl Session {
             _ => None,
         });
         Ok(Self { id: id.clone(), cwd: last_cwd.unwrap_or(cwd).clone(), path: path.into(), saved: entries.len(), entries, file: None })
+    }
+
+    /// Saves a copy that can continue on its own, and returns its path. Every entry keeps its index.
+    pub fn fork(&self) -> Result<PathBuf> {
+        if !self.is_saved() {
+            bail!("There is no conversation to copy yet.");
+        }
+        let mut copy = Self::new(&self.cwd);
+        copy.path = self.folder().with_file_name(copy.folder().file_name().unwrap_or_default()).join(FILE);
+        if let Entry::Session { is_fork, .. } = &mut copy.entries[0] {
+            *is_fork = true;
+        }
+        copy.entries.extend_from_slice(&self.entries[1..]);
+        copy.file = Some(copy.create_file()?);
+        copy.write_entries()?;
+        copy.write_meta()?;
+        for path in subagents(&self.folder()) {
+            fs::copy(&path, copy.folder().join(path.file_name().unwrap_or_default())).context("Cannot copy a subagent")?;
+        }
+        Ok(copy.path)
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -221,7 +243,10 @@ impl Session {
         if self.title().is_some() {
             return Ok(());
         }
-        let title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| single_line(head_str(prompt, 300)));
+        let mut title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| single_line(head_str(prompt, 300)));
+        if matches!(self.entries[0], Entry::Session { is_fork: true, .. }) {
+            title.insert_str(0, "Fork: ");
+        }
         let meta = Meta { id: self.id.clone(), cwd: self.cwd.clone(), title };
         let temporary = self.folder().join(format!("{META}.tmp"));
         fs::write(&temporary, serde_json::to_vec(&meta)?)?;
@@ -337,6 +362,7 @@ pub fn find(id: &str) -> Result<Info> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::Part;
 
     #[test]
     fn going_back_leaves_out_what_came_later() {
@@ -375,5 +401,25 @@ mod tests {
         session.entries.push(Entry::Rewind { entry: first });
         assert!(texts(&session).is_empty());
         assert_eq!(session.prompts().len(), 4);
+    }
+    #[test]
+    fn a_fork_goes_on_without_the_original() {
+        let root = std::env::temp_dir().join(format!("sai-fork-{}", std::process::id()));
+        let prompt = |text: &str| Entry::Message { message: Message::User { content: vec![Part::text(text)] } };
+        let mut original = Session::new(Path::new("/tmp"));
+        assert!(original.fork().is_err());
+        original.path = root.join("original").join(FILE);
+        original.push(prompt("first")).unwrap();
+        let mut child = Session::child(Path::new("/tmp"), &original.folder(), "look");
+        child.push(prompt("task")).unwrap();
+
+        let mut copy = Session::open(&original.fork().unwrap()).unwrap();
+        copy.push(prompt("second")).unwrap();
+        original.push(prompt("other")).unwrap();
+        assert_eq!((copy.prompts(), original.prompts()), (vec!["first".into(), "second".into()], vec!["first".into(), "other".into()]));
+        assert_ne!(copy.id, original.id);
+        assert_eq!(subagents(&copy.folder()).len(), 1);
+        assert!(fs::read_to_string(copy.folder().join(META)).unwrap().contains("Fork: first"));
+        fs::remove_dir_all(root).unwrap();
     }
 }

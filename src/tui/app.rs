@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -132,8 +132,6 @@ pub struct App {
     pub viewing: String,
     /// Subagents from an earlier run of this session, once their list was opened.
     pub earlier: Vec<Item>,
-    /// Finished subagents that left the list below the input box.
-    hidden: HashSet<String>,
     pub pin: Option<(usize, Transcript)>,
 
     pub composer: Composer,
@@ -282,7 +280,6 @@ impl App {
             views: HashMap::new(),
             viewing: agent.id.clone(),
             earlier: Vec::new(),
-            hidden: HashSet::new(),
             pin: None,
             composer: Composer::new(),
             skills: Vec::new(),
@@ -392,7 +389,6 @@ impl App {
         self.load_transcript();
         self.viewing = self.agent.id.clone();
         self.earlier.clear();
-        self.hidden.clear();
         self.questions.clear();
         self.focus = Focus::Input;
         self.list_problem.clear();
@@ -809,14 +805,11 @@ impl App {
 
     // The list of agents and the task counter below the input box.
 
-    /// IDs of the session and the subagents that are listed.
+    /// The session, its running subagents and the one that is shown.
     fn listed(&self) -> Vec<Item> {
-        let mut items = Vec::new();
-        for child in self.agent.subagents.list() {
-            if !self.hidden.contains(child.id()) || self.viewing == child.id() {
-                items.push(self.agent_item(&child));
-            }
-        }
+        let mut children = self.agent.subagents.list();
+        children.retain(|child| child.progress().status.is_active() || self.viewing == child.id());
+        let mut items: Vec<Item> = children.iter().map(|child| self.agent_item(child)).collect();
         if let Some(item) = self.earlier.iter().find(|item| item.id == self.viewing) {
             items.push(Item::new(&item.id, &item.label, ""));
         }
@@ -947,8 +940,6 @@ impl App {
             let name = model.name();
             return self.give_back(&anyhow!("{name} does not accept images. Set images = true in the config if it does."));
         }
-        let finished = self.agent.subagents.list().into_iter().filter(|child| !child.progress().status.is_active());
-        self.hidden.extend(finished.map(|child| child.id().to_string()));
         self.view(&self.agent.id.clone());
 
         let images = prompt.images.into_iter().map(|Image { mime, data }| Part::Image { mime, data });
@@ -1039,10 +1030,10 @@ impl App {
         let has_question = self.question().is_some();
         let has_dialog = has_question || self.dialog.is_some();
         let listed = if has_dialog { Vec::new() } else { self.listed() };
-        // Keys go back to the input box when the focused list is gone.
-        let is_gone = match self.focus {
+        // Keys go back to the input box when the focused row is gone.
+        let is_gone = match &self.focus {
             Focus::Input => false,
-            Focus::Agents(_) => listed.is_empty(),
+            Focus::Agents(id) => !listed.iter().any(|item| item.id == *id),
             Focus::Tasks => self.task_count().is_empty(),
         };
         if is_gone {
