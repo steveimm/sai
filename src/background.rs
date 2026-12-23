@@ -518,8 +518,17 @@ impl Background {
         self.tasks().watchers.values().cloned().collect()
     }
 
-    fn job(&self, id: &str) -> Result<Arc<Job>> {
+    pub fn job(&self, id: &str) -> Result<Arc<Job>> {
         self.jobs().into_iter().find(|job| job.id == id).with_context(|| format!("Unknown background process: {id}"))
+    }
+
+    pub fn watcher(&self, id: &str) -> Option<Arc<Watcher>> {
+        self.watchers().into_iter().find(|watcher| watcher.id == id)
+    }
+
+    /// Whether a process or a watcher with this ID is still running.
+    pub fn is_active(&self, id: &str) -> bool {
+        self.running_jobs().iter().any(|job| job.id == id) || self.watcher(id).is_some()
     }
 
     /// Running processes and the last finished ones.

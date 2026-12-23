@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::diff::{DiffLine, counts};
 use crate::message::{SHELL, ToolResult, ToolStatus, text_of};
+use crate::subagent::Status;
 use crate::text::{count_tokens, format_seconds, head_str, plain, plural, single_line, tokens};
 use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};
@@ -68,6 +69,17 @@ impl Icon {
             Self::Failed => Span::styled("✗", error()),
             Self::Stopped => Span::styled("■", warning()),
         }
+    }
+}
+
+/// The icon of a subagent.
+pub fn status_icon(status: Status) -> Icon {
+    match status {
+        Status::Queued => Icon::Waiting,
+        Status::Running => Icon::Running,
+        Status::Completed => Icon::Done,
+        Status::Rejected | Status::Failed => Icon::Failed,
+        Status::Incomplete | Status::Stopped => Icon::Stopped,
     }
 }
 

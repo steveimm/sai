@@ -529,7 +529,10 @@ impl App {
                     self.run_ended(&outcome);
                 }
             }
-            Event::Entry(index, entry) => view.transcript.add(index, &entry),
+            Event::Entry(index, entry) => {
+                view.transcript.add(index, &entry);
+                self.refresh_pins();
+            }
             Event::Text(text) => view.transcript.text(&text),
             Event::Reasoning(text) => view.transcript.reasoning(&text),
             Event::Draft { index, name, arguments } => view.transcript.draft(index, &name, &arguments),
@@ -641,6 +644,10 @@ impl App {
         }
         if ctrl('c') {
             return self.cancel_key(again == Some(Twice::Quit));
+        }
+        // Works behind a question too, to read what led to it.
+        if ctrl('o') && self.dialog.is_none() {
+            return self.current().toggle_details();
         }
         if let Some(question) = self.question() {
             return match question.key(key) {
@@ -778,7 +785,7 @@ impl App {
         let ctrl = key.modifiers == KeyModifiers::CONTROL;
         let plain = key.modifiers.is_empty();
         match key.code {
-            KeyCode::BackTab => self.cycle_thinking(),
+            KeyCode::BackTab => self.cycle_thinking().unwrap_or_else(|error| self.report(&error)),
             KeyCode::Tab if plain && self.composer.is_empty() => return self.agent.toggle_delivery(),
             KeyCode::Up if alt => drop(self.restore_queue()),
             KeyCode::Char('s') if alt => drop(self.agent.force_send()),
@@ -790,7 +797,6 @@ impl App {
                 self.leave(Next::Quit).unwrap_or_else(|error| self.report(&error));
             }
             KeyCode::Char('l') if ctrl => self.open_models(),
-            KeyCode::Char('o') if ctrl => self.current().toggle_details(),
             KeyCode::Char('g') if ctrl => self.requests.push(Request::Edit),
             KeyCode::Char('v') if ctrl => {
                 let done = self.done.clone();
@@ -815,11 +821,10 @@ impl App {
             items.push(Item::new(&item.id, &item.label, ""));
         }
         if !items.is_empty() {
-            items.insert(0, Item::new(&self.agent.id, "Main session", ""));
+            let icon = if self.agent.is_running() { Icon::Running } else { Icon::Waiting };
+            items.insert(0, Item::new(&self.agent.id, "Main session", "").icon(icon));
         }
-        for item in &mut items {
-            item.icon = Some(if item.id == self.viewing { Icon::Running } else { Icon::Waiting });
-        }
+        items.iter_mut().for_each(|item| item.is_shown = item.id == self.viewing);
         items
     }
 
