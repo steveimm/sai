@@ -27,6 +27,8 @@ use crate::tools::web::Web;
 
 /// Models that an error names.
 const MAX_NAMES: usize = 10;
+/// A model that runs into the output limit in every call would never end.
+const MAX_CUT_CALLS: u32 = 3;
 
 /// What all agents of a running sai share.
 pub struct Shared {
@@ -343,8 +345,6 @@ impl Agent {
         index
     }
 
-    // Called by the UI.
-
     pub fn submit(&self, content: Vec<Part>) {
         {
             let mut queue = self.queue();
@@ -613,10 +613,9 @@ impl Agent {
                     let error = Some("The context window was full before this response was complete.".into());
                     let cut = Assistant { stop: Stop::Error, error, tool_calls: Vec::new(), ..message };
                     self.push(Entry::Message { message: Message::Assistant(cut) });
-                    match self.compact(None, cancel).await {
-                        Ok(_) => continue,
-                        Err(_) if cancel.is_cancelled() => return Outcome::Interrupted,
-                        Err(error) => return self.fail(error),
+                    match self.make_room(None, cancel).await {
+                        Ok(()) => continue,
+                        Err(outcome) => return outcome,
                     }
                 }
                 Ok(message) => message,
@@ -635,11 +634,9 @@ impl Agent {
                     }
                     recovered = true;
                     moment = Moment::AfterTools;
-                    match self.compact(None, cancel).await {
-                        Ok(true) => continue,
-                        Ok(false) => return self.fail(message),
-                        Err(_) if cancel.is_cancelled() => return Outcome::Interrupted,
-                        Err(error) => return self.fail(format!("{message}\n{error}")),
+                    match self.make_room(Some(message), cancel).await {
+                        Ok(()) => continue,
+                        Err(outcome) => return outcome,
                     }
                 }
                 Err(failure) => return self.fail(failure.message()),
@@ -664,6 +661,17 @@ impl Agent {
                 return Outcome::Cut;
             }
             moment = Moment::AfterTools;
+        }
+    }
+
+    /// Compacts after the window was full. With the error of a refused request, something has to be compacted.
+    async fn make_room(&self, refused: Option<String>, cancel: &CancellationToken) -> Result<(), Outcome> {
+        match (self.compact(None, cancel).await, refused) {
+            (Ok(false), Some(message)) => Err(self.fail(message)),
+            (Ok(_), _) => Ok(()),
+            (Err(_), _) if cancel.is_cancelled() => Err(Outcome::Interrupted),
+            (Err(error), Some(message)) => Err(self.fail(format!("{message}\n{error}"))),
+            (Err(error), None) => Err(self.fail(error)),
         }
     }
 
@@ -867,8 +875,6 @@ fn response_text((_, entry): (usize, &Entry)) -> Option<&str> {
     }
 }
 
-/// A model that runs into the output limit in every call would never end.
-const MAX_CUT_CALLS: u32 = 3;
 /// One message from several, with the parts in their original order.
 fn join_messages(messages: impl Iterator<Item = Vec<Part>>) -> Vec<Part> {
     let mut joined: Vec<Part> = Vec::new();
