@@ -99,12 +99,12 @@ impl Entry {
         matches!(self, Self::Message { message: Message::Tool(_) | Message::Shell { .. } })
     }
 
-    /// Whether a call or a command of the user has started this background task or used it, because then its output has the ID.
+    /// Whether a call has started this background task or used it, because then its output has the ID, or a command of the user became it.
     fn names_task(&self, id: &str) -> bool {
         let names = |output: &str| output.split(|c: char| !c.is_alphanumeric() && c != '-').any(|word| word == id);
         match self {
             Self::Message { message: Message::Tool(result) } => names(&text_of(&result.content)),
-            Self::Message { message: Message::Shell { output, .. } } => names(output),
+            Self::Message { message: Message::Shell { moved_to, .. } } => moved_to.as_deref() == Some(id),
             _ => false,
         }
     }
@@ -669,6 +669,10 @@ mod tests {
         assert!(matches!(&missed[..], [Message::Subagents { results }] if results[..] == [result("ab-1")]), "{missed:?}");
         session.entries.push(Entry::Branch { after: 1 });
         assert!(session.missed_results(&later).is_empty());
+
+        let (id, command, moved_to) = ("b".into(), "make".into(), Some("process-1".into()));
+        let shell = Message::Shell { id, command, cwd: "/".into(), output: String::new(), exit_code: None, moved_to, duration_ms: 1 };
+        assert!(Entry::Message { message: shell }.names_task("process-1"));
     }
 
     #[test]

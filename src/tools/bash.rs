@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Context, MAX_BYTES, MAX_LINES, Output, exists, tail_lines, time_limit, tool};
+use crate::llm::message::ToolStatus;
 use crate::process::background::{CommandSpec, Job, JobView, Status};
 use crate::text::tail_str;
 
@@ -53,36 +54,39 @@ pub async fn run(args: Value, context: &Context) -> Result<Output> {
     let job = context.agent.background.start(spec, false)?;
     if watch(&job, context).await == Ending::Moved {
         let view = job.view();
-        return Ok(Output::text(format!(
+        let log = view.log_path.map(|path| format!("Log: {}\n", path.display())).unwrap_or_default();
+        let text = format!(
             "The user moved this command to the background as {}. You will be notified when it ends. Do not wait for it or poll it.\n\
-             Log: {}\nOutput so far:\n{}",
+             {log}Output so far:\n{}",
             job.id,
-            view.log_path.display(),
             tail_str(&view.output, MOVED_BYTES)
-        )));
+        );
+        return Ok(Output { status: ToolStatus::InBackground, ..Output::text(text) });
     }
 
     let view = job.view();
-    let (mut text, truncated) = last_output(&view);
+    let (output, truncated) = last_output(&view);
     context.agent.background.forget(&job, truncated);
 
     let ending = match (view.status, view.exit_code) {
-        (Status::Completed, _) => None,
         (Status::Stopped, _) => Some("The user stopped this command.".to_string()),
-        (_, Some(code)) => Some(format!("Exit code: {code}")),
-        _ => view.error,
+        (Status::Failed, Some(code)) => Some(format!("Exit code: {code}")),
+        _ => None,
     };
-    let is_error = ending.is_some();
+    let mut text = paragraphs([Some(output), ending, view.error]);
     if text.is_empty() {
-        text = ending.unwrap_or_else(|| "(no output)".into());
-    } else if let Some(ending) = ending {
-        text.push_str(&format!("\n\n{ending}"));
+        text = "(no output)".into();
     }
     if view.stopped_children {
         let hint = if exists(&context.agent, "bg_process") { " Use bg_process to keep a command running." } else { "" };
         text.push_str(&format!("\n\n[{STOPPED_CHILDREN}{hint}]"));
     }
-    Ok(Output { is_error, ..Output::text(text) })
+    let status = if view.status == Status::Completed { ToolStatus::Completed } else { ToolStatus::Failed };
+    Ok(Output { status, ..Output::text(text) })
+}
+
+fn paragraphs(texts: [Option<String>; 3]) -> String {
+    texts.into_iter().flatten().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
 #[derive(PartialEq)]
@@ -126,10 +130,10 @@ fn last_output(view: &JobView) -> (String, bool) {
     let truncated = kept < all.len() || is_line_cut || view.output_cut;
     text = end.to_string();
     if truncated {
-        let log = match (view.log_empty, view.log_cut) {
-            (true, _) => "The rest was not saved.".into(),
-            (_, true) => format!("Start of the output: {}", view.log_path.display()),
-            _ => format!("Full output: {}", view.log_path.display()),
+        let log = match &view.log_path {
+            None => "The rest was not saved.".into(),
+            Some(path) if view.log_cut => format!("Start of the output: {}", path.display()),
+            Some(path) => format!("Full output: {}", path.display()),
         };
         let shown = if is_line_cut { "50 KB".into() } else { format!("{kept} of {} lines", view.lines) };
         text.push_str(&format!("\n\n[Only the last {shown} are shown. {log}]"));
@@ -157,14 +161,12 @@ pub async fn shell(command: &str, context: &Context) -> Result<ShellEnd> {
     }
 
     let view = job.view();
-    let (mut output, truncated) = last_output(&view);
+    let (output, truncated) = last_output(&view);
     context.agent.background.forget(&job, truncated);
-    if let Some(error) = view.error {
-        bail!(error);
-    }
-    if view.stopped_children {
-        let gap = if output.is_empty() { "" } else { "\n\n" };
-        output.push_str(&format!("{gap}[{STOPPED_CHILDREN} To keep a command running, start it without & and move it to the background.]"));
-    }
-    Ok(ShellEnd { output, exit_code: view.exit_code, moved_to: None })
+
+    let hint = "To keep a command running, start it without & and move it to the background.";
+    let children = view.stopped_children.then(|| format!("[{STOPPED_CHILDREN} {hint}]"));
+    // A command that could not run has no exit code either.
+    let exit_code = view.exit_code.or((view.status == Status::Failed).then_some(1));
+    Ok(ShellEnd { output: paragraphs([Some(output), view.error, children]), exit_code, moved_to: None })
 }

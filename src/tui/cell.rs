@@ -145,6 +145,7 @@ impl Tool {
         match (&self.result, self.started) {
             (Some(result), _) => match result.status {
                 ToolStatus::Completed => Icon::Done,
+                ToolStatus::InBackground => Icon::Running,
                 ToolStatus::Stopped | ToolStatus::NotRun => Icon::Stopped,
                 ToolStatus::Failed | ToolStatus::Rejected => Icon::Failed,
             },

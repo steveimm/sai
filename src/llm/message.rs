@@ -200,11 +200,14 @@ impl Assistant {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolStatus {
+    #[default]
     Completed,
     Failed,
+    /// The user moved the command to the background while it ran. A later message says how it ended.
+    InBackground,
     /// The user ended it while it ran.
     Stopped,
     /// The user or the classifier did not allow the call.
@@ -230,7 +233,7 @@ pub struct ToolResult {
 /// The result of a command that the user ran with `!`, for display only.
 pub fn shell_result(id: &str, output: &str, exit_code: Option<i32>, moved_to: Option<&str>, duration_ms: u64) -> ToolResult {
     let (status, note) = match (exit_code, moved_to) {
-        (_, Some(process)) => (ToolStatus::Completed, Some(format!("moved to the background as {process}"))),
+        (_, Some(process)) => (ToolStatus::InBackground, Some(format!("moved to the background as {process}"))),
         (Some(0), _) => (ToolStatus::Completed, None),
         (Some(code), _) => (ToolStatus::Failed, Some(format!("exit code {code}"))),
         (None, _) => (ToolStatus::Stopped, Some("stopped".into())),

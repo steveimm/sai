@@ -624,6 +624,7 @@ impl Agent {
     /// Ends all background work and records it, so that a resumed session does not wait for it.
     async fn stop_tasks(&self) {
         let lost = self.task_labels();
+        let jobs = self.background.running_jobs();
         self.subagents.close().await;
         self.background.shutdown().await;
         self.claude.stop().await;
@@ -632,7 +633,8 @@ impl Agent {
         while shells.join_next().await.is_some() {}
         self.push_waiting();
         if !lost.is_empty() {
-            let text = format!("sai was closed. These background tasks ended with it:\n- {}", lost.join("\n- "));
+            let mut text = format!("sai was closed and stopped these background tasks:\n- {}", lost.join("\n- "));
+            text.extend(jobs.iter().filter_map(|job| Some(format!("\n{}: {}", job.id, job.view().error?))));
             self.push(Entry::Message { message: Message::Note { text } });
         }
         if self.session().may_have_tasks() {

@@ -21,7 +21,6 @@ const CHILDREN_POLL: Duration = Duration::from_millis(250);
 const DRAIN_GRACE: Duration = Duration::from_millis(100);
 /// Children that never stop writing get this long after the shell has ended.
 const DRAIN_LIMIT: Duration = Duration::from_secs(2);
-const NOT_STOPPED: &str = "\n[Some processes of this command could not be stopped, for example because they run as another user.]\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -33,6 +32,13 @@ pub enum Outcome {
     },
     TimedOut,
     Cancelled,
+}
+
+/// How a command ended.
+pub struct End {
+    pub outcome: Outcome,
+    /// Whether some processes could not be stopped and go on.
+    pub has_survivors: bool,
 }
 
 /// All processes in the session of a command. They are killed when this is dropped.
@@ -113,7 +119,7 @@ pub async fn run(
     cancel: &CancellationToken,
     wait_for_children: impl Fn() -> bool,
     mut on_data: impl FnMut(&[u8]),
-) -> io::Result<Outcome> {
+) -> io::Result<End> {
     let (reader, writer) = io::pipe()?;
     let mut shell = Command::new("bash");
     shell
@@ -165,6 +171,7 @@ pub async fn run(
         }
     };
 
+    let mut has_survivors = false;
     if group.is_alive() {
         group.signal(libc::SIGTERM);
         let ended = async {
@@ -189,16 +196,13 @@ pub async fn run(
             }
             child.wait().await
         };
-        let has_ended = tokio::time::timeout(KILL_GRACE, killed).await.is_ok();
-        if !has_ended {
-            on_data(NOT_STOPPED.as_bytes());
-        }
+        has_survivors = tokio::time::timeout(KILL_GRACE, killed).await.is_err();
         if let Outcome::Exited { stopped_children, .. } = &mut outcome {
-            *stopped_children = has_ended;
+            *stopped_children = !has_survivors;
         }
     }
     group.id = None;
-    Ok(outcome)
+    Ok(End { outcome, has_survivors })
 }
 
 #[cfg(test)]
@@ -214,7 +218,7 @@ mod tests {
             cancel.cancel();
         };
         let command = "trap 'echo saved; exit' TERM; echo ready; sleep 300 & wait";
-        let outcome = run(command, Path::new("/"), None, &cancel, || false, on_data).await.unwrap();
-        assert_eq!((outcome, String::from_utf8(output).unwrap().as_str()), (Outcome::Cancelled, "ready\nsaved\n"));
+        let end = run(command, Path::new("/"), None, &cancel, || false, on_data).await.unwrap();
+        assert_eq!((end.outcome, String::from_utf8(output).unwrap().as_str()), (Outcome::Cancelled, "ready\nsaved\n"));
     }
 }
