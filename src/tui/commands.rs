@@ -935,6 +935,7 @@ impl App {
                 }
                 keys.push(("esc", if list.is_some() { "back" } else { "close" }));
                 draw_frame(frame, area, title(name), vec![body], hints(keys));
+                pager.draw_bar(frame, area);
             }
             Dialog::Confirm { title: name, lines, .. } => {
                 draw_frame(frame, area, title(name), vec![lines.clone()], hints([("enter", "continue"), ("esc", "cancel")]));

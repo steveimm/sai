@@ -84,6 +84,7 @@ Their results wait for your next message.
 - Short messages, such as "Copied 12 characters.", appear for a few seconds on the right above the input.
 - Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls, and a click on the first or last row of a call or thought shows its details.
 - Changes of files and rejected calls always stay in view.
+- A conversation or a long text in a dialog that does not fit has a scroll bar on the right. Drag it, or click above or below it to jump there.
 
 ## Copy and paste
 

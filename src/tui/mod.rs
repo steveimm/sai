@@ -12,6 +12,7 @@ mod highlight;
 mod history;
 mod markdown;
 mod row;
+mod scrollbar;
 mod terminal;
 mod theme;
 mod transcript;

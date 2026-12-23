@@ -28,7 +28,7 @@ use crate::tui::cell::{Cell, Icon};
 use crate::tui::clipboard::{self, Pasted};
 use crate::tui::commands::{Dialog, Next, is_builtin};
 use crate::tui::composer::{Composer, Key};
-use crate::tui::dialog::{Answer, Item, Question, Reply, item_line};
+use crate::tui::dialog::{Answer, Item, Pager, Question, Reply, item_line};
 use crate::tui::draft::{Image, Prompt};
 use crate::tui::editor;
 use crate::tui::highlight;
@@ -990,9 +990,31 @@ impl App {
         }
     }
 
+    /// The long text on screen, in a dialog or a question.
+    fn pager(&mut self) -> Option<&mut Pager> {
+        if self.dialog.is_none() {
+            return self.question().map(|question| &mut question.pager);
+        }
+        match &mut self.dialog {
+            Some(Dialog::Text { pager, .. }) => Some(pager),
+            _ => None,
+        }
+    }
+
+    /// Whether the pointer moves the scroll bar of a dialog.
+    fn is_on_pager(&mut self, mouse: MouseEvent) -> bool {
+        self.pager().is_some_and(|pager| match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => pager.press(mouse.column, mouse.row),
+            MouseEventKind::Drag(MouseButton::Left) => pager.drag(mouse.row),
+            MouseEventKind::Up(MouseButton::Left) => pager.release(),
+            _ => false,
+        })
+    }
+
     fn mouse(&mut self, mouse: MouseEvent) {
         let at = (mouse.column, mouse.row);
         match mouse.kind {
+            _ if self.is_on_pager(mouse) => {}
             MouseEventKind::ScrollUp => self.wheel(at, -1),
             MouseEventKind::ScrollDown => self.wheel(at, 1),
             MouseEventKind::Down(MouseButton::Left) if self.pin_close.contains(at.into()) => self.unpin(),

@@ -15,11 +15,14 @@ use crate::tui::cell::Icon;
 use crate::tui::diff;
 use crate::tui::highlight::{highlight, language_of};
 use crate::tui::row::{self, truncate, wrap};
+use crate::tui::scrollbar::ScrollBar;
 use crate::tui::theme::{accent, bold, dim, hints, theme, warning};
 
 pub const LIST_ROWS: usize = 10;
 /// Keys typed for something else must not answer a question.
 const SETTLE: Duration = Duration::from_millis(500);
+/// Rows of a dialog above its first section: the border, the title and a divider.
+const TOP_ROWS: u16 = 3;
 /// Rows of a question besides the call: the frame, a divider and the two choices.
 const QUESTION_ROWS: u16 = frame_rows(2) + 2;
 /// Rows of a long call that are always visible, with one for the text that says how much follows.
@@ -253,6 +256,7 @@ pub struct Pager {
     width: usize,
     scroll: usize,
     height: usize,
+    bar: ScrollBar,
 }
 
 impl Pager {
@@ -313,6 +317,28 @@ impl Pager {
         }
         shown
     }
+
+    /// Draws the scroll bar over the right edge of the dialog that shows the text as its first section.
+    pub fn draw_bar(&mut self, frame: &mut Frame, dialog: Rect) {
+        let height = u16::try_from(self.height).unwrap_or(u16::MAX);
+        let column = Rect { x: dialog.right().saturating_sub(1), y: dialog.y + TOP_ROWS, width: 1, height };
+        self.bar.draw(frame.buffer_mut(), column.intersection(dialog), self.scroll, self.rows.len());
+    }
+
+    // Each of these returns whether the pointer holds the scroll bar.
+
+    pub fn press(&mut self, x: u16, y: u16) -> bool {
+        self.bar.press(x, y) && self.drag(y)
+    }
+
+    pub fn drag(&mut self, y: u16) -> bool {
+        self.scroll = self.bar.drag(y).unwrap_or(self.scroll);
+        self.bar.is_held()
+    }
+
+    pub fn release(&mut self) -> bool {
+        self.bar.release()
+    }
 }
 
 /// Makes characters visible that could hide what a call really does.
@@ -332,7 +358,7 @@ fn reveal(text: &str) -> String {
 /// A question whether a tool call may run.
 pub struct Question {
     pub approval: Approval,
-    pager: Pager,
+    pub pager: Pager,
     /// The width that the pager was filled for.
     width: Option<usize>,
     /// What enter confirms. Typing clears it, so that enter cannot answer by accident.
@@ -461,7 +487,8 @@ impl Question {
             let body = self.pager.view(inner, area.height.saturating_sub(frame_rows(1)).into());
             let mut keys = hints([("esc", "reject")]);
             keys.extend([Span::styled(" · ", dim()), Span::styled("Enlarge the window to allow.", warning())]);
-            return draw_frame(frame, area, title(&heading), vec![body], keys);
+            draw_frame(frame, area, title(&heading), vec![body], keys);
+            return self.pager.draw_bar(frame, area);
         }
 
         let body = self.pager.view(inner, height);
@@ -480,6 +507,7 @@ impl Question {
             keys.push_span(Span::styled(" · Your text is in the input.", dim()));
         }
         draw_frame(frame, area, title(&heading), vec![body, choices], keys);
+        self.pager.draw_bar(frame, area);
     }
 }
 

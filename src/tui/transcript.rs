@@ -14,6 +14,7 @@ use crate::text::{count_tokens, format_duration, single_line};
 use crate::tui::cell::{self, Cell, Icon, Tool};
 use crate::tui::markdown::Stream;
 use crate::tui::row::{self, Join, Row};
+use crate::tui::scrollbar::ScrollBar;
 use crate::tui::theme::{bold, dim, theme};
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -62,11 +63,13 @@ struct Block {
     open: Option<bool>,
     /// Rows for a width and expansion.
     layout: Option<(usize, bool, Vec<Row>)>,
+    /// How many rows the last layout had, for the same width and expansion.
+    height: Option<(usize, bool, usize)>,
 }
 
 impl Block {
     fn new(cell: Cell, live: bool) -> Self {
-        Self { cell, live, expanded: None, fold: Fold::None, open: None, layout: None }
+        Self { cell, live, expanded: None, fold: Fold::None, open: None, layout: None, height: None }
     }
 }
 
@@ -81,7 +84,9 @@ pub struct Transcript {
     top: Option<Position>,
     /// Never follows the end, as in the pinned pane.
     fixed: bool,
+    /// Where the text is. The scroll bar is in the column after it.
     area: Rect,
+    bar: ScrollBar,
     /// The transcript row at each screen row of the last frame.
     visible: Vec<Position>,
     selection: Option<Selection>,
@@ -349,7 +354,7 @@ impl Transcript {
                 };
                 if block.fold != fold {
                     block.fold = fold;
-                    block.layout = None;
+                    (block.layout, block.height) = (None, None);
                 }
             }
             start += count.max(1);
@@ -378,9 +383,26 @@ impl Transcript {
                 }
                 rows.extend(part);
             }
+            self.blocks[index].height = Some((width, expanded, rows.len()));
             self.blocks[index].layout = Some((width, expanded, rows));
         }
         &self.blocks[index].layout.as_ref().unwrap().2
+    }
+
+    /// The number of rows of a block, which is an estimate until it was laid out.
+    fn height(&self, block: &Block) -> usize {
+        let width = usize::from(self.area.width);
+        let expanded = block.expanded.unwrap_or(self.expanded);
+        match block.height {
+            Some((of_width, of_expanded, rows)) if of_width == width && of_expanded == expanded => return rows,
+            _ => {}
+        }
+        match block.fold {
+            Fold::Hidden => 0,
+            Fold::Start { open: false, .. } => 2,
+            Fold::Start { .. } => 3 + block.cell.estimate(width, expanded),
+            Fold::None => 1 + block.cell.estimate(width, expanded),
+        }
     }
 
     fn row(&mut self, at: Position) -> Option<&Row> {
@@ -435,6 +457,23 @@ impl Transcript {
         let from = self.top.unwrap_or_else(|| self.last_top());
         let to = self.step(from, rows);
         self.scroll_to(to);
+    }
+
+    /// Scrolls until about this many rows are above the screen.
+    fn scroll_below(&mut self, rows: usize) {
+        let mut at = Position { block: 0, row: rows };
+        for block in &self.blocks {
+            let height = self.height(block);
+            if at.row < height {
+                break;
+            }
+            at = Position { block: at.block + 1, row: at.row - height };
+        }
+        if at.block < self.blocks.len() {
+            // The block can have fewer rows than its estimate.
+            at.row = at.row.min(self.rows(at.block).len().saturating_sub(1));
+        }
+        self.scroll_to(at);
     }
 
     /// Two rows stay in view, one of them below the sticky prompt.
@@ -494,7 +533,10 @@ impl Transcript {
     }
 
     pub fn draw(&mut self, buffer: &mut Buffer, area: Rect) {
-        self.resize(area);
+        // The column of the scroll bar is always reserved, so that nothing is laid out again when it appears.
+        let column = Rect { x: area.right().saturating_sub(1), width: area.width.min(1), ..area };
+        let text = Rect { width: area.width - column.width, ..area };
+        self.resize(text);
         // The time in these cells changes. Once per frame is enough, because their output can be long.
         self.blocks.iter_mut().filter(|block| block.cell.is_running()).for_each(|block| block.layout = None);
         // What the user reads or selects stays as it is.
@@ -513,19 +555,34 @@ impl Transcript {
             }
             let Some(row) = self.row(at) else { break };
             buffer.set_style(Rect { y, height: 1, ..area }, row.line.style);
-            buffer.set_line(area.x, y, &row.line, area.width);
+            buffer.set_line(text.x, y, &row.line, text.width);
             if let Some((start, end)) = selected
                 && let Some((from, to)) = columns(row, at, start, end)
             {
-                let to = to.min(row.line.width()).min(area.width.into()) as u16;
+                let to = to.min(row.line.width()).min(text.width.into()) as u16;
                 let from = (from as u16).min(to);
-                let marked = Rect { x: area.x + from, y, width: to - from, height: 1 };
+                let marked = Rect { x: text.x + from, y, width: to - from, height: 1 };
                 buffer.set_style(marked, Style::new().add_modifier(Modifier::REVERSED));
             }
             self.visible.push(at);
             at.row += 1;
         }
         self.draw_sticky_prompt(buffer, area);
+        self.draw_bar(buffer, column);
+    }
+
+    fn draw_bar(&mut self, buffer: &mut Buffer, column: Rect) {
+        let first = self.visible.first().copied().unwrap_or_default();
+        let mut above = 0;
+        let mut total = 0;
+        // Goes through all blocks in every frame, so it only adds numbers.
+        for (index, block) in self.blocks.iter().enumerate() {
+            if index == first.block {
+                above = total + first.row;
+            }
+            total += self.height(block);
+        }
+        self.bar.draw(buffer, column, above, total);
     }
 
     /// Shows the prompt that the text at the top belongs to, when it is scrolled out of view.
@@ -551,7 +608,7 @@ impl Transcript {
     // Mouse.
 
     pub fn contains(&self, x: u16, y: u16) -> bool {
-        self.area.contains((x, y).into())
+        Rect { width: self.area.width + 1, ..self.area }.contains((x, y).into())
     }
 
     fn point(&self, x: u16, y: u16) -> Option<Point> {
@@ -566,6 +623,9 @@ impl Transcript {
 
     pub fn press(&mut self, x: u16, y: u16) {
         self.selection = None;
+        if self.bar.press(x, y) {
+            return self.drag(x, y);
+        }
         let Some(point) = self.point(x, y) else { return };
         let count = match self.click {
             Some((time, last, count)) if last == point && time.elapsed() < DOUBLE_CLICK => count % 3 + 1,
@@ -580,6 +640,12 @@ impl Transcript {
     }
 
     pub fn drag(&mut self, x: u16, y: u16) {
+        if self.bar.is_held() {
+            if let Some(rows) = self.bar.drag(y) {
+                self.scroll_below(rows);
+            }
+            return;
+        }
         // The transcript can start at the top of the window, where the pointer cannot go above it.
         let began_below = self.click.is_some_and(|(_, anchor, _)| self.visible.first().is_some_and(|first| anchor.at > *first));
         if y < self.area.y || (y == self.area.y && began_below) {
@@ -599,6 +665,9 @@ impl Transcript {
 
     /// Ends a click or drag and returns the selected text. Only some rows toggle details, so text can be double-clicked.
     pub fn release(&mut self) -> Option<String> {
+        if self.bar.release() {
+            return None;
+        }
         if self.selection.is_some() {
             return self.selected_text().filter(|text| !text.is_empty());
         }
@@ -731,7 +800,8 @@ mod tests {
         let area = Rect::new(0, 0, 40, height);
         let mut buffer = Buffer::empty(area);
         transcript.draw(&mut buffer, area);
-        buffer.content.chunks(40).map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>().trim_end().to_string()).collect()
+        // The last column is that of the scroll bar.
+        buffer.content.chunks(40).map(|row| row[..39].iter().map(|cell| cell.symbol()).collect::<String>().trim_end().to_string()).collect()
     }
 
     fn lines(count: usize) -> Cell {
@@ -762,6 +832,37 @@ mod tests {
             assert_eq!(draw(&mut transcript, 5)[0], row);
         }
         assert!(transcript.release().unwrap().ends_with("line 27\nline"));
+    }
+
+    #[test]
+    fn the_scroll_bar_leads_to_text_that_was_never_laid_out() {
+        let mut transcript = Transcript::default();
+        for number in 0..200 {
+            transcript.push(Cell::answer(format!("Answer {number}\n\n{}", "- item\n".repeat(number % 30))));
+        }
+        let thumb = |transcript: &mut Transcript| {
+            let area = Rect::new(0, 0, 40, 20);
+            let mut buffer = Buffer::empty(area);
+            transcript.draw(&mut buffer, area);
+            (0..20).filter(|&y| buffer[(39, y)].symbol() != " ").collect::<Vec<u16>>()
+        };
+        assert_eq!(thumb(&mut transcript), [18, 19]);
+        for _ in 0..50 {
+            transcript.text("More words of an answer.\n\n");
+            assert_eq!(thumb(&mut transcript), [18, 19]);
+        }
+
+        // The thumb stays under the pointer, also where the estimates were wrong.
+        transcript.press(39, 18);
+        for y in (1..18).rev() {
+            transcript.drag(39, y);
+            assert_eq!(thumb(&mut transcript), [y, y + 1]);
+        }
+        transcript.drag(0, 0);
+        assert_eq!(transcript.release(), None);
+        assert_eq!(draw(&mut transcript, 20)[0], "• Answer 0");
+        transcript.press(39, 19);
+        assert!(transcript.is_following());
     }
 
     #[test]
