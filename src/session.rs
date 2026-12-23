@@ -91,7 +91,8 @@ pub enum Entry {
     Name {
         name: String,
     },
-    /// No background work from before this can still report. Added when the session is left, or opened again after a crash.
+    /// No background work from before this can still report. Added when the session is left, or opened again after a crash,
+    /// right after the note that tells the model.
     Closed,
     /// Keeps the position of a line that could not be read.
     #[serde(other)]
@@ -385,10 +386,17 @@ impl Session {
     pub fn missed_results(&self, others: &[Entry]) -> Vec<Message> {
         let visible = self.visible();
         let is_known = |id: &str| visible.iter().any(|(_, entry)| entry.names_task(id));
-        let (known_updates, known_results) = task_results(visible.iter().map(|(_, entry)| *entry));
+        let current = visible.iter().map(|(_, entry)| *entry);
+        let (known_updates, known_results) = task_results(current.clone());
+        let (all_updates, _) = task_results(current.chain(others));
         let (mut updates, mut results) = task_results(others);
 
-        updates.retain(|update| is_known(&update.id) && !known_updates.contains(update));
+        // A change and a failed check say only together, and in their order, how a watcher is.
+        let is_new = |id: &str| {
+            let of_task = |update: &&&Update| update.id == id;
+            !known_updates.iter().filter(of_task).eq(all_updates.iter().filter(of_task))
+        };
+        updates.retain(|update| is_known(&update.id) && is_new(&update.id));
         results.retain(|result| is_known(&result.id) && !known_results.contains(result));
         let updates = (!updates.is_empty()).then(|| Message::Updates { updates: updates.into_iter().cloned().collect() });
         let results = (!results.is_empty()).then(|| Message::Subagents { results: results.into_iter().cloned().collect() });
@@ -752,8 +760,8 @@ mod tests {
         let said = |update: &Update| Entry::Message { message: Message::Updates { updates: vec![update.clone()] } };
         let (up, down, broken) = (update("changed", "up"), update("changed", "down"), update("check_failed", "broken"));
         let started = Entry::Message { message: Message::Tool(shell_result("a", "Created watch-1.", Some(0), 1)) };
-        let session = Session::of([started, said(&up)]);
-        let missed = |others: &[&Update]| {
+        let missed = |known: &[&Update], others: &[&Update]| {
+            let session = Session::of(std::iter::once(started.clone()).chain(known.iter().map(|update| said(update))));
             let others: Vec<Entry> = others.iter().map(|update| said(update)).collect();
             match &session.missed_results(&others)[..] {
                 [] => String::new(),
@@ -761,10 +769,14 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         };
-        assert_eq!(missed(&[&up, &up]), "");
-        assert_eq!(missed(&[&down, &down]), "down ");
-        assert_eq!(missed(&[&down, &up]), "");
-        assert_eq!(missed(&[&up, &down, &broken]), "down broken ");
+        assert_eq!(missed(&[&up], &[&up, &up]), "");
+        assert_eq!(missed(&[&up], &[&down, &down]), "down ");
+        assert_eq!(missed(&[&up], &[&down, &up]), "");
+        assert_eq!(missed(&[&up], &[&up, &down, &broken]), "down broken ");
+        // The order says whether the check works again.
+        assert_eq!(missed(&[&broken], &[&up, &broken]), "up broken ");
+        assert_eq!(missed(&[&up, &broken], &[&down, &up]), "up ");
+        assert_eq!(missed(&[&up, &broken], &[&up, &broken]), "");
     }
 
     #[test]

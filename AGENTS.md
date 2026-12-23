@@ -158,6 +158,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   A pin from another branch shows only while this one has none of its own, see `Session::pinned`.
 - What is said first after a `Branch` comes after messages that tell the model what has changed, see `Agent::changes`. So going back and forth in `/tree` adds none.
   Results of background tasks that arrived in another branch are repeated only for a branch that knows the task and does not have them.
+  sai knows only the tasks that were started since the session was opened. After a crash, older ones may still run, so no message says that none does.
   `Agent::push` adds these messages. Code that uses `Session::push` stores no message while `Session::moved` is set.
 - A request stores what it cost, because prices can change later. The total of a session has its subagents and side chats, see `session::usages`.
 - `Rewind` is how 1.0.0 went back. It is still read and never written.

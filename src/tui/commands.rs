@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 
 use crate::agent::prompt::{self, SKILL_COMMAND};
 use crate::agent::subagent::Subagent;
-use crate::agent::{Choice, Summary};
+use crate::agent::{Choice, STOPPED, Summary};
 use crate::config::{Config, Mode, State};
 use crate::llm::message::Message;
 use crate::mcp;
@@ -774,7 +774,7 @@ impl App {
         }
         let agent = self.agent.clone();
         let label = self.tasks().into_iter().find(|item| item.id == id).map(|item| item.label).unwrap_or_default();
-        let text = format!("The user stopped the background task {id}: {label}");
+        let text = format!("{STOPPED} {id}: {label}");
         if let Ok(job) = background.job(id) {
             tokio::spawn(async move {
                 if background.stop_process(&job.id).await.is_ok() {
