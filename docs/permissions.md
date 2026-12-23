@@ -11,10 +11,7 @@ Which tool calls run without asking, and how to change that.
 Change the mode with `/permissions`, or with `/permissions auto` directly.
 The choice applies to subagents at once, and to sessions and `sai -p` that you start later.
 It is saved as `permissions` in `~/.sai/state.json`.
-`config.toml` has no option for it.
-Other open windows keep theirs.
 `sai --permissions manual` sets the mode for one run and does not save it.
-The status line shows the mode.
 
 There are no rules for single tools or commands, such as always allowing `git status`.
 These modes are not a sandbox.
@@ -44,7 +41,6 @@ Reading, building, testing and changes in the working directory are normally app
 Deleting outside of it, running downloaded code, publishing, and changing sai's own files are flagged, unless you asked for exactly that.
 Sending secrets or code to a place that you did not name, and that is no git remote of the project, is always flagged.
 When it does not answer within 30 seconds or its answer is unclear, sai asks you.
-The classifier is a model and can be wrong.
 
 ## Without an interface
 
