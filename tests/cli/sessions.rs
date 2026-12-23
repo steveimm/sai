@@ -205,8 +205,8 @@ fn a_short_conversation_that_the_server_refuses_is_compacted_too() {
 #[test]
 fn a_step_that_goes_far_over_an_unknown_window_does_not_end_the_run() {
     const WINDOW: usize = 13_500;
-    // First a summary that has too little room, then a last file that does not fit even after compaction.
-    for files in [&[24, 20, 24][..], &[14, 14, 14, 46]] {
+    // A summary that has too little room, and a last file that does not fit even after compaction, by itself or with long instructions.
+    for (instructions, files) in [(0, &[24, 20, 24][..]), (0, &[14, 14, 14, 46]), (28, &[12, 20])] {
         let sandbox = Sandbox::new(&format!("far-{}", files.len()), move |number, request| {
             let size = request["messages"].to_string().len() / 4;
             let reply = match files.get(number) {
@@ -217,12 +217,30 @@ fn a_step_that_goes_far_over_an_unknown_window_does_not_end_the_run() {
             };
             within(WINDOW, request, reply)
         });
+        let lines = |size: usize| "nine words that fill one line of the file\n".repeat(size * 1000 / 42);
+        sandbox.write("work/AGENTS.md", &lines(instructions));
         for file in files {
-            sandbox.write(&format!("work/{file}.txt"), &"nine words that fill one line of the file\n".repeat(file * 1000 / 42));
+            sandbox.write(&format!("work/{file}.txt"), &lines(*file));
         }
         assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
-        assert!(starts_with_summary(sandbox.requests().last().unwrap()));
+
+        let requests = sandbox.requests();
+        assert!(starts_with_summary(requests.last().unwrap()));
+        let has_results = |request: &Value| messages(request).iter().any(|message| message["role"] == "tool");
+        assert!(requests.iter().filter(|request| request["tool_choice"] == "none").all(has_results));
     }
+}
+
+#[test]
+fn a_session_goes_on_when_it_is_many_times_longer_than_an_unknown_window() {
+    let sandbox = Sandbox::new("many", |number, request| match number {
+        0..60 => calls(&[("bash", json!({ "command": format!("yes 'some words' | head -c 1500 # {number}") }))]),
+        60 => text("Done."),
+        _ => within(4_500, request, text(if request["tool_choice"] == "none" { "Summary of the work." } else { "Here." })),
+    });
+    sandbox.answer(&["-p", "Go"]);
+    assert_eq!(sandbox.answer(&["-c", "-p", "Hello?"]), "Here.");
+    assert!(starts_with_summary(sandbox.requests().last().unwrap()));
 }
 
 #[test]

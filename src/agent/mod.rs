@@ -7,6 +7,7 @@ mod recap;
 mod side;
 pub mod subagent;
 
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::mem::discriminant;
 use std::path::{Path, PathBuf};
@@ -36,10 +37,6 @@ use crate::start;
 use crate::text::{first_names, format_duration, millis, new_id, tokens};
 use crate::tools;
 use crate::tools::web::Web;
-
-/// How often in a row a conversation is compacted because it does not fit.
-/// Once is not always enough, because the real window can be much smaller than what the server has refused.
-const MAX_RECOVERIES: u32 = 2;
 
 /// What all agents of a running sai share.
 pub struct Shared {
@@ -769,7 +766,7 @@ impl Agent {
             return if cancel.is_cancelled() { Outcome::Interrupted } else { self.fail(error) };
         }
         let mut moment = Moment::Start;
-        let mut recoveries = 0;
+        let mut recovered = false;
         let mut ended = Outcome::Done;
         let mut can_compact = true;
         loop {
@@ -801,8 +798,8 @@ impl Agent {
 
             let message = match self.request(&choice, cancel).await {
                 // The window is full, so the response was cut before its own limit. It is shown but not sent again.
-                Ok(message) if recoveries == 0 && message.stop == Stop::Length && self.fills_window(&message) => {
-                    recoveries += 1;
+                Ok(message) if !recovered && message.stop == Stop::Length && self.fills_window(&message) => {
+                    recovered = true;
                     moment = Moment::AfterTools;
                     let error = Some("The context window was full before this response was complete.".into());
                     let cut = Assistant { stop: Stop::Error, error, tool_calls: Vec::new(), ..message };
@@ -821,14 +818,12 @@ impl Agent {
                 }
                 Err(Failure::Overflow { mut message, limit }) => {
                     self.remember_refusal(limit);
-                    if recoveries > 0 {
+                    if recovered {
                         message.push_str("\nThe conversation does not fit even after compaction.");
                     }
-                    if recoveries == MAX_RECOVERIES {
-                        return self.fail(message);
-                    }
-                    recoveries += 1;
+                    recovered = true;
                     moment = Moment::AfterTools;
+                    // The window can be much smaller than what was refused, so this goes on until only a summary is left.
                     match self.make_room(Some(message), cancel).await {
                         Ok(()) => continue,
                         Err(outcome) => return outcome,
@@ -836,7 +831,7 @@ impl Agent {
                 }
                 Err(failure) => return self.fail(failure.message()),
             };
-            recoveries = 0;
+            recovered = false;
             self.push(Entry::Message { message: Message::Assistant(message.clone()) });
 
             if message.tool_calls.is_empty() {
@@ -1068,7 +1063,7 @@ impl Agent {
                 _ => None,
             });
             let from = measured.as_ref().map_or(0, |(from, ..)| *from);
-            (measured, context[from..].iter().map(|(_, message)| message.estimate()).sum::<u64>())
+            (measured, estimate(&context[from..]))
         };
         match measured {
             Some((_, counted, new_tools)) => (counted, messages + tools::estimate(&self.shared.mcp.loaded(&new_tools))),
@@ -1111,6 +1106,11 @@ fn response_text((_, entry): (usize, &Entry)) -> Option<&str> {
         Entry::Message { message: Message::Assistant(message) } => Some(message.text.trim()),
         _ => None,
     }
+}
+
+/// The tokens of messages with their entries, see `Session::context`.
+fn estimate(messages: &[(usize, Cow<Message>)]) -> u64 {
+    messages.iter().map(|(_, message)| message.estimate()).sum()
 }
 
 /// One message from several, with the parts in their original order.

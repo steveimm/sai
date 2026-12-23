@@ -5,7 +5,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::prompt::System;
-use crate::agent::{Agent, Moment, Outcome, Role};
+use crate::agent::{Agent, Moment, Outcome, Role, estimate};
 use crate::config::Model;
 use crate::llm::message::{Message, Part, Stop, ToolCall, ToolResult, ToolStatus, to_wire};
 use crate::llm::{Failure, Request};
@@ -51,7 +51,7 @@ impl Agent {
 
         tools::ready(main, cancel).await;
         let (used, window) = main.context();
-        let asked: u64 = self.session().context().iter().map(|(_, message)| message.estimate()).sum();
+        let asked = estimate(&self.session().context());
         let messages = {
             let (system, is_running) = (main.system(), main.is_running());
             let (conversation, questions) = (main.session(), self.session());

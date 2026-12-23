@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{Agent, Event};
+use crate::agent::{Agent, Event, estimate};
 use crate::llm::message::{Message, Stop, push_user, to_wire};
 use crate::llm::{Delta, Failure, Request};
 use crate::session::Entry;
@@ -18,7 +18,6 @@ const NOT_THE_USER: &str = "Everything from here on comes from sai and not from 
 What the user said before it stays part of the conversation.\n\n";
 const ONLY_TEXT: &str = "\n\nOutput only the summary as plain text and do not call any tool.";
 const CUT: &str = "The summary was cut by the output limit.";
-const MAX_ATTEMPTS: u32 = 3;
 /// How long one text may be when the summary request itself does not fit, tried in this order.
 const SHORT_TEXTS: [usize; 3] = [16_000, 4_000, 1_000];
 
@@ -34,10 +33,15 @@ impl Agent {
             let context = session.context();
             // What was refused is larger than the real window, which the server may not have named.
             let most = if self.was_refused() { window.min(used.max(estimate(&context))) } else { window };
-            let (old, kept) = context.split_at(cut_point(&context, self.shared.config().compaction.keep(most), most / 2));
-            if old.iter().all(|(_, message)| matches!(message.as_ref(), Message::Summary { .. })) {
-                return Ok(false);
+            let mut cuts = vec![cut_point(&context, self.shared.config().compaction.keep(most), most / 2)];
+            if self.was_refused() {
+                // A refused conversation has to get shorter. When nothing older is left, only the last step stays, or nothing.
+                cuts.extend([cut_point(&context, 0, most / 2), context.len()]);
             }
+            let has_messages =
+                |cut: &usize| context[..*cut].iter().any(|(_, message)| !matches!(message.as_ref(), Message::Summary { .. }));
+            let Some(cut) = cuts.into_iter().find(has_messages) else { return Ok(false) };
+            let (old, kept) = context.split_at(cut);
             let history = to_wire(&system, old.iter().map(|(_, message)| message.as_ref()), &choice.model);
             (history, estimate(old), estimate(kept), kept.first().map(|(entry, _)| *entry))
         };
@@ -58,7 +62,6 @@ impl Agent {
         let mut size = tokens_before.saturating_sub(kept_tokens) + tokens(instruction.len());
         let mut room = window - self.shared.config().compaction.reserve(window);
 
-        let mut attempt = 1;
         let reply = loop {
             if size > room {
                 estimated = fixed + shorten(&mut history, room.saturating_sub(fixed));
@@ -79,12 +82,13 @@ impl Agent {
                 worker: None,
             };
             match self.summarize(request, cancel).await {
-                Err(Failure::Overflow { limit, .. }) if attempt < MAX_ATTEMPTS => {
+                // A history that is still larger than its room cannot get any shorter.
+                Err(Failure::Overflow { limit, .. }) if size <= room => {
                     self.remember_refusal(limit);
                     // The server may have counted too little before.
                     size = size.max(estimated);
-                    room = room.min(size).min(limit.unwrap_or(u64::MAX)) / 2;
-                    attempt += 1;
+                    // Only the history can get shorter.
+                    room = (room.min(size).min(limit.unwrap_or(u64::MAX)) + fixed) / 2;
                 }
                 reply => break reply,
             }
@@ -134,10 +138,6 @@ impl Agent {
             if tasks.is_empty() { String::new() } else { format!("\n\nStill running in the background:\n- {}", tasks.join("\n- ")) };
         format!("{running}\n\nThe full conversation is in {transcript}, one JSON entry per line.")
     }
-}
-
-fn estimate(messages: &[(usize, Cow<Message>)]) -> u64 {
-    messages.iter().map(|(_, message)| message.estimate()).sum()
 }
 
 /// The start of the recent messages that stay as they are. Never separates a call from its result.

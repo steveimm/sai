@@ -120,13 +120,21 @@ mod tests {
 
     #[tokio::test]
     async fn a_conversation_that_is_too_long_for_a_recap_can_be_compacted() {
-        let (base_url, _) = serve(&[("The prompt is too long.", "error"), ("You wanted a build.", "stop")]);
+        const TOO_LONG: (&str, &str) = ("The prompt is too long.", "error");
+        const SUMMARY: (&str, &str) = ("You wanted a build.", "stop");
+        let (base_url, _) = serve(&[TOO_LONG, SUMMARY, TOO_LONG, SUMMARY, TOO_LONG, SUMMARY, TOO_LONG]);
         let (agent, folder) = agent("recap-long", base_url);
         let cancel = CancellationToken::new();
-        agent.push_all(["Build it. ".repeat(400), "Test it.".into()].map(|text| Message::User { content: vec![Part::text(text)] }));
+        let texts = ["Build it. ".repeat(400), "Test it.".into(), "Ship it.".into()];
+        agent.push_all(texts.map(|text| Message::User { content: vec![Part::text(text)] }));
         assert_eq!(agent.compact(None, &cancel).await, Ok(false));
-        assert!(agent.recap(&cancel).await.unwrap_err().contains("Use /compact first."));
-        assert_eq!(agent.compact(None, &cancel).await, Ok(true));
+
+        // The recent messages go only when nothing older is left.
+        for (compacted, messages) in [(true, 3), (true, 2), (true, 1), (false, 1)] {
+            assert!(agent.recap(&cancel).await.unwrap_err().contains("Use /compact first."));
+            assert_eq!(agent.compact(None, &cancel).await, Ok(compacted));
+            assert_eq!(agent.session().context().len(), messages);
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
 
