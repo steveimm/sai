@@ -1,3 +1,5 @@
+use std::process::Command;
+
 use serde_json::{Value, json};
 
 use crate::sandbox::{Sandbox, calls, last, messages, text};
@@ -120,8 +122,15 @@ fn a_failed_mcp_server_is_named_with_its_last_words() {
             "web": { "url": "localhost:1/mcp?key=secret" }
         } }"#,
     );
+    // The server of another sai still writes to the log.
+    std::fs::create_dir_all(sandbox.path("home/logs")).unwrap();
+    let log = std::fs::File::create(sandbox.path("home/logs/mcp-demo.log")).unwrap();
+    let mut other =
+        Command::new("sh").args(["-c", "for i in $(seq 100); do echo Other. >&2; sleep 0.02; done"]).stderr(log).spawn().unwrap();
     // It fails after the answer has come.
     let output = sandbox.sai(&["-p", "Hello"]);
+    other.kill().unwrap();
+    other.wait().unwrap();
     assert_eq!((output.status.code(), output.stdout.as_slice()), (Some(0), b"Hello.\n".as_slice()));
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.starts_with("sai: The MCP server demo in ~/mcp.json is not available. It ended at start.\nNo token.\nLog: "), "{error}");

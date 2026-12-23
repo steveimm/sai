@@ -84,6 +84,5 @@ In the permission modes manual and auto, every call of an MCP tool needs approva
 - `sai -p "Say hello." < /dev/null` works without the interface and uses the servers of the working directory.
   It prints which servers do not work and which tools of the list in `tools` are left out, each with the reason.
 - `~/.sai/logs/mcp-<name>.log` has what the server wrote to standard error since its last start.
-  When several sai run, all write to this file, and each start empties it.
 - A server gets up to 60 seconds to start, for example to download a package.
   After 10 seconds, sai says that it is still starting. Requests wait no longer than that for a server with `"exposure": "direct"`.

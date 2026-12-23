@@ -2,6 +2,7 @@ mod files;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,7 +27,7 @@ use crate::http::{EventLines, client, describe, error_text, event_bytes, has_sch
 use crate::llm::message::{MAX_IMAGE_BYTES, Part, image_mime, text_of};
 use crate::mcp::files::{Definition, Settings};
 use crate::process::exec::Group;
-use crate::text::{NO_HASH, clean, display_path, expand_env, expand_home, hash, head_str, resolve, single_line, tail_str};
+use crate::text::{NO_HASH, clean, display_path, expand_env, expand_home, hash, head_str, new_id, resolve, single_line, tail_str};
 use crate::tools::{INTERRUPTED, Output};
 
 const PROTOCOL: &str = "2025-06-18";
@@ -530,11 +531,12 @@ impl Connection {
         match (&settings.command, &settings.url) {
             (Some(command), _) => {
                 let log = sai_dir().join("logs").join(format!("mcp-{}.log", name.replace('/', "_")));
-                let pipes = Pipes::spawn(command, settings, folder, &log)?;
+                let (errors, printed) = new_log(&log)?;
+                let pipes = Pipes::spawn(command, settings, folder, errors)?;
                 let closed = pipes.closed.clone();
                 let connection = Self { transport: Transport::Stdio(pipes), next_id: AtomicU64::new(1) };
                 match connection.initialize().await {
-                    Err(_) if closed.is_cancelled() => bail!(ended_at_start(&log)),
+                    Err(_) if closed.is_cancelled() => bail!(ended_at_start(printed, &log)),
                     result => result.map(|()| connection),
                 }
             }
@@ -634,10 +636,20 @@ fn expand_values(values: &BTreeMap<String, String>) -> Result<BTreeMap<String, S
     values.iter().map(|(name, value)| Ok((name.clone(), expand_env(value)?))).collect()
 }
 
+/// A new file to write to and to read from. It replaces the old one, to which the server of another sai may still write.
+fn new_log(path: &Path) -> Result<(File, File)> {
+    path.parent().map_or(Ok(()), create_private_dir)?;
+    let own = path.with_extension(new_id());
+    let files = (File::create(&own)?, File::open(&own)?);
+    std::fs::rename(own, path)?;
+    Ok(files)
+}
+
 /// The end of what a server has printed, which mostly says why it ended.
-fn ended_at_start(log: &Path) -> String {
-    let printed = std::fs::read(log).unwrap_or_default();
-    let printed = clean(&String::from_utf8_lossy(&printed));
+fn ended_at_start(mut printed: File, log: &Path) -> String {
+    let mut bytes = Vec::new();
+    let _ = printed.read_to_end(&mut bytes);
+    let printed = clean(&String::from_utf8_lossy(&bytes));
     let printed = printed.trim();
     let tail = tail_str(printed, MAX_LOG);
     let whole_lines = tail.split_once('\n').filter(|_| tail.len() < printed.len()).map_or(tail, |(_, rest)| rest);
@@ -660,11 +672,7 @@ fn reply_id(message: &Value) -> Option<u64> {
 }
 
 impl Pipes {
-    fn spawn(command: &str, settings: &Settings, folder: &Path, log: &Path) -> Result<Self> {
-        log.parent().map_or(Ok(()), create_private_dir)?;
-        File::create(log)?;
-        // The server of another sai can write to the same file, so each write goes to its end.
-        let errors = File::options().append(true).open(log)?;
+    fn spawn(command: &str, settings: &Settings, folder: &Path, errors: File) -> Result<Self> {
         let command = expand_env(command)?;
         let args = settings.args.iter().map(|arg| expand_env(arg)).collect::<Result<Vec<String>>>()?;
         let mut process = Command::new(expand_home(&command));
