@@ -62,9 +62,18 @@ pub enum Entry {
     Cwd {
         cwd: PathBuf,
     },
+    /// The session was left and all its background work has ended.
+    Closed,
     /// Keeps the position of a line that could not be read.
     #[serde(other)]
     Unknown,
+}
+
+impl Entry {
+    /// A call of the model or a command of the user.
+    pub fn is_work(&self) -> bool {
+        matches!(self, Self::Message { message: Message::Tool(_) | Message::Shell { .. } })
+    }
 }
 
 pub struct Session {
@@ -271,6 +280,11 @@ impl Session {
             _ => None,
         });
         summary.into_iter().chain(messages).collect()
+    }
+
+    /// Whether a call or a command of the user may have started background work since the session was last left.
+    pub fn may_have_tasks(&self) -> bool {
+        self.entries.iter().rev().take_while(|entry| !matches!(entry, Entry::Closed)).any(Entry::is_work)
     }
 
     pub fn last_model(&self) -> Option<(&str, &str)> {

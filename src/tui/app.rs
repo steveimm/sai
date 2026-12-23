@@ -195,7 +195,10 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let mut dirty = true;
     while app.exit.is_none() {
         for request in std::mem::take(&mut app.requests) {
-            input = app.serve(request, &mut terminal, input)?;
+            input = app.serve(request, &mut terminal, input);
+        }
+        if app.exit.is_some() {
+            break;
         }
         // Counted from the last tick, so that a stream of events cannot hold it back.
         if ticked.elapsed() >= app.idle_time() {
@@ -316,23 +319,27 @@ impl App {
     }
 
     /// Does what needs the terminal. The reader thread of `input` would take the keys that another program should get.
-    fn serve(&mut self, request: Request, terminal: &mut Terminal, input: EventStream) -> Result<EventStream> {
-        match request {
-            Request::Write(sequence) => terminal.write(&sequence)?,
-            Request::Title(title) => terminal.set_title(title)?,
+    fn serve(&mut self, request: Request, terminal: &mut Terminal, mut input: EventStream) -> EventStream {
+        let served = match request {
+            Request::Write(sequence) => terminal.write(&sequence).map_err(Into::into),
+            Request::Title(title) => terminal.set_title(title).map_err(Into::into),
             Request::Edit => {
                 drop(input);
-                let edited = terminal.suspended(|| self.edit_draft())?;
-                edited.unwrap_or_else(|error| self.notify(format!("{error:#}")));
-                return Ok(EventStream::new());
+                let edited = terminal.suspended(|| self.edit_draft());
+                input = EventStream::new();
+                edited.map(|edited| edited.unwrap_or_else(|error| self.notify(format!("{error:#}"))))
             }
             Request::Suspend => {
                 drop(input);
-                terminal.stop()?;
-                return Ok(EventStream::new());
+                let stopped = terminal.stop();
+                input = EventStream::new();
+                stopped
             }
+        };
+        if served.is_err() {
+            self.exit = Some(LOST);
         }
-        Ok(input)
+        input
     }
 
     fn edit_draft(&mut self) -> Result<()> {
@@ -352,6 +359,7 @@ impl App {
         }
         self.agent.close();
         self.settled.cancel();
+        self.shells.iter().for_each(|shell| shell.cancel.cancel());
         self.closing.push(self.driver);
         let ended = async {
             futures_util::future::join_all(self.closing).await;
@@ -961,7 +969,7 @@ impl App {
         self.view(&self.agent.id.clone());
         self.main().start_shell(&id, &command);
         self.shells.push(Shell { id: id.clone(), command: command.clone(), cancel: cancel.clone() });
-        tokio::spawn(self.agent.clone().shell(command, id, cancel));
+        self.agent.shell(command, id, cancel);
     }
 
     // Mouse.

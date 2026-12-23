@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use serde_json::{Map, Value};
 use tokio::sync::{Notify, oneshot};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::background::Background;
@@ -168,6 +169,8 @@ pub struct Agent {
     pub shared: Arc<Shared>,
     pub background: Arc<Background>,
     pub subagents: Subagents,
+    /// Commands of the user that run or have ended.
+    shells: Mutex<JoinSet<()>>,
     /// Set for subagents.
     pub parent: Option<Weak<Agent>>,
     place: RwLock<Place>,
@@ -208,6 +211,7 @@ impl Agent {
             shared,
             background,
             subagents: Subagents::default(),
+            shells: Mutex::default(),
             parent,
             place: RwLock::new(Place { cwd: session.cwd.clone(), system }),
             session: Mutex::new(session),
@@ -302,8 +306,7 @@ impl Agent {
     pub fn rewind(&self, start: usize) {
         let (changed, folder) = {
             let session = self.session();
-            let is_work = |entry: &Entry| matches!(entry, Entry::Message { message: Message::Tool(_) | Message::Shell { .. } });
-            let changed = session.entries()[start..].iter().any(is_work);
+            let changed = session.entries()[start..].iter().any(Entry::is_work);
             let folder = session.entries()[..start].iter().rev().find_map(|entry| match entry {
                 Entry::Session { cwd, .. } | Entry::Cwd { cwd } => Some(cwd.clone()),
                 _ => None,
@@ -418,7 +421,12 @@ impl Agent {
     }
 
     /// Runs a command for the user and adds its output to the conversation.
-    pub async fn shell(self: Arc<Self>, command: String, id: String, cancel: CancellationToken) {
+    pub fn shell(self: &Arc<Self>, command: String, id: String, cancel: CancellationToken) {
+        let agent = self.clone();
+        self.shells.lock().unwrap().spawn(async move { agent.run_shell(command, id, cancel).await });
+    }
+
+    async fn run_shell(self: Arc<Self>, command: String, id: String, cancel: CancellationToken) {
         let started = Instant::now();
         let cwd = self.cwd();
         let context = self.tool_context(&id, cancel);
@@ -480,6 +488,9 @@ impl Agent {
         let lost = self.task_labels();
         self.subagents.close().await;
         self.background.shutdown().await;
+        // They add their output after the command has ended.
+        let mut shells = std::mem::take(&mut *self.shells.lock().unwrap());
+        while shells.join_next().await.is_some() {}
         self.push_notes();
         // Notices come in batches.
         while self.background.has_updates() || self.subagents.has_results() {
@@ -488,6 +499,9 @@ impl Agent {
         if !lost.is_empty() {
             let text = format!("sai was closed. These background tasks ended with it:\n- {}", lost.join("\n- "));
             self.push(Entry::Message { message: Message::Note { text } });
+        }
+        if self.session().may_have_tasks() {
+            self.push(Entry::Closed);
         }
     }
 
@@ -883,4 +897,40 @@ fn join_messages(messages: impl Iterator<Item = Vec<Part>>) -> Vec<Part> {
         }
     }
     joined
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_command_that_leaving_stops_is_in_the_session() {
+        let folder = std::env::temp_dir().join(format!("sai-test-{}-leaving", std::process::id()));
+        let events = Events::default();
+        let shared = Shared {
+            config: Config::default(),
+            state: RwLock::default(),
+            models: RwLock::default(),
+            asked: Mutex::default(),
+            without_schema: Mutex::default(),
+            mcp: Mcp::start(&Default::default()),
+            web: Web::default(),
+            files: Default::default(),
+            events: events.clone(),
+            interactive: true,
+        };
+        // The session of a subagent, because it can be in any folder.
+        let agent = Agent::new(Arc::new(shared), Session::child(&std::env::temp_dir(), &folder, "Test"), String::new(), None, None);
+        let driver = tokio::spawn(agent.clone().drive());
+        agent.shell("echo part; sleep 20".into(), "a".into(), CancellationToken::new());
+        while !matches!(events.recv().await, (_, Event::ToolProgress { .. })) {}
+        agent.close();
+        driver.await.unwrap();
+
+        let session = Session::read(&agent.session().path).unwrap();
+        let shell =
+            |entry: &Entry| matches!(entry, Entry::Message { message: Message::Shell { output, exit_code: None, .. } } if output == "part");
+        assert!(session.entries().iter().any(shell), "{:?}", session.entries());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }
