@@ -21,19 +21,11 @@ It downloads the latest release, checks its checksum and puts `sai` into `~/.loc
 Set `SAI_INSTALL_DIR` for another folder or `SAI_VERSION` for another version.
 The Linux builds need glibc 2.34 or later, which Ubuntu 22.04, Debian 12 and RHEL 9 have.
 
-While the repository is private, log in to the [GitHub CLI](https://cli.github.com) with `gh auth login` and use it to get the script:
-
-```bash
-gh api repos/steveimm/sai/contents/install.sh -H "Accept: application/vnd.github.raw" | bash
-```
-
 To build it yourself with [Rust](https://rustup.rs) 1.91 or later and a C compiler:
 
 ```bash
 cargo install --locked --git https://github.com/steveimm/sai
 ```
-
-For a private repository, git needs access to it. Run `gh auth setup-git` once.
 
 ### Update
 
