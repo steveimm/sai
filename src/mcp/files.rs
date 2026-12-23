@@ -86,7 +86,7 @@ fn collect(files: Vec<PathBuf>) -> Vec<Definition> {
     let own: Vec<PathBuf> = [sai_dir(), home().join(".agents")].iter().filter_map(|folder| folder.canonicalize().ok()).collect();
     let mut servers: BTreeMap<String, Definition> = BTreeMap::new();
     let mut damaged = Vec::new();
-    // Folders can be links to each other, and the home folder can be a parent of the project.
+    // Folders can be links to each other.
     let mut seen = HashSet::new();
     for file in files.into_iter().filter(|file| file.canonicalize().is_ok_and(|path| seen.insert(path))) {
         let folder = file.parent().unwrap_or(Path::new("/"));

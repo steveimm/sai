@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -12,14 +12,33 @@ use crate::text::{env_var, expand_env, home, resolve};
 
 pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
+/// The folders in which a project has files for agents.
+const AGENT_FOLDERS: [&str; 2] = [".sai", ".agents"];
+/// Files with instructions for agents, in order of preference within one folder.
+pub const CONTEXT_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
+
 pub fn sai_dir() -> PathBuf {
-    std::env::var_os("SAI_HOME").map_or_else(|| home().join(".sai"), PathBuf::from)
+    let given = std::env::var_os("SAI_HOME").filter(|path| !path.is_empty());
+    given.map_or_else(|| home().join(".sai"), PathBuf::from)
 }
 
 /// Where projects and the user keep `name` for agents, such as `skills`. The nearest folder comes first and the user's own last.
 pub fn agent_paths(name: &str, cwd: &Path) -> Vec<PathBuf> {
-    let project = cwd.ancestors().flat_map(|dir| [dir.join(".sai"), dir.join(".agents")]);
+    // The home folder can be above the project, but has the user's own files. With SAI_HOME, ~/.sai must not be used at all.
+    let home_dir = home().canonicalize().unwrap_or_else(|_| home());
+    let foreign = foreign_files(cwd);
+    let folders = cwd.ancestors().filter(|dir| *dir != home_dir).flat_map(|dir| AGENT_FOLDERS.map(|name| dir.join(name)));
+    let project = folders.filter(|folder| !foreign.contains(folder));
     project.chain([sai_dir(), home().join(".agents")]).map(|folder| folder.join(name)).collect()
+}
+
+/// What another user has put into the folders above the working directory, as everybody can do in /tmp. sai leaves it out.
+/// Root and the owner of the working directory are trusted.
+pub fn foreign_files(cwd: &Path) -> Vec<PathBuf> {
+    let owner = |path: &Path| fs::symlink_metadata(path).ok().map(|metadata| metadata.uid());
+    let trusted = [Some(0), Some(unsafe { libc::geteuid() }), owner(cwd)];
+    let files = cwd.ancestors().skip(1).flat_map(|dir| AGENT_FOLDERS.iter().chain(&CONTEXT_FILES).map(move |name| dir.join(name)));
+    files.filter(|path| owner(path).is_some_and(|user| !trusted.contains(&Some(user)))).collect()
 }
 
 /// Creates a folder that other users cannot read.

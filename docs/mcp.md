@@ -62,6 +62,7 @@ sai looks for these files in this order, as for skills:
 1. `.sai/mcp.json` and `.agents/mcp.json` of the working directory, then of every folder above it.
 2. `~/.sai/mcp.json` and `~/.agents/mcp.json`.
 
+What another user has put into a folder above the working directory, such as `/tmp`, is left out with a warning.
 The servers of all files run together.
 When two files define a server with the same name, the first one is used.
 So `"github": { "disabled": true }` in a project turns off your own server there.

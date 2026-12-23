@@ -8,7 +8,7 @@ use ignore::WalkBuilder;
 use regex::Regex;
 
 use crate::agent::Shared;
-use crate::config::{Config, sai_dir};
+use crate::config::{CONTEXT_FILES, Config, foreign_files, sai_dir};
 use crate::docs;
 use crate::mcp;
 use crate::text::{display_path, read_text, single_line};
@@ -25,8 +25,6 @@ const SEARCH_LIMIT: &str = "- web_search has a rate limit. When it says that the
 const SUBAGENT: &str = "You are a subagent. Your task was written by the main agent, not by the user. \
     Nobody can answer questions, so decide yourself and say what you assumed. \
     Only your last message is returned, so it must contain all findings and name the files you changed.";
-/// Files with instructions for agents, in order of preference within one folder.
-const CONTEXT_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 const SKILL_DEPTH: usize = 4;
 /// In front of the name of a skill where it is used as a command, so that it never hides another command.
 pub const SKILL_COMMAND: &str = "skill:";
@@ -102,21 +100,21 @@ pub fn additions(config: &Config, cwd: &Path) -> Vec<(String, usize)> {
     files.chain([("the list of skills".into(), skill_list(config, cwd).len())]).filter(|(_, size)| *size > 0).collect()
 }
 
-/// The user's own file, then those of every folder from the root to the working directory. Also says which cannot be read.
+/// The user's own file, then those of every folder from the root to the working directory.
+/// Also says which cannot be read, and what is left out because of its owner.
 pub fn context_files(cwd: &Path) -> (Vec<(PathBuf, String)>, Vec<String>) {
     let mut folders = vec![sai_dir()];
     folders.extend(cwd.ancestors().map(PathBuf::from).collect::<Vec<_>>().into_iter().rev());
-    let mut failed = Vec::new();
+    let foreign = foreign_files(cwd);
+    let left_out = |path: &PathBuf| format!("{} is left out, because it belongs to another user.", display_path(path));
+    let mut failed: Vec<String> = foreign.iter().map(left_out).collect();
     let read = |folder: PathBuf| {
-        CONTEXT_FILES.iter().find_map(|name| {
-            let path = folder.join(name);
-            match read_text(&path) {
-                Ok(text) => (!text.trim().is_empty()).then_some((path, text)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => {
-                    failed.push(format!("Cannot read {}: {error}.", display_path(&path)));
-                    None
-                }
+        CONTEXT_FILES.iter().map(|name| folder.join(name)).filter(|path| !foreign.contains(path)).find_map(|path| match read_text(&path) {
+            Ok(text) => (!text.trim().is_empty()).then_some((path, text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                failed.push(format!("Cannot read {}: {error}.", display_path(&path)));
+                None
             }
         })
     };
@@ -131,7 +129,7 @@ pub fn context_files(cwd: &Path) -> (Vec<(PathBuf, String)>, Vec<String>) {
 pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)>) {
     let mut skills: Vec<Skill> = Vec::new();
     let mut skipped = Vec::new();
-    // Folders can be links to each other, and the home folder can be a parent of the project.
+    // Folders can be links to each other.
     let mut seen = HashSet::new();
     for folder in config.skill_dirs(cwd).into_iter().filter(|folder| folder.is_dir()) {
         let files = WalkBuilder::new(folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();

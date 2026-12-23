@@ -10,6 +10,7 @@ It reads `AGENTS.md`, or `CLAUDE.md` where there is none:
 1. `~/.sai/AGENTS.md`, your instructions for every project.
 2. The files of every folder from the root of the disk to the working directory. Later files take precedence.
 
+Instructions and skills that another user has put into a folder above the working directory, such as `/tmp`, are left out with a warning.
 Files in folders below the working directory are not loaded, but the model reads them before it changes files there.
 After a change, run `/reload`.
 
