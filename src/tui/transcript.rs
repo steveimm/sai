@@ -215,7 +215,7 @@ impl Transcript {
             }
             Entry::Session { cwd, .. } | Entry::Cwd { cwd } => self.cwd.clone_from(cwd),
             Entry::Pin { .. } | Entry::Model { .. } | Entry::Usage { .. } | Entry::Closed | Entry::Unknown => {}
-            Entry::Branch { .. } | Entry::Rewind { .. } => {}
+            Entry::Branch { .. } | Entry::Rewind { .. } | Entry::Name { .. } => {}
         }
     }
 
