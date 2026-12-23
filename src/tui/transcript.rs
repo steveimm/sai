@@ -131,6 +131,8 @@ impl Block {
 #[derive(Default)]
 pub struct Transcript {
     blocks: Vec<Block>,
+    /// Whether some of them are live. Looking for these in every response would make a long session slow to load.
+    has_live: bool,
     /// Entries before this index are already shown.
     next: usize,
     /// Paths in it are shown without it.
@@ -297,10 +299,12 @@ impl Transcript {
         }
         let at = self.blocks.iter().rposition(|block| block.live).map_or(self.blocks.len(), |index| index + 1);
         self.blocks.insert(at, Block::new(cell, true));
+        self.has_live = true;
     }
 
     /// Removes the unfinished response, for example before a retry.
     pub fn discard_live(&mut self) {
+        self.has_live = false;
         self.blocks.retain(|block| !block.live);
     }
 
@@ -329,6 +333,10 @@ impl Transcript {
             cells.push(Cell::Problem { text: "The model returned an empty response.".into(), severe: false });
         }
 
+        if !std::mem::take(&mut self.has_live) {
+            self.blocks.extend(cells.into_iter().map(|cell| Block::new(cell, false)));
+            return;
+        }
         let at = self.blocks.iter().position(|block| block.live).unwrap_or(self.blocks.len());
         let mut live: Vec<Block> = self.blocks.extract_if(.., |block| block.live).collect();
         // Several thoughts become one, which is open when one of them was.
