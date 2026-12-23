@@ -87,14 +87,13 @@ fn cost_of(dollars: f64) -> String {
 /// The requests and tokens of the session, its subagents and its side chats for each model, the largest first.
 fn by_model(session: &Session) -> Vec<(String, usize, Usage)> {
     let mut models: Vec<(String, usize, Usage)> = Vec::new();
-    for (model, usage) in session::usages(session) {
+    for (model, usage, late) in session::usages(session) {
         let index = models.iter().position(|(name, ..)| *name == model).unwrap_or_else(|| {
             models.push((model, 0, Usage::default()));
             models.len() - 1
         });
         let (_, requests, sum) = &mut models[index];
-        // An entry with only a cost belongs to a request that is already counted.
-        *requests += usize::from(usage.total() > 0 || usage.cost == 0.0);
+        *requests += usize::from(!late);
         *sum += usage;
     }
     models.sort_by_key(|(.., usage)| Reverse(usage.total()));
@@ -175,5 +174,22 @@ fn name_of(message: &Message, messages: &[&Message], cwd: &Path) -> String {
         Message::Subagents { .. } => "answers of subagents".into(),
         Message::Summary { .. } => "the summary of earlier messages".into(),
         Message::Note { .. } | Message::Servers { .. } | Message::Interrupted => "a note of sai".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::Entry;
+
+    #[test]
+    fn a_late_cost_is_not_a_request_but_an_interrupted_one_is() {
+        let mut session = Session::new(Path::new("/"));
+        let answered = Usage { input: 427, output: 20, ..Usage::default() };
+        let only_cost = Usage { cost: 1.0, ..Usage::default() };
+        for (usage, late) in [(answered, false), (only_cost, false), (only_cost, true)] {
+            session.push(Entry::Usage { model: "m".into(), usage, late }).unwrap();
+        }
+        assert_eq!(by_model(&session), [("m".into(), 2, Usage { cost: 2.0, ..answered })]);
     }
 }

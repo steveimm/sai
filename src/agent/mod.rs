@@ -270,7 +270,7 @@ impl Agent {
     pub fn new(shared: Arc<Shared>, session: Session, system: System, choice: Option<Choice>, role: Role) -> Arc<Self> {
         let background = Background::new(session.folder());
         let cost = match &role {
-            Role::Main => Arc::new(Mutex::new(session::usages(&session).iter().map(|(_, usage)| usage.cost).sum())),
+            Role::Main => Arc::new(Mutex::new(session::usages(&session).iter().map(|(_, usage, _)| usage.cost).sum())),
             Role::Subagent(main) | Role::Side(main) => main.upgrade().map(|main| main.cost.clone()).unwrap_or_default(),
         };
         let agent = Self {
@@ -652,13 +652,13 @@ impl Agent {
             _ => None,
         });
         if let Some(model) = model.filter(|_| cost > 0.0) {
-            self.count(model, Usage { cost, ..Usage::default() });
+            self.count(model, Usage { cost, ..Usage::default() }, true);
         }
     }
 
-    fn count(&self, model: String, usage: Usage) {
+    fn count(&self, model: String, usage: Usage, late: bool) {
         *self.cost.lock().unwrap() += usage.cost;
-        self.push(Entry::Usage { model, usage });
+        self.push(Entry::Usage { model, usage, late });
     }
 
     /// One line for each background task and subagent that is still running.
@@ -965,7 +965,7 @@ impl Agent {
         let model = request.model.name();
         let store = |delta: Delta| {
             match &delta {
-                Delta::Usage(usage) => self.count(model.clone(), *usage),
+                Delta::Usage(usage) => self.count(model.clone(), *usage, false),
                 Delta::Limits(limits) => self.shared.set_limits(limits.clone()),
                 _ => {}
             }
