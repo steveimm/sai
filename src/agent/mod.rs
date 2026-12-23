@@ -362,9 +362,13 @@ impl Agent {
 
     pub fn set_choice(&self, choice: Choice) {
         let (model, level) = (choice.model.name(), choice.saved_level().to_string());
-        *self.choice.lock().unwrap() = Some(choice);
+        let new = choice.model.clone();
+        let old = self.choice.lock().unwrap().replace(choice);
         self.shared.asked.lock().unwrap().take();
-        self.window.store(u64::MAX, Ordering::Relaxed);
+        // Another level leaves the limit of the server as it is.
+        if old.is_none_or(|old| !Arc::ptr_eq(&old.model, &new)) {
+            self.window.store(u64::MAX, Ordering::Relaxed);
+        }
         let is_new = self.session().last_model() != Some((&model, &level));
         if is_new {
             self.push(Entry::Model { model, level });
@@ -1196,6 +1200,20 @@ mod tests {
         agent.push(Entry::Compaction { summary: "Hello.".into(), first_kept, tokens_before: 9 });
         assert_eq!([tell(), tell()], [true, false]);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_limit_that_a_server_has_named_stays_until_another_model_is_chosen() {
+        let (agent, ..) = agent("limit", System::default());
+        let models = "{ id = \"m\", context_window = 9, effort = [\"low\", \"high\"] }, { id = \"n\", context_window = 9 }";
+        agent.shared.set_config(toml::from_str(&format!("[providers.p]\nbase_url = \"http://a\"\nmodels = [{models}]")).unwrap());
+        let window_with = |name: &str, level: &str| {
+            agent.set_choice(Choice { model: agent.shared.find_model(name).unwrap(), level: level.into() });
+            agent.context().1
+        };
+        assert_eq!(window_with("p/m", "low"), 9);
+        agent.window.store(5, Ordering::Relaxed);
+        assert_eq!((window_with("p/m", "high"), window_with("p/n", "high")), (5, 9));
     }
 
     #[tokio::test]
