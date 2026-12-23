@@ -1253,6 +1253,7 @@ mod tests {
             id: format!("call-{index}"),
             name: "mcp__notes__add".into(),
             arguments: arguments.clone(),
+            extra_content: None,
             refusal: None,
         });
         let reasoning = Some(Reasoning { field: "reasoning".into(), text: "First\nthought\nidea 1".into() });

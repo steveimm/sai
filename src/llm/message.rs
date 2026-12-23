@@ -68,6 +68,9 @@ pub struct ToolCall {
     pub name: String,
     /// The model's own JSON text. Sending it back unchanged keeps the server's prompt cache valid.
     pub arguments: String,
+    /// What else came with the call, such as a signature of the reasoning, which Gemini wants back as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_content: Option<Value>,
     /// Why Claude Code did not accept the call. It has told the model already, and nobody makes the call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
@@ -479,7 +482,11 @@ fn assistant_wire(message: &Assistant, model: &Model) -> Value {
         let call = |call: &ToolCall| {
             // Chat templates parse the arguments, so invalid JSON would fail every later request.
             let arguments = if call.parsed().is_ok() { call.valid_json() } else { "{}".into() };
-            json!({ "id": call.id, "type": "function", "function": { "name": call.name, "arguments": arguments } })
+            let mut wire = json!({ "id": call.id, "type": "function", "function": { "name": call.name, "arguments": arguments } });
+            if let Some(extra) = call.extra_content.as_ref().filter(|_| message.model == model.name()) {
+                wire["extra_content"] = extra.clone();
+            }
+            wire
         };
         wire.insert("tool_calls".into(), message.tool_calls.iter().map(call).collect());
     }

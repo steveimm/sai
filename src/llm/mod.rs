@@ -234,6 +234,7 @@ struct PartialCall {
     id: String,
     name: String,
     arguments: String,
+    extra_content: Option<Value>,
 }
 
 /// Collects tool call deltas, matched by index and then by id.
@@ -275,6 +276,9 @@ impl Calls {
             call.name = name.into();
         }
         call.arguments.push_str(&arguments);
+        if !delta["extra_content"].is_null() {
+            call.extra_content = Some(delta["extra_content"].clone());
+        }
         at
     }
 
@@ -283,6 +287,7 @@ impl Calls {
             id: if call.id.is_empty() { format!("call_{}", new_id()) } else { call.id },
             name: call.name,
             arguments: call.arguments,
+            extra_content: call.extra_content,
             refusal: None,
         };
         self.0.into_iter().map(call).collect()

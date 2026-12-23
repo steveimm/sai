@@ -158,7 +158,7 @@ mod tests {
 
     /// A response that calls a tool, and the result.
     fn work(text: &str) -> [Entry; 2] {
-        let call = ToolCall { id: "a".into(), name: "bash".into(), arguments: "{}".into(), refusal: None };
+        let call = ToolCall { id: "a".into(), name: "bash".into(), arguments: "{}".into(), extra_content: None, refusal: None };
         let response = Assistant { text: text.into(), tool_calls: vec![call], ..Assistant::default() };
         [said(Message::Assistant(response)), said(Message::Tool(shell_result("a", "", Some(0), 1)))]
     }

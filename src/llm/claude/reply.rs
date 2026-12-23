@@ -185,6 +185,7 @@ impl Reply {
                     id: block["id"].as_str().unwrap_or_default().into(),
                     name,
                     arguments: String::new(),
+                    extra_content: None,
                     refusal: None,
                 });
             }

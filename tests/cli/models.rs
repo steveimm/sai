@@ -128,6 +128,29 @@ fn a_setting_that_cannot_be_sent_is_named() {
     assert!(sandbox.requests().is_empty());
 }
 
+#[test]
+fn what_comes_with_a_call_goes_back_to_the_same_model() {
+    let extra = json!({ "google": { "thought_signature": "SIG==" } });
+    let sent = extra.clone();
+    let sandbox = Sandbox::new("extra", move |number, _| {
+        let call = json!({ "index": 0, "id": "a", "function": { "name": "bash", "arguments": "{\"command\": " } });
+        let rest = json!({ "index": 0, "function": { "arguments": "\"true\"}" }, "extra_content": sent });
+        match number {
+            0 => Reply::Stream(vec![json!({ "tool_calls": [call] }), json!({ "tool_calls": [rest] })], "tool_calls"),
+            _ => text("Done."),
+        }
+    });
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    sandbox.write("home/config.toml", &config.replace("{ id = \"m\" }", "{ id = \"m\" }, { id = \"n\" }"));
+    sandbox.answer(&["-p", "Go"]);
+    sandbox.answer(&["-c", "-p", "Go on"]);
+    sandbox.answer(&["-m", "n", "-c", "-p", "Go on"]);
+
+    let requests = sandbox.requests();
+    let returned = |number: usize| &messages(&requests[number])[2]["tool_calls"][0]["extra_content"];
+    assert_eq!([returned(1), returned(2), returned(3)], [&extra, &extra, &Value::Null]);
+}
+
 }
 
 #[test]
