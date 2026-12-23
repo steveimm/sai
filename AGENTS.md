@@ -44,7 +44,7 @@ src/tui/transcript.rs  list of cells with scrolling, selection and the live resp
 src/tui/cell.rs        how each kind of cell looks
 src/tui/dialog.rs      dialog frame, list, pager, approval question
 src/tui/composer.rs    input box, complete.rs has its popup
-src/tui/markdown.rs    markdown, with stream.rs for unfinished text
+src/tui/markdown.rs    markdown, with markdown/stream.rs for unfinished text
 src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 ```
 
@@ -125,7 +125,7 @@ This applies to the interface, prompts, documentation, comments and commit messa
 ## Tests
 
 - Test real use and edge cases that broke or could break. Do not test that code does what it says line by line.
-- Unit tests are at the end of a file. `tests/cli.rs` runs the real program against a mock server and needs no model.
+- Unit tests are at the end of a file, or in a file of their own when there are many, as for `markdown`. `tests/cli.rs` runs the real program against a mock server and needs no model.
 - Check changes of the interface in a real terminal, for example with tmux, at a normal and a narrow size, on a dark and a light background.
 - Tests must not touch `~/.sai`, so set `SAI_HOME`. Unset `DISPLAY` and `WAYLAND_DISPLAY`, or a test replaces the user's clipboard.
 
@@ -138,9 +138,10 @@ This applies to the interface, prompts, documentation, comments and commit messa
 
 To release:
 
-1. Set the version in `Cargo.toml` and run `cargo check`, which updates `Cargo.lock`.
-2. Rename `Unreleased` in `CHANGELOG.md` to `[x.y.z] - YYYY-MM-DD` and add a new empty `Unreleased` above it.
-3. Commit as `chore: release x.y.z`, then tag it as `vx.y.z` and push the commit and the tag.
+1. Run the `ci` workflow by hand with `gh workflow run ci`. Unlike a push, it also tests macOS.
+2. Set the version in `Cargo.toml` and run `cargo check`, which updates `Cargo.lock`.
+3. Rename `Unreleased` in `CHANGELOG.md` to `[x.y.z] - YYYY-MM-DD` and add a new empty `Unreleased` above it.
+4. Commit as `chore: release x.y.z`, then tag it as `vx.y.z` and push the commit and the tag.
 
 The `release` workflow checks the tag, builds all targets and publishes them with the notes from the changelog.
 `install.sh` and `sai update` take the latest release from there.

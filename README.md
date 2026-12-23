@@ -18,6 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/steveimm/sai/main/install.sh | sh
 
 This downloads the latest release, checks its checksum and puts `sai` into `~/.local/bin`.
 Set `SAI_INSTALL_DIR` for another folder or `SAI_VERSION` for another version.
+The Linux builds need glibc 2.35 or later, which Ubuntu 22.04 and Debian 12 have.
 
 While the repository is private, use the GitHub CLI to get the script:
 
@@ -30,6 +31,8 @@ To build it yourself with [Rust](https://rustup.rs) 1.91 or later and a C compil
 ```bash
 cargo install --locked --git https://github.com/steveimm/sai
 ```
+
+For a private repository, git needs access to it. Run `gh auth setup-git` once.
 
 ### Update
 
@@ -100,6 +103,8 @@ sai -p "explain main.rs"   # print the answer and exit, also reads standard inpu
 sai -m local/other-model   # use another model
 ```
 
+`sai -p` reads standard input to its end. In a script without input, add `< /dev/null`.
+
 ### Keys
 
 | Key | Action |
@@ -122,6 +127,7 @@ sai -m local/other-model   # use another model
 | **ctrl+alt+↑**, **ctrl+alt+↓** | Go to the previous or next answer. |
 
 On macOS, **alt** is **option**.
+Pasting an image needs `wl-paste` or `xclip` on Linux and `pngpaste` on macOS.
 Selected text is copied when the mouse button is released. A double click selects a word and a triple click a line.
 Steering messages reach the model after its current tool calls, follow-ups once it is done.
 

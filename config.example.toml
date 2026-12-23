@@ -5,7 +5,7 @@ model = "local/Qwen/Qwen3.6-27B"
 # Thinking level to start with: off, minimal, low, medium, high, xhigh or max.
 thinking = "high"
 # More folders with skills, besides ~/.sai/skills, ~/.agents/skills, .sai/skills and .agents/skills.
-skills = ["~/Git/no-slop-101/skills"]
+skills = ["~/Git/my-skills"]
 
 [compaction]
 auto = true
@@ -15,7 +15,7 @@ keep_tokens = 20000
 # Replaces the built-in instructions for the summary.
 # prompt = "Summarize the conversation. Keep file paths, decisions and open tasks."
 
-# A server without a list of models. sai asks it which models it has.
+# A server without a list of models here. sai asks it which models it has.
 [providers.lmstudio]
 base_url = "http://localhost:1234/v1"
 
@@ -43,10 +43,15 @@ extra_body = { reasoning_effort = "$effort" }
 [providers.deepseek]
 base_url = "https://api.deepseek.com/v1"
 api_key_env = "DEEPSEEK_API_KEY"
+# The key itself, if you prefer it in this file.
+# api_key = "..."
+# headers = { "X-Title" = "sai" }
 
 [[providers.deepseek.models]]
 id = "deepseek-v4-pro"
 context_window = 1000000
+# Limit for one response. Left out, the server decides.
+# max_tokens = 16384
 # A map sends another value than the name of the level.
 thinking = { off = "disabled", high = "enabled" }
 # DeepSeek rejects past messages without reasoning_content while thinking is on.
@@ -59,6 +64,9 @@ command = "npx"
 args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
 # Only these tools. Leave it out for all of them.
 tools = ["read_text_file"]
+# Folder and extra environment variables of the server.
+# cwd = "~/Git/project"
+# env = { API_TOKEN = "${API_TOKEN}" }
 disabled = true
 
 # An MCP server over HTTP. ${NAME} is replaced by the environment variable.
