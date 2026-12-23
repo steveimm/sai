@@ -10,6 +10,7 @@ use ratatui::text::Line;
 use tokio::task::JoinHandle;
 
 use crate::agent::Agent;
+use crate::agent::prompt::as_typed;
 use crate::tui::app::{App, Focus, View, drive, take_rows, to_content, to_prompt, waiting_lines};
 use crate::tui::commands::{is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
@@ -231,7 +232,8 @@ impl App {
         self.focus = Focus::Side;
 
         if let Some(side) = self.panel.side.as_ref().filter(|_| !question.text.trim().is_empty()) {
-            self.remember(&question.text);
+            // Recalled as it is, a question such as `/new does what?` would run.
+            self.remember(&as_typed(&question.text));
             side.agent.submit(to_content(question));
             self.panel_transcript().into_iter().for_each(Transcript::follow);
         }
