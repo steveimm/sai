@@ -253,13 +253,18 @@ impl Composer {
 
     /// The draft as it would be sent.
     pub fn input(&self) -> Prompt {
-        self.draft.expand()
+        let mut input = self.draft.expand();
+        // A paste behind its label is a message, so its `!` may not run a command.
+        if input.text.starts_with('!') && !self.draft.text.starts_with('!') {
+            input.text.insert(0, ' ');
+        }
+        input
     }
 
     /// Empties the input box and keeps the draft in the history.
     pub fn take(&mut self) -> Prompt {
+        let input = self.input();
         let draft = std::mem::take(&mut self.draft);
-        let input = draft.expand();
         self.remember(draft);
         self.undo.clear();
         self.recalled = None;
@@ -1110,6 +1115,16 @@ mod tests {
             assert_eq!(shown(&mut composer), (" ›  ! a".into(), 4), "{key}");
             press(&mut composer, "end ctrl+y");
             assert_eq!(composer.text(), " ! a b", "{key}");
+        }
+
+        // Without a `!` in front, the label of a paste is a message, also when the paste starts with one.
+        let long = format!("!{}", "line\n".repeat(12));
+        for (text, keys) in [("!", "home backspace"), ("", "home delete"), ("a", "home delete")] {
+            let mut composer = with_commands(text);
+            composer.paste(&long);
+            assert_eq!(press(&mut composer, keys), Key::Handled);
+            assert_eq!(composer.draft.text, "[Pasted 12 lines]");
+            assert_eq!(composer.take().text, format!(" {long}"));
         }
     }
 
