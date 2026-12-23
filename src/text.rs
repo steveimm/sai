@@ -156,12 +156,16 @@ pub fn plain(text: &str) -> String {
 pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
+    let mut has_returned = false;
     while let Some(c) = chars.next() {
+        // What follows a carriage return replaces the line, as progress bars do. A line break or the end leaves it as it is.
+        if std::mem::replace(&mut has_returned, c == '\r') && !matches!(c, '\r' | '\n') {
+            out.truncate(out.rfind('\n').map_or(0, |index| index + 1));
+        }
         match c {
             '\u{1b}' => skip_escape(&mut chars),
-            '\r' if chars.peek() == Some(&'\n') => {}
-            // A lone carriage return redraws the line, as progress bars do.
-            '\r' => out.truncate(out.rfind('\n').map_or(0, |index| index + 1)),
+            // Bold text of man is a letter, a backspace and the letter again.
+            '\u{8}' if !out.ends_with('\n') => drop(out.pop()),
             '\t' | '\n' => out.push(c),
             c if c.is_control() => {}
             c => out.push(c),
@@ -211,6 +215,11 @@ mod tests {
         let output = "all:\r\n\t\u{1b}[1mcc\u{1b}[0m\n10%\r20%\r100%\n\u{1b}]0;title\u{7}done";
         assert_eq!(clean(output), "all:\n\tcc\n100%\ndone");
         assert_eq!(plain("\ta"), "    a");
+        // Only text after a carriage return replaces the line. Bold and underlined text of man has backspaces.
+        assert_eq!(clean("1%\r2%\r"), "2%");
+        assert_eq!(clean("a\r\r\nb\r\r\n"), "a\nb\n");
+        assert_eq!(clean("a\n50%\r\u{1b}[K"), "a\n");
+        assert_eq!(clean("N\u{8}NO\u{8}O _\u{8}x\n\u{8}"), "NO x\n");
     }
 
     #[test]
