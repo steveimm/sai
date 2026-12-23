@@ -23,12 +23,13 @@ use crate::agent::prompt;
 use crate::agent::subagent::{Status, Subagent};
 use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Shared};
 use crate::config::Config;
+use crate::llm::claude::{self, Limit};
 use crate::llm::message::{Part, text_of};
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, format_tokens, new_id, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::clipboard::{self, Pasted};
-use crate::tui::commands::{Dialog, Next, is_builtin, split_command};
+use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Answer, Item, Pager, Question, Reply, item_line};
 use crate::tui::draft::{Image, Prompt};
@@ -41,6 +42,7 @@ use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, accent, bold, dim, hint, hints, warning};
 use crate::tui::transcript::{Transcript, prompt_text};
+use crate::tui::usage;
 use crate::{Open, Options, start};
 
 const FRAME: Duration = Duration::from_millis(16);
@@ -121,6 +123,8 @@ pub enum Done {
     Setup(String, Found),
     /// Whether Claude Code can be used.
     ClaudeCode(Result<()>),
+    /// The limits of its plan are known.
+    Limits,
 }
 
 /// Work that needs the terminal.
@@ -413,10 +417,30 @@ impl App {
             let found = start::choose(&self.shared, &self.agent.session());
             if let Some((choice, warning)) = found {
                 self.agent.set_choice(choice);
+                self.show_limits();
                 warning.into_iter().for_each(|text| self.warn(text));
             }
         }
         self.settled.cancel();
+    }
+
+    /// Fills in the limits in the line below the input, which has them only with a model of Claude Code.
+    pub fn show_limits(&self) {
+        if self.agent.uses_claude_code() {
+            self.ask_limits();
+        }
+    }
+
+    /// Asks Claude Code how much of its plan is used up. Its requests bring that too.
+    pub fn ask_limits(&self) {
+        let (shared, done) = (self.shared.clone(), self.done.clone());
+        tokio::spawn(async move {
+            // Without an answer, only the numbers are missing.
+            if let Ok(limits) = claude::limits().await {
+                shared.set_limits(limits);
+                let _ = done.send(Done::Limits);
+            }
+        });
     }
 
     /// Continues with another config. The model stays the same one, as the new config describes it.
@@ -490,6 +514,7 @@ impl App {
             self.list_problem = start::no_model(&self.shared, &[]).to_string();
             self.warn(self.list_problem.clone());
         }
+        self.show_limits();
     }
 
     /// Shows the session as it is now. The views of subagents stay.
@@ -620,6 +645,13 @@ impl App {
             Done::Pasted(Err(error)) => self.notify(error),
             Done::Setup(id, found) => self.setup_answered(&id, found),
             Done::ClaudeCode(tried) => self.claude_code_answered(tried),
+            Done::Limits => {
+                if let Some(Dialog::Text { title, pager, .. }) = &mut self.dialog
+                    && title == USAGE
+                {
+                    pager.set_lines(usage::lines(&self.agent));
+                }
+            }
         }
     }
 
@@ -1423,7 +1455,8 @@ impl App {
         frame.buffer_mut().set_line(input.x + room - notice.width() as u16, y, &notice, room);
     }
 
-    /// Model, effort, folder, how full the context is and what the session has cost. Only the folder is cut, at its start, when there is not enough room.
+    /// The model and what it uses, and the folder, which is cut at its start or left out when there is not enough room.
+    /// In a narrow window, the end of the line is cut too.
     fn footer_facts(&self, room: usize) -> Line<'static> {
         let model = match self.agent.choice() {
             Some(Choice { model, level }) if model.config.effort.levels().len() > 1 => format!("{} {level}", model.label()),
@@ -1440,6 +1473,11 @@ impl App {
         let cost = *self.shared.cost.lock().unwrap();
         if cost > 0.0 {
             parts.push(vec![Span::styled(format_cost(cost), dim())]);
+        }
+        let limits = if self.agent.uses_claude_code() { self.shared.limits() } else { Vec::new() };
+        if !limits.is_empty() {
+            let limit = |limit: &Limit| vec![Span::styled(format!("{} ", limit.short), dim()), usage::percent(limit)];
+            parts.push(limits.iter().map(limit).collect::<Vec<_>>().join(&Span::raw(" ")));
         }
 
         let taken: usize = parts.iter().flatten().map(|span| span.width() + 3).sum();

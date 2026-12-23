@@ -70,6 +70,8 @@ pub enum Delta<'a> {
     Usage(Usage),
     /// Something that the user has to know, but that does not end the request.
     Notice(&'a str),
+    /// How much of the plan of Claude Code is used up.
+    Limits(Vec<claude::Limit>),
 }
 
 #[derive(Debug)]

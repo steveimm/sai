@@ -46,6 +46,7 @@ pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)
         web: Web::default(),
         files: Default::default(),
         cost: Mutex::default(),
+        limits: Mutex::default(),
         events: events.clone(),
         interactive: !options.print,
     };

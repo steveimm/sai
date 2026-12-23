@@ -93,7 +93,7 @@ impl Agent {
             }
             Delta::Retry { attempt, delay, error } => self.emit(Event::Retry { attempt, delay, error: error.into() }),
             // The next request of the conversation says it too.
-            Delta::Notice(_) | Delta::Tool { .. } | Delta::Usage(_) => {}
+            Delta::Notice(_) | Delta::Tool { .. } | Delta::Usage(_) | Delta::Limits(_) => {}
         };
         let message = self.complete(request, cancel, on).await?;
         let text = message.text.trim();

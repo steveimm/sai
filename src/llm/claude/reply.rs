@@ -272,6 +272,7 @@ mod tests {
             Delta::Usage(usage) => seen.push_str(&format!("[{} {} {}]", usage.input, usage.cached, usage.output)),
             Delta::Notice(_) => seen.push('!'),
             Delta::Retry { .. } => seen.push('↻'),
+            Delta::Limits(_) => {}
         };
         let mut waits = false;
         for event in events {
