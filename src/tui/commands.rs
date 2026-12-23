@@ -34,24 +34,34 @@ const MAX_TASKS: usize = 8;
 /// The classifier entry that means the model of the session.
 const SESSION_MODEL: &str = "";
 
-/// Name, description and whether an argument is required.
-const COMMANDS: [(&str, &str, bool); 15] = [
-    ("agents", "view subagents", false),
-    ("bg", "view and stop background tasks", false),
-    ("cd", "change the working directory", true),
-    ("compact", "summarize the conversation to free context", false),
-    ("copy", "copy the last answer", false),
-    ("help", "show keys and commands", false),
-    ("mcp", "show MCP servers", false),
-    ("model", "choose the model", false),
-    ("new", "start a new session", false),
-    ("permissions", "choose which tool calls need approval", false),
-    ("pin", "keep a message in view", false),
-    ("quit", "quit sai", false),
-    ("resume", "continue another session", false),
-    ("skills", "show skills", false),
-    ("thinking", "choose the thinking level", false),
+#[derive(Clone, Copy, PartialEq)]
+enum Argument {
+    None,
+    Optional,
+    Required,
+}
+
+/// Name, description and argument.
+const COMMANDS: [(&str, &str, Argument); 15] = [
+    ("agents", "view subagents", Argument::None),
+    ("bg", "view and stop background tasks", Argument::None),
+    ("cd", "change the working directory", Argument::Required),
+    ("compact", "summarize the conversation to free context", Argument::Optional),
+    ("copy", "copy the last answer", Argument::None),
+    ("help", "show keys and commands", Argument::None),
+    ("mcp", "show MCP servers", Argument::None),
+    ("model", "choose the model", Argument::Optional),
+    ("new", "start a new session", Argument::None),
+    ("permissions", "choose which tool calls need approval", Argument::Optional),
+    ("pin", "keep a message in view", Argument::None),
+    ("quit", "quit sai", Argument::None),
+    ("resume", "continue another session", Argument::Optional),
+    ("skills", "show skills", Argument::None),
+    ("thinking", "choose the thinking level", Argument::Optional),
 ];
+
+/// Other names of commands, which are not shown.
+const ALIASES: [(&str, &str); 2] = [("clear", "new"), ("exit", "quit")];
 
 pub enum Dialog {
     List { kind: Kind, title: &'static str, list: List },
@@ -93,7 +103,12 @@ fn ago(time: SystemTime) -> String {
 
 impl App {
     /// Runs a built-in command, if there is one with this name.
-    pub fn command(&mut self, name: &str, argument: &str) -> Option<Result<()>> {
+    pub fn command(&mut self, typed: &str, argument: &str) -> Option<Result<()>> {
+        let name = ALIASES.iter().find(|(alias, _)| *alias == typed).map_or(typed, |(_, name)| name);
+        let (.., accepted) = COMMANDS.iter().find(|(command, ..)| *command == name)?;
+        if *accepted == Argument::None && !argument.is_empty() {
+            return Some(Err(anyhow!("/{typed} takes no argument.")));
+        }
         match name {
             "agents" => self.open_agents(),
             "bg" => self.open_tasks(),
@@ -113,12 +128,11 @@ impl App {
             "model" if argument.is_empty() => self.open_models(),
             "model" => return Some(self.set_model(argument)),
             "new" => return Some(self.leave(Next::New)),
-            "permissions" => match Mode::ALL.into_iter().find(|mode| mode.name() == argument) {
-                Some(mode) => self.set_mode(mode),
-                None => self.open_permissions(),
-            },
+            "permissions" if argument.is_empty() => self.open_permissions(),
+            "permissions" => return Some(Mode::named(argument).map(|mode| self.set_mode(mode))),
             "pin" => self.open_pins(),
             "quit" => return Some(self.leave(Next::Quit)),
+            "resume" if !argument.is_empty() => return Some(self.resume(argument)),
             "resume" => return Some(self.check_idle().map(|()| self.open_sessions(false))),
             "skills" => {
                 let list = List::new(self.skill_items(), "There are no skills.").filterable();
@@ -254,6 +268,14 @@ impl App {
         self.open_list(Kind::Sessions { all }, "Resume a session", List::new(sessions.map(item).collect(), empty).filterable());
     }
 
+    fn resume(&mut self, id: &str) -> Result<()> {
+        let session = session::find(id)?;
+        if session.id == self.agent.id {
+            bail!("The session {id} is already open.");
+        }
+        self.leave(Next::Open(session.path))
+    }
+
     fn check_idle(&self) -> Result<()> {
         if self.agent.is_running() || !self.agent.queue().messages.is_empty() {
             bail!("The agent is working. Press esc to interrupt it first.");
@@ -324,17 +346,18 @@ impl App {
 
     /// Finds the skills of the working directory and completes them together with the commands.
     pub fn load_skills(&mut self) {
-        let is_command = |skill: &prompt::Skill| COMMANDS.iter().any(|(name, ..)| *name == skill.name);
+        let names: Vec<&str> = COMMANDS.iter().map(|(name, ..)| *name).chain(ALIASES.map(|(alias, _)| alias)).collect();
+        let is_command = |skill: &prompt::Skill| names.contains(&skill.name.as_str());
         let (skills, skipped) = prompt::skills(&self.shared.config, &self.agent.cwd());
         let (taken, skills): (Vec<_>, Vec<_>) = skills.into_iter().partition(is_command);
         self.skipped = skipped;
         self.skipped.extend(taken.into_iter().map(|skill| (skill.path, "Its name belongs to a command.".into())));
         self.skills = skills;
 
-        let builtin = COMMANDS.map(|(name, description, takes_argument)| Command {
+        let builtin = COMMANDS.map(|(name, description, argument)| Command {
             name: name.into(),
             description: description.into(),
-            takes_argument,
+            takes_argument: argument == Argument::Required,
         });
         let skills = self.skills.iter().map(|skill| Command {
             name: skill.name.clone(),

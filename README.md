@@ -134,6 +134,7 @@ Selected text is copied when the mouse button is released. A double click select
 Steering messages reach the model after its current tool calls, follow-ups once it is done.
 
 Type `@` to complete a file and `!` to run a command yourself. The model sees the command and its output with your next message.
+Put a space first to send a message that starts with `/` or `!`.
 
 ### Commands
 
@@ -141,14 +142,15 @@ Type `@` to complete a file and `!` to run a command yourself. The model sees th
 | --- | --- |
 | `/model`, `/thinking` | Choose the model or the thinking level. |
 | `/permissions` | Choose which tool calls need approval. |
-| `/new`, `/resume` | Start or continue a session. |
+| `/new`, `/resume` | Start or continue a session. `/clear` does the same as `/new`. |
 | `/cd <folder>` | Continue the session in another folder. |
 | `/compact [focus]` | Summarize the conversation to free context. |
 | `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
 | `/pin` | Keep a message in view on the right. |
 | `/copy` | Copy the last answer. |
 | `/mcp` | Show MCP servers and their state. |
-| `/help`, `/quit` | Show keys and commands, or quit. |
+| `/help` | Show keys and commands. |
+| `/quit` | Quit. Also `/exit`. |
 | `/skills` | Show the skills and why one was not loaded. |
 | `/<skill>` | Use a skill. |
 
