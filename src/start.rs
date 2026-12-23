@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -184,8 +184,18 @@ pub fn no_model(shared: &Shared, failed: &[String]) -> anyhow::Error {
     anyhow!("{}", [&[text], failed].concat().join("\n"))
 }
 
-pub fn current_dir() -> Result<std::path::PathBuf> {
-    std::env::current_dir().context("The current folder no longer exists")
+pub fn current_dir() -> Result<PathBuf> {
+    let path = std::env::current_dir().context("The current folder no longer exists")?;
+    check_folder(&path)?;
+    Ok(path)
+}
+
+/// Sessions, requests and updates of background tasks have the working directory as text.
+pub fn check_folder(path: &Path) -> Result<()> {
+    if path.to_str().is_none() {
+        bail!("Cannot work in {}. This path is not valid UTF-8, so rename the folder first.", display_path(path));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

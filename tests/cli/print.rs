@@ -99,3 +99,17 @@ fn an_empty_answer_is_not_replaced_by_an_earlier_one() {
     assert_eq!(sandbox.answer(&["-p", "Go"]), "Reported.");
     assert!(last(sandbox.requests().last().unwrap()).contains("status=\"incomplete\""));
 }
+
+/// macOS does not allow such names.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_folder_whose_path_is_not_text_is_refused_before_anything_is_sent() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let sandbox = Sandbox::new("latin", |_, _| text("Hello."));
+    let folder = sandbox.path("work").join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    std::fs::create_dir(&folder).unwrap();
+    let output = sandbox.command(&["-p", "Hello"]).current_dir(folder).output().unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("not valid UTF-8") && sandbox.requests().is_empty(), "{error}");
+}

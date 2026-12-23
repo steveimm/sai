@@ -445,6 +445,7 @@ impl App {
         self.check_unused()?;
         let (_, path) = unquote(argument);
         let path = resolve(path, &self.agent.cwd()).canonicalize().with_context(|| format!("Cannot open {path}"))?;
+        start::check_folder(&path)?;
         std::fs::read_dir(&path).with_context(|| format!("Cannot open {}", display_path(&path)))?;
         self.agent.change_dir(&path);
         self.enter_folder(true);
