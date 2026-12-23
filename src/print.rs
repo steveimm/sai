@@ -42,7 +42,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let agent = start::agent(&shared, session, Some(choice));
     agent.submit(vec![Part::text(prompt)]);
     let driver = tokio::spawn(agent.clone().drive());
-    let mut outcome = Outcome::Done;
+    let mut outcome = None;
     let mut hangup = signal(SignalKind::hangup())?;
     let mut terminate = signal(SignalKind::terminate())?;
     loop {
@@ -51,18 +51,19 @@ pub async fn run(options: Options) -> Result<ExitCode> {
                 Some((_, Event::Warning(text))) => eprintln!("sai: {text}"),
                 Some((_, Event::Retry { attempt, error, .. })) => eprintln!("sai: {error} Retry {attempt}."),
                 Some((id, Event::RunEnded { outcome: ended })) if id == agent.id => {
-                    outcome = ended;
                     // The answers of subagents start another run, unless this one failed.
-                    let is_done = matches!(outcome, Outcome::Done | Outcome::Cut);
-                    if !is_done || (agent.subagents.active().is_empty() && !agent.subagents.has_results()) {
+                    let is_done = matches!(ended, Outcome::Done | Outcome::Cut);
+                    outcome = Some(ended);
+                    if !is_done {
                         break;
                     }
                 }
+                Some((_, Event::Idle)) if outcome.is_some() => break,
                 Some(_) => {}
                 None => break,
             },
             _ = async { tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = hangup.recv() => {}, _ = terminate.recv() => {} } } => {
-                outcome = Outcome::Interrupted;
+                outcome = Some(Outcome::Interrupted);
                 break;
             }
         }
@@ -72,7 +73,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     driver.await?;
     shared.mcp.close().await;
 
-    match outcome {
+    match outcome.unwrap_or(Outcome::Interrupted) {
         Outcome::Done => {
             println!("{}", answer.context("The model gave no answer.")?);
             Ok(ExitCode::SUCCESS)

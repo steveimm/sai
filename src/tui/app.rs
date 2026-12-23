@@ -521,7 +521,7 @@ impl App {
                 self.alert("Approval needed");
             }
             Event::Warning(text) => view.transcript.push(Cell::Problem { text, severe: false }),
-            Event::Changed => {}
+            Event::Changed | Event::Idle => {}
         }
     }
 
