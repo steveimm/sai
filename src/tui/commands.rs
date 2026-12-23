@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Command as Process;
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -20,13 +19,12 @@ use crate::text::{
     count_tokens, display_path, format_duration, format_interval, format_tokens, head_str, plain, plural, resolve, single_line,
 };
 use crate::tui::app::{App, Focus, PIN_WIDTH, Request, View, to_prompt};
-use crate::tui::cell::{Cell, Icon};
+use crate::tui::cell::{Cell, Icon, status_icon};
 use crate::tui::complete::{Command, unquote};
-use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, title};
-use crate::tui::draft::Prompt;
+use crate::tui::dialog::{Item, LIST_ROWS, List, Pager, draw_frame, frame_rows, title};
 use crate::tui::history;
 use crate::tui::theme::{ALT, ANSWER_KEYS, bold, dim, hint, hints};
-use crate::tui::transcript::{Transcript, prompt_text, status_icon};
+use crate::tui::transcript::{Transcript, prompt_text};
 use crate::{prompt, start};
 
 const PAGER_ROWS: u16 = 24;
@@ -45,12 +43,13 @@ enum Argument {
 }
 
 /// Name, description and argument.
-const COMMANDS: [(&str, &str, Argument); 16] = [
+const COMMANDS: [(&str, &str, Argument); 17] = [
     ("agents", "view subagents", Argument::None),
     ("bg", "view and stop background tasks", Argument::None),
     ("cd", "change the working directory", Argument::Required),
     ("compact", "summarize the conversation to free context", Argument::Optional),
     ("copy", "copy the last answer", Argument::None),
+    ("fork", "continue in a copy of this session", Argument::None),
     ("help", "show keys and commands", Argument::None),
     ("mcp", "show MCP servers", Argument::None),
     ("model", "choose the model", Argument::Optional),
@@ -68,9 +67,23 @@ const COMMANDS: [(&str, &str, Argument); 16] = [
 const ALIASES: [(&str, &str); 2] = [("clear", "new"), ("exit", "quit")];
 
 pub enum Dialog {
-    List { kind: Kind, title: &'static str, list: List },
-    Text { title: String, pager: Pager, task: Option<String> },
-    Confirm { title: String, lines: Vec<Line<'static>>, then: Next },
+    List {
+        kind: Kind,
+        title: &'static str,
+        list: List,
+    },
+    /// `list` is the dialog it was opened from, and `task` the background task it shows.
+    Text {
+        title: String,
+        pager: Pager,
+        list: Option<Box<Dialog>>,
+        task: Option<String>,
+    },
+    Confirm {
+        title: String,
+        lines: Vec<Line<'static>>,
+        then: Next,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -98,6 +111,7 @@ pub fn is_builtin(text: &str) -> bool {
 /// What happens once the user accepts that background work ends.
 pub enum Next {
     New,
+    Fork,
     Open(PathBuf),
     Quit,
 }
@@ -139,6 +153,7 @@ impl App {
             "mcp" => self.open_list(Kind::Servers, "MCP servers", List::new(self.servers(), "No MCP servers are configured.")),
             "model" if argument.is_empty() => self.open_models(),
             "model" => return Some(self.set_model(argument)),
+            "fork" => return Some(self.leave(Next::Fork)),
             "new" => return Some(self.leave(Next::New)),
             "permissions" if argument.is_empty() => self.open_permissions(),
             "permissions" => return Some(Mode::named(argument).map(|mode| self.set_mode(mode))),
@@ -151,16 +166,7 @@ impl App {
                 let list = List::new(self.skill_items(), "There are no skills.").filterable();
                 self.open_list(Kind::Skills, "Skills", list);
             }
-            "thinking" if argument.is_empty() => {
-                let Some(Choice { model, level }) = self.agent.choice() else { return Some(Err(anyhow!("No model is selected."))) };
-                if model.config.thinking.levels().is_empty() {
-                    return Some(Err(anyhow!(
-                        "{} has no thinking levels. Add them to the config, such as thinking = [\"low\", \"high\"].",
-                        model.name()
-                    )));
-                }
-                self.open_list(Kind::Thinking, "Thinking", List::new(self.levels(), "").select(&level));
-            }
+            "thinking" if argument.is_empty() => return Some(self.open_thinking()),
             "thinking" => return Some(self.set_level(argument)),
             _ => return None,
         }
@@ -213,13 +219,29 @@ impl App {
         Ok(())
     }
 
+    /// The choice of a model that has thinking levels.
+    fn thinking_choice(&self) -> Result<Choice> {
+        let choice = self.agent.choice().context("No model is selected.")?;
+        if choice.model.config.thinking.levels().is_empty() {
+            let name = choice.model.name();
+            bail!("{name} has no thinking levels. Add them to the config, such as thinking = [\"low\", \"high\"].");
+        }
+        Ok(choice)
+    }
+
+    fn open_thinking(&mut self) -> Result<()> {
+        let level = self.thinking_choice()?.level;
+        self.open_list(Kind::Thinking, "Thinking", List::new(self.levels(), "").select(&level));
+        Ok(())
+    }
+
     fn levels(&self) -> Vec<Item> {
         let Some(Choice { model, level }) = self.agent.choice() else { return Vec::new() };
         model.config.thinking.levels().into_iter().map(|name| Item::new(name, name, "").current(name == level)).collect()
     }
 
     fn set_level(&mut self, level: &str) -> Result<()> {
-        let mut choice = self.agent.choice().context("No model is selected.")?;
+        let mut choice = self.thinking_choice()?;
         if !choice.model.config.thinking.levels().contains(&level) {
             bail!("{} has no thinking level {level}.", choice.model.name());
         }
@@ -232,14 +254,15 @@ impl App {
         Ok(())
     }
 
-    pub fn cycle_thinking(&mut self) {
-        let Some(choice) = self.agent.choice() else { return };
+    pub fn cycle_thinking(&mut self) -> Result<()> {
+        let choice = self.thinking_choice()?;
         let levels = choice.model.config.thinking.levels();
-        let index = levels.iter().position(|level| *level == choice.level).map_or(0, |index| (index + 1) % levels.len());
-        match levels.get(index) {
-            Some(level) if levels.len() > 1 => self.set_level(level).unwrap_or_else(|error| self.report(&error)),
-            _ => self.notify(format!("{} has one thinking level.", choice.model.name())),
+        if levels.len() == 1 {
+            self.notify(format!("{} has one thinking level.", choice.model.name()));
+            return Ok(());
         }
+        let index = levels.iter().position(|level| *level == choice.level).map_or(0, |index| (index + 1) % levels.len());
+        self.set_level(levels[index])
     }
 
     // Permissions.
@@ -307,13 +330,13 @@ impl App {
             self.check_idle()?;
         }
         let mut tasks = self.agent.task_labels();
-        tasks.extend(self.shells.iter().map(|shell| format!("command: {}", single_line(&shell.command))));
+        tasks.extend(self.shells.iter().map(|shell| format!("command: {}", shell.command)));
         if tasks.is_empty() {
             return self.proceed(next);
         }
         let what = plural(tasks.len(), "running task ends", "running tasks end");
         let more = tasks.len().saturating_sub(MAX_TASKS);
-        let mut lines: Vec<Line> = tasks.into_iter().take(MAX_TASKS).map(Line::raw).collect();
+        let mut lines: Vec<Line> = tasks.iter().take(MAX_TASKS).map(|task| Line::raw(single_line(task))).collect();
         if more > 0 {
             lines.push(Line::styled(format!("{more} more"), dim()));
         }
@@ -324,6 +347,11 @@ impl App {
     fn proceed(&mut self, next: Next) -> Result<()> {
         match next {
             Next::New => self.switch(Session::new(&self.agent.cwd())),
+            Next::Fork => {
+                let copy = self.agent.session().fork()?;
+                self.switch(start::resume(&copy, &self.agent.cwd())?);
+                self.notify("This is a copy. The original is in /resume.");
+            }
             Next::Open(path) => self.switch(start::resume(&path, &self.agent.cwd())?),
             Next::Quit => self.exit = Some(0),
         }
@@ -368,10 +396,8 @@ impl App {
 
     /// Finds the skills of the working directory and completes them together with the commands.
     pub fn load_skills(&mut self) {
-        let names: Vec<&str> = COMMANDS.iter().map(|(name, ..)| *name).chain(ALIASES.map(|(alias, _)| alias)).collect();
-        let is_command = |skill: &prompt::Skill| names.contains(&skill.name.as_str());
         let (skills, skipped) = prompt::skills(&self.shared.config, &self.agent.cwd());
-        let (taken, skills): (Vec<_>, Vec<_>) = skills.into_iter().partition(is_command);
+        let (taken, skills): (Vec<_>, Vec<_>) = skills.into_iter().partition(|skill| is_builtin(&format!("/{}", skill.name)));
         self.skipped = skipped;
         self.skipped.extend(taken.into_iter().map(|skill| (skill.path, "Only the model can use it. A command has the same name.".into())));
         self.skills = skills;
@@ -416,8 +442,8 @@ impl App {
         let name = vec![Span::styled("sai", bold()), Span::styled(format!(" {}", env!("CARGO_PKG_VERSION")), dim())];
         let mut lines = vec![name.into(), Line::styled(display_path(&cwd), dim())];
         lines.extend(facts.into_iter().map(|fact| Line::styled(fact, dim())));
-        let [key, action] = hint("/help", "show keys and commands");
-        lines.extend([Line::default(), vec![key, action].into()]);
+        lines.push(Line::default());
+        lines.extend([("/help", "show keys and commands"), ("ctrl+o", "show or hide the details of tool calls")].map(|hint| hints([hint])));
         lines
     }
 
@@ -451,6 +477,7 @@ impl App {
         };
         self.agent.rewind(index);
         self.load_transcript();
+        self.view(&self.agent.id.clone());
         self.enter_folder();
         self.composer.prepend(to_prompt(content));
         self.notify("Files stay as they are.");
@@ -474,6 +501,17 @@ impl App {
             Some(Item::new(index.to_string(), label, "").current(Some(index) == pinned))
         };
         session.visible().into_iter().rev().filter_map(item).collect()
+    }
+
+    /// Shows new messages and the pinned one while the list is open.
+    pub fn refresh_pins(&mut self) {
+        let items = match &self.dialog {
+            Some(Dialog::List { kind: Kind::Pins, .. }) => self.pins(),
+            _ => return,
+        };
+        if let Some(Dialog::List { list, .. }) = &mut self.dialog {
+            list.set_items(items);
+        }
     }
 
     /// Shows the message of a session entry in the pinned pane.
@@ -574,35 +612,33 @@ impl App {
     }
 
     fn task_details(&self, id: &str) -> Option<Vec<Line<'static>>> {
-        let field = |name: &str, value: String| Line::from(vec![Span::styled(format!("{name} "), dim()), Span::raw(plain(&value))]);
         let mut lines = Vec::new();
-        let (spec, error, output, log) = if let Some(job) = self.agent.background.jobs().into_iter().find(|job| job.id == id) {
+        let (spec, error, output, log) = if let Ok(job) = self.agent.background.job(id) {
             let view = job.view();
             let code = view.exit_code.map(|code| format!(", exit code {code}")).unwrap_or_default();
-            lines.push(field("Status", format!("{} {}{code}", view.status.name(), format_duration(view.elapsed))));
-            lines.push(field("Command", job.spec.command.clone()));
+            lines.extend(field("Status", &format!("{} {}{code}", view.status.name(), format_duration(view.elapsed))));
+            lines.extend(field("Command", &job.spec.command));
             (job.spec.clone(), view.error, view.output, view.log_path)
         } else {
-            let watcher = self.agent.background.watchers().into_iter().find(|watcher| watcher.id == id)?;
+            let watcher = self.agent.background.watcher(id)?;
             let view = watcher.view();
-            lines.push(field("Mode", format!("{} every {}", watcher.mode.name(), format_interval(watcher.interval))));
+            lines.extend(field("Mode", &format!("{} every {}", watcher.mode.name(), format_interval(watcher.interval))));
             if watcher.mode != WatchMode::Interval {
-                lines.push(field("Command", watcher.spec.command.clone()));
+                lines.extend(field("Command", &watcher.spec.command));
             }
             if let Some(time) = view.last_check {
                 let code = view.exit_code.map(|code| format!(", exit code {code}")).unwrap_or_default();
-                lines.push(field("Last check", format!("{}{code}", time.format("%-I:%M:%S %p"))));
+                lines.extend(field("Last check", &format!("{}{code}", time.format("%-I:%M:%S %p"))));
             }
             (watcher.spec.clone(), view.error, view.output, view.log_path)
         };
-        lines.extend(spec.instruction.map(|text| field("Instruction", text)));
-        lines.push(field("Folder", display_path(&spec.cwd)));
-        lines.push(field("Log", display_path(&log)));
-        lines.extend(error.map(|text| field("Error", text)));
-        let output = plain(&output);
+        lines.extend(spec.instruction.iter().flat_map(|text| field("Instruction", text)));
+        lines.extend(field("Folder", &display_path(&spec.cwd)));
+        lines.extend(field("Log", &display_path(&log)));
+        lines.extend(error.iter().flat_map(|text| field("Error", text)));
         if !output.trim().is_empty() {
             lines.push(Line::default());
-            lines.extend(output.trim_end().lines().map(|line| Line::raw(line.to_string())));
+            lines.extend(text_lines(output.trim_end()));
         }
         Some(lines)
     }
@@ -610,16 +646,19 @@ impl App {
     /// Stops a task for the user and tells the model, without starting a run.
     fn stop_task(&mut self, id: &str) {
         let background = self.agent.background.clone();
+        if !background.is_active(id) {
+            return;
+        }
         let agent = self.agent.clone();
         let label = self.tasks().into_iter().find(|item| item.id == id).map(|item| item.label).unwrap_or_default();
         let text = format!("The user stopped the background task {id}: {label}");
-        if let Some(job) = background.running_jobs().into_iter().find(|job| job.id == id) {
+        if let Ok(job) = background.job(id) {
             tokio::spawn(async move {
                 if background.stop_process(&job.id).await.is_ok() {
                     agent.note(Message::Note { text });
                 }
             });
-        } else if background.watchers().iter().any(|watcher| watcher.id == id) && background.delete_watcher(id).is_ok() {
+        } else if background.delete_watcher(id).is_ok() {
             agent.note(Message::Note { text });
         }
     }
@@ -644,7 +683,7 @@ impl App {
     fn server_details(&self, name: &str) -> Vec<Line<'static>> {
         let Some(server) = self.shared.mcp.servers().into_iter().find(|server| server.name == name) else { return Vec::new() };
         if let mcp::Status::Failed(error) = server.status {
-            return plain(&error).lines().map(|line| Line::raw(line.to_string())).collect();
+            return text_lines(&error);
         }
         let tool = |tool: &std::sync::Arc<mcp::Tool>| {
             let style = if tool.definition.is_some() { bold() } else { dim() };
@@ -694,7 +733,7 @@ impl App {
         lines.extend(COMMANDS.iter().map(|(name, description, _)| Line::from(hint(&format!("/{name}"), description).to_vec())));
         lines.push(Line::default());
         lines.push(Line::styled(format!("Config: {}", display_path(&Config::path())), dim()));
-        self.dialog = Some(Dialog::Text { title: "Help".into(), pager: Pager::new(lines), task: None });
+        self.dialog = Some(Dialog::Text { title: "Help".into(), pager: Pager::new(lines), list: None, task: None });
     }
 
     // Dialogs.
@@ -712,7 +751,11 @@ impl App {
                 }
                 KeyCode::Enter => {
                     let Some(item) = list.selected().cloned() else { return self.dialog = Some(dialog) };
-                    return self.choose(*kind, item).unwrap_or_else(|error| self.report(&error));
+                    self.choose(*kind, item).unwrap_or_else(|error| self.report(&error));
+                    if let Some(Dialog::Text { list, .. }) = &mut self.dialog {
+                        *list = Some(Box::new(dialog));
+                    }
+                    return;
                 }
                 KeyCode::Tab => {
                     if let Kind::Sessions { all } = *kind {
@@ -740,17 +783,8 @@ impl App {
                 }
                 _ => list.key(key),
             },
-            Dialog::Text { pager, task, .. } => match key.code {
-                KeyCode::Esc => {
-                    if let Some(task) = task {
-                        self.open_list(
-                            Kind::Tasks,
-                            "Background tasks",
-                            List::new(self.tasks(), "There are no background tasks.").select(task),
-                        );
-                    }
-                    return;
-                }
+            Dialog::Text { pager, list, task, .. } => match key.code {
+                KeyCode::Esc => return self.dialog = list.take().map(|list| *list),
                 _ if is_x => {
                     if let Some(task) = task {
                         self.stop_task(task);
@@ -794,20 +828,20 @@ impl App {
                 self.composer.paste(&format!("/{} ", item.id));
             }
             Kind::Skills => {
-                let lines = vec![Line::raw(plain(&item.detail))];
-                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), task: None });
+                let pager = Pager::new(text_lines(&item.detail));
+                self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, task: None });
             }
             Kind::Servers => {
                 let mut lines = self.server_details(&item.id);
                 if lines.is_empty() {
                     lines.push(Line::raw(item.detail));
                 }
-                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), task: None });
+                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, task: None });
             }
             Kind::Sessions { .. } => self.leave(Next::Open(item.id.into()))?,
             Kind::Tasks => {
                 let lines = self.task_details(&item.id).unwrap_or_default();
-                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), task: Some(item.id) });
+                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, task: Some(item.id) });
             }
             Kind::Thinking => self.set_level(&item.id)?,
         }
@@ -835,9 +869,10 @@ impl App {
                     list.set_items(self.models(&current));
                     list.empty = if self.is_listed { "No model is available." } else { "Asking the servers for their models." };
                 }
-                Kind::Pins => list.set_items(self.pins()),
                 Kind::Servers => list.set_items(self.servers()),
                 Kind::Tasks => list.set_items(self.tasks()),
+                // Updated with every new entry, because all messages of the session are in it.
+                Kind::Pins => {}
                 Kind::Classifier | Kind::Permissions | Kind::Rewind | Kind::Sessions { .. } | Kind::Skills | Kind::Thinking => {}
             },
             Dialog::Text { pager, task: Some(task), .. } => {
@@ -875,7 +910,7 @@ impl App {
                 let is_failed = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Failed)));
                 let is_active = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Running | Icon::Waiting)));
                 let mut keys = Vec::new();
-                if list.len() > 0 {
+                if list.count() > 0 {
                     keys.push(("↑/↓", "select"));
                 }
                 match kind {
@@ -901,24 +936,21 @@ impl App {
                 }
                 keys.push(("esc", if *kind == Kind::Classifier { "back" } else { "close" }));
                 let mut heading = title(name);
-                if list.len() > usize::from(list.rows()) {
-                    heading.push_span(Span::styled(format!(" · {}", list.len()), dim()));
+                if list.count() > LIST_ROWS {
+                    heading.push_span(Span::styled(format!(" · {}", list.count()), dim()));
                 }
                 draw_frame(frame, area, heading, vec![list.lines(width, height)], hints(keys));
             }
-            Dialog::Text { title: name, pager, task } => {
+            Dialog::Text { title: name, pager, list, task } => {
                 let body = pager.view(width, height);
                 let mut keys = Vec::new();
                 if pager.is_scrollable() {
                     keys.push(("↑/↓", "scroll"));
                 }
-                if let Some(task) = task {
-                    let background = &self.agent.background;
-                    if background.running_jobs().iter().any(|job| job.id == *task) || background.watchers().iter().any(|w| w.id == *task) {
-                        keys.push(("x", "stop"));
-                    }
+                if task.as_ref().is_some_and(|task| self.agent.background.is_active(task)) {
+                    keys.push(("x", "stop"));
                 }
-                keys.push(("esc", if task.is_some() { "back" } else { "close" }));
+                keys.push(("esc", if list.is_some() { "back" } else { "close" }));
                 draw_frame(frame, area, title(name), vec![body], hints(keys));
             }
             Dialog::Confirm { title: name, lines, .. } => {
@@ -926,36 +958,19 @@ impl App {
             }
         }
     }
-
-    /// Opens the draft in the user's editor.
-    pub fn edit_draft(&mut self) -> Result<()> {
-        let editor = ["VISUAL", "EDITOR"].iter().find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()));
-        let editor = editor.unwrap_or_else(|| "vi".into());
-        let prompt = self.composer.input();
-        let text = edit(&editor, &prompt.text)?.trim_end().to_string();
-        self.composer.set(Prompt { text, images: prompt.images });
-        self.focus = Focus::Input;
-        Ok(())
-    }
 }
 
-/// Lets a program change a text in a private temporary file.
-fn edit(editor: &str, text: &str) -> Result<String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let path = std::env::temp_dir().join(format!("sai-{}.md", crate::text::new_id()));
-    let mut file =
-        std::fs::File::options().write(true).create_new(true).mode(0o600).open(&path).context("Cannot create a temporary file")?;
-    file.write_all(text.as_bytes())?;
-    drop(file);
-    // The variable can contain arguments, as in `code --wait`.
-    let status = Process::new("sh").args(["-c", &format!("{editor} \"$1\""), "sh"]).arg(&path).status();
-    let edited = std::fs::read_to_string(&path);
-    let _ = std::fs::remove_file(&path);
-    if !status.with_context(|| format!("Cannot start {editor}"))?.success() {
-        bail!("{editor} failed, so the input is unchanged.");
+fn text_lines(text: &str) -> Vec<Line<'static>> {
+    plain(text).lines().map(|line| Line::raw(line.to_string())).collect()
+}
+
+/// A named value in the details of a task.
+fn field(name: &str, value: &str) -> Vec<Line<'static>> {
+    let mut lines = text_lines(value);
+    if let Some(first) = lines.first_mut() {
+        first.spans.insert(0, Span::styled(format!("{name} "), dim()));
     }
-    edited.context("Cannot read the edited text")
+    lines
 }
 
 /// Author and text of messages that can be pinned.

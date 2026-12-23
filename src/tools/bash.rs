@@ -45,6 +45,7 @@ pub async fn run(args: Value, context: &Context) -> Result<Output> {
         label: args.description,
         instruction: Some("The user moved this command to the background. Check its result and continue the original task.".into()),
         timeout: time_limit(args.timeout),
+        by_user: false,
     };
     let job = context.agent.background.start(spec, false)?;
     if watch(&job, context).await == Ending::Moved {
@@ -118,18 +119,21 @@ fn last_output(view: &JobView) -> (String, bool) {
     let kept = tail_lines(&all, MAX_LINES, MAX_BYTES);
     let mut text = all[all.len() - kept..].join("\n");
     let end = tail_str(&text, MAX_BYTES);
-    let truncated = kept < all.len() || end.len() < text.len() || view.output_cut;
+    let is_line_cut = end.len() < text.len();
+    let truncated = kept < all.len() || is_line_cut || view.output_cut;
     text = end.to_string();
     if truncated {
         let log = if view.log_cut { "Start of the output" } else { "Full output" };
-        text.push_str(&format!("\n\n[Only the last {kept} of {} lines are shown. {log}: {}]", view.lines, view.log_path.display()));
+        let shown = if is_line_cut { "50 KB".into() } else { format!("{kept} of {} lines", view.lines) };
+        text.push_str(&format!("\n\n[Only the last {shown} are shown. {log}: {}]", view.log_path.display()));
     }
     (text, truncated)
 }
 
 /// Runs a command that the user typed after `!`.
 pub async fn shell(command: &str, context: &Context) -> Result<(String, Option<i32>)> {
-    let spec = CommandSpec { command: command.into(), cwd: context.cwd.clone(), label: None, instruction: None, timeout: None };
+    let spec =
+        CommandSpec { command: command.into(), cwd: context.cwd.clone(), label: None, instruction: None, timeout: None, by_user: true };
     let job = context.agent.background.start(spec, false)?;
     if watch(&job, context).await == Ending::Moved {
         return Ok((format!("Moved to the background as {}.", job.id), Some(0)));
@@ -137,5 +141,8 @@ pub async fn shell(command: &str, context: &Context) -> Result<(String, Option<i
     let view = job.view();
     let (text, truncated) = last_output(&view);
     context.agent.background.forget(&job, truncated);
+    if let Some(error) = view.error {
+        bail!(error);
+    }
     Ok((text, view.exit_code))
 }

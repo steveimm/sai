@@ -16,13 +16,20 @@ Every message is saved at once, so a session also continues after a crash.
 
 A continued session keeps its folder, model and thinking level.
 It can be open in only one window at a time.
-Background tasks and subagents end when you leave a session, and `/new`, `/resume` and `/quit` ask first.
+Background tasks and subagents end when you leave a session, and `/new`, `/fork`, `/resume` and `/quit` ask first.
 
 ## Go back
 
 `/rewind`, or **esc** twice with an empty input, lists your earlier messages.
 Choose one to continue before it, with its text in the input.
 Files stay as they are, so use git to restore them.
+
+## Fork
+
+`/fork` copies the session and continues in the copy, for example to try something else without losing this conversation.
+The original is in `/resume`, where a copy has "Fork:" in front of its title.
+Both use the same files of your project.
+To start the copy from an earlier point, use `/rewind` after `/fork`.
 
 ## Change the folder
 

@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -10,9 +10,9 @@ use ratatui::text::{Line, Span};
 use unicode_segmentation::GraphemeCursor;
 
 use crate::tui::complete::{self, Command, FileIndex, Folders, Popup, Source};
-use crate::tui::draft::{Draft, Image, Prompt, TAB, TextRow, clean, pasted_image};
+use crate::tui::draft::{Draft, Image, Prompt, TAB, TextRow, clean_paste, pasted_image};
 use crate::tui::row;
-use crate::tui::theme::{bold, dim, theme};
+use crate::tui::theme::{accent, bold, dim, theme};
 
 pub const HISTORY_LIMIT: usize = 100;
 const UNDO_LIMIT: usize = 100;
@@ -86,7 +86,7 @@ impl Composer {
         self.history.clear();
         self.recalled = None;
         for entry in history {
-            self.remember(Draft::plain(clean(&entry)));
+            self.remember(Draft::plain(clean_paste(&entry)));
         }
     }
 
@@ -110,7 +110,8 @@ impl Composer {
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Key {
-        if key.kind == KeyEventKind::Release {
+        // Shortcuts of the system or the terminal, which some terminals also report.
+        if key.modifiers.intersects(KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META) {
             return Key::Ignored;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -184,7 +185,11 @@ impl Composer {
     }
 
     pub fn paste(&mut self, text: &str) {
-        let text = clean(text);
+        let mut text = clean_paste(text);
+        // Pasted text is a message. Only a typed `!` runs a command.
+        if self.cursor == 0 && text.starts_with('!') {
+            text.insert(0, ' ');
+        }
         if let Some(image) = pasted_image(&text, self.files.cwd()) {
             return self.attach(image);
         }
@@ -445,35 +450,35 @@ impl Composer {
         open
     }
 
-    pub fn tick(&mut self) -> bool {
-        let files = self.files.poll() && self.update_files();
-        self.poll_folders() || files
+    pub fn tick(&mut self) {
+        if self.files.poll() {
+            self.update_files();
+        }
+        self.poll_folders();
     }
 
-    fn update_files(&mut self) -> bool {
-        let Some(popup) = self.popup.as_mut().filter(|popup| matches!(popup.source, Source::Files)) else { return false };
+    fn update_files(&mut self) {
+        let Some(popup) = self.popup.as_mut().filter(|popup| matches!(popup.source, Source::Files)) else { return };
         let query = self.draft.text[popup.range.start..self.cursor].trim_start_matches(['@', '"']);
         popup.replace_items(self.files.search(query));
-        true
     }
 
-    fn poll_folders(&mut self) -> bool {
-        let Some(pending) = &self.folders else { return false };
+    fn poll_folders(&mut self) {
+        let Some(pending) = &self.folders else { return };
         let found = pending.try_recv();
         if matches!(found, Err(TryRecvError::Empty)) {
-            return false;
+            return;
         }
         self.folders = None;
-        let (Ok((requested, folders)), Some(range)) = (found, self.folder_argument()) else { return false };
+        let (Ok((requested, folders)), Some(range)) = (found, self.folder_argument()) else { return };
         let argument = &self.draft.text[range.start..self.cursor];
         let unchanged = argument == requested;
-        let Some(items) = folders.search(argument) else { return false };
+        let Some(items) = folders.search(argument) else { return };
         let single = items.len() == 1;
         self.popup = Some(Popup::new(Source::Folders(folders), range, items));
         if unchanged && single {
             self.accept(false);
         }
-        true
     }
 
     /// The path after `/cd ` when the cursor is in it.
@@ -634,7 +639,8 @@ impl Composer {
             None => {}
         }
 
-        buffer.set_stringn(area.x, body.y, "› ", area.width.into(), if focused { bold() } else { dim() });
+        let (marker, style) = if self.draft.text.starts_with('!') { ("! ", accent().patch(bold())) } else { ("› ", bold()) };
+        buffer.set_stringn(area.x, body.y, marker, area.width.into(), if focused { style } else { dim() });
         let left = area.x + GUTTER.min(area.width - 1);
         let room = (area.right() - left).min(self.room as u16);
         if self.is_empty() {
@@ -680,7 +686,6 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     use super::*;
-    use crate::tui::theme::accent;
 
     fn press(composer: &mut Composer, keys: &str) -> Key {
         let mut result = Key::Ignored;
@@ -787,6 +792,7 @@ mod tests {
         assert_eq!(composer.text(), "test --allcargo ");
         press(&mut composer, "ctrl+7 ctrl+- ctrl+_");
         assert_eq!(composer.text(), "cargo test --");
+        assert_eq!(composer.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::SUPER)), Key::Ignored);
     }
 
     #[test]
@@ -839,6 +845,10 @@ mod tests {
 
         composer.paste("\u{1b}[31mred\u{1b}[0m\ta\rb\u{7}");
         assert_eq!(composer.text(), "red\ta\nb");
+        composer.take();
+        composer.paste(&format!("!{long}"));
+        composer.paste("!");
+        assert_eq!(composer.text(), format!(" !{expanded}!"));
     }
 
     #[test]
@@ -880,15 +890,18 @@ mod tests {
     #[test]
     fn pasted_image_path_attaches_the_image() {
         let root = folder("image");
-        fs::write(root.join("my shot.PNG"), "data").unwrap();
+        // The type comes from the content, because images from the web often have the wrong extension.
+        fs::write(root.join("my shot.PNG"), b"\xff\xd8\xff").unwrap();
+        fs::write(root.join("notes.png"), "text").unwrap();
         let mut composer = Composer::new();
         composer.set_cwd(root.clone());
         composer.paste(&format!("'{}'", root.join("my shot.PNG").display()));
         composer.paste("my\\ shot.PNG ");
         composer.paste("missing.png");
+        composer.paste("notes.png");
         let input = composer.take();
-        assert_eq!(input.text, "[Image 1][Image 2]missing.png");
-        assert_eq!(input.images[1], image("ZGF0YQ=="));
+        assert_eq!(input.text, "[Image 1][Image 2]missing.pngnotes.png");
+        assert_eq!(input.images[1], Image { mime: "image/jpeg".into(), data: "/9j/".into() });
         fs::remove_dir_all(root).unwrap();
     }
 
