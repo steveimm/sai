@@ -25,12 +25,13 @@ use crate::session::Session;
 use crate::subagent::{Status, Subagent};
 use crate::text::{count_tokens, display_path, format_duration, format_tokens, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
-use crate::tui::clipboard;
-use crate::tui::commands::{Dialog, Next};
+use crate::tui::clipboard::{self, Pasted};
+use crate::tui::commands::{Dialog, Next, is_builtin};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Answer, Item, Question, Reply, item_line};
 use crate::tui::draft::{Image, Prompt};
 use crate::tui::highlight;
+use crate::tui::history;
 use crate::tui::row::{self, truncate};
 use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, accent, bold, dim, hint, hints, warning};
@@ -42,6 +43,8 @@ const ANIMATION: Duration = Duration::from_millis(100);
 const NOTICE: Duration = Duration::from_secs(4);
 /// How long the second press of a key counts.
 const TWICE: Duration = Duration::from_secs(2);
+/// Without input for this long, the user may be elsewhere.
+const AWAY: Duration = Duration::from_secs(20);
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const WHEEL_ROWS: isize = 3;
 const QUEUE_ROWS: usize = 3;
@@ -92,12 +95,13 @@ pub struct Shell {
 pub enum Done {
     Models(Vec<String>),
     Servers,
-    Image(Option<Image>),
+    Pasted(Result<Pasted, &'static str>),
 }
 
 /// Work that needs the terminal.
 pub enum Request {
     Write(String),
+    Title(String),
     Edit,
     Suspend,
 }
@@ -144,7 +148,9 @@ pub struct App {
     notice: Option<(Line<'static>, Instant)>,
     /// A key that does something when it is pressed again.
     pressed: Option<(Twice, Instant)>,
-    terminal_focused: bool,
+    /// Not known until the focus changes. Some terminals never report it.
+    terminal_focused: Option<bool>,
+    last_input: Instant,
     dragging: Option<(u16, u16)>,
     drag_on_pin: bool,
     pin_close: Rect,
@@ -189,6 +195,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         for request in std::mem::take(&mut app.requests) {
             match request {
                 Request::Write(sequence) => terminal.write(&sequence)?,
+                Request::Title(title) => terminal.set_title(title)?,
                 // The reader thread would take the keys that the other program should get.
                 Request::Edit => {
                     drop(input);
@@ -210,7 +217,11 @@ pub async fn run(options: Options) -> Result<ExitCode> {
             dirty = true;
         }
         if dirty && drawn.is_none_or(|drawn| drawn.elapsed() >= FRAME) {
-            terminal.draw(|frame| app.draw(frame))?;
+            // The signal for a closed terminal can come after the first failed frame.
+            if terminal.draw(|frame| app.draw(frame)).is_err() {
+                app.exit = Some(LOST);
+                break;
+            }
             drawn = Some(Instant::now());
             dirty = false;
         }
@@ -242,6 +253,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
 
     drop(input);
     drop(terminal);
+    app.remember(&app.composer.input().text);
     let code = app.exit.unwrap_or_default();
     if app.agent.session().is_saved() && code != LOST {
         println!("To resume this session:\nsai --resume {}", app.agent.id);
@@ -298,7 +310,7 @@ impl App {
             earlier: Vec::new(),
             hidden: HashSet::new(),
             pin: None,
-            composer: Composer::new(Vec::new()),
+            composer: Composer::new(),
             skills: Vec::new(),
             skipped: Vec::new(),
             dialog: None,
@@ -309,7 +321,8 @@ impl App {
             started: Instant::now(),
             notice: None,
             pressed: None,
-            terminal_focused: true,
+            terminal_focused: None,
+            last_input: Instant::now(),
             dragging: None,
             drag_on_pin: false,
             pin_close: Rect::default(),
@@ -359,8 +372,7 @@ impl App {
         self.focus = Focus::Input;
 
         let draft = self.composer.input();
-        let prompts = self.agent.session().prompts();
-        self.composer = Composer::new(prompts);
+        self.composer = Composer::new();
         self.composer.set(draft);
         self.enter_folder();
     }
@@ -407,8 +419,12 @@ impl App {
     pub fn copy(&mut self, text: &str) {
         match clipboard::copy(text) {
             Ok(sequence) => {
+                let count = plural(text.chars().count(), "character", "characters");
+                self.notify(match sequence {
+                    Some(_) => format!("Asked the terminal to copy {count}. Some ignore this."),
+                    None => format!("Copied {count}."),
+                });
                 self.requests.extend(sequence.map(Request::Write));
-                self.notify(format!("Copied {}.", plural(text.chars().count(), "character", "characters")));
             }
             Err(error) => self.notify(error),
         }
@@ -466,8 +482,9 @@ impl App {
                     }
                 }
             }
-            Done::Image(Some(image)) => self.composer.attach(image),
-            Done::Image(None) => self.notify(format!("No image found on the clipboard. Pasting one needs {}.", clipboard::IMAGE_TOOLS)),
+            Done::Pasted(Ok(Pasted::Image(image))) => self.composer.attach(image),
+            Done::Pasted(Ok(Pasted::Text(text))) => self.paste(&text),
+            Done::Pasted(Err(error)) => self.notify(error),
         }
     }
 
@@ -552,33 +569,41 @@ impl App {
         true
     }
 
-    /// Tells the user through the terminal when its window is not in front.
+    /// Tells the user through the terminal when its window is not in front. Terminals without notifications ring the bell.
     fn alert(&mut self, text: &str) {
-        if !self.terminal_focused {
-            self.requests.push(Request::Write(format!("\x1b]9;sai: {text}\x07")));
+        let is_present = self.terminal_focused.unwrap_or_else(|| self.last_input.elapsed() < AWAY);
+        if !is_present {
+            self.requests.push(Request::Write(format!("\x1b]9;sai: {text}\x07\x07")));
         }
     }
 
     // Input.
 
     fn input(&mut self, event: Input) {
+        if matches!(event, Input::Key(_) | Input::Paste(_) | Input::Mouse(_)) {
+            self.last_input = Instant::now();
+        }
         match event {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
-            Input::Paste(text) => match &mut self.dialog {
-                Some(Dialog::List { list, .. }) => list.type_filter(&single_line(&text)),
-                Some(_) => {}
-                None => {
-                    self.focus = Focus::Input;
-                    self.composer.paste(&text);
-                    if let Some(question) = self.question() {
-                        question.typed();
-                    }
-                }
-            },
+            Input::Paste(text) => self.paste(&text),
             Input::Mouse(mouse) => self.mouse(mouse),
-            Input::FocusGained => self.terminal_focused = true,
-            Input::FocusLost => self.terminal_focused = false,
+            Input::FocusGained => self.terminal_focused = Some(true),
+            Input::FocusLost => self.terminal_focused = Some(false),
             _ => {}
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        match &mut self.dialog {
+            Some(Dialog::List { list, .. }) => list.type_filter(&single_line(text)),
+            Some(_) => {}
+            None => {
+                self.focus = Focus::Input;
+                self.composer.paste(text);
+                if let Some(question) = self.question() {
+                    question.typed();
+                }
+            }
         }
     }
 
@@ -594,14 +619,15 @@ impl App {
         }
     }
 
-    fn key(&mut self, key: KeyEvent) {
+    fn key(&mut self, pressed: KeyEvent) {
+        let key = plain_key(pressed);
         let ctrl = |c| key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c);
-        let pressed = self.pressed.take().map(|(twice, _)| twice);
+        let again = self.pressed.take().map(|(twice, _)| twice);
         if ctrl('z') {
             return self.requests.push(Request::Suspend);
         }
         if ctrl('c') {
-            return self.cancel_key(pressed == Some(Twice::Quit));
+            return self.cancel_key(again == Some(Twice::Quit));
         }
         if let Some(question) = self.question() {
             return match question.key(key) {
@@ -619,7 +645,7 @@ impl App {
         self.focus = Focus::Input;
         if key.code == KeyCode::Esc {
             let is_used = self.escape() || !self.composer.is_empty() || self.prompts().is_empty();
-            match pressed {
+            match again {
                 _ if is_used => {}
                 Some(Twice::Back) => self.open_rewind().unwrap_or_else(|error| self.report(&error)),
                 _ => self.pressed = Some((Twice::Back, Instant::now())),
@@ -635,7 +661,7 @@ impl App {
         }
         match self.composer.key(key) {
             Key::Submit => self.submit(),
-            Key::Ignored if key.code == KeyCode::Down => self.focus_below(),
+            Key::Ignored if pressed.code == KeyCode::Down => self.focus_below(),
             _ => {}
         }
     }
@@ -658,13 +684,26 @@ impl App {
             }
             return;
         }
-        if self.dialog.take().is_some() || self.composer.clear() || self.interrupt() {
+        if self.dialog.take().is_some() || self.clear_input() || self.interrupt() {
             return;
         }
         if again {
             self.exit = Some(0);
         } else {
             self.pressed = Some((Twice::Quit, Instant::now()));
+        }
+    }
+
+    fn clear_input(&mut self) -> bool {
+        let draft = self.composer.take().text;
+        self.remember(&draft);
+        !draft.is_empty()
+    }
+
+    /// Keeps what was typed for later sessions. Built-in commands would only be in the way there.
+    fn remember(&self, text: &str) {
+        if !is_builtin(text) {
+            history::add(&self.agent.cwd(), text);
         }
     }
 
@@ -707,14 +746,13 @@ impl App {
     }
 
     fn scroll_key(&mut self, key: KeyEvent) -> bool {
-        let both = key.modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::ALT);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let transcript = self.current();
         match key.code {
             KeyCode::PageUp => transcript.scroll(-transcript.page()),
             KeyCode::PageDown => transcript.scroll(transcript.page()),
-            KeyCode::Up if both => transcript.jump(false),
-            KeyCode::Down if both => transcript.jump(true),
+            KeyCode::Up if ctrl => transcript.jump(false),
+            KeyCode::Down if ctrl => transcript.jump(true),
             KeyCode::Home if ctrl => transcript.scroll_to_start(),
             KeyCode::End if ctrl => transcript.follow(),
             _ => return false,
@@ -743,7 +781,7 @@ impl App {
             KeyCode::Char('g') if ctrl => self.requests.push(Request::Edit),
             KeyCode::Char('v') if ctrl => {
                 let done = self.done.clone();
-                tokio::task::spawn_blocking(move || done.send(Done::Image(clipboard::image())));
+                tokio::task::spawn_blocking(move || done.send(Done::Pasted(clipboard::paste())));
             }
             _ => return false,
         }
@@ -852,6 +890,7 @@ impl App {
 
     fn submit(&mut self) {
         let draft = self.composer.take();
+        self.remember(&draft.text);
         // A space in front of `/` or `!` makes a message of it.
         let text = draft.text.trim_end();
         if let Some(command) = text.strip_prefix('!').map(str::trim).filter(|command| !command.is_empty()) {
@@ -1144,16 +1183,15 @@ impl App {
         let rows = usize::from(area.height);
         let first = selected.map_or(0, |index| (index + 1).saturating_sub(rows));
         for (y, (index, item)) in (area.y..area.bottom()).zip(items.iter().enumerate().skip(first)) {
-            let mut line = item_line(item, selected == Some(index));
+            let mut keys = Line::default();
             if selected == Some(index) {
-                let mut keys = vec![("enter", "view")];
-                if self.agent.subagents.active().iter().any(|child| child.id() == item.id) {
-                    keys.push(("x", "stop"));
-                }
-                line.push_span(Span::raw("  "));
-                line.spans.extend(hints(keys).spans);
+                let is_active = self.agent.subagents.active().iter().any(|child| child.id() == item.id);
+                keys = hints([("enter", "view")].into_iter().chain(is_active.then_some(("x", "stop"))));
+                keys.spans.insert(0, Span::raw("  "));
             }
-            frame.buffer_mut().set_line(area.x, y, &truncate(&line, area.width.into()), area.width);
+            let mut line = item_line(item, selected == Some(index), usize::from(area.width).saturating_sub(keys.width()));
+            line.spans.extend(keys.spans);
+            frame.buffer_mut().set_line(area.x, y, &line, area.width);
         }
     }
 
@@ -1215,6 +1253,17 @@ impl App {
         }
         Line::from(parts.join(&Span::styled(" · ", dim())))
     }
+}
+
+/// The keys of the shell for ↑, ↓ and backspace mean the same everywhere.
+fn plain_key(key: KeyEvent) -> KeyEvent {
+    let code = match key.code {
+        KeyCode::Char('p') => KeyCode::Up,
+        KeyCode::Char('n') => KeyCode::Down,
+        KeyCode::Char('h') => KeyCode::Backspace,
+        _ => return key,
+    };
+    if key.modifiers == KeyModifiers::CONTROL { KeyEvent { code, modifiers: KeyModifiers::NONE, ..key } } else { key }
 }
 
 /// Puts messages back into the form that the input box edits.
