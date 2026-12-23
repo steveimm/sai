@@ -84,7 +84,7 @@ const COMMANDS: [(&str, &str, Argument); 21] = [
     ("resume", "continue another session", Argument::Optional("[id or name]")),
     ("skills", "show skills", Argument::None),
     ("tree", "go back to a message or another branch", Argument::None),
-    ("usage", "show the context and the tokens used", Argument::None),
+    ("usage", "show the context, tokens, cost and limits", Argument::None),
 ];
 
 /// Other names of commands, which are not shown.
@@ -206,7 +206,8 @@ impl App {
             "usage" => {
                 let pager = Pager::new(usage::lines(&self.agent));
                 self.dialog = Some(Dialog::Text { title: USAGE.into(), pager, list: None, task: None });
-                if self.agent.uses_claude_code() || self.agent.has_used_claude_code() {
+                let has_limits = !self.shared.limits().is_empty();
+                if has_limits || self.agent.uses_claude_code() || self.agent.has_used_claude_code() {
                     self.ask_limits();
                 }
             }
@@ -458,7 +459,7 @@ impl App {
         self.use_config(Config::load()?);
         self.agent.enter(&self.agent.cwd());
         self.enter_folder(true);
-        self.notify("Reloaded the config, skills and MCP servers.");
+        self.notify("Reloaded the config, AGENTS.md, skills and MCP servers.");
         Ok(())
     }
 
