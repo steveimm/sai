@@ -18,7 +18,7 @@ use crate::process::background::{Status, WatchMode};
 use crate::session::{self, Entry, Session};
 use crate::start;
 use crate::text::{
-    count_tokens, display_path, format_duration, format_interval, format_tokens, head_str, plain, plural, resolve, single_line,
+    count_tokens, display_path, first_names, format_duration, format_interval, format_tokens, head_str, plain, plural, resolve, single_line,
 };
 use crate::tui::app::{App, Focus, Request, View, to_prompt};
 use crate::tui::cell::{Cell, Icon, status_icon};
@@ -518,22 +518,24 @@ impl App {
     fn header(&self, files: &[(PathBuf, String)]) -> Vec<Line<'static>> {
         let cwd = self.agent.cwd();
         let mut facts: Vec<String> = files.iter().map(|(path, _)| display_path(path)).collect();
-        if !self.skills.is_empty() {
-            facts.push(plural(self.skills.len(), "skill", "skills"));
+        let skills: Vec<String> = self.skills.iter().map(|skill| skill.name.clone()).collect();
+        if !skills.is_empty() {
+            facts.push(format!("Skills: {}", first_names(&skills)));
         }
         if !self.skipped.is_empty() {
             facts.push(format!("{} not loaded · /skills", plural(self.skipped.len(), "skill", "skills")));
         }
         let is_usable = |server: &mcp::ServerInfo| !matches!(server.status, mcp::Status::Failed(_) | mcp::Status::Disabled);
-        let servers = self.shared.mcp.servers().iter().filter(|server| is_usable(server)).count();
-        if servers > 0 {
-            facts.push(plural(servers, "MCP server", "MCP servers"));
+        let servers: Vec<String> = self.shared.mcp.servers().into_iter().filter(is_usable).map(|server| server.name).collect();
+        if !servers.is_empty() {
+            facts.push(format!("MCP servers: {}", first_names(&servers)));
         }
         let version = Line::styled(concat!("v", env!("CARGO_PKG_VERSION")), bold());
-        let mut lines =
-            vec![version, Line::styled(display_path(&cwd), dim()), hints([("/help", "show keys and commands")]), Line::default()];
-        lines.extend(facts.into_iter().map(|fact| Line::styled(fact, dim())));
-        lines.push(hints([("ctrl+o", "show or hide the details of tool calls")]));
+        let mut lines = vec![version, Line::styled(display_path(&cwd), dim()), hints([("/help", "show keys and commands")])];
+        if !facts.is_empty() {
+            lines.push(Line::default());
+        }
+        lines.extend(facts.into_iter().map(|fact| Line::styled(single_line(&fact), dim())));
         lines
     }
 

@@ -32,12 +32,9 @@ use crate::mcp::Mcp;
 use crate::process::background::Background;
 use crate::session::{Entry, Session};
 use crate::start;
-use crate::text::{format_duration, millis, new_id, tokens};
+use crate::text::{first_names, format_duration, millis, new_id, tokens};
 use crate::tools;
 use crate::tools::web::Web;
-
-/// Models that an error names.
-const MAX_NAMES: usize = 10;
 
 /// What all agents of a running sai share.
 pub struct Shared {
@@ -81,12 +78,10 @@ impl Shared {
     /// Says that there is no such model and which ones there are.
     pub fn unknown_model(&self, name: &str) -> String {
         let names: Vec<String> = self.models.read().unwrap().iter().map(|model| model.name()).collect();
-        let listed = names[..names.len().min(MAX_NAMES)].join(", ");
-        match names.len().saturating_sub(MAX_NAMES) {
-            _ if names.is_empty() => format!("The model {name} is not available."),
-            0 => format!("There is no model named {name}. Available: {listed}."),
-            more => format!("There is no model named {name}. Available: {listed} and {more} more."),
+        if names.is_empty() {
+            return format!("The model {name} is not available.");
         }
+        format!("There is no model named {name}. Available: {}.", first_names(&names))
     }
 }
 

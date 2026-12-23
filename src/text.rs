@@ -5,6 +5,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use regex::Regex;
 
+/// The most names that `first_names` shows.
+const MAX_NAMES: usize = 10;
+
 /// The longest prefix of at most `limit` bytes that ends on a character boundary.
 pub fn head_str(text: &str, limit: usize) -> &str {
     &text[..text.floor_char_boundary(limit)]
@@ -74,6 +77,15 @@ pub fn count_tokens(count: u64) -> String {
 
 pub fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// Names for a sentence. Of many, only the first ones.
+pub fn first_names(names: &[String]) -> String {
+    let listed = names[..names.len().min(MAX_NAMES)].join(", ");
+    match names.len().saturating_sub(MAX_NAMES) {
+        0 => listed,
+        more => format!("{listed} and {more} more"),
+    }
 }
 
 pub fn home() -> PathBuf {
