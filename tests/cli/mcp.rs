@@ -115,11 +115,15 @@ fn a_failed_mcp_server_is_named_with_its_last_words() {
     let sandbox = Sandbox::new("mcp-failed", |_, _| text("Hello."));
     sandbox.write(
         "home/mcp.json",
-        r#"{ "mcpServers": { "demo": { "command": "sh", "args": ["-c", "sleep 0.3; echo No token. >&2; exit 3"] } } }"#,
+        r#"{ "mcpServers": {
+            "demo": { "command": "sh", "args": ["-c", "sleep 0.3; echo No token. >&2; exit 3"] },
+            "web": { "url": "localhost:1/mcp?key=secret" }
+        } }"#,
     );
     // It fails after the answer has come.
     let output = sandbox.sai(&["-p", "Hello"]);
     assert_eq!((output.status.code(), output.stdout.as_slice()), (Some(0), b"Hello.\n".as_slice()));
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.starts_with("sai: The MCP server demo in ~/mcp.json is not available. It ended at start.\nNo token.\nLog: "), "{error}");
+    assert!(error.contains("The MCP server web in ~/mcp.json is not available. Its url must start with http:// or https://.\n"), "{error}");
 }

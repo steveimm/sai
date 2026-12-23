@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::http::has_scheme;
 use crate::llm::message::Usage;
 use crate::text::{env_var, expand_env, home, resolve};
 
@@ -289,7 +290,7 @@ impl Config {
                 if has_access || !provider.base_url.is_empty() {
                     bail!("{name} is Claude Code, which uses its own account. Remove base_url, api_key, api_key_env and headers.");
                 }
-            } else if !["http://", "https://"].iter().any(|scheme| provider.base_url.starts_with(scheme)) {
+            } else if !has_scheme(&provider.base_url) {
                 bail!("The base_url of {name} must start with http:// or https://.");
             }
             for model in &provider.models {

@@ -22,7 +22,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{create_private_dir, sai_dir};
-use crate::http::{EventLines, client, describe, error_text, event_bytes, header};
+use crate::http::{EventLines, client, describe, error_text, event_bytes, has_scheme, header};
 use crate::llm::message::{MAX_IMAGE_BYTES, Part, image_mime, text_of};
 use crate::mcp::files::{Definition, Settings};
 use crate::process::exec::Group;
@@ -538,7 +538,13 @@ impl Connection {
                     result => result.map(|()| connection),
                 }
             }
-            (None, Some(url)) => Self::http(&expand_env(url)?, &expand_values(&settings.headers)?).await,
+            (None, Some(url)) => {
+                let url = expand_env(url)?;
+                if !has_scheme(&url) {
+                    bail!("Its url must start with http:// or https://.");
+                }
+                Self::http(&url, &expand_values(&settings.headers)?).await
+            }
             (None, None) => bail!("It has neither a command nor a url."),
         }
     }

@@ -23,6 +23,11 @@ pub fn header<'a>(response: &'a reqwest::Response, name: &str) -> Option<&'a str
     response.headers().get(name)?.to_str().ok()
 }
 
+/// Whether an address has the scheme of a web server. Without one, `localhost:8000` would be read as the scheme `localhost`.
+pub fn has_scheme(address: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| address.starts_with(scheme))
+}
+
 /// The error with its causes, because reqwest's own text leaves out why a connection failed.
 /// Names only the server, because the rest of an address can have a key.
 pub fn describe(error: &reqwest::Error) -> String {
