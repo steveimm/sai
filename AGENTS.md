@@ -17,7 +17,7 @@ This file holds the rules and the reasons behind the structure. Read it before y
 
 ```text
 src/main.rs            command line, chooses between interface, print mode and update
-src/start.rs           what both modes need to start: shared state, session, model
+src/start.rs           what both modes need to start: shared state, session, model, a watch for panics
 src/print.rs           sai -p
 src/update.rs          sai update, runs the embedded install.sh
 
@@ -85,6 +85,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - `Agent::drive` is the only place where runs of the main agent start. Everything else changes the queue and wakes it.
 - The side chat is an agent too, with a session of its own. It reads the conversation of the main agent and never changes it.
 - `Shared` holds what all agents have in common. It never holds the state of one agent.
+- A panic in any thread ends sai, see `start::watch_panics`. tokio only ends the task, and everything that waits for it would wait forever.
 - The interface builds each transcript from session entries, live or loaded, with the same code.
   Text that streams in is shown in live cells, which the finished entry replaces.
 

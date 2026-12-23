@@ -60,6 +60,8 @@ const QUEUE_ROWS: usize = 3;
 const AGENT_ROWS: usize = 6;
 /// Ends the process with the code of a lost terminal.
 const LOST: u8 = 129;
+/// Ends it with the code of a panic.
+const CRASHED: u8 = 101;
 
 /// What a transcript belongs to and what its agent is doing.
 pub struct View {
@@ -267,6 +269,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
             Some(done) = finished.recv() => app.work_done(done),
             _ = hangup.recv() => app.exit = Some(LOST),
             _ = terminate.recv() => app.exit = Some(143),
+            () = start::panicked() => app.exit = Some(CRASHED),
             _ = tokio::time::sleep(wait) => continue,
         }
         dirty = true;

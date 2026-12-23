@@ -105,6 +105,10 @@ impl Terminal {
 
     /// Draws one frame. The terminal shows it at once, so no half-drawn state is visible.
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> io::Result<()> {
+        // After a panic in a task, the shell has its screen back.
+        if !ACTIVE.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         queue!(self.inner.backend_mut(), BeginSynchronizedUpdate)?;
         self.inner.draw(render)?;
         queue!(self.inner.backend_mut(), EndSynchronizedUpdate)?;
