@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::{Config, create_private_dir, sai_dir};
 
@@ -16,18 +16,30 @@ const GUIDES: [(&str, &str); 9] = [
     ("tools.md", include_str!("../docs/tools.md")),
     ("scripts.md", include_str!("../docs/scripts.md")),
 ];
-const OTHERS: [(&str, &str); 2] =
-    [("config.example.toml", include_str!("../docs/config.example.toml")), ("CHANGELOG.md", include_str!("../CHANGELOG.md"))];
+const OTHERS: [(&str, &str); 3] = [
+    ("config.example.toml", include_str!("../docs/config.example.toml")),
+    ("CHANGELOG.md", include_str!("../CHANGELOG.md")),
+    ("skills/coding/SKILL.md", include_str!("../docs/skills/coding/SKILL.md")),
+];
 
-/// Puts the documentation where the agent can read it. Files of this version are left alone.
+fn folder() -> PathBuf {
+    sai_dir().join("docs")
+}
+
+/// The skills that ship with sai.
+pub fn skills() -> PathBuf {
+    folder().join("skills")
+}
+
+/// Puts the documentation and the skills where the agent can read them. Files of this version are left alone.
 pub fn install() -> Result<()> {
-    write(&sai_dir().join("docs"))
+    write(&folder())
 }
 
 fn write(folder: &Path) -> Result<()> {
-    create_private_dir(folder)?;
     for (name, text) in GUIDES.into_iter().chain(OTHERS) {
         let path = folder.join(name);
+        create_private_dir(path.parent().unwrap_or(folder))?;
         if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
             fs::write(path, text)?;
         }
@@ -45,7 +57,7 @@ pub fn section() -> String {
          When the user asks about sai or wants to change its setup, read the files that fit before you answer or change anything.\n{}\n\
          - config.example.toml: Every option of config.toml. CHANGELOG.md: What each version changed.",
         env!("CARGO_PKG_VERSION"),
-        sai_dir().join("docs").display(),
+        folder().display(),
         Config::path().display(),
         sai_dir().join("mcp.json").display(),
         GUIDES.map(guide).join("\n")

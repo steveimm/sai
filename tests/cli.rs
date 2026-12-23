@@ -361,12 +361,21 @@ fn the_nearest_skill_with_a_name_is_used() {
     let system = messages(&requests[0])[0]["content"].as_str().unwrap();
     let found: Vec<&str> = system.lines().filter_map(|line| line.split_once("): From ")).map(|(_, folder)| folder).collect();
     assert_eq!(found, ["work/.agents/skills", "home/skills", "work/src/.sai/skills"]);
+    assert!(system.contains("\n- coding (") && !system.contains("# Algorithm Design"), "{system}");
     let prompt = last(&requests[0]);
     assert!(prompt.starts_with("Follow this skill.") && prompt.contains("work/.agents/skills/both"), "{prompt}");
     assert!(prompt.ends_with("Text\n</skill>\n\nGreet Ann.\n\nAnd Bob."), "{prompt}");
 
     sandbox.answer(&["-p", " /both stays text"]);
     assert_eq!(last(&sandbox.requests()[1]), "/both stays text");
+
+    // It comes with sai, until the user has one with this name.
+    sandbox.answer(&["-p", "/coding Sort it."]);
+    assert!(last(&sandbox.requests()[2]).contains("# Algorithm Design"));
+    std::fs::create_dir_all(sandbox.path("home/skills/coding")).unwrap();
+    sandbox.write("home/skills/coding/SKILL.md", "---\ndescription: Mine\n---\nTabs only.");
+    sandbox.answer(&["-p", "/coding Sort it."]);
+    assert!(last(&sandbox.requests()[3]).contains("Tabs only."));
 }
 
 #[test]
