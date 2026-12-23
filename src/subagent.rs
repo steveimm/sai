@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{Agent, Event, Outcome};
+use crate::agent::{Agent, Event, Outcome, Role};
 use crate::message::{Message, Part, SubagentResult, ToolStatus};
 use crate::prompt;
 use crate::session::{Entry, Session};
@@ -143,7 +143,7 @@ pub fn start(parent: &Arc<Agent>, title: String, task: String) -> Result<Arc<Sub
     let cwd = parent.cwd();
     let session = Session::child(&cwd, &parent.session().folder(), &title);
     let system = prompt::system(&parent.shared.config, &cwd, true);
-    let agent = Agent::new(parent.shared.clone(), session, system, Some(choice), Some(Arc::downgrade(parent)));
+    let agent = Agent::new(parent.shared.clone(), session, system, Some(choice), Role::Subagent(Arc::downgrade(parent)));
     agent.submit(vec![Part::text(task)]);
 
     let state = Mutex::new(Progress { status: Status::Queued, started: None, duration: None, stopped: false });

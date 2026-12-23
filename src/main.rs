@@ -15,6 +15,7 @@ mod permissions;
 mod print;
 mod prompt;
 mod session;
+mod side;
 mod start;
 mod subagent;
 mod text;

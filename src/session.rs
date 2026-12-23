@@ -16,6 +16,8 @@ use crate::text::{head_str, new_id, single_line};
 
 const VERSION: u32 = 1;
 const FILE: &str = "session.jsonl";
+/// The start of the names of side chats, which are not subagents.
+const SIDE: &str = "side-";
 const META: &str = "meta.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,7 +28,7 @@ pub enum Entry {
         id: String,
         cwd: PathBuf,
         created: DateTime<Local>,
-        /// Set for subagents.
+        /// Set for subagents and side chats.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -124,6 +126,13 @@ impl Session {
         let id = new_id();
         let path = folder.join(format!("{id}.jsonl"));
         Self::create(id, cwd, path, Local::now(), Some(title.into()))
+    }
+
+    /// A side chat, kept in the folder of the session that it is about.
+    pub fn side(cwd: &Path, folder: &Path) -> Self {
+        let id = new_id();
+        let path = folder.join(format!("{SIDE}{id}.jsonl"));
+        Self::create(id, cwd, path, Local::now(), Some("Side chat".into()))
     }
 
     fn create(id: String, cwd: &Path, path: PathBuf, created: DateTime<Local>, title: Option<String>) -> Self {
@@ -362,8 +371,11 @@ pub fn list(cwd: Option<&Path>) -> Vec<Info> {
 /// The transcripts of a session's subagents, oldest first.
 pub fn subagents(folder: &Path) -> Vec<PathBuf> {
     let files = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
-    let mut files: Vec<PathBuf> =
-        files.filter(|path| path.extension().is_some_and(|ext| ext == "jsonl") && !path.ends_with(FILE)).collect();
+    let is_subagent = |path: &PathBuf| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.ends_with(".jsonl") && name != FILE && !name.starts_with(SIDE)
+    };
+    let mut files: Vec<PathBuf> = files.filter(is_subagent).collect();
     files.sort_by_key(|path| fs::metadata(path).and_then(|meta| meta.created().or_else(|_| meta.modified())).ok());
     files
 }

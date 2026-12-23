@@ -79,7 +79,7 @@ pub struct Transcript {
     expanded: bool,
     /// The first row on screen. `None` follows the end.
     top: Option<Position>,
-    /// Never follows the end, as in the pinned pane.
+    /// Never follows the end, as for a pinned message.
     fixed: bool,
     area: Rect,
     /// The transcript row at each screen row of the last frame.

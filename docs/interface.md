@@ -51,7 +51,8 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/cd <folder>` | Continue the session in another folder. |
 | `/compact [focus]` | Summarize the conversation to free context. |
 | `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
-| `/pin` | Keep a message in view on the right, in windows of at least 90 columns. **x** in the same list removes it. |
+| `/btw [question]` | Ask a side question in the panel on the right, also while the agent works. |
+| `/pin` | Keep a message in view in the same panel. |
 | `/copy` | Copy the last answer. |
 | `/mcp` | Read the `mcp.json` files again and show the MCP servers with their state, see [mcp.md](mcp.md). |
 | `/skills` | Show the skills and why one was not loaded. |
@@ -85,6 +86,32 @@ Their results wait for your next message.
 - The line below the input shows the model, its effort, the folder, the tokens in the context window and its size, running background tasks, and the permission mode. The tokens are yellow from 85 percent.
 - Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls, and a click on the first or last row of a call or thought shows its details.
 - Changes of files and rejected calls always stay in view.
+
+## The panel on the right
+
+The panel shows the side chat of `/btw` or the message that you chose with `/pin`.
+When there are both, the side chat is in front.
+Drag the line on the left of the panel to change its width, which sai keeps for the next time.
+A click on the **x** in its corner closes the side chat or removes the pinned message.
+
+`/btw why this file?` asks a question about the conversation, and `/btw` alone opens the panel to type one or to go back to it.
+The agent goes on with its work, and nothing of the side chat enters the main conversation.
+The model of the session answers from what it knows and uses no tools.
+It sees the main conversation as it is when you ask, and what was said before in the side chat.
+A question that fails stays on screen, but later ones are sent without it.
+What you type in the panel is always a question, also when it starts with `/` or `!`.
+
+These keys work while the cursor is in the panel. A click on an input moves the cursor there.
+
+| Key | Action |
+| --- | --- |
+| **enter** | Ask. While an answer arrives, the question waits. |
+| **esc** | Interrupt the answer, or go back to the main input. The panel stays open. |
+| **ctrl+c** | Clear the input, then interrupt, then close the side chat. |
+| **ctrl+d** | Close the side chat when its input is empty. `/btw` shows it again. |
+| **pgup**, **pgdn**, **ctrl+o** | Same as in the main view. |
+
+In windows with less than 90 columns, the side chat takes the place of the conversation while the cursor is in it, and a pinned message is hidden.
 
 ## Copy and paste
 

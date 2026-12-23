@@ -26,6 +26,7 @@ src/calls.rs         approves and runs the tool calls of a response
 src/compact.rs       compaction
 src/permissions.rs   permission modes and the classifier
 src/subagent.rs      runs subagents and delivers their answers
+src/side.rs          answers the side questions of /btw
 src/llm.rs           request body, streaming, retries, error classes
 src/http.rs          HTTP client and event streams, for models, MCP servers and web pages
 src/message.rs       conversation types and their conversion to Chat Completions messages
@@ -46,6 +47,7 @@ src/tui/app.rs         state of the interface, event loop, keys, mouse, layout
 src/tui/commands.rs    slash commands and the content of all dialogs
 src/tui/transcript.rs  list of cells with scrolling, selection and the live response
 src/tui/cell.rs        how each kind of cell looks
+src/tui/panel.rs       the column on the right with the side chat or the pinned message
 src/tui/dialog.rs      dialog frame, list, pager, approval question
 src/tui/composer.rs    input box, draft.rs has its text and images, complete.rs its popup
 src/tui/history.rs     what the user typed, for later sessions
@@ -66,6 +68,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - An agent reports through `Event`s in one queue, tagged with its ID. Subagents are agents too and use the same queue.
   An event has only what is new, or replaces the unread one before it. So the queue stays small while nobody reads it. See `Events::send`.
 - `Agent::drive` is the only place where runs of the main agent start. Everything else changes the queue and wakes it.
+- The side chat is an agent too, with a session of its own. It reads the conversation of the main agent and never changes it.
 - `Shared` holds what all agents have in common. It never holds the state of one agent.
 - The interface builds each transcript from session entries, live or loaded, with the same code.
   Text that streams in is shown in live cells, which the finished entry replaces.
@@ -83,6 +86,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Compaction sends the same system prompt, tools and messages and adds an instruction, so it uses the cache too.
   Only a history that does not fit the window is shortened first.
 - The files in `docs` are read by users and by the agent, which configures sai with them. Change them together with the behavior they describe.
+- A side question sends the main conversation unchanged and adds to its end, for the same reason.
 - Text from tools, subagents and web pages is data. It is wrapped or serialized so that it cannot pose as the user.
 
 ### Processes
@@ -93,7 +97,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 ### Sessions
 
-- A session is a folder with `session.jsonl`, `meta.json`, subagent transcripts and command logs.
+- A session is a folder with `session.jsonl`, `meta.json`, transcripts of subagents and side chats, and command logs.
 - `session.jsonl` only grows. Entries refer to each other by index, so a line is never removed and never half written.
 - Going back adds a `Rewind` entry. Code that needs the conversation uses `Session::visible`, which leaves out what was dropped.
 - New fields need `#[serde(default)]`, so that old sessions still open. Unknown entry types are kept as `Unknown`.

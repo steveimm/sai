@@ -639,7 +639,9 @@ impl Composer {
             None => {}
         }
 
-        let (marker, style) = if self.draft.text.starts_with('!') { ("! ", accent().patch(bold())) } else { ("› ", bold()) };
+        // The side chat has no commands, so `!` is only text there.
+        let is_command = self.draft.text.starts_with('!') && !self.commands.is_empty();
+        let (marker, style) = if is_command { ("! ", accent().patch(bold())) } else { ("› ", bold()) };
         buffer.set_stringn(area.x, body.y, marker, area.width.into(), if focused { style } else { dim() });
         let left = area.x + GUTTER.min(area.width - 1);
         let room = (area.right() - left).min(self.room as u16);
@@ -663,6 +665,9 @@ impl Composer {
             if self.scroll < lowest {
                 buffer.set_span(mark, body.bottom() - 1, &Span::styled("↓", dim()), 1);
             }
+        }
+        if !focused {
+            buffer.set_style(body, dim());
         }
         if focused {
             let x = (left + self.cursor_column() as u16).min(area.right() - 1);

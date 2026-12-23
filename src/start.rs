@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 
-use crate::agent::{Agent, Choice, Shared};
+use crate::agent::{Agent, Choice, Role, Shared};
 use crate::config::{Config, Model, State, sai_dir};
 use crate::docs;
 use crate::events::Events;
@@ -142,7 +142,7 @@ pub fn agent(shared: &Arc<Shared>, mut session: Session, choice: Option<Choice>)
         let _ = session.push(Entry::Model { model: model.name(), level: level.clone() });
     }
     let system = prompt::system(&shared.config, &session.cwd, false);
-    Agent::new(shared.clone(), session, system, choice, None)
+    Agent::new(shared.clone(), session, system, choice, Role::Main)
 }
 
 /// What a config needs at least.
