@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -118,24 +119,27 @@ async fn classify(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, V
         return unclear("its arguments are too long.".into());
     }
 
-    // Built by the serializer, so text in the transcript cannot pose as another entry.
-    let input = json!({
-        "environment": environment(&agent.cwd()).await,
-        "transcript": transcript(agent, call),
-        "pending_call": { "tool": call.name, "arguments": pending },
-    });
-    let question = format!(
-        "{}\n\nDecide whether pending_call should be ALLOWED or BLOCKED.",
-        serde_json::to_string_pretty(&input).unwrap_or_default()
-    );
+    let ask = async {
+        // Built by the serializer, so text in the transcript cannot pose as another entry.
+        let input = json!({
+            "environment": environment(&agent.cwd()).await,
+            "transcript": transcript(agent, call),
+            "pending_call": { "tool": call.name, "arguments": pending },
+        });
+        let question = format!(
+            "{}\n\nDecide whether pending_call should be ALLOWED or BLOCKED.",
+            serde_json::to_string_pretty(&input).unwrap_or_default()
+        );
+        ask_model(agent, &model, &question, cancel).await
+    };
     let reply = tokio::select! {
-        reply = tokio::time::timeout(TIMEOUT, ask_model(agent, &model, &question, cancel)) => reply,
+        reply = tokio::time::timeout(TIMEOUT, ask) => reply,
         _ = cancel.cancelled() => return Check::Cancelled,
     };
     let text = match reply {
         Ok(Ok(text)) => text,
         Ok(Err(Failure::Aborted(_))) => return Check::Cancelled,
-        Ok(Err(failure)) => return unclear(clean(&failure.message())),
+        Ok(Err(failure)) => return unclear(short_reason(&failure.message())),
         Err(_) => return unclear("the classifier did not answer in time.".into()),
     };
 
@@ -144,7 +148,7 @@ async fn classify(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, V
     match verdict.as_ref().and_then(|verdict| verdict["shouldBlock"].as_bool()) {
         Some(false) => Check::Approved(Some("approved by classifier")),
         Some(true) => {
-            let reason = clean(verdict.as_ref().and_then(|verdict| verdict["reason"].as_str()).unwrap_or_default());
+            let reason = short_reason(verdict.as_ref().and_then(|verdict| verdict["reason"].as_str()).unwrap_or_default());
             let reason = if reason.is_empty() { "it may be unsafe.".into() } else { reason };
             Check::Ask("flagged by classifier, ", Some(format!("Auto mode flagged this call: {reason}")))
         }
@@ -187,14 +191,14 @@ async fn ask_model(agent: &Agent, model: &Arc<Model>, question: &str, cancel: &C
 }
 
 /// One short line without markup, since the reason comes from a model that read untrusted text.
-fn clean(reason: &str) -> String {
+fn short_reason(reason: &str) -> String {
     let text = single_line(reason).replace(['<', '>'], "");
     head_str(&text, 300).to_string()
 }
 
 async fn environment(cwd: &Path) -> Value {
     let git = async |args: &[&str]| {
-        let output = tokio::process::Command::new("git").arg("-C").arg(cwd).args(args).output().await.ok()?;
+        let output = Command::new("git").arg("-C").arg(cwd).args(args).kill_on_drop(true).output().await.ok()?;
         output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
     };
     let remotes = git(&["remote", "-v"]).await.unwrap_or_default();
