@@ -450,16 +450,27 @@ impl Session {
 
     /// The entry of the pinned message. A pin that was made on this branch goes before one from another branch.
     pub fn pinned(&self) -> Option<usize> {
-        let (parents, _) = self.tree();
+        let (parents, end) = self.tree();
+        // Whether a pin was made on the branch that ends with an entry: it follows what was the last entry of this branch then.
+        let is_on = |pin: usize, mut end: usize| {
+            while end > pin {
+                end = parents[end];
+            }
+            end == parents[pin]
+        };
         let visible = self.visible();
         let is_visible = |index: &usize| visible.binary_search_by_key(index, |(index, _)| *index).is_ok();
         let pins = visible.iter().filter_map(|(index, entry)| match entry {
-            Entry::Pin { entry } if is_visible(entry) => Some((is_visible(&parents[*index]), *index, *entry)),
+            Entry::Pin { entry } if is_visible(entry) => Some((is_on(*index, end), *index, *entry)),
             _ => None,
         });
 
-        let (_, index, pinned) = pins.max()?;
-        let is_removed = self.entries[index..].iter().any(|entry| matches!(entry, Entry::Unpin { entry } if *entry == pinned));
+        let (is_own, pin, pinned) = pins.max()?;
+
+        // Another branch only removes what it shows, and not the pin of this one.
+        let removes =
+            |(index, entry): (usize, &Entry)| matches!(entry, Entry::Unpin { entry } if *entry == pinned) && (!is_own || is_on(pin, index));
+        let is_removed = self.entries.iter().enumerate().skip(pin).any(removes);
         (!is_removed).then_some(pinned)
     }
 
@@ -673,6 +684,24 @@ mod tests {
         // A removed one does not come back at an earlier point.
         assert_eq!(then(&[Entry::Unpin { entry: 4 }, Entry::Branch { after: 1 }, Entry::Pin { entry: 1 }, prompt("f")]), Some(1));
         assert_eq!(then(&[Entry::Unpin { entry: 1 }, Entry::Branch { after: 1 }]), None);
+    }
+
+    #[test]
+    fn a_branch_keeps_its_pin_whatever_another_one_removes() {
+        let pinned = |entries: &[Entry]| {
+            let start = [prompt("a"), answer("b"), prompt("c"), answer("d")];
+            Session::of(start.into_iter().chain(entries.iter().cloned())).pinned()
+        };
+        let (pin, unpin) = (|entry| Entry::Pin { entry }, |entry| Entry::Unpin { entry });
+        let (leave, back) = (Entry::Branch { after: 2 }, Entry::Branch { after: 4 });
+
+        // The other branch shows the pin of this one, or has pinned the same message.
+        assert_eq!(pinned(&[pin(2), leave.clone(), prompt("e"), unpin(2)]), None);
+        assert_eq!(pinned(&[pin(2), leave.clone(), prompt("e"), unpin(2), back.clone()]), Some(2));
+        assert_eq!(pinned(&[pin(2), leave.clone(), prompt("e"), pin(2), unpin(2), back.clone()]), Some(2));
+        // Nothing was said yet on the other branch, so its pin follows an entry that this one has too.
+        assert_eq!(pinned(&[pin(4), leave.clone(), pin(1), unpin(1), prompt("e"), back.clone()]), Some(4));
+        assert_eq!(pinned(&[leave, pin(1), prompt("e"), back, unpin(1), Entry::Branch { after: 7 }]), Some(1));
     }
 
     #[test]
