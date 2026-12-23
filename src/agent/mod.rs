@@ -169,6 +169,13 @@ pub struct Choice {
     pub level: String,
 }
 
+impl Choice {
+    /// The level for the session file. Without levels to choose from, it is empty, so that it never counts as a choice.
+    pub fn saved_level(&self) -> &str {
+        if self.model.config.effort.levels().is_empty() { "" } else { &self.level }
+    }
+}
+
 pub struct Agent {
     pub id: String,
     pub shared: Arc<Shared>,
@@ -257,7 +264,7 @@ impl Agent {
         system + &model
     }
 
-    /// Continues the session in another directory. Subagents and background tasks stay where they are.
+    /// Continues the session in another directory. Background tasks stay where they are.
     pub fn change_dir(&self, cwd: &Path) {
         let old = std::mem::replace(
             &mut *self.place.write().unwrap(),
@@ -285,7 +292,7 @@ impl Agent {
     }
 
     pub fn set_choice(&self, choice: Choice) {
-        let (model, level) = (choice.model.name(), choice.level.clone());
+        let (model, level) = (choice.model.name(), choice.saved_level().to_string());
         *self.choice.lock().unwrap() = Some(choice);
         self.shared.asked.lock().unwrap().take();
         self.window.store(u64::MAX, Ordering::Relaxed);
@@ -493,6 +500,9 @@ impl Agent {
             }
         }
         self.stop_tasks().await;
+        if matches!(self.role, Role::Main) {
+            self.session().clean_up();
+        }
     }
 
     /// Ends all background work and records it, so that a resumed session does not wait for it.
@@ -503,11 +513,7 @@ impl Agent {
         // They add their output after the command has ended.
         let mut shells = std::mem::take(&mut *self.shells.lock().unwrap());
         while shells.join_next().await.is_some() {}
-        self.push_notes();
-        // Notices come in batches.
-        while self.background.has_updates() || self.subagents.has_results() {
-            self.push_all(self.take_notices());
-        }
+        self.push_waiting();
         if !lost.is_empty() {
             let text = format!("sai was closed. These background tasks ended with it:\n- {}", lost.join("\n- "));
             self.push(Entry::Message { message: Message::Note { text } });
@@ -522,15 +528,24 @@ impl Agent {
         let mut labels: Vec<String> = Vec::new();
         for job in self.background.running_jobs().iter().filter(|job| job.view().background) {
             let view = job.view();
-            labels.push(format!("process {} ({}): {}", job.id, format_duration(view.elapsed), job.label()));
+            labels.push(format!("{} ({}): {}", job.id, format_duration(view.elapsed), job.label()));
         }
         for watcher in self.background.watchers() {
-            labels.push(format!("watcher {} ({}): {}", watcher.id, watcher.mode.name(), watcher.label()));
+            labels.push(format!("{} ({}): {}", watcher.id, watcher.mode.name(), watcher.label()));
         }
         for child in self.subagents.active() {
             labels.push(format!("subagent {}: {}", child.id(), child.title));
         }
         labels
+    }
+
+    /// Adds everything that waits for the next message, before the session is left or copied.
+    pub fn push_waiting(&self) {
+        self.push_notes();
+        // Notices come in batches.
+        while self.background.has_updates() || self.subagents.has_results() {
+            self.push_all(self.take_notices());
+        }
     }
 
     /// Adds what the model gets with the next message of the user.

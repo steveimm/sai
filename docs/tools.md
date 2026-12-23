@@ -17,6 +17,7 @@ MCP servers add more, see [mcp.md](mcp.md).
 Independent calls of one response run at the same time.
 `edit`, `write` and MCP tools that are not marked as read-only by their server run alone and in order.
 There is no option to turn a built-in tool off.
+When the model makes the same call 12 times in a row, the run ends with an error.
 
 ## Search
 
@@ -50,7 +51,8 @@ The model gives a self-contained task to a subagent, such as a broad search or a
 A subagent has its own context, the same model and the same tools except subagents and background tasks.
 Its answer arrives by itself, and you can keep talking to the main agent.
 Up to 4 run at once and others wait.
-`/agents` or **↓** and **enter** shows what one does. **x** stops it.
+`/agents` lists all of them, **enter** shows what one does and **x** stops it.
+Those that run or wait are also listed below the input, where **↓** selects them.
 To use one, say so in your message, for example "Let a subagent review the diff".
 
 ## Web

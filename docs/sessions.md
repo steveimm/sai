@@ -13,6 +13,7 @@ sai --resume <id>      # a certain one from any folder, the ID is shown when you
 The list has the sessions of this folder, and **tab** shows those of all folders.
 `/resume` does the same inside sai, and `/new` starts a new session.
 Every message is saved at once, so a session also continues after a crash.
+Commands that ran in the background may still run then, and the model is told so.
 
 A continued session keeps its folder, model and effort.
 It can be open in only one window at a time.

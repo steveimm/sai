@@ -106,8 +106,8 @@ pub fn choose(shared: &Shared, session: &Session) -> Option<(Choice, Option<Stri
     let names = wanted(shared, session);
     let first = || shared.models.read().unwrap().first().cloned();
     let model = names.iter().find_map(|name| shared.find_model(name)).or_else(first)?;
-    let level = session.last_model().filter(|(name, _)| *name == model.name()).map(|(_, level)| level.to_string());
-    let level = level.unwrap_or_else(|| default_level(shared, &shared.state.read().unwrap(), &model));
+    let last = session.last_model().filter(|(name, level)| *name == model.name() && model.config.effort.levels().contains(level));
+    let level = last.map(|(_, level)| level.to_string()).unwrap_or_else(|| default_level(shared, &shared.state.read().unwrap(), &model));
 
     let asked = shared.asked.lock().unwrap().take();
     let missing = names.first().filter(|name| shared.find_model(name).is_none());
@@ -135,11 +135,11 @@ pub fn default_level(shared: &Shared, state: &State, model: &Model) -> String {
 }
 
 pub fn agent(shared: &Arc<Shared>, mut session: Session, choice: Option<Choice>) -> Arc<Agent> {
-    if let Some(Choice { model, level }) = &choice
-        && session.last_model() != Some((&model.name(), level))
+    if let Some(choice) = &choice
+        && session.last_model() != Some((&choice.model.name(), choice.saved_level()))
     {
         // Kept for resuming. Nothing is written before the first message, so this cannot fail for a new session.
-        let _ = session.push(Entry::Model { model: model.name(), level: level.clone() });
+        let _ = session.push(Entry::Model { model: choice.model.name(), level: choice.saved_level().into() });
     }
     let system = prompt::system(&shared.config, &session.cwd, false);
     Agent::new(shared.clone(), session, system, choice, Role::Main)

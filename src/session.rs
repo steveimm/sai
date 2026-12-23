@@ -169,8 +169,8 @@ impl Session {
     }
 
     /// Saves a copy that can continue on its own, and returns its path. Every entry keeps its index.
-    /// Running tasks stay with the original, so the copy is opened with a note about them.
-    pub fn fork(&self, has_tasks: bool) -> Result<PathBuf> {
+    /// `lost` are the running tasks, which end with the original.
+    pub fn fork(&self, lost: &[String]) -> Result<PathBuf> {
         if !self.is_saved() {
             bail!("There is no conversation to copy yet.");
         }
@@ -180,14 +180,16 @@ impl Session {
             *is_fork = true;
         }
         copy.entries.extend_from_slice(&self.entries[1..]);
-        if !has_tasks {
-            copy.entries.push(Entry::Closed);
+        if !lost.is_empty() {
+            let text = format!("This is a copy of the session. These background tasks ended with the original:\n- {}", lost.join("\n- "));
+            copy.entries.push(Entry::Message { message: Message::Note { text } });
         }
+        copy.entries.push(Entry::Closed);
         copy.file = Some(copy.create_file()?);
         copy.write_entries()?;
         copy.write_meta()?;
-        for path in subagents(&self.folder()) {
-            fs::copy(&path, copy.folder().join(path.file_name().unwrap_or_default())).context("Cannot copy a subagent")?;
+        for path in children(&self.folder()) {
+            fs::copy(&path, copy.folder().join(path.file_name().unwrap_or_default())).context("Cannot copy a transcript")?;
         }
         Ok(copy.path)
     }
@@ -211,6 +213,17 @@ impl Session {
 
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// Deletes the side chats of a session that was never saved, because nothing could open them again.
+    pub fn clean_up(&self) {
+        if self.is_saved() {
+            return;
+        }
+        for path in children(&self.folder()).iter().filter(|path| is_side(path)) {
+            let _ = fs::remove_file(path);
+        }
+        let _ = fs::remove_dir(self.folder());
     }
 
     pub fn is_saved(&self) -> bool {
@@ -386,8 +399,12 @@ pub fn children(folder: &Path) -> Vec<PathBuf> {
 /// The transcripts of a session's subagents, oldest first.
 pub fn subagents(folder: &Path) -> Vec<PathBuf> {
     let mut files = children(folder);
-    files.retain(|path| !path.file_name().unwrap_or_default().to_string_lossy().starts_with(SIDE));
+    files.retain(|path| !is_side(path));
     files
+}
+
+fn is_side(path: &Path) -> bool {
+    path.file_name().unwrap_or_default().to_string_lossy().starts_with(SIDE)
 }
 
 pub fn find(id: &str) -> Result<Info> {
@@ -447,19 +464,26 @@ mod tests {
         let root = std::env::temp_dir().join(format!("sai-fork-{}", std::process::id()));
         let prompt = |text: &str| Entry::Message { message: Message::User { content: vec![Part::text(text)] } };
         let mut original = Session::new(Path::new("/tmp"));
-        assert!(original.fork(false).is_err());
+        assert!(original.fork(&[]).is_err());
         original.path = root.join("original").join(FILE);
         original.push(prompt("first")).unwrap();
         let mut child = Session::child(Path::new("/tmp"), &original.folder(), "look");
         child.push(prompt("task")).unwrap();
 
-        let mut copy = Session::open(&original.fork(false).unwrap()).unwrap();
+        let mut copy = Session::open(&original.fork(&[]).unwrap()).unwrap();
         copy.push(prompt("second")).unwrap();
         original.push(prompt("other")).unwrap();
         assert_eq!((copy.prompts(), original.prompts()), (vec!["first".into(), "second".into()], vec!["first".into(), "other".into()]));
         assert_ne!(copy.id, original.id);
         assert_eq!(subagents(&copy.folder()).len(), 1);
         assert!(fs::read_to_string(copy.folder().join(META)).unwrap().contains("Fork: first"));
+
+        // Tasks that end with the original are named once, without the text for a crash.
+        let lost = Session::read(&original.fork(&["process-1 (3s): server".into()]).unwrap()).unwrap();
+        assert!(
+            matches!(&lost.entries[..], [.., Entry::Message { message: Message::Note { text } }, Entry::Closed] if text.contains("process-1"))
+        );
+        assert!(!lost.may_have_tasks());
         fs::remove_dir_all(root).unwrap();
     }
 }

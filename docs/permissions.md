@@ -42,7 +42,7 @@ Choose another one in `/permissions`.
 It sees your messages, the earlier calls and the pending call, and answers whether the call is safe.
 Reading, building, testing and changes in the working directory are normally approved.
 Deleting outside of it, running downloaded code, publishing, and changing sai's own files are flagged, unless you asked for exactly that.
-Sending secrets is flagged even then.
+Sending secrets or code to a place that you did not name, and that is no git remote of the project, is always flagged.
 When it does not answer within 30 seconds or its answer is unclear, sai asks you.
 The classifier is a model and can be wrong.
 
