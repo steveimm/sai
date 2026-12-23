@@ -1,8 +1,9 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Result;
 use std::path::{Path, PathBuf};
 
-use crate::config::{Config, create_private_dir, sai_dir};
+use crate::config::{Config, State, create_private_dir, sai_dir};
 
 /// The documentation of this version. In each guide, the line below the title says what it is about.
 const GUIDES: [(&str, &str); 9] = [
@@ -16,24 +17,61 @@ const GUIDES: [(&str, &str); 9] = [
     ("tools.md", include_str!("../docs/tools.md")),
     ("scripts.md", include_str!("../docs/scripts.md")),
 ];
-const OTHERS: [(&str, &str); 3] = [
-    ("config.example.toml", include_str!("../docs/config.example.toml")),
-    ("CHANGELOG.md", include_str!("../CHANGELOG.md")),
-    ("skills/coding/SKILL.md", include_str!("../docs/skills/coding/SKILL.md")),
-];
+const OTHERS: [(&str, &str); 2] =
+    [("config.example.toml", include_str!("../docs/config.example.toml")), ("CHANGELOG.md", include_str!("../CHANGELOG.md"))];
+/// The skills that come with sai.
+const SKILLS: [(&str, &str); 1] = [("coding", include_str!("../skills/coding/SKILL.md"))];
 
 fn folder() -> PathBuf {
     sai_dir().join("docs")
 }
 
-/// The skills that ship with sai.
-pub fn skills() -> PathBuf {
-    folder().join("skills")
+/// Puts the documentation where the agent can read it. Files of this version are left alone.
+pub fn install() -> Result<()> {
+    // Version 1.1.0 had its skill here.
+    let old = folder().join("skills");
+    let _ =
+        fs::remove_file(old.join("coding/SKILL.md")).and_then(|()| fs::remove_dir(old.join("coding"))).and_then(|()| fs::remove_dir(old));
+    write(&folder())
 }
 
-/// Puts the documentation and the skills where the agent can read them. Files of this version are left alone.
-pub fn install() -> Result<()> {
-    write(&folder())
+/// Puts the skills of this version into the folder with the user's own.
+pub fn install_skills(state: &mut State) -> anyhow::Result<()> {
+    if write_skills(&sai_dir().join("skills"), &mut state.skills)? {
+        State::update(|saved| saved.skills = state.skills.clone())?;
+    }
+    Ok(())
+}
+
+/// `installed` has a hash of what was written last, so that a skill that the user has changed or deleted stays like that.
+/// Returns whether it has changed.
+fn write_skills(folder: &Path, installed: &mut BTreeMap<String, String>) -> Result<bool> {
+    let mut is_changed = false;
+    for (name, text) in SKILLS {
+        let last = installed.insert(name.into(), hash(text.as_bytes()));
+        if last.as_ref() == installed.get(name) {
+            continue;
+        }
+        is_changed = true;
+
+        let path = folder.join(name).join("SKILL.md");
+        if fs::read(&path).ok().map(|text| hash(&text)) == last {
+            create_private_dir(path.parent().unwrap_or(folder))?;
+            fs::write(path, text)?;
+        }
+    }
+    Ok(is_changed)
+}
+
+/// FNV-1a. The hashes of the standard library can change with its version.
+fn hash(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:x}")
+}
+
+/// Whether this is the text of a skill that comes with sai.
+pub fn is_shipped(skill: &str) -> bool {
+    SKILLS.iter().any(|(_, text)| *text == skill)
 }
 
 fn write(folder: &Path) -> Result<()> {
@@ -82,6 +120,32 @@ mod tests {
         for (name, text) in GUIDES {
             assert!(text.starts_with("# ") && text.lines().nth(2).is_some_and(|line| line.ends_with('.')), "{name}");
         }
+    }
+
+    #[test]
+    fn a_skill_that_the_user_has_changed_or_deleted_stays_like_that() {
+        let folder = std::env::temp_dir().join(format!("sai-skills-{}", std::process::id()));
+        let path = folder.join("coding/SKILL.md");
+        let (mut installed, text) = (BTreeMap::new(), SKILLS[0].1);
+        let read = || fs::read_to_string(&path).ok();
+        assert!(write_skills(&folder, &mut installed).unwrap() && read().as_deref() == Some(text));
+        assert!(!write_skills(&folder, &mut installed).unwrap());
+
+        // Another version of sai has written it.
+        let old = BTreeMap::from([("coding".to_string(), hash(b"old"))]);
+        fs::write(&path, "old").unwrap();
+        write_skills(&folder, &mut old.clone()).unwrap();
+        assert_eq!(read().as_deref(), Some(text));
+
+        fs::write(&path, "mine").unwrap();
+        write_skills(&folder, &mut old.clone()).unwrap();
+        write_skills(&folder, &mut BTreeMap::new()).unwrap();
+        assert_eq!(read().as_deref(), Some("mine"));
+
+        fs::remove_file(&path).unwrap();
+        write_skills(&folder, &mut old.clone()).unwrap();
+        assert_eq!(read(), None);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

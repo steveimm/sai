@@ -33,6 +33,8 @@ pub struct Skill {
     pub path: PathBuf,
     /// Hidden skills are only started by the user.
     pub hidden: bool,
+    /// Comes with sai and was not changed. Any other skill with this name is used instead.
+    is_shipped: bool,
 }
 
 /// The system prompt for a folder.
@@ -111,13 +113,14 @@ pub fn context_files(cwd: &Path) -> (Vec<(PathBuf, String)>, Vec<String>) {
     (files, failed)
 }
 
-/// All usable skills, sorted by name, and the skipped files with the reason. The first folder that has a name wins.
+/// All usable skills, sorted by name, and the skipped files with the reason.
+/// The first folder that has a name wins, but a skill that comes with sai is used only when there is no other.
 pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)>) {
     let mut skills: Vec<Skill> = Vec::new();
     let mut skipped = Vec::new();
     // Folders can be links to each other, and the home folder can be a parent of the project.
     let mut seen = HashSet::new();
-    for folder in config.skill_dirs(cwd).into_iter().chain([docs::skills()]).filter(|folder| folder.is_dir()) {
+    for folder in config.skill_dirs(cwd).into_iter().filter(|folder| folder.is_dir()) {
         let files = WalkBuilder::new(folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();
         let mut paths: Vec<PathBuf> = files.flatten().map(|entry| entry.into_path()).filter(|path| path.ends_with("SKILL.md")).collect();
         paths.sort();
@@ -129,8 +132,10 @@ pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)
                     continue;
                 }
             };
-            if !skills.iter().any(|other| other.name == skill.name) {
-                skills.push(skill);
+            match skills.iter_mut().find(|other| other.name == skill.name) {
+                Some(other) if other.is_shipped => *other = skill,
+                Some(_) => {}
+                None => skills.push(skill),
             }
         }
     }
@@ -147,6 +152,7 @@ fn read_skill(path: &Path) -> Result<Skill> {
         name: field(header, "name").filter(|name| !name.is_empty() && !name.contains([' ', '/'])).unwrap_or(folder),
         description,
         path: path.into(),
+        is_shipped: docs::is_shipped(&text),
         hidden: field(header, "disable-model-invocation").is_some_and(|value| YES.contains(&value.to_lowercase().as_str())),
     })
 }

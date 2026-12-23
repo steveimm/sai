@@ -22,7 +22,11 @@ pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)
     let _ = docs::install();
     let config = load_config()?;
     let (mut state, error) = match State::load() {
-        Ok(state) => (state, None),
+        Ok(mut state) => {
+            // As with the documentation, sai works without them.
+            let _ = docs::install_skills(&mut state);
+            (state, None)
+        }
         Err(error) => (State::cautious(), Some(error)),
     };
     state.permissions = options.permissions.unwrap_or(state.permissions);
