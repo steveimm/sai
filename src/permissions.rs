@@ -163,22 +163,22 @@ async fn ask_model(agent: &Agent, model: &Arc<Model>, question: &str, cancel: &C
     let format = json!({ "type": "json_schema", "json_schema": { "name": "verdict", "strict": true, "schema": schema } });
     let name = model.name();
     let supported = !agent.shared.without_schema.lock().unwrap().contains(&name);
-    let mut request = Request {
+    let request = |response_format| Request {
         model,
         // Little or no thinking keeps the check quick.
         level: model.config.thinking.nearest("minimal").unwrap_or("off"),
         messages: vec![json!({ "role": "system", "content": CLASSIFIER }), json!({ "role": "user", "content": question })],
         tools: &[],
-        response_format: supported.then_some(format),
+        response_format,
         allow_tools: true,
         prompt_tokens: tokens(CLASSIFIER.len() + question.len()),
         window: model.config.context_window,
     };
-    let mut reply = llm::complete(&request, cancel, |_| {}).await;
+    let mut reply = llm::complete(request(supported.then_some(format)), cancel, |_| {}).await;
     if let Err(Failure::Fatal { status: Some(400 | 422), .. }) = &reply
-        && request.response_format.take().is_some()
+        && supported
     {
-        reply = llm::complete(&request, cancel, |_| {}).await;
+        reply = llm::complete(request(None), cancel, |_| {}).await;
         if reply.is_ok() {
             agent.shared.without_schema.lock().unwrap().insert(name);
         }

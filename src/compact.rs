@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
@@ -20,25 +21,28 @@ impl Agent {
     /// Replaces older messages by a summary. Returns false when there is nothing to replace.
     pub async fn compact(&self, focus: Option<&str>, cancel: &CancellationToken) -> Result<bool, String> {
         let Some(choice) = self.choice() else { return Err("Choose a model first.".into()) };
-        let context = self.session().context();
-        let tokens_before = self.context().0;
-        let window = self.context().1;
-        let cut = cut_point(&context, self.shared.config.compaction.keep(window), window / 2);
-        if !context[..cut].iter().any(|(_, message)| !matches!(message, Message::Summary { .. })) {
-            return Ok(false);
-        }
+        let (tokens_before, window) = self.context();
+        let system = self.system();
+        // The request repeats the start of the last one, so the server can reuse its prompt cache.
+        let (mut history, old_tokens, first_kept) = {
+            let session = self.session();
+            let context = session.context();
+            let cut = cut_point(&context, self.shared.config.compaction.keep(window), window / 2);
+            let old = || context[..cut].iter().map(|(_, message)| message.as_ref());
+            if old().all(|message| matches!(message, Message::Summary { .. })) {
+                return Ok(false);
+            }
+            let first_kept = context.get(cut).map(|(entry, _)| *entry);
+            (to_wire(&system, old(), &choice.model), old().map(Message::estimate).sum::<u64>(), first_kept)
+        };
 
         let mut instruction = self.shared.config.compaction.prompt.clone().unwrap_or_else(|| PROMPT.into());
         if let Some(focus) = focus.filter(|focus| !focus.trim().is_empty()) {
             instruction.push_str(&format!("\n\nPay special attention to: {}", focus.trim()));
         }
         instruction.push_str(ONLY_TEXT);
-        // The request repeats the start of the last one, so the server can reuse its prompt cache.
-        let old: Vec<Message> = context[..cut].iter().map(|(_, message)| message.clone()).collect();
-        let system = self.system();
-        let mut history = to_wire(&system, &old, &choice.model);
         let fixed = tokens(system.len() + instruction.len()) + tools::estimate(self);
-        let mut size = fixed + old.iter().map(Message::estimate).sum::<u64>();
+        let mut size = fixed + old_tokens;
         let mut room = window - self.shared.config.compaction.reserve(window);
 
         self.emit(Event::Compacting(true));
@@ -59,7 +63,7 @@ impl Agent {
                 prompt_tokens: size,
                 window,
             };
-            match self.summarize(&request, cancel).await {
+            match self.summarize(request, cancel).await {
                 Err(Failure::Overflow { limit, .. }) if attempt < MAX_ATTEMPTS => {
                     room = room.min(size).min(limit.unwrap_or(u64::MAX)) / 2;
                     attempt += 1;
@@ -74,7 +78,7 @@ impl Agent {
         if summary.is_empty() || message.stop == Stop::Length || !message.tool_calls.is_empty() {
             return Err("Compaction failed. The model gave no complete summary.".into());
         }
-        let first_kept = context.get(cut).map_or_else(|| self.session().entries().len(), |(entry, _)| *entry);
+        let first_kept = first_kept.unwrap_or_else(|| self.session().entries().len());
         let summary = format!("{summary}{}", self.running_tasks());
         self.push(Entry::Compaction { summary, first_kept, tokens_before });
         self.update_context();
@@ -82,7 +86,7 @@ impl Agent {
         Ok(true)
     }
 
-    async fn summarize(&self, request: &Request<'_>, cancel: &CancellationToken) -> Result<crate::message::Assistant, Failure> {
+    async fn summarize(&self, request: Request<'_>, cancel: &CancellationToken) -> Result<crate::message::Assistant, Failure> {
         llm::complete(request, cancel, |delta| match delta {
             Delta::Text(text) | Delta::Reasoning(text) => {
                 self.generated.fetch_add(tokens(text.len()), Ordering::Relaxed);
@@ -105,7 +109,7 @@ impl Agent {
 
 /// The start of the recent messages that stay as they are. Never separates a call from its result.
 /// The last step stays when it is larger than `keep`, unless it is larger than `most`.
-fn cut_point(context: &[(usize, Message)], keep: u64, most: u64) -> usize {
+fn cut_point(context: &[(usize, Cow<Message>)], keep: u64, most: u64) -> usize {
     let mut kept = 0;
     let mut cut = context.len();
     for (position, (_, message)) in context.iter().enumerate().rev() {

@@ -307,7 +307,7 @@ fn image_url(mime: &str, data: &str) -> Value {
 }
 
 /// Converts the conversation to Chat Completions messages.
-pub fn to_wire(system: &str, messages: &[Message], model: &Model) -> Vec<Value> {
+pub fn to_wire<'a>(system: &str, messages: impl IntoIterator<Item = &'a Message>, model: &Model) -> Vec<Value> {
     let mut wire = vec![json!({ "role": "system", "content": system })];
     let mut open_calls: Vec<String> = Vec::new();
     let mut images: Vec<Value> = Vec::new();
