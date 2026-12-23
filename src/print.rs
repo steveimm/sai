@@ -168,7 +168,7 @@ fn harmless<'a>(text: &'a str, stream: &impl IsTerminal) -> Cow<'a, str> {
 }
 
 /// Reads standard input to its end. Says so when that takes long, because a script may have left it open by mistake.
-fn read_input() -> std::io::Result<String> {
+fn read_input() -> Result<String> {
     let (reading, ended) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         if ended.recv_timeout(INPUT_NOTICE) == Err(RecvTimeoutError::Timeout) {
@@ -176,7 +176,7 @@ fn read_input() -> std::io::Result<String> {
         }
     });
     let mut bytes = Vec::new();
-    std::io::stdin().read_to_end(&mut bytes)?;
+    std::io::stdin().read_to_end(&mut bytes).context("Cannot read standard input")?;
     drop(reading);
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

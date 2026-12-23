@@ -27,13 +27,16 @@ fn mcp_tools_are_offered_and_called() {
     std::fs::create_dir_all(sandbox.path("work/src")).unwrap();
     let server = json!({ "command": "sh", "args": ["server.sh"], "tools": ["echo", "nope", "odd"], "exposure": "direct" });
     sandbox.write("work/.sai/mcp.json", &json!({ "mcpServers": { "demo": server } }).to_string());
-    sandbox.write("home/mcp.json", r#"{ "mcpServers": { "demo": { "command": "false" }, "web": {} } }"#);
+    let moved = json!({ "command": "sh", "cwd": sandbox.path("gone"), "exposure": "direct" });
+    let others = json!({ "demo": { "command": "false" }, "web": {}, "moved": moved });
+    sandbox.write("home/mcp.json", &json!({ "mcpServers": others }).to_string());
     sandbox.write("work/server.sh", MCP_SERVER);
     // The server starts in the folder of its project.
     let output = sandbox.command(&["-p", "Echo"]).current_dir(sandbox.path("work/src")).output().unwrap();
     assert_eq!(output.stdout, b"Echoed.\n");
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.contains("The MCP server web in ~/mcp.json is not available. Its entry needs either command or url.\n"), "{error}");
+    assert!(error.contains(&format!("Cannot run sh: The folder {} does not exist.\n", sandbox.path("gone").display())), "{error}");
     assert!(error.contains("The MCP server demo has no tool named nope.\n"), "{error}");
     assert!(error.contains("The tool odd of the MCP server demo is left out, because "), "{error}");
     let requests = sandbox.requests();
