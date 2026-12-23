@@ -1,5 +1,6 @@
 mod agent;
 mod background;
+mod calls;
 mod compact;
 mod config;
 mod diff;
