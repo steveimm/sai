@@ -6,8 +6,8 @@ use similar::{ChangeTag, TextDiff};
 
 use crate::text::middle_cut;
 
-/// Longer unchanged lines are cut, so that they do not hide the change next to them.
-const MAX_CONTEXT_LINE: usize = 500;
+/// Longer unchanged text of a line is cut, so that it does not hide the change next to it. One line can hold a whole file.
+const MAX_CONTEXT: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,11 +44,18 @@ pub fn diff(old: &str, new: &str, context: usize) -> Vec<DiffLine> {
                 ChangeTag::Equal => (Kind::Context, change.new_index(), ""),
             };
             let text = line.trim_end_matches(['\r', '\n']);
-            let text = if kind == Kind::Context { middle_cut(text, MAX_CONTEXT_LINE) } else { text.to_string() + note };
+            let text = if kind == Kind::Context { middle_cut(text, MAX_CONTEXT) } else { text.to_string() + note };
             lines.push(DiffLine { kind, number: index.map_or(0, |index| index + 1), text });
         }
     }
     lines
+}
+
+/// Cuts what is long in a text that stays the same. All lines remain, so that their numbers are right.
+pub fn cut_unchanged(text: &str) -> String {
+    // The mark of the cut needs room, or `diff` cuts the line once more.
+    let limit = MAX_CONTEXT - 50;
+    text.split_inclusive(['\r', '\n']).map(|line| middle_cut(line, limit)).collect()
 }
 
 /// Says how a line ends when the other version has the same line with another end, because they would look the same.

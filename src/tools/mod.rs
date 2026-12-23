@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use self::search::Limit;
 use crate::agent::{Agent, Event, Role};
 use crate::config::create_private_dir;
-use crate::diff::{DiffLine, diff};
+use crate::diff::DiffLine;
 use crate::llm::message::Part;
 use crate::text::{head_str, middle_cut, new_id, plural, tokens};
 
@@ -149,13 +149,12 @@ struct Change {
     /// Nothing for a new file.
     old: Option<Vec<u8>>,
     content: String,
-    /// Empty when it is longer than `MAX_DIFF`, or when edit changes a very long line.
+    /// Empty when it is longer than `MAX_DIFF`.
     diff: Vec<DiffLine>,
 }
 
 impl Change {
-    fn new(name: String, path: PathBuf, old: Option<Vec<u8>>, content: String) -> Self {
-        let mut diff = diff(&String::from_utf8_lossy(old.as_deref().unwrap_or_default()), &content, 3);
+    fn new(name: String, path: PathBuf, old: Option<Vec<u8>>, content: String, mut diff: Vec<DiffLine>) -> Self {
         if diff.iter().map(|line| line.text.len()).sum::<usize>() > MAX_DIFF {
             diff.clear();
         }

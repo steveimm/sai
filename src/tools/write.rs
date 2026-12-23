@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Change, regular_file, tool};
+use crate::diff::diff;
 use crate::text::resolve;
 
 #[derive(Deserialize)]
@@ -38,5 +39,6 @@ pub fn plan(mut args: Value, cwd: &Path) -> Result<Change> {
         regular_file(&path, &name)?;
         old = Some(fs::read(&path).with_context(|| format!("Cannot read {name}"))?);
     }
-    Ok(Change::new(name, path, old, content))
+    let diff = diff(&String::from_utf8_lossy(old.as_deref().unwrap_or_default()), &content, 3);
+    Ok(Change::new(name, path, old, content, diff))
 }
