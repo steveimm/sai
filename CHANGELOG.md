@@ -14,7 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Full-screen interface with markdown, syntax highlighting, diffs, mouse selection, sticky prompts and a pinned message.
 - Text search with the engine of ripgrep, which is part of the binary.
 - Tools: `read`, `grep`, `find`, `bash`, `edit`, `write`, `web_search`, `web_fetch`, `subagent`, `bg_process` and `bg_watch`.
-- MCP servers over stdio and HTTP as additional tools.
+- MCP servers over stdio and HTTP as additional tools, from `mcp.json` files of the project and of the user.
 - Subagents that run in the background, with their own transcripts.
 - Background commands, watchers and reminders, and `alt+b` to move a running command to the background.
 - Permission modes yolo, manual and auto, where auto asks a classifier model first, and `--permissions` to set the mode for one run.

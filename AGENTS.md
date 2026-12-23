@@ -37,7 +37,7 @@ src/prompts/*.md     texts for the model
 src/tools/           one file per tool, or per group of similar tools
 src/exec.rs          runs shell commands in their own session
 src/background.rs    background processes and watchers
-src/mcp.rs           MCP client for stdio and HTTP
+src/mcp.rs           MCP client for stdio and HTTP, with mcp/files.rs for the mcp.json files
 src/diff.rs          compares two texts by line
 src/text.rs          small text helpers, always look here first
 
@@ -169,6 +169,7 @@ These were considered and decided. Ask before you change one.
 
 - No code mode, in which the model calls tools from a script. The owner does not want it.
 - Search uses the library crates of ripgrep, so there is no separate program to ship or to download.
+- MCP servers are set up only in `mcp.json`, in the format of other programs. A folder with one starts its servers without a question.
 - No `rmcp`: the client that sai needs is one file, and the crate would add many dependencies.
 - Alternate screen instead of terminal scrollback: only an application-owned transcript can fold cells, pin messages and redraw on resize.
 - Compaction keeps recent messages as they are and replaces the rest by one summary.

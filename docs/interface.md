@@ -52,7 +52,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
 | `/pin` | Keep a message in view on the right, in windows of at least 90 columns. **x** in the same list removes it. |
 | `/copy` | Copy the last answer. |
-| `/mcp` | Show MCP servers and their state. |
+| `/mcp` | Read the `mcp.json` files again and show the MCP servers with their state, see [mcp.md](mcp.md). |
 | `/skills` | Show the skills and why one was not loaded. |
 | `/<skill>` | Use a skill, see [skills.md](skills.md). |
 | `/help` | Show keys and commands. |
