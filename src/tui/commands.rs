@@ -148,8 +148,12 @@ impl App {
     }
 
     pub fn open_models(&mut self) {
+        // A server may have started since the last time.
+        if self.is_listed {
+            self.list_models();
+        }
         let current = self.agent.choice().map(|choice| choice.model.name()).unwrap_or_default();
-        let list = List::new(self.models(&current), "No model is available.").filterable().select(&current);
+        let list = List::new(self.models(&current), "").filterable().select(&current);
         self.open_list(Kind::Models, "Model", list);
     }
 
@@ -677,6 +681,7 @@ impl App {
                 Kind::Models => {
                     let current = self.agent.choice().map(|choice| choice.model.name()).unwrap_or_default();
                     list.set_items(self.models(&current));
+                    list.empty = if self.is_listed { "No model is available." } else { "Asking the servers for their models." };
                 }
                 Kind::Pins => list.set_items(self.pins()),
                 Kind::Servers => list.set_items(self.servers()),
