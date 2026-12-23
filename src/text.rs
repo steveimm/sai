@@ -156,27 +156,37 @@ pub fn plain(text: &str) -> String {
 pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
-    let mut has_returned = false;
+    // Text after a carriage return or a backspace replaces what is there, as in progress bars and the bold text of man.
+    let (mut line, mut cursor) = (0, 0);
     while let Some(c) = chars.next() {
-        // What follows a carriage return replaces the line, as progress bars do. A line break or the end leaves it as it is.
-        if std::mem::replace(&mut has_returned, c == '\r') && !matches!(c, '\r' | '\n') {
-            out.truncate(out.rfind('\n').map_or(0, |index| index + 1));
-        }
         match c {
-            '\u{1b}' => skip_escape(&mut chars),
-            // Bold text of man is a letter, a backspace and the letter again.
-            '\u{8}' if !out.ends_with('\n') => drop(out.pop()),
-            '\t' | '\n' => out.push(c),
-            c if c.is_control() => {}
-            c => out.push(c),
+            '\u{1b}' => {
+                if skip_escape(&mut chars) {
+                    out.truncate(cursor);
+                }
+            }
+            '\r' => cursor = line,
+            '\u{8}' => cursor -= out[line..cursor].chars().next_back().map_or(0, char::len_utf8),
+            '\n' => {
+                out.push(c);
+                line = out.len();
+                cursor = line;
+            }
+            c if c == '\t' || !c.is_control() => {
+                out.truncate(cursor);
+                out.push(c);
+                cursor = out.len();
+            }
+            _ => {}
         }
     }
     out
 }
 
-fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) {
+/// Returns whether the sequence erases what follows the cursor.
+fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> bool {
     match chars.next() {
-        Some('[') => while chars.next().is_some_and(|c| !('\u{40}'..='\u{7e}').contains(&c)) {},
+        Some('[') => return matches!(chars.find(|c| ('\u{40}'..='\u{7e}').contains(c)), Some('J' | 'K')),
         Some(']' | 'P' | '_' | '^') => {
             while let Some(c) = chars.next() {
                 if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
@@ -187,6 +197,7 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) {
         Some('(' | ')') => drop(chars.next()),
         _ => {}
     }
+    false
 }
 
 /// One line with runs of whitespace collapsed.
@@ -215,10 +226,12 @@ mod tests {
         let output = "all:\r\n\t\u{1b}[1mcc\u{1b}[0m\n10%\r20%\r100%\n\u{1b}]0;title\u{7}done";
         assert_eq!(clean(output), "all:\n\tcc\n100%\ndone");
         assert_eq!(plain("\ta"), "    a");
-        // Only text after a carriage return replaces the line. Bold and underlined text of man has backspaces.
+        // A carriage return and a backspace only move the cursor. Bold and underlined text of man has backspaces.
         assert_eq!(clean("1%\r2%\r"), "2%");
         assert_eq!(clean("a\r\r\nb\r\r\n"), "a\nb\n");
         assert_eq!(clean("a\n50%\r\u{1b}[K"), "a\n");
+        assert_eq!(clean("50%\r\u{1b}[?25h\n"), "50%\n");
+        assert_eq!(clean("Read  5%\u{8}\u{8}\u{8}10%\u{8}\u{8}\u{8}\n"), "Read 10%\n");
         assert_eq!(clean("N\u{8}NO\u{8}O _\u{8}x\n\u{8}"), "NO x\n");
     }
 
