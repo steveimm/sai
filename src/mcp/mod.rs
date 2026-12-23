@@ -20,10 +20,10 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{create_private_dir, sai_dir};
-use crate::exec::Group;
 use crate::http::{EventLines, client, describe, error_text, event_bytes, header};
+use crate::llm::message::{Part, text_of};
 use crate::mcp::files::{Definition, Settings};
-use crate::message::{Part, text_of};
+use crate::process::exec::Group;
 use crate::text::{clean, display_path, expand_env, expand_home, head_str, resolve, tail_str};
 use crate::tools::{INTERRUPTED, Output};
 

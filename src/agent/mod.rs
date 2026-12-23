@@ -1,3 +1,11 @@
+mod calls;
+mod compact;
+pub mod events;
+mod permissions;
+pub mod prompt;
+mod side;
+pub mod subagent;
+
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -10,18 +18,17 @@ use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::background::Background;
-use crate::calls::Repeats;
+use crate::agent::calls::Repeats;
+use crate::agent::events::Events;
+use crate::agent::subagent::Subagents;
 use crate::config::{Config, Model, State};
 use crate::diff::DiffLine;
-use crate::events::Events;
+use crate::llm::message::{Assistant, Message, Part, Stop, ToolResult, shell_result, to_wire};
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
-use crate::message::{Assistant, Message, Part, Stop, ToolResult, shell_result, to_wire};
-use crate::prompt;
+use crate::process::background::Background;
 use crate::session::{Entry, Session};
 use crate::start;
-use crate::subagent::Subagents;
 use crate::text::{format_duration, millis, new_id, tokens};
 use crate::tools;
 use crate::tools::web::Web;

@@ -6,9 +6,9 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::prompt;
 use crate::agent::{Agent, Event, Outcome, Role};
-use crate::message::{Message, Part, SubagentResult, ToolStatus};
-use crate::prompt;
+use crate::llm::message::{Message, Part, SubagentResult, ToolStatus};
 use crate::session::{Entry, Session};
 use crate::text::{head_str, millis};
 use crate::tools::MAX_BYTES;

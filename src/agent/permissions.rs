@@ -9,8 +9,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Approval, Event, Role};
 use crate::config::{Mode, Model};
+use crate::llm::message::{Message, ToolCall, text_of};
 use crate::llm::{Failure, Request};
-use crate::message::{Message, ToolCall, text_of};
 use crate::session::Entry;
 use crate::text::{head_str, home, middle_cut, single_line, tokens};
 use crate::tools;

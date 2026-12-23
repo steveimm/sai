@@ -246,7 +246,7 @@ mod tests {
         std::fs::write(root.join("c.bin"), b"two\0").unwrap();
 
         let limit = Limit::new(CancellationToken::new());
-        let search = |args: Value, limit: &Limit| crate::message::text_of(&grep(args, &root, limit).unwrap().content);
+        let search = |args: Value, limit: &Limit| crate::llm::message::text_of(&grep(args, &root, limit).unwrap().content);
         let args = json!({ "pattern": "^two$", "ignore_case": true, "context": 1 });
         let expected = "a.txt-1-one\na.txt:2:TWO\na.txt-3-three\n--\na.txt-5-five\na.txt:6:two\n--\nb.txt:1:two\nb.txt-2-six";
         assert_eq!(search(args, &limit), expected);

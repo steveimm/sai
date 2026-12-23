@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Context, MAX_BYTES, MAX_LINES, Output, exists, tail_lines, time_limit, tool};
-use crate::background::{CommandSpec, Job, JobView, Status};
+use crate::process::background::{CommandSpec, Job, JobView, Status};
 use crate::text::tail_str;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);

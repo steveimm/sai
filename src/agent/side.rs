@@ -6,8 +6,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Moment, Outcome, Role};
 use crate::config::Model;
+use crate::llm::message::{Message, Part, Stop, ToolCall, ToolResult, ToolStatus, to_wire};
 use crate::llm::{Failure, Request};
-use crate::message::{Message, Part, Stop, ToolCall, ToolResult, ToolStatus, to_wire};
 use crate::session::{Entry, Session};
 use crate::tools;
 
@@ -133,7 +133,7 @@ fn open_calls(conversation: &Context) -> Vec<Message> {
 mod tests {
     use super::*;
     use crate::config::{ModelConfig, Provider};
-    use crate::message::Assistant;
+    use crate::llm::message::Assistant;
 
     #[test]
     fn a_question_repeats_the_conversation_and_shows_which_calls_still_run() {

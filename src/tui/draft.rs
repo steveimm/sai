@@ -8,7 +8,7 @@ use ratatui::style::Style;
 use regex::Regex;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::message::{MAX_IMAGE_BYTES, image_mime};
+use crate::llm::message::{MAX_IMAGE_BYTES, image_mime};
 use crate::text::{self, resolve};
 use crate::tui::complete;
 use crate::tui::row::{self, Glyph};

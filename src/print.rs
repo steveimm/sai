@@ -11,10 +11,10 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 
 use crate::Options;
+use crate::agent::events::Events;
+use crate::agent::prompt;
 use crate::agent::{Event, Outcome, Shared};
-use crate::events::Events;
-use crate::message::Part;
-use crate::prompt;
+use crate::llm::message::Part;
 use crate::start;
 
 const INPUT_NOTICE: Duration = Duration::from_secs(2);

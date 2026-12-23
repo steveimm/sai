@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Context, Output, parse, tool};
-use crate::subagent::{self, Subagent};
+use crate::agent::subagent::{self, Subagent};
 use crate::text::head_str;
 
 const MAX_TITLE: usize = 80;

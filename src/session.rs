@@ -9,9 +9,9 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
+use crate::agent::prompt::as_typed;
 use crate::config::{create_private_dir, sai_dir};
-use crate::message::{Message, Usage, text_of};
-use crate::prompt::as_typed;
+use crate::llm::message::{Message, Usage, text_of};
 use crate::text::{head_str, new_id, single_line};
 
 const VERSION: u32 = 1;
@@ -402,7 +402,7 @@ pub fn find(id: &str) -> Result<Info> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::Part;
+    use crate::llm::message::Part;
 
     #[test]
     fn going_back_leaves_out_what_came_later() {
@@ -412,7 +412,7 @@ mod tests {
             session.entries.push(entry);
             session.entries.len() - 1
         };
-        let prompt = |text: &str| Entry::Message { message: Message::User { content: vec![crate::message::Part::text(text)] } };
+        let prompt = |text: &str| Entry::Message { message: Message::User { content: vec![crate::llm::message::Part::text(text)] } };
         let first = add(prompt("first"));
         let second = add(prompt("second"));
         add(Entry::Compaction { summary: "Both.".into(), first_kept: second + 1, tokens_before: 9 });

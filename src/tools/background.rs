@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Context, Output, given, time_limit, tool};
-use crate::background::{CommandSpec, WatchMode};
+use crate::process::background::{CommandSpec, WatchMode};
 use crate::text::resolve;
 
 const CHECK_INTERVAL: u64 = 30;

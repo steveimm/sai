@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 
-use crate::message::MAX_IMAGE_BYTES;
+use crate::llm::message::MAX_IMAGE_BYTES;
 use crate::tui::draft::Image;
 
 /// Terminals ignore longer sequences.

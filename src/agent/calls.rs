@@ -7,9 +7,9 @@ use futures_util::stream::FuturesOrdered;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::permissions::{self, Decision};
 use crate::agent::{Agent, Event, Outcome};
-use crate::message::{Assistant, Message, Part, Stop, ToolCall, ToolResult, ToolStatus};
-use crate::permissions::{self, Decision};
+use crate::llm::message::{Assistant, Message, Part, Stop, ToolCall, ToolResult, ToolStatus};
 use crate::session::Entry;
 use crate::text::{head_str, millis};
 use crate::tools;
