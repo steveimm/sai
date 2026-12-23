@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::background::Update;
 use crate::config::Model;
+use crate::diff::DiffLine;
 use crate::llm::replay_reasoning;
 use crate::subagent::Status;
 use crate::text::tokens;
@@ -175,7 +176,7 @@ pub struct ToolResult {
     pub status: ToolStatus,
     /// What changed in a file, for display only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub diff: Vec<crate::tui::diff::DiffLine>,
+    pub diff: Vec<DiffLine>,
     pub duration_ms: u64,
     /// How the call was approved, for display only.
     #[serde(default, skip_serializing_if = "Option::is_none")]

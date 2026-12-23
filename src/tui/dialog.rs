@@ -9,9 +9,10 @@ use ratatui::widgets::{Block, BorderType, Clear};
 use serde_json::Value;
 
 use crate::agent::Approval;
+use crate::diff::DiffLine;
 use crate::text::single_line;
 use crate::tui::cell::Icon;
-use crate::tui::diff::{self, DiffLine};
+use crate::tui::diff;
 use crate::tui::highlight::{highlight, language_of};
 use crate::tui::row::{truncate, wrap};
 use crate::tui::theme::{accent, bold, dim, hints, theme, warning};
