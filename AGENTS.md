@@ -117,7 +117,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Icons: `○` waiting, `●` running or on, `✓` success, `✗` error, `■` stopped or warning. Use `cell::Icon`.
 - `›` marks the cursor of a list and the input. `│` and `╰` frame the output of a tool.
 - Dialogs have a rounded frame, an accent title, dim dividers and a hint line. `esc` closes them or goes back.
-- Full sentences end with a period. Messages that end in a value do not, such as `Permissions: auto`.
+- Full sentences end with a period. Messages that end in a value do not, such as `Config: ~/.sai/config.toml`.
 - Write "approved" and "rejected". Titles in sentences are in double quotes.
 - Cut text ends in `…`.
 

@@ -81,6 +81,7 @@ Their results wait for your next message.
 ## What the screen shows
 
 - The line below the input shows the model, its thinking level, the folder, the tokens in the context window and its size, running background tasks, and the permission mode. The tokens are yellow from 85 percent.
+- Short messages, such as "Copied 12 characters.", appear for a few seconds on the right above the input.
 - Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls, and a click on the first or last row of a call or thought shows its details.
 - Changes of files and rejected calls always stay in view.
 

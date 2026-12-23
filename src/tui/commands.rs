@@ -206,7 +206,6 @@ impl App {
         let level = start::default_level(&self.shared, &self.shared.state.read().unwrap(), &model);
         self.agent.set_choice(Choice { model, level });
         self.settled.cancel();
-        self.notify(format!("Model: {name}"));
         self.save(|state| state.model = Some(name.clone()));
         Ok(())
     }
@@ -240,7 +239,6 @@ impl App {
         choice.level = level.into();
         let name = choice.model.name();
         self.agent.set_choice(choice);
-        self.notify(format!("Thinking: {level}"));
         let level = level.to_string();
         self.save(|state| drop(state.thinking.insert(name.clone(), level.clone())));
         Ok(())
@@ -277,7 +275,6 @@ impl App {
     }
 
     fn set_mode(&mut self, mode: Mode) {
-        self.notify(format!("Permissions: {}", mode.name()));
         self.save(|state| state.permissions = mode);
     }
 
@@ -356,7 +353,6 @@ impl App {
         std::fs::read_dir(&path).with_context(|| format!("Cannot open {}", display_path(&path)))?;
         self.agent.change_dir(&path);
         self.enter_folder();
-        self.notify(format!("Working directory: {}", display_path(&path)));
         Ok(())
     }
 

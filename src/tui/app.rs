@@ -146,7 +146,7 @@ pub struct App {
     pub shells: Vec<Shell>,
 
     started: Instant,
-    notice: Option<(Line<'static>, Instant)>,
+    notice: Option<(String, Instant)>,
     /// A key that does something when it is pressed again.
     pressed: Option<(Twice, Instant)>,
     /// Not known until the focus changes. Some terminals never report it.
@@ -427,8 +427,8 @@ impl App {
         &mut self.views.get_mut(id).expect("the main view always exists").transcript
     }
 
-    /// Shows a short message in the footer.
-    pub fn notify(&mut self, text: impl Into<Line<'static>>) {
+    /// Shows a short message above the input box, for what the screen does not show otherwise.
+    pub fn notify(&mut self, text: impl Into<String>) {
         self.notice = Some((text.into(), Instant::now()));
     }
 
@@ -1086,6 +1086,7 @@ impl App {
         }
 
         self.draw_transcripts(frame, rest);
+        self.draw_notice(frame, input);
         if !has_dialog {
             self.composer.draw_popup(frame, Rect { y: 0, height: input.y, ..input });
         }
@@ -1236,21 +1237,25 @@ impl App {
         let right = Line::from(right);
 
         let room = usize::from(area.width).saturating_sub(if right.width() + 20 < area.width.into() { right.width() + 3 } else { 0 });
-        let left = if let Some((twice, _)) = &self.pressed {
-            hints([match twice {
-                Twice::Quit => ("ctrl+c", "again to quit"),
-                Twice::Back => ("esc", "again to go back to an earlier message"),
-            }])
-        } else if let Some((notice, _)) = &self.notice {
-            notice.clone()
-        } else {
-            self.footer_facts(room)
-        };
         let buffer = frame.buffer_mut();
         if right.width() + 20 < area.width.into() {
             buffer.set_line(area.right() - 1 - right.width() as u16, area.y, &right, area.width);
         }
-        buffer.set_line(area.x, area.y, &truncate(&left, room), area.width);
+        buffer.set_line(area.x, area.y, &truncate(&self.footer_facts(room), room), area.width);
+    }
+
+    /// The row above the input box is always empty, so nothing moves when a message appears there.
+    fn draw_notice(&self, frame: &mut Frame, input: Rect) {
+        let notice = match (&self.pressed, &self.notice) {
+            (Some((Twice::Quit, _)), _) => hints([("ctrl+c", "again to quit")]),
+            (Some((Twice::Back, _)), _) => hints([("esc", "again to go back to an earlier message")]),
+            (None, Some((notice, _))) => Line::styled(notice.clone(), dim()),
+            (None, None) => return,
+        };
+        let Some(y) = input.y.checked_sub(1) else { return };
+        let room = input.width.saturating_sub(1);
+        let notice = truncate(&notice, room.into());
+        frame.buffer_mut().set_line(input.x + room - notice.width() as u16, y, &notice, room);
     }
 
     /// Model, thinking level, folder and how full the context is. Only the folder is cut, at its start, when there is not enough room.
