@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::net::TcpListener;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -74,6 +75,28 @@ fn a_closed_pipe_and_a_signal_end_print_mode_quietly() {
 }
 
 #[test]
+#[test]
+fn a_signal_that_was_ignored_at_the_start_does_not_end_print_mode() {
+    let sandbox = Sandbox::new("nohup", |_, _| {
+        std::thread::sleep(Duration::from_millis(500));
+        text("Hello.")
+    });
+    let mut command = sandbox.command(&["-p", "Hello"]);
+    // As nohup does it.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        })
+    };
+    let child = command.stdout(Stdio::piped()).spawn().unwrap();
+    while sandbox.requests().is_empty() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(Command::new("kill").args(["-HUP", &child.id().to_string()]).status().unwrap().success());
+    assert_eq!(child.wait_with_output().unwrap().stdout, b"Hello.\n");
+}
+
 fn an_empty_answer_is_not_replaced_by_an_earlier_one() {
     let sandbox = Sandbox::new("empty", |_, request| {
         let empty = Reply::Stream(vec![json!({ "reasoning_content": "Hm." })], "length");

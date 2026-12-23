@@ -123,9 +123,9 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
 
 /// Waits for a signal that asks sai to stop. Returns the exit code as a shell reports it: 128 and the number of the signal.
 async fn stopped() -> u8 {
-    let next = async |kind: SignalKind| match signal(kind) {
-        Ok(mut signals) => signals.recv().await,
-        Err(_) => std::future::pending().await,
+    let next = async |kind: SignalKind| match (!is_ignored(kind)).then(|| signal(kind)) {
+        Some(Ok(mut signals)) => signals.recv().await,
+        _ => std::future::pending().await,
     };
     tokio::select! {
         _ = next(SignalKind::interrupt()) => 130,
@@ -136,6 +136,12 @@ async fn stopped() -> u8 {
 
 fn interrupted(code: u8) -> ExitCode {
     warn("Interrupted.");
+/// Whether sai was started with this signal turned off, as `nohup` does. It has to stay so.
+fn is_ignored(kind: SignalKind) -> bool {
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigaction(kind.as_raw_value(), std::ptr::null(), &mut action) == 0 && action.sa_sigaction == libc::SIG_IGN }
+}
+
     ExitCode::from(code)
 }
 
