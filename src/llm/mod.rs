@@ -17,14 +17,13 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{Kind, Model, ModelConfig, Provider};
 use crate::http::{EventLines, client, describe, error_text, event_bytes, header};
 use crate::llm::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
-use crate::text::{expand_env, head_str, new_id};
+use crate::text::{expand_env, format_interval, head_str, new_id};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a finished response waits for its usage and the end of the stream.
 const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RETRIES: u32 = 5;
-const MAX_DELAY: Duration = Duration::from_secs(30);
 const ERROR_BYTES: usize = 2000;
 /// Room between the estimated prompt and the window, since the estimate is rough.
 const MIN_MARGIN: u64 = 4096;
@@ -144,15 +143,17 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
             Err(Attempt::Final(failure)) => return Err(failure),
             Err(Attempt::Again { error, after }) => (error, after),
         };
+        if let Some(after) = after.filter(|after| *after > MAX_SERVER_DELAY) {
+            let message = format!("{error}\nThe server asks to wait {}.", format_interval(after));
+            return Err(Failure::Fatal { status: None, message });
+        }
         attempt += 1;
         if attempt > MAX_RETRIES {
             return Err(Failure::Fatal { status: None, message: error });
         }
 
-        if after.is_some_and(|after| after > MAX_SERVER_DELAY) {
-            return Err(Failure::Fatal { status: None, message: error });
-        }
-        let delay = after.unwrap_or(Duration::from_millis(500 * (1 << (attempt - 1))).min(MAX_DELAY));
+        let own_delay = Duration::from_millis(500 * (1 << (attempt - 1)));
+        let delay = after.unwrap_or_default().max(own_delay);
         on(Delta::Retry { attempt, delay, error: &error });
         tokio::select! {
             _ = tokio::time::sleep(delay) => {}
@@ -421,11 +422,20 @@ async fn stream(
     let after = retry_after(&response);
     let kind = header(&response, "content-type").unwrap_or_default().to_string();
     if status != 200 || kind.starts_with("text/html") || kind.starts_with("application/json") {
-        let text = tokio::select! {
-            text = response.text() => text.unwrap_or_default(),
+        let read = tokio::select! {
+            read = tokio::time::timeout(IDLE_TIMEOUT, response.text()) => read,
             _ = cancel.cancelled() => return Err(aborted(incoming)),
         };
-        let Some(reply) = serde_json::from_str::<Value>(&text).ok().filter(|_| status == 200) else {
+        let text = match read {
+            Ok(Ok(text)) => text,
+            // The status of an error says enough without its text.
+            _ if status != 200 => String::new(),
+            Ok(Err(error)) => return Err(Attempt::again(describe(&error))),
+            Err(_) => return Err(Attempt::again("The server stopped sending data.")),
+        };
+        // Some servers report an error with status 200.
+        let is_reply = |reply: &Value| status == 200 && (reply["choices"].is_array() || !reply["error"].is_null());
+        let Some(reply) = serde_json::from_str::<Value>(&text).ok().filter(is_reply) else {
             return Err(classify(Some(status), &text, after));
         };
         incoming.chunk(&reply, on)?;
@@ -514,7 +524,7 @@ static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:maximum context length (?:is|of)|context (?:size|window|length) (?:is|of|\())\s*(\d[\d,]*)").unwrap()
 });
 static PERMANENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)insufficient_quota|quota exceeded|out of budget|available balance|usage ?limit|invalid_api_key|billing|content[_ ]policy|"code"\s*:\s*"?1308\b"#).unwrap()
+    Regex::new(r#"(?i)insufficient_quota|quota exceeded|out of budget|available balance|usage ?limit|invalid_api_key|(?:^|[^/])billing|content[_ ]policy|"code"\s*:\s*"?1308\b"#).unwrap()
 });
 
 fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt {

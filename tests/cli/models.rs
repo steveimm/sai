@@ -81,12 +81,13 @@ fn a_response_that_breaks_off_is_requested_again() {
             let half = json!({ "choices": [{ "delta": { "content": "Half of" }, "finish_reason": "" }], "usage": { "prompt_tokens": 9, "completion_tokens": 2 } });
             Reply::Raw("text/event-stream", format!("data: {half}\n\n"))
         }
+        1 => Reply::Cut("application/json", "{\"choices\": [".into()),
         // The last line comes without a line end.
         _ => Reply::Raw("text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"All\"},\"finish_reason\":\"stop\"}]}".into()),
     });
     assert_eq!(sandbox.answer(&["-p", "Hello"]), "All");
-    assert_eq!(sandbox.requests().len(), 2);
-    assert_eq!(sandbox.usage(), [(9, 2), (0, 0)]);
+    assert_eq!(sandbox.requests().len(), 3);
+    assert_eq!(sandbox.usage(), [(9, 2), (0, 0), (0, 0)]);
 }
 
 #[test]
@@ -95,15 +96,19 @@ fn answers_and_errors_can_come_without_a_stream() {
         let reply = match number {
             0 => json!({ "choices": [{ "message": { "content": "Hello." }, "finish_reason": "stop" }] }),
             1 => json!({ "choices": [{ "message": { "content": null, "refusal": "I cannot." }, "finish_reason": "stop" }] }),
-            _ => json!({ "error": { "message": "No such model", "code": 404 } }),
+            2 => json!({ "error": { "message": "No such model", "code": 404 } }),
+            _ => json!({ "message": "No such path" }),
         };
         Reply::Raw("application/json", reply.to_string())
     });
     assert_eq!(sandbox.answer(&["-p", "Hello"]), "Hello.");
     assert_eq!(sandbox.answer(&["-p", "Hello"]), "I cannot.");
-    let output = sandbox.sai(&["-p", "Hello"]);
-    assert!(String::from_utf8_lossy(&output.stderr).contains("No such model"));
-    assert_eq!(sandbox.requests().len(), 3);
+    let error = || String::from_utf8(sandbox.sai(&["-p", "Hello"]).stderr).unwrap();
+    assert!(error().contains("No such model"));
+    assert_eq!(error(), "sai: HTTP 200: No such path\n");
+    assert_eq!(sandbox.requests().len(), 4);
+}
+
 #[test]
 fn a_setting_that_cannot_be_sent_is_named() {
     let sandbox = Sandbox::new("unsendable", |_, _| text("Hello."));

@@ -12,6 +12,8 @@ pub enum Reply {
     Stream(Vec<Value>, &'static str),
     /// A content type and a body, sent as they are.
     Raw(&'static str, String),
+    /// The same, but the connection closes before the announced end.
+    Cut(&'static str, String),
     Error(u16, &'static str),
 }
 
@@ -152,9 +154,11 @@ pub fn serve(mut stream: TcpStream, requests: &Mutex<Vec<Value>>, reply: &dyn Fn
         requests.len() - 1
     };
 
-    let (status, kind, data) = match reply(number, &body) {
+    let reply = reply(number, &body);
+    let missing = matches!(reply, Reply::Cut(..)) as usize;
+    let (status, kind, data) = match reply {
         Reply::Error(status, message) => (status, "application/json", json!({ "error": { "message": message } }).to_string()),
-        Reply::Raw(kind, data) => (200, kind, data),
+        Reply::Raw(kind, data) | Reply::Cut(kind, data) => (200, kind, data),
         Reply::Stream(deltas, finish) => {
             let chunk =
                 |delta: &Value, finish: Value| format!("data: {}\n\n", json!({ "choices": [{ "delta": delta, "finish_reason": finish }] }));
@@ -163,7 +167,8 @@ pub fn serve(mut stream: TcpStream, requests: &Mutex<Vec<Value>>, reply: &dyn Fn
             (200, "text/event-stream", data + "data: [DONE]\n\n")
         }
     };
-    let head = format!("HTTP/1.1 {status} x\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", data.len());
+    let length = data.len() + missing;
+    let head = format!("HTTP/1.1 {status} x\r\ncontent-type: {kind}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n");
     let _ = stream.write_all((head + &data).as_bytes());
 }
 
