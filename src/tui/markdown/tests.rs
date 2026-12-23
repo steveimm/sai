@@ -103,6 +103,9 @@ fn endless_nesting_is_drawn() {
             assert!(text(rows).concat().ends_with("text"), "{marker:?}");
         }
     }
+
+    let items: String = (0..60).map(|level| format!("{}- item\n", "  ".repeat(level))).collect();
+    assert_eq!(render(&items, 200).len(), 60);
 }
 
 #[test]

@@ -83,20 +83,30 @@ impl<'a> Document<'a> {
         let parser = Parser::new_ext(source, options);
         let has_definitions = parser.reference_definitions().iter().next().is_some();
 
+        let mut events: Vec<(Event, Range<usize>)> = Vec::new();
         let mut depth = 0;
-        let is_kept = |(event, _): &(Event, Range<usize>)| match event {
-            Event::Start(Tag::BlockQuote(_) | Tag::List(_)) => {
-                depth += 1;
-                depth <= MAX_NESTING
+        for (event, range) in parser.into_offset_iter() {
+            let is_kept = match event {
+                Event::Start(Tag::BlockQuote(_) | Tag::List(_)) => {
+                    depth += 1;
+                    depth <= MAX_NESTING
+                }
+                Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_)) => {
+                    depth -= 1;
+                    depth < MAX_NESTING
+                }
+                Event::Start(Tag::Item) | Event::End(TagEnd::Item) => depth <= MAX_NESTING,
+                _ => true,
+            };
+            let follows_text = events.last().is_some_and(|(last, _)| is_inline(last) && *last != Event::SoftBreak);
+            if is_kept {
+                events.push((event, range));
+            } else if follows_text && event == Event::Start(Tag::Item) {
+                // The text of an item that is left out still gets a line of its own.
+                events.push((Event::SoftBreak, range));
             }
-            Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_)) => {
-                depth -= 1;
-                depth < MAX_NESTING
-            }
-            Event::Start(Tag::Item) | Event::End(TagEnd::Item) => depth <= MAX_NESTING,
-            _ => true,
-        };
-        Self { events: parser.into_offset_iter().filter(is_kept).collect(), next: 0, has_definitions }
+        }
+        Self { events, next: 0, has_definitions }
     }
 
     fn peek(&self) -> Option<&Event<'a>> {
