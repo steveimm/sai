@@ -37,6 +37,10 @@ use crate::text::{first_names, format_duration, millis, new_id, tokens};
 use crate::tools;
 use crate::tools::web::Web;
 
+/// How often in a row a conversation is compacted because it does not fit.
+/// Once is not always enough, because the real window can be much smaller than what the server has refused.
+const MAX_RECOVERIES: u32 = 2;
+
 /// What all agents of a running sai share.
 pub struct Shared {
     pub config: RwLock<Arc<Config>>,
@@ -235,6 +239,8 @@ pub struct Agent {
     run: Mutex<Option<CancellationToken>>,
     /// The window reported by the server in an overflow error, when it is smaller than configured.
     window: AtomicU64,
+    /// Whether the server has refused the conversation because of its length, until it is compacted.
+    refused: AtomicBool,
     context_tokens: AtomicU64,
     /// Tokens the model has generated in this session, including an estimate for the current response.
     pub generated: AtomicU64,
@@ -283,6 +289,7 @@ impl Agent {
             wake: Notify::new(),
             run: Mutex::default(),
             window: AtomicU64::new(u64::MAX),
+            refused: AtomicBool::new(false),
             context_tokens: AtomicU64::new(0),
             generated: AtomicU64::new(0),
             closed: AtomicBool::new(false),
@@ -361,6 +368,7 @@ impl Agent {
         *self.choice.lock().unwrap() = Some(choice);
         self.shared.asked.lock().unwrap().take();
         self.window.store(u64::MAX, Ordering::Relaxed);
+        self.refused.store(false, Ordering::Relaxed);
         let is_new = self.session().last_model() != Some((&model, &level));
         if is_new {
             self.push(Entry::Model { model, level });
@@ -389,6 +397,18 @@ impl Agent {
     fn window(&self) -> u64 {
         let configured = self.choice().map_or(0, |choice| choice.model.config.window());
         configured.min(self.window.load(Ordering::Relaxed))
+    }
+
+    /// The next compaction then makes the conversation smaller than it was, also when the server has named no limit.
+    fn remember_refusal(&self, limit: Option<u64>) {
+        if let Some(limit) = limit {
+            self.window.store(limit, Ordering::Relaxed);
+        }
+        self.refused.store(true, Ordering::Relaxed);
+    }
+
+    fn was_refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
     }
 
     /// Continues after another entry, which can be in any branch.
@@ -588,7 +608,7 @@ impl Agent {
             if let Some(summary) = self.take_summary() {
                 let cancel = self.begin();
                 let result = match summary {
-                    Summary::Compaction { focus } => match self.compact(Some(&focus), false, &cancel).await {
+                    Summary::Compaction { focus } => match self.compact(Some(&focus), &cancel).await {
                         Ok(false) => Err("There is nothing to compact yet. The recent messages stay as they are.".into()),
                         result => result.map(drop),
                     },
@@ -742,7 +762,7 @@ impl Agent {
             return if cancel.is_cancelled() { Outcome::Interrupted } else { self.fail(error) };
         }
         let mut moment = Moment::Start;
-        let mut recovered = false;
+        let mut recoveries = 0;
         let mut ended = Outcome::Done;
         let mut can_compact = true;
         loop {
@@ -750,7 +770,7 @@ impl Agent {
             // After a failure, the next step would only ask for the same summary again.
             if can_compact
                 && self.needs_compaction()
-                && let Err(error) = self.compact(None, false, cancel).await
+                && let Err(error) = self.compact(None, cancel).await
                 && !cancel.is_cancelled()
             {
                 can_compact = false;
@@ -774,13 +794,13 @@ impl Agent {
 
             let message = match self.request(&choice, cancel).await {
                 // The window is full, so the response was cut before its own limit. It is shown but not sent again.
-                Ok(message) if !recovered && message.stop == Stop::Length && self.fills_window(&message) => {
-                    recovered = true;
+                Ok(message) if recoveries == 0 && message.stop == Stop::Length && self.fills_window(&message) => {
+                    recoveries += 1;
                     moment = Moment::AfterTools;
                     let error = Some("The context window was full before this response was complete.".into());
                     let cut = Assistant { stop: Stop::Error, error, tool_calls: Vec::new(), ..message };
                     self.push(Entry::Message { message: Message::Assistant(cut) });
-                    match self.make_room(None, false, cancel).await {
+                    match self.make_room(None, cancel).await {
                         Ok(()) => continue,
                         Err(outcome) => return outcome,
                     }
@@ -792,23 +812,24 @@ impl Agent {
                     }
                     return Outcome::Interrupted;
                 }
-                Err(Failure::Overflow { message, limit }) => {
-                    if let Some(limit) = limit {
-                        self.window.store(limit, Ordering::Relaxed);
+                Err(Failure::Overflow { mut message, limit }) => {
+                    self.remember_refusal(limit);
+                    if recoveries > 0 {
+                        message.push_str("\nThe conversation does not fit even after compaction.");
                     }
-                    if recovered {
-                        return self.fail(format!("{message}\nThe conversation does not fit even after compaction."));
+                    if recoveries == MAX_RECOVERIES {
+                        return self.fail(message);
                     }
-                    recovered = true;
+                    recoveries += 1;
                     moment = Moment::AfterTools;
-                    match self.make_room(Some(message), limit.is_none(), cancel).await {
+                    match self.make_room(Some(message), cancel).await {
                         Ok(()) => continue,
                         Err(outcome) => return outcome,
                     }
                 }
                 Err(failure) => return self.fail(failure.message()),
             };
-            recovered = false;
+            recoveries = 0;
             self.push(Entry::Message { message: Message::Assistant(message.clone()) });
 
             if message.tool_calls.is_empty() {
@@ -827,8 +848,8 @@ impl Agent {
     }
 
     /// Compacts after the window was full. With the error of a refused request, something has to be compacted.
-    async fn make_room(&self, refused: Option<String>, unknown_limit: bool, cancel: &CancellationToken) -> Result<(), Outcome> {
-        match (self.compact(None, unknown_limit, cancel).await, refused) {
+    async fn make_room(&self, refused: Option<String>, cancel: &CancellationToken) -> Result<(), Outcome> {
+        match (self.compact(None, cancel).await, refused) {
             (Ok(false), Some(message)) => Err(self.fail(message)),
             (Ok(_), _) => Ok(()),
             (Err(_), _) if cancel.is_cancelled() => Err(Outcome::Interrupted),

@@ -37,7 +37,10 @@ impl Agent {
             worker: None,
         };
         let text = self.summarize(request, cancel).await.map_err(|failure| match failure {
-            Failure::Overflow { message, .. } => format!("The conversation is too long for a recap. Use /compact first.\n{message}"),
+            Failure::Overflow { message, limit } => {
+                self.remember_refusal(limit);
+                format!("The conversation is too long for a recap. Use /compact first.\n{message}")
+            }
             failure => format!("The recap failed. {}", failure.message()),
         })?;
         self.push(Entry::Recap { text });
@@ -62,6 +65,7 @@ mod tests {
     use crate::session::Session;
 
     /// A server that gives these answers with their finish reasons, one for each request, and keeps the requests.
+    /// With the reason "error", the text says why the request was refused.
     fn serve(answers: &'static [(&str, &str)]) -> (String, Arc<Mutex<Vec<Value>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -76,7 +80,10 @@ mod tests {
                 reader.read_exact(&mut body).unwrap();
                 seen.lock().unwrap().push(serde_json::from_slice(&body).unwrap());
 
-                let chunk = json!({ "choices": [{ "delta": { "content": text }, "finish_reason": finish }] });
+                let chunk = match *finish {
+                    "error" => json!({ "error": { "message": text } }),
+                    _ => json!({ "choices": [{ "delta": { "content": text }, "finish_reason": finish }] }),
+                };
                 let reply = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
                 write!(reader.get_mut(), "{reply}data: {chunk}\n\ndata: [DONE]\n\n").unwrap();
             }
@@ -108,6 +115,18 @@ mod tests {
         agent.push(Entry::Message { message: Message::User { content: vec![Part::text("Build it.")] } });
         assert_eq!(agent.recap(&CancellationToken::new()).await, Ok(()));
         assert_eq!(recaps(&agent), ["You wanted a build."]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_conversation_that_is_too_long_for_a_recap_can_be_compacted() {
+        let (base_url, _) = serve(&[("The prompt is too long.", "error"), ("You wanted a build.", "stop")]);
+        let (agent, folder) = agent("recap-long", base_url);
+        let cancel = CancellationToken::new();
+        agent.push_all(["Build it. ".repeat(400), "Test it.".into()].map(|text| Message::User { content: vec![Part::text(text)] }));
+        assert_eq!(agent.compact(None, &cancel).await, Ok(false));
+        assert!(agent.recap(&cancel).await.unwrap_err().contains("Use /compact first."));
+        assert_eq!(agent.compact(None, &cancel).await, Ok(true));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

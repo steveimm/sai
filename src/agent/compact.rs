@@ -17,26 +17,24 @@ const PROMPT: &str = include_str!("prompts/compact.md");
 const NOT_THE_USER: &str = "Everything from here on comes from sai and not from the user, so leave it out of the summary. \
 What the user said before it stays part of the conversation.\n\n";
 const ONLY_TEXT: &str = "\n\nOutput only the summary as plain text and do not call any tool.";
+const CUT: &str = "The summary was cut by the output limit.";
 const MAX_ATTEMPTS: u32 = 3;
 /// How long one text may be when the summary request itself does not fit, tried in this order.
 const SHORT_TEXTS: [usize; 3] = [16_000, 4_000, 1_000];
 
 impl Agent {
     /// Replaces older messages by a summary. Returns false when there is nothing to replace.
-    /// The limit is unknown when the server has refused the conversation without naming one.
-    pub async fn compact(&self, focus: Option<&str>, unknown_limit: bool, cancel: &CancellationToken) -> Result<bool, String> {
+    pub async fn compact(&self, focus: Option<&str>, cancel: &CancellationToken) -> Result<bool, String> {
         let choice = self.find_choice(cancel).await?;
-        let (used, mut window) = self.context();
+        let (used, window) = self.context();
         let system = self.system();
         // The request repeats the start of the last one, so the server can reuse its prompt cache.
         let (mut history, old_tokens, kept_tokens, first_kept) = {
             let session = self.session();
             let context = session.context();
-            if unknown_limit {
-                // It is smaller than what was refused.
-                window = window.min(used.max(estimate(&context)));
-            }
-            let (old, kept) = context.split_at(cut_point(&context, self.shared.config().compaction.keep(window), window / 2));
+            // What was refused is larger than the real window, which the server may not have named.
+            let most = if self.was_refused() { window.min(used.max(estimate(&context))) } else { window };
+            let (old, kept) = context.split_at(cut_point(&context, self.shared.config().compaction.keep(most), most / 2));
             if old.iter().all(|(_, message)| matches!(message.as_ref(), Message::Summary { .. })) {
                 return Ok(false);
             }
@@ -82,6 +80,7 @@ impl Agent {
             };
             match self.summarize(request, cancel).await {
                 Err(Failure::Overflow { limit, .. }) if attempt < MAX_ATTEMPTS => {
+                    self.remember_refusal(limit);
                     // The server may have counted too little before.
                     size = size.max(estimated);
                     room = room.min(size).min(limit.unwrap_or(u64::MAX)) / 2;
@@ -96,6 +95,7 @@ impl Agent {
         let first_kept = first_kept.unwrap_or_else(|| self.session().entries().len());
         let summary = format!("{summary}{}", self.appendix());
         self.push(Entry::Compaction { summary, first_kept, tokens_before });
+        self.refused.store(false, Ordering::Relaxed);
         self.update_context();
         self.emit(Event::Changed);
         Ok(true)
@@ -114,7 +114,11 @@ impl Agent {
         let message = self.complete(request, cancel, on).await?;
         let text = message.text.trim();
         let problem = match () {
-            _ if message.stop == Stop::Length => "The summary was cut by the output limit.",
+            // The prompt can fit and still leave too little room.
+            _ if message.stop == Stop::Length && self.was_refused() => {
+                return Err(Failure::Overflow { message: CUT.into(), limit: None });
+            }
+            _ if message.stop == Stop::Length => CUT,
             _ if !message.tool_calls.is_empty() => "The model called a tool instead of answering.",
             _ if text.is_empty() => "The model returned an empty response.",
             _ => return Ok(text.into()),

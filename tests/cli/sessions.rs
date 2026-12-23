@@ -97,6 +97,13 @@ fn starts_with_summary(request: &Value) -> bool {
     messages(request)[1]["content"].as_str().unwrap().contains("Summary of the work.")
 }
 
+/// Whether the first request for a summary starts like the request before it.
+fn repeats_the_conversation(requests: &[Value]) -> bool {
+    let at = requests.iter().position(|request| request["tool_choice"] == "none").unwrap();
+    let (_, history) = messages(&requests[at]).split_last().unwrap();
+    messages(&requests[at - 1]).starts_with(history)
+}
+
 #[test]
 fn a_full_context_is_compacted_and_the_request_sent_again() {
     let sandbox = Sandbox::new("compact", |number, request| {
@@ -162,10 +169,7 @@ fn a_history_that_fits_by_the_count_of_the_server_is_not_shortened() {
     sandbox.configure("context_window = 32000");
     assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
 
-    let requests = sandbox.requests();
-    let at = requests.iter().position(|request| request["tool_choice"] == "none").unwrap();
-    let (_, history) = messages(&requests[at]).split_last().unwrap();
-    assert!(messages(&requests[at - 1]).starts_with(history));
+    assert!(repeats_the_conversation(&sandbox.requests()));
 }
 
 #[test]
@@ -193,7 +197,32 @@ fn a_short_conversation_that_the_server_refuses_is_compacted_too() {
     for _ in 0..4 {
         assert_eq!(sandbox.answer(&["-c", "-p", &prompt]), "Here.");
     }
-    assert!(starts_with_summary(sandbox.requests().last().unwrap()));
+    let requests = sandbox.requests();
+    assert!(starts_with_summary(requests.last().unwrap()));
+    assert!(repeats_the_conversation(&requests));
+}
+
+#[test]
+fn a_step_that_goes_far_over_an_unknown_window_does_not_end_the_run() {
+    const WINDOW: usize = 13_500;
+    // First a summary that has too little room, then a last file that does not fit even after compaction.
+    for files in [&[24, 20, 24][..], &[14, 14, 14, 46]] {
+        let sandbox = Sandbox::new(&format!("far-{}", files.len()), move |number, request| {
+            let size = request["messages"].to_string().len() / 4;
+            let reply = match files.get(number) {
+                _ if request["tool_choice"] == "none" && size + 1000 > WINDOW => Reply::Stream(vec![json!({ "content": "Cut" })], "length"),
+                _ if request["tool_choice"] == "none" => text(&format!("Summary of the work.{}", " More.".repeat(600))),
+                Some(file) => calls(&[("read", json!({ "path": format!("{file}.txt") }))]),
+                None => text("Done."),
+            };
+            within(WINDOW, request, reply)
+        });
+        for file in files {
+            sandbox.write(&format!("work/{file}.txt"), &"nine words that fill one line of the file\n".repeat(file * 1000 / 42));
+        }
+        assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+        assert!(starts_with_summary(sandbox.requests().last().unwrap()));
+    }
 }
 
 #[test]
