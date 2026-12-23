@@ -414,16 +414,35 @@ async fn download(mut url: Url) -> Result<Page> {
 
 /// Uses the charset of a byte order mark, then from the header, then from the page itself.
 fn decode(data: &[u8], content_type: &str) -> String {
-    static CHARSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)charset\s*=\s*["']?([\w-]+)"#).unwrap());
-    static META_CHARSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i)<meta[^>]*{}", CHARSET.as_str())).unwrap());
-    let named_in = |text: &str, pattern: &Regex| pattern.captures(text).and_then(|found| Encoding::for_label(found[1].as_bytes()));
     let named_in_page = || {
+        if !content_type.contains("html") {
+            return None;
+        }
         let head = String::from_utf8_lossy(&data[..data.len().min(2048)]);
+        let tree = HtmlToMarkdown::new().html_to_tree(&head).ok()?;
+        let meta = tree.root().find(|node| declared_charset(node).is_some())?;
         // A page whose charset can be read like this is not in UTF-16, whatever it says.
-        named_in(&head, &META_CHARSET).filter(|_| content_type.contains("html")).map(Encoding::output_encoding)
+        declared_charset(&meta).map(Encoding::output_encoding)
     };
-    let encoding = named_in(content_type, &CHARSET).or_else(named_in_page).unwrap_or(encoding_rs::UTF_8);
+    let encoding = named_charset(content_type).or_else(named_in_page).unwrap_or(encoding_rs::UTF_8);
     encoding.decode(data).0.into_owned()
+}
+
+fn named_charset(content_type: &str) -> Option<&'static Encoding> {
+    static CHARSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)charset\s*=\s*["']?([\w-]+)"#).unwrap());
+    CHARSET.captures(content_type).and_then(|found| Encoding::for_label(found[1].as_bytes()))
+}
+
+/// The charset that a <meta> element declares for the page. Others can mention one too, such as the description.
+fn declared_charset(node: &Node<'_>) -> Option<&'static Encoding> {
+    if !named("meta")(node) {
+        return None;
+    }
+    if let Some(label) = node.attr("charset") {
+        return Encoding::for_label(label.as_bytes());
+    }
+    let is_type = node.attr("http-equiv").is_some_and(|name| name.eq_ignore_ascii_case("content-type"));
+    node.attr("content").filter(|_| is_type).and_then(|content| named_charset(&content))
 }
 
 fn to_markdown(html: &str, url: &Url) -> Result<(Option<String>, String)> {
@@ -435,17 +454,21 @@ fn to_markdown(html: &str, url: &Url) -> Result<(Option<String>, String)> {
     let title = title.filter(|title| !title.is_empty()).map(|title| head_str(&unescape(&title), MAX_TITLE).to_string());
     let base = root.find(named("base")).and_then(|base| url.join(&base.attr("href")?).ok()).unwrap_or_else(|| url.clone());
 
-    let converter = converter(base, root.find(is_content).is_some());
-    let body = converter.convert(&root).context("The page cannot be converted")?;
     let mut articles = 0;
     let second = root.find(|node| {
-        articles += usize::from(named("article")(node));
+        articles += usize::from(named("article")(node) && !is_inside(node, named("article")));
         articles == 2
     });
-    // Several articles are a list or a discussion, which only the whole page has.
+    // Several articles are a list or a discussion, which only the whole page has. Inside of an article, they are its comments.
     let content = root.find(is_main).or_else(|| root.find(named("article")).filter(|_| second.is_none()));
-    let content = content.map(|node| converter.convert(&node)).transpose()?.filter(|text| text.len() >= body.len() / MIN_ARTICLE_SHARE);
-    Ok((title, unescape(&content.unwrap_or(body))))
+
+    let convert = |node: &Node<'_>, base| converter(base).convert(node).context("The page cannot be converted");
+    let size = |node: &Node<'_>| convert(node, None).map(|words| words.len());
+    let used = match content {
+        Some(content) if size(&content)? > size(&root)? / MIN_ARTICLE_SHARE => content,
+        _ => root,
+    };
+    Ok((title, unescape(&convert(&used, Some(base))?)))
 }
 
 fn named(name: &'static str) -> impl Fn(&Node<'_>) -> bool {
@@ -456,17 +479,14 @@ fn is_main(node: &Node<'_>) -> bool {
     node.tag_name() == Some("main") || node.attr("role").as_deref() == Some("main")
 }
 
-fn is_content(node: &Node<'_>) -> bool {
-    is_main(node) || named("article")(node)
-}
-
 /// Whether an element that fits is around the node.
 fn is_inside(node: &Node<'_>, fits: impl Fn(&Node<'_>) -> bool) -> bool {
     successors(node.parent(), Node::parent).any(|node| fits(&node))
 }
 
-/// Makes links absolute and leaves out what is not part of the content, which not every page marks.
-fn converter(base: Url, has_content: bool) -> HtmlToMarkdown {
+/// Makes links absolute and leaves out what is not part of the content.
+/// Without a base, the result is only for comparing sizes. So links have no address, and an <aside> is left out, as it can be a long sidebar.
+fn converter(base: Option<Url>) -> HtmlToMarkdown {
     let options = Options {
         bullet_list_marker: BulletListMarker::Dash,
         ul_bullet_spacing: 1,
@@ -476,12 +496,15 @@ fn converter(base: Url, has_content: bool) -> HtmlToMarkdown {
         nesting_depth_limit: NestingDepthLimit::Error(MAX_NESTING),
         ..Options::default()
     };
-    let skipped = ["title", "script", "style", "noscript", "template", "nav", "footer", "select", "button", "svg", "iframe"];
+    let mut skipped = vec!["title", "script", "style", "noscript", "template", "nav", "footer", "select", "button", "svg", "iframe"];
+    if base.is_none() {
+        skipped.push("aside");
+    }
 
     // The part of a link or picture after its text. The data of a picture inside of the page is no address.
     let target = move |element: &Element, attribute: &str| {
         let address = element.node.attr(attribute).filter(|address| !address.is_empty())?;
-        let url = base.join(&address.replace(BACKSLASH, "\\")).ok().filter(|url| url.scheme() != "data")?;
+        let url = base.as_ref()?.join(&address.replace(BACKSLASH, "\\")).ok().filter(|url| url.scheme() != "data")?;
         let title = element.node.attr("title").map(|title| format!(" \"{}\"", single_line(&title))).unwrap_or_default();
         Some(format!("({url}{title})").replace('\\', BACKSLASH))
     };
@@ -489,22 +512,18 @@ fn converter(base: Url, has_content: bool) -> HtmlToMarkdown {
 
     HtmlToMarkdown::builder()
         .options(options)
-        .skip_tags(skipped.to_vec())
+        .skip_tags(skipped)
         .add_handler(vec!["header"], |handlers: &dyn Handlers, element: &Element| {
             // Elsewhere, this is the top of the site.
             let is_heading = is_inside(element.node, |node| named("article")(node) || named("section")(node));
             if is_heading { handlers.fallback(element) } else { None }
         })
-        .add_handler(vec!["aside"], move |handlers: &dyn Handlers, element: &Element| {
-            // Outside of the content, this is a sidebar. Where the content is not marked, it can be a note.
-            let is_note = !has_content || is_inside(element.node, is_content);
-            if is_note { handlers.fallback(element) } else { None }
-        })
         .add_handler(vec!["a"], move |handlers: &dyn Handlers, element: &Element| {
-            // Code has no links. <pre> can hold more than code, so there only the links that number or name its lines are left out.
+            // A block of code has no links. Other code and other text in a <pre> only lose those that number or name a line.
             let is_anchor = element.node.first_child().is_none() || element.node.attr("href").is_some_and(|href| href.starts_with('#'));
-            let is_code = is_inside(element.node, |node| named("code")(node) || is_anchor && named("pre")(node));
-            let target = link_target(element, "href").filter(|_| !is_code);
+            let (in_pre, in_code) = (is_inside(element.node, named("pre")), is_inside(element.node, named("code")));
+            let is_left_out = if is_anchor { in_pre || in_code } else { in_pre && in_code };
+            let target = link_target(element, "href").filter(|_| !is_left_out);
             let Some(target) = target else { return Some(handlers.walk_children(element.node, element.context)) };
             let text = handlers.walk_children_content(element.node, Context { kind: ContextKind::Inline, ..element.context });
             Some(format!("[{}]{target}", text.trim_matches('\n')).into())
@@ -618,6 +637,10 @@ mod tests {
         let html = "<pre><code><a id='1' href='#1'></a>x: <a href='/str'>str</a>\n<a id='2' href='#2'></a>y</code></pre>";
         assert_eq!(markdown(html), "```\nx: str\ny\n```");
         assert_eq!(markdown("<pre><a href='#1'>1</a> <a id='1' href='docs.html#1'></a>x</pre>"), "```\n1 x\n```");
+        assert_eq!(
+            markdown("<p>See <code>List&lt;<a href='Item_a.html'>Item_a</a>&gt;</code>.</p>"),
+            "See `List<[Item_a](https://example.com/docs/Item_a.html)>`."
+        );
     }
 
     #[test]
@@ -643,6 +666,11 @@ mod tests {
         assert_eq!(markdown("<section><header><h2>News</h2></header>Text</section>"), "## News\n\nText");
         assert_eq!(markdown("<form><select><option>1</select><p>Open from 9 to 5.</p></form>"), "Open from 9 to 5.");
         assert_eq!(markdown("<article>Question</article><article>Answer</article>"), "Question\n\nAnswer");
+
+        let comments = "<section><article>First comment</article><article>Second comment</article></section>";
+        let html = format!("<div>{links}</div><article>{}{comments}</article>", "Post. ".repeat(50));
+        let text = markdown(&html);
+        assert!(text.starts_with("Post.") && text.ends_with("First comment\n\nSecond comment"), "{text}");
     }
 
     #[test]
@@ -655,8 +683,11 @@ mod tests {
 
     #[test]
     fn a_small_article_does_not_hide_the_page() {
-        let html = format!("<body><article>We use cookies.</article><div>{}</div></body>", "Release notes. ".repeat(50));
-        assert!(markdown(&html).contains("Release notes."));
+        let text = format!("<div>{}<aside>No way back.</aside></div>", "Release notes. ".repeat(50));
+        for other in ["<article>We use cookies.</article>", "<main></main>", "<article>One</article><article>Two</article>"] {
+            let page = markdown(&format!("{other}{text}"));
+            assert!(page.contains("Release notes.") && page.contains("No way back."), "{page}");
+        }
     }
 
     #[test]
@@ -670,10 +701,15 @@ mod tests {
     fn the_charset_can_come_from_the_page() {
         let (data, _, _) = encoding_rs::EUC_KR.encode("<meta charset=euc-kr><p>안녕하세요</p>");
         assert!(decode(&data, "text/html").contains("안녕하세요"));
+        let (data, _, _) =
+            encoding_rs::EUC_KR.encode("<META content='text/html; charset=euc-kr' http-equiv='Content-Type'><p>안녕하세요</p>");
+        assert!(decode(&data, "text/html").contains("안녕하세요"));
 
         let text = "<meta charset=utf-16>안녕하세요";
         assert_eq!(decode(text.as_bytes(), "text/html"), text);
         let text = "<title>What is charset=euc-kr?</title><meta charset=utf-8>안녕하세요";
+        assert_eq!(decode(text.as_bytes(), "text/html"), text);
+        let text = "<meta name=description content='Why charset=euc-kr breaks pages'><!-- <meta charset=euc-kr> -->안녕하세요";
         assert_eq!(decode(text.as_bytes(), "text/html"), text);
         let text = "The header says charset=euc-kr. 안녕하세요";
         assert_eq!(decode(text.as_bytes(), "text/plain"), text);
