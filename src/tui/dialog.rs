@@ -318,7 +318,8 @@ pub struct Question {
     pager: Pager,
     /// The width that the pager was filled for.
     width: Option<usize>,
-    allow: bool,
+    /// What enter confirms. Typing clears it, so that enter cannot answer by accident.
+    allow: Option<bool>,
     /// Whether enough of the call is on screen to allow it.
     fits: bool,
     /// When it was first on screen, or when the user last typed.
@@ -341,7 +342,7 @@ pub enum Reply {
 
 impl Question {
     pub fn new(approval: Approval) -> Self {
-        Self { approval, pager: Pager::default(), width: None, allow: true, fits: false, quiet_since: None }
+        Self { approval, pager: Pager::default(), width: None, allow: Some(true), fits: false, quiet_since: None }
     }
 
     /// Whether the user has seen the question and is not typing.
@@ -351,6 +352,7 @@ impl Question {
 
     pub fn typed(&mut self) {
         self.quiet_since = Some(Instant::now());
+        self.allow = None;
     }
 
     /// Keys that are not for the question belong to the draft.
@@ -361,9 +363,12 @@ impl Question {
         match key.code {
             KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Esc if !self.is_ready() => {}
             KeyCode::Esc => return Reply::Answer(Answer::Reject),
-            KeyCode::Up | KeyCode::Down => self.allow = !self.allow,
-            KeyCode::Enter if !self.fits => {}
-            KeyCode::Enter => return Reply::Answer(if self.allow { Answer::Allow } else { Answer::Reject }),
+            KeyCode::Up | KeyCode::Down => self.allow = Some(!self.allow.unwrap_or(false)),
+            KeyCode::Enter => match self.allow.filter(|_| self.fits) {
+                Some(true) => return Reply::Answer(Answer::Allow),
+                Some(false) => return Reply::Answer(Answer::Reject),
+                None => {}
+            },
             code if self.pager.is_scrollable() && self.pager.key(code) => {}
             _ => return Reply::Ignored,
         }
@@ -444,7 +449,7 @@ impl Question {
 
         let body = self.pager.view(inner, height);
         let choice = |label: &str, selected: bool| item_line(&Item::new("", label, ""), selected);
-        let choices = vec![choice("Allow", self.allow), choice("Reject", !self.allow)];
+        let choices = vec![choice("Allow", self.allow == Some(true)), choice("Reject", self.allow == Some(false))];
         let mut keys = vec![("↑/↓", "select"), ("enter", "confirm")];
         if self.pager.is_scrollable() {
             keys.push(("pgup/pgdn", "scroll"));
@@ -505,7 +510,10 @@ mod tests {
         assert_eq!(question.key(enter), Reply::Handled);
         assert_eq!(question.key(KeyEvent::from(KeyCode::Esc)), Reply::Handled);
 
+        // After a pause, enter still belongs to the text until a choice is made.
         question.quiet_since = Some(Instant::now() - SETTLE);
+        assert_eq!(question.key(enter), Reply::Handled);
+        question.key(KeyEvent::from(KeyCode::Down));
         assert_eq!(question.key(enter), Reply::Answer(Answer::Allow));
     }
 
