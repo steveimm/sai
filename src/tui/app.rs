@@ -919,7 +919,7 @@ impl App {
     /// Closes or stops the nearest thing. Returns false when there was nothing.
     fn escape(&mut self) -> bool {
         let is_main = self.is_main();
-        if self.composer.close_popup() {
+        if self.composer.close_popup() || self.composer.leave_shell() {
             return true;
         }
         let deselected = self.current().clear_selection();
@@ -1332,7 +1332,8 @@ impl App {
             _ => (!is_main).then_some("back to the main session"),
         };
         let has_keys = !is_asked && self.dialog.is_none() && self.focus != Focus::Side;
-        let escape = escape.filter(|_| has_keys).map(|action| hint("esc", action).to_vec());
+        let is_shell = self.composer.is_shell();
+        let escape = escape.filter(|_| has_keys).map(|action| hint("esc", if is_shell { "leave shell mode" } else { action }).to_vec());
 
         let label = match view.activity() {
             _ if is_asked => "Waiting for approval".into(),
