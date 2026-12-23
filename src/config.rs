@@ -27,6 +27,16 @@ pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
+/// Writes a file as a whole, so that a crash or a full disk leaves the old one.
+pub fn replace_file(path: &Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    let replaced = fs::write(&temporary, data).and_then(|()| fs::rename(&temporary, path));
+    if replaced.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    replaced
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -417,9 +427,7 @@ impl State {
     fn update_file(path: &Path, change: impl FnOnce(&mut Self)) -> Result<()> {
         let mut state = serde_json::from_slice(&Self::read(path)?).unwrap_or_else(|_| Self::cautious());
         change(&mut state);
-        let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-        fs::write(&temporary, serde_json::to_string_pretty(&state)?)?;
-        Ok(fs::rename(&temporary, path)?)
+        Ok(replace_file(path, serde_json::to_string_pretty(&state)?)?)
     }
 }
 

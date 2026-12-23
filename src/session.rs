@@ -10,7 +10,7 @@ use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::prompt::as_typed;
-use crate::config::{create_private_dir, sai_dir};
+use crate::config::{create_private_dir, replace_file, sai_dir};
 use crate::llm::message::{Message, Usage, text_of};
 use crate::text::{head_str, new_id, single_line};
 
@@ -304,9 +304,7 @@ impl Session {
         }
         let title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| single_line(head_str(prompt, 300)));
         let meta = Meta { id: self.id.clone(), cwd: self.cwd.clone(), title, name: self.name().map(String::from) };
-        let temporary = self.folder().join(format!("{META}.tmp"));
-        fs::write(&temporary, serde_json::to_vec(&meta)?)?;
-        Ok(fs::rename(&temporary, self.folder().join(META))?)
+        Ok(replace_file(&self.folder().join(META), serde_json::to_vec(&meta)?)?)
     }
 
     /// The title of a subagent.
