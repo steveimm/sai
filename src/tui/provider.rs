@@ -88,7 +88,7 @@ impl Setup {
             Field::text(
                 "Template kwargs",
                 r#"none, or for example {"enable_thinking": "$thinking"}"#,
-                "Optional chat_template_kwargs as JSON. $thinking becomes true, or false for off. $effort becomes the level. Without $thinking, off is sent as none.",
+                "Optional chat_template_kwargs as JSON. $thinking is true, or false for off. $effort is the level. For off, it is none, or left out if $thinking is used.",
             ),
             Field::text("Context window", "as the server says", "In tokens."),
             Field::options("Images", &["supported"], "Whether the model can read images."),
