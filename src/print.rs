@@ -23,7 +23,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         bail!("--print needs a prompt.");
     }
 
-    let (shared, mut events, warning) = start::shared(false)?;
+    let (shared, mut events, warning) = start::shared(false, options.permissions)?;
     if let Some(warning) = warning {
         eprintln!("sai: {warning}");
     }
