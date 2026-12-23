@@ -29,8 +29,7 @@ Create the file when there is none, and add to `mcpServers` when there is one:
 }
 ```
 
-The first one is a program that sai starts itself, and the second one is a server over HTTP.
-Then run `/reload`, which starts what is new.
+Then run `/reload`.
 The agent cannot run it, so it asks you to after it has added a server.
 
 Opening a folder with an `mcp.json` starts its programs without a question, so look at the file of a project that you do not trust first.
@@ -53,11 +52,8 @@ When it is not set, the server does not start.
 The variable must be exported in the shell that starts sai.
 Use it for keys, above all in a project whose files others can read.
 
-This is the format of many other programs, so an entry below `mcpServers` in the documentation of a server works as it is.
-Fields that sai does not know, such as `type`, are ignored.
-
-sai has no login in the browser, so a server that needs OAuth works only with a token in `headers`.
-The older transport with a separate SSE address, `"type": "sse"`, is not supported.
+An entry below `mcpServers` in the documentation of a server works as it is.
+A server that needs OAuth works only with a token in `headers`, and `"type": "sse"` is not supported.
 
 ## Which servers run
 
@@ -69,10 +65,6 @@ sai looks for these files in this order, as for skills:
 The servers of all files run together.
 When two files define a server with the same name, the first one is used.
 So `"github": { "disabled": true }` in a project turns off your own server there.
-
-The servers belong to the folder of the session.
-After `/cd`, `/resume` and `/reload`, and when `/mcp` opens, servers with the same entry in the same file keep running in the folder in which they started.
-The others stop and new ones start.
 
 ## Tools
 
