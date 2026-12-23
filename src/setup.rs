@@ -56,7 +56,7 @@ impl Entry {
             bail!("{name}/{} is already in {}. Change it there.", self.id, display_path(&Config::path()));
         }
 
-        let same = config.provider_for(&self.base_url, &self.api_key).map(|(_, provider)| provider);
+        let same = config.provider_for(&self.base_url, &self.api_key);
         let access = |provider: &Provider| (provider.written_key(), provider.headers.clone());
         // A provider without models offers all of its server, and would lose them with the first one described.
         let can_grow = |provider: &Provider| {
@@ -237,7 +237,7 @@ pub fn addresses(typed: &str) -> Result<Vec<String>> {
 /// Also returns which of the addresses is the right one, or the most likely one when there is no answer.
 pub async fn find_models(addresses: Vec<String>, api_key: &str, config: &Config) -> (String, Result<Vec<Model>>) {
     let ask = |address: String| async move {
-        let known = config.provider_for(&address, api_key).map(|(_, provider)| provider.clone());
+        let known = config.provider_for(&address, api_key).cloned();
         let new = || Provider { base_url: address.clone(), api_key: Some(api_key.into()), ..Provider::default() };
         let models = models_at(&address, &known.unwrap_or_else(new)).await;
         (address, models)

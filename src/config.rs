@@ -348,9 +348,9 @@ impl Config {
     }
 
     /// The provider for a server and a key. One that describes its models comes first, because it can take another one.
-    pub fn provider_for(&self, address: &str, api_key: &str) -> Option<(&str, &Provider)> {
-        let fitting = self.providers.iter().filter(|(_, provider)| provider.is_for(address, api_key));
-        fitting.min_by_key(|(_, provider)| provider.models.is_empty()).map(|(name, provider)| (name.as_str(), provider))
+    pub fn provider_for(&self, address: &str, api_key: &str) -> Option<&Provider> {
+        let fitting = self.providers.values().filter(|provider| provider.is_for(address, api_key));
+        fitting.min_by_key(|provider| provider.models.is_empty())
     }
 
     pub fn models(&self) -> Vec<Model> {
