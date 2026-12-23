@@ -77,6 +77,11 @@ pub fn clean_paste(text: &str) -> String {
     text::clean(&text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
+/// Pasted text for what has one line, such as the filter of a list.
+pub fn paste_line(text: &str) -> String {
+    text::single_line(&clean_paste(text))
+}
+
 /// Reads the image when the pasted text is the path of one, as terminals send it for dropped files.
 pub fn pasted_image(text: &str, cwd: &Path) -> Option<Image> {
     let (quote, path) = complete::unquote(text.trim());

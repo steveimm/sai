@@ -217,7 +217,7 @@ pub fn addresses(typed: &str) -> Result<Vec<String>> {
     let address = if typed.contains("://") { typed.to_string() } else { format!("{scheme}://{typed}") };
 
     let url = Url::parse(&address).ok().filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
-    let url = url.context("This is not an address. It looks like http://localhost:8000/v1.")?;
+    let url = url.context("This is not an address. Enter one such as http://localhost:8000/v1.")?;
     if url.query().is_some() || url.fragment().is_some() {
         bail!("Leave out the end of the address, from ? or # on.");
     }

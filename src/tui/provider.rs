@@ -10,7 +10,8 @@ use crate::text::{display_path, format_tokens, new_id};
 use crate::tui::app::{App, Done};
 use crate::tui::cell::Icon;
 use crate::tui::commands::{Dialog, Kind};
-use crate::tui::dialog::{Item, List, draw_frame, frame_rows, title};
+use crate::tui::dialog::{Item, List, SIDE_COLUMNS, TOP_ROWS, draw_frame, frame_rows, inner_width, title};
+use crate::tui::draft::paste_line;
 use crate::tui::form::{Field, Form};
 use crate::tui::theme::hints;
 
@@ -86,8 +87,8 @@ impl Setup {
             Field::options("Effort", &LEVELS, "The levels of reasoning that the model supports. Leave all off when it has none."),
             Field::text(
                 "Template kwargs",
-                r#"none, or such as {"enable_thinking": "$thinking"}"#,
-                "Optional chat_template_kwargs as JSON. $thinking becomes false for the level off and true for the others, and $effort becomes the level.",
+                r#"none, or for example {"enable_thinking": "$thinking"}"#,
+                "Optional chat_template_kwargs as JSON. $thinking becomes true, or false for off. $effort becomes the level. Without $thinking, off is sent as none.",
             ),
             Field::text("Context window", "as the server says", "In tokens."),
             Field::options("Images", &["supported"], "Whether the model can read images."),
@@ -241,7 +242,7 @@ impl Setup {
     /// Returns whether the server has to be asked, because the user has come to the field for the ID.
     fn key(&mut self, key: KeyEvent) -> bool {
         let (entered, field) = (self.entered(), self.form.focus());
-        if self.form.key(key) {
+        if self.form.key(key) || self.form.focus() != field {
             self.changed(&entered);
         }
         let has_come = self.form.focus() == ID && field != ID;
@@ -251,7 +252,7 @@ impl Setup {
         has_come && self.models().is_none() && addresses(self.form.text(ADDRESS)).is_ok()
     }
 
-    /// After a change the user has to press enter again. An answer about another address or key is worth nothing.
+    /// After a change or in another field, the user has to press enter again. An answer about another address or key is worth nothing.
     fn changed(&mut self, before: &[String; 2]) {
         let is_same = self.entered() == *before;
         self.asked = self.asked.take().filter(|_| is_same).map(|question| Question { is_submitted: false, ..question });
@@ -259,7 +260,7 @@ impl Setup {
 
     pub fn paste(&mut self, text: &str) {
         match &mut self.list {
-            Some(list) => list.type_filter(text.trim()),
+            Some(list) => list.type_filter(&paste_line(text)),
             None => {
                 let entered = self.entered();
                 if self.form.paste(text) {
@@ -278,16 +279,17 @@ impl Setup {
     pub fn height(&self, width: u16) -> u16 {
         match &self.list {
             Some(list) => list.rows() + frame_rows(1),
-            None => self.form.rows(width.saturating_sub(4).into()) + frame_rows(2),
+            None => self.form.rows(inner_width(width)) + frame_rows(2),
         }
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
-        let width = usize::from(area.width.saturating_sub(4));
+        let width = inner_width(area.width);
         if let Some(list) = &mut self.list {
             let lines = list.lines(width, area.height.saturating_sub(frame_rows(1)).into());
-            let keys = hints([("↑/↓", "select"), ("enter", "choose"), ("esc", "back")]);
-            return draw_frame(frame, area, title("Model ID"), vec![lines], keys);
+            let found = (list.count() > 0).then_some([("↑/↓", "select"), ("enter", "choose")]);
+            let keys = hints(found.into_iter().flatten().chain([("esc", "back")]));
+            return draw_frame(frame, area, list.title("Model ID"), vec![lines], keys);
         }
 
         // In a very low window, the text gets the row of the divider above it.
@@ -301,8 +303,7 @@ impl Setup {
             options.into_iter().flatten().chain([("tab", "next"), ("enter", if is_choosing { "choose" } else { "add" }), ("esc", "close")]);
         draw_frame(frame, area, title("Add a provider"), sections, hints(keys));
         if let Some((x, y)) = cursor {
-            // Behind the border and its space, and below the border, the title and a divider.
-            frame.set_cursor_position((area.x + 2 + x, area.y + 3 + y));
+            frame.set_cursor_position((area.x + SIDE_COLUMNS + x, area.y + TOP_ROWS + y));
         }
     }
 }
@@ -482,6 +483,8 @@ mod tests {
         let mut setup = asked("", false);
         assert!(!setup.answer(models(&["one", "two"])) && setup.list.is_some());
         assert_eq!(setup.form.text(ADDRESS), "http://a/v1");
+        setup.paste("\u{1b}[1mtwo\u{1b}[0m\r");
+        assert_eq!(setup.list.as_ref().and_then(List::selected).unwrap().id, "two");
         // It is known now, so coming back does not ask again.
         setup.list = None;
         press(&mut setup, KeyCode::Tab);
@@ -540,6 +543,14 @@ mod tests {
         let mut setup = asked("", true);
         assert!(!setup.answer(failed("http://a")) && setup.form.focus() == ADDRESS);
         assert!(matches!(setup.submit(), Step::Ask));
+    }
+
+    #[test]
+    fn enter_counts_only_until_the_user_goes_to_another_field() {
+        let mut setup = asked("one", true);
+        press(&mut setup, KeyCode::Tab);
+        assert!(!setup.answer(models(&["one"])));
+        assert!(matches!(setup.submit(), Step::Add(_)), "the answer is not lost");
     }
 
     #[test]
