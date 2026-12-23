@@ -24,12 +24,17 @@ pub fn sai_dir() -> PathBuf {
 
 /// Where projects and the user keep `name` for agents, such as `skills`. The nearest folder comes first and the user's own last.
 pub fn agent_paths(name: &str, cwd: &Path) -> Vec<PathBuf> {
-    // The home folder can be above the project, but has the user's own files. With SAI_HOME, ~/.sai must not be used at all.
-    let home_dir = home().canonicalize().unwrap_or_else(|_| home());
     let foreign = foreign_files(cwd);
-    let folders = cwd.ancestors().filter(|dir| *dir != home_dir).flat_map(|dir| AGENT_FOLDERS.map(|name| dir.join(name)));
-    let project = folders.filter(|folder| !foreign.contains(folder));
+    let project = project_folders(cwd).filter(|folder| !foreign.contains(folder));
     project.chain([sai_dir(), home().join(".agents")]).map(|folder| folder.join(name)).collect()
+}
+
+/// Where a project can have files for agents. The user's own folders can be above it, but are not part of it.
+fn project_folders(cwd: &Path) -> impl Iterator<Item = PathBuf> {
+    // With SAI_HOME, ~/.sai must not be used at all.
+    let (home_dir, own) = (home().canonicalize().ok(), sai_dir().canonicalize().ok());
+    let folders = cwd.ancestors().filter(move |dir| Some(*dir) != home_dir.as_deref());
+    folders.flat_map(|dir| AGENT_FOLDERS.map(|name| dir.join(name))).filter(move |folder| folder.canonicalize().ok() != own)
 }
 
 /// What another user has put into the folders above the working directory, as everybody can do in /tmp. sai leaves it out.
@@ -37,8 +42,9 @@ pub fn agent_paths(name: &str, cwd: &Path) -> Vec<PathBuf> {
 pub fn foreign_files(cwd: &Path) -> Vec<PathBuf> {
     let owner = |path: &Path| fs::symlink_metadata(path).ok().map(|metadata| metadata.uid());
     let trusted = [Some(0), Some(unsafe { libc::geteuid() }), owner(cwd)];
-    let files = cwd.ancestors().skip(1).flat_map(|dir| AGENT_FOLDERS.iter().chain(&CONTEXT_FILES).map(move |name| dir.join(name)));
-    files.filter(|path| owner(path).is_some_and(|user| !trusted.contains(&Some(user)))).collect()
+    let Some(above) = cwd.parent() else { return Vec::new() };
+    let files = above.ancestors().flat_map(|dir| CONTEXT_FILES.map(|name| dir.join(name)));
+    project_folders(above).chain(files).filter(|path| owner(path).is_some_and(|user| !trusted.contains(&Some(user)))).collect()
 }
 
 /// Creates a folder that other users cannot read.
