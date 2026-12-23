@@ -65,6 +65,8 @@ impl Agent {
             allow_tools: false,
             prompt_tokens: used + asked,
             window,
+            cwd: self.cwd(),
+            worker: Some(&self.claude),
         };
         let mut message = match self.stream(request, cancel).await {
             Ok(message) => message,
@@ -137,11 +139,10 @@ mod tests {
 
     #[test]
     fn a_question_repeats_the_conversation_and_shows_which_calls_still_run() {
-        let provider =
-            Provider { base_url: String::new(), api_key: None, api_key_env: None, headers: Default::default(), models: Vec::new() };
+        let provider = Provider::default();
         let model = Model::new("p", &provider, ModelConfig::named("m"));
         let user = |text: &str| Message::User { content: vec![Part::text(text)] };
-        let call = |id: &str| ToolCall { id: id.into(), name: "bash".into(), arguments: "{}".into() };
+        let call = |id: &str| ToolCall { id: id.into(), name: "bash".into(), arguments: "{}".into(), refusal: None };
         let result = |id: &str| {
             let content = vec![Part::text("built")];
             let (call_id, name, status) = (id.into(), "bash".into(), ToolStatus::Completed);

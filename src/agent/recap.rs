@@ -33,6 +33,8 @@ impl Agent {
             allow_tools: false,
             prompt_tokens: used + tokens(PROMPT.len()),
             window,
+            cwd: self.cwd(),
+            worker: None,
         };
         let text = self.summarize(request, cancel).await.map_err(|failure| match failure {
             Failure::Overflow { message, .. } => format!("The conversation is too long for a recap. Use /compact first.\n{message}"),
@@ -84,7 +86,7 @@ mod tests {
 
     /// An agent that has not chosen the only model yet, and the folder of its session.
     fn agent(name: &str, base_url: String) -> (Arc<Agent>, PathBuf) {
-        let provider = Provider { base_url, api_key: None, api_key_env: None, headers: Default::default(), models: Vec::new() };
+        let provider = Provider { base_url, ..Provider::default() };
         let shared = Shared::in_memory();
         shared.models.write().unwrap().push(Arc::new(Model::new("p", &provider, ModelConfig::named("m"))));
         let folder = std::env::temp_dir().join(format!("sai-test-{}-{name}", std::process::id()));

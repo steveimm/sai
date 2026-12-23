@@ -26,6 +26,7 @@ use crate::agent::prompt::System;
 use crate::agent::subagent::Subagents;
 use crate::config::{Config, Model, State};
 use crate::diff::DiffLine;
+use crate::llm::claude::Worker;
 use crate::llm::message::{Assistant, Message, Part, Stop, ToolResult, shell_result, to_wire};
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
@@ -222,6 +223,7 @@ pub struct Agent {
     pub generated: AtomicU64,
     closed: AtomicBool,
     pub repeats: Mutex<Repeats>,
+    pub claude: Arc<Worker>,
 }
 
 /// What an agent does. All others name the main agent.
@@ -268,6 +270,7 @@ impl Agent {
             generated: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             repeats: Mutex::default(),
+            claude: Arc::default(),
         };
         let agent = Arc::new(agent);
         agent.update_context();
@@ -591,6 +594,7 @@ impl Agent {
         let lost = self.task_labels();
         self.subagents.close().await;
         self.background.shutdown().await;
+        self.claude.stop().await;
         // They add their output after the command has ended.
         let mut shells = std::mem::take(&mut *self.shells.lock().unwrap());
         while shells.join_next().await.is_some() {}
@@ -681,6 +685,7 @@ impl Agent {
             cancel.cancel();
         }
         let outcome = self.steps(&cancel).await;
+        self.claude.stop_alone().await;
         let interrupted = matches!(outcome, Outcome::Interrupted | Outcome::Rejected);
         if !matches!(outcome, Outcome::Done | Outcome::Cut) {
             let mut queue = self.queue();
@@ -889,6 +894,8 @@ impl Agent {
             allow_tools: true,
             prompt_tokens: self.update_context(),
             window: self.window(),
+            cwd: self.cwd(),
+            worker: Some(&self.claude),
         };
         let mut message = self.stream(request, cancel).await?;
         self.make_ids_unique(&mut message);
@@ -941,6 +948,7 @@ impl Agent {
                         drafts.clear();
                         self.emit(Event::Retry { attempt, delay, error: error.into() });
                     }
+                    Delta::Notice(text) => self.emit(Event::Warning(text.into())),
                     Delta::Usage(_) => {}
                 }
                 self.generated.store(before + tokens(bytes), Ordering::Relaxed);

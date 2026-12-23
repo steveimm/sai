@@ -1,8 +1,8 @@
 # Models
 
-How to add a model and its server, and how effort levels and request options work.
+How to add a model and its server or Claude Code, and how effort levels and request options work.
 
-sai works with every server that has an OpenAI-compatible Chat Completions endpoint.
+sai works with every server that has an OpenAI-compatible Chat Completions endpoint, and with Claude Code.
 
 ## Add a model
 
@@ -73,6 +73,26 @@ extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_
 
 When neither the config nor the server says how large the context window is, sai assumes 128000 tokens, and `/model` shows it as `assumed`.
 Set `context_window` to the real size then.
+
+## Claude Code
+
+`/provider claude-code` adds the models of [Claude Code](https://code.claude.com/docs), which has to be installed and signed in.
+It adds these lines to `config.toml`:
+
+```toml
+[providers.claude-code]
+type = "claude-code"
+```
+
+sai runs `claude` only to talk to the model.
+Tools, permissions, skills and MCP servers are those of sai.
+The settings and hooks of Claude Code do not apply.
+
+Requests count against the limits of your plan.
+They use the account that is signed in, also when `ANTHROPIC_API_KEY` is set.
+Claude Code keeps these conversations too, in `~/.claude/projects`.
+
+Models can be described here as well, but only `id`, `name`, `context_window`, `images` and the levels of `effort` count.
 
 ## Effort
 

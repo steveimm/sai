@@ -19,6 +19,10 @@ keep_tokens = 20000
 [providers.lmstudio]
 base_url = "http://localhost:1234/v1"
 
+# Claude Code, which has to be installed and signed in.
+[providers.claude-code]
+type = "claude-code"
+
 # Qwen on vLLM or SGLang.
 [providers.local]
 base_url = "http://localhost:8000/v1"

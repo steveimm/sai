@@ -6,8 +6,9 @@ use serde_json::{Map, Value, json};
 
 use crate::agent::prompt;
 use crate::agent::subagent::Status;
-use crate::config::{Model, Replay};
+use crate::config::{Kind, Model, Replay};
 use crate::diff::DiffLine;
+use crate::llm::claude::Place;
 use crate::process::background::Update;
 use crate::text::{new_id, tokens};
 
@@ -66,6 +67,9 @@ pub struct ToolCall {
     pub name: String,
     /// The model's own JSON text. Sending it back unchanged keeps the server's prompt cache valid.
     pub arguments: String,
+    /// Why Claude Code did not accept the call. It has told the model already, and nobody makes the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
 }
 
 impl ToolCall {
@@ -142,6 +146,9 @@ pub enum Stop {
 pub struct Assistant {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<Reasoning>,
+    /// Where Claude Code has this message, together with its reasoning. sai has only a summary of that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Box<Place>>,
     /// OpenRouter's structured reasoning, sent back as received.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_details: Vec<Value>,
@@ -343,8 +350,17 @@ fn image_url(mime: &str, data: &str) -> Value {
     json!({ "type": "image_url", "image_url": { "url": format!("data:{mime};base64,{data}") } })
 }
 
-/// Converts the conversation to Chat Completions messages.
+fn parts_wire(content: &[Part]) -> Value {
+    let part = |part: &Part| match part {
+        Part::Text { text } => json!({ "type": "text", "text": text }),
+        Part::Image { mime, data } => image_url(mime, data),
+    };
+    content.iter().map(part).collect()
+}
+
+/// Converts the conversation to Chat Completions messages. For Claude Code, they have more than a server would accept.
 pub fn to_wire<'a>(system: &str, messages: impl IntoIterator<Item = &'a Message>, model: &Model) -> Vec<Value> {
+    let is_claude_code = model.server.kind == Kind::ClaudeCode;
     let mut wire = vec![json!({ "role": "system", "content": system })];
     let mut open_calls: Vec<String> = Vec::new();
     let mut images: Vec<Value> = Vec::new();
@@ -357,15 +373,19 @@ pub fn to_wire<'a>(system: &str, messages: impl IntoIterator<Item = &'a Message>
             if text.trim().is_empty() {
                 text = if has_image { "(see the attached image)".into() } else { "(no output)".into() };
             }
+            let mut content = json!(text);
             if has_image && !model.config.images {
                 text.push_str("\n(image left out: this model does not support images)");
+                content = json!(text);
+            } else if has_image && is_claude_code {
+                content = parts_wire(&result.content);
             } else {
                 images.extend(result.content.iter().filter_map(|part| match part {
                     Part::Image { mime, data } => Some(image_url(mime, data)),
                     Part::Text { .. } => None,
                 }));
             }
-            wire.push(json!({ "role": "tool", "tool_call_id": result.call_id, "content": text }));
+            wire.push(json!({ "role": "tool", "tool_call_id": result.call_id, "content": content }));
             continue;
         }
         if matches!(message, Message::Assistant(message) if !message.is_replayed()) {
@@ -379,11 +399,11 @@ pub fn to_wire<'a>(system: &str, messages: impl IntoIterator<Item = &'a Message>
                 wire.push(assistant_wire(message, model));
             }
             Message::User { content } if model.config.images && content.iter().any(|part| matches!(part, Part::Image { .. })) => {
-                let part = |part: &Part| match part {
-                    Part::Text { text } => json!({ "type": "text", "text": text }),
-                    Part::Image { mime, data } => image_url(mime, data),
-                };
-                push_user(&mut wire, content.iter().map(part).collect());
+                push_user(&mut wire, parts_wire(content));
+            }
+            // Claude Code announces a message during a call as one of the user.
+            Message::Updates { .. } | Message::Subagents { .. } if is_claude_code => {
+                wire.push(json!({ "role": "user", "content": message.user_text(), "is_data": true }));
             }
             other => push_user(&mut wire, json!(other.user_text())),
         }
@@ -394,7 +414,7 @@ pub fn to_wire<'a>(system: &str, messages: impl IntoIterator<Item = &'a Message>
 
 /// Joins neighbouring user messages, because some chat templates require the roles to alternate.
 pub fn push_user(wire: &mut Vec<Value>, content: Value) {
-    let Some(last) = wire.last_mut().filter(|last| last["role"] == "user") else {
+    let Some(last) = wire.last_mut().filter(|last| last["role"] == "user" && last["is_data"].is_null()) else {
         wire.push(json!({ "role": "user", "content": content }));
         return;
     };
@@ -426,7 +446,10 @@ fn close_tools(wire: &mut Vec<Value>, open_calls: &mut Vec<String>, images: &mut
 fn assistant_wire(message: &Assistant, model: &Model) -> Value {
     let mut wire = Map::new();
     wire.insert("role".into(), json!("assistant"));
-    replay_reasoning(message, model, &mut wire);
+    match &message.place {
+        Some(place) if model.server.kind == Kind::ClaudeCode => drop(wire.insert("place".into(), json!(place))),
+        _ => replay_reasoning(message, model, &mut wire),
+    }
 
     // Ollama rejects null content next to reasoning, other servers expect null for a message with only tool calls.
     let content = if message.text.is_empty() && wire.len() == 1 { Value::Null } else { json!(message.text) };
@@ -469,9 +492,31 @@ mod tests {
     use crate::config::{ModelConfig, Provider};
 
     #[test]
+    fn what_tools_return_is_no_message_of_the_user() {
+        let image = Part::Image { mime: "image/png".into(), data: "QQ==".into() };
+        let result = shell_result("1", "Red", Some(0), 0);
+        let messages = [
+            Message::Tool(ToolResult { content: vec![Part::text("Red"), image], ..result }),
+            Message::Interrupted,
+            Message::Updates { updates: Vec::new() },
+            Message::User { content: vec![Part::text("Go on.")] },
+        ];
+        let roles = |kind| -> Vec<String> {
+            let provider = Provider { kind, ..Provider::default() };
+            let model = Model::new("p", &provider, ModelConfig { images: true, ..ModelConfig::named("m") });
+            let wire = to_wire("", &messages, &model);
+            let shown =
+                |message: &Value| format!("{} {}", message["role"].as_str().unwrap(), message["content"].to_string().contains("image_url"));
+            wire[1..].iter().map(shown).collect()
+        };
+        // Servers accept images only from the user, and some of them only one message at a time.
+        assert_eq!(roles(Kind::OpenaiChatCompletions), ["tool false", "user true"]);
+        assert_eq!(roles(Kind::ClaudeCode), ["tool true", "user false", "user false", "user false"]);
+    }
+
+    #[test]
     fn of_an_interrupted_answer_only_the_text_is_sent() {
-        let provider =
-            Provider { base_url: String::new(), api_key: None, api_key_env: None, headers: Default::default(), models: Vec::new() };
+        let provider = Provider::default();
         let model = Model::new("p", &provider, ModelConfig::named("m"));
         let answer = |text: &str, stop| {
             let reasoning = Some(Reasoning { field: "reasoning".into(), text: "Hm.".into() });

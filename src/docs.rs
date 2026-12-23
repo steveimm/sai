@@ -4,6 +4,7 @@ use std::io::Result;
 use std::path::{Path, PathBuf};
 
 use crate::config::{Config, State, create_private_dir, sai_dir};
+use crate::text;
 
 /// The documentation of this version. In each guide, the line below the title says what it is about.
 const GUIDES: [(&str, &str); 9] = [
@@ -59,10 +60,8 @@ fn write_skills(folder: &Path, installed: &mut BTreeMap<String, String>) -> Resu
     Ok(is_changed)
 }
 
-/// FNV-1a. The hashes of the standard library can change with its version.
 fn hash(bytes: &[u8]) -> String {
-    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
-    format!("{hash:x}")
+    format!("{:x}", text::hash(text::NO_HASH, bytes))
 }
 
 /// Whether this is the text of a skill that comes with sai.

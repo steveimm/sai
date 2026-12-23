@@ -31,7 +31,7 @@ An unknown option or a wrong value is an error, and sai does not start until it 
 | `effort` | How much the model thinks, until you choose a level with `/effort`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. |
 | `skills` | More folders with skills. Relative paths start at the working directory. |
 | `[compaction]` | When and how a long conversation is summarized, see [sessions.md](sessions.md). |
-| `[providers.<name>]` | A server with models, see [models.md](models.md). |
+| `[providers.<name>]` | A server with models, or Claude Code, see [models.md](models.md). |
 
 TOML needs the plain keys, such as `model`, before the first `[table]`.
 

@@ -63,6 +63,8 @@ impl Agent {
                 allow_tools: false,
                 prompt_tokens: size,
                 window,
+                cwd: self.cwd(),
+                worker: None,
             };
             match self.summarize(request, cancel).await {
                 Err(Failure::Overflow { limit, .. }) if attempt < MAX_ATTEMPTS => {
@@ -90,7 +92,8 @@ impl Agent {
                 self.generated.fetch_add(tokens(text.len()), Ordering::Relaxed);
             }
             Delta::Retry { attempt, delay, error } => self.emit(Event::Retry { attempt, delay, error: error.into() }),
-            Delta::Tool { .. } | Delta::Usage(_) => {}
+            // The next request of the conversation says it too.
+            Delta::Notice(_) | Delta::Tool { .. } | Delta::Usage(_) => {}
         };
         let message = self.complete(request, cancel, on).await?;
         let text = message.text.trim();

@@ -1,7 +1,7 @@
 # sai
 
 A lean coding agent for the terminal.
-It works with any OpenAI-compatible endpoint, such as vLLM, SGLang, llama.cpp, LM Studio or a hosted service.
+It works with any OpenAI-compatible endpoint, such as vLLM, SGLang, llama.cpp, LM Studio or a hosted service, and with Claude Code.
 Subagents, background tasks, side questions, MCP servers, skills, web search and permissions are built in.
 
 ## Install
@@ -25,6 +25,7 @@ To uninstall, delete `~/.local/bin/sai` and `~/.sai`, which holds the config and
 
 Start `sai` in your project and run `/provider` to add a model.
 It asks for the address of the server, the API key and what the model supports, and saves them in `~/.sai/config.toml`.
+For Claude Code, you only have to be signed in there.
 [Models](docs/models.md) has the settings of each server and how to write the file yourself.
 
 ```bash

@@ -3,13 +3,14 @@ use std::fs::{File, Permissions};
 use std::io::Write;
 use std::net::IpAddr;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 use reqwest::Url;
 use serde_json::{Map, Value, json};
 
-use crate::config::{Config, Model, Provider, create_private_dir, sai_dir};
+use crate::config::{Config, Kind, Model, Provider, create_private_dir, sai_dir};
 use crate::llm::list_models;
 use crate::text::display_path;
 
@@ -39,19 +40,9 @@ pub fn has(kwargs: &Map<String, Value>, placeholder: &str) -> bool {
 impl Entry {
     /// Adds the model to the end of the config, where the rest of the file stays as the user wrote it. Returns `provider/model`.
     pub fn save(&self) -> Result<String> {
-        let path = Config::path();
         let text = Config::read()?;
         let (lines, name) = self.lines(&text)?;
-
-        create_private_dir(&sai_dir())?;
-        let write = || {
-            let mut file = File::options().append(true).create(true).mode(0o600).open(&path)?;
-            if !self.api_key.is_empty() {
-                file.set_permissions(Permissions::from_mode(0o600))?;
-            }
-            file.write_all(lines.as_bytes())
-        };
-        write().with_context(|| format!("Cannot write {}", display_path(&path)))?;
+        append(&text, &lines, !self.api_key.is_empty())?;
         Ok(name)
     }
 
@@ -70,17 +61,15 @@ impl Entry {
         let new = new_name(&self.base_url, &config.providers);
         let server = self.server(&new, same.map(|(_, provider)| provider))?;
 
-        let end = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-        let gap = if text.trim().is_empty() { "" } else { "\n" };
         // A list of models in brackets cannot grow at the end of the file, so the server gets a second entry then.
         for (name, server) in known.into_iter().chain([(new.as_str(), server)]) {
-            let lines = format!("{end}{gap}{server}[[providers.{}.models]]\n{}", key(name), self.model()?);
+            let lines = format!("{}{server}[[providers.{}.models]]\n{}", gap(text), key(name), self.model()?);
             let is_added = |config: Config| config.providers.get(name).is_some_and(has_model);
             if Config::parse(&format!("{text}{lines}")).is_ok_and(is_added) {
                 return Ok((lines, format!("{name}/{}", self.id)));
             }
         }
-        bail!("The model cannot be added to {} as the file is written. Add it by hand.", display_path(&Config::path()))
+        bail!(closed(&Config::path()))
     }
 
     /// An entry for the server, with the key and the headers that the config already has for it.
@@ -130,6 +119,54 @@ impl Entry {
     }
 }
 
+/// Adds Claude Code to the end of the config. Returns whether it was not there yet.
+pub fn add_claude_code() -> Result<bool> {
+    let text = Config::read()?;
+    let Some(lines) = claude_code(&text)? else { return Ok(false) };
+    append(&text, &lines, false)?;
+    Ok(true)
+}
+
+/// What adds Claude Code to the text of a config, unless it is there already.
+fn claude_code(text: &str) -> Result<Option<String>> {
+    let providers = Config::parse(text)?.providers;
+    if providers.values().any(|provider| provider.kind == Kind::ClaudeCode) {
+        return Ok(None);
+    }
+    Ok(Some(format!("{}[providers.{}]\ntype = \"claude-code\"\n", gap(text), free_name("claude-code", &providers))))
+}
+
+/// What stands between the text of the config and new lines at its end.
+fn gap(text: &str) -> &'static str {
+    match text {
+        _ if text.trim().is_empty() => "",
+        _ if text.ends_with('\n') => "\n",
+        _ => "\n\n",
+    }
+}
+
+/// Adds lines to the end of the config, whose text is `text`. A secret makes the file private.
+fn append(text: &str, lines: &str, has_secret: bool) -> Result<()> {
+    let path = Config::path();
+    if Config::parse(&format!("{text}{lines}")).is_err() {
+        bail!(closed(&path));
+    }
+    create_private_dir(&sai_dir())?;
+    let write = || {
+        let mut file = File::options().append(true).create(true).mode(0o600).open(&path)?;
+        if has_secret {
+            file.set_permissions(Permissions::from_mode(0o600))?;
+        }
+        file.write_all(lines.as_bytes())
+    };
+    write().with_context(|| format!("Cannot write {}", display_path(&path)))
+}
+
+/// Why a valid file does not take new lines, such as one with all providers in brackets.
+fn closed(path: &Path) -> String {
+    format!("Nothing can be added to the end of {} as the file is written. Add it by hand.", display_path(path))
+}
+
 fn quote(text: &str) -> String {
     toml::Value::from(text).to_string()
 }
@@ -144,9 +181,13 @@ fn new_name(base_url: &str, taken: &BTreeMap<String, Provider>) -> String {
     let url = Url::parse(base_url).ok();
     let host = url.as_ref().and_then(Url::domain).unwrap_or_default();
     let label = host.trim_start_matches("www.").trim_start_matches("api.").split('.').next().unwrap_or_default();
-    let label = if label.is_empty() || label == "localhost" { "local" } else { label };
-    let numbered = (2..).map(|number| format!("{label}-{number}"));
-    std::iter::once(label.to_string()).chain(numbered).find(|name| !taken.contains_key(name)).expect("the numbers never end")
+    free_name(if label.is_empty() || label == "localhost" { "local" } else { label }, taken)
+}
+
+/// The name, or the same with a number when a provider has it already.
+fn free_name(name: &str, taken: &BTreeMap<String, Provider>) -> String {
+    let numbered = (2..).map(|number| format!("{name}-{number}"));
+    std::iter::once(name.to_string()).chain(numbered).find(|name| !taken.contains_key(name)).expect("the numbers never end")
 }
 
 /// The addresses that the user can mean, the most likely one first.
@@ -210,6 +251,14 @@ mod tests {
     fn add(entry: &Entry, text: &str) -> (Config, String, String) {
         let (lines, name) = entry.lines(text).unwrap();
         (Config::parse(&format!("{text}{lines}")).unwrap(), name, lines)
+    }
+
+    #[test]
+    fn claude_code_is_added_once() {
+        let mut text = "[providers.claude-code]\nbase_url = \"http://a\"".to_string();
+        text += &claude_code(&text).unwrap().unwrap();
+        assert!(text.ends_with("\"http://a\"\n\n[providers.claude-code-2]\ntype = \"claude-code\"\n"), "{text}");
+        assert_eq!(claude_code(&text).unwrap(), None);
     }
 
     #[test]

@@ -43,7 +43,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | Command | Action |
 | --- | --- |
 | `/model`, `/effort` | Choose the model or its effort. |
-| `/provider` | Add a model and its server, see [models.md](models.md). |
+| `/provider` | Add a model and its server, or Claude Code, see [models.md](models.md). |
 | `/permissions` | Choose which tool calls need approval, see [permissions.md](permissions.md). |
 | `/new`, `/resume` | Start or continue a session. `/clear` does the same as `/new`. |
 | `/tree` | Go back to a message or another branch of the conversation, see [sessions.md](sessions.md). Files stay as they are. |

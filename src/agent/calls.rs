@@ -56,6 +56,9 @@ impl Agent {
 
     fn plan(&self, call: &ToolCall, stop: Stop) -> Plan {
         let refuse = |text: String| Plan::Refuse(ToolStatus::Failed, text, None);
+        if let Some(refusal) = &call.refusal {
+            return refuse(refusal.clone());
+        }
         if stop == Stop::Length {
             return refuse(
                 "Not run: the response hit the output limit, so the arguments may be incomplete. Send the call again in smaller parts."

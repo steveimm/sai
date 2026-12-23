@@ -1,5 +1,8 @@
+pub mod claude;
 pub mod message;
 
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -11,7 +14,7 @@ use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{Model, ModelConfig, Provider};
+use crate::config::{Kind, Model, ModelConfig, Provider};
 use crate::http::{EventLines, client, describe, error_text, event_bytes, header};
 use crate::llm::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
 use crate::text::{expand_env, head_str, new_id};
@@ -42,6 +45,10 @@ pub struct Request<'a> {
     pub prompt_tokens: u64,
     /// The context window, which can be smaller than the configured one.
     pub window: u64,
+    /// The folder of the agent.
+    pub cwd: PathBuf,
+    /// The Claude Code of the agent. A request that is no part of its conversation, such as a summary, has none.
+    pub worker: Option<&'a Arc<claude::Worker>>,
 }
 
 pub enum Delta<'a> {
@@ -61,6 +68,8 @@ pub enum Delta<'a> {
     },
     /// Comes once for each request that was sent, with zeros when the server reported nothing.
     Usage(Usage),
+    /// Something that the user has to know, but that does not end the request.
+    Notice(&'a str),
 }
 
 #[derive(Debug)]
@@ -100,11 +109,16 @@ impl Attempt {
 
 /// Sends the request and reads the stream, retrying temporary failures.
 pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut on: impl FnMut(Delta)) -> Result<Assistant, Failure> {
-    // Only the bytes stay in memory while the answer arrives.
-    let post = open(&request.model.server, Method::POST, "/chat/completions")
-        .map_err(|error| Failure::Fatal { status: None, message: error.to_string() })?
-        .header(CONTENT_TYPE, "application/json")
-        .body(request.body().to_string());
+    let post = match request.model.server.kind {
+        Kind::ClaudeCode => None,
+        // Only the bytes stay in memory while the answer arrives.
+        Kind::OpenaiChatCompletions => Some(
+            open(&request.model.server, Method::POST, "/chat/completions")
+                .map_err(|error| Failure::Fatal { status: None, message: error.to_string() })?
+                .header(CONTENT_TYPE, "application/json")
+                .body(request.body().to_string()),
+        ),
+    };
     let mut attempt = 0;
     loop {
         let mut usage = Usage::default();
@@ -113,7 +127,10 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
             Delta::Usage(so_far) => usage = so_far,
             delta => on(delta),
         };
-        let reply = stream(&request, &post, cancel, &mut forward).await;
+        let reply = match &post {
+            Some(post) => stream(&request, post, cancel, &mut forward).await,
+            None => claude::stream(&request, cancel, &mut forward).await,
+        };
         on(Delta::Usage(usage));
         let (error, after) = match reply {
             Ok(message) if message.is_empty() && message.stop != Stop::Length && attempt < 2 => {
@@ -256,6 +273,7 @@ impl Calls {
             id: if call.id.is_empty() { format!("call_{}", new_id()) } else { call.id },
             name: call.name,
             arguments: call.arguments,
+            refusal: None,
         };
         self.0.into_iter().map(call).collect()
     }
@@ -498,6 +516,9 @@ fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt
 
 /// Asks the server which models it has. Used for providers without configured models.
 pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> {
+    if provider.kind == Kind::ClaudeCode {
+        return claude::within(LIST_TIMEOUT, claude::list_models(name, provider)).await;
+    }
     let sent = open(provider, Method::GET, "/models")?.timeout(LIST_TIMEOUT).send();
     let response = sent.await.map_err(|error| anyhow!(describe(&error)))?;
     let (status, url) = (response.status(), response.url().clone());

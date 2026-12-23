@@ -24,7 +24,7 @@ use crate::http::{EventLines, client, describe, error_text, event_bytes, header}
 use crate::llm::message::{Part, text_of};
 use crate::mcp::files::{Definition, Settings};
 use crate::process::exec::Group;
-use crate::text::{clean, display_path, expand_env, expand_home, head_str, resolve, single_line, tail_str};
+use crate::text::{NO_HASH, clean, display_path, expand_env, expand_home, hash, head_str, resolve, single_line, tail_str};
 use crate::tools::{INTERRUPTED, Output};
 
 const PROTOCOL: &str = "2025-06-18";
@@ -429,7 +429,7 @@ fn is_plain_name(name: &str) -> bool {
 
 /// Keeps shortened names apart.
 fn with_hash(name: &str, original: &str) -> String {
-    let hash = original.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+    let hash = hash(NO_HASH, original.as_bytes());
     format!("{}_{:08x}", head_str(name, MAX_HEAD), hash as u32)
 }
 

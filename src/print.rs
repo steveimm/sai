@@ -78,7 +78,7 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
         loop {
             match events.recv().await {
                 (_, Event::Warning(text)) => warn(text),
-                (_, Event::Retry { attempt, error, .. }) => warn(format!("{error} Retry {attempt}.")),
+                (_, Event::Retry { attempt, error, .. }) => warn(format!("Retry {attempt}: {error}")),
                 (id, Event::RunEnded { outcome: ended }) if id == agent.id => match ended {
                     // The answers of subagents start another run.
                     Outcome::Done | Outcome::Cut => outcome = Some(ended),

@@ -119,6 +119,8 @@ pub enum Done {
     Pasted(Result<Pasted, &'static str>),
     /// The answer to a question of the form of /provider, with its ID.
     Setup(String, Found),
+    /// Whether Claude Code can be used.
+    ClaudeCode(Result<()>),
 }
 
 /// Work that needs the terminal.
@@ -617,6 +619,7 @@ impl App {
             Done::Pasted(Ok(Pasted::Text(text))) => self.paste(&text),
             Done::Pasted(Err(error)) => self.notify(error),
             Done::Setup(id, found) => self.setup_answered(&id, found),
+            Done::ClaudeCode(tried) => self.claude_code_answered(tried),
         }
     }
 
