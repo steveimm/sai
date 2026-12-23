@@ -5,23 +5,22 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use chrono::Local;
-use futures_util::future::join_all;
 use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::background::Background;
+use crate::calls::Repeats;
 use crate::config::{Config, Model, State};
 use crate::diff::DiffLine;
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
-use crate::message::{Assistant, Message, Part, Stop, ToolCall, ToolResult, ToolStatus, millis, to_wire};
-use crate::permissions::{self, Decision};
+use crate::message::{Assistant, Message, Part, Stop, millis, to_wire};
 use crate::prompt;
 use crate::session::{Entry, Session};
 use crate::subagent::Subagents;
-use crate::text::{format_duration, head_str, new_id, tokens};
+use crate::text::{format_duration, new_id, tokens};
 use crate::tools;
 use crate::tools::web::Web;
 
@@ -154,7 +153,7 @@ pub struct Agent {
     /// Tokens the model has generated in this session, including an estimate for the current response.
     pub generated: AtomicU64,
     closed: AtomicBool,
-    repeats: Mutex<Repeats>,
+    pub repeats: Mutex<Repeats>,
 }
 
 /// The working directory and the system prompt that was built for it.
@@ -371,7 +370,7 @@ impl Agent {
         self.note(Message::Shell { command, cwd, output, exit_code, duration_ms: millis(started.elapsed()) });
     }
 
-    fn tool_context(self: &Arc<Self>, id: &str, cancel: CancellationToken) -> tools::Context {
+    pub fn tool_context(self: &Arc<Self>, id: &str, cancel: CancellationToken) -> tools::Context {
         let (agent, id) = (self.clone(), id.to_string());
         let on_progress = Box::new(move |output| agent.emit(Event::ToolProgress { id: id.clone(), output }));
         tools::Context { agent: self.clone(), cwd: self.cwd(), cancel, on_progress }
@@ -718,109 +717,6 @@ impl Agent {
         }
     }
 
-    /// Decides about all calls of a response, then runs them. Read-only neighbours run together, all others alone.
-    /// Returns whether the user rejected a call, in which case none of them runs.
-    async fn execute(self: &Arc<Self>, message: &Assistant, cancel: &CancellationToken) -> bool {
-        let calls = &message.tool_calls;
-        let mut plans: Vec<Plan> = calls.iter().map(|call| self.plan(call, message.stop)).collect();
-        let rejected = self.review(calls, &mut plans, cancel).await;
-
-        let together = |a: &ToolCall, b: &ToolCall| tools::is_read_only(&a.name) && tools::is_read_only(&b.name);
-        let mut plans = plans.into_iter();
-        for group in calls.chunk_by(together) {
-            let running = group.iter().zip(plans.by_ref()).map(|(call, plan)| self.call(call, plan, cancel));
-            for result in join_all(running).await {
-                self.push(Entry::Message { message: Message::Tool(result) });
-            }
-        }
-        rejected
-    }
-
-    fn plan(&self, call: &ToolCall, stop: Stop) -> Plan {
-        let refuse = |text: String| Plan::Refuse(ToolStatus::Failed, text, None);
-        if stop == Stop::Length {
-            return refuse(
-                "Not run: the response hit the output limit, so the arguments may be incomplete. Send the call again in smaller parts."
-                    .into(),
-            );
-        }
-        if !tools::exists(self, &call.name) {
-            return refuse(format!("There is no tool named {}.", call.name));
-        }
-        match call.parsed() {
-            Ok(arguments) => Plan::Run(arguments, None),
-            Err(error) => refuse(format!("The arguments are not valid JSON: {error}. Received: {}", head_str(&call.arguments, 500))),
-        }
-    }
-
-    /// Gets a decision for every call. Classifier requests run together, questions to the user come one at a time.
-    async fn review(self: &Arc<Self>, calls: &[ToolCall], plans: &mut [Plan], cancel: &CancellationToken) -> bool {
-        let checks = calls.iter().zip(plans.iter()).map(|(call, plan)| async move {
-            match plan {
-                Plan::Run(arguments, _) => Some(permissions::check(self, call, arguments, cancel).await),
-                Plan::Refuse(..) => None,
-            }
-        });
-        let checks = join_all(checks).await;
-
-        let mut rejected = false;
-        for ((call, plan), check) in calls.iter().zip(plans.iter_mut()).zip(checks) {
-            let (Plan::Run(arguments, _), Some(check)) = (&*plan, check) else { continue };
-            if rejected {
-                continue;
-            }
-            let decision = permissions::decide(self, call, arguments, check, cancel).await;
-            if let Decision::Approved(Some(note)) | Decision::Rejected { note, .. } | Decision::Blocked { note, .. } = &decision {
-                self.emit(Event::ToolNote { id: call.id.clone(), note: note.clone() });
-            }
-            *plan = match decision {
-                Decision::Approved(note) => Plan::Run(arguments.clone(), note),
-                Decision::Rejected { note, message } => {
-                    rejected = true;
-                    Plan::Refuse(ToolStatus::Rejected, message, Some(note))
-                }
-                Decision::Blocked { note, message } => Plan::Refuse(ToolStatus::Rejected, message, Some(note)),
-                Decision::Cancelled => Plan::Refuse(ToolStatus::NotRun, INTERRUPTED.into(), None),
-            };
-        }
-        if rejected {
-            for plan in plans.iter_mut().filter(|plan| matches!(plan, Plan::Run(..))) {
-                *plan = Plan::Refuse(ToolStatus::NotRun, "Not run: the user rejected another call of this response.".into(), None);
-            }
-        }
-        rejected
-    }
-
-    async fn call(self: &Arc<Self>, call: &ToolCall, plan: Plan, cancel: &CancellationToken) -> ToolResult {
-        let result = |status, content, note| ToolResult {
-            call_id: call.id.clone(),
-            name: call.name.clone(),
-            content,
-            status,
-            diff: Vec::new(),
-            duration_ms: 0,
-            note,
-        };
-        let (arguments, note) = match plan {
-            Plan::Refuse(status, text, note) => return result(status, vec![Part::text(text)], note),
-            Plan::Run(..) if cancel.is_cancelled() => return result(ToolStatus::NotRun, vec![Part::text(INTERRUPTED)], None),
-            Plan::Run(arguments, note) => (arguments, note),
-        };
-
-        self.emit(Event::ToolStarted { id: call.id.clone() });
-        let started = Instant::now();
-        let context = self.tool_context(&call.id, cancel.clone());
-        let mut output = match tools::run(&call.name, Value::Object(arguments), &context).await {
-            Ok(output) => output,
-            Err(error) => tools::Output::error(format!("{error:#}")),
-        };
-        if let Some(reminder) = self.repeats.lock().unwrap().count(call) {
-            output.content.push(Part::text(reminder));
-        }
-        let status = if output.is_error { ToolStatus::Failed } else { ToolStatus::Completed };
-        ToolResult { diff: output.diff, duration_ms: millis(started.elapsed()), ..result(status, output.content, note) }
-    }
-
     /// Recounts how much of the window is in use.
     pub fn update_context(&self) -> u64 {
         let session = self.session();
@@ -884,16 +780,6 @@ fn response_text(entry: &Entry) -> Option<&str> {
 
 /// A model that runs into the output limit in every call would never end.
 const MAX_CUT_CALLS: u32 = 3;
-const INTERRUPTED: &str = "Not run: the user interrupted.";
-
-/// What happens to one tool call.
-enum Plan {
-    /// Run it with these arguments. The text says how it was approved.
-    Run(Map<String, Value>, Option<String>),
-    /// Give the model this text instead.
-    Refuse(ToolStatus, String, Option<String>),
-}
-
 /// One message from several, with the parts in their original order.
 fn join_messages(messages: impl Iterator<Item = Vec<Part>>) -> Vec<Part> {
     let mut joined: Vec<Part> = Vec::new();
@@ -904,29 +790,4 @@ fn join_messages(messages: impl Iterator<Item = Vec<Part>>) -> Vec<Part> {
         }
     }
     joined
-}
-
-/// Counts identical calls in a row. Open-weight models sometimes repeat a call without end.
-#[derive(Default)]
-struct Repeats {
-    last: Option<(String, String)>,
-    count: u32,
-}
-
-impl Repeats {
-    fn count(&mut self, call: &ToolCall) -> Option<String> {
-        let key = (call.name.clone(), call.arguments.clone());
-        if self.last.as_ref() == Some(&key) {
-            self.count += 1;
-        } else {
-            self.last = Some(key);
-            self.count = 1;
-        }
-        matches!(self.count, 3 | 5 | 8).then(|| {
-            format!(
-                "[This is call {} in a row with the same arguments. Repeating it will not help. Read the last result, then try something else or finish.]",
-                self.count
-            )
-        })
-    }
 }
