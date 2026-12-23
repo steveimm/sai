@@ -1,19 +1,20 @@
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use grep_matcher::LineTerminator;
 use grep_regex::RegexMatcherBuilder;
-use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
+use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch};
 use ignore::WalkBuilder;
 use ignore::overrides::OverrideBuilder;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{MAX_BYTES, Output, given, head_lines, regular_file, tool};
-use crate::text::{expand_home, head_str, resolve};
+use super::{MAX_BYTES, Output, given, head_lines, tool};
+use crate::text::{composed, expand_home, head_str, resolve};
 
 const MAX_MATCHES: usize = 100;
 const MAX_FILES: usize = 1000;
@@ -71,51 +72,99 @@ struct FindArgs {
 /// Ends a search that was interrupted or takes too long.
 #[derive(Clone)]
 pub struct Limit {
+    /// Also cancelled when the time is over.
     cancel: CancellationToken,
     end: Instant,
 }
 
 impl Limit {
     pub fn new(cancel: CancellationToken) -> Self {
-        Self { cancel, end: Instant::now() + MAX_TIME }
+        Self { cancel: cancel.child_token(), end: Instant::now() + MAX_TIME }
     }
 
+    /// Asked only when there is more to search, so `finish` knows whether something was left out.
     fn is_reached(&self) -> bool {
-        self.cancel.is_cancelled() || Instant::now() >= self.end
+        if Instant::now() >= self.end {
+            self.cancel.cancel();
+        }
+        self.cancel.is_cancelled()
     }
 
     /// The result, with a note when a part of the files was not searched.
     fn finish(&self, mut text: String) -> Output {
-        if self.is_reached() {
+        if self.cancel.is_cancelled() {
             text.push_str(&format!("\n\n[Stopped after {} seconds. Search a more specific folder.]", MAX_TIME.as_secs()));
         }
         Output::text(text)
     }
 }
 
+/// A file that cannot be read any further once the limit is reached.
+/// If it only ended early, the start of a line would be searched as a whole one.
+struct Limited<'a> {
+    file: File,
+    limit: &'a Limit,
+}
+
+impl Read for Limited<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.limit.is_reached() { Err(io::ErrorKind::TimedOut.into()) } else { self.file.read(buffer) }
+    }
+}
+
+/// The path to search. One that cannot be read is an error and not a search without results.
+fn search_root(path: Option<&str>, cwd: &Path) -> Result<PathBuf> {
+    let root = resolve(path.unwrap_or("."), cwd);
+    let context = || format!("Cannot search {}", root.display());
+    let found = fs::metadata(&root).with_context(context)?;
+    if found.is_dir() {
+        fs::read_dir(&root).with_context(context)?;
+    } else if found.is_file() {
+        // Opening a pipe would wait, so only files are tried.
+        File::open(&root).with_context(context)?;
+    }
+    Ok(root)
+}
+
+/// Walks through a folder without what `.gitignore` names, also when it is in no repository.
+pub fn walker(root: &Path) -> WalkBuilder {
+    // The path can leave a repository with .. or through a link.
+    let real = root.canonicalize().unwrap_or_else(|_| root.into());
+    let in_repository = real.ancestors().any(|folder| folder.join(".git").exists());
+    let mut builder = WalkBuilder::new(root);
+    builder.hidden(false).require_git(in_repository);
+    builder
+}
+
+fn composed_path(path: &Path) -> PathBuf {
+    path.to_str().map_or_else(|| path.into(), |path| composed(path).into_owned().into())
+}
+
 /// Files below a folder in sorted order, with an optional glob.
 fn walk(root: &Path, glob: Option<&str>, limit: &Limit) -> Result<impl Iterator<Item = PathBuf>> {
-    let mut globs = OverrideBuilder::new(root);
-    if let Some(glob) = glob {
+    let composed_root = composed_path(root);
+    let mut globs = OverrideBuilder::new(&composed_root);
+    if let Some(glob) = glob.map(composed) {
         // A leading ./ never matches, and neither does an absolute path.
-        let (not, rest) = glob.strip_prefix('!').map_or(("", glob), |rest| ("!", rest));
+        let (not, rest) = glob.strip_prefix('!').map_or(("", &*glob), |rest| ("!", rest));
         let rest = rest.trim_start_matches("./");
-        let path = expand_home(rest);
-        let below = path.strip_prefix(root).map(|below| format!("/{}", below.display()));
+        let path = composed_path(&expand_home(rest));
+        let below = path.strip_prefix(&composed_root).map(|below| format!("/{}", below.display()));
         if below.is_err() && (path.is_absolute() || path.components().any(|part| part == Component::ParentDir)) {
             bail!("The glob {glob} must be relative to {}. Set path to search another folder.", root.display());
         }
-        globs.add(&format!("{not}{}", below.as_deref().unwrap_or(rest))).with_context(|| format!("Invalid glob: {glob}"))?;
+        // Without the backslash, this would be a comment or an exclusion.
+        let escape = if rest.starts_with(['#', '!']) { "\\" } else { "" };
+        globs.add(&format!("{not}{escape}{}", below.as_deref().unwrap_or(rest))).with_context(|| format!("Invalid glob: {glob}"))?;
     }
     let globs = globs.build()?;
-    let in_repository = root.ancestors().any(|folder| folder.join(".git").exists());
-    let mut builder = WalkBuilder::new(root);
-    builder.hidden(false).require_git(in_repository).sort_by_file_name(|a, b| a.cmp(b));
+    let mut builder = walker(root);
+    builder.sort_by_file_name(|a, b| a.cmp(b));
     // As overrides of the walker, the globs would also bring back ignored files.
     let limit = limit.clone();
     builder.filter_entry(move |entry| {
         let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
-        !limit.is_reached() && entry.file_name() != ".git" && !globs.matched(entry.path(), is_folder).is_ignore()
+        !limit.is_reached() && entry.file_name() != ".git" && !globs.matched(composed_path(entry.path()), is_folder).is_ignore()
     });
     let files = builder.build().flatten().filter(|entry| entry.file_type().is_some_and(|kind| !kind.is_dir()));
     Ok(files.map(|entry| entry.into_path()))
@@ -131,18 +180,20 @@ struct Matches {
     /// The file that is being searched.
     file: String,
     rows: Vec<String>,
+    /// The rows in front of the next match, which is not shown when it is over the limit.
+    leading: Vec<String>,
     count: usize,
     limit: usize,
     more: bool,
 }
 
 impl Matches {
-    fn push(&mut self, mark: char, number: Option<u64>, line: &[u8]) {
+    fn row(&self, mark: char, number: Option<u64>, line: &[u8]) -> String {
         let line = String::from_utf8_lossy(line);
         let line = line.trim_end_matches(['\r', '\n']);
         let cut = head_str(line, MAX_LINE);
         let dots = if cut.len() < line.len() { "…" } else { "" };
-        self.rows.push(format!("{}{mark}{}{mark}{cut}{dots}", self.file, number.unwrap_or_default()));
+        format!("{}{mark}{}{mark}{cut}{dots}", self.file, number.unwrap_or_default())
     }
 }
 
@@ -153,18 +204,21 @@ impl Sink for Matches {
         self.more = self.count == self.limit;
         if !self.more {
             self.count += 1;
-            self.push(':', found.line_number(), found.bytes());
+            self.rows.append(&mut self.leading);
+            self.rows.push(self.row(':', found.line_number(), found.bytes()));
         }
         Ok(!self.more)
     }
 
     fn context(&mut self, _: &Searcher, context: &SinkContext) -> io::Result<bool> {
-        self.push('-', context.line_number(), context.bytes());
+        let row = self.row('-', context.line_number(), context.bytes());
+        let rows = if *context.kind() == SinkContextKind::Before { &mut self.leading } else { &mut self.rows };
+        rows.push(row);
         Ok(true)
     }
 
     fn context_break(&mut self, _: &Searcher) -> io::Result<bool> {
-        self.rows.push("--".into());
+        self.leading.push("--".into());
         Ok(true)
     }
 }
@@ -174,10 +228,7 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
     let mut pattern = RegexMatcherBuilder::new();
     let pattern = pattern.case_insensitive(args.ignore_case).multi_line(true).crlf(true);
     let pattern = pattern.build(&args.pattern).context("Invalid pattern")?;
-    let root = resolve(args.path.as_deref().unwrap_or("."), cwd);
-    if !root.exists() {
-        bail!("{} does not exist.", root.display());
-    }
+    let root = search_root(args.path.as_deref(), cwd)?;
 
     let around = args.context.unwrap_or(0).min(20) as usize;
     let mut searcher = SearcherBuilder::new();
@@ -185,20 +236,21 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
     let searcher = searcher.binary_detection(BinaryDetection::quit(0));
     let mut searcher = searcher.build();
     let max = given(args.limit).unwrap_or(MAX_MATCHES as u64).min(1000) as usize;
-    let mut matches = Matches { file: String::new(), rows: Vec::new(), count: 0, limit: max, more: false };
+    let mut matches = Matches { file: String::new(), rows: Vec::new(), leading: Vec::new(), count: 0, limit: max, more: false };
 
     for path in walk(&root, args.glob.as_deref(), limit)? {
         if limit.is_reached() || matches.more {
             break;
         }
         // Reading a pipe would never end.
-        if regular_file(&path, "").is_err() {
+        if !path.is_file() {
             continue;
         }
+        // A file that cannot be read has no matches.
+        let Ok(file) = File::open(&path) else { continue };
         let before = matches.rows.len();
         matches.file = relative(&path, cwd);
-        // A file that cannot be read has no matches.
-        let _ = searcher.search_path(&pattern, &path, &mut matches);
+        let _ = searcher.search_reader(&pattern, Limited { file, limit }, &mut matches);
         if around > 0 && (1..matches.rows.len()).contains(&before) {
             matches.rows.insert(before, "--".into());
         }
@@ -218,7 +270,7 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
 
 pub fn find(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
     let args: FindArgs = super::parse("find", args)?;
-    let root = resolve(args.path.as_deref().unwrap_or("."), cwd);
+    let root = search_root(args.path.as_deref(), cwd)?;
     if !root.is_dir() {
         bail!("{} is not a folder.", root.display());
     }
@@ -260,8 +312,41 @@ mod tests {
             assert!(error.contains("must be relative to"), "{error}");
         }
 
+        // Without the lines in front of a match that is left out, also in the file of the last one.
+        std::fs::write(root.join("a.txt"), "two\n1\n2\n3\n4\ntwo\n").unwrap();
+        let cut = |max: u64| search(json!({ "pattern": "two", "context": 1, "limit": max }), &limit);
+        assert!(cut(1).starts_with("a.txt:1:two\na.txt-2-1\n\n[More matches"), "{}", cut(1));
+        assert!(cut(2).starts_with("a.txt:1:two\na.txt-2-1\n--\na.txt-5-4\na.txt:6:two\n\n[More matches"), "{}", cut(2));
+
         let over = Limit { end: Instant::now(), ..limit };
         assert!(search(json!({ "pattern": "two" }), &over).starts_with("No matches.\n\n[Stopped after"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn finds_files_by_any_name_and_skips_ignored_ones_without_git() {
+        let root = std::env::temp_dir().join(format!("sai-find-{}", std::process::id()));
+        for folder in ["repo/.git", "repo/app", "plain/modules"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        // The Korean name is stored in parts, as Finder does.
+        let korean = "\u{1112}\u{1161}\u{11ab}.md";
+        for name in [".gitignore", "#odd", "!odd", "main.js", korean, "modules/x.js"] {
+            std::fs::write(root.join("plain").join(name), "modules").unwrap();
+        }
+
+        let limit = Limit::new(CancellationToken::new());
+        let find = |pattern: &str, path: &str| {
+            let output = find(json!({ "pattern": pattern, "path": path }), &root.join("repo/app"), &limit).unwrap();
+            crate::llm::message::text_of(&output.content).replace("../../plain/", "")
+        };
+        let plain = root.join("plain").display().to_string();
+        assert_eq!(find("*.js", "../../plain"), "main.js");
+        assert_eq!(find("*.js", &plain), format!("{plain}/main.js"));
+        for (pattern, name) in [("#*", "#odd"), ("./#odd", "#odd"), ("./!odd", "!odd"), ("\u{d55c}*", korean)] {
+            assert_eq!(find(pattern, "../../plain"), name);
+        }
+        assert_eq!(find("!#odd", "../../plain"), format!("!odd\n.gitignore\nmain.js\n{korean}"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

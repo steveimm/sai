@@ -2,13 +2,13 @@ mod background;
 mod bash;
 mod edit;
 pub mod read;
-mod search;
+pub mod search;
 mod subagent;
 mod tool_search;
 pub mod web;
 mod write;
 
-use std::fs::{self, Metadata};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -308,12 +308,11 @@ pub fn time_limit(seconds: Option<u64>) -> Option<Duration> {
 }
 
 /// Refuses folders, pipes and devices. Reading a pipe or device could wait or go on forever.
-pub fn regular_file(path: &Path, name: &str) -> Result<Metadata> {
-    let metadata = fs::metadata(path).with_context(|| format!("Cannot read {name}"))?;
-    if !metadata.is_file() {
+pub fn regular_file(path: &Path, name: &str) -> Result<()> {
+    if !fs::metadata(path).with_context(|| format!("Cannot read {name}"))?.is_file() {
         bail!("{name} is not a regular file.");
     }
-    Ok(metadata)
+    Ok(())
 }
 
 /// How many lines from the start fit both limits.
