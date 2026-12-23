@@ -587,24 +587,35 @@ fn searches_skip_ignored_files_and_pipes() {
 }
 
 #[test]
-fn going_back_repeats_the_earlier_request() {
-    let sandbox = Sandbox::new("rewind", |_, _| text("Yes."));
-    for args in [&["-p", "first"][..], &["-c", "-p", "second"], &["-c", "-p", "third"]] {
-        sandbox.answer(args);
-    }
+fn each_branch_repeats_its_own_requests_and_hears_once_what_has_changed() {
+    let sandbox = Sandbox::new("branches", |_, request| match last(request) {
+        "second" => calls(&[("bash", json!({ "command": "echo ran" }))]),
+        _ => text("Yes."),
+    });
+    sandbox.answer(&["-p", "first"]);
+    sandbox.answer(&["-c", "-p", "second"]);
 
-    // Writes the entry that /rewind writes, for the second prompt.
-    let folder = std::fs::read_dir(sandbox.path("home/sessions")).unwrap().next().unwrap().unwrap().path();
-    let mut session = std::fs::read_to_string(folder.join("session.jsonl")).unwrap();
-    let second = session.lines().position(|line| line.contains("second")).unwrap();
-    session.push_str(&format!("{{\"type\":\"rewind\",\"entry\":{second}}}\n"));
-    std::fs::write(folder.join("session.jsonl"), session).unwrap();
+    // Writes the entry that /tree writes, for the entry before this line.
+    let file = std::fs::read_dir(sandbox.path("home/sessions")).unwrap().next().unwrap().unwrap().path().join("session.jsonl");
+    let go_before = |line: usize| {
+        let mut file = std::fs::File::options().append(true).open(&file).unwrap();
+        writeln!(file, "{}", json!({ "type": "branch", "after": line - 1 })).unwrap();
+    };
+    let session = std::fs::read_to_string(&file).unwrap();
+    go_before(session.lines().position(|line| line.contains("second")).unwrap());
     sandbox.answer(&["-c", "-p", "other"]);
+    sandbox.answer(&["-c", "-p", "more"]);
+    go_before(session.lines().count());
+    sandbox.answer(&["-c", "-p", "third"]);
 
     let requests = sandbox.requests();
-    let (earlier, other) = (messages(&requests[1]), messages(&requests[3]));
-    assert_eq!(other[..other.len() - 1], earlier[..earlier.len() - 1]);
-    assert_eq!(last(&requests[3]), "other");
+    let [_, second, worked, other, more, third] = &requests[..] else { panic!("{}", requests.len()) };
+    assert_eq!(messages(other)[..3], messages(second)[..3]);
+    assert!(last(other).starts_with("The user continued from an earlier point.") && last(other).ends_with("\n\nother"), "{}", last(other));
+    assert!(messages(more).starts_with(messages(other)));
+    // The other branch did no work, so nothing is new here.
+    assert!(messages(third).starts_with(messages(worked)));
+    assert_eq!((last(more), last(third)), ("more", "third"));
 }
 
 #[test]

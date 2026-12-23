@@ -29,6 +29,7 @@ use crate::tui::history;
 use crate::tui::panel::SPLIT_WIDTH;
 use crate::tui::theme::{ALT, ANSWER_KEYS, bold, dim, hint, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
+use crate::tui::tree::Tree;
 use crate::tui::usage;
 
 const PAGER_ROWS: u16 = 24;
@@ -48,14 +49,13 @@ enum Argument {
 }
 
 /// Name, description and argument.
-const COMMANDS: [(&str, &str, Argument); 18] = [
+const COMMANDS: [(&str, &str, Argument); 17] = [
     ("agents", "view subagents", Argument::None),
     ("bg", "view and stop background tasks", Argument::None),
     ("btw", "ask a side question, also while the agent works", Argument::Optional),
     ("cd", "change the working directory", Argument::Required),
     ("compact", "summarize the conversation to free context", Argument::Optional),
     ("effort", "choose the effort", Argument::Optional),
-    ("fork", "continue in a copy of this session", Argument::None),
     ("help", "show keys and commands", Argument::None),
     ("mcp", "show MCP servers", Argument::None),
     ("model", "choose the model", Argument::Optional),
@@ -64,13 +64,13 @@ const COMMANDS: [(&str, &str, Argument); 18] = [
     ("pin", "keep a message in view", Argument::None),
     ("quit", "quit sai", Argument::None),
     ("resume", "continue another session", Argument::Optional),
-    ("rewind", "go back to an earlier message", Argument::None),
     ("skills", "show skills", Argument::None),
+    ("tree", "go back to a message or another branch", Argument::None),
     ("usage", "show the context and the tokens used", Argument::None),
 ];
 
 /// Other names of commands, which are not shown.
-const ALIASES: [(&str, &str); 2] = [("clear", "new"), ("exit", "quit")];
+const ALIASES: [(&str, &str); 4] = [("clear", "new"), ("exit", "quit"), ("fork", "tree"), ("rewind", "tree")];
 
 pub enum Dialog {
     List {
@@ -100,11 +100,11 @@ pub enum Kind {
     Models,
     Permissions,
     Pins,
-    Rewind,
     Servers,
     Sessions { all: bool },
     Skills,
     Tasks,
+    Tree,
 }
 
 /// The name and the argument of a line that starts with a slash.
@@ -124,7 +124,6 @@ pub fn is_builtin(text: &str) -> bool {
 /// What happens once the user accepts that background work ends.
 pub enum Next {
     New,
-    Fork,
     Open(PathBuf),
     Quit,
 }
@@ -169,7 +168,6 @@ impl App {
             }
             "model" if argument.is_empty() => self.open_models(),
             "model" => return Some(self.set_model(argument)),
-            "fork" => return Some(self.leave(Next::Fork)),
             "new" => return Some(self.leave(Next::New)),
             "permissions" if argument.is_empty() => self.open_permissions(),
             "permissions" => return Some(Mode::named(argument).map(|mode| self.set_mode(mode))),
@@ -177,11 +175,11 @@ impl App {
             "quit" => return Some(self.leave(Next::Quit)),
             "resume" if !argument.is_empty() => return Some(self.resume(argument)),
             "resume" => return Some(self.check_idle().map(|()| self.open_sessions(false))),
-            "rewind" => return Some(self.open_rewind()),
             "skills" => {
                 let list = List::new(self.skill_items(), "There are no skills.").filterable();
                 self.open_list(Kind::Skills, "Skills", list);
             }
+            "tree" => return Some(self.open_tree()),
             "usage" => {
                 let pager = Pager::new(usage::lines(&self.agent));
                 self.dialog = Some(Dialog::Text { title: "Usage".into(), pager, list: None, task: None });
@@ -372,13 +370,6 @@ impl App {
         }
         match next {
             Next::New => self.switch(Session::new(&self.agent.cwd())),
-            Next::Fork => {
-                let tasks = self.running_tasks();
-                self.agent.push_waiting();
-                let copy = self.agent.session().fork(&tasks)?;
-                self.switch(start::resume(&copy, &self.agent.cwd())?);
-                self.notify("This is a copy. The original is in /resume.");
-            }
             Next::Open(path) => self.switch(start::resume(&path, &self.agent.cwd())?),
             Next::Quit => self.exit = Some(0),
         }
@@ -485,42 +476,49 @@ impl App {
         lines
     }
 
-    // Going back.
+    // Going back and to other branches.
 
-    /// What the user can go back to, in the order of the conversation.
-    pub fn prompts(&self) -> Vec<Item> {
-        let session = self.agent.session();
-        let item = |(index, entry): (usize, &Entry)| {
-            let (author, text) = message_text(entry)?;
-            (author == USER).then(|| Item::new(index.to_string(), head_str(text.trim(), 300), ""))
-        };
-        session.visible().into_iter().filter_map(item).collect()
-    }
-
-    pub fn open_rewind(&mut self) -> Result<()> {
+    pub fn open_tree(&mut self) -> Result<()> {
         self.check_idle()?;
-        let list = List::new(self.prompts(), "There are no messages yet.").at_end().filterable();
-        self.open_list(Kind::Rewind, "Go back to a message", list);
+        let list = {
+            let session = self.agent.session();
+            let tree = Tree::new(&session);
+            List::new(tree.items(), "There are no messages yet.").filterable().select(&tree.here().to_string())
+        };
+        self.open_list(Kind::Tree, "Continue from a message", list);
         Ok(())
     }
 
-    /// Continues before a message, which returns to the input box.
-    fn go_back(&mut self, index: usize) -> Result<()> {
+    /// Continues from a row of the tree. A message of the user returns to the input box.
+    fn continue_from(&mut self, row: usize) -> Result<()> {
         self.check_idle()?;
         if !self.shells.is_empty() {
             bail!("A command is running. Press esc to interrupt it first.");
         }
-        let content = match self.agent.session().entries().get(index) {
-            Some(Entry::Message { message: Message::User { content } }) => content.clone(),
-            _ => bail!("This message no longer exists."),
+        let (after, is_here, prompt) = {
+            let session = self.agent.session();
+            let after = Tree::new(&session).place(row);
+            let prompt = match &session.entries()[row] {
+                Entry::Message { message: Message::User { content } } => Some(to_prompt(content.clone())),
+                _ => None,
+            };
+            (after, after == session.end(), prompt)
         };
-        self.agent.rewind(index);
-        self.load_transcript();
+
+        if is_here && prompt.is_none() {
+            return Ok(());
+        }
+        if !is_here {
+            self.agent.go_to(after);
+            self.load_transcript();
+            self.enter_folder(false);
+            self.notify("Files stay as they are.");
+        }
         self.view(&self.agent.id.clone());
-        self.enter_folder(false);
-        self.composer.prepend(to_prompt(content));
         self.focus = Focus::Input;
-        self.notify("Files stay as they are.");
+        if let Some(prompt) = prompt {
+            self.composer.prepend(prompt);
+        }
         Ok(())
     }
 
@@ -534,11 +532,8 @@ impl App {
     fn pins(&self) -> Vec<Item> {
         let pinned = self.panel.pin.as_ref().map(|(index, _)| *index);
         let session = self.agent.session();
-        let item = |(index, entry): (usize, &Entry)| {
-            let (author, text) = message_text(entry)?;
-            let label = format!("{author}: {}", head_str(text.trim(), 300));
-            Some(Item::new(index.to_string(), label, "").current(Some(index) == pinned))
-        };
+        let item =
+            |(index, entry): (usize, &Entry)| Some(Item::new(index.to_string(), message_label(entry)?, "").current(Some(index) == pinned));
         session.visible().into_iter().filter_map(item).collect()
     }
 
@@ -744,7 +739,7 @@ impl App {
             ("ctrl+_", "undo"),
             ("ctrl+w/u/k", "delete a word or to the start or end of the line"),
             ("esc", "interrupt, or close"),
-            ("esc esc", "go back to an earlier message"),
+            ("esc esc", "go back to a message or another branch"),
             ("ctrl+c", "clear the input, twice to quit"),
             ("tab", "switch queued messages between steering and follow-up"),
             (send.as_str(), "interrupt and send queued messages now"),
@@ -853,7 +848,6 @@ impl App {
                     self.pin(index);
                 }
             }
-            Kind::Rewind => self.go_back(item.id.parse()?)?,
             Kind::Skills if item.icon.is_none() => {
                 self.focus = Focus::Input;
                 self.composer.paste(&format!("/{} ", item.id));
@@ -871,6 +865,7 @@ impl App {
                 let lines = self.task_details(&item.id).unwrap_or_default();
                 self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, task: Some(item.id) });
             }
+            Kind::Tree => self.continue_from(item.id.parse()?)?,
         }
         Ok(())
     }
@@ -900,7 +895,7 @@ impl App {
                 Kind::Tasks => list.set_items(self.tasks()),
                 // Updated with every new entry, because all messages of the session are in it.
                 Kind::Pins => {}
-                Kind::Classifier | Kind::Effort | Kind::Permissions | Kind::Rewind | Kind::Sessions { .. } | Kind::Skills => {}
+                Kind::Classifier | Kind::Effort | Kind::Permissions | Kind::Sessions { .. } | Kind::Skills | Kind::Tree => {}
             },
             Dialog::Text { pager, task: Some(task), .. } => {
                 // The details stay when the task is gone.
@@ -946,10 +941,10 @@ impl App {
                     Kind::Pins => keys.push(("enter", "pin")),
                     Kind::Agents => keys.push(("enter", "view")),
                     Kind::Tasks | Kind::Servers => keys.push(("enter", "details")),
-                    Kind::Rewind => keys.push(("enter", "go back")),
                     Kind::Sessions { .. } => keys.push(("enter", "resume")),
                     Kind::Skills if is_failed => keys.push(("enter", "details")),
                     Kind::Skills => keys.push(("enter", "use")),
+                    Kind::Tree => keys.push(("enter", "continue")),
                     _ => keys.push(("enter", "choose")),
                 }
                 if matches!(kind, Kind::Tasks | Kind::Agents) && is_active {
@@ -1011,6 +1006,12 @@ fn field(name: &str, value: &str) -> Vec<Line<'static>> {
         first.spans.insert(0, Span::styled(format!("{name} "), dim()));
     }
     lines
+}
+
+/// How lists name a message.
+pub fn message_label(entry: &Entry) -> Option<String> {
+    let (author, text) = message_text(entry)?;
+    Some(format!("{author}: {}", head_str(text.trim(), 300)))
 }
 
 /// Author and text of messages that can be pinned.

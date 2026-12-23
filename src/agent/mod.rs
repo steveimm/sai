@@ -270,14 +270,15 @@ impl Agent {
             &mut *self.place.write().unwrap(),
             Place { cwd: cwd.into(), system: prompt::system(&self.shared.config, cwd, false) },
         );
-        let (saved, result) = {
+        let (needs_note, result) = {
             let mut session = self.session();
-            (session.is_saved(), session.set_cwd(cwd))
+            // After going back, the next run names the folder.
+            (session.is_saved() && session.moved().is_none(), session.set_cwd(cwd))
         };
         if let Err(error) = result {
             self.emit(Event::Warning(format!("The session is not being saved: {error:#}")));
         }
-        if saved {
+        if needs_note {
             self.note(Message::folder_changed(&old.cwd, cwd));
         }
         self.emit(Event::Changed);
@@ -321,34 +322,36 @@ impl Agent {
         configured.min(self.window.load(Ordering::Relaxed))
     }
 
-    /// Continues before an earlier entry. Tells the model what is no longer as it was at that point.
-    pub fn rewind(&self, start: usize) {
-        let (changed, folder) = {
+    /// Continues after another entry, which can be in any branch.
+    pub fn go_to(&self, after: usize) {
+        self.push(Entry::Branch { after });
+        self.update_context();
+    }
+
+    /// What is no longer as it was at the point from which the user continued. Empty once something was said there.
+    fn changes(&self) -> Vec<Message> {
+        let (folder, has_work) = {
             let session = self.session();
-            let changed = session.entries()[start..].iter().any(Entry::is_work);
-            let folder = session.entries()[..start].iter().rev().find_map(|entry| match entry {
+            let Some((after, moved)) = session.moved() else { return Vec::new() };
+            let folder = session.entries()[..=after].iter().rev().find_map(|entry| match entry {
                 Entry::Session { cwd, .. } | Entry::Cwd { cwd } => Some(cwd.clone()),
                 _ => None,
             });
-            (changed, folder.filter(|folder| *folder != session.cwd))
+            let has_work = session.entries()[after + 1..moved].iter().any(Entry::is_work);
+            (folder.filter(|folder| *folder != session.cwd), has_work)
         };
-        self.push(Entry::Rewind { entry: start });
 
-        if let Some(folder) = folder {
-            self.push(Entry::Message { message: Message::folder_changed(&folder, &self.cwd()) });
-        }
         let mut notes = Vec::new();
-        if changed {
-            notes.push("The user went back to this point. Files that were changed later stay as they are, so read them again.".to_string());
+        if has_work {
+            let text = "The user continued from an earlier point. Files that were changed after it stay as they are, so read them again.";
+            notes.push(text.to_string());
         }
         let tasks = self.task_labels();
         if !tasks.is_empty() {
             notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
         }
-        if !notes.is_empty() {
-            self.push(Entry::Message { message: Message::Note { text: notes.join("\n") } });
-        }
-        self.update_context();
+        let folder = folder.map(|folder| Message::folder_changed(&folder, &self.cwd()));
+        folder.into_iter().chain((!notes.is_empty()).then(|| Message::Note { text: notes.join("\n") })).collect()
     }
 
     /// Stores an entry and shows it.
@@ -539,8 +542,8 @@ impl Agent {
         labels
     }
 
-    /// Adds everything that waits for the next message, before the session is left or copied.
-    pub fn push_waiting(&self) {
+    /// Adds everything that waits for the next message, before the session is left.
+    fn push_waiting(&self) {
         self.push_notes();
         // Notices come in batches.
         while self.background.has_updates() || self.subagents.has_results() {
@@ -748,11 +751,12 @@ impl Agent {
 
     /// Takes what the model should see next. Results of background work join the message that starts a run.
     pub fn take_inputs(&self, moment: Moment, cancel: &CancellationToken) -> Vec<Message> {
+        let mut inputs = if moment == Moment::Start { self.changes() } else { Vec::new() };
         let mut queue = self.queue();
         if cancel.is_cancelled() {
             return Vec::new();
         }
-        let mut inputs = std::mem::take(&mut queue.notes);
+        inputs.append(&mut queue.notes);
         if moment == Moment::Start {
             inputs.extend(self.take_notices());
         }

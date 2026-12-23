@@ -16,7 +16,7 @@ All keys and commands, the input box, the message queue and the status line.
 | **ctrl+w**, **ctrl+u**, **ctrl+k** | Delete a word or to the start or end of the line. **ctrl+y** inserts it again. |
 | **ctrl+_** | Undo. |
 | **esc** | Close a list or interrupt the agent. Queued messages return to the input. |
-| **esc** twice | Go back to an earlier message, when nothing runs and the input is empty. |
+| **esc** twice | Go back to a message or another branch, when nothing runs and the input is empty. Same as `/tree`. |
 | **ctrl+c** | Clear the input, or interrupt when it is empty. Twice to quit when nothing runs. |
 | **ctrl+d** | Quit when the input is empty. |
 | **ctrl+z** | Suspend sai. `fg` brings it back. |
@@ -46,8 +46,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/model`, `/effort` | Choose the model or its effort. |
 | `/permissions` | Choose which tool calls need approval, see [permissions.md](permissions.md). |
 | `/new`, `/resume` | Start or continue a session. `/clear` does the same as `/new`. |
-| `/fork` | Continue in a copy of the session. The original stays as it is, see [sessions.md](sessions.md). |
-| `/rewind` | Go back to an earlier message to change it. Files stay as they are. |
+| `/tree` | Go back to a message or another branch of the conversation, see [sessions.md](sessions.md). Files stay as they are. |
 | `/cd <folder>` | Continue the session in another folder. |
 | `/usage` | Show what fills the context window, and the requests and tokens of this session by model. |
 | `/compact [focus]` | Summarize the conversation to free context. |

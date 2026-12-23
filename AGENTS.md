@@ -47,6 +47,7 @@ src/tools/             one file per tool, or per group of similar tools
 src/tui/app.rs         state of the interface, event loop, keys, mouse, layout
 src/tui/commands.rs    slash commands and the content of all dialogs
 src/tui/usage.rs       content of /usage
+src/tui/tree.rs        content of /tree, and where the conversation continues from each row
 src/tui/transcript.rs  list of cells with scrolling, selection and the live response
 src/tui/cell.rs        how each kind of cell looks
 src/tui/panel.rs       the column on the right with the side chat or the pinned message
@@ -103,7 +104,11 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 - A session is a folder with `session.jsonl`, `meta.json`, transcripts of subagents and side chats, and command logs.
 - `session.jsonl` only grows. Entries refer to each other by index, so a line is never removed and never half written.
-- Going back adds a `Rewind` entry. Code that needs the conversation uses `Session::visible`, which leaves out what was dropped.
+- The conversation is a tree. A new message follows the one where the conversation is, and a `Branch` entry moves that place to any other entry.
+  Nothing stores the parents, see `Session::tree`. Code that needs the conversation uses `Session::visible`, which has only the current branch.
+- Messages, compactions and timings belong to a branch. All other entries are facts, such as the model or the folder, and count on every branch.
+- The first run after a `Branch` tells the model what has changed, see `Agent::changes`. So going back and forth in `/tree` adds no messages.
+- `Rewind` is how 1.0.0 went back. It is still read and never written.
 - New fields need `#[serde(default)]`, so that old sessions still open. Unknown entry types are kept as `Unknown`.
 
 ### Interface
@@ -217,6 +222,8 @@ These were considered and decided. Ask before you change one.
 - A rejected call stops the run, because the user usually wants to say something. In print mode it does not.
 - Subagents cannot start subagents, and up to four run at once.
 - The default permission mode is yolo, as in pi. A damaged `state.json` leads to manual mode.
-- `/rewind` does not restore files. Git does that, and a wrong restore loses work.
+- `/tree` does not restore files. Git does that, and a wrong restore loses work.
+- `/tree` is the only way to go back and to branch, always in the same session. No command copies a session.
+- Leaving a branch asks no question and calls no model. pi can summarize the branch that is left, sai does not.
 - `/cd` keeps the session and its files where they are and records the new folder.
 - One lock for all file changes instead of the lock per file of pi. Only subagents change files at the same time, and a change is quick.

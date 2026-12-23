@@ -1,6 +1,6 @@
 # Sessions
 
-How conversations are saved and continued, how to go back, and how compaction works.
+How conversations are saved and continued, how to go back and branch, and how compaction works.
 
 ## Continue a session
 
@@ -17,21 +17,23 @@ Commands that ran in the background may still run then, and the model is told so
 
 A continued session keeps its folder, model and effort.
 It can be open in only one window at a time.
-Background tasks and subagents end when you leave a session, and `/new`, `/fork`, `/resume` and `/quit` ask first.
+Background tasks and subagents end when you leave a session, and `/new`, `/resume` and `/quit` ask first.
 
-## Go back
+## Go back and branch
 
-`/rewind`, or **esc** twice with an empty input, lists your earlier messages.
-Choose one to continue before it, with its text in the input.
+`/tree`, or **esc** twice with an empty input, shows the conversation with all its branches.
+Lines show where it splits, and `●` marks the messages of the current branch.
+Type to filter the messages, and choose one to continue from there:
+
+- Your own message returns to the input, and the conversation continues before it. Change it and send it again.
+- After anything else, such as an answer, the conversation continues with your next message.
+
+What came later stays in the session as another branch, and `/tree` brings you back to it.
+To return to its end, choose its last message.
+The model only sees the current branch.
+
 Files stay as they are, so use git to restore them.
-
-## Fork
-
-`/fork` copies the session and continues in the copy, for example to try something else without losing this conversation.
-The original is in `/resume`, where a copy has "Fork:" in front of its title.
-Both use the same files of your project.
-To start the copy from an earlier point, use `/rewind` after `/fork`.
-In the copy, `/usage` also counts what the original has used until then.
+When commands or tools ran after the chosen message, the model is told to read the files again.
 
 ## Change the folder
 

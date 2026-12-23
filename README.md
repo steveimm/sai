@@ -75,7 +75,7 @@ These keys are enough to start, and `/help` shows more:
 | --- | --- |
 | **enter** | Send. While the agent works, the message is queued. |
 | **ctrl+j** | Add a line. |
-| **esc** | Interrupt. Twice to go back to an earlier message. |
+| **esc** | Interrupt. Twice to go back to a message or another branch. |
 | **ctrl+l**, **shift+tab** | Choose the model, change the effort. |
 | **ctrl+c** twice | Quit. |
 
@@ -92,7 +92,7 @@ For example, "add the GitHub MCP server", "which keys work in the input box" or 
 | [Project instructions and skills](docs/skills.md) | `AGENTS.md` and `SKILL.md`. |
 | [Permissions](docs/permissions.md) | Which tool calls run without asking. |
 | [Interface](docs/interface.md) | All keys and commands. |
-| [Sessions](docs/sessions.md) | Continue, go back and compaction. |
+| [Sessions](docs/sessions.md) | Continue, go back, branches and compaction. |
 | [Tools](docs/tools.md) | What the model can do, with subagents and background tasks. |
 | [Command line and scripts](docs/scripts.md) | All options and `sai -p`. |
 
