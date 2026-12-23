@@ -168,8 +168,7 @@ pub struct Agent {
     pub shared: Arc<Shared>,
     pub background: Arc<Background>,
     pub subagents: Subagents,
-    /// Set for subagents.
-    pub parent: Option<Weak<Agent>>,
+    pub role: Role,
     place: RwLock<Place>,
     session: Mutex<Session>,
     choice: Mutex<Option<Choice>>,
@@ -185,6 +184,14 @@ pub struct Agent {
     pub repeats: Mutex<Repeats>,
 }
 
+/// What an agent does. All others name the main agent.
+pub enum Role {
+    Main,
+    Subagent(Weak<Agent>),
+    /// Answers side questions of the user, see `side.rs`.
+    Side(Weak<Agent>),
+}
+
 /// The working directory and the system prompt that was built for it.
 struct Place {
     cwd: PathBuf,
@@ -193,7 +200,7 @@ struct Place {
 
 /// When a batch of queued messages is taken.
 #[derive(Clone, Copy, PartialEq)]
-enum Moment {
+pub enum Moment {
     Start,
     /// The model also continues without a new message.
     AfterTools,
@@ -201,14 +208,14 @@ enum Moment {
 }
 
 impl Agent {
-    pub fn new(shared: Arc<Shared>, session: Session, system: String, choice: Option<Choice>, parent: Option<Weak<Agent>>) -> Arc<Self> {
+    pub fn new(shared: Arc<Shared>, session: Session, system: String, choice: Option<Choice>, role: Role) -> Arc<Self> {
         let background = Background::new(session.folder());
         let agent = Self {
             id: session.id.clone(),
             shared,
             background,
             subagents: Subagents::default(),
-            parent,
+            role,
             place: RwLock::new(Place { cwd: session.cwd.clone(), system }),
             session: Mutex::new(session),
             choice: Mutex::new(choice),
@@ -517,7 +524,7 @@ impl Agent {
         }
     }
 
-    fn push_all(&self, messages: Vec<Message>) {
+    pub fn push_all(&self, messages: Vec<Message>) {
         for message in messages {
             self.push(Entry::Message { message });
         }
@@ -573,6 +580,10 @@ impl Agent {
     }
 
     async fn steps(self: &Arc<Self>, cancel: &CancellationToken) -> Outcome {
+        if let Role::Side(main) = &self.role {
+            let Some(main) = main.upgrade() else { return Outcome::Interrupted };
+            return self.answer_aside(&main, cancel).await;
+        }
         if self.choice().is_none()
             && let Err(error) = self.find_choice(cancel).await
         {
@@ -674,7 +685,7 @@ impl Agent {
     }
 
     /// Asks the servers for their models again, because one may have started since sai did.
-    async fn find_choice(&self, cancel: &CancellationToken) -> anyhow::Result<()> {
+    pub async fn find_choice(&self, cancel: &CancellationToken) -> anyhow::Result<()> {
         let failed = cancel.run_until_cancelled(start::discover_models(&self.shared)).await;
         // The user may have chosen one in the meantime.
         let Some(failed) = failed.filter(|_| self.choice().is_none()) else { return Ok(()) };
@@ -689,7 +700,7 @@ impl Agent {
         message.usage.is_some_and(|usage| usage.total() + 64 >= self.window())
     }
 
-    fn fail(&self, error: String) -> Outcome {
+    pub fn fail(&self, error: String) -> Outcome {
         let message = Assistant { stop: Stop::Error, error: Some(error.clone()), ..Assistant::default() };
         self.push(Entry::Message { message: Message::Assistant(message) });
         Outcome::Failed(error)
@@ -704,7 +715,7 @@ impl Agent {
     }
 
     /// Takes what the model should see next. Results of background work join the message that starts a run.
-    fn take_inputs(&self, moment: Moment, cancel: &CancellationToken) -> Vec<Message> {
+    pub fn take_inputs(&self, moment: Moment, cancel: &CancellationToken) -> Vec<Message> {
         let mut queue = self.queue();
         if cancel.is_cancelled() {
             return Vec::new();
@@ -760,7 +771,7 @@ impl Agent {
     }
 
     /// Sends a request and shows the response while it arrives.
-    async fn stream(&self, request: Request<'_>, cancel: &CancellationToken) -> Result<Assistant, Failure> {
+    pub async fn stream(&self, request: Request<'_>, cancel: &CancellationToken) -> Result<Assistant, Failure> {
         let before = self.generated.load(Ordering::Relaxed);
         let mut bytes = 0;
         let mut drafts: Vec<usize> = Vec::new();

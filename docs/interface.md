@@ -50,7 +50,8 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/cd <folder>` | Continue the session in another folder. |
 | `/compact [focus]` | Summarize the conversation to free context. |
 | `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
-| `/pin` | Keep a message in view in the panel on the right. |
+| `/btw [question]` | Ask a side question in the panel on the right, also while the agent works. |
+| `/pin` | Keep a message in view in the same panel. |
 | `/copy` | Copy the last answer. |
 | `/mcp` | Show MCP servers and their state. |
 | `/skills` | Show the skills and why one was not loaded. |
@@ -87,10 +88,28 @@ Their results wait for your next message.
 
 ## The panel on the right
 
-The panel shows the message that you chose with `/pin`.
-Drag the line on its left to change its width, which sai keeps for the next time.
-A click on the **x** in its corner removes the message, and so does **x** in the list of `/pin`.
-It needs a window of at least 90 columns.
+The panel shows the side chat of `/btw` or the message that you chose with `/pin`.
+When there are both, the side chat is in front.
+Drag the line on the left of the panel to change its width, which sai keeps for the next time.
+A click on the **x** in its corner closes the side chat or removes the pinned message.
+
+`/btw why this file?` asks a question about the conversation, and `/btw` alone opens the panel to type one or to go back to it.
+The agent goes on with its work, and nothing of the side chat enters the main conversation.
+The model of the session answers from what it knows and uses no tools.
+It sees the main conversation as it is when you ask, and what was said before in the side chat.
+What you type in the panel is always a question, also when it starts with `/` or `!`.
+
+These keys work while the cursor is in the panel. A click on an input moves the cursor there.
+
+| Key | Action |
+| --- | --- |
+| **enter** | Ask. While an answer arrives, the question waits. |
+| **esc** | Interrupt the answer, or go back to the main input. The panel stays open. |
+| **ctrl+c** | Clear the input, then interrupt, then close the side chat. |
+| **ctrl+d** | Close the side chat when its input is empty. `/btw` shows it again. |
+| **pgup**, **pgdn**, **ctrl+o** | Same as in the main view. |
+
+In windows with less than 90 columns, the side chat takes the place of the conversation while the cursor is in it, and a pinned message is hidden.
 
 ## Copy and paste
 

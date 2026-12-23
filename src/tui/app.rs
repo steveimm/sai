@@ -72,12 +72,30 @@ impl View {
     pub fn new(transcript: Transcript) -> Self {
         Self { transcript, run: None }
     }
+
+    /// What the agent is doing, or nothing.
+    pub fn activity(&self) -> Option<String> {
+        let run = self.run.as_ref()?;
+        let retry = run.retry.as_ref().filter(|(_, until, _)| *until > Instant::now());
+        if let Some((attempt, until, error)) = retry {
+            let left = until.saturating_duration_since(Instant::now()).as_secs();
+            return Some(format!("Retry {attempt} in {left}s · {}", single_line(error)));
+        }
+        let name = match () {
+            _ if run.compacting => "Compacting",
+            _ if self.transcript.is_thinking() => "Thinking",
+            _ => "Working",
+        };
+        Some(name.into())
+    }
 }
 
 /// Where keys go while no dialog is open.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Focus {
     Input,
+    /// The side chat in the panel.
+    Side,
     /// The list of agents below the input box, with the selected ID.
     Agents(String),
     /// The count of background tasks in the footer.
@@ -117,7 +135,7 @@ pub struct App {
     pub agent: Arc<Agent>,
     driver: JoinHandle<()>,
     /// Drivers of sessions that were left and are still ending their tasks.
-    closing: Vec<JoinHandle<()>>,
+    pub closing: Vec<JoinHandle<()>>,
     done: UnboundedSender<Done>,
     /// Cancelled once it is certain which model the session uses. Runs start only after that.
     pub settled: CancellationToken,
@@ -140,7 +158,7 @@ pub struct App {
     /// Skills that cannot be used, with the reason.
     pub skipped: Vec<(PathBuf, String)>,
     pub dialog: Option<Dialog>,
-    questions: VecDeque<Question>,
+    pub questions: VecDeque<Question>,
     pub focus: Focus,
     pub shells: Vec<Shell>,
 
@@ -153,6 +171,8 @@ pub struct App {
     last_input: Instant,
     dragging: Option<(u16, u16)>,
     drag_on_panel: bool,
+    /// Where the input box was in the last frame.
+    input_area: Rect,
     pub requests: Vec<Request>,
     pub exit: Option<u8>,
 }
@@ -265,12 +285,16 @@ fn start_agent(shared: &Arc<Shared>, session: Session, is_listed: bool) -> Start
     let (choice, warning) = found.map_or((None, None), |(choice, warning)| (Some(choice), warning));
 
     let agent = start::agent(shared, session, choice);
-    let (driven, certain) = (agent.clone(), settled.clone());
-    let driver = tokio::spawn(async move {
-        certain.cancelled().await;
-        driven.drive().await;
-    });
+    let driver = drive(agent.clone(), settled.clone());
     Started { agent, settled, driver, warning }
+}
+
+/// Runs the agent once it is certain which model it uses.
+pub fn drive(agent: Arc<Agent>, settled: CancellationToken) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        settled.cancelled().await;
+        agent.drive().await;
+    })
 }
 
 impl App {
@@ -301,6 +325,7 @@ impl App {
             last_input: Instant::now(),
             dragging: None,
             drag_on_panel: false,
+            input_area: Rect::default(),
             requests: Vec::new(),
             exit: None,
             shared,
@@ -338,10 +363,10 @@ impl App {
     }
 
     fn edit_draft(&mut self) -> Result<()> {
-        let prompt = self.composer.input();
+        self.leave_list();
+        let prompt = self.typing().input();
         let text = editor::edit(&prompt.text)?.trim_end().to_string();
-        self.composer.set(Prompt { text, images: prompt.images });
-        self.focus = Focus::Input;
+        self.typing().set(Prompt { text, images: prompt.images });
         Ok(())
     }
 
@@ -352,6 +377,7 @@ impl App {
         if self.agent.session().is_saved() && code != LOST {
             println!("To resume this session:\nsai --resume {}", self.agent.id);
         }
+        self.end_side();
         self.agent.close();
         self.settled.cancel();
         self.closing.push(self.driver);
@@ -376,6 +402,7 @@ impl App {
         if let Some(Choice { model, level }) = self.agent.choice().filter(|_| session.last_model().is_none()) {
             let _ = session.push(Entry::Model { model: model.name(), level });
         }
+        self.end_side();
         self.agent.close();
         self.settled.cancel();
         self.shells.drain(..).for_each(|shell| shell.cancel.cancel());
@@ -429,6 +456,27 @@ impl App {
         &mut self.views.get_mut(id).expect("the main view always exists").transcript
     }
 
+    /// The transcript that keys scroll. A question is about the conversation, so it is that one then.
+    pub fn reading(&mut self) -> &mut Transcript {
+        let is_side = self.reads_side();
+        self.pane(Some(is_side))
+    }
+
+    /// The input box that gets what the user types.
+    pub fn typing(&mut self) -> &mut Composer {
+        match &mut self.panel.side {
+            Some(side) if self.focus == Focus::Side => &mut side.composer,
+            _ => &mut self.composer,
+        }
+    }
+
+    /// Keys go back to the input box from the lists below it.
+    fn leave_list(&mut self) {
+        if self.focus != Focus::Side {
+            self.focus = Focus::Input;
+        }
+    }
+
     /// Shows a short message in the footer.
     pub fn notify(&mut self, text: impl Into<Line<'static>>) {
         self.notice = Some((text.into(), Instant::now()));
@@ -461,7 +509,7 @@ impl App {
     /// How long nothing on screen changes by itself.
     fn idle_time(&self) -> Duration {
         let running = self.views.values().any(|view| view.run.is_some()) || !self.shells.is_empty() || self.is_connecting();
-        if running || self.dragging.is_some() || self.composer.scanning() {
+        if running || self.dragging.is_some() || self.composer.scanning() || self.panel.is_scanning() {
             ANIMATION
         } else if self.notice.is_some() || self.pressed.is_some() || self.dialog.is_some() {
             Duration::from_millis(500)
@@ -472,6 +520,7 @@ impl App {
 
     fn tick(&mut self) {
         self.composer.tick();
+        self.panel.tick();
         self.notice.take_if(|(_, shown)| shown.elapsed() > NOTICE);
         self.pressed.take_if(|(_, pressed)| pressed.elapsed() > TWICE);
         if let Some((x, y)) = self.dragging {
@@ -504,7 +553,7 @@ impl App {
                     self.warn(problem);
                 }
             }
-            Done::Pasted(Ok(Pasted::Image(image))) => self.composer.attach(image),
+            Done::Pasted(Ok(Pasted::Image(image))) => self.typing().attach(image),
             Done::Pasted(Ok(Pasted::Text(text))) => self.paste(&text),
             Done::Pasted(Err(error)) => self.notify(error),
         }
@@ -519,7 +568,8 @@ impl App {
         match event {
             Event::RunStarted => {
                 let child = self.agent.subagents.find(id).ok();
-                let agent = child.as_ref().map_or(&self.agent, |child| &child.agent);
+                let side = self.panel.side.as_ref().filter(|_| !is_main).map(|side| &side.agent);
+                let agent = child.as_ref().map(|child| &child.agent).or(side).unwrap_or(&self.agent);
                 let generated = agent.generated.load(Ordering::Relaxed);
                 view.run = Some(Run { started: Instant::now(), generated, compacting: false, retry: None });
                 view.transcript.discard_live();
@@ -529,6 +579,8 @@ impl App {
                 view.transcript.discard_live();
                 if is_main {
                     self.run_ended(&outcome);
+                } else {
+                    self.side_ended(id);
                 }
             }
             Event::Entry(index, entry) => {
@@ -616,8 +668,8 @@ impl App {
             Some(Dialog::List { list, .. }) => list.type_filter(&single_line(text)),
             Some(_) => {}
             None => {
-                self.focus = Focus::Input;
-                self.composer.paste(text);
+                self.leave_list();
+                self.typing().paste(text);
                 if let Some(question) = self.question() {
                     question.typed();
                 }
@@ -649,7 +701,7 @@ impl App {
         }
         // Works behind a question too, to read what led to it.
         if ctrl('o') && self.dialog.is_none() {
-            return self.current().toggle_details();
+            return self.reading().toggle_details();
         }
         if let Some(question) = self.question() {
             return match question.key(key) {
@@ -660,6 +712,9 @@ impl App {
         }
         if self.dialog.is_some() {
             return self.dialog_key(key);
+        }
+        if self.focus == Focus::Side {
+            return self.side_key(key);
         }
         if self.focus != Focus::Input && self.focus_key(key) {
             return;
@@ -691,7 +746,7 @@ impl App {
     /// What the user types while a question is open goes to the draft.
     fn type_behind_question(&mut self, key: KeyEvent) {
         if !self.scroll_key(key)
-            && self.composer.key(key) == Key::Handled
+            && self.typing().key(key) == Key::Handled
             && let Some(question) = self.question()
         {
             question.typed();
@@ -706,7 +761,13 @@ impl App {
             }
             return;
         }
-        if self.dialog.take().is_some() || self.clear_input() || self.interrupt() {
+        if self.dialog.take().is_some() {
+            return;
+        }
+        if self.focus == Focus::Side {
+            return self.cancel_side();
+        }
+        if self.clear_input() || self.interrupt() {
             return;
         }
         if again {
@@ -723,7 +784,7 @@ impl App {
     }
 
     /// Keeps what was typed for later sessions. Built-in commands would only be in the way there.
-    fn remember(&self, text: &str) {
+    pub fn remember(&self, text: &str) {
         if !is_builtin(text) {
             history::add(&self.agent.cwd(), text);
         }
@@ -767,9 +828,9 @@ impl App {
         true
     }
 
-    fn scroll_key(&mut self, key: KeyEvent) -> bool {
+    pub fn scroll_key(&mut self, key: KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let transcript = self.current();
+        let transcript = self.reading();
         match key.code {
             KeyCode::PageUp => transcript.scroll(-transcript.page()),
             KeyCode::PageDown => transcript.scroll(transcript.page()),
@@ -782,20 +843,28 @@ impl App {
         true
     }
 
-    fn shortcut(&mut self, key: KeyEvent) -> bool {
+    pub fn shortcut(&mut self, key: KeyEvent) -> bool {
         let alt = key.modifiers == KeyModifiers::ALT;
         let ctrl = key.modifiers == KeyModifiers::CONTROL;
         let plain = key.modifiers.is_empty();
         match key.code {
             KeyCode::BackTab => self.cycle_thinking().unwrap_or_else(|error| self.report(&error)),
-            KeyCode::Tab if plain && self.composer.is_empty() => return self.agent.toggle_delivery(),
-            KeyCode::Up if alt => drop(self.restore_queue()),
+            KeyCode::Tab if plain && self.typing().is_empty() => return self.agent.toggle_delivery(),
+            KeyCode::Up if alt => {
+                if self.restore_queue() {
+                    self.focus = Focus::Input;
+                }
+            }
             KeyCode::Char('s') if alt => drop(self.agent.force_send()),
             KeyCode::Char('b') if alt => {
                 let Some(id) = self.agent.background.move_latest() else { return false };
                 self.notify(format!("Moved to the background as {id}."));
             }
-            KeyCode::Char('d') if ctrl && self.composer.is_empty() => {
+            KeyCode::Char('d') if ctrl && self.typing().is_empty() => {
+                if self.focus == Focus::Side {
+                    self.close_side();
+                    return true;
+                }
                 self.leave(Next::Quit).unwrap_or_else(|error| self.report(&error));
             }
             KeyCode::Char('l') if ctrl => self.open_models(),
@@ -919,7 +988,7 @@ impl App {
         if let Some(line) = text.strip_prefix('/') {
             self.load_skills();
             let (name, argument) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-            if let Some(result) = self.command(name, argument.trim()) {
+            if let Some(result) = self.command(name, argument.trim(), &draft.images) {
                 return result.unwrap_or_else(|error| self.give_back(&error));
             }
             match prompt::expand_skill(text, &self.skills) {
@@ -943,18 +1012,22 @@ impl App {
         self.report(error);
     }
 
-    pub fn send(&mut self, prompt: Prompt) {
+    pub fn check_images(&self, prompt: &Prompt) -> Result<()> {
         let model = self.agent.choice().map(|choice| choice.model);
         if let Some(model) = model.filter(|model| !prompt.images.is_empty() && !model.config.images) {
-            let name = model.name();
-            return self.give_back(&anyhow!("{name} does not accept images. Set images = true in the config if it does."));
+            bail!("{} does not accept images. Set images = true in the config if it does.", model.name());
+        }
+        Ok(())
+    }
+
+    pub fn send(&mut self, prompt: Prompt) {
+        if let Err(error) = self.check_images(&prompt) {
+            return self.give_back(&error);
         }
         let finished = self.agent.subagents.list().into_iter().filter(|child| !child.progress().status.is_active());
         self.hidden.extend(finished.map(|child| child.id().to_string()));
         self.view(&self.agent.id.clone());
-
-        let images = prompt.images.into_iter().map(|Image { mime, data }| Part::Image { mime, data });
-        self.agent.submit(std::iter::once(Part::text(prompt.text.trim())).chain(images).collect());
+        self.agent.submit(to_content(prompt));
     }
 
     fn run_shell(&mut self, command: String) {
@@ -968,10 +1041,9 @@ impl App {
 
     // Mouse.
 
-    /// The transcript under the pointer, or the one that a drag started in.
-    fn pane(&mut self, pointer: Option<(u16, u16)>) -> &mut Transcript {
-        let on_panel = pointer.map_or(self.drag_on_panel, |at| self.panel.contains(at));
-        let on_panel = on_panel && self.panel_transcript().is_some();
+    /// The transcript of the panel or the conversation. Without a choice it is the one that a drag started in.
+    fn pane(&mut self, on_panel: Option<bool>) -> &mut Transcript {
+        let on_panel = on_panel.unwrap_or(self.drag_on_panel) && self.panel_transcript().is_some();
         if on_panel { self.panel_transcript().expect("the panel shows one") } else { self.current() }
     }
 
@@ -983,7 +1055,8 @@ impl App {
             Some(Dialog::Confirm { .. }) => {}
             None => {
                 if !self.question().is_some_and(|question| question.scroll(rows)) {
-                    self.pane(Some(at)).scroll(rows);
+                    let on_panel = self.panel.is_under(at);
+                    self.pane(Some(on_panel)).scroll(rows);
                 }
             }
         }
@@ -1004,7 +1077,12 @@ impl App {
                     transcript.clear_selection();
                 }
                 self.drag_on_panel = self.panel.contains(at);
-                let pane = self.pane(Some(at));
+                if self.input_area.contains(at.into()) {
+                    self.focus = Focus::Input;
+                } else if self.drag_on_panel && self.panel.shows_side() {
+                    self.focus = Focus::Side;
+                }
+                let pane = self.pane(None);
                 if pane.contains(at.0, at.1) {
                     pane.press(at.0, at.1);
                     self.dragging = Some(at);
@@ -1027,11 +1105,7 @@ impl App {
 
     fn draw(&mut self, frame: &mut Frame) {
         let mut rest = frame.area();
-        let mut take = |height: usize| {
-            let height = u16::try_from(height).unwrap_or(u16::MAX).min(rest.height);
-            rest.height -= height;
-            Rect { y: rest.bottom(), height, ..rest }
-        };
+        let mut take = |height: usize| take_rows(&mut rest, height);
         let width = frame.area().width;
         let height = frame.area().height;
 
@@ -1043,7 +1117,7 @@ impl App {
         let listed = if has_dialog { Vec::new() } else { self.listed() };
         // Keys go back to the input box when the focused list is gone.
         let is_gone = match self.focus {
-            Focus::Input => false,
+            Focus::Input | Focus::Side => false,
             Focus::Agents(_) => listed.is_empty(),
             Focus::Tasks => self.task_count().is_empty(),
         };
@@ -1054,6 +1128,7 @@ impl App {
         self.draw_agents(frame, agents, &listed);
 
         let most = height.saturating_sub(4);
+        self.input_area = Rect::default();
         let input = match (self.question(), has_dialog) {
             (Some(question), _) => {
                 let wanted = question.height(width, most);
@@ -1070,6 +1145,7 @@ impl App {
                 let area = take(self.composer.height(width, (height / 2).max(3)).into());
                 let placeholder = if self.agent.is_running() { "Add to the queue" } else { "Ask anything" };
                 self.composer.draw(frame, area, self.focus == Focus::Input, placeholder);
+                self.input_area = area;
                 area
             }
         };
@@ -1097,7 +1173,9 @@ impl App {
         let movable = self.agent.background.latest_foreground().is_some();
         self.main().set_movable(movable);
         let conversation = self.draw_panel(frame, area);
-        self.current().draw(frame.buffer_mut(), conversation);
+        if !conversation.is_empty() {
+            self.current().draw(frame.buffer_mut(), conversation);
+        }
     }
 
     fn status_line(&mut self, width: usize) -> Option<Line<'static>> {
@@ -1113,31 +1191,30 @@ impl App {
             _ if scrolled => Some("back to the end"),
             _ => (!is_main).then_some("back to the main session"),
         };
-        let escape = escape.filter(|_| !is_asked && self.dialog.is_none()).map(|action| hint("esc", action).to_vec());
+        let has_keys = !is_asked && self.dialog.is_none() && self.focus != Focus::Side;
+        let escape = escape.filter(|_| has_keys).map(|action| hint("esc", action).to_vec());
 
-        let retry = view.run.as_ref().and_then(|run| run.retry.as_ref()).filter(|(_, until, _)| *until > Instant::now());
-        let label = match (&view.run, retry) {
+        let label = match view.activity() {
             _ if is_asked => "Waiting for approval".into(),
-            (_, Some((attempt, until, error))) => {
-                let left = until.saturating_duration_since(Instant::now()).as_secs();
-                format!("Retry {attempt} in {left}s · {}", single_line(error))
-            }
-            (Some(run), _) if run.compacting => "Compacting".into(),
-            (Some(_), _) if view.transcript.is_thinking() => "Thinking".into(),
-            (Some(_), _) => "Working".into(),
-            _ if is_connecting => "Connecting".into(),
-            _ if child.as_ref().is_some_and(|child| child.progress().status == Status::Queued) => "Waiting for a free slot".into(),
-            _ => return escape.map(Line::from),
+            Some(activity) => activity,
+            None if is_connecting => "Connecting".into(),
+            None if child.as_ref().is_some_and(|child| child.progress().status == Status::Queued) => "Waiting for a free slot".into(),
+            None => return escape.map(Line::from),
         };
+        let agent = child.as_ref().map_or(&self.agent, |child| &child.agent);
+        Some(self.progress_line(view, agent, label, escape, width))
+    }
+
+    /// What an agent is doing, for how long, how many tokens it has written and the key that acts on it.
+    pub fn progress_line(&self, view: &View, agent: &Agent, label: String, key: Option<Vec<Span<'static>>>, width: usize) -> Line<'static> {
         let label = Line::styled(label, bold());
         let taken = |facts: &[Vec<Span>]| 2 + facts.iter().flatten().map(Span::width).sum::<usize>() + 3 * facts.len();
         let mut facts: Vec<Vec<Span>> = Vec::new();
         facts.extend(view.run.as_ref().map(|run| vec![Span::styled(format_duration(run.started.elapsed()), dim())]));
-        facts.extend(escape);
+        facts.extend(key);
 
         // The number of tokens is shown when there is room, and a long label is cut, so that the key stays in view.
         if let Some(run) = &view.run {
-            let agent = child.as_ref().map_or(&self.agent, |child| &child.agent);
             let tokens = agent.generated.load(Ordering::Relaxed).saturating_sub(run.generated);
             let count = vec![Span::styled(count_tokens(tokens), dim())];
             if tokens > 0 && label.width() + taken(&facts) + 3 + count[0].width() <= width {
@@ -1149,10 +1226,11 @@ impl App {
         let mut first = vec![Span::styled(SPINNER[step], accent()), Span::raw(" ")];
         first.extend(label.spans);
         facts.insert(0, first);
-        Some(Line::from(facts.join(&Span::styled(" · ", dim()))))
+        Line::from(facts.join(&Span::styled(" · ", dim())))
     }
 
-    fn queue_lines(&self) -> Vec<Line<'static>> {
+    fn queue_lines(&mut self) -> Vec<Line<'static>> {
+        let is_empty = self.typing().is_empty();
         let queue = self.agent.queue();
         let is_running = self.agent.is_running();
         // Between sending and the start of the run, the queue would only flash up.
@@ -1160,18 +1238,12 @@ impl App {
             return Vec::new();
         }
         let name = if queue.delivery == Delivery::Steer { "steering" } else { "follow-up" };
-        let line = |content: &Vec<Part>| {
-            Line::from(vec![Span::styled(format!("  {name} "), accent()), Span::styled(single_line(&prompt_text(content)), dim())])
-        };
-        let mut lines: Vec<Line> = queue.messages.iter().take(QUEUE_ROWS).map(line).collect();
-        if queue.messages.len() > QUEUE_ROWS {
-            lines.push(Line::styled(format!("  … {} more", queue.messages.len() - QUEUE_ROWS), dim()));
-        }
+        let mut lines = waiting_lines(name, &queue.messages);
         let force = format!("{ALT}+s");
         let edit = format!("{ALT}+↑");
         let other = if queue.delivery == Delivery::Steer { "switch to follow-up" } else { "switch to steering" };
         let mut keys = Vec::new();
-        if is_running && self.composer.is_empty() {
+        if is_running && is_empty {
             keys.push(("tab", other));
         }
         if is_running {
@@ -1274,6 +1346,30 @@ fn plain_key(key: KeyEvent) -> KeyEvent {
         _ => return key,
     };
     if key.modifiers == KeyModifiers::CONTROL { KeyEvent { code, modifiers: KeyModifiers::NONE, ..key } } else { key }
+}
+
+/// Cuts rows off the end of an area, as far as it has them.
+pub fn take_rows(area: &mut Rect, height: usize) -> Rect {
+    let height = u16::try_from(height).unwrap_or(u16::MAX).min(area.height);
+    area.height -= height;
+    Rect { y: area.bottom(), height, ..*area }
+}
+
+/// The first messages that wait to be sent, one in each row.
+pub fn waiting_lines(name: &str, messages: &VecDeque<Vec<Part>>) -> Vec<Line<'static>> {
+    let line = |content: &Vec<Part>| {
+        Line::from(vec![Span::styled(format!("  {name} "), accent()), Span::styled(single_line(&prompt_text(content)), dim())])
+    };
+    let mut lines: Vec<Line> = messages.iter().take(QUEUE_ROWS).map(line).collect();
+    if messages.len() > QUEUE_ROWS {
+        lines.push(Line::styled(format!("  … {} more", messages.len() - QUEUE_ROWS), dim()));
+    }
+    lines
+}
+
+pub fn to_content(prompt: Prompt) -> Vec<Part> {
+    let images = prompt.images.into_iter().map(|Image { mime, data }| Part::Image { mime, data });
+    std::iter::once(Part::text(prompt.text.trim())).chain(images).collect()
 }
 
 /// Puts messages back into the form that the input box edits.

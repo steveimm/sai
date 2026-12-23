@@ -18,7 +18,7 @@ use serde_json::{Map, Number, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use self::search::Limit;
-use crate::agent::{Agent, Event};
+use crate::agent::{Agent, Event, Role};
 use crate::config::create_private_dir;
 use crate::diff::DiffLine;
 use crate::message::Part;
@@ -83,7 +83,7 @@ pub fn definitions(agent: &Agent) -> Vec<Value> {
         web::fetch_definition(),
     ];
     // Nesting is one level, and a background task could wake a subagent after it has answered.
-    if agent.parent.is_none() {
+    if matches!(agent.role, Role::Main) {
         tools.push(subagent::definition());
         // Print mode ends with its answer and would stop what still runs.
         if agent.shared.interactive {

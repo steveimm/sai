@@ -1,0 +1,153 @@
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+use crate::agent::{Agent, Moment, Outcome, Role};
+use crate::config::Model;
+use crate::llm::{Failure, Request};
+use crate::message::{Message, Part, Stop, ToolCall, ToolResult, ToolStatus, to_wire};
+use crate::session::{Entry, Session};
+use crate::tools;
+
+/// Stands between the main conversation and the questions.
+const NOTE: &str = "\
+Everything above is the main conversation, which goes on elsewhere. From here on, the user asks you side questions about it. \
+Answer them from what you know. You cannot use tools here, so do not call any, and do not continue the main task. \
+The main conversation does not get these questions and answers.";
+const UNFINISHED: &str = "This call has not finished yet.";
+
+/// Messages with their entries, see `Session::context`.
+type Context<'a> = [(usize, Cow<'a, Message>)];
+
+impl Agent {
+    /// Starts a chat about the conversation of this agent, which stays as it is.
+    pub fn side_chat(self: &Arc<Self>) -> Arc<Self> {
+        let session = Session::side(&self.cwd(), &self.session().folder());
+        Self::new(self.shared.clone(), session, String::new(), None, Role::Side(Arc::downgrade(self)))
+    }
+
+    /// Answers the questions that wait with one request to the model of the main agent.
+    pub async fn answer_aside(&self, main: &Agent, cancel: &CancellationToken) -> Outcome {
+        self.push_all(self.take_inputs(Moment::Start, cancel));
+        if main.choice().is_none()
+            && let Err(error) = main.find_choice(cancel).await
+        {
+            return self.fail(format!("{error:#}"));
+        }
+        let Some(choice) = main.choice().filter(|_| !cancel.is_cancelled()) else { return Outcome::Interrupted };
+
+        self.shared.mcp.ready(cancel).await;
+        let (used, window) = main.context();
+        let asked: u64 = self.session().context().iter().map(|(_, message)| message.estimate()).sum();
+        let messages = {
+            let (system, is_running) = (main.system(), main.is_running());
+            let (conversation, questions) = (main.session(), self.session());
+            to_ask(&system, &conversation.context(), is_running, &questions.context(), &choice.model)
+        };
+        let request = Request {
+            model: &choice.model,
+            level: &choice.level,
+            messages,
+            tools: &tools::definitions(main),
+            response_format: None,
+            allow_tools: false,
+            prompt_tokens: used + asked,
+            window,
+        };
+        let mut message = match self.stream(request, cancel).await {
+            Ok(message) => message,
+            Err(Failure::Aborted(partial)) => {
+                if !partial.text.is_empty() || partial.reasoning.is_some() {
+                    self.push(Entry::Message { message: Message::Assistant(*partial) });
+                }
+                return Outcome::Interrupted;
+            }
+            Err(Failure::Overflow { message, .. }) => {
+                return self.fail(format!("The conversation is too long for a side question. Use /compact first.\n{message}"));
+            }
+            Err(failure) => return self.fail(failure.message()),
+        };
+
+        // Some servers ignore that the model must not call tools.
+        let has_calls = !std::mem::take(&mut message.tool_calls).is_empty();
+        let mut outcome = if message.stop == Stop::Length { Outcome::Cut } else { Outcome::Done };
+        if message.stop == Stop::Tools {
+            message.stop = Stop::End;
+        }
+        if has_calls && message.is_empty() {
+            let error = "The model called a tool instead of answering. A side chat has no tools.".to_string();
+            message.stop = Stop::Error;
+            message.error = Some(error.clone());
+            outcome = Outcome::Failed(error);
+        }
+        self.push(Entry::Message { message: Message::Assistant(message) });
+        outcome
+    }
+}
+
+/// Starts like the last request of the main agent, so that the server can reuse its prompt cache.
+fn to_ask(system: &str, conversation: &Context, is_running: bool, questions: &Context, model: &Model) -> Vec<Value> {
+    // Without the main agent, a call that has no result was interrupted.
+    let open = if is_running { open_calls(conversation) } else { Vec::new() };
+    let note = Message::Note { text: NOTE.into() };
+    let before = conversation.iter().map(|(_, message)| message.as_ref()).chain(&open);
+    to_wire(system, before.chain([&note]).chain(questions.iter().map(|(_, message)| message.as_ref())), model)
+}
+
+/// Results for the calls of the last response that have none yet.
+fn open_calls(conversation: &Context) -> Vec<Message> {
+    let results = conversation.iter().rev().map_while(|(_, message)| match message.as_ref() {
+        Message::Tool(result) => Some(result.call_id.as_str()),
+        _ => None,
+    });
+    let finished: Vec<&str> = results.collect();
+    let last = conversation.iter().rev().nth(finished.len()).map(|(_, message)| message.as_ref());
+    let Some(Message::Assistant(response)) = last else { return Vec::new() };
+
+    let open = response.tool_calls.iter().filter(|call| !finished.contains(&call.id.as_str()));
+    let result = |call: &ToolCall| ToolResult {
+        call_id: call.id.clone(),
+        name: call.name.clone(),
+        content: vec![Part::text(UNFINISHED)],
+        status: ToolStatus::NotRun,
+        diff: Vec::new(),
+        duration_ms: 0,
+        note: None,
+    };
+    open.map(result).map(Message::Tool).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ModelConfig, Provider};
+    use crate::message::Assistant;
+
+    #[test]
+    fn a_question_repeats_the_conversation_and_shows_which_calls_still_run() {
+        let provider =
+            Provider { base_url: String::new(), api_key: None, api_key_env: None, headers: Default::default(), models: Vec::new() };
+        let model = Model::new("p", &provider, ModelConfig::named("m"));
+        let user = |text: &str| Message::User { content: vec![Part::text(text)] };
+        let call = |id: &str| ToolCall { id: id.into(), name: "bash".into(), arguments: "{}".into() };
+        let result = |id: &str| {
+            let content = vec![Part::text("built")];
+            let (call_id, name, status) = (id.into(), "bash".into(), ToolStatus::Completed);
+            Message::Tool(ToolResult { call_id, name, content, status, diff: Vec::new(), duration_ms: 0, note: None })
+        };
+        let response = Message::Assistant(Assistant { tool_calls: vec![call("a"), call("b")], ..Assistant::default() });
+        let conversation = [user("Build it."), response, result("a")];
+
+        let context = |messages: &[Message]| messages.iter().cloned().map(|message| (0, Cow::Owned(message))).collect::<Vec<_>>();
+        let ask = |is_running| to_ask("Be brief.", &context(&conversation), is_running, &context(&[user("Why?")]), &model);
+        let running = ask(true);
+        assert_eq!(running[..4], to_wire("Be brief.", &conversation, &model)[..4]);
+        assert_eq!((running[4]["tool_call_id"].as_str(), running[4]["content"].as_str()), (Some("b"), Some(UNFINISHED)));
+        assert_eq!(running[5]["content"], format!("{NOTE}\n\nWhy?"));
+
+        // The call was lost when sai was killed.
+        assert_ne!(ask(false)[4]["content"], UNFINISHED);
+    }
+}
