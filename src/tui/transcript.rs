@@ -457,13 +457,17 @@ impl Transcript {
         }
     }
 
-    /// Marks the running command that alt+b would move to the background.
+    /// Marks the running command that alt+b would move to the background, which is the one that was started last.
     pub fn set_movable(&mut self, movable: bool) {
-        let running = |block: &&mut Block| matches!(&block.cell, Cell::Tool(tool) if tool.is_command() && tool.is_running());
-        let mut first = movable;
-        for block in self.blocks.iter_mut().rev().filter(running) {
+        let started = |block: &Block| match &block.cell {
+            Cell::Tool(tool) if movable && tool.is_command() && tool.is_running() => tool.started,
+            _ => None,
+        };
+        let latest = self.blocks.iter().filter_map(started).max();
+        for block in &mut self.blocks {
+            let can_move = latest.is_some() && started(block) == latest;
             if let Cell::Tool(tool) = &mut block.cell {
-                tool.can_move = std::mem::take(&mut first);
+                tool.can_move = can_move;
             }
         }
     }
@@ -729,7 +733,7 @@ impl Transcript {
             }
             let Some(row) = self.row(at) else { break };
             buffer.set_style(Rect { y, height: 1, ..area }, row.line.style);
-            buffer.set_line(text.x, y, &row.line, text.width);
+            buffer.set_line(text.x, y, &row::truncate(&row.line, text.width.into()), text.width);
             if let Some((start, end)) = selected
                 && let Some((from, to)) = columns(row, at, start, end)
             {
@@ -1006,7 +1010,11 @@ fn update_cell(update: &Update) -> Cell {
     let failed = update.error.is_some() || (update.kind == "process" && update.exit_code != Some(0));
     let text = update.label.as_deref().or(update.command.as_deref()).or(update.instruction.as_deref()).unwrap_or_default();
     Cell::Event {
-        icon: if failed { Icon::Failed } else { Icon::Done },
+        icon: match () {
+            _ if update.event == "gave_up" => Icon::Stopped,
+            _ if failed => Icon::Failed,
+            _ => Icon::Done,
+        },
         title: event_title(format!("{} {}", update.id, update.event.replace('_', " ")), text),
         details: code_block(&update.output),
     }
@@ -1105,6 +1113,16 @@ mod tests {
         let shown = draw(&mut transcript, 8);
         transcript.text("More.");
         assert_eq!(draw_at(&mut transcript, 40, 8), shown);
+    }
+
+    #[test]
+    fn rows_that_do_not_fit_end_in_an_ellipsis() {
+        let mut transcript = Transcript::default();
+        transcript.start_shell("id", "seq 30");
+        transcript.set_output("id", "1\n".repeat(30));
+        transcript.push(Cell::Timing("Worked for 1s · 11:00 PM".into()));
+        let shown = draw_at(&mut transcript, 26, 15);
+        assert_eq!((shown[1].as_str(), shown[14].as_str()), ("│ … 20 earlier lines · …", "  Worked for 1s · 11:00…"));
     }
 
     #[test]
@@ -1226,6 +1244,48 @@ mod tests {
         transcript.set_output("id", "1".into());
         transcript.finish_tool(finished("a", "bash", ToolStatus::Completed));
         assert!(transcript.blocks[0].layout.is_none() && transcript.blocks[1].layout.is_some());
+    }
+
+    #[test]
+    fn the_command_that_was_started_last_can_move_to_the_background() {
+        let mut transcript = Transcript::default();
+        transcript.text("I will build it.");
+        transcript.start_shell("mine", "sleep 1");
+        let call = ToolCall { id: "call".into(), name: "bash".into(), arguments: Tool::shell_arguments("make"), refusal: None };
+        transcript.finish_response(&Assistant { text: "I will build it.".into(), tool_calls: vec![call], ..Assistant::default() });
+        transcript.start_tool("call");
+
+        transcript.set_movable(true);
+        assert!(transcript.tool("call").unwrap().can_move && !transcript.tool("mine").unwrap().can_move);
+        transcript.finish_tool(finished("call", "bash", ToolStatus::Completed));
+        transcript.set_movable(true);
+        assert!(transcript.tool("mine").unwrap().can_move);
+        transcript.set_movable(false);
+        assert!(!transcript.tool("mine").unwrap().can_move);
+    }
+
+    #[test]
+    fn an_approved_call_that_did_not_run_has_no_approval() {
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::Tool(Box::new(Tool::new("1", "bash", &Tool::shell_arguments("ls"), Path::new("")))));
+        transcript.set_note("1", "approved by user".into());
+        assert_eq!(draw(&mut transcript, 5)[1], "╰ approved by user");
+        transcript.finish_tool(finished("1", "bash", ToolStatus::NotRun));
+        assert_eq!(draw(&mut transcript, 5)[..3], ["■ bash ls", "│ output", ""]);
+    }
+
+    #[test]
+    fn a_watcher_that_gave_up_has_not_succeeded() {
+        let icon = |event: &str, error: Option<&str>| {
+            let update = json!({
+                "id": "watch-1", "kind": "watcher", "event": event, "error": error, "exit_code": 7,
+                "cwd": "/", "output": "", "output_truncated": false, "log_path": "/log",
+            });
+            let cell = update_cell(&serde_json::from_value(update).unwrap());
+            draw(&mut Transcript::of_cell(cell), 1).remove(0)
+        };
+        assert_eq!([icon("gave_up", None), icon("gave_up", Some("Timed out."))], ["■ watch-1 gave up"; 2]);
+        assert_eq!([icon("matched", None), icon("check_failed", Some("Broken."))], ["✓ watch-1 matched", "✗ watch-1 check failed"]);
     }
 
     #[test]

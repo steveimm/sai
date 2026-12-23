@@ -271,7 +271,8 @@ impl Tool {
             (None, Some(started)) => text(format!("Elapsed {}", format_seconds(started.elapsed()))),
             (None, None) => {}
         }
-        if let Some(note) = self.result.as_ref().and_then(|result| result.note.as_ref()).or(self.note.as_ref()) {
+        // An approved call that did not run has a result without the note.
+        if let Some(note) = self.result.as_ref().map_or(self.note.as_ref(), |result| result.note.as_ref()) {
             text(note.clone());
         }
         if self.can_move && self.result.is_none() {
@@ -582,10 +583,9 @@ impl Cell {
                 indented(rows, Span::raw("  "))
             }
             Self::Problem { text, severe } => {
-                let style = if *severe { error() } else { warning() };
-                let text = plain(text);
-                let rows = text.lines().flat_map(|line| text_rows(line, inner, style)).collect();
-                indented(rows, Span::styled("■ ", style))
+                let icon = if *severe { Icon::Failed } else { Icon::Stopped }.span();
+                let rows = plain(text).lines().flat_map(|line| text_rows(line, inner, icon.style)).collect();
+                indented(rows, Span::styled(format!("{} ", icon.content), icon.style))
             }
             Self::Timing(text) => vec![Row { gutter: 2, ..Row::new(Span::styled(format!("  {text}"), dim())) }],
         }
