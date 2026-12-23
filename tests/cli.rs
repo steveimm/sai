@@ -82,10 +82,15 @@ impl Sandbox {
         self.write("home/config.toml", &config.replace("{ id = \"m\" }", &format!("{{ id = \"m\", {settings} }}")));
     }
 
-    fn sai(&self, args: &[&str]) -> Output {
+    fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sai"));
         command.args(args).current_dir(self.path("work")).env("SAI_HOME", self.path("home")).env("HOME", self.path("home"));
-        command.stdin(Stdio::null()).output().unwrap()
+        command.stdin(Stdio::null());
+        command
+    }
+
+    fn sai(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 
     fn answer(&self, args: &[&str]) -> String {
@@ -265,6 +270,28 @@ fn print_mode_refuses_calls_that_need_approval() {
     assert!(Path::new(&sandbox.path("work/made")).exists());
     let output = sandbox.sai(&["-p", "Make a file", "--permissions", "none"]);
     assert!(!output.status.success() && String::from_utf8_lossy(&output.stderr).contains("yolo, manual and auto"));
+}
+
+#[test]
+fn the_nearest_skill_with_a_name_is_used() {
+    let sandbox = Sandbox::new("skills", |_, _| text("Hello."));
+    for (folder, name) in [
+        ("home/skills", "both"),
+        ("home/skills", "global"),
+        ("work/.agents/skills", "both"),
+        ("work/.agents/skills", "parent"),
+        ("work/src/.sai/skills", "parent"),
+    ] {
+        let path = format!("{folder}/{name}");
+        std::fs::create_dir_all(sandbox.path(&path)).unwrap();
+        sandbox.write(&format!("{path}/SKILL.md"), &format!("---\ndescription: From {folder}\n---\nText"));
+    }
+    sandbox.command(&["-p", "Hello"]).current_dir(sandbox.path("work/src")).output().unwrap();
+
+    let requests = sandbox.requests();
+    let system = messages(&requests[0])[0]["content"].as_str().unwrap();
+    let found: Vec<&str> = system.lines().filter_map(|line| line.split_once("): From ")).map(|(_, folder)| folder).collect();
+    assert_eq!(found, ["work/.agents/skills", "home/skills", "work/src/.sai/skills"]);
 }
 
 #[test]

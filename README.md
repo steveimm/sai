@@ -169,7 +169,9 @@ These modes are not a sandbox. An approved command can do anything that you can 
 ## Project instructions and skills
 
 sai reads `AGENTS.md`, or `CLAUDE.md` where there is none, from `~/.sai` and from every folder between the root and the working directory.
-Skills are folders with a `SKILL.md`, found in `skills` below `~/.sai`, `~/.agents`, `.sai` and `.agents`.
+Skills are folders with a `SKILL.md`.
+sai looks in `.sai/skills` and `.agents/skills` of the working directory and every folder above it, then in `~/.sai/skills` and `~/.agents/skills`, then in the folders of `skills` in the config.
+When two have the same name, the first one is used.
 The model reads a skill when it needs it, and `/<skill>` uses one directly.
 
 ## MCP servers

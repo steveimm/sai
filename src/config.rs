@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::text::{expand_home, home};
+use crate::text::{home, resolve};
 
 pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -259,9 +259,11 @@ impl Config {
         self.providers.iter().flat_map(listed).collect()
     }
 
+    /// Folders with skills, those of the project first and the nearest before its parents.
     pub fn skill_dirs(&self, cwd: &Path) -> Vec<PathBuf> {
-        let mut dirs = vec![sai_dir().join("skills"), home().join(".agents/skills"), cwd.join(".sai/skills"), cwd.join(".agents/skills")];
-        dirs.extend(self.skills.iter().map(|dir| expand_home(dir)));
+        let mut dirs: Vec<PathBuf> = cwd.ancestors().flat_map(|dir| [dir.join(".sai/skills"), dir.join(".agents/skills")]).collect();
+        dirs.extend([sai_dir().join("skills"), home().join(".agents/skills")]);
+        dirs.extend(self.skills.iter().map(|dir| resolve(dir, cwd)));
         dirs
     }
 }
