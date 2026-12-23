@@ -316,6 +316,9 @@ impl Agent {
     pub fn change_dir(&self, cwd: &Path) {
         let old = self.cwd();
         self.enter(cwd);
+        if old == cwd {
+            return;
+        }
         let mut session = self.session();
         // After going back, the next message comes with the folder.
         let needs_note = session.is_saved() && session.moved().is_none();
