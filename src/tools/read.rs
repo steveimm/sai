@@ -7,7 +7,7 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{MAX_BYTES, MAX_LINES, Output, lenient, regular_file, tool};
+use super::{MAX_BYTES, MAX_LINES, Output, regular_file, tool};
 use crate::message::Part;
 use crate::text::resolve;
 
@@ -19,9 +19,7 @@ const HEAD_BYTES: u64 = 8000;
 #[derive(Deserialize)]
 struct Args {
     path: String,
-    #[serde(default, deserialize_with = "lenient")]
     offset: Option<u64>,
-    #[serde(default, deserialize_with = "lenient")]
     limit: Option<u64>,
 }
 

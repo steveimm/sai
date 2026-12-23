@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{MAX_BYTES, Output, head_lines, lenient, regular_file, tool};
+use super::{MAX_BYTES, Output, head_lines, regular_file, tool};
 use crate::text::{head_str, resolve};
 
 const MAX_MATCHES: usize = 100;
@@ -58,9 +58,7 @@ struct GrepArgs {
     glob: Option<String>,
     #[serde(default)]
     ignore_case: bool,
-    #[serde(default, deserialize_with = "lenient")]
     context: Option<u64>,
-    #[serde(default, deserialize_with = "lenient")]
     limit: Option<u64>,
 }
 

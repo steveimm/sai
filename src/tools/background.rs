@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Context, Output, lenient, time_limit, tool};
+use super::{Context, Output, time_limit, tool};
 use crate::background::{CommandSpec, WatchMode};
 use crate::text::resolve;
 
@@ -21,9 +21,7 @@ struct Args {
     cwd: Option<String>,
     label: Option<String>,
     instruction: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
     timeout_seconds: Option<u64>,
-    #[serde(default, deserialize_with = "lenient")]
     interval_seconds: Option<u64>,
 }
 

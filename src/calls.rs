@@ -52,13 +52,18 @@ impl Agent {
                     .into(),
             );
         }
-        if !tools::exists(self, &call.name) {
-            let tools = tools::definitions(self);
+        let tools = tools::definitions(self);
+        let Some(tool) = tools.iter().find(|tool| tools::name_of(tool) == call.name) else {
             let names: Vec<&str> = tools.iter().map(tools::name_of).collect();
             return refuse(format!("There is no tool named {}. The tools are: {}.", call.name, names.join(", ")));
-        }
+        };
         match call.parsed() {
-            Ok(arguments) => Plan::Run(arguments, None),
+            Ok(mut arguments) => {
+                for (name, value) in &mut arguments {
+                    tools::fit(value, &tool["function"]["parameters"]["properties"][name.as_str()]);
+                }
+                Plan::Run(arguments, None)
+            }
             Err(error) => refuse(format!("The arguments are not valid JSON: {error}. Received: {}", head_str(&call.arguments, 500))),
         }
     }

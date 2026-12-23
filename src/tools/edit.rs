@@ -49,11 +49,8 @@ pub fn definition() -> Value {
     )
 }
 
-/// Accepts the shapes models produce by mistake: edits as a JSON string, as one object, or at the top level.
+/// Accepts the shapes models produce by mistake: one edit without a list, or at the top level.
 fn repair(mut args: Value) -> Value {
-    if let Some(parsed) = args["edits"].as_str().and_then(|text| serde_json::from_str::<Value>(text).ok()) {
-        args["edits"] = parsed;
-    }
     if args["edits"].is_object() {
         args["edits"] = json!([args["edits"]]);
     }
@@ -221,11 +218,9 @@ mod tests {
 
     #[test]
     fn repairs_misplaced_arguments() {
-        for args in [
-            json!({"path": "f", "edits": "[{\"old_text\": \"a\", \"new_text\": \"b\"}]"}),
-            json!({"path": "f", "edits": {"oldText": "a", "newText": "b"}}),
-            json!({"path": "f", "old_string": "a", "new_string": "b"}),
-        ] {
+        for args in
+            [json!({"path": "f", "edits": {"oldText": "a", "newText": "b"}}), json!({"path": "f", "old_string": "a", "new_string": "b"})]
+        {
             let args: Args = serde_json::from_value(repair(args)).unwrap();
             assert_eq!((args.edits[0].old_text.as_str(), args.edits[0].new_text.as_str()), ("a", "b"));
         }

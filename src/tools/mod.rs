@@ -13,7 +13,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
@@ -238,18 +237,28 @@ pub fn parse<T: DeserializeOwned>(name: &str, mut args: Value) -> Result<T> {
     }
 }
 
-/// Accepts numbers that a model wrote as text or with a fraction.
-pub fn lenient<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
-    let number = match Option::<Value>::deserialize(deserializer)? {
-        None | Some(Value::Null) => return Ok(None),
-        Some(Value::Number(number)) => number.as_f64(),
-        Some(Value::String(text)) if text.trim().is_empty() => return Ok(None),
-        Some(Value::String(text)) => text.trim().parse().ok(),
-        Some(_) => None,
+/// Corrects values that do not have the type of the definition. Models write numbers and lists as text,
+/// and some servers turn text that is valid JSON, such as the content of a package.json, into an object.
+pub fn fit(value: &mut Value, schema: &Value) {
+    let fitted = match (schema["type"].as_str().unwrap_or_default(), &*value) {
+        ("string", Value::Object(_) | Value::Array(_)) => serde_json::to_string_pretty(value).ok().map(Value::String),
+        ("string", Value::Number(_) | Value::Bool(_)) => Some(value.to_string().into()),
+        ("integer", Value::Number(number)) => number.as_f64().filter(|_| number.is_f64()).map(|number| json!(number as i64)),
+        ("integer", Value::String(text)) if text.trim().is_empty() => Some(Value::Null),
+        ("integer", Value::String(text)) => text.trim().parse::<f64>().ok().map(|number| json!(number as i64)),
+        ("array", Value::String(text)) => serde_json::from_str(text).ok().filter(Value::is_array),
+        ("object", Value::String(text)) => serde_json::from_str(text).ok().filter(Value::is_object),
+        ("number", Value::String(text)) => serde_json::from_str(text.trim()).ok().filter(Value::is_number),
+        ("boolean", Value::String(text)) => text.trim().to_lowercase().parse::<bool>().ok().map(Value::Bool),
+        _ => None,
     };
-    match number {
-        Some(number) if number >= 0.0 => Ok(Some(number as u64)),
-        _ => Err(serde::de::Error::custom("expected a non-negative number")),
+    if let Some(fitted) = fitted {
+        *value = fitted;
+    }
+    match value {
+        Value::Object(fields) => fields.iter_mut().for_each(|(name, value)| fit(value, &schema["properties"][name.as_str()])),
+        Value::Array(items) => items.iter_mut().for_each(|item| fit(item, &schema["items"])),
+        _ => {}
     }
 }
 
@@ -284,4 +293,30 @@ fn fitting<'a>(lines: impl Iterator<Item = &'a &'a str>, max_lines: usize, max_b
         bytes <= max_bytes
     };
     lines.take(max_lines).take_while(fits).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_get_the_type_of_the_definition() {
+        let fitted = |definition: Value, mut value: Value| {
+            fit(&mut value, &definition["function"]["parameters"]);
+            value
+        };
+        let package = json!({ "path": "package.json", "content": { "name": "x", "files": [1] } });
+        let content = "{\n  \"name\": \"x\",\n  \"files\": [\n    1\n  ]\n}";
+        assert_eq!(fitted(write::definition(), package)["content"], content);
+
+        let search = json!({ "pattern": 404, "limit": "20", "context": 2.0, "ignore_case": "True" });
+        let expected = json!({ "pattern": "404", "limit": 20, "context": 2, "ignore_case": true });
+        assert_eq!(fitted(search::grep_definition(), search), expected);
+
+        let edits = json!({ "path": "f", "edits": "[{\"old_text\": \"1\", \"new_text\": 2}]" });
+        assert_eq!(fitted(edit::definition(), edits)["edits"], json!([{ "old_text": "1", "new_text": "2" }]));
+
+        // What cannot be corrected stays, so that the error shows it.
+        assert_eq!(fitted(read::definition(), json!({ "path": "f", "limit": "all" }))["limit"], "all");
+    }
 }
