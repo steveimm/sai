@@ -33,6 +33,8 @@ pub struct Shared {
     pub without_schema: Mutex<HashSet<String>>,
     pub mcp: Arc<Mcp>,
     pub web: Web,
+    /// Held while a file is changed, because subagents work at the same time.
+    pub files: Mutex<()>,
     pub events: UnboundedSender<(String, Event)>,
     /// False in print mode, where nobody can answer an approval.
     pub interactive: bool,

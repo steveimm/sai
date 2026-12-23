@@ -166,4 +166,4 @@ These were considered and decided. Ask before you change one.
 - Subagents cannot start subagents, and up to four run at once.
 - The default permission mode is yolo, as in pi. A damaged `state.json` leads to manual mode.
 - `/cd` keeps the session and its files where they are and records the new folder.
-- The per-file lock of pi is not needed, because calls that change something run one after another.
+- One lock for all file changes instead of the lock per file of pi. Only subagents change files at the same time, and a change is quick.

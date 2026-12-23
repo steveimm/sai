@@ -45,6 +45,7 @@ pub(super) fn plan(args: Value, cwd: &Path) -> Result<Change> {
 }
 
 pub fn run(args: Value, context: &Context) -> Result<Output> {
+    let _lock = context.agent.shared.files.lock().unwrap();
     let Change { name, path, content, is_new, diff } = plan(args, &context.cwd)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("Cannot create the folder of {name}"))?;

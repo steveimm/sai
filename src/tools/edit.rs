@@ -73,6 +73,7 @@ pub(super) fn plan(args: Value, cwd: &Path) -> Result<Change> {
 }
 
 pub fn run(args: Value, context: &Context) -> Result<Output> {
+    let _lock = context.agent.shared.files.lock().unwrap();
     let change = plan(args, &context.cwd)?;
     fs::write(&change.path, &change.content).with_context(|| format!("Cannot write {}", change.name))?;
     Ok(Output { diff: change.diff, ..Output::text(format!("Edited {}.", change.name)) })
