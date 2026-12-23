@@ -1,5 +1,5 @@
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{MAX_BYTES, Output, head_lines, regular_file, tool};
-use crate::text::{head_str, resolve};
+use super::{MAX_BYTES, Output, given, head_lines, regular_file, tool};
+use crate::text::{expand_home, head_str, resolve};
 
 const MAX_MATCHES: usize = 100;
 const MAX_FILES: usize = 1000;
@@ -28,7 +28,7 @@ pub fn grep_definition() -> Value {
         json!({
             "pattern": { "type": "string", "description": "Regular expression in ripgrep syntax, without lookaround." },
             "path": { "type": "string", "description": "File or folder to search. Defaults to the working directory." },
-            "glob": { "type": "string", "description": "Only files that match, such as *.rs or src/**/*.ts." },
+            "glob": { "type": "string", "description": "Only files that match, such as *.rs or src/**/*.ts, relative to path." },
             "ignore_case": { "type": "boolean" },
             "context": { "type": "integer", "description": "Lines to show before and after each match." },
             "limit": { "type": "integer", "description": "Maximum number of matches. Defaults to 100." },
@@ -44,7 +44,7 @@ pub fn find_definition() -> Value {
          Skips .git and files ignored by .gitignore. Shows at most 1000 files. \
          Stops after 30 seconds, so search the most specific folder you know.",
         json!({
-            "pattern": { "type": "string", "description": "Glob such as *.rs, **/test_*.py, or src/**/*.ts." },
+            "pattern": { "type": "string", "description": "Glob such as *.rs, **/test_*.py, or src/**/*.ts, relative to path." },
             "path": { "type": "string", "description": "Folder to search. Defaults to the working directory." },
         }),
         &["pattern"],
@@ -97,9 +97,15 @@ impl Limit {
 fn walk(root: &Path, glob: Option<&str>, limit: &Limit) -> Result<impl Iterator<Item = PathBuf>> {
     let mut globs = OverrideBuilder::new(root);
     if let Some(glob) = glob {
-        // A leading ./ never matches.
+        // A leading ./ never matches, and neither does an absolute path.
         let (not, rest) = glob.strip_prefix('!').map_or(("", glob), |rest| ("!", rest));
-        globs.add(&format!("{not}{}", rest.trim_start_matches("./"))).with_context(|| format!("Invalid glob: {glob}"))?;
+        let rest = rest.trim_start_matches("./");
+        let path = expand_home(rest);
+        let below = path.strip_prefix(root).map(|below| format!("/{}", below.display()));
+        if below.is_err() && (path.is_absolute() || path.components().any(|part| part == Component::ParentDir)) {
+            bail!("The glob {glob} must be relative to {}. Set path to search another folder.", root.display());
+        }
+        globs.add(&format!("{not}{}", below.as_deref().unwrap_or(rest))).with_context(|| format!("Invalid glob: {glob}"))?;
     }
     let globs = globs.build()?;
     let in_repository = root.ancestors().any(|folder| folder.join(".git").exists());
@@ -178,7 +184,7 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
     let searcher = searcher.before_context(around).after_context(around).line_terminator(LineTerminator::crlf());
     let searcher = searcher.binary_detection(BinaryDetection::quit(0));
     let mut searcher = searcher.build();
-    let max = args.limit.unwrap_or(MAX_MATCHES as u64).clamp(1, 1000) as usize;
+    let max = given(args.limit).unwrap_or(MAX_MATCHES as u64).min(1000) as usize;
     let mut matches = Matches { file: String::new(), rows: Vec::new(), count: 0, limit: max, more: false };
 
     for path in walk(&root, args.glob.as_deref(), limit)? {
@@ -217,7 +223,9 @@ pub fn find(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
         bail!("{} is not a folder.", root.display());
     }
 
-    let mut files = walk(&root, Some(&args.pattern), limit)?.map(|path| relative(&path, cwd));
+    // The folder itself is listed when it is a link.
+    let files = walk(&root, Some(&args.pattern), limit)?.filter(|path| *path != root);
+    let mut files = files.map(|path| relative(&path, cwd));
     let mut paths: Vec<String> = files.by_ref().take(MAX_FILES).collect();
     if files.next().is_some() {
         paths.push("\n[More files were left out. Narrow the pattern or path.]".into());
@@ -243,6 +251,14 @@ mod tests {
         let expected = "a.txt-1-one\na.txt:2:TWO\na.txt-3-three\n--\na.txt-5-five\na.txt:6:two\n--\nb.txt:1:two\nb.txt-2-six";
         assert_eq!(search(args, &limit), expected);
         assert!(search(json!({ "pattern": "two", "limit": 1 }), &limit).starts_with("a.txt:6:two\n\n[More matches"));
+
+        let globbed = |glob: &str| search(json!({ "pattern": "six", "glob": glob }), &limit);
+        assert_eq!(globbed(&format!("{}/*.txt", root.display())), "b.txt:2:six");
+        assert_eq!(globbed(&format!("!{}/b.*", root.display())), "No matches.");
+        for glob in ["/etc/*", "../*.txt"] {
+            let error = grep(json!({ "pattern": "six", "glob": glob }), &root, &limit).unwrap_err().to_string();
+            assert!(error.contains("must be relative to"), "{error}");
+        }
 
         let over = Limit { end: Instant::now(), ..limit };
         assert!(search(json!({ "pattern": "two" }), &over).starts_with("No matches.\n\n[Stopped after"));

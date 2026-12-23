@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{Model, ModelConfig, Provider};
-use crate::http::{EventLines, client, describe, error_text, event_bytes};
+use crate::http::{EventLines, client, describe, error_text, event_bytes, header};
 use crate::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
 use crate::text::{expand_env, head_str, new_id};
 
@@ -375,7 +375,7 @@ async fn stream(
     };
     let status = response.status().as_u16();
     let after = retry_after(&response);
-    let kind = response.headers().get("content-type").and_then(|value| value.to_str().ok()).unwrap_or_default().to_string();
+    let kind = header(&response, "content-type").unwrap_or_default().to_string();
     if status != 200 || kind.starts_with("text/html") || kind.starts_with("application/json") {
         let text = tokio::select! {
             text = response.text() => text.unwrap_or_default(),
@@ -434,11 +434,10 @@ fn open(provider: &Provider, method: Method, path: &str) -> Result<RequestBuilde
 }
 
 fn retry_after(response: &reqwest::Response) -> Option<Duration> {
-    let header = |name: &str| response.headers().get(name).and_then(|value| value.to_str().ok());
-    if let Some(millis) = header("retry-after-ms").and_then(|value| value.trim().parse().ok()) {
+    if let Some(millis) = header(response, "retry-after-ms").and_then(|value| value.trim().parse().ok()) {
         return Some(Duration::from_millis(millis));
     }
-    let value = header("retry-after")?;
+    let value = header(response, "retry-after")?;
     let seconds = match value.trim().parse::<f64>() {
         Ok(seconds) => seconds,
         Err(_) => (chrono::DateTime::parse_from_rfc2822(value).ok()?.timestamp() - chrono::Utc::now().timestamp()) as f64,

@@ -16,12 +16,12 @@ use crate::config::{Config, Model, State};
 use crate::diff::DiffLine;
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
-use crate::message::{Assistant, Message, Part, Stop, ToolResult, millis, to_wire};
+use crate::message::{Assistant, Message, Part, Stop, ToolResult, to_wire};
 use crate::prompt;
 use crate::session::{Entry, Session};
 use crate::start;
 use crate::subagent::Subagents;
-use crate::text::{format_duration, new_id, tokens};
+use crate::text::{format_duration, millis, new_id, tokens};
 use crate::tools;
 use crate::tools::web::Web;
 
@@ -428,9 +428,7 @@ impl Agent {
     }
 
     pub fn tool_context(self: &Arc<Self>, id: &str, cancel: CancellationToken) -> tools::Context {
-        let (agent, id) = (self.clone(), id.to_string());
-        let on_progress = Box::new(move |output| agent.emit(Event::ToolProgress { id: id.clone(), output }));
-        tools::Context { agent: self.clone(), cwd: self.cwd(), cancel, on_progress }
+        tools::Context { id: id.into(), agent: self.clone(), cwd: self.cwd(), cancel }
     }
 
     pub fn wake(&self) {

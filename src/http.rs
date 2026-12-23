@@ -1,3 +1,5 @@
+use std::error::Error;
+use std::io;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -6,28 +8,39 @@ use serde_json::Value;
 
 use crate::text::head_str;
 
-static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .user_agent(concat!("sai/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(10))
-        .build()
-        .expect("the TLS backend is compiled in")
-});
+static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| builder().build().expect("the TLS backend is compiled in"));
+
+/// What all clients have in common.
+pub fn builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().user_agent(concat!("sai/", env!("CARGO_PKG_VERSION"))).connect_timeout(Duration::from_secs(10))
+}
 
 pub fn client() -> &'static reqwest::Client {
     &CLIENT
 }
 
+pub fn header<'a>(response: &'a reqwest::Response, name: &str) -> Option<&'a str> {
+    response.headers().get(name)?.to_str().ok()
+}
+
 /// The error with its causes, because reqwest's own text leaves out why a connection failed.
 pub fn describe(error: &reqwest::Error) -> String {
+    let causes: Vec<&dyn Error> = std::iter::successors(error.source(), |&cause| cause.source()).collect();
+    let server = error.url().map(|url| url.origin().ascii_serialization());
+    if let Some(server) = server.as_ref().filter(|_| error.is_timeout()) {
+        return format!("{server} did not answer in time.");
+    }
+    if let Some((server, cause)) = server.zip(causes.last()).filter(|_| error.is_connect()) {
+        let is_refused = cause.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == io::ErrorKind::ConnectionRefused);
+        let question = if is_refused { " Is the server running?" } else { "" };
+        return format!("Cannot connect to {server}: {cause}.{question}");
+    }
+
     let mut text = error.to_string();
-    let mut source = std::error::Error::source(error);
-    while let Some(cause) = source {
-        let cause_text = cause.to_string();
-        if !text.contains(&cause_text) {
-            text = format!("{text}: {cause_text}");
+    for cause in causes.iter().map(|cause| cause.to_string()) {
+        if !text.contains(&cause) {
+            text = format!("{text}: {cause}");
         }
-        source = cause.source();
     }
     text
 }

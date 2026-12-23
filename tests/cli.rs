@@ -195,6 +195,28 @@ fn a_tool_run_replays_reasoning_and_keeps_the_prefix() {
 }
 
 #[test]
+fn text_that_a_server_turned_into_json_does_not_spoil_a_file() {
+    let sandbox = Sandbox::new("values", |number, _| match number {
+        0 => calls(&[
+            ("write", json!({ "path": "package.json", "content": { "name": "x", "files": [1] } })),
+            ("edit", json!("{\"path\":\"version\",\"edits\":[{\"old_text\":3.10,\"new_text\":3.12}]}")),
+            ("bash", json!({ "command": ["touch", "made"] })),
+        ]),
+        _ => text("Done."),
+    });
+    sandbox.write("work/version", "python = 3.10\n");
+    sandbox.answer(&["-p", "Go"]);
+
+    let read = |name: &str| std::fs::read_to_string(sandbox.path("work").join(name)).unwrap();
+    assert_eq!(read("package.json"), "{\n  \"name\": \"x\",\n  \"files\": [\n    1\n  ]\n}");
+    assert_eq!(read("version"), "python = 3.10\n");
+    let requests = sandbox.requests();
+    for result in &messages(&requests[1])[4..] {
+        assert!(result["content"].as_str().unwrap().contains("expected a string. Received: "), "{result}");
+    }
+}
+
+#[test]
 fn busy_servers_are_retried_and_other_errors_end_the_run() {
     let sandbox = Sandbox::new("errors", |number, _| match number {
         0 => Reply::Error(503, "The server is busy"),
@@ -220,6 +242,12 @@ fn a_model_is_found_by_its_id_when_only_one_provider_has_it() {
     let error = |args: &[&str]| String::from_utf8(sandbox.sai(args).stderr).unwrap();
     assert_eq!(error(&["-m", "m", "-p", "Hello"]), "sai: There is no model named m. Available: mock/m, other/m, other/n.\n");
     assert_eq!(error(&["-p", "Hello"]), "sai: The model mock/typo is not available. Using mock/m.\n");
+
+    // A server that is down is named, also when another one answers. Nothing listens on port 1.
+    sandbox.write("home/config.toml", &format!("{config}[providers.down]\nbase_url = \"http://127.0.0.1:1/v1\"\n"));
+    let error = error(&["-p", "Hello"]);
+    assert!(error.starts_with("sai: Cannot list the models of down. Cannot connect to http://127.0.0.1:1: "), "{error}");
+    assert!(error.ends_with(". Is the server running?\n"), "{error}");
 }
 
 #[test]
@@ -323,7 +351,8 @@ fn mcp_tools_are_offered_and_called() {
         _ => text("Echoed."),
     });
     let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
-    sandbox.write("home/config.toml", &format!("{config}\n[mcp.demo]\ncommand = \"sh\"\nargs = [\"server.sh\"]\n"));
+    let server = "[mcp.demo]\ncommand = \"sh\"\nargs = [\"server.sh\"]\ntools = [\"echo\", \"nope\", \"odd\"]\n";
+    sandbox.write("home/config.toml", &format!("{config}\n{server}"));
     // Answers with string IDs and prints other text, as some servers do.
     sandbox.write(
         "work/server.sh",
@@ -332,7 +361,7 @@ while read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
     *initialize\"*) result='{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"demo","version":"1"}}' ;;
-    *tools/list*) result='{"tools":[{"name":"echo","description":"Echo.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}],"nextCursor":""}' ;;
+    *tools/list*) result='{"tools":[{"name":"echo","description":"Echo.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},{"name":"odd","inputSchema":{"properties":{"bad name!":{}}}}],"nextCursor":""}' ;;
     *long*) result='{"content":[{"type":"text","text":"start'$(printf '%030000d' 0)'end"}]}' ;;
     *tools/call*) result='{"content":[{"type":"text","text":"heard: over here"}]}' ;;
   esac
@@ -340,7 +369,11 @@ while read -r line; do
 done
 "#,
     );
-    assert_eq!(sandbox.answer(&["-p", "Echo"]), "Echoed.");
+    let output = sandbox.sai(&["-p", "Echo"]);
+    assert_eq!(output.stdout, b"Echoed.\n");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("The MCP server demo has no tool named nope.\n"), "{error}");
+    assert!(error.contains("The tool odd of the MCP server demo is left out, because "), "{error}");
     let requests = sandbox.requests();
     assert_eq!(messages(&requests[1])[3]["content"], "heard: over here");
 
@@ -502,6 +535,7 @@ fn searches_skip_ignored_files_and_pipes() {
             ("find", json!({ "pattern": "**/*" })),
             ("grep", json!({ "pattern": "word", "glob": "*", "ignore_case": null })),
             ("find", json!({ "pattern": "*.js", "path": "modules" })),
+            ("find", json!({ "pattern": "*.js", "path": "link" })),
         ]),
         _ => text("Done."),
     });
@@ -512,13 +546,14 @@ fn searches_skip_ignored_files_and_pipes() {
     {
         sandbox.write(&format!("work/{path}"), text);
     }
+    std::os::unix::fs::symlink("modules", sandbox.path("work/link")).unwrap();
     // Reading a pipe that nobody writes to would never end.
     assert!(Command::new("mkfifo").arg(sandbox.path("work/pipe")).status().unwrap().success());
     sandbox.answer(&["-p", "Look"]);
 
     let requests = sandbox.requests();
     let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
-    assert_eq!(results, [".gitignore\na.js\npipe", "a.js:1:word", "modules/b.js"]);
+    assert_eq!(results, [".gitignore\na.js\nlink\npipe", "a.js:1:word", "modules/b.js", "link/b.js"]);
 }
 
 #[test]
