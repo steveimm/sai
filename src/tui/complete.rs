@@ -136,9 +136,11 @@ impl FileIndex {
 
     /// Finds paths by a part of them. The path of a folder finds what is in it.
     pub fn search(&self, query: &str) -> Vec<Item> {
-        let is_folder = query.ends_with('/') && self.paths.iter().any(|path| path == query);
-        let (folder, query) = if is_folder { (query, "") } else { ("", query) };
-        let paths: Vec<&str> = self.paths.iter().map(String::as_str).filter(|path| path.starts_with(folder) && *path != folder).collect();
+        let typed = composed(query);
+        let is_folder = typed.ends_with('/') && self.paths.iter().any(|path| composed(path) == typed);
+        let (folder, query) = if is_folder { (&*typed, "") } else { ("", query) };
+        let is_inside = |path: &&str| composed(path).strip_prefix(folder).is_some_and(|rest| !rest.is_empty());
+        let paths: Vec<&str> = self.paths.iter().map(String::as_str).filter(is_inside).collect();
 
         let ranked = rank(query, Config::DEFAULT.match_paths(), paths.iter().copied());
         let item = |(index, matched): (usize, Vec<u32>)| {

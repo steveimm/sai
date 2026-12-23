@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{MAX_BYTES, Output, given, head_lines, tool};
+use super::{MAX_BYTES, Output, given, tool};
 use crate::text::{composed, expand_home, head_str, resolve};
 
 const MAX_MATCHES: usize = 100;
@@ -108,7 +108,8 @@ struct Limited<'a> {
 
 impl Read for Limited<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if self.limit.is_reached() { Err(io::ErrorKind::TimedOut.into()) } else { self.file.read(buffer) }
+        let count = self.file.read(buffer)?;
+        if count > 0 && self.limit.is_reached() { Err(io::ErrorKind::TimedOut.into()) } else { Ok(count) }
     }
 }
 
@@ -179,9 +180,9 @@ fn relative(path: &Path, root: &Path) -> String {
 struct Matches {
     /// The file that is being searched.
     file: String,
-    rows: Vec<String>,
-    /// The rows in front of the next match, which is not shown when it is over the limit.
-    leading: Vec<String>,
+    rows: String,
+    /// The rows in front of the next match, which are only shown together with it.
+    leading: String,
     count: usize,
     limit: usize,
     more: bool,
@@ -193,7 +194,16 @@ impl Matches {
         let line = line.trim_end_matches(['\r', '\n']);
         let cut = head_str(line, MAX_LINE);
         let dots = if cut.len() < line.len() { "…" } else { "" };
-        format!("{}{mark}{}{mark}{cut}{dots}", self.file, number.unwrap_or_default())
+        format!("{}{mark}{}{mark}{cut}{dots}\n", self.file, number.unwrap_or_default())
+    }
+
+    /// Adds rows, or ends the search when they are too many.
+    fn add(&mut self, rows: &str) -> bool {
+        self.more |= self.rows.len() + rows.len() > MAX_BYTES;
+        if !self.more {
+            self.rows.push_str(rows);
+        }
+        !self.more
     }
 }
 
@@ -202,23 +212,22 @@ impl Sink for Matches {
 
     fn matched(&mut self, _: &Searcher, found: &SinkMatch) -> io::Result<bool> {
         self.more = self.count == self.limit;
-        if !self.more {
-            self.count += 1;
-            self.rows.append(&mut self.leading);
-            self.rows.push(self.row(':', found.line_number(), found.bytes()));
-        }
-        Ok(!self.more)
+        self.count += 1;
+        let rows = std::mem::take(&mut self.leading) + &self.row(':', found.line_number(), found.bytes());
+        Ok(self.add(&rows))
     }
 
     fn context(&mut self, _: &Searcher, context: &SinkContext) -> io::Result<bool> {
         let row = self.row('-', context.line_number(), context.bytes());
-        let rows = if *context.kind() == SinkContextKind::Before { &mut self.leading } else { &mut self.rows };
-        rows.push(row);
+        if *context.kind() == SinkContextKind::After {
+            return Ok(self.add(&row));
+        }
+        self.leading.push_str(&row);
         Ok(true)
     }
 
     fn context_break(&mut self, _: &Searcher) -> io::Result<bool> {
-        self.leading.push("--".into());
+        self.leading.push_str("--\n");
         Ok(true)
     }
 }
@@ -236,7 +245,7 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
     let searcher = searcher.binary_detection(BinaryDetection::quit(0));
     let mut searcher = searcher.build();
     let max = given(args.limit).unwrap_or(MAX_MATCHES as u64).min(1000) as usize;
-    let mut matches = Matches { file: String::new(), rows: Vec::new(), leading: Vec::new(), count: 0, limit: max, more: false };
+    let mut matches = Matches { file: String::new(), rows: String::new(), leading: String::new(), count: 0, limit: max, more: false };
 
     for path in walk(&root, args.glob.as_deref(), limit)? {
         if limit.is_reached() || matches.more {
@@ -248,21 +257,17 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
         }
         // A file that cannot be read has no matches.
         let Ok(file) = File::open(&path) else { continue };
-        let before = matches.rows.len();
         matches.file = relative(&path, cwd);
+        matches.leading = if around > 0 && matches.count > 0 { "--\n".into() } else { String::new() };
         let _ = searcher.search_reader(&pattern, Limited { file, limit }, &mut matches);
-        if around > 0 && (1..matches.rows.len()).contains(&before) {
-            matches.rows.insert(before, "--".into());
-        }
     }
-    if matches.rows.is_empty() {
+    if matches.count == 0 {
         return Ok(limit.finish("No matches.".into()));
     }
 
-    let lines: Vec<&str> = matches.rows.iter().map(String::as_str).collect();
-    let kept = head_lines(&lines, usize::MAX, MAX_BYTES);
-    let mut text = lines[..kept].join("\n");
-    if matches.more || kept < lines.len() {
+    let mut text = matches.rows;
+    text.pop();
+    if matches.more {
         text.push_str("\n\n[More matches were left out. Narrow the pattern, path, or glob.]");
     }
     Ok(limit.finish(text))
@@ -318,7 +323,18 @@ mod tests {
         assert!(cut(1).starts_with("a.txt:1:two\na.txt-2-1\n\n[More matches"), "{}", cut(1));
         assert!(cut(2).starts_with("a.txt:1:two\na.txt-2-1\n--\na.txt-5-4\na.txt:6:two\n\n[More matches"), "{}", cut(2));
 
+        // The size limit falls between the lines in front of a match and the match.
+        for number in 10..30 {
+            let lines = format!("{}\n", "x".repeat(300)).repeat(9);
+            std::fs::write(root.join(format!("{number}.txt")), lines + "two\n").unwrap();
+        }
+        let text = search(json!({ "pattern": "two", "context": 9 }), &limit);
+        assert!(text.contains("\n--\n11.txt-1-x") && text.contains(".txt:10:two\n\n[More matches"), "{text}");
+
         let over = Limit { end: Instant::now(), ..limit };
+        let mut ended = Limited { file: File::open("/dev/null").unwrap(), limit: &over };
+        assert_eq!(ended.read(&mut [0]).unwrap(), 0);
+        assert!(!over.cancel.is_cancelled());
         assert!(search(json!({ "pattern": "two" }), &over).starts_with("No matches.\n\n[Stopped after"));
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -315,23 +315,14 @@ pub fn regular_file(path: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// How many lines from the start fit both limits.
-pub fn head_lines(lines: &[&str], max_lines: usize, max_bytes: usize) -> usize {
-    fitting(lines.iter(), max_lines, max_bytes)
-}
-
 /// How many lines from the end fit both limits. At least one.
 pub fn tail_lines(lines: &[&str], max_lines: usize, max_bytes: usize) -> usize {
-    fitting(lines.iter().rev(), max_lines, max_bytes).max(lines.len().min(1))
-}
-
-fn fitting<'a>(lines: impl Iterator<Item = &'a &'a str>, max_lines: usize, max_bytes: usize) -> usize {
     let mut bytes = 0;
     let fits = |line: &&&str| {
         bytes += line.len() + 1;
         bytes <= max_bytes
     };
-    lines.take(max_lines).take_while(fits).count()
+    lines.iter().rev().take(max_lines).take_while(fits).count().max(lines.len().min(1))
 }
 
 #[cfg(test)]

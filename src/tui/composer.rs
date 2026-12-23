@@ -1081,6 +1081,7 @@ mod tests {
         let korean = "\u{1112}\u{1161}\u{11ab}";
         fs::remove_dir_all(root.join(".git")).unwrap();
         fs::create_dir(root.join(korean)).unwrap();
+        fs::write(root.join(korean).join("a.md"), "").unwrap();
         composer.set_cwd(root.clone());
         let mut complete = |text: &str| {
             composer.take();
@@ -1091,6 +1092,7 @@ mod tests {
         };
         assert_eq!(complete("@target"), "@target");
         assert_eq!(complete("@\u{d55c}"), format!("@{korean}/"));
+        assert_eq!(complete("@\u{d55c}/"), format!("{korean}/a.md "));
         fs::remove_dir_all(root).unwrap();
     }
 
