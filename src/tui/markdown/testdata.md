@@ -83,6 +83,14 @@ Text with <b>inline html</b> &amp; entities, ![image](https://example.com/a.png)
 Setext
 ------
 
+##### Heading with a [link](https://example.com/docs) and `code` that is long enough to wrap
+
+#
+
+Hard breaks\
+\
+with a blank line between them
+
 * other marker
 + another list
 
