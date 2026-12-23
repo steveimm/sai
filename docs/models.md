@@ -2,7 +2,7 @@
 
 How to add a server or a model, and how effort levels and request options work.
 
-sai uses the Chat Completions API, so any server with an OpenAI-compatible endpoint works.
+sai works with every server that has an OpenAI-compatible Chat Completions endpoint.
 
 ## Add a server
 
@@ -53,7 +53,6 @@ extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_
 
 When neither the config nor the server says how large the context window is, sai assumes 128000 tokens, and `/model` shows it as `assumed`.
 Set `context_window` to the real size then.
-The instructions and tools of sai alone take about 4000 tokens.
 
 ## Effort
 

@@ -12,7 +12,7 @@ use crate::docs;
 use crate::text::{display_path, read_text, single_line};
 
 const SYSTEM: &str = include_str!("prompts/system.md");
-/// Condensed from the general and coding skills of no-slop-101.
+/// Condensed from the general skill of no-slop-101. Its coding skill ships with sai, see `docs`.
 const STYLE: &str = include_str!("prompts/style.md");
 const SUBAGENT: &str = "You are a subagent. Your task was written by the main agent, not by the user. \
     Nobody can answer questions, so decide yourself and say what you assumed. \
@@ -97,7 +97,7 @@ pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)
     let mut skipped = Vec::new();
     // Folders can be links to each other, and the home folder can be a parent of the project.
     let mut seen = HashSet::new();
-    for folder in config.skill_dirs(cwd).into_iter().filter(|folder| folder.is_dir()) {
+    for folder in config.skill_dirs(cwd).into_iter().chain([docs::skills()]).filter(|folder| folder.is_dir()) {
         let files = WalkBuilder::new(folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();
         let mut paths: Vec<PathBuf> = files.flatten().map(|entry| entry.into_path()).filter(|path| path.ends_with("SKILL.md")).collect();
         paths.sort();

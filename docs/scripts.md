@@ -40,4 +40,3 @@ sai -c -p "And now the tests." < /dev/null
 
 `sai update` installs the latest release over the running program.
 When you have built sai from source, run `cargo install` again instead.
-`~/.sai/docs/CHANGELOG.md` lists what changed.

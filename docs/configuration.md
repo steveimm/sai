@@ -10,7 +10,7 @@ Where sai keeps its files, how `config.toml` works, and how to check a change.
 | `~/.sai/AGENTS.md` | Your instructions for every project, see [skills.md](skills.md). |
 | `~/.sai/skills` | Your skills, see [skills.md](skills.md). |
 | `~/.sai/mcp.json` | Your MCP servers, see [mcp.md](mcp.md). |
-| `~/.sai/state.json` | Choices made in the interface: model, effort of each model, permissions, classifier, width of the panel. |
+| `~/.sai/state.json` | Choices made in the interface: model, effort of each model, permissions, classifier, width of the panel, whether thinking is shown. |
 | `~/.sai/history.jsonl` | What you typed, for **↑**. Delete it to forget. |
 | `~/.sai/sessions` | One folder for each session, see [sessions.md](sessions.md). |
 | `~/.sai/logs` | Standard error of MCP servers, one `mcp-<name>.log` each. |
@@ -18,8 +18,7 @@ Where sai keeps its files, how `config.toml` works, and how to check a change.
 
 Set `SAI_HOME` to use another folder than `~/.sai`.
 
-There is no config file for one project.
-A project has its own `AGENTS.md`, skills and `mcp.json` instead.
+A project can have its own `AGENTS.md`, skills and `mcp.json`, but no `config.toml`.
 
 ## config.toml
 
@@ -44,8 +43,8 @@ The variable must be exported in the shell that starts sai.
 ## What takes effect when
 
 - sai reads `config.toml` when it starts. After a change, quit and run `sai -c` to continue the same session.
-- sai reads `mcp.json` when it opens a session, after `/cd` and whenever `/mcp` opens. No restart is needed.
-- Choices made in the interface apply at once and to sessions that you start later. Other open windows keep theirs.
+- sai reads `mcp.json` when it opens a session, after `/cd` and whenever `/mcp` opens.
+- Choices made in the interface apply at once and to sessions that you start later.
 - A model or an effort chosen in the interface is used instead of the one in `config.toml`, also after a change of that file. Use `/model` and `/effort` to change them.
 
 ## Check a change

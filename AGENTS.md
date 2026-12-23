@@ -22,7 +22,7 @@ src/update.rs          sai update, runs the embedded install.sh
 
 src/config.rs          config.toml (written by the user) and state.json (written by sai)
 src/session.rs         session files
-src/docs.rs            puts the guides of docs/ into ~/.sai/docs for the agent
+src/docs.rs            puts the guides and skills of docs/ into ~/.sai/docs for the agent
 src/http.rs            HTTP client and event streams, for models, MCP servers and web pages
 src/diff.rs            compares two texts by line
 src/text.rs            small text helpers, always look here first
@@ -116,6 +116,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 - Full screen only. All drawing goes through `Terminal::draw`, which makes one synchronized frame.
 - Finished calls fold into one line once something else follows them, see `Transcript::fold`. Changes of files and rejected calls stay in view.
+- What the user opened or closed stays like that until ctrl+o. A block that takes the place of another one keeps its state,
+  see `Transcript::finish_response`.
 - Draw only on events. The animation tick runs only while something runs, so an idle sai uses no CPU.
 - Lay out only what is on screen. `Transcript::rows` caches the rows of each block by width.
 - Use `row::wrap`, `row::truncate` and `row::width`. Never count characters or bytes for columns.
@@ -131,6 +133,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Hints are a **bold key** and a dim action, joined by ` · `. Use `theme::hints`. Keys are lowercase, such as `enter`, `esc` and `ctrl+o`.
   Actions are short verbs without "to". `theme::ALT` shows `option` on macOS.
 - Icons: `○` waiting, `●` running or on, `✓` success, `✗` error, `■` stopped or warning. Use `cell::Icon`.
+- In the transcript, the `●` of a running tool call and the `•` of a thought that is arriving blink: they are left out every other half second.
+  All use one clock, see `Transcript::set_blink`. Icons in lists and `○` do not blink. The blink attribute of terminals is not used, because many ignore it.
 - `›` marks the cursor of a list and the input. `│` and `╰` frame the output of a tool.
 - Dialogs have a rounded frame, an accent title, dim dividers and a hint line. `esc` closes them or goes back.
 - Full sentences end with a period. Messages that end in a value do not, such as `Config: ~/.sai/config.toml`.
@@ -143,6 +147,8 @@ This applies to the interface, prompts, documentation, comments and commit messa
 
 - Plain, short and neutral. No emoji, no em dash, no semicolon inside a sentence, no jargon, no hype.
 - Say what something does. Do not advertise it and do not describe the obvious.
+- README, changelog and guides have only what a reader acts on. Leave out how a requirement was met, reassurances, reasons for a design and side facts.
+  This file is the place for such details.
 - Put each sentence on its own line in Markdown files. Break a line only at the end of a sentence or after a comma.
 
 ### Code
@@ -215,6 +221,7 @@ Write it for a user, such as `fix: keep the draft when a prompt fails`, and not 
 These were considered and decided. Ask before you change one.
 
 - No code mode, in which the model calls tools from a script. The owner does not want it.
+- Rules for code are not part of the system prompt. They are the skill `coding` in `docs/skills`, which the model reads when it writes code.
 - Search uses the library crates of ripgrep, so there is no separate program to ship or to download.
 - MCP servers are set up only in `mcp.json`, in the format of other programs. A folder with one starts its servers without a question.
 - No `rmcp`: the client that sai needs is one file, and the crate would add many dependencies.

@@ -300,6 +300,8 @@ pub struct State {
     pub classifier: Option<String>,
     /// The part of the window that the panel on the right takes.
     pub panel: Option<f32>,
+    /// Whether the text of all thoughts is shown.
+    pub thoughts: bool,
 }
 
 impl State {
