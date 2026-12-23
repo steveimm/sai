@@ -245,9 +245,7 @@ impl Transcript {
         if index + 1 == self.blocks.len() {
             return;
         }
-        let mut block = self.blocks.remove(index);
-        // Only the first block has no blank row above it.
-        block.layout = None;
+        let block = self.blocks.remove(index);
         self.blocks.push(block);
         self.forget_pointer(index);
         match &mut self.top {
@@ -518,7 +516,7 @@ impl Transcript {
             let mut parts = Vec::new();
             if let Fold::Start { count, .. } = block.fold {
                 // While the user reads, groups are not updated, and a response that broke off can have left this one.
-                parts.push(vec![cell::fold_row(self.blocks[index..].iter().take(count).map(|block| &block.cell), width)]);
+                parts.push(vec![cell::fold_row(self.blocks[index..].iter().take(count).map(|block| &block.cell))]);
             }
             if !matches!(block.fold, Fold::Hidden | Fold::Start { open: false, .. }) {
                 let mut rows = self.blocks[index].cell.rows(width, expanded);
@@ -1317,10 +1315,11 @@ mod tests {
     #[test]
     fn commands_of_the_user_end_at_once_and_stand_where_a_loaded_session_shows_them() {
         let mut transcript = Transcript::default();
+        transcript.push(lines(1));
         transcript.start_shell("a", "make");
         transcript.start_shell("b", "make");
         transcript.finish_tool(shell_result("a", "built", Some(0), 0));
-        assert_eq!(draw(&mut transcript, 20)[..5], ["✓ ! make", "│ built", "╰ Took 0.0s", "", "● ! make"]);
+        assert_eq!(draw(&mut transcript, 20)[2..7], ["✓ ! make", "│ built", "╰ Took 0.0s", "", "● ! make"]);
         transcript.push(Cell::answer("Done."));
 
         let entry = |id: &str, output: &str, exit_code| {
@@ -1328,6 +1327,7 @@ mod tests {
             Entry::Message { message: Message::Shell { id, command, cwd: "/".into(), output, exit_code, duration_ms: 0 } }
         };
         let mut loaded = Transcript::default();
+        loaded.push(lines(1));
         loaded.push(Cell::answer("Done."));
         for (index, entry) in [entry("a", "built", Some(0)), entry("b", "", None)].iter().enumerate() {
             transcript.add(index, entry);
@@ -1335,7 +1335,7 @@ mod tests {
         }
         let shown = draw(&mut transcript, 20);
         assert_eq!(shown, draw(&mut loaded, 20));
-        assert_eq!(shown[..8], ["• Done.", "", "✓ ! make", "│ built", "╰ Took 0.0s", "", "■ ! make", "╰ Took 0.0s · stopped"]);
+        assert_eq!(shown[2..10], ["• Done.", "", "✓ ! make", "│ built", "╰ Took 0.0s", "", "■ ! make", "╰ Took 0.0s · stopped"]);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crate::text::{count_tokens, display_path, format_seconds, head_str, plain, p
 use crate::tools::given;
 use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};
-use crate::tui::row::{Join, Row, truncate, wrap};
+use crate::tui::row::{Join, Row, wrap};
 use crate::tui::theme::{ALT, accent, bold, dim, error, hint, success, theme, warning};
 
 /// Rows of output in a collapsed cell.
@@ -158,7 +158,7 @@ impl Tool {
         let status = self.status();
         let closed = !status.spans.is_empty();
         if closed {
-            body.push(Row::new(truncate(&status, width.saturating_sub(2))).toggling());
+            body.push(Row::new(status).toggling());
         }
         let last = body.len().saturating_sub(1);
         rows.extend(body.into_iter().enumerate().map(|(index, row)| {
@@ -364,7 +364,7 @@ fn counted(name: &str) -> Option<[&'static str; 3]> {
 }
 
 /// One line for a group of finished calls, such as "Read 2 files, ran 1 command".
-pub fn fold_row<'a>(cells: impl Iterator<Item = &'a Cell>, width: usize) -> Row {
+pub fn fold_row<'a>(cells: impl Iterator<Item = &'a Cell>) -> Row {
     let mut kinds: Vec<([&str; 3], HashSet<String>)> = Vec::new();
     let mut failed = 0;
     for cell in cells {
@@ -396,7 +396,7 @@ pub fn fold_row<'a>(cells: impl Iterator<Item = &'a Cell>, width: usize) -> Row 
     if failed > 0 {
         spans.extend([Span::styled(" · ", dim()), Span::styled(format!("{failed} failed"), error())]);
     }
-    Row { gutter: 2, ..Row::new(truncate(&spans.into(), width)).toggling() }
+    Row { gutter: 2, ..Row::new(spans).toggling() }
 }
 
 fn more(indent: &str, what: &str) -> Row {
