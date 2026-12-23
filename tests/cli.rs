@@ -82,10 +82,15 @@ impl Sandbox {
         self.write("home/config.toml", &config.replace("{ id = \"m\" }", &format!("{{ id = \"m\", {settings} }}")));
     }
 
-    fn sai(&self, args: &[&str]) -> Output {
+    fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sai"));
         command.args(args).current_dir(self.path("work")).env("SAI_HOME", self.path("home")).env("HOME", self.path("home"));
-        command.stdin(Stdio::null()).output().unwrap()
+        command.stdin(Stdio::null());
+        command
+    }
+
+    fn sai(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 
     fn answer(&self, args: &[&str]) -> String {
@@ -301,6 +306,38 @@ done
     );
     assert_eq!(sandbox.answer(&["-p", "Echo"]), "Echoed.");
     assert_eq!(last(&sandbox.requests()[1]), "heard: over here");
+}
+
+#[test]
+fn a_failed_mcp_server_is_named_with_its_last_words() {
+    let sandbox = Sandbox::new("mcp-failed", |_, _| text("Hello."));
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    let server = "[mcp.demo]\ncommand = \"sh\"\nargs = [\"-c\", \"echo No token. >&2; exit 3\"]\n";
+    sandbox.write("home/config.toml", &format!("{config}\n{server}"));
+    let output = sandbox.sai(&["-p", "Hello"]);
+    assert_eq!((output.status.code(), output.stdout.as_slice()), (Some(0), b"Hello.\n".as_slice()));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.starts_with("sai: The MCP server demo is not available. It ended at start.\nNo token.\nLog: "), "{error}");
+}
+
+#[test]
+fn a_closed_pipe_and_a_signal_end_print_mode_quietly() {
+    let sandbox = Sandbox::new("pipes", |_, request| {
+        std::thread::sleep(std::time::Duration::from_secs(if last(request) == "Wait" { 60 } else { 0 }));
+        text("Hello.")
+    });
+    let mut closed = sandbox.command(&["-p", "Hello"]);
+    let mut child = closed.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert_eq!((output.status.code(), String::from_utf8(output.stderr).unwrap()), (Some(0), String::new()));
+
+    let mut child = sandbox.command(&["-p", "Wait"]).stderr(Stdio::null()).spawn().unwrap();
+    while sandbox.requests().len() < 2 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
+    assert_eq!(child.wait().unwrap().code(), Some(143));
 }
 
 #[test]
