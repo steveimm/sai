@@ -176,6 +176,8 @@ pub struct Agent {
     queue: Mutex<Queue>,
     wake: Notify,
     run: Mutex<Option<CancellationToken>>,
+    /// Read by every command of the user while it runs, so that `stop_tasks` can wait for the last result.
+    shells: tokio::sync::RwLock<()>,
     /// The window reported by the server in an overflow error, when it is smaller than configured.
     window: AtomicU64,
     context_tokens: AtomicU64,
@@ -215,6 +217,7 @@ impl Agent {
             queue: Mutex::default(),
             wake: Notify::new(),
             run: Mutex::default(),
+            shells: tokio::sync::RwLock::default(),
             window: AtomicU64::new(u64::MAX),
             context_tokens: AtomicU64::new(0),
             generated: AtomicU64::new(0),
@@ -419,6 +422,7 @@ impl Agent {
 
     /// Runs a command for the user and adds its output to the conversation.
     pub async fn shell(self: Arc<Self>, command: String, id: String, cancel: CancellationToken) {
+        let _running = self.shells.read().await;
         let started = Instant::now();
         let cwd = self.cwd();
         let context = self.tool_context(&id, cancel);
@@ -480,6 +484,7 @@ impl Agent {
         let lost = self.task_labels();
         self.subagents.close().await;
         self.background.shutdown().await;
+        drop(self.shells.write().await);
         self.push_notes();
         // Notices come in batches.
         while self.background.has_updates() || self.subagents.has_results() {

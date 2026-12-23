@@ -78,7 +78,7 @@ pub fn dim() -> Style {
     Style::new().add_modifier(Modifier::DIM)
 }
 
-/// Dialog titles, list cursors, and running items.
+/// Dialog titles, list cursors and running items.
 pub fn accent() -> Style {
     Style::new().fg(theme().accent)
 }

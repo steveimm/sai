@@ -219,20 +219,22 @@ impl List {
             return lines;
         }
         let selected = shown.iter().position(|item| Some(&item.id) == self.selected.as_ref());
+        let has_icons = shown.iter().any(|item| item.icon.is_some());
         let lowest = shown.len().saturating_sub(height);
         let scroll = selected.map_or(self.scroll, |index| self.scroll.clamp((index + 1).saturating_sub(height), index)).min(lowest);
         let visible = shown.iter().enumerate().skip(scroll).take(height);
-        lines.extend(visible.map(|(index, item)| item_line(item, selected == Some(index), width)));
+        lines.extend(visible.map(|(index, item)| item_line(item, selected == Some(index), has_icons, width)));
         self.scroll = scroll;
         lines
     }
 }
 
 /// `›` marks the cursor in every list. A long label is cut first, because the detail tells similar items apart.
-pub fn item_line(item: &Item, selected: bool, width: usize) -> Line<'static> {
+/// With `has_icons`, an item without an icon keeps the room for it, so that all labels line up.
+pub fn item_line(item: &Item, selected: bool, has_icons: bool, width: usize) -> Line<'static> {
     let mut spans = vec![Span::styled(if selected { "› " } else { "  " }, accent())];
-    if let Some(icon) = item.icon {
-        spans.extend([icon.span(), Span::raw(" ")]);
+    if has_icons {
+        spans.extend([item.icon.map_or(Span::raw(" "), Icon::span), Span::raw(" ")]);
     }
     let detail = if item.detail.is_empty() { String::new() } else { format!(" · {}", single_line(&item.detail)) };
     let taken = spans.iter().map(Span::width).sum::<usize>() + row::width(&detail);
@@ -465,7 +467,7 @@ impl Question {
         }
 
         let body = self.pager.view(inner, height);
-        let choice = |label: &str, selected: bool| item_line(&Item::new("", label, ""), selected, inner);
+        let choice = |label: &str, selected: bool| item_line(&Item::new("", label, ""), selected, false, inner);
         let choices = vec![choice("Allow", self.allow == Some(true)), choice("Reject", self.allow == Some(false))];
         let mut keys = vec![("↑/↓", "select")];
         if self.allow.is_some() {
@@ -514,7 +516,7 @@ mod tests {
 
     #[test]
     fn a_long_label_leaves_room_for_the_detail() {
-        let row = |label: &str, detail: &str| item_line(&Item::new("", label, detail).current(true), false, 24).to_string();
+        let row = |label: &str, detail: &str| item_line(&Item::new("", label, detail).current(true), false, true, 24).to_string();
         assert_eq!(row("fix it", "2h ago"), "  ● fix it · 2h ago");
         assert_eq!(row("fix the failing test", "2h ago"), "  ● fix the fa… · 2h ago");
         assert_eq!(row("日本語テキスト", "2h ago"), "  ● 日本語テキ… · 2h ago");
