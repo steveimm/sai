@@ -505,12 +505,13 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
 
 static OVERFLOW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)\bcontext[_\s-]?(?:length|window)[_\s-]?exceed|\bmaximum context length\b|\bprompt\s+(?:is\s+)?too long\b",
+        r"(?i)\bcontext[_\s-]?(?:length|window|size)[_\s-]?(?:has been )?exceed|\bmaximum context length\b|\bprompt\s+(?:is\s+)?too long\b",
         r"|\binput\s+(?:token\s+)?(?:count\s+|length\s+)?(?:is\s+)?too long\b|\brange of input length should be\b",
         r"|\binputs`?\s+tokens\s*\+\s*`?max_new_tokens`?\s+must be\s*<=|\binputs`?\s+must have less than\s+\d[\d,]*\s+tokens\b",
         r"|\btoo many tokens\b|\btokens?\s*>\s*[\d,]+\s*(?:maximum|max|limit)\b",
         r"|\b(?:input|prompt|messages?|context)\b[^\n]{0,120}\btokens?\b[^\n]{0,120}\bexceed(?:s|ed|ing)?\b",
         r"|\bexceeds? the (?:available )?context (?:size|window)\b|\blonger than (?:the )?(?:model['’]s )?context length\b",
+        r"|\blonger than the maximum model length\b|\bcontext length of only \d",
         r"|\breduce the length of the messages\b|\bgreater than the context length\b|\bexceeded model token limit\b",
         r"|\bprompt exceeds max length\b|\btoken limit exceeded\b|\bmaximum prompt length is \d|\brequest_too_large\b",
         r"|\bexceeds (?:the )?maximum allowed input length\b|\bprompt has [\d,]+ tokens?, but the configured context size\b",
@@ -521,7 +522,8 @@ static OVERFLOW: LazyLock<Regex> = LazyLock::new(|| {
 static NOT_OVERFLOW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)rate.?limit|too many requests|throttl|tokens per (?:minute|day)|deadline exceeded").unwrap());
 static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:maximum context length (?:is|of)|context (?:size|window|length) (?:is|of|\())\s*(\d[\d,]*)").unwrap()
+    Regex::new(r#"(?i)(?:maximum model length of|context (?:size|window|length) (?:is|of(?: only)?|\()|\bn_ctx"?\s*[:=])\s*(\d[\d,]*)"#)
+        .unwrap()
 });
 static PERMANENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)insufficient_quota|quota exceeded|out of budget|available balance|usage ?limit|invalid_api_key|(?:^|[^/])billing|content[_ ]policy|"code"\s*:\s*"?1308\b"#).unwrap()
@@ -567,4 +569,38 @@ pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> 
         Some(Model::new(name, provider, config))
     };
     Ok(models.iter().filter_map(config).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_window_is_recognized_with_its_real_size() {
+        let limit = |status, body: &str| match classify(status, body, None) {
+            Attempt::Final(Failure::Overflow { limit, .. }) => limit,
+            _ => panic!("{body}"),
+        };
+        for body in [
+            // llama.cpp, vLLM without and with images, two versions of LM Studio.
+            "request (30000 tokens) exceeds the available context size (20000 tokens), try increasing it",
+            "This model's maximum context length is 20,000 tokens. However, you requested 30000 tokens.",
+            "The decoder prompt (length 30000) is longer than the maximum model length of 20000. Make sure that `max_model_len` is larger.",
+            "Trying to keep the first 30000 tokens when context the overflows. However, the model is loaded with context length of only 20000 tokens",
+            "The number of tokens to keep from the initial prompt is greater than the context length (n_keep: 30000>= n_ctx: 20000).",
+        ] {
+            assert_eq!(limit(Some(400), body), Some(20000), "{body}");
+        }
+        assert_eq!(limit(Some(500), "Context size has been exceeded."), None);
+    }
+
+    #[test]
+    fn a_link_to_the_billing_page_does_not_mean_an_unpaid_account() {
+        let is_temporary = |body: &str| matches!(classify(Some(429), body, None), Attempt::Again { .. });
+        assert!(is_temporary(
+            "Rate limit reached. Please try again in 1.5s. Need more tokens? Upgrade today at https://console.groq.com/settings/billing"
+        ));
+        assert!(!is_temporary("You exceeded your current quota, please check your plan and billing details."));
+        assert!(!is_temporary(r#"{"error":{"message":"Your account is not active","code":"billing_not_active"}}"#));
+    }
 }
