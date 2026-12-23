@@ -20,7 +20,7 @@ const SHORT_TEXTS: [usize; 3] = [16_000, 4_000, 1_000];
 impl Agent {
     /// Replaces older messages by a summary. Returns false when there is nothing to replace.
     pub async fn compact(&self, focus: Option<&str>, cancel: &CancellationToken) -> Result<bool, String> {
-        let Some(choice) = self.choice() else { return Err("Choose a model first.".into()) };
+        let choice = self.find_choice(cancel).await?;
         let (tokens_before, window) = self.context();
         let system = self.system();
         // The request repeats the start of the last one, so the server can reuse its prompt cache.

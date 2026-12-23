@@ -16,7 +16,7 @@ impl Agent {
         if self.session().context().is_empty() {
             return Err("There is nothing to summarize yet.".into());
         }
-        let Some(choice) = self.choice() else { return Err("Choose a model first.".into()) };
+        let choice = self.find_choice(cancel).await?;
 
         self.emit(Event::Activity(Some("Summarizing")));
         self.shared.mcp.ready(cancel).await;
@@ -47,14 +47,15 @@ impl Agent {
 mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     use serde_json::Value;
 
     use super::*;
-    use crate::agent::{Choice, Role, Shared, Summary};
+    use crate::agent::{Role, Shared, Summary};
     use crate::config::{Model, ModelConfig, Provider};
-    use crate::llm::message::Part;
+    use crate::llm::message::{Message, Part};
     use crate::session::Session;
 
     /// A server that gives these answers with their finish reasons, one for each request, and keeps the requests.
@@ -80,27 +81,50 @@ mod tests {
         (url, requests)
     }
 
+    /// An agent that has not chosen the only model yet, and the folder of its session.
+    fn agent(name: &str, base_url: String) -> (Arc<Agent>, PathBuf) {
+        let provider = Provider { base_url, api_key: None, api_key_env: None, headers: Default::default(), models: Vec::new() };
+        let shared = Shared::in_memory();
+        shared.models.write().unwrap().push(Arc::new(Model::new("p", &provider, ModelConfig::named("m"))));
+        let folder = std::env::temp_dir().join(format!("sai-test-{}-{name}", std::process::id()));
+        // The session of a subagent, because it can be in any folder.
+        let session = Session::child(&std::env::temp_dir(), &folder, "Test");
+        (Agent::new(shared, session, "Be brief.".into(), None, Role::Main), folder)
+    }
+
+    fn recaps(agent: &Agent) -> Vec<String> {
+        let session = Session::read(&agent.session().path).unwrap();
+        let text = |entry: &Entry| if let Entry::Recap { text } = entry { Some(text.clone()) } else { None };
+        session.entries().iter().filter_map(text).collect()
+    }
+
+    #[tokio::test]
+    async fn a_recap_looks_for_a_model_when_none_was_there_at_the_start() {
+        let (base_url, _) = serve(&[("You wanted a build.", "stop")]);
+        let (agent, folder) = agent("recap-model", base_url);
+        agent.push(Entry::Message { message: Message::User { content: vec![Part::text("Build it.")] } });
+        assert_eq!(agent.recap(&CancellationToken::new()).await, Ok(()));
+        assert_eq!(recaps(&agent), ["You wanted a build."]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[tokio::test]
     async fn a_recap_repeats_the_conversation_and_never_becomes_part_of_it() {
         let (base_url, requests) =
             serve(&[("Built.", "stop"), ("You wanted a build.\n", "stop"), ("You wan", "length"), ("Tested.", "stop")]);
-        let provider = Provider { base_url, api_key: None, api_key_env: None, headers: Default::default(), models: Vec::new() };
-        let choice = Choice { model: Arc::new(Model::new("p", &provider, ModelConfig::named("m"))), level: String::new() };
-        let shared = Shared::in_memory();
-        let events = shared.events.clone();
-        let folder = std::env::temp_dir().join(format!("sai-test-{}-recap", std::process::id()));
-        // The session of a subagent, because it can be in any folder.
-        let session = Session::child(&std::env::temp_dir(), &folder, "Test");
-        let agent = Agent::new(shared, session, "Be brief.".into(), Some(choice), Role::Main);
-        let driver = tokio::spawn(agent.clone().drive());
-
+        let (agent, folder) = agent("recap", base_url);
+        let events = agent.shared.events.clone();
         let ended = async || while !matches!(events.recv().await, (_, Event::RunEnded { .. })) {};
+
+        // The message goes first, although the recap was asked for before it.
+        agent.request_summary(Summary::Recap);
         agent.submit(vec![Part::text("Build it.")]);
+        agent.force_send();
+        let driver = tokio::spawn(agent.clone().drive());
         ended().await;
-        for _ in 0..2 {
-            agent.request_summary(Summary::Recap);
-            ended().await;
-        }
+        ended().await;
+        agent.request_summary(Summary::Recap);
+        ended().await;
         agent.submit(vec![Part::text("Test it.")]);
         ended().await;
         agent.close();
@@ -114,12 +138,7 @@ mod tests {
         assert_eq!((&requests[1]["tools"], &requests[1]["tool_choice"]), (&requests[0]["tools"], &json!("none")));
 
         // The one that was cut is not kept.
-        let session = Session::read(&agent.session().path).unwrap();
-        let recaps = session.entries().iter().filter_map(|entry| match entry {
-            Entry::Recap { text } => Some(text.as_str()),
-            _ => None,
-        });
-        assert_eq!(recaps.collect::<Vec<_>>(), ["You wanted a build."]);
+        assert_eq!(recaps(&agent), ["You wanted a build."]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

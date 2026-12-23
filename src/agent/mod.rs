@@ -605,8 +605,10 @@ impl Agent {
         }
     }
 
+    /// The next summary to make. A message that is to be sent now goes first.
     fn take_summary(&self) -> Option<Summary> {
-        self.queue().summaries.pop_front()
+        let mut queue = self.queue();
+        if queue.force { None } else { queue.summaries.pop_front() }
     }
 
     fn has_work(&self) -> bool {
@@ -659,11 +661,9 @@ impl Agent {
             let Some(main) = main.upgrade() else { return Outcome::Interrupted };
             return self.answer_aside(&main, cancel).await;
         }
-        if self.choice().is_none()
-            && let Err(error) = self.find_choice(cancel).await
-        {
+        if let Err(error) = self.find_choice(cancel).await {
             self.push_all(self.take_inputs(Moment::Start, cancel));
-            return self.fail(format!("{error:#}"));
+            return if cancel.is_cancelled() { Outcome::Interrupted } else { self.fail(error) };
         }
         let mut moment = Moment::Start;
         let mut recovered = false;
@@ -757,16 +757,21 @@ impl Agent {
         }
     }
 
-    /// Asks the servers for their models again, because one may have started since sai did.
-    pub async fn find_choice(&self, cancel: &CancellationToken) -> anyhow::Result<()> {
-        let failed = cancel.run_until_cancelled(start::discover_models(&self.shared)).await;
+    /// The chosen model. Without one, asks the servers for their models again, because one may have started since sai did.
+    pub async fn find_choice(&self, cancel: &CancellationToken) -> Result<Choice, String> {
+        if let Some(choice) = self.choice() {
+            return Ok(choice);
+        }
+        let failed = cancel.run_until_cancelled(start::discover_models(&self.shared)).await.ok_or("Interrupted.")?;
         // The user may have chosen one in the meantime.
-        let Some(failed) = failed.filter(|_| self.choice().is_none()) else { return Ok(()) };
+        if let Some(choice) = self.choice() {
+            return Ok(choice);
+        }
         let found = start::choose(&self.shared, &self.session());
-        let Some((choice, warning)) = found else { return Err(start::no_model(&self.shared, &failed)) };
-        self.set_choice(choice);
+        let (choice, warning) = found.ok_or_else(|| start::no_model(&self.shared, &failed).to_string())?;
+        self.set_choice(choice.clone());
         warning.into_iter().for_each(|text| self.emit(Event::Warning(text)));
-        Ok(())
+        Ok(choice)
     }
 
     fn fills_window(&self, message: &Assistant) -> bool {
