@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+use crate::config::create_private_dir;
 use crate::exec::{self, Outcome};
-use crate::session::create_private_dir;
 use crate::text::{clean, head_str, tail_str};
 
 const MAX_LOG_BYTES: usize = 50 * 1024 * 1024;

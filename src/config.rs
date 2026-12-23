@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -12,6 +13,11 @@ pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh
 
 pub fn sai_dir() -> PathBuf {
     std::env::var_os("SAI_HOME").map_or_else(|| home().join(".sai"), PathBuf::from)
+}
+
+/// Creates a folder that other users cannot read.
+pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -338,7 +344,7 @@ impl State {
 
     /// Saves one change on top of what other running sai processes saved. Their choices do not apply to this process.
     pub fn update(change: impl FnOnce(&mut Self)) -> Result<()> {
-        fs::create_dir_all(sai_dir())?;
+        create_private_dir(&sai_dir())?;
         Self::update_file(&Self::path(), change)
     }
 

@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
-use crate::config::sai_dir;
+use crate::config::{create_private_dir, sai_dir};
 use crate::message::{Message, text_of};
 use crate::prompt::as_typed;
 use crate::text::{head_str, new_id, single_line};
@@ -98,11 +98,6 @@ pub struct Info {
 
 fn sessions_dir() -> PathBuf {
     sai_dir().join("sessions")
-}
-
-/// Creates a folder that other users cannot read.
-pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
 impl Session {

@@ -17,7 +17,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{McpServer, sai_dir};
+use crate::config::{McpServer, create_private_dir, sai_dir};
 use crate::exec::Group;
 use crate::http::{EventLines, client, describe, error_text, event_bytes, header};
 use crate::message::{Part, text_of};
@@ -462,7 +462,7 @@ fn reply_id(message: &Value) -> Option<u64> {
 
 impl Pipes {
     fn spawn(command: &str, config: &McpServer, log: &Path) -> Result<Self> {
-        log.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+        log.parent().map_or(Ok(()), create_private_dir)?;
         let command = expand_env(command)?;
         let args = config.args.iter().map(|arg| expand_env(arg)).collect::<Result<Vec<String>>>()?;
         let mut process = Command::new(expand_home(&command));
