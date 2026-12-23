@@ -26,8 +26,9 @@ use crate::text::{display_path, format_duration, format_tokens, plural, single_l
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::clipboard;
 use crate::tui::commands::{Dialog, Next};
-use crate::tui::composer::{Composer, Image, Input as Draft, Key};
+use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Answer, Item, Question, Reply, item_line};
+use crate::tui::draft::{Image, Prompt};
 use crate::tui::highlight;
 use crate::tui::row::truncate;
 use crate::tui::terminal::Terminal;
@@ -161,10 +162,10 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         app.warn(warning);
     }
     if options.open == Open::Choose {
-        app.composer.set(Draft { text: options.prompt, images: Vec::new() });
+        app.composer.set(Prompt { text: options.prompt, images: Vec::new() });
         app.open_sessions(false);
     } else if !options.prompt.is_empty() {
-        app.send(Draft { text: options.prompt, images: Vec::new() });
+        app.send(Prompt { text: options.prompt, images: Vec::new() });
     }
 
     let mut input = EventStream::new();
@@ -526,7 +527,7 @@ impl App {
         if content.is_empty() {
             return false;
         }
-        self.composer.prepend(to_draft(content));
+        self.composer.prepend(to_prompt(content));
         true
     }
 
@@ -824,7 +825,7 @@ impl App {
             }
             if let Some(skill) = self.skills.iter().find(|skill| skill.name == name) {
                 return match prompt::invoke_skill(skill, argument.trim()) {
-                    Ok(text) => self.send(Draft { text, images: draft.images }),
+                    Ok(text) => self.send(Prompt { text, images: draft.images }),
                     Err(error) => self.give_back(&error),
                 };
             }
@@ -844,9 +845,9 @@ impl App {
         self.report(error);
     }
 
-    pub fn send(&mut self, draft: Draft) {
+    pub fn send(&mut self, prompt: Prompt) {
         let model = self.agent.choice().map(|choice| choice.model);
-        if let Some(model) = model.filter(|model| !draft.images.is_empty() && !model.config.images) {
+        if let Some(model) = model.filter(|model| !prompt.images.is_empty() && !model.config.images) {
             let name = model.name();
             return self.give_back(&anyhow!("{name} does not accept images. Set images = true in the config if it does."));
         }
@@ -854,8 +855,8 @@ impl App {
         self.hidden.extend(finished.map(|child| child.id().to_string()));
         self.view(&self.agent.id.clone());
 
-        let images = draft.images.into_iter().map(|Image { mime, data }| Part::Image { mime, data });
-        self.agent.submit(std::iter::once(Part::text(draft.text.trim())).chain(images).collect());
+        let images = prompt.images.into_iter().map(|Image { mime, data }| Part::Image { mime, data });
+        self.agent.submit(std::iter::once(Part::text(prompt.text.trim())).chain(images).collect());
     }
 
     fn run_shell(&mut self, command: String) {
@@ -1173,12 +1174,12 @@ impl App {
 }
 
 /// Puts messages back into the form that the input box edits.
-fn to_draft(content: Vec<Part>) -> Draft {
-    let mut draft = Draft { text: prompt_text(&content), images: Vec::new() };
+fn to_prompt(content: Vec<Part>) -> Prompt {
+    let mut prompt = Prompt { text: prompt_text(&content), images: Vec::new() };
     for part in content {
         if let Part::Image { mime, data } = part {
-            draft.images.push(Image { mime, data });
+            prompt.images.push(Image { mime, data });
         }
     }
-    draft
+    prompt
 }

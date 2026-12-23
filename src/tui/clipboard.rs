@@ -6,7 +6,7 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 
 use crate::tools::read::image_mime;
-use crate::tui::composer::Image;
+use crate::tui::draft::Image;
 
 /// Terminals ignore longer sequences.
 const MAX_OSC52: usize = 100_000;

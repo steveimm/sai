@@ -19,8 +19,8 @@ use crate::text::{display_path, format_duration, format_interval, format_tokens,
 use crate::tui::app::{App, Focus, PIN_WIDTH, Request, View};
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::complete::{Command, unquote};
-use crate::tui::composer::Input as Draft;
 use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, title};
+use crate::tui::draft::Prompt;
 use crate::tui::theme::{ALT, bold, dim, hint, hints};
 use crate::tui::transcript::{Transcript, prompt_text, status_icon};
 use crate::{prompt, start};
@@ -751,9 +751,9 @@ impl App {
     pub fn edit_draft(&mut self) -> Result<()> {
         let editor = ["VISUAL", "EDITOR"].iter().find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()));
         let editor = editor.unwrap_or_else(|| "vi".into());
-        let draft = self.composer.input();
-        let text = edit(&editor, &draft.text)?.trim_end().to_string();
-        self.composer.set(Draft { text, images: draft.images });
+        let prompt = self.composer.input();
+        let text = edit(&editor, &prompt.text)?.trim_end().to_string();
+        self.composer.set(Prompt { text, images: prompt.images });
         self.focus = Focus::Input;
         Ok(())
     }

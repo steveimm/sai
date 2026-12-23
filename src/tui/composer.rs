@@ -1,327 +1,30 @@
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{Arc, LazyLock};
 
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use regex::Regex;
-use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+use unicode_segmentation::GraphemeCursor;
 
-use crate::text::{plain, resolve};
 use crate::tui::complete::{self, Command, FileIndex, Folders, Popup, Source};
-use crate::tui::row::{self, Glyph};
-use crate::tui::theme::{accent, bold, dim, theme};
+use crate::tui::draft::{Draft, Image, Prompt, TAB, TextRow, clean, pasted_image};
+use crate::tui::row;
+use crate::tui::theme::{bold, dim, theme};
 
 const HISTORY_LIMIT: usize = 100;
 const UNDO_LIMIT: usize = 100;
-/// Larger pastes are shown as a label.
-const PASTE_LINES: usize = 10;
-const PASTE_CHARS: usize = 1000;
-const TAB: &str = "    ";
 const GUTTER: u16 = 2;
 /// Columns on the right for the cursor after a full row and for the scroll marks.
 const MARGIN: u16 = 2;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Image {
-    pub mime: String,
-    /// Base64.
-    pub data: String,
-}
-
-/// A prompt with its pastes expanded. The text has an `[Image N]` label for every image, in order.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Input {
-    pub text: String,
-    pub images: Vec<Image>,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Ignored,
     Handled,
     Submit,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Content {
-    Paste(String),
-    Image(Image),
-}
-
-/// A label that the cursor skips and that is deleted as a whole.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Element {
-    range: Range<usize>,
-    content: Arc<Content>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Draft {
-    text: String,
-    /// In text order.
-    elements: Vec<Element>,
-}
-
-/// One screen row as byte offsets. `next` is where the following row starts, after a skipped space or line break.
-#[derive(Debug, Clone, Copy)]
-struct TextRow {
-    start: usize,
-    end: usize,
-    next: usize,
-}
-
-fn image_label(number: usize) -> String {
-    format!("[Image {number}]")
-}
-
-/// Pasted text without escape sequences and control characters. Tabs stay.
-fn clean(text: &str) -> String {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    text.split('\t').map(plain).collect::<Vec<_>>().join("\t")
-}
-
-/// Reads the image when the pasted text is the path of one, as terminals send it for dropped files.
-fn pasted_image(text: &str, cwd: &Path) -> Option<Image> {
-    let (quote, path) = complete::unquote(text.trim());
-    if path.contains('\n') {
-        return None;
-    }
-    let extension = path.rsplit_once('.')?.1.to_lowercase();
-    let mime = match extension.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => return None,
-    };
-
-    let unescaped = path.replace("\\ ", " ").replace("\\(", "(").replace("\\)", ")");
-    let path = resolve(if quote.is_some() { path } else { &unescaped }, cwd);
-    let data = path.is_file().then(|| std::fs::read(path).ok())??;
-    Some(Image { mime: mime.into(), data: BASE64_STANDARD.encode(data) })
-}
-
-impl Draft {
-    fn plain(text: impl Into<String>) -> Self {
-        Self { text: text.into(), elements: Vec::new() }
-    }
-
-    fn element(label: String, content: Content) -> Self {
-        let range = 0..label.len();
-        Self { text: label, elements: vec![Element { range, content: Arc::new(content) }] }
-    }
-
-    /// Images belong to the labels in their order, because joined messages repeat numbers.
-    /// Images without a label in the text get one at the end.
-    fn from_input(input: Input) -> Self {
-        static LABEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[Image \d+\]").unwrap());
-        let mut draft = Self::plain(clean(&input.text));
-        let mut at = 0;
-        for (number, image) in (1..).zip(input.images) {
-            let label = LABEL.find_at(&draft.text, at).map(|label| label.range());
-            let range = label.unwrap_or_else(|| {
-                if !draft.text.is_empty() {
-                    draft.text.push(' ');
-                }
-                let start = draft.text.len();
-                draft.text.push_str(&image_label(number));
-                start..draft.text.len()
-            });
-            at = range.end;
-            draft.elements.push(Element { range, content: Arc::new(Content::Image(image)) });
-        }
-        draft
-    }
-
-    fn expand(&self) -> Input {
-        let mut input = Input::default();
-        let mut at = 0;
-        for element in &self.elements {
-            input.text.push_str(&self.text[at..element.range.start]);
-            match &*element.content {
-                Content::Paste(text) => input.text.push_str(text),
-                Content::Image(image) => {
-                    input.text.push_str(&self.text[element.range.clone()]);
-                    input.images.push(image.clone());
-                }
-            }
-            at = element.range.end;
-        }
-        input.text.push_str(&self.text[at..]);
-        input
-    }
-
-    fn insert(&mut self, at: usize, other: Self) {
-        let index = self.elements.partition_point(|element| element.range.end <= at);
-        for element in &mut self.elements[index..] {
-            element.range = element.range.start + other.text.len()..element.range.end + other.text.len();
-        }
-        let moved = other
-            .elements
-            .into_iter()
-            .map(|element| Element { range: element.range.start + at..element.range.end + at, content: element.content });
-        self.elements.splice(index..index, moved);
-        self.text.insert_str(at, &other.text);
-    }
-
-    fn cut(&mut self, range: Range<usize>) -> Self {
-        let first = self.elements.partition_point(|element| element.range.end <= range.start);
-        let last = self.elements.partition_point(|element| element.range.start < range.end);
-        let text = self.text.drain(range.clone()).collect();
-        let mut elements: Vec<_> = self.elements.drain(first..last).collect();
-        for element in &mut elements {
-            element.range = element.range.start - range.start..element.range.end - range.start;
-        }
-        for element in &mut self.elements[first..] {
-            element.range = element.range.start - range.len()..element.range.end - range.len();
-        }
-        Self { text, elements }
-    }
-
-    /// Numbers the images in text order and returns where the cursor is afterwards.
-    fn number_images(&mut self, mut cursor: usize) -> usize {
-        let mut number = 0;
-        for index in 0..self.elements.len() {
-            if !matches!(*self.elements[index].content, Content::Image(_)) {
-                continue;
-            }
-            number += 1;
-            let range = self.elements[index].range.clone();
-            let label = image_label(number);
-            if self.text[range.clone()] == label {
-                continue;
-            }
-            let mut image = self.cut(range.clone());
-            if cursor >= range.end {
-                cursor = cursor - range.len() + label.len();
-            }
-            image.elements[0].range = 0..label.len();
-            image.text = label;
-            self.insert(range.start, image);
-        }
-        cursor
-    }
-
-    /// The label of a large paste, numbered when the draft already has the same one.
-    fn paste_label(&self, text: &str) -> String {
-        let lines = text.lines().count();
-        let size = if lines > PASTE_LINES { format!("{lines} lines") } else { format!("{} characters", text.chars().count()) };
-        let taken = |label: &String| self.elements.iter().any(|element| self.text[element.range.clone()] == *label);
-        let mut label = format!("[Pasted {size}]");
-        let mut number = 2;
-        while taken(&label) {
-            label = format!("[Pasted {size} #{number}]");
-            number += 1;
-        }
-        label
-    }
-
-    fn previous(&self, at: usize) -> usize {
-        let before = self.elements.iter().rev().find(|element| element.range.end <= at).map(|element| element.range.clone());
-        let from = match before {
-            Some(range) if range.end == at => return range.start,
-            Some(range) => range.end,
-            None => 0,
-        };
-        at - self.text[from..at].graphemes(true).next_back().map_or(0, str::len)
-    }
-
-    fn next(&self, at: usize) -> usize {
-        let after = self.elements.iter().find(|element| element.range.start >= at).map(|element| element.range.clone());
-        let to = match after {
-            Some(range) if range.start == at => return range.end,
-            Some(range) => range.start,
-            None => self.text.len(),
-        };
-        at + self.text[at..to].graphemes(true).next().map_or(0, str::len)
-    }
-
-    /// Whitespace, word or punctuation. An element is a word of its own.
-    fn class(&self, range: Range<usize>) -> u8 {
-        if self.elements.iter().any(|element| element.range == range) {
-            return 3;
-        }
-        match self.text[range].chars().next() {
-            Some(c) if c.is_whitespace() => 0,
-            Some(c) if c.is_alphanumeric() || c == '_' => 1,
-            _ => 2,
-        }
-    }
-
-    /// Follows `step` over whitespace and then over one word.
-    fn word(&self, from: usize, step: impl Fn(&Self, usize) -> usize) -> usize {
-        let mut at = from;
-        let mut found = 0;
-        loop {
-            let to = step(self, at);
-            if to == at {
-                return at;
-            }
-            let class = self.class(at.min(to)..at.max(to));
-            if found != 0 && (class != found || class == 3) {
-                return at;
-            }
-            found = class;
-            at = to;
-        }
-    }
-
-    fn line_start(&self, at: usize) -> usize {
-        self.text[..at].rfind('\n').map_or(0, |index| index + 1)
-    }
-
-    fn line_end(&self, at: usize) -> usize {
-        self.text[at..].find('\n').map_or(self.text.len(), |index| at + index)
-    }
-
-    /// The parts of one line that are never split: graphemes and labels.
-    fn glyphs(&self, range: Range<usize>) -> Vec<Glyph<'_>> {
-        let mut glyphs = Vec::new();
-        let mut at = range.start;
-        while at < range.end {
-            let end = self.next(at);
-            let label = self.elements.iter().any(|element| element.range.start == at);
-            let text = &self.text[at..end];
-            let width = if text == "\t" { TAB.len() } else { row::width(text) };
-            glyphs.push(Glyph { text, style: if label { accent() } else { Style::new() }, width });
-            at = end;
-        }
-        glyphs
-    }
-
-    fn rows(&self, width: usize) -> Vec<TextRow> {
-        let mut rows = Vec::new();
-        let mut start = 0;
-        loop {
-            let line_end = self.line_end(start);
-            let glyphs = self.glyphs(start..line_end);
-            let mut index = 0;
-            loop {
-                let (end, next, _) = row::break_at(&glyphs, index, width);
-                let bytes = |glyphs: &[Glyph]| glyphs.iter().map(|glyph| glyph.text.len()).sum::<usize>();
-                let end_at = start + bytes(&glyphs[index..end]);
-                if next >= glyphs.len() {
-                    rows.push(TextRow { start, end: line_end, next: line_end + 1 });
-                    break;
-                }
-                let next_at = end_at + bytes(&glyphs[end..next]);
-                rows.push(TextRow { start, end: end_at, next: next_at });
-                start = next_at;
-                index = next;
-            }
-            if line_end == self.text.len() {
-                return rows;
-            }
-            start = line_end + 1;
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -480,24 +183,23 @@ impl Composer {
         if let Some(image) = pasted_image(&text, self.files.cwd()) {
             return self.attach(image);
         }
-        let large = text.lines().count() > PASTE_LINES || text.chars().count() > PASTE_CHARS;
-        let pasted = if large { Draft::element(self.draft.paste_label(&text), Content::Paste(text)) } else { Draft::plain(text) };
+        let pasted = self.draft.pasted(text);
         self.insert(pasted, Change::Other);
         self.refresh_popup();
     }
 
     pub fn attach(&mut self, image: Image) {
-        self.insert(Draft::element(image_label(1), Content::Image(image)), Change::Other);
+        self.insert(Draft::image(image), Change::Other);
         self.refresh_popup();
     }
 
-    pub fn set(&mut self, input: Input) {
-        self.replace(0..self.draft.text.len(), Draft::from_input(input), Change::Other);
+    pub fn set(&mut self, input: Prompt) {
+        self.replace(0..self.draft.text.len(), Draft::from_prompt(input), Change::Other);
         self.popup = None;
     }
 
-    pub fn prepend(&mut self, input: Input) {
-        let mut restored = Draft::from_input(input);
+    pub fn prepend(&mut self, input: Prompt) {
+        let mut restored = Draft::from_prompt(input);
         if !self.is_empty() {
             restored.text.push_str("\n\n");
         }
@@ -509,12 +211,12 @@ impl Composer {
     }
 
     /// The draft as it would be sent.
-    pub fn input(&self) -> Input {
+    pub fn input(&self) -> Prompt {
         self.draft.expand()
     }
 
     /// Empties the input box and keeps the draft in the history.
-    pub fn take(&mut self) -> Input {
+    pub fn take(&mut self) -> Prompt {
         let draft = std::mem::take(&mut self.draft);
         let input = draft.expand();
         self.remember(draft);
@@ -963,6 +665,7 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     use super::*;
+    use crate::tui::theme::accent;
 
     fn press(composer: &mut Composer, keys: &str) -> Key {
         let mut result = Key::Ignored;
@@ -1098,7 +801,7 @@ mod tests {
     #[test]
     fn scrolls_inside_a_small_box() {
         let mut composer = Composer::new(Vec::new());
-        composer.set(Input { text: "a\nb\nc\nd".into(), images: Vec::new() });
+        composer.set(Prompt { text: "a\nb\nc\nd".into(), images: Vec::new() });
         let (rows, cursor) = screen(&mut composer, 10, 4);
         assert_eq!((rows[1].as_str(), rows[2].as_str(), cursor), ("› c      ↑", "  d", (3, 2)));
         press(&mut composer, "up up");
@@ -1133,14 +836,14 @@ mod tests {
         press(&mut composer, "right backspace");
         assert_eq!(composer.text(), "[Image 1][Image 2]");
 
-        let queued = Input { text: "look at [Image 1]".into(), images: vec![image("q")] };
+        let queued = Prompt { text: "look at [Image 1]".into(), images: vec![image("q")] };
         composer.prepend(queued);
         write(&mut composer, "!");
         let input = composer.take();
         assert_eq!(input.text, "look at [Image 1]\n\n[Image 2]![Image 3]");
         assert_eq!(input.images, [image("q"), image("c"), image("b")]);
 
-        let joined = Input { text: "one [Image 1] two [Image 1]".into(), images: vec![image("a"), image("b")] };
+        let joined = Prompt { text: "one [Image 1] two [Image 1]".into(), images: vec![image("a"), image("b")] };
         composer.prepend(joined);
         let input = composer.take();
         assert_eq!(input.text, "one [Image 1] two [Image 2]");
