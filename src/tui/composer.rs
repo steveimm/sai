@@ -212,19 +212,20 @@ impl Composer {
     /// Pasting the same text again replaces its label by the text itself.
     pub fn paste(&mut self, text: &str) {
         let text = clean_paste(text);
-        if let Some(label) = self.draft.label_before(self.cursor, &text) {
-            self.replace(label, Draft::plain(text), Change::Other);
+        let label = self.draft.label_before(self.cursor, &text);
+        // Pasted text is a message. Only a typed `!` runs a command.
+        let start = label.as_ref().map_or(self.cursor, |label| label.start);
+        let space = if start == 0 && text.starts_with('!') { " " } else { "" };
+
+        if let Some(label) = label {
+            self.replace(label, Draft::plain(format!("{space}{text}")), Change::Other);
             return self.refresh_popup();
         }
         if let Some(image) = pasted_image(&text, self.files.cwd()) {
             return self.attach(image);
         }
-        // Pasted text is a message. Only a typed `!` runs a command.
-        let is_message = self.cursor == 0 && text.starts_with('!');
         let mut pasted = self.draft.pasted(text);
-        if is_message {
-            pasted.insert(0, Draft::plain(" "));
-        }
+        pasted.insert(0, Draft::plain(space));
         self.insert(pasted, Change::Other);
         self.refresh_popup();
     }
@@ -1124,6 +1125,9 @@ mod tests {
             composer.paste(&long);
             assert_eq!(press(&mut composer, keys), Key::Handled);
             assert_eq!(composer.draft.text, "[Pasted 12 lines]");
+            assert_eq!(composer.input().text, format!(" {long}"));
+            press(&mut composer, "end");
+            composer.paste(&long);
             assert_eq!(composer.take().text, format!(" {long}"));
         }
     }
