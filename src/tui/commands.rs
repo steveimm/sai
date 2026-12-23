@@ -23,16 +23,17 @@ use crate::text::{
 use crate::tui::app::{App, Focus, Request, View, to_prompt};
 use crate::tui::cell::{Cell, Icon, status_icon};
 use crate::tui::complete::{Command, unquote};
-use crate::tui::dialog::{Item, LIST_ROWS, List, Pager, draw_frame, frame_rows, title};
+use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, title};
 use crate::tui::draft::{Image, Prompt};
 use crate::tui::history;
 use crate::tui::panel::SPLIT_WIDTH;
-use crate::tui::theme::{ALT, ANSWER_KEYS, accent, bold, dim, hint, hints};
+use crate::tui::theme::{ALT, ANSWER_KEYS, accent, bold, dim, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::tui::tree::Tree;
 use crate::tui::usage;
 
 const PAGER_ROWS: u16 = 24;
+const HELP_ROWS: usize = 20;
 /// Running tasks that are named before a session is left.
 const MAX_TASKS: usize = 8;
 /// The most characters in the name of a session.
@@ -112,6 +113,7 @@ pub enum Kind {
     Agents,
     Classifier,
     Effort,
+    Help,
     Models,
     Permissions,
     Pins,
@@ -822,12 +824,11 @@ impl App {
             ("@", "complete a file"),
             ("!", "run a command and show its output to the model"),
         ];
-        let mut lines: Vec<Line> = keys.iter().map(|(key, action)| Line::from(hint(key, action).to_vec())).collect();
-        lines.push(Line::default());
-        lines.extend(COMMANDS.iter().map(|(name, description, _)| Line::from(hint(&format!("/{name}"), description).to_vec())));
-        lines.push(Line::default());
-        lines.push(Line::styled(format!("Config: {}", display_path(&Config::path())), dim()));
-        self.dialog = Some(Dialog::Text { title: "Help".into(), pager: Pager::new(lines), list: None, task: None });
+        let config = display_path(&Config::path());
+        let keys = keys.into_iter().map(|(key, action)| Item::new(key, key, action));
+        let commands = COMMANDS.iter().map(|(name, description, _)| Item::new(format!("/{name}"), format!("/{name}"), *description));
+        let items = keys.chain(commands).chain([Item::new("config", "config", config)]).collect();
+        self.open_list(Kind::Help, "Help", List::new(items, "").filterable().rows_at_most(HELP_ROWS));
     }
 
     // Dialogs.
@@ -844,7 +845,9 @@ impl App {
                     return;
                 }
                 KeyCode::Enter => {
-                    let Some(item) = list.selected().cloned() else { return self.dialog = Some(dialog) };
+                    // The keys in the help are only to read.
+                    let item = list.selected().filter(|item| *kind != Kind::Help || is_command(item));
+                    let Some(item) = item.cloned() else { return self.dialog = Some(dialog) };
                     self.choose(*kind, item).unwrap_or_else(|error| self.report(&error));
                     if let Some(Dialog::Text { list, .. }) = &mut self.dialog {
                         *list = Some(Box::new(dialog));
@@ -907,6 +910,7 @@ impl App {
                 self.open_permissions();
             }
             Kind::Effort => self.set_level(&item.id)?,
+            Kind::Help => self.type_command(&item.id[1..]),
             Kind::Permissions if item.id == "classifier" => self.open_classifier(),
             Kind::Permissions => drop(self.command("permissions", &item.id, &[])),
             Kind::Pins => {
@@ -915,8 +919,7 @@ impl App {
                 }
             }
             Kind::Skills if item.icon.is_none() => {
-                self.focus = Focus::Input;
-                self.composer.paste(&format!("/{SKILL_COMMAND}{} ", item.id));
+                self.type_command(&format!("{SKILL_COMMAND}{}", item.id));
             }
             Kind::Skills => {
                 let pager = Pager::new(text_lines(&item.detail));
@@ -934,6 +937,12 @@ impl App {
             Kind::Tree => self.continue_from(item.id.parse()?)?,
         }
         Ok(())
+    }
+
+    /// Puts a command into the input box, where its argument can follow.
+    fn type_command(&mut self, name: &str) {
+        self.focus = Focus::Input;
+        self.composer.paste(&format!("/{name} "));
     }
 
     /// `x` on an item of a list.
@@ -961,7 +970,7 @@ impl App {
                 Kind::Tasks => list.set_items(self.tasks()),
                 // Updated with every new entry, because all messages of the session are in it.
                 Kind::Pins => {}
-                Kind::Classifier | Kind::Effort | Kind::Permissions | Kind::Sessions { .. } | Kind::Skills | Kind::Tree => {}
+                Kind::Classifier | Kind::Effort | Kind::Help | Kind::Permissions | Kind::Sessions { .. } | Kind::Skills | Kind::Tree => {}
             },
             Dialog::Text { pager, task: Some(task), .. } => {
                 // The details stay when the task is gone.
@@ -1003,13 +1012,14 @@ impl App {
                 }
                 match kind {
                     _ if id.is_none() => {}
+                    Kind::Help if !selected.is_some_and(is_command) => {}
+                    Kind::Skills if is_failed => keys.push(("enter", "details")),
+                    Kind::Skills | Kind::Help => keys.push(("enter", "use")),
                     Kind::Pins if id == pinned.as_deref() => keys.push(("x", "unpin")),
                     Kind::Pins => keys.push(("enter", "pin")),
                     Kind::Agents => keys.push(("enter", "view")),
                     Kind::Tasks | Kind::Servers => keys.push(("enter", "details")),
                     Kind::Sessions { .. } => keys.push(("enter", "resume")),
-                    Kind::Skills if is_failed => keys.push(("enter", "details")),
-                    Kind::Skills => keys.push(("enter", "use")),
                     Kind::Tree => keys.push(("enter", "continue")),
                     _ => keys.push(("enter", "choose")),
                 }
@@ -1024,7 +1034,7 @@ impl App {
                 }
                 keys.push(("esc", if *kind == Kind::Classifier { "back" } else { "close" }));
                 let mut heading = title(name);
-                if list.count() > LIST_ROWS {
+                if list.is_scrollable() {
                     heading.push_span(Span::styled(format!(" · {}", list.count()), dim()));
                 }
                 draw_frame(frame, area, heading, vec![list.lines(width, height)], hints(keys));
@@ -1047,6 +1057,11 @@ impl App {
             }
         }
     }
+}
+
+/// Whether an item of the help is a command.
+fn is_command(item: &Item) -> bool {
+    item.id.starts_with('/')
 }
 
 fn text_lines(text: &str) -> Vec<Line<'static>> {
