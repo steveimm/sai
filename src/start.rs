@@ -10,6 +10,7 @@ use crate::agent::{Agent, Choice, Event, Shared};
 use crate::config::{Config, Model, State};
 use crate::llm::list_models;
 use crate::mcp::Mcp;
+use crate::message::Message;
 use crate::prompt;
 use crate::session::{self, Entry, Session};
 use crate::tools::web::Web;
@@ -31,7 +32,7 @@ pub fn shared(interactive: bool) -> Result<(Arc<Shared>, Events, Option<String>)
         state: RwLock::new(state),
         without_schema: Mutex::default(),
         web: Web::default(),
-        files: Mutex::default(),
+        files: Default::default(),
         events,
         interactive,
     };
@@ -53,7 +54,9 @@ pub fn open_session(open: &Open, cwd: &Path) -> Result<Session> {
 pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {
     let mut session = Session::open(path)?;
     if !session.cwd.is_dir() {
+        let message = Message::folder_changed(&session.cwd, cwd);
         session.set_cwd(cwd)?;
+        session.push(Entry::Message { message })?;
     }
     Ok(session)
 }

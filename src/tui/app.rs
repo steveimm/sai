@@ -338,10 +338,11 @@ impl App {
 
     /// Resets everything that belongs to one session.
     fn show_session(&mut self) {
-        let (transcript, prompts, pinned) = {
+        let (mut transcript, prompts, pinned) = {
             let session = self.agent.session();
             (Transcript::load(session.entries()), session.prompts(), session.pinned())
         };
+        transcript.end_open_calls();
         self.views = HashMap::from([(self.agent.id.clone(), View::new(transcript))]);
         self.viewing = self.agent.id.clone();
         self.earlier.clear();

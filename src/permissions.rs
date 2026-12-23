@@ -77,12 +77,13 @@ pub async fn decide(
         };
     }
 
+    let preview = tools::preview(&call.name, Value::Object(arguments.clone()), agent.cwd(), cancel).await;
     let (reply, answer) = oneshot::channel();
     agent.emit(Event::Approval(Box::new(Approval {
         subagent: agent.session().title().map(String::from),
         tool: call.name.clone(),
         arguments: arguments.clone(),
-        preview: tools::preview(&call.name, Value::Object(arguments.clone()), &agent.cwd()),
+        preview,
         reason,
         reply,
     })));

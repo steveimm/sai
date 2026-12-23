@@ -19,7 +19,7 @@ use crate::config::{McpServer, sai_dir};
 use crate::exec::Group;
 use crate::http::{EventLines, client, describe, event_bytes};
 use crate::message::{Part, text_of};
-use crate::text::{expand_env, expand_home, head_str, middle_cut};
+use crate::text::{expand_env, expand_home, head_str};
 use crate::tools::{INTERRUPTED, Output};
 
 const PROTOCOL: &str = "2025-06-18";
@@ -31,7 +31,6 @@ const FIRST_WAIT: Duration = Duration::from_secs(10);
 const CANCEL_TIMEOUT: Duration = Duration::from_millis(500);
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(1000);
 const MAX_NAME: usize = 64;
-const MAX_RESULT: usize = 20_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
@@ -247,8 +246,8 @@ fn to_output(result: &Value) -> Output {
     if content.is_empty() && !result["structuredContent"].is_null() {
         content.push(Part::text(result["structuredContent"].to_string()));
     }
-    // One limit for all text together, because a result can have any number of blocks.
-    let text = middle_cut(&text_of(&content), MAX_RESULT);
+    // One text, because a result can have any number of blocks.
+    let text = text_of(&content);
     content.retain(|part| matches!(part, Part::Image { .. }));
     if !text.is_empty() {
         content.insert(0, Part::Text { text });

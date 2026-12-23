@@ -34,7 +34,7 @@ pub struct Shared {
     pub mcp: Arc<Mcp>,
     pub web: Web,
     /// Held while a file is changed, because subagents work at the same time.
-    pub files: Mutex<()>,
+    pub files: tokio::sync::Mutex<()>,
     pub events: UnboundedSender<(String, Event)>,
     /// False in print mode, where nobody can answer an approval.
     pub interactive: bool,
@@ -228,12 +228,7 @@ impl Agent {
             self.emit(Event::Warning(format!("The session is not being saved: {error:#}")));
         }
         if saved {
-            let text = format!(
-                "The working directory changed from {} to {}. Earlier relative paths refer to the old one.",
-                old.cwd.display(),
-                cwd.display()
-            );
-            self.note(Message::Note { text });
+            self.note(Message::folder_changed(&old.cwd, cwd));
         }
         self.emit(Event::Changed);
     }

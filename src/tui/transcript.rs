@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::background::Update;
-use crate::message::{Assistant, Message, Part, Stop, SubagentResult, ToolResult, ToolStatus, text_of};
+use crate::message::{Assistant, Message, NO_RESULT, Part, Stop, SubagentResult, ToolResult, ToolStatus, text_of};
 use crate::prompt::shorten_skill;
 use crate::session::Entry;
 use crate::subagent::Status;
@@ -224,6 +224,9 @@ impl Transcript {
         if message.stop == Stop::Length {
             cells.push(Cell::Problem { text: "The answer was cut by the output limit.".into(), severe: false });
         }
+        if message.is_empty() && message.stop == Stop::End {
+            cells.push(Cell::Problem { text: "The model returned an empty response.".into(), severe: false });
+        }
         let at = self.discard_live();
         let blocks = cells.into_iter().map(|cell| Block { cell, live: false, expanded: None, layout: None });
         self.blocks.splice(at..at, blocks);
@@ -249,6 +252,21 @@ impl Transcript {
         if let Some(tool) = self.tool(id) {
             tool.output.clear();
             tool.result = Some(result);
+        }
+    }
+
+    /// Calls that were running when sai was killed never get a result.
+    pub fn end_open_calls(&mut self) {
+        for tool in self.tools().filter(|tool| tool.result.is_none()) {
+            tool.result = Some(ToolResult {
+                call_id: tool.id.clone(),
+                name: tool.name.clone(),
+                content: vec![Part::text(NO_RESULT)],
+                status: ToolStatus::NotRun,
+                diff: Vec::new(),
+                duration_ms: 0,
+                note: None,
+            });
         }
     }
 
