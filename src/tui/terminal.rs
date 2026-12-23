@@ -15,6 +15,7 @@ use crossterm::terminal::{
 use crossterm::{cursor, execute, queue};
 use ratatui::Frame;
 use ratatui::backend::CrosstermBackend;
+use ratatui::buffer::{Buffer, CellDiffOption, CellWidth};
 
 use crate::tui::theme::Theme;
 
@@ -110,7 +111,10 @@ impl Terminal {
             return Ok(());
         }
         queue!(self.inner.backend_mut(), BeginSynchronizedUpdate)?;
-        self.inner.draw(render)?;
+        self.inner.draw(|frame| {
+            render(frame);
+            mark_covered_cells(frame.buffer_mut());
+        })?;
         queue!(self.inner.backend_mut(), EndSynchronizedUpdate)?;
         io::Write::flush(self.inner.backend_mut())
     }
@@ -149,6 +153,22 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         restore();
+    }
+}
+
+/// Marks the cells that a wide symbol covers, so that ratatui clears them once the symbol is gone.
+/// Otherwise vowel signs stay on the screen in terminals that keep them in a cell of their own, such as tmux.
+fn mark_covered_cells(buffer: &mut Buffer) {
+    for row in buffer.content.chunks_mut(usize::from(buffer.area.width).max(1)) {
+        for x in 0..row.len() {
+            let width = usize::from(row[x].cell_width());
+            // Some terminals draw a symbol with U+FE0F in one cell, so ratatui prints the next one too.
+            if width > 1 && !row[x].symbol().contains('\u{fe0f}') {
+                for cell in row.iter_mut().skip(x + 1).take(width - 1) {
+                    cell.set_diff_option(CellDiffOption::Skip);
+                }
+            }
+        }
     }
 }
 
@@ -193,5 +213,22 @@ mod tests {
         assert_eq!(parse_color("\x1b]11;rgb:1e1e/2020/ffff\x1b\\\x1b[?62;c"), Some((30, 32, 255)));
         assert_eq!(parse_color("\x1b]11;rgb:f/0/8\x07"), Some((255, 0, 136)));
         assert_eq!(parse_color("\x1b[?62;c"), None);
+    }
+
+    #[test]
+    fn a_wide_symbol_is_cleared_with_all_its_cells() {
+        let frame = |text| {
+            let mut buffer = Buffer::with_lines([text]);
+            mark_covered_cells(&mut buffer);
+            buffer
+        };
+        let printed = |before: &Buffer, after: &Buffer| {
+            before.diff(after).iter().map(|(x, _, cell)| (*x, cell.symbol().to_string())).collect::<Vec<_>>()
+        };
+        let letter = frame("हि a");
+        assert_eq!(printed(&letter, &letter), []);
+        assert_eq!(printed(&letter, &frame("   a")), [(0, " ".into()), (1, " ".into())]);
+        assert_eq!(printed(&frame("   a"), &letter), [(0, "हि".into())]);
+        assert_eq!(printed(&frame("a a"), &frame("⌨️ ")), [(0, "⌨️".into()), (2, " ".into())]);
     }
 }
