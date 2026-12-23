@@ -21,6 +21,9 @@ const PREVIEW_ROWS: usize = 10;
 const DIFF_ROWS: usize = 40;
 const COMMAND_ROWS: usize = 5;
 const THINKING_ROWS: usize = 4;
+const LOGO: [&str; 3] = ["▄█▀▀▀▀ ▄█▀▀█▄ ██", "▀█▄▄▄  ██▄▄██ ██", "▄▄▄▄█▀ ██  ██ ██"];
+/// The logo with its margins.
+const LOGO_WIDTH: usize = 21;
 /// Longer lines are cut before wrapping, because one line can hold a whole file.
 const MAX_LINE: usize = 4000;
 
@@ -42,7 +45,8 @@ pub enum Cell {
         title: Line<'static>,
         details: String,
     },
-    Lines(Vec<Line<'static>>),
+    /// What a new session starts with. The first lines stand next to the logo.
+    Header(Vec<Line<'static>>),
     Note(String),
     Problem {
         text: String,
@@ -401,6 +405,16 @@ fn tail_rows(text: &str, width: usize, limit: usize, style: Style) -> Vec<Row> {
     rows
 }
 
+fn header_rows(lines: &[Line<'static>], width: usize) -> Vec<Row> {
+    let room = width.saturating_sub(LOGO_WIDTH);
+    let beside = LOGO.iter().zip(lines).map(|(logo, line)| {
+        let row = Row::new(truncate(line, room)).prefixed(Span::raw("   "));
+        row.prefixed(Span::styled(*logo, accent())).prefixed(Span::raw("  "))
+    });
+    let below = lines.iter().skip(LOGO.len()).flat_map(|line| wrap(line, width, &[Span::raw("  ")], &[Span::raw("  ")]));
+    beside.chain(below).collect()
+}
+
 fn indented(rows: Vec<Row>, first: Span<'static>) -> Vec<Row> {
     let mut first = Some(first);
     rows.into_iter().map(|row| row.prefixed(first.take().unwrap_or(Span::raw("  ")))).collect()
@@ -463,7 +477,7 @@ impl Cell {
                 }
                 rows
             }
-            Self::Lines(lines) => lines.iter().flat_map(|line| wrap(line, width, &[Span::raw("  ")], &[Span::raw("  ")])).collect(),
+            Self::Header(lines) => header_rows(lines, width),
             Self::Note(text) => {
                 let rows = plain(text).lines().flat_map(|line| text_rows(line, inner, dim())).collect();
                 indented(rows, Span::raw("  "))

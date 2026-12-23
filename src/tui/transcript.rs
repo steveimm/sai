@@ -107,10 +107,10 @@ impl Transcript {
 
     /// Shows what a new session starts with, in place of an earlier version of it.
     pub fn set_header(&mut self, lines: Vec<Line<'static>>) {
-        if matches!(self.blocks.first(), Some(Block { cell: Cell::Lines(_), .. })) {
+        if matches!(self.blocks.first(), Some(Block { cell: Cell::Header(_), .. })) {
             self.blocks.remove(0);
         }
-        self.blocks.insert(0, Block::new(Cell::Lines(lines), false));
+        self.blocks.insert(0, Block::new(Cell::Header(lines), false));
     }
 
     pub fn push(&mut self, cell: Cell) {
@@ -735,7 +735,7 @@ mod tests {
     }
 
     fn lines(count: usize) -> Cell {
-        Cell::Lines((0..count).map(|line| Line::raw(format!("line {line}"))).collect())
+        Cell::Note((0..count).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n"))
     }
 
     #[test]
