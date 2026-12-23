@@ -1046,6 +1046,12 @@ mod tests {
         buffer.content.chunks(width.into()).map(|row| text(row).trim_end().to_string()).collect()
     }
 
+    /// A press that the next one follows as fast as in a double click, also on a slow computer.
+    fn press(transcript: &mut Transcript, x: u16, y: u16) {
+        transcript.press(x, y);
+        transcript.click.as_mut().unwrap().time += Duration::from_secs(60);
+    }
+
     fn lines(count: usize) -> Cell {
         Cell::Note((0..count).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n"))
     }
@@ -1182,7 +1188,7 @@ mod tests {
         assert_eq!((shown[1].as_str(), shown[7].as_str()), ("│ … 20 earlier lines · ctrl+o expand", "│ line-25"));
 
         for _ in 0..2 {
-            transcript.press(5, 7);
+            press(&mut transcript, 5, 7);
             transcript.drag(5, 7);
             draw(&mut transcript, 20);
         }
@@ -1296,6 +1302,8 @@ mod tests {
             transcript.set_output(id, "built".into());
         }
         transcript.finish_tool(shell_result("a", "built", Some(0), 0));
+        // The time that it has run stays zero, however slow the computer is.
+        transcript.tool("b").unwrap().started = Some(Instant::now() + Duration::from_secs(60));
         transcript.push(Cell::Tool(Box::new(Tool::new("c", "bash", r#"{"command":"ls"}"#, Path::new("")))));
 
         let shown = draw(&mut transcript, 20);
@@ -1599,7 +1607,7 @@ mod tests {
         // The first click leads to the end, where the call would fold.
         let y = open.iter().position(|row| row == "│ a-20").unwrap() as u16;
         for selected in [None, Some("a-20"), Some("a-20")] {
-            transcript.press(4, y);
+            press(&mut transcript, 4, y);
             transcript.drag(4, y);
             let shown = draw(&mut transcript, 20);
             assert_eq!(transcript.release().as_deref(), selected);
