@@ -10,6 +10,7 @@ use crate::text::{display_path, format_tokens, new_id};
 use crate::tui::app::{App, Done};
 use crate::tui::cell::Icon;
 use crate::tui::commands::{Dialog, Kind};
+use crate::tui::composer::is_system_key;
 use crate::tui::dialog::{Item, List, SIDE_COLUMNS, TOP_ROWS, draw_frame, frame_rows, inner_width, title};
 use crate::tui::draft::paste_line;
 use crate::tui::form::{Field, Form};
@@ -370,7 +371,7 @@ impl App {
             (Some(list), _) => list.key(key),
             // What was entered is still there when the form opens again.
             (None, KeyCode::Esc) => return self.setup = Some(setup),
-            (None, KeyCode::Enter) => return self.submit_setup(setup),
+            (None, KeyCode::Enter) if !is_system_key(key) => return self.submit_setup(setup),
             (None, KeyCode::Char('v')) if key.modifiers == KeyModifiers::CONTROL => self.paste_clipboard(),
             (None, _) => {
                 if setup.key(key) {
