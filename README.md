@@ -112,6 +112,8 @@ sai -m local/other-model   # use another model
 ```
 
 `sai -p` reads standard input to its end. In a script without input, add `< /dev/null`.
+The answer goes to standard output and everything else to standard error.
+The exit code is 0 when the model has answered.
 
 ### Keys
 

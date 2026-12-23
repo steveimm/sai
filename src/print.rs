@@ -1,10 +1,11 @@
-use std::io::{IsTerminal, Read};
+use std::io::{ErrorKind, IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio_util::sync::CancellationToken;
 
 use crate::Options;
 use crate::agent::{Event, Outcome};
@@ -15,6 +16,11 @@ const INPUT_NOTICE: Duration = Duration::from_secs(2);
 
 /// Answers one prompt on standard output. Warnings go to standard error.
 pub async fn run(options: Options) -> Result<ExitCode> {
+    // Reading the config first shows a mistake in it before the input has ended.
+    let (shared, mut events, warning) = start::shared(false)?;
+    if let Some(warning) = warning {
+        eprintln!("sai: {warning}");
+    }
     let mut prompt = options.prompt.clone();
     if !std::io::stdin().is_terminal() {
         prompt = format!("{prompt}\n\n{}", read_input()?).trim().to_string();
@@ -23,10 +29,6 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         bail!("--print needs a prompt.");
     }
 
-    let (shared, mut events, warning) = start::shared(false)?;
-    if let Some(warning) = warning {
-        eprintln!("sai: {warning}");
-    }
     let failed = start::discover_models(&shared).await;
     let session = start::open_session(&options.open, &start::current_dir()?)?;
     let asked = options.model.as_deref();
@@ -37,33 +39,38 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     }
 
     let agent = start::agent(&shared, session, Some(choice));
-    agent.submit(vec![Part::text(prompt)]);
     let driver = tokio::spawn(agent.clone().drive());
-    let mut outcome = Outcome::Done;
-    let mut hangup = signal(SignalKind::hangup())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    loop {
-        tokio::select! {
-            event = events.recv() => match event {
+    let work = async {
+        shared.mcp.ready(&CancellationToken::new()).await;
+        for problem in shared.mcp.problems() {
+            eprintln!("sai: {problem}");
+        }
+        agent.submit(vec![Part::text(prompt)]);
+        loop {
+            match events.recv().await {
                 Some((_, Event::Warning(text))) => eprintln!("sai: {text}"),
                 Some((_, Event::Retry { attempt, error, .. })) => eprintln!("sai: {error} Retry {attempt}."),
-                Some((id, Event::RunEnded { outcome: ended })) if id == agent.id => {
-                    outcome = ended;
+                Some((id, Event::RunEnded { outcome })) if id == agent.id => {
                     // The answers of subagents start another run, unless this one failed.
                     let is_done = matches!(outcome, Outcome::Done | Outcome::Cut);
                     if !is_done || (agent.subagents.active().is_empty() && !agent.subagents.has_results()) {
-                        break;
+                        return outcome;
                     }
                 }
                 Some(_) => {}
-                None => break,
-            },
-            _ = async { tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = hangup.recv() => {}, _ = terminate.recv() => {} } } => {
-                outcome = Outcome::Interrupted;
-                break;
+                None => return Outcome::Interrupted,
             }
         }
-    }
+    };
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    // As a shell reports it: 128 and the number of the signal.
+    let (outcome, code) = tokio::select! {
+        outcome = work => (outcome, 1),
+        _ = tokio::signal::ctrl_c() => (Outcome::Interrupted, 130),
+        _ = hangup.recv() => (Outcome::Interrupted, 129),
+        _ = terminate.recv() => (Outcome::Interrupted, 143),
+    };
     let answer = agent.final_answer();
     agent.close();
     driver.await?;
@@ -71,15 +78,26 @@ pub async fn run(options: Options) -> Result<ExitCode> {
 
     match outcome {
         Outcome::Done => {
-            println!("{}", answer.context("The model gave no answer.")?);
+            print_answer(&answer.context("The model gave no answer.")?)?;
             Ok(ExitCode::SUCCESS)
         }
         Outcome::Cut => {
-            println!("{}", answer.unwrap_or_default());
+            print_answer(&answer.unwrap_or_default())?;
             bail!("The answer was cut by the output limit.")
         }
         Outcome::Failed(error) => bail!(error),
-        Outcome::Interrupted | Outcome::Rejected => bail!("Interrupted."),
+        Outcome::Interrupted | Outcome::Rejected => {
+            eprintln!("sai: Interrupted.");
+            Ok(ExitCode::from(code))
+        }
+    }
+}
+
+/// A reader that has closed the pipe wants no more, which is not an error.
+fn print_answer(answer: &str) -> Result<()> {
+    match writeln!(std::io::stdout().lock(), "{answer}") {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => Err(error).context("Cannot write the answer"),
+        _ => Ok(()),
     }
 }
 
@@ -91,8 +109,8 @@ fn read_input() -> std::io::Result<String> {
             eprintln!("sai: Waiting for the end of standard input. Add < /dev/null if there is none.");
         }
     });
-    let mut text = String::new();
-    std::io::stdin().read_to_string(&mut text)?;
+    let mut bytes = Vec::new();
+    std::io::stdin().read_to_end(&mut bytes)?;
     drop(reading);
-    Ok(text)
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
