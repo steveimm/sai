@@ -245,19 +245,23 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     Ok(ExitCode::from(code))
 }
 
+struct Started {
+    agent: Arc<Agent>,
+    settled: CancellationToken,
+    driver: JoinHandle<()>,
+    /// Says that the model of the session is gone.
+    lost: Option<String>,
+}
+
 /// Starts the agent of a session. It has no model and waits while a server that is still to answer may have the wanted one.
-fn start_agent(
-    shared: &Arc<Shared>,
-    session: Session,
-    asked: Option<&str>,
-    is_listed: bool,
-) -> (Arc<Agent>, CancellationToken, JoinHandle<()>) {
+fn start_agent(shared: &Arc<Shared>, session: Session, asked: Option<&str>, is_listed: bool) -> Started {
     let settled = CancellationToken::new();
     let mut choice = None;
     if is_listed || start::is_settled(shared, asked, &session) {
         settled.cancel();
         choice = start::choose(shared, asked, &session);
     }
+    let lost = choice.as_ref().filter(|_| asked.is_none()).and_then(|choice| start::lost_model(&session, &choice.model));
 
     let agent = start::agent(shared, session, choice);
     let (driven, certain) = (agent.clone(), settled.clone());
@@ -265,12 +269,12 @@ fn start_agent(
         certain.cancelled().await;
         driven.drive().await;
     });
-    (agent, settled, driver)
+    Started { agent, settled, driver, lost }
 }
 
 impl App {
     fn new(shared: Arc<Shared>, session: Session, done: UnboundedSender<Done>, asked: Option<String>) -> Self {
-        let (agent, settled, driver) = start_agent(&shared, session, asked.as_deref(), false);
+        let Started { agent, settled, driver, .. } = start_agent(&shared, session, asked.as_deref(), false);
         let mut app = Self {
             driver,
             closing: Vec::new(),
@@ -322,12 +326,13 @@ impl App {
         self.agent.close();
         self.settled.cancel();
         self.shells.drain(..).for_each(|shell| shell.cancel.cancel());
-        let (agent, settled, driver) = start_agent(&self.shared, session, None, self.is_listed);
+        let Started { agent, settled, driver, lost } = start_agent(&self.shared, session, None, self.is_listed);
         self.agent = agent;
         self.settled = settled;
         self.closing.push(std::mem::replace(&mut self.driver, driver));
         self.closing.retain(|driver| !driver.is_finished());
         self.show_session();
+        lost.into_iter().for_each(|text| self.warn(text));
     }
 
     /// Resets everything that belongs to one session.
@@ -417,7 +422,9 @@ impl App {
                 if !self.settled.is_cancelled() {
                     let choice = start::choose(&self.shared, asked.as_deref(), &self.agent.session());
                     if let Some(choice) = choice {
+                        let lost = start::lost_model(&self.agent.session(), &choice.model).filter(|_| asked.is_none());
                         self.agent.set_choice(choice);
+                        lost.into_iter().for_each(|text| self.warn(text));
                     }
                     self.settled.cancel();
                 }

@@ -494,7 +494,7 @@ impl Agent {
         let was_sent = self.session().entries()[start..].iter().any(|entry| matches!(entry, Entry::Message { .. }));
         self.push(Entry::Timing { duration_ms: millis(started.elapsed()), finished: Local::now(), interrupted });
         if outcome == Outcome::Interrupted && was_sent {
-            self.push(Entry::Message { message: Message::Note { text: INTERRUPTION.into() } });
+            self.push(Entry::Message { message: Message::Interrupted });
         }
         self.end();
         self.emit(Event::RunEnded { outcome: outcome.clone() });
@@ -885,8 +885,6 @@ fn response_text(entry: &Entry) -> Option<&str> {
 /// A model that runs into the output limit in every call would never end.
 const MAX_CUT_CALLS: u32 = 3;
 const INTERRUPTED: &str = "Not run: the user interrupted.";
-/// Without it, the model continues the work that the user has stopped.
-const INTERRUPTION: &str = "The user interrupted the work here. Commands that were running were stopped and may have been partly done.";
 
 /// What happens to one tool call.
 enum Plan {
