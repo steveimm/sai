@@ -41,9 +41,10 @@ pub fn section() -> String {
     let guide = |(name, text): (&str, &str)| format!("- {name}: {}", text.lines().nth(2).unwrap_or_default());
     format!(
         "# Questions about sai\n\
-         The documentation of this version of sai is in {}, and the user's config is {}. \
+         You are sai {}. Its documentation is in {}, and the user's config is {}. \
          When the user asks about sai or wants to change its setup, read the files that fit before you answer or change anything.\n{}\n\
          - config.example.toml: Every option of config.toml. CHANGELOG.md: What each version changed.",
+        env!("CARGO_PKG_VERSION"),
         sai_dir().join("docs").display(),
         Config::path().display(),
         GUIDES.map(guide).join("\n")
