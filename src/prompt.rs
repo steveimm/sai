@@ -156,8 +156,15 @@ fn field(header: &str, name: &str) -> Option<String> {
     Some(quoted.map_or_else(|| uncommented(&value), |text| single_line(&text)))
 }
 
-/// The message for `/<skill name> <request>`.
-pub fn invoke_skill(skill: &Skill, request: &str) -> Result<String> {
+/// The message for `/<skill name> <request>`, or None when the text does not start with a skill.
+pub fn expand_skill(text: &str, skills: &[Skill]) -> Result<Option<String>> {
+    let Some(line) = text.strip_prefix('/') else { return Ok(None) };
+    let (name, request) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let skill = skills.iter().find(|skill| skill.name == name);
+    skill.map(|skill| invoke_skill(skill, request.trim())).transpose()
+}
+
+fn invoke_skill(skill: &Skill, request: &str) -> Result<String> {
     let text = read_text(&skill.path).with_context(|| format!("Cannot read {}", display_path(&skill.path)))?;
     let folder = skill.path.parent().unwrap_or(Path::new("/")).display();
     let body = split_header(&text).1.trim();

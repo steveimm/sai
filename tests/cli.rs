@@ -286,12 +286,17 @@ fn the_nearest_skill_with_a_name_is_used() {
         std::fs::create_dir_all(sandbox.path(&path)).unwrap();
         sandbox.write(&format!("{path}/SKILL.md"), &format!("---\ndescription: From {folder}\n---\nText"));
     }
-    sandbox.command(&["-p", "Hello"]).current_dir(sandbox.path("work/src")).output().unwrap();
+    sandbox.write("input", "And Bob.");
+    let input = std::fs::File::open(sandbox.path("input")).unwrap();
+    sandbox.command(&["-p", "/both Greet Ann."]).current_dir(sandbox.path("work/src")).stdin(input).output().unwrap();
 
     let requests = sandbox.requests();
     let system = messages(&requests[0])[0]["content"].as_str().unwrap();
     let found: Vec<&str> = system.lines().filter_map(|line| line.split_once("): From ")).map(|(_, folder)| folder).collect();
     assert_eq!(found, ["work/.agents/skills", "home/skills", "work/src/.sai/skills"]);
+    let prompt = last(&requests[0]);
+    assert!(prompt.starts_with("Follow this skill.") && prompt.contains("work/.agents/skills/both"), "{prompt}");
+    assert!(prompt.ends_with("Text\n</skill>\n\nGreet Ann.\n\nAnd Bob."), "{prompt}");
 }
 
 #[test]

@@ -100,6 +100,7 @@ sai "fix the failing test" # new session with a prompt
 sai -c                     # continue the latest session of this folder
 sai --resume               # choose a session
 sai -p "explain main.rs"   # print the answer and exit, also reads standard input
+sai -p "/review main.rs"   # use a skill
 sai -m local/other-model   # use another model
 sai --permissions manual   # use another permission mode for this run
 ```
