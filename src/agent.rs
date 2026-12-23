@@ -19,6 +19,7 @@ use crate::mcp::Mcp;
 use crate::message::{Assistant, Message, Part, Stop, millis, to_wire};
 use crate::prompt;
 use crate::session::{Entry, Session};
+use crate::start;
 use crate::subagent::Subagents;
 use crate::text::{format_duration, new_id, tokens};
 use crate::tools;
@@ -524,10 +525,12 @@ impl Agent {
     }
 
     async fn steps(self: &Arc<Self>, cancel: &CancellationToken) -> Outcome {
-        let Some(mut choice) = self.choice() else {
+        if self.choice().is_none()
+            && let Err(error) = self.find_choice(cancel).await
+        {
             self.push_all(self.take_inputs(Moment::Start, cancel));
-            return self.fail("No model is selected. Choose one with /model.".into());
-        };
+            return self.fail(format!("{error:#}"));
+        }
         let mut moment = Moment::Start;
         let mut recovered = false;
         let mut ended = Outcome::Done;
@@ -550,7 +553,7 @@ impl Agent {
             if moment != Moment::AfterTools && !is_new {
                 return ended;
             }
-            choice = self.choice().unwrap_or(choice);
+            let Some(choice) = self.choice() else { return Outcome::Interrupted };
 
             let message = match self.request(&choice, cancel).await {
                 // The window is full, so the response was cut before its own limit. It is shown but not sent again.
@@ -612,6 +615,18 @@ impl Agent {
             }
             moment = Moment::AfterTools;
         }
+    }
+
+    /// Asks the servers for their models again, because one may have started since sai did.
+    async fn find_choice(&self, cancel: &CancellationToken) -> anyhow::Result<()> {
+        let failed = cancel.run_until_cancelled(start::discover_models(&self.shared)).await;
+        // The user may have chosen one in the meantime.
+        let Some(failed) = failed.filter(|_| self.choice().is_none()) else { return Ok(()) };
+        let found = start::choose(&self.shared, None, &self.session());
+        let Some((choice, warning)) = found else { return Err(start::no_model(&self.shared, None, &failed)) };
+        self.set_choice(choice);
+        warning.into_iter().for_each(|text| self.emit(Event::Warning(text)));
+        Ok(())
     }
 
     fn fills_window(&self, message: &Assistant) -> bool {

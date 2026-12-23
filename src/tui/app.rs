@@ -109,8 +109,10 @@ pub struct App {
     done: UnboundedSender<Done>,
     /// Cancelled once it is certain which model the session uses. Runs start only after that.
     pub settled: CancellationToken,
-    /// Whether all servers have listed their models or failed.
-    is_listed: bool,
+    /// Whether all servers have listed their models or failed. False while they are asked again.
+    pub is_listed: bool,
+    /// The last problem with the lists of models, which is shown once.
+    list_problem: String,
     asked: Option<String>,
 
     /// The transcripts of the session and its subagents by ID.
@@ -281,6 +283,7 @@ impl App {
             closing: Vec::new(),
             settled,
             is_listed: false,
+            list_problem: String::new(),
             asked,
             views: HashMap::new(),
             viewing: agent.id.clone(),
@@ -308,18 +311,20 @@ impl App {
             done,
         };
         app.show_session();
-        app.start_discovery();
+        app.list_models();
+        let (shared, done) = (app.shared.clone(), app.done.clone());
+        tokio::spawn(async move {
+            shared.mcp.ready(&CancellationToken::new()).await;
+            done.send(Done::Servers)
+        });
         app
     }
 
-    fn start_discovery(&self) {
+    /// Asks the servers for their models.
+    pub fn list_models(&mut self) {
+        self.is_listed = false;
         let (shared, done) = (self.shared.clone(), self.done.clone());
-        tokio::spawn(async move {
-            let failed = start::discover_models(&shared).await;
-            let _ = done.send(Done::Models(failed));
-            shared.mcp.ready(&CancellationToken::new()).await;
-            let _ = done.send(Done::Servers);
-        });
+        tokio::spawn(async move { done.send(Done::Models(start::discover_models(&shared).await)) });
     }
 
     /// Leaves the current session and continues with another one.
@@ -352,6 +357,7 @@ impl App {
         self.hidden.clear();
         self.questions.clear();
         self.focus = Focus::Input;
+        self.list_problem.clear();
         self.set_pin(pinned);
 
         let draft = self.composer.input();
@@ -424,20 +430,21 @@ impl App {
             Done::Models(failed) => {
                 self.is_listed = true;
                 let asked = self.asked.take();
-                if !self.settled.is_cancelled() {
+                if self.agent.choice().is_none() {
                     let found = start::choose(&self.shared, asked.as_deref(), &self.agent.session());
                     if let Some((choice, warning)) = found {
                         self.agent.set_choice(choice);
                         warning.into_iter().for_each(|text| self.warn(text));
                     }
-                    self.settled.cancel();
                 }
+                self.settled.cancel();
 
-                if self.agent.choice().is_none() {
-                    let text = start::no_model(&self.shared, asked.as_deref(), &failed).to_string();
-                    return self.main().push(Cell::Problem { text, severe: true });
+                let severe = self.agent.choice().is_none();
+                let text = if severe { start::no_model(&self.shared, asked.as_deref(), &failed).to_string() } else { failed.join("\n") };
+                if !text.is_empty() && text != self.list_problem {
+                    self.main().push(Cell::Problem { text: text.clone(), severe });
                 }
-                failed.into_iter().for_each(|text| self.warn(text));
+                self.list_problem = text;
             }
             Done::Servers => {
                 for server in self.shared.mcp.servers() {
