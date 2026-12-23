@@ -18,7 +18,7 @@ use crate::process::background::{Status, WatchMode};
 use crate::session::{self, Entry, Session};
 use crate::start;
 use crate::text::{
-    count_tokens, display_path, first_names, format_duration, format_interval, format_tokens, head_str, plain, plural, resolve, single_line,
+    clip, count_tokens, display_path, first_names, format_duration, format_interval, format_tokens, plain, plural, resolve, single_line,
 };
 use crate::tui::app::{App, Focus, Request, View, to_prompt};
 use crate::tui::cell::{Cell, Icon, status_icon};
@@ -84,7 +84,7 @@ const COMMANDS: [(&str, &str, Argument); 21] = [
     ("resume", "continue another session", Argument::Optional("[id or name]")),
     ("skills", "show skills", Argument::None),
     ("tree", "go back to a message or another branch", Argument::None),
-    ("usage", "show the context and the tokens used", Argument::None),
+    ("usage", "show the context, tokens, cost and limits", Argument::None),
 ];
 
 /// Other names of commands, which are not shown.
@@ -96,12 +96,12 @@ pub enum Dialog {
         title: &'static str,
         list: List,
     },
-    /// `list` is the dialog it was opened from, and `task` the background task it shows.
+    /// `list` is the dialog it was opened from, and `source` what changes while it is open.
     Text {
         title: String,
         pager: Pager,
         list: Option<Box<Dialog>>,
-        task: Option<String>,
+        source: Option<Source>,
     },
     Confirm {
         title: String,
@@ -109,6 +109,12 @@ pub enum Dialog {
         then: Next,
     },
     Setup(Box<Setup>),
+}
+
+/// A background task by its ID, or an MCP server by its name.
+pub enum Source {
+    Task(String),
+    Server(String),
 }
 
 /// The title of the dialog that changes when the limits arrive.
@@ -205,8 +211,9 @@ impl App {
             "tree" => return Some(self.open_tree()),
             "usage" => {
                 let pager = Pager::new(usage::lines(&self.agent));
-                self.dialog = Some(Dialog::Text { title: USAGE.into(), pager, list: None, task: None });
-                if self.agent.uses_claude_code() || self.agent.has_used_claude_code() {
+                self.dialog = Some(Dialog::Text { title: USAGE.into(), pager, list: None, source: None });
+                let has_limits = !self.shared.limits().is_empty();
+                if has_limits || self.agent.uses_claude_code() || self.agent.has_used_claude_code() {
                     self.ask_limits();
                 }
             }
@@ -216,6 +223,7 @@ impl App {
     }
 
     fn summarize(&mut self, summary: Summary, notice: &str) {
+        self.view(&self.agent.id.clone());
         if self.agent.is_running() {
             self.notify(notice);
         }
@@ -241,14 +249,22 @@ impl App {
         self.save(|state| state.thoughts = shown);
     }
 
-    pub fn open_models(&mut self) {
-        // A server may have started since the last time.
+    /// Asks the servers again, because one may have started since the last time.
+    fn update_models(&mut self) {
         if self.is_listed {
             self.list_models();
         }
-        let current = self.agent.choice().map(|choice| choice.model.name()).unwrap_or_default();
+    }
+
+    pub fn open_models(&mut self) {
+        self.update_models();
+        let current = self.current_model();
         let list = List::new(self.models(&current), "").filterable().select(&current);
         self.open_list(Kind::Models, "Model", list);
+    }
+
+    fn current_model(&self) -> String {
+        self.agent.choice().map(|choice| choice.model.name()).unwrap_or_default()
     }
 
     fn models(&self, current: &str) -> Vec<Item> {
@@ -347,10 +363,20 @@ impl App {
     }
 
     fn open_classifier(&mut self) {
-        let current = self.shared.state.read().unwrap().classifier.clone().unwrap_or_default();
-        let mut items = self.models(&current);
-        items.insert(0, Item::new(SESSION_MODEL, "session model", "").current(current.is_empty()));
-        self.open_list(Kind::Classifier, "Auto mode classifier", List::new(items, "").filterable().select(&current));
+        self.update_models();
+        let current = self.current_classifier();
+        let list = List::new(self.classifiers(&current), "").filterable().select(&current);
+        self.open_list(Kind::Classifier, "Auto mode classifier", list);
+    }
+
+    fn current_classifier(&self) -> String {
+        self.shared.state.read().unwrap().classifier.clone().unwrap_or_else(|| SESSION_MODEL.into())
+    }
+
+    fn classifiers(&self, current: &str) -> Vec<Item> {
+        let mut items = self.models(current);
+        items.insert(0, Item::new(SESSION_MODEL, "session model", "").current(current == SESSION_MODEL));
+        items
     }
 
     // Sessions and folders.
@@ -457,7 +483,7 @@ impl App {
         self.use_config(Config::load()?);
         self.agent.enter(&self.agent.cwd());
         self.enter_folder(true);
-        self.notify("Reloaded the config, skills and MCP servers.");
+        self.notify("Reloaded the config, AGENTS.md, skills and MCP servers.");
         Ok(())
     }
 
@@ -586,9 +612,6 @@ impl App {
             (after, after == session.end(), prompt)
         };
 
-        if is_here && prompt.is_none() {
-            return Ok(());
-        }
         if !is_here {
             self.agent.go_to(after);
             self.load_transcript();
@@ -793,8 +816,8 @@ impl App {
     }
 
     /// Where a server comes from and its state, then its error or its tools. Tools that the model cannot get are dim.
-    fn server_details(&self, name: &str) -> Vec<Line<'static>> {
-        let Some(server) = self.shared.mcp.servers().into_iter().find(|server| server.name == name) else { return Vec::new() };
+    fn server_details(&self, name: &str) -> Option<Vec<Line<'static>>> {
+        let server = self.shared.mcp.servers().into_iter().find(|server| server.name == name)?;
         let mut lines = field("File", &display_path(&server.file));
         lines.extend(field("State", &server_state(&server).1));
         lines.push(Line::default());
@@ -810,7 +833,7 @@ impl App {
             mcp::Status::Failed(error) => lines.extend(text_lines(error)),
             _ => lines.extend(server.tools.iter().map(tool)),
         }
-        lines
+        Some(lines)
     }
 
     fn open_help(&mut self) {
@@ -883,9 +906,9 @@ impl App {
                     }
                 }
                 KeyCode::Char('r') if *kind == Kind::Servers => {
+                    // The files may have changed while the list is open.
+                    self.load_servers(false);
                     if let Some(item) = list.selected() {
-                        // The entry may have been corrected while the list is open.
-                        self.load_servers(false);
                         self.reconnect_server(item.id.clone());
                     }
                 }
@@ -896,11 +919,11 @@ impl App {
                 }
                 _ => list.key(key),
             },
-            Dialog::Text { pager, list, task, .. } => match key.code {
+            Dialog::Text { pager, list, source, .. } => match key.code {
                 KeyCode::Esc => return self.dialog = list.take().map(|list| *list),
                 _ if is_x => {
-                    if let Some(task) = task {
-                        self.stop_task(task);
+                    if let Some(Source::Task(id)) = source {
+                        self.stop_task(id);
                     }
                 }
                 code => drop(pager.key(code)),
@@ -934,7 +957,7 @@ impl App {
             Kind::Help if is_command(&item) => self.typing().paste(&format!("{} ", item.id)),
             Kind::Help => {
                 let pager = Pager::new(text_lines(&item.detail));
-                self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, task: None });
+                self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, source: None });
             }
             Kind::Permissions if item.id == "classifier" => self.open_classifier(),
             Kind::Permissions => drop(self.command("permissions", &item.id, &[])),
@@ -951,16 +974,18 @@ impl App {
             }
             Kind::Skills => {
                 let pager = Pager::new(text_lines(&item.detail));
-                self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, task: None });
+                self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, source: None });
             }
             Kind::Servers => {
-                let lines = self.server_details(&item.id);
-                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, task: None });
+                let lines = self.server_details(&item.id).unwrap_or_default();
+                let source = Source::Server(item.id);
+                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, source: Some(source) });
             }
             Kind::Sessions { .. } => self.leave(Next::Open(item.id.into()))?,
             Kind::Tasks => {
                 let lines = self.task_details(&item.id).unwrap_or_default();
-                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, task: Some(item.id) });
+                let source = Source::Task(item.id);
+                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, source: Some(source) });
             }
             Kind::Tree => self.continue_from(item.id.parse()?)?,
         }
@@ -984,20 +1009,30 @@ impl App {
             Dialog::List { kind, list, .. } => match kind {
                 Kind::Agents => list.set_items(self.agents()),
                 Kind::Models => {
-                    let current = self.agent.choice().map(|choice| choice.model.name()).unwrap_or_default();
+                    let current = self.current_model();
                     list.set_items(self.models(&current));
+                    list.follow(&current);
                     list.empty = if self.is_listed { "No model is available." } else { "Asking the servers for their models." };
+                }
+                Kind::Classifier => {
+                    let current = self.current_classifier();
+                    list.set_items(self.classifiers(&current));
+                    list.follow(&current);
                 }
                 Kind::Servers => list.set_items(self.servers()),
                 Kind::Tasks => list.set_items(self.tasks()),
                 // Updated with every new entry, because all messages of the session are in it.
                 Kind::Pins => {}
-                Kind::Classifier | Kind::Effort | Kind::Help | Kind::Permissions | Kind::Providers => {}
+                Kind::Effort | Kind::Help | Kind::Permissions | Kind::Providers => {}
                 Kind::Sessions { .. } | Kind::Skills | Kind::Tree => {}
             },
-            Dialog::Text { pager, task: Some(task), .. } => {
-                // The details stay when the task is gone.
-                if let Some(lines) = self.task_details(task) {
+            Dialog::Text { pager, source: Some(source), .. } => {
+                let lines = match source {
+                    Source::Task(id) => self.task_details(id),
+                    Source::Server(name) => self.server_details(name),
+                };
+                // The details stay when the task or the server is gone.
+                if let Some(lines) = lines {
                     pager.set_lines(lines);
                 }
             }
@@ -1011,7 +1046,11 @@ impl App {
         match &self.dialog {
             // The items are those of the last frame, so the end of the last active one is still drawn.
             Some(Dialog::List { kind: Kind::Agents | Kind::Tasks | Kind::Servers, list, .. }) => list.has_active(),
-            Some(Dialog::Text { task: Some(task), .. }) => self.agent.background.is_active(task),
+            Some(Dialog::Text { source: Some(Source::Task(id)), .. }) => self.agent.background.is_active(id),
+            // `Done::Servers` arrives only when the slowest one has connected or failed.
+            Some(Dialog::Text { source: Some(Source::Server(_)), .. }) => {
+                self.shared.mcp.servers().iter().any(|server| server.status == mcp::Status::Connecting)
+            }
             _ => false,
         }
     }
@@ -1036,6 +1075,7 @@ impl App {
         let width = usize::from(area.width.saturating_sub(4));
         match dialog {
             Dialog::List { kind, title: name, list } => {
+                let lines = list.lines(width, height);
                 let selected = list.selected();
                 let id = selected.map(|item| item.id.as_str());
                 let is_failed = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Failed)));
@@ -1070,15 +1110,15 @@ impl App {
                 if list.is_scrollable() {
                     heading.push_span(Span::styled(format!(" · {}", list.count()), dim()));
                 }
-                draw_frame(frame, area, heading, vec![list.lines(width, height)], hints(keys));
+                draw_frame(frame, area, heading, vec![lines], hints(keys));
             }
-            Dialog::Text { title: name, pager, list, task } => {
+            Dialog::Text { title: name, pager, list, source } => {
                 let body = pager.view(width, height);
                 let mut keys = Vec::new();
                 if pager.is_scrollable() {
                     keys.push(("↑/↓", "scroll"));
                 }
-                if task.as_ref().is_some_and(|task| self.agent.background.is_active(task)) {
+                if matches!(source, Some(Source::Task(id)) if self.agent.background.is_active(id)) {
                     keys.push(("x", "stop"));
                 }
                 keys.push(("esc", if list.is_some() { "back" } else { "close" }));
@@ -1127,7 +1167,7 @@ fn field(name: &str, value: &str) -> Vec<Line<'static>> {
 /// How lists name a message.
 pub fn message_label(entry: &Entry) -> Option<String> {
     let (author, text) = message_text(entry)?;
-    Some(format!("{author}: {}", head_str(text.trim(), 300)))
+    Some(format!("{author}: {}", clip(text.trim(), 300)))
 }
 
 /// Author and text of messages that can be pinned.

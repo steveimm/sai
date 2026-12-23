@@ -1,3 +1,5 @@
+use std::process::Command;
+
 use serde_json::{Value, json};
 
 use crate::sandbox::{Sandbox, calls, last, messages, text};
@@ -27,13 +29,16 @@ fn mcp_tools_are_offered_and_called() {
     std::fs::create_dir_all(sandbox.path("work/src")).unwrap();
     let server = json!({ "command": "sh", "args": ["server.sh"], "tools": ["echo", "nope", "odd"], "exposure": "direct" });
     sandbox.write("work/.sai/mcp.json", &json!({ "mcpServers": { "demo": server } }).to_string());
-    sandbox.write("home/mcp.json", r#"{ "mcpServers": { "demo": { "command": "false" }, "web": {} } }"#);
+    let moved = json!({ "command": "sh", "cwd": sandbox.path("gone"), "exposure": "direct" });
+    let others = json!({ "demo": { "command": "false" }, "web": {}, "moved": moved });
+    sandbox.write("home/mcp.json", &json!({ "mcpServers": others }).to_string());
     sandbox.write("work/server.sh", MCP_SERVER);
     // The server starts in the folder of its project.
     let output = sandbox.command(&["-p", "Echo"]).current_dir(sandbox.path("work/src")).output().unwrap();
     assert_eq!(output.stdout, b"Echoed.\n");
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.contains("The MCP server web in ~/mcp.json is not available. Its entry needs either command or url.\n"), "{error}");
+    assert!(error.contains(&format!("Cannot run sh: The folder {} does not exist.\n", sandbox.path("gone").display())), "{error}");
     assert!(error.contains("The MCP server demo has no tool named nope.\n"), "{error}");
     assert!(error.contains("The tool odd of the MCP server demo is left out, because "), "{error}");
     let requests = sandbox.requests();
@@ -115,11 +120,22 @@ fn a_failed_mcp_server_is_named_with_its_last_words() {
     let sandbox = Sandbox::new("mcp-failed", |_, _| text("Hello."));
     sandbox.write(
         "home/mcp.json",
-        r#"{ "mcpServers": { "demo": { "command": "sh", "args": ["-c", "sleep 0.3; echo No token. >&2; exit 3"] } } }"#,
+        r#"{ "mcpServers": {
+            "demo": { "command": "sh", "args": ["-c", "sleep 0.3; echo No token. >&2; exit 3"] },
+            "web": { "url": "localhost:1/mcp?key=secret" }
+        } }"#,
     );
+    // The server of another sai still writes to the log.
+    std::fs::create_dir_all(sandbox.path("home/logs")).unwrap();
+    let log = std::fs::File::create(sandbox.path("home/logs/mcp-demo.log")).unwrap();
+    let mut other =
+        Command::new("sh").args(["-c", "for i in $(seq 100); do echo Other. >&2; sleep 0.02; done"]).stderr(log).spawn().unwrap();
     // It fails after the answer has come.
     let output = sandbox.sai(&["-p", "Hello"]);
+    other.kill().unwrap();
+    other.wait().unwrap();
     assert_eq!((output.status.code(), output.stdout.as_slice()), (Some(0), b"Hello.\n".as_slice()));
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.starts_with("sai: The MCP server demo in ~/mcp.json is not available. It ended at start.\nNo token.\nLog: "), "{error}");
+    assert!(error.contains("The MCP server web in ~/mcp.json is not available. Its url must start with http:// or https://.\n"), "{error}");
 }
