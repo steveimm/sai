@@ -755,10 +755,10 @@ impl App {
         }
         self.focus = Focus::Input;
         if key.code == KeyCode::Esc {
-            let is_used = self.escape() || !self.composer.is_empty() || self.prompts().is_empty();
+            let is_used = self.escape() || !self.composer.is_empty() || !self.agent.session().entries().iter().any(Entry::is_said);
             match again {
                 _ if is_used => {}
-                Some(Twice::Back) => self.open_rewind().unwrap_or_else(|error| self.report(&error)),
+                Some(Twice::Back) => self.open_tree().unwrap_or_else(|error| self.report(&error)),
                 _ => self.pressed = Some((Twice::Back, Instant::now())),
             }
             return;
@@ -1364,7 +1364,7 @@ impl App {
     fn draw_notice(&self, frame: &mut Frame, input: Rect) {
         let notice = match (&self.pressed, &self.notice) {
             (Some((Twice::Quit, _)), _) => hints([("ctrl+c", "again to quit")]),
-            (Some((Twice::Back, _)), _) => hints([("esc", "again to go back to an earlier message")]),
+            (Some((Twice::Back, _)), _) => hints([("esc", "again to go back or to another branch")]),
             (None, Some((notice, _))) => Line::styled(notice.clone(), dim()),
             (None, None) => return,
         };
