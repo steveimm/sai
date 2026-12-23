@@ -57,6 +57,8 @@ pub enum Delta<'a> {
         delay: Duration,
         error: &'a str,
     },
+    /// Comes once for each request that was sent, with zeros when the server reported nothing.
+    Usage(Usage),
 }
 
 #[derive(Debug)]
@@ -103,7 +105,15 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
         .body(request.body().to_string());
     let mut attempt = 0;
     loop {
-        let (error, after) = match stream(&request, &post, cancel, &mut on).await {
+        let mut usage = Usage::default();
+        let mut forward = |delta: Delta| match delta {
+            // Some servers repeat it with every chunk.
+            Delta::Usage(so_far) => usage = so_far,
+            delta => on(delta),
+        };
+        let reply = stream(&request, &post, cancel, &mut forward).await;
+        on(Delta::Usage(usage));
+        let (error, after) = match reply {
             Ok(message) if message.is_empty() && message.stop != Stop::Length && attempt < 2 => {
                 ("The model returned an empty response.".to_string(), None)
             }
@@ -265,7 +275,9 @@ impl Incoming {
         let choice = &chunk["choices"][0];
         let usage = if chunk["usage"].is_object() { &chunk["usage"] } else { &choice["usage"] };
         if usage.is_object() {
-            self.message.usage = Some(parse_usage(usage));
+            let usage = parse_usage(usage);
+            self.message.usage = Some(usage);
+            on(Delta::Usage(usage));
         }
 
         // A server that does not stream sends the whole message at once.

@@ -48,6 +48,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/new`, `/resume` | Start or continue a session. `/clear` does the same as `/new`. |
 | `/rewind` | Go back to an earlier message to change it. Files stay as they are. |
 | `/cd <folder>` | Continue the session in another folder. |
+| `/usage` | Show what fills the context window, and the requests and tokens of this session by model. |
 | `/compact [focus]` | Summarize the conversation to free context. |
 | `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
 | `/pin` | Keep a message in view on the right, in windows of at least 90 columns. **x** in the same list removes it. |

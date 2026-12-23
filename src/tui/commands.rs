@@ -25,6 +25,7 @@ use crate::tui::dialog::{Item, LIST_ROWS, List, Pager, draw_frame, frame_rows, t
 use crate::tui::history;
 use crate::tui::theme::{ALT, ANSWER_KEYS, bold, dim, hint, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
+use crate::tui::usage;
 use crate::{prompt, start};
 
 const PAGER_ROWS: u16 = 24;
@@ -43,7 +44,7 @@ enum Argument {
 }
 
 /// Name, description and argument.
-const COMMANDS: [(&str, &str, Argument); 15] = [
+const COMMANDS: [(&str, &str, Argument); 16] = [
     ("agents", "view subagents", Argument::None),
     ("bg", "view and stop background tasks", Argument::None),
     ("cd", "change the working directory", Argument::Required),
@@ -59,6 +60,7 @@ const COMMANDS: [(&str, &str, Argument); 15] = [
     ("rewind", "go back to an earlier message", Argument::None),
     ("skills", "show skills", Argument::None),
     ("thinking", "choose the thinking level", Argument::Optional),
+    ("usage", "show what fills the context, and the tokens of this session", Argument::None),
 ];
 
 /// Other names of commands, which are not shown.
@@ -160,6 +162,10 @@ impl App {
             }
             "thinking" if argument.is_empty() => return Some(self.open_thinking()),
             "thinking" => return Some(self.set_level(argument)),
+            "usage" => {
+                let pager = Pager::new(usage::lines(&self.agent));
+                self.dialog = Some(Dialog::Text { title: "Usage".into(), pager, list: None, task: None });
+            }
             _ => return None,
         }
         Some(Ok(()))

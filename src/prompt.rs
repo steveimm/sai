@@ -42,10 +42,8 @@ pub fn system(config: &Config, cwd: &Path, subagent: bool) -> String {
         let files = files.iter().map(file).collect::<Vec<_>>().join("\n\n");
         sections.push(format!("# Project instructions\nLater files take precedence.\n\n{files}"));
     }
-    let skills: Vec<Skill> = skills(config, cwd).0.into_iter().filter(|skill| !skill.hidden).collect();
-    if !skills.is_empty() {
-        let line = |skill: &Skill| format!("- {} ({}): {}", skill.name, skill.path.display(), skill.description);
-        let list = skills.iter().map(line).collect::<Vec<_>>().join("\n");
+    let list = skill_list(config, cwd);
+    if !list.is_empty() {
         let intro = "When a task matches a skill, read its file first and follow it. Paths in a skill are relative to its folder, so use absolute paths in tool calls.";
         sections.push(format!("# Skills\n{intro}\n{list}"));
     }
@@ -56,6 +54,18 @@ pub fn system(config: &Config, cwd: &Path, subagent: bool) -> String {
         sections.push(SUBAGENT.into());
     }
     sections.join("\n\n")
+}
+
+/// One line for each skill that the model can use.
+fn skill_list(config: &Config, cwd: &Path) -> String {
+    let line = |skill: &Skill| format!("- {} ({}): {}", skill.name, skill.path.display(), skill.description);
+    skills(config, cwd).0.iter().filter(|skill| !skill.hidden).map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// What the user adds to the system prompt, each with its size in bytes.
+pub fn additions(config: &Config, cwd: &Path) -> Vec<(String, usize)> {
+    let files = context_files(cwd).0.into_iter().map(|(path, text)| (display_path(&path), text.len()));
+    files.chain([("the list of skills".into(), skill_list(config, cwd).len())]).filter(|(_, size)| *size > 0).collect()
 }
 
 /// Reads a file from any editor, without a byte order mark and Windows line ends. Invalid UTF-8 is replaced.

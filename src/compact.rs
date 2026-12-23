@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Event};
-use crate::llm::{self, Delta, Failure, Request};
+use crate::llm::{Delta, Failure, Request};
 use crate::message::{Message, Stop, push_user, to_wire};
 use crate::session::Entry;
 use crate::text::{middle_cut, tokens};
@@ -87,12 +87,12 @@ impl Agent {
     }
 
     async fn summarize(&self, request: Request<'_>, cancel: &CancellationToken) -> Result<crate::message::Assistant, Failure> {
-        llm::complete(request, cancel, |delta| match delta {
+        self.complete(request, cancel, |delta| match delta {
             Delta::Text(text) | Delta::Reasoning(text) => {
                 self.generated.fetch_add(tokens(text.len()), Ordering::Relaxed);
             }
             Delta::Retry { attempt, delay, error } => self.emit(Event::Retry { attempt, delay, error: error.into() }),
-            Delta::Tool { .. } => {}
+            Delta::Tool { .. } | Delta::Usage(_) => {}
         })
         .await
     }

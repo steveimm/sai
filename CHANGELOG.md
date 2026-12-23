@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Subagents that run in the background, with their own transcripts.
 - Background commands, watchers and reminders, and `alt+b` to move a running command to the background.
 - Permission modes yolo, manual and auto, where auto asks a classifier model first, and `--permissions` to set the mode for one run.
+- `/usage` to see what fills the context window, and the requests and tokens of the session by model.
 - Automatic compaction with an optional custom prompt, and `/compact` with a focus.
 - `/rewind` and `esc` twice to go back to an earlier message. Files stay as they are.
 - Sessions that can be continued with `sai -c` and `sai --resume`, and `/cd` to continue in another folder.
