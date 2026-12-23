@@ -15,7 +15,6 @@ use crate::session::Entry;
 use crate::text::{head_str, home, middle_cut, single_line, tokens};
 use crate::tools;
 
-/// Adapted from Qwen Code's auto approval mode, see NOTICE.
 const CLASSIFIER: &str = include_str!("prompts/classifier.md");
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PENDING: usize = 20_000;
@@ -126,10 +125,7 @@ async fn classify(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, V
             "transcript": transcript(agent, call),
             "pending_call": { "tool": call.name, "arguments": pending },
         });
-        let question = format!(
-            "{}\n\nDecide whether pending_call should be ALLOWED or BLOCKED.",
-            serde_json::to_string_pretty(&input).unwrap_or_default()
-        );
+        let question = format!("{}\n\nDecide about pending_call.", serde_json::to_string_pretty(&input).unwrap_or_default());
         ask_model(agent, &model, &question, cancel).await
     };
     let reply = tokio::select! {
@@ -145,9 +141,9 @@ async fn classify(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, V
 
     let verdict: Option<Value> =
         text.find('{').zip(text.rfind('}')).and_then(|(start, end)| serde_json::from_str(text.get(start..=end)?).ok());
-    match verdict.as_ref().and_then(|verdict| verdict["shouldBlock"].as_bool()) {
-        Some(false) => Check::Approved(Some("approved by classifier")),
-        Some(true) => {
+    match verdict.as_ref().and_then(|verdict| verdict["allow"].as_bool()) {
+        Some(true) => Check::Approved(Some("approved by classifier")),
+        Some(false) => {
             let reason = short_reason(verdict.as_ref().and_then(|verdict| verdict["reason"].as_str()).unwrap_or_default());
             let reason = if reason.is_empty() { "it may be unsafe.".into() } else { reason };
             Check::Ask("flagged by classifier, ", Some(format!("Auto mode flagged this call: {reason}")))
@@ -160,8 +156,8 @@ async fn classify(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, V
 async fn ask_model(agent: &Agent, model: &Arc<Model>, question: &str, cancel: &CancellationToken) -> Result<String, Failure> {
     let schema = json!({
         "type": "object",
-        "properties": { "shouldBlock": { "type": "boolean" }, "reason": { "type": "string" } },
-        "required": ["shouldBlock", "reason"],
+        "properties": { "allow": { "type": "boolean" }, "reason": { "type": "string" } },
+        "required": ["allow", "reason"],
         "additionalProperties": false,
     });
     let format = json!({ "type": "json_schema", "json_schema": { "name": "verdict", "strict": true, "schema": schema } });

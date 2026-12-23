@@ -67,7 +67,7 @@ jobs:
         run: |
           archive="sai-${{ matrix.target }}.tar.gz"
           cp target/${{ matrix.target }}/release/sai .
-          tar -czf "$archive" sai README.md CHANGELOG.md LICENSE LICENSE-APACHE NOTICE
+          tar -czf "$archive" sai README.md CHANGELOG.md LICENSE
           if command -v sha256sum; then sha256sum "$archive"; else shasum -a 256 "$archive"; fi | tail -1 > "$archive.sha256"
       - uses: actions/upload-artifact@v7
         with:
