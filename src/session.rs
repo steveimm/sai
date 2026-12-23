@@ -62,7 +62,7 @@ pub enum Entry {
     Cwd {
         cwd: PathBuf,
     },
-    /// The session was left and all its background work has ended.
+    /// No background work from before this can still report. Added when the session is left, or opened again after a crash.
     Closed,
     /// Keeps the position of a line that could not be read.
     #[serde(other)]
