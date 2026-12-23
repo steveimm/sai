@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -210,7 +210,8 @@ impl Session {
 
     pub fn open(path: &Path) -> Result<Self> {
         let file = File::options().read(true).append(true).open(path).with_context(|| format!("Cannot open {}", path.display()))?;
-        if file.try_lock().is_err() {
+        // Some network file systems have no locks, which is no reason to refuse.
+        if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
             bail!("This session is open in another sai process.");
         }
 
