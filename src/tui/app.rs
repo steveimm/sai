@@ -112,7 +112,8 @@ pub struct Shell {
 
 /// Results of work that the app started.
 pub enum Done {
-    Models(Vec<String>),
+    /// The config whose servers were asked for their models, and what failed.
+    Models(Arc<Config>, Vec<String>),
     Servers,
     Pasted(Result<Pasted, &'static str>),
 }
@@ -391,8 +392,8 @@ impl App {
     /// Asks the servers for their models.
     pub fn list_models(&mut self) {
         self.is_listed = false;
-        let (shared, done) = (self.shared.clone(), self.done.clone());
-        tokio::spawn(async move { done.send(Done::Models(start::discover_models(&shared).await)) });
+        let (shared, config, done) = (self.shared.clone(), self.shared.config(), self.done.clone());
+        tokio::spawn(async move { done.send(Done::Models(config, start::discover_models(&shared).await)) });
     }
 
     /// Chooses a model when there is none, once it is certain which one is wanted.
@@ -444,9 +445,11 @@ impl App {
 
     /// Leaves the current session and continues with another one.
     pub fn switch(&mut self, mut session: Session) {
-        // A new session continues with the current model.
-        if let Some(choice) = self.agent.choice().filter(|_| session.last_model().is_none()) {
-            let _ = session.push(Entry::Model { model: choice.model.name(), level: choice.saved_level().into() });
+        // A new session continues with the current model, also while the servers are asked whether they still have it.
+        if session.last_model().is_none()
+            && let Some((model, level)) = self.agent.session().last_model()
+        {
+            let _ = session.push(Entry::Model { model: model.into(), level: level.into() });
         }
         self.end_side();
         self.agent.close();
@@ -578,7 +581,9 @@ impl App {
 
     fn work_done(&mut self, done: Done) {
         match done {
-            Done::Models(failed) => {
+            // The config was loaded again in the meantime. The answer for the new one follows.
+            Done::Models(config, _) if !Arc::ptr_eq(&config, &self.shared.config()) => {}
+            Done::Models(_, failed) => {
                 self.is_listed = true;
                 self.settle();
 
