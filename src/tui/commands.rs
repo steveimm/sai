@@ -154,6 +154,7 @@ impl App {
         };
         let level = start::default_level(&self.shared, &self.shared.state.read().unwrap(), &model);
         self.agent.set_choice(Choice { model, level });
+        self.settled.cancel();
         self.notify(format!("Model: {name}"));
         let name = name.to_string();
         self.save(|state| state.model = Some(name));

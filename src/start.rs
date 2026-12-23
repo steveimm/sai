@@ -87,6 +87,16 @@ pub fn choose(shared: &Shared, asked: Option<&str>, session: &Session) -> Option
     Some(Choice { model, level })
 }
 
+/// Whether `choose` finds the model that is wanted most, also before the servers have listed theirs.
+pub fn is_settled(shared: &Shared, asked: Option<&str>, session: &Session) -> bool {
+    let last = session.last_model().map(|(model, _)| model);
+    let state = shared.state.read().unwrap();
+    match asked.or(last).or(state.model.as_deref()).or(shared.config.model.as_deref()) {
+        Some(name) => shared.find_model(name).is_some(),
+        None => !shared.models.read().unwrap().is_empty(),
+    }
+}
+
 /// The level last used with this model, or the configured one, as far as the model supports it.
 pub fn default_level(shared: &Shared, state: &State, model: &Model) -> String {
     let wanted = state.thinking.get(&model.name()).or(shared.config.thinking.as_ref());
