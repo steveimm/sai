@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, LazyLock};
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
@@ -10,6 +10,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use regex::Regex;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 use crate::text::{plain, resolve};
@@ -117,21 +118,25 @@ impl Draft {
         Self { text: label, elements: vec![Element { range, content: Arc::new(content) }] }
     }
 
+    /// Images belong to the labels in their order, because joined messages repeat numbers.
     /// Images without a label in the text get one at the end.
     fn from_input(input: Input) -> Self {
+        static LABEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[Image \d+\]").unwrap());
         let mut draft = Self::plain(clean(&input.text));
+        let mut at = 0;
         for (number, image) in (1..).zip(input.images) {
-            let label = image_label(number);
-            let start = draft.text.find(&label).unwrap_or_else(|| {
+            let label = LABEL.find_at(&draft.text, at).map(|label| label.range());
+            let range = label.unwrap_or_else(|| {
                 if !draft.text.is_empty() {
                     draft.text.push(' ');
                 }
-                draft.text.push_str(&label);
-                draft.text.len() - label.len()
+                let start = draft.text.len();
+                draft.text.push_str(&image_label(number));
+                start..draft.text.len()
             });
-            draft.elements.push(Element { range: start..start + label.len(), content: Arc::new(Content::Image(image)) });
+            at = range.end;
+            draft.elements.push(Element { range, content: Arc::new(Content::Image(image)) });
         }
-        draft.elements.sort_by_key(|element| element.range.start);
         draft
     }
 
@@ -1120,6 +1125,12 @@ mod tests {
         let input = composer.take();
         assert_eq!(input.text, "look at [Image 1]\n\n[Image 2]![Image 3]");
         assert_eq!(input.images, [image("q"), image("c"), image("b")]);
+
+        let joined = Input { text: "one [Image 1] two [Image 1]".into(), images: vec![image("a"), image("b")] };
+        composer.prepend(joined);
+        let input = composer.take();
+        assert_eq!(input.text, "one [Image 1] two [Image 2]");
+        assert_eq!(input.images, [image("a"), image("b")]);
     }
 
     #[test]
