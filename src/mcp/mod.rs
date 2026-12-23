@@ -531,7 +531,7 @@ impl Connection {
         match (&settings.command, &settings.url) {
             (Some(command), _) => {
                 let log = sai_dir().join("logs").join(format!("mcp-{}.log", name.replace('/', "_")));
-                let (errors, printed) = new_log(&log)?;
+                let (errors, printed) = new_log(&log).with_context(|| format!("Cannot write the log {}", log.display()))?;
                 let pipes = Pipes::spawn(command, settings, folder, errors)?;
                 let closed = pipes.closed.clone();
                 let connection = Self { transport: Transport::Stdio(pipes), next_id: AtomicU64::new(1) };
@@ -554,7 +554,8 @@ impl Connection {
     pub async fn http(url: &str, headers: &BTreeMap<String, String>) -> Result<Self> {
         let mut map = HeaderMap::new();
         for (name, value) in headers {
-            map.insert(name.parse::<HeaderName>()?, value.parse::<HeaderValue>()?);
+            let context = || format!("The header {name} is not valid");
+            map.insert(name.parse::<HeaderName>().with_context(context)?, value.parse::<HeaderValue>().with_context(context)?);
         }
         let transport =
             Transport::Http(Http { url: url.into(), headers: map, session: Mutex::default(), closed: CancellationToken::new() });

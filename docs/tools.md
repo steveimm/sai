@@ -4,7 +4,7 @@ What the model can do, with its limits: files, search, commands, web, subagents 
 
 | Tool | Action |
 | --- | --- |
-| `read` | Reads a text file, an image or the entries of a folder. Up to 2000 lines or 50 KB at once. Images need a model with `images = true`, see [models.md](models.md). |
+| `read` | Reads a text file, an image or the entries of a folder. Up to 2000 lines, 50 KB or 500 entries at once. Images need a model with `images = true`, see [models.md](models.md). |
 | `grep` | Searches file contents with ripgrep. |
 | `find` | Finds files by name. |
 | `bash` | Runs a command and waits for it. |

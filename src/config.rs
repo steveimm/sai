@@ -255,6 +255,11 @@ impl Model {
     pub fn label(&self) -> &str {
         self.config.name.as_deref().unwrap_or(&self.config.id)
     }
+
+    /// Whether this is its ID or label, which other models can have too.
+    pub fn is_named(&self, name: &str) -> bool {
+        self.config.id == name || self.label() == name
+    }
 }
 
 impl Config {
