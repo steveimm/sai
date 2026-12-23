@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Change, Context, Output, tool};
+use super::{Change, Context, Output, regular_file, tool};
 use crate::text::resolve;
 use crate::tui::diff::diff;
 
@@ -66,6 +66,7 @@ fn repair(mut args: Value) -> Value {
 pub(super) fn plan(args: Value, cwd: &Path) -> Result<Change> {
     let args: Args = super::parse("edit", repair(args))?;
     let path = resolve(&args.path, cwd);
+    regular_file(&path, &args.path)?;
     let original = fs::read_to_string(&path).with_context(|| format!("Cannot read {}", args.path))?;
     let content = apply(&original, &args.edits, &args.path)?;
     Ok(Change { diff: diff(&original, &content, 3), name: args.path, path, content, is_new: false })

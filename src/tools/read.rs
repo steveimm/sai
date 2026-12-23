@@ -7,7 +7,7 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Context, MAX_BYTES, MAX_LINES, Output, lenient, tool};
+use super::{Context, MAX_BYTES, MAX_LINES, Output, lenient, regular_file, tool};
 use crate::message::Part;
 use crate::text::resolve;
 
@@ -56,11 +56,8 @@ pub fn run(args: Value, context: &Context) -> Result<Output> {
     if path.is_dir() {
         return list(&path);
     }
+    regular_file(&path, &args.path)?;
     let mut file = File::open(&path).with_context(|| format!("Cannot read {}", args.path))?;
-    // Reading a pipe or a device could wait forever.
-    if !file.metadata()?.is_file() {
-        bail!("{} is not a regular file.", args.path);
-    }
     let mut head = Vec::new();
     file.by_ref().take(HEAD_BYTES).read_to_end(&mut head)?;
     if let Some(mime) = image_mime(&head) {
@@ -75,7 +72,11 @@ pub fn run(args: Value, context: &Context) -> Result<Output> {
     let mut reader = BufReader::new(Cursor::new(head).chain(file));
     let (mut kept, mut bytes, mut total, mut line): (Vec<String>, usize, usize, Vec<u8>) = Default::default();
     let mut full = false;
-    while reader.read_until(b'\n', &mut line)? > 0 {
+    // A line that is too long to show is skipped without loading all of it.
+    while reader.by_ref().take(MAX_BYTES as u64 + 1).read_until(b'\n', &mut line)? > 0 {
+        if !line.ends_with(b"\n") {
+            reader.skip_until(b'\n')?;
+        }
         if total >= start && !full {
             let text = String::from_utf8_lossy(&line);
             let text = text.trim_end_matches(['\n', '\r']);
