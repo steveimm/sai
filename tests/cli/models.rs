@@ -151,6 +151,13 @@ fn what_comes_with_a_call_goes_back_to_the_same_model() {
     assert_eq!([returned(1), returned(2), returned(3)], [&extra, &extra, &Value::Null]);
 }
 
+#[test]
+fn the_extra_body_replaces_what_sai_sends() {
+    let sandbox = Sandbox::new("extra-body", |_, _| text("Hello."));
+    sandbox.configure("effort = [\"low\", \"high\"], extra_body = { reasoning_effort = \"medium\", stream_options = {} }");
+    sandbox.answer(&["-p", "Hello"]);
+    let request = &sandbox.requests()[0];
+    assert_eq!([&request["reasoning_effort"], &request["stream_options"]], [&json!("medium"), &json!({})]);
 }
 
 #[test]

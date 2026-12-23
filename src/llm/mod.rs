@@ -203,7 +203,7 @@ impl Request<'_> {
             }
         }
         if let (false, Some(effort)) = (placed, effort) {
-            body.insert("reasoning_effort".into(), effort);
+            body.entry("reasoning_effort").or_insert(effort);
         }
         Value::Object(body)
     }
