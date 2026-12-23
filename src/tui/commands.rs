@@ -672,22 +672,21 @@ impl App {
         self.shared.mcp.servers().into_iter().map(item).collect()
     }
 
-    /// Where a server comes from, then its error or its tools. Those that the model does not get are dim.
+    /// Where a server comes from, then its error, its tools or its state. Tools that the model does not get are dim.
     fn server_details(&self, name: &str) -> Vec<Line<'static>> {
         let Some(server) = self.shared.mcp.servers().into_iter().find(|server| server.name == name) else { return Vec::new() };
-        let mut lines = field("Status", &server_state(&server).1);
-        lines.extend(field("File", &display_path(&server.file)));
+        let mut lines = field("File", &display_path(&server.file));
         lines.push(Line::default());
-        if let mcp::Status::Failed(error) = server.status {
-            lines.extend(text_lines(&error));
-            return lines;
-        }
         let tool = |tool: &std::sync::Arc<mcp::Tool>| {
             let style = if tool.definition.is_some() { bold() } else { dim() };
             let description = single_line(tool.description.trim().lines().next().unwrap_or_default());
             Line::from(vec![Span::styled(single_line(&tool.name), style), Span::styled(format!(" {description}"), dim())])
         };
-        lines.extend(server.tools.iter().map(tool));
+        match &server.status {
+            mcp::Status::Failed(error) => lines.extend(text_lines(error)),
+            _ if server.tools.is_empty() => lines.push(Line::raw(server_state(&server).1)),
+            _ => lines.extend(server.tools.iter().map(tool)),
+        }
         lines
     }
 
