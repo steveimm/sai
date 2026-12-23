@@ -239,9 +239,25 @@ impl Mcp {
 
     pub async fn call(&self, name: &str, args: Value, cancel: &CancellationToken) -> Result<Output> {
         let (server, tool) = self.find(name).with_context(|| format!("There is no tool named {name}."))?;
-        let connection = cancel.run_until_cancelled(server.connected()).await.context(INTERRUPTED)??;
         let params = json!({ "name": tool.name, "arguments": args });
-        Ok(to_output(&connection.request("tools/call", params, CALL_TIMEOUT, cancel).await?))
+        Ok(to_output(&call_tool(|| server.connected(), params, CALL_TIMEOUT, cancel).await?))
+    }
+}
+
+/// Calls a tool on the connection that `connected` gives. Calls it again on a new one when the server has dropped the session.
+pub async fn call_tool<F: Future<Output = Result<Arc<Connection>>>>(
+    connected: impl Fn() -> F,
+    params: Value,
+    limit: Duration,
+    cancel: &CancellationToken,
+) -> Result<Value> {
+    let attempt = || async {
+        let connection = cancel.run_until_cancelled(connected()).await.context(INTERRUPTED)??;
+        connection.request("tools/call", params.clone(), limit, cancel).await
+    };
+    match attempt().await {
+        Err(error) if error.is::<SessionExpired>() => attempt().await,
+        result => result,
     }
 }
 
@@ -488,6 +504,8 @@ struct Http {
     headers: HeaderMap,
     /// Session ID and protocol version from the handshake.
     session: Mutex<HeaderMap>,
+    /// Cancelled when the server has dropped the session.
+    closed: CancellationToken,
 }
 
 impl Connection {
@@ -513,17 +531,19 @@ impl Connection {
         for (name, value) in headers {
             map.insert(name.parse::<HeaderName>()?, value.parse::<HeaderValue>()?);
         }
-        let transport = Transport::Http(Http { url: url.into(), headers: map, session: Mutex::default() });
+        let transport =
+            Transport::Http(Http { url: url.into(), headers: map, session: Mutex::default(), closed: CancellationToken::new() });
         let connection = Self { transport, next_id: AtomicU64::new(1) };
         connection.initialize().await?;
         Ok(connection)
     }
 
-    fn is_open(&self) -> bool {
-        match &self.transport {
-            Transport::Stdio(pipes) => !pipes.closed.is_cancelled(),
-            Transport::Http(_) => true,
-        }
+    pub fn is_open(&self) -> bool {
+        let closed = match &self.transport {
+            Transport::Stdio(pipes) => &pipes.closed,
+            Transport::Http(http) => &http.closed,
+        };
+        !closed.is_cancelled()
     }
 
     async fn initialize(&self) -> Result<()> {
@@ -556,20 +576,10 @@ impl Connection {
         }
     }
 
-    pub async fn request(&self, method: &str, params: Value, limit: Duration, cancel: &CancellationToken) -> Result<Value> {
+    async fn request(&self, method: &str, params: Value, limit: Duration, cancel: &CancellationToken) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let exchange = async {
-            match self.exchange(id, method, &params).await {
-                // The server has dropped the session, so start a new one.
-                Err(error) if error.is::<SessionExpired>() => {
-                    Box::pin(self.initialize()).await?;
-                    self.exchange(id, method, &params).await
-                }
-                result => result,
-            }
-        };
         let reason = tokio::select! {
-            result = exchange => return result,
+            result = self.exchange(id, method, &params) => return result,
             _ = tokio::time::sleep(limit) => "The MCP server did not answer in time.",
             _ = cancel.cancelled() => INTERRUPTED,
         };
@@ -708,7 +718,7 @@ impl Http {
         let response = request.send().await.map_err(|error| anyhow!(describe(&error)))?;
         let status = response.status().as_u16();
         if status == 404 && has_session {
-            self.session.lock().unwrap().clear();
+            self.closed.cancel();
             bail!(SessionExpired);
         }
         if !response.status().is_success() {
@@ -746,6 +756,10 @@ impl Http {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicU32};
+
+    use tokio::io::AsyncReadExt;
+
     use super::*;
 
     fn definition(name: &str, url: &str) -> Definition {
@@ -815,5 +829,82 @@ mod tests {
         let interrupted = CancellationToken::new();
         interrupted.cancel();
         mcp.ready(&[], &interrupted).await;
+    }
+
+    /// Serves MCP over HTTP. `reply` turns the method, the message and its session ID into a whole response.
+    async fn serve(reply: impl Fn(&str, &Value, u32) -> String + Send + Sync + 'static) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut stream = BufReader::new(stream);
+                let (mut line, mut length, mut session) = (String::new(), 0, 0);
+                while stream.read_line(&mut line).await.unwrap() > 2 {
+                    match line.trim().split_once(": ") {
+                        Some(("content-length", value)) => length = value.parse().unwrap(),
+                        Some(("mcp-session-id", value)) => session = value.parse().unwrap(),
+                        _ => {}
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; length];
+                stream.read_exact(&mut body).await.unwrap();
+                let message: Value = serde_json::from_slice(&body).unwrap();
+                stream.write_all(reply(message["method"].as_str().unwrap(), &message, session).as_bytes()).await.unwrap();
+            }
+        });
+        url
+    }
+
+    fn response(status: u16, session: u32, body: &str) -> String {
+        let length = body.len();
+        format!("HTTP/1.1 {status} x\r\nmcp-session-id: {session}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}")
+    }
+
+    #[tokio::test]
+    async fn a_dropped_session_is_replaced_once_and_also_after_a_failed_try() {
+        #[derive(Default)]
+        struct Sessions {
+            started: AtomicU32,
+            /// Sessions up to this one are gone.
+            dropped: AtomicU32,
+            is_down: AtomicBool,
+        }
+        let sessions = Arc::new(Sessions::default());
+        let state = sessions.clone();
+        let url = serve(move |method, message, session| {
+            let result = match method {
+                "initialize" if state.is_down.load(Ordering::Relaxed) => return response(503, 0, "starting"),
+                "initialize" => {
+                    let session = state.started.fetch_add(1, Ordering::Relaxed) + 1;
+                    return response(200, session, &json!({ "id": message["id"], "result": {} }).to_string());
+                }
+                _ if session == 0 => return response(400, 0, "a session is needed"),
+                _ if session <= state.dropped.load(Ordering::Relaxed) => return response(404, 0, ""),
+                "tools/list" => json!({ "tools": [{ "name": "add" }] }),
+                _ => json!({ "content": [{ "type": "text", "text": "added" }] }),
+            };
+            response(200, session, &json!({ "id": message["id"], "result": result }).to_string())
+        })
+        .await;
+
+        let mcp = Mcp::default();
+        mcp.replace(vec![definition("notes", &url)], Path::new("/"), false);
+        mcp.settled().await;
+        let cancel = CancellationToken::new();
+        let call = async || mcp.call("mcp__notes__add", json!({}), &cancel).await.map(|output| output.content);
+        let added = vec![Part::text("added")];
+
+        sessions.dropped.store(1, Ordering::Relaxed);
+        let (first, second) = tokio::join!(call(), call());
+        assert_eq!((first.unwrap(), second.unwrap()), (added.clone(), added.clone()));
+        assert_eq!(sessions.started.load(Ordering::Relaxed), 2);
+
+        sessions.dropped.store(2, Ordering::Relaxed);
+        sessions.is_down.store(true, Ordering::Relaxed);
+        assert!(format!("{:#}", call().await.unwrap_err()).contains("HTTP 503: starting"));
+        assert!(mcp.list()[0].has_failed());
+        sessions.is_down.store(false, Ordering::Relaxed);
+        assert_eq!(call().await.unwrap(), added);
     }
 }
