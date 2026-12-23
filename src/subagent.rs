@@ -182,27 +182,26 @@ fn start_queued(parent: &Arc<Agent>) {
 }
 
 fn finish(parent: &Arc<Agent>, child: &Arc<Subagent>, outcome: Outcome) {
-    let status = {
-        let mut state = child.state.lock().unwrap();
-        state.status = match &outcome {
-            _ if state.stopped => Status::Stopped,
-            Outcome::Done if child.agent.final_answer().is_some() => Status::Completed,
-            Outcome::Done | Outcome::Cut => Status::Incomplete,
-            Outcome::Rejected => Status::Rejected,
-            Outcome::Interrupted => Status::Stopped,
-            Outcome::Failed(_) => Status::Failed,
-        };
-        state.duration = Some(state.started.map_or(Duration::ZERO, |started| started.elapsed()));
-        state.status
+    let progress = child.progress();
+    let status = match &outcome {
+        _ if progress.stopped => Status::Stopped,
+        Outcome::Done if child.agent.final_answer().is_some() => Status::Completed,
+        Outcome::Done | Outcome::Cut => Status::Incomplete,
+        Outcome::Rejected => Status::Rejected,
+        Outcome::Interrupted => Status::Stopped,
+        Outcome::Failed(_) => Status::Failed,
     };
+    let duration = progress.elapsed();
     let result = SubagentResult {
         id: child.id().into(),
         title: child.title.clone(),
         status,
-        duration_ms: millis(child.progress().elapsed()),
+        duration_ms: millis(duration),
         answer: answer(&child.agent, status, &outcome),
     };
+    // The result comes first, so that a subagent that is no longer active always has one.
     parent.subagents.inner().results.push(result);
+    *child.state.lock().unwrap() = Progress { status, duration: Some(duration), ..progress };
     start_queued(parent);
     parent.wake();
     parent.emit(Event::Changed);

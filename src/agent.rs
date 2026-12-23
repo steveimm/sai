@@ -51,6 +51,8 @@ pub enum Event {
     RunEnded {
         outcome: Outcome,
     },
+    /// Nothing is left to do, and no subagent is running that could change this.
+    Idle,
     /// A new transcript entry with its index.
     Entry(usize, Entry),
     Text(String),
@@ -433,6 +435,10 @@ impl Agent {
             } else if self.has_work() {
                 self.run().await;
             } else {
+                // The order matters: a subagent leaves its result before it stops being active.
+                if self.subagents.active().is_empty() && !self.has_work() {
+                    self.emit(Event::Idle);
+                }
                 tokio::select! {
                     _ = self.wake.notified() => {}
                     _ = background.changed() => {}
