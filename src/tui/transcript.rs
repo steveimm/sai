@@ -384,7 +384,7 @@ impl Transcript {
         match self.top {
             Some(top) if top.block >= end => self.top = Some(Position { block: top.block - end + new_end, ..top }),
             // A place at the end stays as it is, because the same text can arrive again, as in a retry.
-            Some(top) if top.block >= start && kept < old_kinds.len() && start < self.blocks.len() => {
+            Some(top) if top.block >= start + kept && start < self.blocks.len() => {
                 let row = reading.and_then(|(kind, place)| self.row_at(&self.of_kind(start..new_end, kind), place));
                 self.top = Some(row.unwrap_or(Position { block: new_end, row: 0 }));
             }
@@ -1554,7 +1554,8 @@ mod tests {
             assert_eq!(draw(&mut transcript, 6)[..2], after[..2]);
             [before, after].map(|rows| rows[..2].join("|"))
         };
-        // In the first text, at the closed thought below it, in the second text, and in the command.
+        // At the first thought, in the first text, at the closed thought below it, in the second text, and in the command.
+        assert_eq!(first_rows(2), ["• Thought · 0 tokens|", "• Thought · 2 tokens|"]);
         assert_eq!(first_rows(5), ["|  Text."; 2]);
         assert_eq!(first_rows(8), ["• Thought · 0 tokens|", "|  Paragraph 0"]);
         assert_eq!(first_rows(20), ["  Paragraph 5|"; 2]);
