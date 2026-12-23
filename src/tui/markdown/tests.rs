@@ -73,6 +73,23 @@ fn wide_tables_shrink_and_narrow_ones_become_lists() {
         ["id  text", "────────────────────────", " 7  some words that need", "    more than one row", "12  short"]
     );
     assert_eq!(text(&render("| name | text |\n|---|---|\n| a | b |", 8)), ["name: a", "text: b"]);
+    assert_eq!(text(&render("|  | text |\n|---|---|\n| name | a |\n|  | b |", 8)), ["name", "text: a", "", "text: b"]);
+}
+
+#[test]
+fn table_columns_are_as_wide_as_their_text() {
+    // The parser splits an emoji at `*` and at each entity. Some pairs of Arabic letters count as one column, but are drawn in two.
+    for (cell, width) in [("*\u{fe0f}\u{20e3}", 2), ("&#x26a0;&#xfe0f;", 2), ("\u{627}\u{644}\u{627}\u{633}\u{645}", 5)] {
+        for alignment in [":--", ":-:", "--:"] {
+            let rows = render(&format!("| {cell} | b |\n|{alignment}|---|\n| x | y |"), 40);
+            let column = |text: &str| crate::tui::row::width(text.split(['b', 'y']).next().unwrap_or_default());
+            assert_eq!(
+                text(&rows).iter().map(|row| column(row)).collect::<Vec<_>>(),
+                [width + 2, width + 3, width + 2],
+                "{cell} {alignment}"
+            );
+        }
+    }
 }
 
 #[test]

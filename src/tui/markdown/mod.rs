@@ -5,7 +5,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::highlight::Highlighter;
-use super::row::{Join, Row, width, wrap};
+use super::row::{Join, Row, push_text, width, wrap};
 use super::theme::{accent, bold, dim, theme};
 use crate::text::plain;
 
@@ -293,7 +293,7 @@ impl<'a> Document<'a> {
                 label.push_str(&text);
             }
             if let Some(line) = lines.last_mut() {
-                line.spans.push(Span::styled(plain(&text), style));
+                push_text(&mut line.spans, &plain(&text), style);
             }
         }
         lines

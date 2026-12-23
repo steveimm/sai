@@ -63,8 +63,13 @@ impl Row {
     }
 }
 
+/// The columns that a text takes when it is drawn, which is one character after the other.
 pub fn width(text: &str) -> usize {
-    text.width()
+    text.graphemes(true).map(UnicodeWidthStr::width).sum()
+}
+
+pub fn line_width(line: &Line<'_>) -> usize {
+    line.spans.iter().map(|span| width(&span.content)).sum()
 }
 
 pub(super) struct Glyph<'a> {
@@ -85,12 +90,17 @@ fn glyphs<'a>(line: &'a Line<'_>) -> Vec<Glyph<'a>> {
 pub(super) fn collect(glyphs: &[Glyph]) -> Vec<Span<'static>> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     for glyph in glyphs {
-        match spans.last_mut() {
-            Some(last) if last.style == glyph.style => last.content.to_mut().push_str(glyph.text),
-            _ => spans.push(Span::styled(glyph.text.to_string(), glyph.style)),
-        }
+        push_text(&mut spans, glyph.text, glyph.style);
     }
     spans
+}
+
+/// Adds text to the last span when the style is the same. A character that is split over two spans has the wrong width.
+pub(super) fn push_text(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {
+    match spans.last_mut() {
+        Some(last) if last.style == style => last.content.to_mut().push_str(text),
+        _ => spans.push(Span::styled(text.to_string(), style)),
+    }
 }
 
 /// Wraps styled text at spaces, and inside words that do not fit a row of their own.
