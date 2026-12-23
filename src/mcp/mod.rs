@@ -324,7 +324,7 @@ impl Server {
 
     /// Whether the name looks like that of one of its tools.
     fn may_have(&self, name: &str) -> bool {
-        name.starts_with(&tool_prefix(&self.definition.label()))
+        name.starts_with(head_str(&full_name(&self.definition.label(), ""), MAX_HEAD))
     }
 
     fn has_failed(&self) -> bool {
@@ -416,9 +416,11 @@ impl Server {
             if described.iter().any(|other| other.exposed() == Some(&exposed)) {
                 exposed = with_hash(&exposed, name);
             }
+            // The model would not know whose tool it is when the name does not show it.
+            let origin = if exposed.contains(&server) { String::new() } else { format!("\n\nMCP server: {server}") };
             let definition = json!({
                 "type": "function",
-                "function": { "name": exposed, "description": description, "parameters": schema },
+                "function": { "name": exposed, "description": format!("{description}{origin}"), "parameters": schema },
             });
             let definition = (is_wanted && is_accepted).then_some(definition);
             let is_read_only = tool["annotations"]["readOnlyHint"] == true;
@@ -429,28 +431,28 @@ impl Server {
     }
 }
 
-/// `mcp__server__tool` with only the characters that model servers accept.
+/// `mcp__server__tool` with only the characters that model servers accept. No two servers give the same names.
 fn full_name(server: &str, tool: &str) -> String {
-    let clean = |c: char| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' };
-    format!("mcp__{server}__{tool}").chars().map(clean).collect()
-}
-
-/// What the names of all tools of a server start with.
-fn tool_prefix(server: &str) -> String {
-    head_str(&full_name(server, ""), MAX_HEAD).into()
+    let clean = |name: &str| name.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "_");
+    let mut name = clean(server);
+    // The first `__` has to be the end of this part.
+    if name != server || name.contains("__") || name.ends_with('_') {
+        name = with_hash(&name, server);
+    }
+    format!("mcp__{name}__{}", clean(tool))
 }
 
 /// The full name, shortened to the length that model servers accept.
 fn exposed_name(server: &str, tool: &str) -> String {
     let name = full_name(server, tool);
-    if name.len() <= MAX_NAME { name } else { with_hash(&name, tool) }
+    if name.len() <= MAX_NAME { name } else { with_hash(&name, &format!("{server} {tool}")) }
 }
 
 fn is_plain_name(name: &str) -> bool {
     (1..=MAX_NAME).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
-/// Keeps shortened names apart.
+/// Keeps shortened and changed names apart.
 fn with_hash(name: &str, original: &str) -> String {
     let hash = hash(NO_HASH, original.as_bytes());
     format!("{}_{:08x}", head_str(name, MAX_HEAD), hash as u32)
@@ -823,6 +825,28 @@ mod tests {
         assert_eq!(load(&mcp), (["add", "find", "list"].map(|name| format!("mcp__notes__{name}")).into(), vec![]));
     }
 
+    #[test]
+    fn two_servers_never_give_a_tool_the_same_name() {
+        assert_eq!(exposed_name("my_notes", "add"), "mcp__my_notes__add");
+        let [first, second] = ["1", "2"].map(|end| format!("a-server-with-a-name-that-leaves-no-room-for-that-of-a-tool-{end}"));
+        for (one, other) in [
+            (("메모", "add"), ("일정", "add")),
+            (("my.notes", "add"), ("my_notes", "add")),
+            (("docs", "wiki__search"), ("docs__wiki", "search")),
+            (("docs", "_search"), ("docs_", "search")),
+            ((first.as_str(), "add"), (second.as_str(), "add")),
+        ] {
+            assert_ne!(exposed_name(one.0, one.1), exposed_name(other.0, other.1));
+        }
+
+        // The model still knows whose tool it is.
+        let told = |name: &str| {
+            let tools = Server::new(definition(name, ""), Path::new("/")).describe(vec![json!({ "name": "add", "description": "Adds." })]);
+            tools[0].definition.as_ref().unwrap()["function"]["description"].as_str().unwrap().to_string()
+        };
+        assert_eq!((told("메모"), told("notes")), ("Adds.\n\nMCP server: 메모".into(), "Adds.".into()));
+    }
+
     #[tokio::test]
     async fn a_request_waits_only_for_servers_of_declared_tools() {
         // Accepts connections and never answers.
@@ -838,7 +862,7 @@ mod tests {
             tokio::time::timeout(Duration::from_millis(50), mcp.ready(&loaded, &cancel)).await.is_err()
         };
         assert!(!waits(&mcp, "mcp__other__add").await);
-        assert!(waits(&mcp, "mcp__my_notes__add").await);
+        assert!(waits(&mcp, &exposed_name("my.notes", "add")).await);
         assert!(waits(&mcp, &exposed_name(long, "add")).await);
 
         servers[0].settings.as_mut().unwrap().exposure = files::Exposure::Direct;

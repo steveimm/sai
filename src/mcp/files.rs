@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -6,7 +6,6 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::config::{agent_paths, own_folders};
-use crate::mcp::tool_prefix;
 use crate::text::{display_path, read_text, single_line};
 
 const FILE: &str = "mcp.json";
@@ -106,20 +105,7 @@ fn collect(files: Vec<PathBuf>) -> Vec<Definition> {
             Err(error) => damaged.push(define(None, Err(error))),
         }
     }
-    let mut servers: Vec<Definition> = servers.into_values().collect();
-    refuse_equal_names(&mut servers);
-    servers.into_iter().chain(damaged).collect()
-}
-
-/// Characters that names of tools cannot have become `_`. So two servers can give the same names, and a call would reach the wrong one.
-fn refuse_equal_names(servers: &mut [Definition]) {
-    let mut names: HashMap<String, String> = HashMap::new();
-    for server in servers.iter_mut().filter(|server| server.settings.as_ref().is_ok_and(|settings| !settings.disabled)) {
-        let name = server.label();
-        if let Some(other) = names.insert(tool_prefix(&name), name) {
-            server.settings = Err(format!("Its tools would have the same names as those of the server {other}. Rename one of the two."));
-        }
-    }
+    servers.into_values().chain(damaged).collect()
 }
 
 fn entries(file: &Path) -> Result<Map<String, Value>> {
@@ -197,20 +183,5 @@ mod tests {
             let error = found[index].settings.as_ref().unwrap_err();
             assert!(error.contains(reason), "{error}");
         }
-    }
-
-    #[test]
-    fn a_server_whose_tools_would_have_the_names_of_another_one_is_refused() {
-        let server = |name: &str, disabled: bool| Definition {
-            name: Some(name.into()),
-            file: PathBuf::new(),
-            project: None,
-            settings: Ok(Settings { disabled, ..Settings::default() }),
-        };
-        let mut servers =
-            [("off.", true), ("off_", false), ("메모", false), ("일정", false)].map(|(name, disabled)| server(name, disabled));
-        refuse_equal_names(&mut servers);
-        assert!(servers[..3].iter().all(|server| server.settings.is_ok()));
-        assert!(servers[3].settings.as_ref().unwrap_err().contains("those of the server 메모."));
     }
 }
