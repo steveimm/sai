@@ -35,8 +35,9 @@ fn append(rows: &mut Vec<Row>, block: Vec<Row>, spaced: bool) {
     rows.extend(block);
 }
 
+/// Wraps lines of text. An empty heading or link leaves an empty line, which gets no row.
 fn flow(lines: &[Line<'static>], max_width: usize) -> Vec<Row> {
-    lines.iter().flat_map(|line| wrap(line, max_width, &[], &[])).collect()
+    lines.iter().filter(|line| line.width() > 0).flat_map(|line| wrap(line, max_width, &[], &[])).collect()
 }
 
 fn room(max_width: usize, decoration: usize) -> Option<usize> {
@@ -105,14 +106,11 @@ impl<'a> Document<'a> {
             }
             Event::Start(Tag::Heading { level, .. }) => {
                 let style = match level {
-                    HeadingLevel::H1 => bold().add_modifier(Modifier::UNDERLINED),
-                    HeadingLevel::H2 => bold(),
-                    HeadingLevel::H3 => bold().add_modifier(Modifier::ITALIC),
-                    _ => Style::new().add_modifier(Modifier::ITALIC),
+                    HeadingLevel::H1 => bold().add_modifier(Modifier::ITALIC | Modifier::UNDERLINED),
+                    _ => bold(),
                 };
-                let mut lines = self.inline(style);
+                let lines = self.inline(style);
                 self.next += 1;
-                lines[0].spans.insert(0, Span::styled(format!("{} ", "#".repeat(level as usize)), style));
                 flow(&lines, max_width)
             }
             Event::Start(Tag::BlockQuote(_)) => match room(max_width, 2) {

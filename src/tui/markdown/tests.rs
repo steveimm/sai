@@ -76,6 +76,16 @@ fn wide_tables_shrink_and_narrow_ones_become_lists() {
 }
 
 #[test]
+fn headings_are_shown_without_number_signs() {
+    let rows = render("# One `two`\n#\n### [three](http://a.b) four five\n- #\n", 16);
+    assert_eq!(text(&rows), ["One two", "", "three", "(http://a.b)", "four five", "", "•"]);
+    let modifiers = |row: usize| rows[row].line.spans.iter().map(|span| span.style.add_modifier).collect::<Vec<_>>();
+    assert_eq!(modifiers(0), [Modifier::BOLD | Modifier::ITALIC | Modifier::UNDERLINED; 2]);
+    assert_eq!(modifiers(4), [Modifier::BOLD]);
+    assert!(render("#", 16).is_empty());
+}
+
+#[test]
 fn unfinished_markers_are_never_shown() {
     let shown = |source: &str| {
         let mut stream = Stream::new();
