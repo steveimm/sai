@@ -374,7 +374,7 @@ impl App {
         self.notice = Some((text.into(), Instant::now()));
     }
 
-    fn warn(&mut self, text: String) {
+    pub fn warn(&mut self, text: String) {
         self.main().push(Cell::Problem { text, severe: false });
     }
 
