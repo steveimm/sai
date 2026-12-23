@@ -139,6 +139,8 @@ This applies to the interface, prompts, documentation, comments and commit messa
 
 - Plain, short and neutral. No emoji, no em dash, no semicolon inside a sentence, no jargon, no hype.
 - Say what something does. Do not advertise it and do not describe the obvious.
+- README, changelog and guides have only what a reader acts on. Leave out how a requirement was met, reassurances, reasons for a design and side facts.
+  This file is the place for such details.
 - Put each sentence on its own line in Markdown files. Break a line only at the end of a sentence or after a comma.
 
 ### Code
