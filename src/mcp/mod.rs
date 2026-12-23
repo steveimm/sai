@@ -745,7 +745,7 @@ impl Http {
         let response = self.post(message).await?;
         let kind = header(&response, "content-type").unwrap_or_default();
         if !kind.starts_with("text/event-stream") {
-            return response.json().await.context("The server sent an unreadable reply");
+            return response.json().await.map_err(|error| anyhow!("The server sent an unreadable reply: {}", describe(&error)));
         }
 
         let mut lines = EventLines::default();
@@ -916,6 +916,16 @@ mod tests {
         assert!(mcp.list()[0].has_failed());
         sessions.is_down.store(false, Ordering::Relaxed);
         assert_eq!(call().await.unwrap(), added);
+    }
+
+    #[tokio::test]
+    async fn errors_do_not_show_the_key_in_an_address() {
+        for reply in [String::new(), response(200, 1, "no JSON")] {
+            let url = serve(move |_, _, _| reply.clone()).await;
+            let error = Connection::http(&format!("{url}/mcp?key=secret"), &BTreeMap::new()).await.err().unwrap();
+            let error = format!("{error:#}");
+            assert!(error.contains(&url) && !error.contains("secret"), "{error}");
+        }
     }
 
     #[test]

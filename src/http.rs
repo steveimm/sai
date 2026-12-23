@@ -24,19 +24,23 @@ pub fn header<'a>(response: &'a reqwest::Response, name: &str) -> Option<&'a str
 }
 
 /// The error with its causes, because reqwest's own text leaves out why a connection failed.
+/// Names only the server, because the rest of an address can have a key.
 pub fn describe(error: &reqwest::Error) -> String {
     let causes: Vec<&dyn Error> = std::iter::successors(error.source(), |&cause| cause.source()).collect();
     let server = error.url().map(|url| url.origin().ascii_serialization());
     if let Some(server) = server.as_ref().filter(|_| error.is_timeout()) {
         return format!("{server} did not answer in time.");
     }
-    if let Some((server, cause)) = server.zip(causes.last()).filter(|_| error.is_connect()) {
+    if let Some((server, cause)) = server.as_ref().zip(causes.last()).filter(|_| error.is_connect()) {
         let is_refused = cause.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == io::ErrorKind::ConnectionRefused);
         let question = if is_refused { " Is the server running?" } else { "" };
         return format!("Cannot connect to {server}: {cause}.{question}");
     }
 
     let mut text = error.to_string();
+    if let Some((url, server)) = error.url().zip(server) {
+        text = text.replace(url.as_str(), &server);
+    }
     for cause in causes.iter().map(|cause| cause.to_string()) {
         if !text.contains(&cause) {
             text = format!("{text}: {cause}");
