@@ -746,6 +746,7 @@ impl App {
             ("esc", "interrupt, or close"),
             ("esc esc", "go back to an earlier message"),
             ("ctrl+c", "clear the input, twice to quit"),
+            ("ctrl+d", "close the panel on the right, or quit"),
             ("tab", "switch queued messages between steering and follow-up"),
             (send.as_str(), "interrupt and send queued messages now"),
             (edit.as_str(), "edit queued messages"),
