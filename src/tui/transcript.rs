@@ -12,7 +12,7 @@ use crate::prompt::shorten_skill;
 use crate::session::{Entry, Session};
 use crate::subagent::Status;
 use crate::text::{count_tokens, format_duration, single_line};
-use crate::tui::cell::{Cell, Icon, SHELL, Tool};
+use crate::tui::cell::{self, Cell, Icon, SHELL, Tool};
 use crate::tui::markdown::Stream;
 use crate::tui::row::{self, Join, Row};
 use crate::tui::theme::{bold, dim, theme};
@@ -39,14 +39,36 @@ struct Selection {
     head: Point,
 }
 
+/// How a finished call or thought is shown once something else follows it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Fold {
+    #[default]
+    None,
+    /// One line for this many blocks. The block itself follows when the group is open.
+    Start {
+        count: usize,
+        open: bool,
+    },
+    Hidden,
+}
+
 struct Block {
     cell: Cell,
     /// Part of the response that is still arriving. The finished response replaces it.
     live: bool,
     /// Set when the user clicked this block. Otherwise ctrl+o decides for all.
     expanded: Option<bool>,
+    fold: Fold,
+    /// Set when the user clicked the line of the group that starts here.
+    open: Option<bool>,
     /// Rows for a width and expansion.
     layout: Option<(usize, bool, Vec<Row>)>,
+}
+
+impl Block {
+    fn new(cell: Cell, live: bool) -> Self {
+        Self { cell, live, expanded: None, fold: Fold::None, open: None, layout: None }
+    }
 }
 
 /// A scrollable list of cells. Only the cells on screen are laid out.
@@ -89,11 +111,11 @@ impl Transcript {
         if matches!(self.blocks.first(), Some(Block { cell: Cell::Lines(_), .. })) {
             self.blocks.remove(0);
         }
-        self.blocks.insert(0, Block { cell: Cell::Lines(lines), live: false, expanded: None, layout: None });
+        self.blocks.insert(0, Block::new(Cell::Lines(lines), false));
     }
 
     pub fn push(&mut self, cell: Cell) {
-        self.blocks.push(Block { cell, live: false, expanded: None, layout: None });
+        self.blocks.push(Block::new(cell, false));
     }
 
     /// Shows a session entry, unless it is already shown.
@@ -125,19 +147,10 @@ impl Transcript {
         match message {
             Message::User { content } => self.push(Cell::Prompt(prompt_text(content))),
             Message::Assistant(message) => self.finish_response(message),
-            Message::Tool(result) => self.finish_tool(&result.call_id, result.clone()),
+            Message::Tool(result) => self.finish_tool(result.clone()),
             Message::Updates { updates } => updates.iter().for_each(|update| self.push(update_cell(update))),
             Message::Subagents { results } => results.iter().for_each(|result| self.push(subagent_cell(result))),
             Message::Shell { command, output, exit_code, duration_ms, .. } => {
-                let result = ToolResult {
-                    call_id: String::new(),
-                    name: SHELL.into(),
-                    content: vec![Part::text(output)],
-                    status: if *exit_code == Some(0) { ToolStatus::Completed } else { ToolStatus::Failed },
-                    diff: Vec::new(),
-                    duration_ms: *duration_ms,
-                    note: exit_code.filter(|&code| code != 0).map(|code| format!("exit code {code}")),
-                };
                 let arguments = Tool::shell_arguments(command);
                 let running = |tool: &Tool| tool.name == SHELL && tool.arguments == arguments;
                 let id = self.tools().find(|tool| tool.result.is_none() && running(tool)).map(|tool| tool.id.clone());
@@ -145,7 +158,15 @@ impl Transcript {
                     self.push(Cell::Tool(Box::new(Tool::new("", SHELL, &arguments))));
                     String::new()
                 });
-                self.finish_tool(&id, result);
+                self.finish_tool(ToolResult {
+                    call_id: id,
+                    name: SHELL.into(),
+                    content: vec![Part::text(output)],
+                    status: if *exit_code == Some(0) { ToolStatus::Completed } else { ToolStatus::Failed },
+                    diff: Vec::new(),
+                    duration_ms: *duration_ms,
+                    note: exit_code.filter(|&code| code != 0).map(|code| format!("exit code {code}")),
+                });
             }
             Message::Note { text } => self.push(Cell::Note(text.clone())),
             // The line with the duration says it.
@@ -197,7 +218,7 @@ impl Transcript {
             }
         }
         let at = self.blocks.iter().rposition(|block| block.live).map_or(self.blocks.len(), |index| index + 1);
-        self.blocks.insert(at, Block { cell, live: true, expanded: None, layout: None });
+        self.blocks.insert(at, Block::new(cell, true));
     }
 
     /// Removes the unfinished response, for example before a retry. Returns where it started.
@@ -230,7 +251,7 @@ impl Transcript {
             cells.push(Cell::Problem { text: "The model returned an empty response.".into(), severe: false });
         }
         let at = self.discard_live();
-        let blocks = cells.into_iter().map(|cell| Block { cell, live: false, expanded: None, layout: None });
+        let blocks = cells.into_iter().map(|cell| Block::new(cell, false));
         self.blocks.splice(at..at, blocks);
     }
 
@@ -250,8 +271,8 @@ impl Transcript {
         self.tools().find(|tool| tool.id == id && tool.result.is_none())
     }
 
-    fn finish_tool(&mut self, id: &str, result: ToolResult) {
-        if let Some(tool) = self.tool(id) {
+    pub fn finish_tool(&mut self, result: ToolResult) {
+        if let Some(tool) = self.tool(&result.call_id) {
             tool.output.clear();
             tool.result = Some(result);
         }
@@ -312,19 +333,56 @@ impl Transcript {
 
     // Layout and scrolling.
 
+    /// Folds finished calls and the thoughts between them into one line, once something else follows them.
+    fn fold(&mut self) {
+        let mut start = 0;
+        while start < self.blocks.len() {
+            let rest = &self.blocks[start..];
+            let count = rest.iter().take_while(|block| block.cell.is_step()).count();
+            let is_done = count < rest.len() && rest[..count].iter().all(|block| !block.cell.is_unfinished());
+            let is_group = is_done && rest[..count].iter().any(|block| matches!(block.cell, Cell::Tool(_)));
+            let open = rest[0].open.unwrap_or(self.expanded);
+
+            for (offset, block) in self.blocks[start..start + count].iter_mut().enumerate() {
+                let fold = match offset {
+                    _ if !is_group => Fold::None,
+                    0 => Fold::Start { count, open },
+                    _ if open => Fold::None,
+                    _ => Fold::Hidden,
+                };
+                if block.fold != fold {
+                    block.fold = fold;
+                    block.layout = None;
+                }
+            }
+            start += count.max(1);
+        }
+    }
+
     fn rows(&mut self, index: usize) -> &[Row] {
         let width = usize::from(self.area.width);
-        let block = &mut self.blocks[index];
+        let block = &self.blocks[index];
         let expanded = block.expanded.unwrap_or(self.expanded);
         let is_current = block.layout.as_ref().is_some_and(|layout| (layout.0, layout.1) == (width, expanded));
         if !is_current || block.cell.is_running() {
-            let mut rows = block.cell.rows(width, expanded);
-            if index > 0 && !rows.is_empty() {
-                rows.insert(0, Row::blank());
+            let mut parts = Vec::new();
+            if let Fold::Start { count, .. } = block.fold {
+                parts.push(vec![cell::recap(self.blocks[index..index + count].iter().map(|block| &block.cell), width)]);
             }
-            block.layout = Some((width, expanded, rows));
+            if !matches!(block.fold, Fold::Hidden | Fold::Start { open: false, .. }) {
+                parts.push(self.blocks[index].cell.rows(width, expanded));
+            }
+
+            let mut rows = Vec::new();
+            for part in parts.into_iter().filter(|part| !part.is_empty()) {
+                if index > 0 || !rows.is_empty() {
+                    rows.push(Row::blank());
+                }
+                rows.extend(part);
+            }
+            self.blocks[index].layout = Some((width, expanded, rows));
         }
-        &block.layout.as_ref().unwrap().2
+        &self.blocks[index].layout.as_ref().unwrap().2
     }
 
     fn row(&mut self, at: Position) -> Option<&Row> {
@@ -412,8 +470,9 @@ impl Transcript {
     /// Shows or hides the details of all cells.
     pub fn toggle_details(&mut self) {
         self.expanded = !self.expanded;
-        self.blocks.iter_mut().for_each(|block| block.expanded = None);
+        self.blocks.iter_mut().for_each(|block| (block.expanded, block.open) = (None, None));
         self.selection = None;
+        self.fold();
     }
 
     /// Keeps the text at the top in view when the width changes.
@@ -436,6 +495,10 @@ impl Transcript {
 
     pub fn draw(&mut self, buffer: &mut Buffer, area: Rect) {
         self.resize(area);
+        // What the user reads or selects stays as it is.
+        if self.top.is_none() && self.selection.is_none() {
+            self.fold();
+        }
         if let Some(top) = self.top {
             self.scroll_to(top);
         }
@@ -540,7 +603,13 @@ impl Transcript {
         let (_, point, _) = self.click?;
         self.row(point.at).filter(|row| row.toggles)?;
         let block = &mut self.blocks[point.at.block];
-        block.expanded = Some(!block.expanded.unwrap_or(self.expanded));
+        match block.fold {
+            Fold::Start { open, .. } if point.at.row == usize::from(point.at.block > 0) => {
+                block.open = Some(!open);
+                self.fold();
+            }
+            _ => block.expanded = Some(!block.expanded.unwrap_or(self.expanded)),
+        }
         // The clicked cell stays in place.
         self.top = self.visible.first().copied();
         None
@@ -719,5 +788,40 @@ mod tests {
         transcript.press(4, 1);
         transcript.release();
         assert_eq!(draw(&mut transcript, 20)[1], "│ line-0");
+    }
+    #[test]
+    fn finished_calls_become_one_line_when_something_follows() {
+        let mut transcript = Transcript::default();
+        let call = |transcript: &mut Transcript, id: &str, name: &str, arguments: &str, status| {
+            transcript.push(Cell::Tool(Box::new(Tool::new(id, name, arguments))));
+            let content = vec![Part::text("output")];
+            let result =
+                ToolResult { call_id: id.into(), name: name.into(), content, status, diff: Vec::new(), duration_ms: 1, note: None };
+            transcript.finish_tool(result);
+        };
+        call(&mut transcript, "1", "read", r#"{"path":"a"}"#, ToolStatus::Completed);
+        call(&mut transcript, "2", "read", r#"{"path":"a","offset":9}"#, ToolStatus::Completed);
+        transcript.push(Cell::Thinking { text: "Hm".into(), live: false });
+        call(&mut transcript, "3", "bash", r#"{"command":"ls"}"#, ToolStatus::Failed);
+        assert!(draw(&mut transcript, 20).contains(&"✗ bash ls".to_string()));
+
+        transcript.push(Cell::answer("Done."));
+        let folded = draw(&mut transcript, 20);
+        assert_eq!(folded[..3], ["  Read 1 file, ran 1 command · 1 failed", "", "• Done."]);
+
+        // A click opens the group, and another one closes it.
+        transcript.press(5, 0);
+        transcript.release();
+        assert_eq!(draw(&mut transcript, 20)[..3], ["  Read 1 file, ran 1 command · 1 failed", "", "✓ read a"]);
+        transcript.press(9, 0);
+        transcript.release();
+        assert_eq!(draw(&mut transcript, 20), folded);
+
+        // Edits and rejected calls stay.
+        call(&mut transcript, "4", "edit", r#"{"path":"a"}"#, ToolStatus::Completed);
+        call(&mut transcript, "5", "bash", r#"{"command":"rm a"}"#, ToolStatus::Rejected);
+        transcript.push(Cell::answer("Bye."));
+        let shown = draw(&mut transcript, 20);
+        assert!(shown.contains(&"✓ edit a".to_string()) && shown.contains(&"✗ bash rm a".to_string()));
     }
 }

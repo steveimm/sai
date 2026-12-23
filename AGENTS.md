@@ -72,6 +72,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Past reasoning goes back in the field it arrived in, byte for byte. See `Reasoning` and `to_wire`.
 - Never change or reorder earlier messages. Changing facts, such as finished tasks or a new folder, are new messages.
 - The system prompt changes only with the folder or the model. It has the date and no time.
+- Calls of one response run together, except `edit` and `write`. See `tools::can_overlap`.
 - Every tool call gets exactly one result, also when it was rejected, interrupted or invalid. Results keep the order of the calls.
 - Compaction sends the same system prompt, tools and messages and adds an instruction, so it uses the cache too.
   Only a history that does not fit the window is shortened first.
@@ -93,6 +94,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 ### Interface
 
 - Full screen only. All drawing goes through `Terminal::draw`, which makes one synchronized frame.
+- Finished calls fold into one line once something else follows them, see `Transcript::fold`. Changes of files and rejected calls stay in view.
 - Draw only on events. The animation tick runs only while something runs, so an idle sai uses no CPU.
 - Lay out only what is on screen. `Transcript::rows` caches the rows of each block by width.
 - Use `row::wrap`, `row::truncate` and `row::width`. Never count characters or bytes for columns.
@@ -161,6 +163,8 @@ The `release` workflow checks the tag, builds all targets and publishes them wit
 
 These were considered and decided. Ask before you change one.
 
+- No code mode, in which the model calls tools from a script. The owner does not want it.
+- Search uses the library crates of ripgrep, so there is no separate program to ship or to download.
 - No `rmcp`: the client that sai needs is one file, and the crate would add many dependencies.
 - Alternate screen instead of terminal scrollback: only an application-owned transcript can fold cells, pin messages and redraw on resize.
 - Compaction keeps recent messages as they are and replaces the rest by one summary.

@@ -455,3 +455,20 @@ fn going_back_repeats_the_earlier_request() {
     assert_eq!(other[..other.len() - 1], earlier[..earlier.len() - 1]);
     assert_eq!(last(&requests[3]), "other");
 }
+
+#[test]
+fn commands_of_one_response_run_together() {
+    // Each command waits for the other, so they only end when both run.
+    let wait = |own: &str, other: &str| {
+        let command = format!("touch {own}; while [ ! -e {other} ]; do sleep 0.02; done; echo {own}");
+        json!({ "description": "Wait.", "command": command, "timeout": 5 })
+    };
+    let sandbox = Sandbox::new("parallel", move |number, _| match number {
+        0 => calls(&[("bash", wait("a", "b")), ("bash", wait("b", "a"))]),
+        _ => text("Done."),
+    });
+    sandbox.answer(&["-p", "Wait"]);
+    let requests = sandbox.requests();
+    let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
+    assert_eq!(results, ["a", "b"]);
+}

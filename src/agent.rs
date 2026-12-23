@@ -16,7 +16,7 @@ use crate::config::{Config, Model, State};
 use crate::diff::DiffLine;
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
-use crate::message::{Assistant, Message, Part, Stop, millis, to_wire};
+use crate::message::{Assistant, Message, Part, Stop, ToolResult, millis, to_wire};
 use crate::prompt;
 use crate::session::{Entry, Session};
 use crate::subagent::Subagents;
@@ -80,6 +80,8 @@ pub enum Event {
         id: String,
         note: String,
     },
+    /// A call has ended. Its entry follows once the calls before it have ended too.
+    ToolFinished(ToolResult),
     Compacting(bool),
     Approval(Box<Approval>),
     /// Queue, context size, subagent list or another live value changed.
