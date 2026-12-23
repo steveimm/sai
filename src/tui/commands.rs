@@ -49,6 +49,7 @@ const COMMANDS: [(&str, &str, Argument); 17] = [
     ("cd", "change the working directory", Argument::Required),
     ("compact", "summarize the conversation to free context", Argument::Optional),
     ("copy", "copy the last answer", Argument::None),
+    ("effort", "choose the effort", Argument::Optional),
     ("fork", "continue in a copy of this session", Argument::None),
     ("help", "show keys and commands", Argument::None),
     ("mcp", "show MCP servers", Argument::None),
@@ -60,7 +61,6 @@ const COMMANDS: [(&str, &str, Argument); 17] = [
     ("resume", "continue another session", Argument::Optional),
     ("rewind", "go back to an earlier message", Argument::None),
     ("skills", "show skills", Argument::None),
-    ("thinking", "choose the thinking level", Argument::Optional),
 ];
 
 /// Other names of commands, which are not shown.
@@ -90,6 +90,7 @@ pub enum Dialog {
 pub enum Kind {
     Agents,
     Classifier,
+    Effort,
     Models,
     Permissions,
     Pins,
@@ -98,7 +99,6 @@ pub enum Kind {
     Sessions { all: bool },
     Skills,
     Tasks,
-    Thinking,
 }
 
 /// Whether a line in the input is a built-in command.
@@ -149,8 +149,14 @@ impl App {
                 Some(answer) => self.copy(&answer),
                 None => self.notify("There is no answer to copy yet."),
             },
+            "effort" if argument.is_empty() => return Some(self.open_effort()),
+            "effort" => return Some(self.set_level(argument)),
             "help" => self.open_help(),
-            "mcp" => self.open_list(Kind::Servers, "MCP servers", List::new(self.servers(), "No MCP servers are configured.")),
+            "mcp" => {
+                // The files may have changed, for example because the agent has added a server.
+                self.load_servers();
+                self.open_list(Kind::Servers, "MCP servers", List::new(self.servers(), "No MCP servers are configured."));
+            }
             "model" if argument.is_empty() => self.open_models(),
             "model" => return Some(self.set_model(argument)),
             "fork" => return Some(self.leave(Next::Fork)),
@@ -166,8 +172,6 @@ impl App {
                 let list = List::new(self.skill_items(), "There are no skills.").filterable();
                 self.open_list(Kind::Skills, "Skills", list);
             }
-            "thinking" if argument.is_empty() => return Some(self.open_thinking()),
-            "thinking" => return Some(self.set_level(argument)),
             _ => return None,
         }
         Some(Ok(()))
@@ -177,7 +181,7 @@ impl App {
         self.dialog = Some(Dialog::List { kind, title, list });
     }
 
-    // Model and thinking level.
+    // Model and effort.
 
     /// Applies a choice to this process and saves it for later ones.
     fn save(&mut self, change: impl Fn(&mut State)) {
@@ -219,46 +223,46 @@ impl App {
         Ok(())
     }
 
-    /// The choice of a model that has thinking levels.
-    fn thinking_choice(&self) -> Result<Choice> {
+    /// The choice of a model that has effort levels.
+    fn effort_choice(&self) -> Result<Choice> {
         let choice = self.agent.choice().context("No model is selected.")?;
-        if choice.model.config.thinking.levels().is_empty() {
+        if choice.model.config.effort.levels().is_empty() {
             let name = choice.model.name();
-            bail!("{name} has no thinking levels. Add them to the config, such as thinking = [\"low\", \"high\"].");
+            bail!("{name} has no effort levels. Add them to the config, such as effort = [\"low\", \"high\"].");
         }
         Ok(choice)
     }
 
-    fn open_thinking(&mut self) -> Result<()> {
-        let level = self.thinking_choice()?.level;
-        self.open_list(Kind::Thinking, "Thinking", List::new(self.levels(), "").select(&level));
+    fn open_effort(&mut self) -> Result<()> {
+        let level = self.effort_choice()?.level;
+        self.open_list(Kind::Effort, "Effort", List::new(self.levels(), "").select(&level));
         Ok(())
     }
 
     fn levels(&self) -> Vec<Item> {
         let Some(Choice { model, level }) = self.agent.choice() else { return Vec::new() };
-        model.config.thinking.levels().into_iter().map(|name| Item::new(name, name, "").current(name == level)).collect()
+        model.config.effort.levels().into_iter().map(|name| Item::new(name, name, "").current(name == level)).collect()
     }
 
     fn set_level(&mut self, level: &str) -> Result<()> {
-        let mut choice = self.thinking_choice()?;
-        if !choice.model.config.thinking.levels().contains(&level) {
-            bail!("{} has no thinking level {level}.", choice.model.name());
+        let mut choice = self.effort_choice()?;
+        if !choice.model.config.effort.levels().contains(&level) {
+            bail!("{} has no effort level {level}.", choice.model.name());
         }
         choice.level = level.into();
         let name = choice.model.name();
         self.agent.set_choice(choice);
-        self.notify(format!("Thinking: {level}"));
+        self.notify(format!("Effort: {level}"));
         let level = level.to_string();
-        self.save(|state| drop(state.thinking.insert(name.clone(), level.clone())));
+        self.save(|state| drop(state.effort.insert(name.clone(), level.clone())));
         Ok(())
     }
 
-    pub fn cycle_thinking(&mut self) -> Result<()> {
-        let choice = self.thinking_choice()?;
-        let levels = choice.model.config.thinking.levels();
+    pub fn cycle_effort(&mut self) -> Result<()> {
+        let choice = self.effort_choice()?;
+        let levels = choice.model.config.effort.levels();
         if levels.len() == 1 {
-            self.notify(format!("{} has one thinking level.", choice.model.name()));
+            self.notify(format!("{} has one effort level.", choice.model.name()));
             return Ok(());
         }
         let index = levels.iter().position(|level| *level == choice.level).map_or(0, |index| (index + 1) % levels.len());
@@ -377,6 +381,7 @@ impl App {
     /// Loads what depends on the working directory.
     pub fn enter_folder(&mut self) {
         self.load_skills();
+        self.load_servers();
         let cwd = self.agent.cwd();
         let folder = cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
         self.requests.push(Request::Title(format!("sai · {}", folder.replace(char::is_control, " "))));
@@ -436,7 +441,8 @@ impl App {
         if !self.skipped.is_empty() {
             facts.push(format!("{} not loaded · /skills", plural(self.skipped.len(), "skill", "skills")));
         }
-        let servers = self.shared.config.mcp.values().filter(|server| !server.disabled).count();
+        let is_usable = |server: &mcp::ServerInfo| !matches!(server.status, mcp::Status::Failed(_) | mcp::Status::Disabled);
+        let servers = self.shared.mcp.servers().iter().filter(|server| is_usable(server)).count();
         if servers > 0 {
             facts.push(plural(servers, "MCP server", "MCP servers"));
         }
@@ -666,32 +672,31 @@ impl App {
 
     fn servers(&self) -> Vec<Item> {
         let item = |server: mcp::ServerInfo| {
-            let (icon, detail) = match server.status {
-                mcp::Status::Connecting => (Icon::Waiting, "connecting".into()),
-                mcp::Status::Connected => {
-                    let count = server.tools.iter().filter(|tool| tool.definition.is_some()).count();
-                    (Icon::Done, plural(count, "tool", "tools"))
-                }
-                mcp::Status::Failed(error) => (Icon::Failed, error),
-                mcp::Status::Disabled => (Icon::Stopped, "disabled".into()),
-            };
+            let (icon, state) = server_state(&server);
+            let file = display_path(&server.file);
+            // A file that cannot be used has its path as the name.
+            let detail = if server.name == file { state } else { format!("{state} · {file}") };
             Item::new(&server.name, &server.name, detail).icon(icon)
         };
         self.shared.mcp.servers().into_iter().map(item).collect()
     }
 
-    /// The error of a failed server, or its tools. Those that the model does not get are dim.
+    /// Where a server comes from, then its error, its tools or its state. Tools that the model does not get are dim.
     fn server_details(&self, name: &str) -> Vec<Line<'static>> {
         let Some(server) = self.shared.mcp.servers().into_iter().find(|server| server.name == name) else { return Vec::new() };
-        if let mcp::Status::Failed(error) = server.status {
-            return text_lines(&error);
-        }
+        let mut lines = field("File", &display_path(&server.file));
+        lines.push(Line::default());
         let tool = |tool: &std::sync::Arc<mcp::Tool>| {
             let style = if tool.definition.is_some() { bold() } else { dim() };
             let description = single_line(tool.description.trim().lines().next().unwrap_or_default());
             Line::from(vec![Span::styled(single_line(&tool.name), style), Span::styled(format!(" {description}"), dim())])
         };
-        server.tools.iter().map(tool).collect()
+        match &server.status {
+            mcp::Status::Failed(error) => lines.extend(text_lines(error)),
+            _ if server.tools.is_empty() => lines.push(Line::raw(server_state(&server).1)),
+            _ => lines.extend(server.tools.iter().map(tool)),
+        }
+        lines
     }
 
     fn reconnect_server(&self, name: String) {
@@ -719,7 +724,7 @@ impl App {
             (edit.as_str(), "edit queued messages"),
             (background.as_str(), "send the running command to the background"),
             ("↓", "select a subagent or the background tasks"),
-            ("shift+tab", "change the thinking level"),
+            ("shift+tab", "change the effort"),
             ("ctrl+l", "choose the model"),
             ("ctrl+o", "show or hide details"),
             ("ctrl+g", "edit the input in $EDITOR"),
@@ -774,6 +779,8 @@ impl App {
                 }
                 KeyCode::Char('r') if *kind == Kind::Servers => {
                     if let Some(item) = list.selected() {
+                        // The entry may have been corrected while the list is open.
+                        self.load_servers();
                         self.reconnect_server(item.id.clone());
                     }
                 }
@@ -816,6 +823,7 @@ impl App {
                 self.save(|state| state.classifier = Some(item.id.clone()).filter(|id| id != SESSION_MODEL));
                 self.open_permissions();
             }
+            Kind::Effort => self.set_level(&item.id)?,
             Kind::Permissions if item.id == "classifier" => self.open_classifier(),
             Kind::Permissions => drop(self.command("permissions", &item.id)),
             Kind::Pins => {
@@ -833,10 +841,7 @@ impl App {
                 self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, task: None });
             }
             Kind::Servers => {
-                let mut lines = self.server_details(&item.id);
-                if lines.is_empty() {
-                    lines.push(Line::raw(item.detail));
-                }
+                let lines = self.server_details(&item.id);
                 self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, task: None });
             }
             Kind::Sessions { .. } => self.leave(Next::Open(item.id.into()))?,
@@ -844,7 +849,6 @@ impl App {
                 let lines = self.task_details(&item.id).unwrap_or_default();
                 self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, task: Some(item.id) });
             }
-            Kind::Thinking => self.set_level(&item.id)?,
         }
         Ok(())
     }
@@ -874,7 +878,7 @@ impl App {
                 Kind::Tasks => list.set_items(self.tasks()),
                 // Updated with every new entry, because all messages of the session are in it.
                 Kind::Pins => {}
-                Kind::Classifier | Kind::Permissions | Kind::Rewind | Kind::Sessions { .. } | Kind::Skills | Kind::Thinking => {}
+                Kind::Classifier | Kind::Effort | Kind::Permissions | Kind::Rewind | Kind::Sessions { .. } | Kind::Skills => {}
             },
             Dialog::Text { pager, task: Some(task), .. } => {
                 // The details stay when the task is gone.
@@ -965,7 +969,19 @@ fn text_lines(text: &str) -> Vec<Line<'static>> {
     plain(text).lines().map(|line| Line::raw(line.to_string())).collect()
 }
 
-/// A named value in the details of a task.
+fn server_state(server: &mcp::ServerInfo) -> (Icon, String) {
+    match server.status {
+        mcp::Status::Connecting => (Icon::Waiting, "connecting".into()),
+        mcp::Status::Connected => {
+            let count = server.tools.iter().filter(|tool| tool.definition.is_some()).count();
+            (Icon::Done, plural(count, "tool", "tools"))
+        }
+        mcp::Status::Failed(_) => (Icon::Failed, "failed".into()),
+        mcp::Status::Disabled => (Icon::Stopped, "disabled".into()),
+    }
+}
+
+/// A named value in the details of a task or a server.
 fn field(name: &str, value: &str) -> Vec<Line<'static>> {
     let mut lines = text_lines(value);
     if let Some(first) = lines.first_mut() {

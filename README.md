@@ -76,7 +76,7 @@ These keys are enough to start, and `/help` shows more:
 | **enter** | Send. While the agent works, the message is queued. |
 | **ctrl+j** | Add a line. |
 | **esc** | Interrupt. Twice to go back to an earlier message. |
-| **ctrl+l**, **shift+tab** | Choose the model, change the thinking level. |
+| **ctrl+l**, **shift+tab** | Choose the model, change the effort. |
 | **ctrl+c** twice | Quit. |
 
 ## Documentation
@@ -87,8 +87,8 @@ For example, "add the GitHub MCP server", "which keys work in the input box" or 
 | Guide | Content |
 | --- | --- |
 | [Configuration](docs/configuration.md) | Files, `config.toml`, and how to check a change. |
-| [Models](docs/models.md) | Servers, context windows, thinking levels and request options. |
-| [MCP servers](docs/mcp.md) | Add servers, choose their tools and find problems. |
+| [Models](docs/models.md) | Servers, context windows, effort levels and request options. |
+| [MCP servers](docs/mcp.md) | Add servers for you or for one project, choose their tools and find problems. |
 | [Project instructions and skills](docs/skills.md) | `AGENTS.md` and `SKILL.md`. |
 | [Permissions](docs/permissions.md) | Which tool calls run without asking. |
 | [Interface](docs/interface.md) | All keys and commands. |

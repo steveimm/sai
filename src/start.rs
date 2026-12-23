@@ -31,7 +31,7 @@ pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)
     let shared = Shared {
         models: RwLock::new(config.models().into_iter().map(Arc::new).collect()),
         asked: Mutex::new(options.model.clone()),
-        mcp: Mcp::start(&config.mcp),
+        mcp: Mcp::default(),
         config,
         state: RwLock::new(state),
         without_schema: Mutex::default(),
@@ -130,8 +130,8 @@ pub fn is_settled(shared: &Shared, session: &Session) -> bool {
 
 /// The level last used with this model, or the configured one, as far as the model supports it.
 pub fn default_level(shared: &Shared, state: &State, model: &Model) -> String {
-    let wanted = state.thinking.get(&model.name()).or(shared.config.thinking.as_ref());
-    model.config.thinking.nearest(wanted.map_or("medium", String::as_str)).unwrap_or("off").into()
+    let wanted = state.effort.get(&model.name()).or(shared.config.effort.as_ref());
+    model.config.effort.nearest(wanted.map_or("medium", String::as_str)).unwrap_or("off").into()
 }
 
 pub fn agent(shared: &Arc<Shared>, mut session: Session, choice: Option<Choice>) -> Arc<Agent> {

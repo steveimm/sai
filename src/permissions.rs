@@ -166,7 +166,7 @@ async fn ask_model(agent: &Agent, model: &Arc<Model>, question: &str, cancel: &C
     let request = |response_format| Request {
         model,
         // Little or no thinking keeps the check quick.
-        level: model.config.thinking.nearest("minimal").unwrap_or("off"),
+        level: model.config.effort.nearest("minimal").unwrap_or("off"),
         messages: vec![json!({ "role": "system", "content": CLASSIFIER }), json!({ "role": "user", "content": question })],
         tools: &[],
         response_format,

@@ -25,7 +25,7 @@ All keys and commands, the input box, the message queue and the status line.
 | **alt+↑** | Edit the queued messages. |
 | **alt+b** | Move the running command to the background. |
 | **↓** | Select a subagent or the background tasks below the input. |
-| **shift+tab** | Change the thinking level. |
+| **shift+tab** | Change the effort. |
 | **ctrl+l** | Choose the model. |
 | **ctrl+o** | Show or hide the details of all tool calls and thoughts, also while sai asks for approval. |
 | **ctrl+g** | Edit the input in `$VISUAL`, `$EDITOR` or `vi`. |
@@ -43,7 +43,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 
 | Command | Action |
 | --- | --- |
-| `/model`, `/thinking` | Choose the model or the thinking level. |
+| `/model`, `/effort` | Choose the model or its effort. |
 | `/permissions` | Choose which tool calls need approval, see [permissions.md](permissions.md). |
 | `/new`, `/resume` | Start or continue a session. `/clear` does the same as `/new`. |
 | `/fork` | Continue in a copy of the session. The original stays as it is, see [sessions.md](sessions.md). |
@@ -53,13 +53,13 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
 | `/pin` | Keep a message in view on the right, in windows of at least 90 columns. **x** in the same list removes it. |
 | `/copy` | Copy the last answer. |
-| `/mcp` | Show MCP servers and their state. |
+| `/mcp` | Read the `mcp.json` files again and show the MCP servers with their state, see [mcp.md](mcp.md). |
 | `/skills` | Show the skills and why one was not loaded. |
 | `/<skill>` | Use a skill, see [skills.md](skills.md). |
 | `/help` | Show keys and commands. |
 | `/quit` | Quit. Also `/exit`. |
 
-`/model`, `/thinking`, `/permissions` and `/resume` also take the choice directly, such as `/thinking high`.
+`/model`, `/effort`, `/permissions` and `/resume` also take the choice directly, such as `/effort high`.
 
 ## Input
 
@@ -82,7 +82,7 @@ Their results wait for your next message.
 
 ## What the screen shows
 
-- The line below the input shows the model, its thinking level, the folder, the tokens in the context window and its size, running background tasks, and the permission mode. The tokens are yellow from 85 percent.
+- The line below the input shows the model, its effort, the folder, the tokens in the context window and its size, running background tasks, and the permission mode. The tokens are yellow from 85 percent.
 - Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls, and a click on the first or last row of a call or thought shows its details.
 - Changes of files and rejected calls always stay in view.
 

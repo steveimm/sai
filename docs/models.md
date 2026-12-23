@@ -1,6 +1,6 @@
 # Models
 
-How to add a server or a model, and how thinking levels and request options work.
+How to add a server or a model, and how effort levels and request options work.
 
 sai uses the Chat Completions API, so any server with an OpenAI-compatible endpoint works.
 
@@ -14,7 +14,7 @@ base_url = "http://localhost:8000/v1"
 The name after `providers.` is your choice.
 `base_url` ends where `/chat/completions` begins, usually with `/v1`.
 Without a list of models, sai asks the server which ones it has, at start and whenever `/model` opens.
-Such a model has no thinking levels and no images until you describe it.
+Such a model has no effort levels and no images until you describe it.
 Choose one with `/model` or **ctrl+l**.
 
 | Option | Meaning |
@@ -29,7 +29,7 @@ Leave out both key options for a server without a key.
 
 ## Describe a model
 
-Describe a model to set its context window, thinking levels, image support or request options.
+Describe a model to set its context window, effort levels, image support or request options.
 When you describe one model of a provider, sai offers only the described ones, so describe all that you use.
 
 ```toml
@@ -37,7 +37,7 @@ When you describe one model of a provider, sai offers only the described ones, s
 id = "Qwen/Qwen3.6-27B"
 context_window = 131072
 images = true
-thinking = ["off", "high"]
+effort = ["off", "high"]
 extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_thinking = true }, temperature = 0.6 }
 ```
 
@@ -47,7 +47,7 @@ extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_
 | `context_window` | Size in tokens. Compaction depends on it. |
 | `max_tokens` | Limit for one response. Left out, the server decides. |
 | `images` | Whether the model accepts images. `false` by default. |
-| `thinking` | Supported levels, as a list or as a map from level to the value the server expects. |
+| `effort` | Supported levels, as a list or as a map from level to the value the server expects. |
 | `reasoning` | `auto` sends past reasoning back in the field it arrived in. `always` adds an empty field where a message has none. `never` leaves it out. |
 | `extra_body` | Added to every request. A field that sai sends too is replaced. |
 
@@ -55,13 +55,14 @@ When neither the config nor the server says how large the context window is, sai
 Set `context_window` to the real size then.
 The instructions and tools of sai alone take about 4000 tokens.
 
-## Thinking levels
+## Effort
 
-The levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`.
+The effort says how much the model thinks before it answers.
+Its levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`.
 List the ones that the model supports.
-**shift+tab** switches between them and `/thinking` shows them.
+**shift+tab** switches between them and `/effort` shows them.
 
-sai starts with the level last chosen for the model, then `thinking` at the top of `config.toml`, then `medium`.
+sai starts with the level last chosen for the model, then `effort` at the top of `config.toml`, then `medium`.
 When the model does not have it, the nearest level is used, and the higher of two that are equally near.
 
 The level is sent as `reasoning_effort`, unless `extra_body` has a placeholder:
@@ -74,13 +75,13 @@ Use a map or `$thinking` when the server has to be told.
 
 ```toml
 # gpt-oss on vLLM
-thinking = ["low", "medium", "high"]
+effort = ["low", "medium", "high"]
 
 # A server that stops thinking with reasoning_effort = "none", such as vLLM, llama.cpp and Ollama.
-thinking = { off = "none", low = "low", high = "high" }
+effort = { off = "none", low = "low", high = "high" }
 
 # DeepSeek. The map sends another value than the name of the level.
-thinking = { off = "disabled", high = "enabled" }
+effort = { off = "disabled", high = "enabled" }
 extra_body = { thinking = { type = "$effort" } }
 reasoning = "always"
 ```
@@ -101,7 +102,7 @@ Use `reasoning = "never"` for a server that rejects the reasoning field.
 `curl <base_url>/models` shows whether the server runs, the IDs of its models and, on some servers, their context window.
 
 - Tool calls or thoughts appear as text in the answer: the server does not parse them, see its entry above.
-- **shift+tab** changes nothing or an image is refused: describe the model with `thinking` or `images`.
+- **shift+tab** changes nothing or an image is refused: describe the model with `effort` or `images`.
 - The model forgets the task or its answers are cut: `context_window` is larger than the window of the server, or `max_tokens` is too small.
 - `The environment variable NAME is not set.`: export it in the shell that starts sai.
 

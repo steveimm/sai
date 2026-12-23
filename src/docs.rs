@@ -41,11 +41,13 @@ pub fn section() -> String {
     format!(
         "# Questions about sai\n\
          You are sai {}. Its documentation is in {}, and the user's config is {}. \
+         MCP servers are in {} for the user and in .sai/mcp.json for a project. \
          When the user asks about sai or wants to change its setup, read the files that fit before you answer or change anything.\n{}\n\
          - config.example.toml: Every option of config.toml. CHANGELOG.md: What each version changed.",
         env!("CARGO_PKG_VERSION"),
         sai_dir().join("docs").display(),
         Config::path().display(),
+        sai_dir().join("mcp.json").display(),
         GUIDES.map(guide).join("\n")
     )
 }
