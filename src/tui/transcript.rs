@@ -104,6 +104,8 @@ pub struct Transcript {
     /// Paths in it are shown without it.
     cwd: PathBuf,
     expanded: bool,
+    /// Whether the icons of running calls are left out in this frame, so that they blink.
+    is_icon_off: bool,
     /// The first row on screen. `None` follows the end.
     top: Option<Position>,
     /// Never follows the end, as for a pinned message.
@@ -369,6 +371,11 @@ impl Transcript {
         }
     }
 
+    /// Icons blink together when this gets the same clock for all transcripts.
+    pub fn set_blink(&mut self, is_icon_off: bool) {
+        self.is_icon_off = is_icon_off;
+    }
+
     // Layout and scrolling.
 
     /// Folds finished calls and the thoughts between them into one line, once something else follows them.
@@ -587,6 +594,10 @@ impl Transcript {
                 let from = (from as u16).min(to);
                 let marked = Rect { x: text.x + from, y, width: to - from, height: 1 };
                 buffer.set_style(marked, Style::new().add_modifier(Modifier::REVERSED));
+            }
+            // Only on screen, so that the rows and the text copied from them stay the same.
+            if self.is_icon_off && at.row == usize::from(at.block > 0) && self.blocks[at.block].cell.is_running() {
+                buffer[(text.x, y)].set_symbol(" ");
             }
             self.visible.push(at);
             at.row += 1;
@@ -973,6 +984,24 @@ mod tests {
         assert_eq!(transcript.rows(0).as_ptr(), rows);
         transcript.set_output("id", "4".into());
         assert_eq!(draw(&mut transcript, 20)[1], "│ 4");
+    }
+
+    #[test]
+    fn only_the_icon_of_a_running_call_blinks() {
+        let mut transcript = Transcript::default();
+        for id in ["a", "b"] {
+            transcript.start_shell(id, "make");
+            transcript.set_output(id, "built".into());
+        }
+        transcript.finish_tool(shell_result("a", "built", Some(0), 0));
+        transcript.push(Cell::Tool(Box::new(Tool::new("c", "bash", r#"{"command":"ls"}"#, Path::new("")))));
+
+        let shown = draw(&mut transcript, 20);
+        assert_eq!((shown[0].as_str(), shown[4].as_str(), shown[8].as_str()), ("✓ ! make", "● ! make", "○ bash ls"));
+        transcript.set_blink(true);
+        let mut expected = shown.clone();
+        expected[4] = "  ! make".into();
+        assert_eq!(draw(&mut transcript, 20), expected);
     }
 
     #[test]
