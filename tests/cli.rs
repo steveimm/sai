@@ -82,10 +82,15 @@ impl Sandbox {
         self.write("home/config.toml", &config.replace("{ id = \"m\" }", &format!("{{ id = \"m\", {settings} }}")));
     }
 
-    fn sai(&self, args: &[&str]) -> Output {
+    fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sai"));
         command.args(args).current_dir(self.path("work")).env("SAI_HOME", self.path("home")).env("HOME", self.path("home"));
-        command.stdin(Stdio::null()).output().unwrap()
+        command.stdin(Stdio::null());
+        command
+    }
+
+    fn sai(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 
     fn answer(&self, args: &[&str]) -> String {
@@ -251,15 +256,50 @@ fn subagents_answer_to_the_main_agent() {
 #[test]
 fn print_mode_refuses_calls_that_need_approval() {
     let sandbox = Sandbox::new("permissions", |number, _| match number {
-        0 => calls(&[("bash", json!({ "command": "touch made" })), ("find", json!({ "pattern": "*" }))]),
-        _ => text("Could not."),
+        0 | 2 => calls(&[("bash", json!({ "command": "touch made" })), ("find", json!({ "pattern": "*" }))]),
+        _ => text("Finished."),
     });
     sandbox.write("home/state.json", "{ \"permissions\": \"manual\" }");
-    assert_eq!(sandbox.answer(&["-p", "Make a file"]), "Could not.");
+    assert_eq!(sandbox.answer(&["-p", "Make a file"]), "Finished.");
     assert!(!Path::new(&sandbox.path("work/made")).exists());
     let requests = sandbox.requests();
     assert!(messages(&requests[1])[3]["content"].as_str().unwrap().contains("needs approval"));
     assert!(!last(&requests[1]).contains("needs approval"));
+
+    sandbox.answer(&["-p", "Make a file", "--permissions", "yolo"]);
+    assert!(Path::new(&sandbox.path("work/made")).exists());
+    let output = sandbox.sai(&["-p", "Make a file", "--permissions", "none"]);
+    assert!(!output.status.success() && String::from_utf8_lossy(&output.stderr).contains("yolo, manual and auto"));
+}
+
+#[test]
+fn the_nearest_skill_with_a_name_is_used() {
+    let sandbox = Sandbox::new("skills", |_, _| text("Hello."));
+    for (folder, name) in [
+        ("home/skills", "both"),
+        ("home/skills", "global"),
+        ("work/.agents/skills", "both"),
+        ("work/.agents/skills", "parent"),
+        ("work/src/.sai/skills", "parent"),
+    ] {
+        let path = format!("{folder}/{name}");
+        std::fs::create_dir_all(sandbox.path(&path)).unwrap();
+        sandbox.write(&format!("{path}/SKILL.md"), &format!("---\ndescription: From {folder}\n---\nText"));
+    }
+    sandbox.write("input", "And Bob.");
+    let input = std::fs::File::open(sandbox.path("input")).unwrap();
+    sandbox.command(&["-p", "/both Greet Ann."]).current_dir(sandbox.path("work/src")).stdin(input).output().unwrap();
+
+    let requests = sandbox.requests();
+    let system = messages(&requests[0])[0]["content"].as_str().unwrap();
+    let found: Vec<&str> = system.lines().filter_map(|line| line.split_once("): From ")).map(|(_, folder)| folder).collect();
+    assert_eq!(found, ["work/.agents/skills", "home/skills", "work/src/.sai/skills"]);
+    let prompt = last(&requests[0]);
+    assert!(prompt.starts_with("Follow this skill.") && prompt.contains("work/.agents/skills/both"), "{prompt}");
+    assert!(prompt.ends_with("Text\n</skill>\n\nGreet Ann.\n\nAnd Bob."), "{prompt}");
+
+    sandbox.answer(&["-p", " /both stays text"]);
+    assert_eq!(last(&sandbox.requests()[1]), "/both stays text");
 }
 
 #[test]

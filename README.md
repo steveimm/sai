@@ -100,7 +100,9 @@ sai "fix the failing test" # new session with a prompt
 sai -c                     # continue the latest session of this folder
 sai --resume               # choose a session
 sai -p "explain main.rs"   # print the answer and exit, also reads standard input
+sai -p "/review main.rs"   # use a skill
 sai -m local/other-model   # use another model
+sai --permissions manual   # use another permission mode for this run
 ```
 
 `sai -p` reads standard input to its end. In a script without input, add `< /dev/null`.
@@ -133,6 +135,7 @@ Selected text is copied when the mouse button is released. A double click select
 Steering messages reach the model after its current tool calls, follow-ups once it is done.
 
 Type `@` to complete a file and `!` to run a command yourself. The model sees the command and its output with your next message.
+Put a space first to send a message that starts with `/` or `!`.
 
 ### Commands
 
@@ -140,7 +143,7 @@ Type `@` to complete a file and `!` to run a command yourself. The model sees th
 | --- | --- |
 | `/model`, `/thinking` | Choose the model or the thinking level. |
 | `/permissions` | Choose which tool calls need approval. |
-| `/new`, `/resume` | Start or continue a session. |
+| `/new`, `/resume` | Start or continue a session. `/clear` does the same as `/new`. |
 | `/rewind` | Go back to an earlier message to change it. Files stay as they are. |
 | `/cd <folder>` | Continue the session in another folder. |
 | `/compact [focus]` | Summarize the conversation to free context. |
@@ -148,7 +151,9 @@ Type `@` to complete a file and `!` to run a command yourself. The model sees th
 | `/pin` | Keep a message in view on the right. |
 | `/copy` | Copy the last answer. |
 | `/mcp` | Show MCP servers and their state. |
-| `/help`, `/quit` | Show keys and commands, or quit. |
+| `/help` | Show keys and commands. |
+| `/quit` | Quit. Also `/exit`. |
+| `/skills` | Show the skills and why one was not loaded. |
 | `/<skill>` | Use a skill. |
 
 ## Permissions
@@ -161,15 +166,32 @@ Type `@` to complete a file and `!` to run a command yourself. The model sees th
 
 Rejecting a call stops the run, so you can say what to do instead.
 Text that you type while a question is open goes to the input box. After that, choose with **↑** or **↓** before you press **enter**.
-The mode applies to all sessions and subagents. `sai -p` cannot ask, so it refuses calls that need approval.
+The mode applies to subagents too and to sessions that you start later.
+Other open windows keep theirs.
+`--permissions <mode>` sets the mode for one run and does not save it.
+`sai -p` cannot ask, so it refuses calls that need approval.
 
 These modes are not a sandbox. An approved command can do anything that you can do.
 
 ## Project instructions and skills
 
 sai reads `AGENTS.md`, or `CLAUDE.md` where there is none, from `~/.sai` and from every folder between the root and the working directory.
-Skills are folders with a `SKILL.md`, found in `skills` below `~/.sai`, `~/.agents`, `.sai` and `.agents`.
+Skills are folders with a `SKILL.md`.
+sai looks in `.sai/skills` and `.agents/skills` of the working directory and every folder above it, then in `~/.sai/skills` and `~/.agents/skills`, then in the folders of `skills` in the config.
+When two have the same name, the first one is used.
+
+```markdown
+---
+name: review
+description: Reviews changed code. Use it before a commit.
+---
+Read the diff of the working tree and list bugs first, then style.
+```
+
 The model reads a skill when it needs it, and `/<skill>` uses one directly.
+With `disable-model-invocation: true` only you can use it, so it works as a saved prompt.
+A skill that you add while sai runs works with `/<skill>` at once.
+The model learns of it in the next session.
 
 ## MCP servers
 

@@ -25,6 +25,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
+use crate::config::Mode;
+
 const HELP: &str = "\
 sai, a lean coding agent for any OpenAI-compatible endpoint
 
@@ -35,6 +37,7 @@ Usage: sai [options] [prompt]
   -r, --resume [id]      choose a session to continue, or continue the given one
   -m, --model <name>     use this model, written as provider/model
   -p, --print <prompt>   print the answer without opening the interface
+  --permissions <mode>   use this mode for one run: yolo, manual or auto
   -h, --help             show this help
   -V, --version          show the version
 
@@ -54,6 +57,8 @@ pub enum Open {
 pub struct Options {
     pub open: Open,
     pub model: Option<String>,
+    /// Counts for this process only.
+    pub permissions: Option<Mode>,
     pub print: bool,
     pub prompt: String,
 }
@@ -78,6 +83,7 @@ fn parse_args() -> Result<Command> {
                     parser.optional_value().or_else(|| next_id(&mut parser)).map_or(Ok(Open::Choose), |id| id.string().map(Open::Id))?;
             }
             Short('m') | Long("model") => options.model = Some(parser.value()?.string()?),
+            Long("permissions") => options.permissions = Some(Mode::named(&parser.value()?.string()?)?),
             Short('p') | Long("print") => options.print = true,
             Short('h') | Long("help") => return Ok(Command::Help),
             Short('V') | Long("version") => return Ok(Command::Version),
