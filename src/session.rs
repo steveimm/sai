@@ -283,7 +283,7 @@ impl Session {
             if let Err(error) = file.write_all(&line) {
                 // Entries refer to each other by line number, so half a line must not stay.
                 let _ = file.set_len(length);
-                return Err(error).context("Cannot write the session file");
+                return Err(error).with_context(|| format!("Cannot write {}", self.path.display()));
             }
             self.saved += 1;
         }
@@ -291,7 +291,8 @@ impl Session {
     }
 
     fn create_file(&self) -> Result<File> {
-        create_private_dir(&self.folder())?;
+        let folder = self.folder();
+        create_private_dir(&folder).with_context(|| format!("Cannot create {}", folder.display()))?;
         let file = File::options()
             .append(true)
             .create_new(true)
@@ -308,9 +309,10 @@ impl Session {
         }
         let title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| single_line(head_str(prompt, 300)));
         let meta = Meta { id: self.id.clone(), cwd: self.cwd.clone(), title, name: self.name().map(String::from) };
-        let temporary = self.folder().join(format!("{META}.tmp"));
-        fs::write(&temporary, serde_json::to_vec(&meta)?)?;
-        Ok(fs::rename(&temporary, self.folder().join(META))?)
+        let path = self.folder().join(META);
+        let temporary = path.with_extension("tmp");
+        let written = fs::write(&temporary, serde_json::to_vec(&meta)?).and_then(|()| fs::rename(&temporary, &path));
+        written.with_context(|| format!("Cannot write {}", path.display()))
     }
 
     /// The title of a subagent.

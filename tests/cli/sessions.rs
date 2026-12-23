@@ -87,6 +87,20 @@ fn only_after_a_crash_the_model_hears_that_tasks_were_lost() {
     assert!(!is_told(sandbox.requests().last().unwrap()));
 }
 
+#[test]
+fn a_session_that_cannot_be_saved_is_reported_once_with_its_folder() {
+    let sandbox = Sandbox::new("unsaved", |number, _| match number {
+        0 => calls(&[("bash", json!({ "command": "echo ran" }))]),
+        _ => text("Done."),
+    });
+    sandbox.write("home/sessions", "");
+    let output = sandbox.sai(&["-p", "Go"]);
+    assert_eq!(output.stdout, b"Done.\n");
+    let error = String::from_utf8(output.stderr).unwrap();
+    let expected = format!("sai: The session is not being saved: Cannot create {}/", sandbox.path("home/sessions").display());
+    assert!(error.starts_with(&expected) && error.lines().count() == 1, "{error}");
+}
+
 /// Refuses requests that do not fit the window, as a real server does.
 fn within(window: usize, request: &Value, reply: Reply) -> Reply {
     let size = request["messages"].to_string().len() / 4 + request["max_tokens"].as_u64().unwrap_or(0) as usize;

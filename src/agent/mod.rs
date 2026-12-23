@@ -241,6 +241,8 @@ pub struct Agent {
     closed: AtomicBool,
     pub repeats: Mutex<Repeats>,
     pub claude: Arc<Worker>,
+    /// Why the session cannot be saved, as the user was last told.
+    save_error: Mutex<String>,
 }
 
 /// What an agent does. All others name the main agent.
@@ -288,6 +290,7 @@ impl Agent {
             closed: AtomicBool::new(false),
             repeats: Mutex::default(),
             claude: Arc::default(),
+            save_error: Mutex::default(),
         };
         let agent = Arc::new(agent);
         agent.update_context();
@@ -313,14 +316,12 @@ impl Agent {
     pub fn change_dir(&self, cwd: &Path) {
         let old = self.cwd();
         self.enter(cwd);
-        let (needs_note, result) = {
-            let mut session = self.session();
-            // After going back, the next message comes with the folder.
-            (session.is_saved() && session.moved().is_none(), session.set_cwd(cwd))
-        };
-        if let Err(error) = result {
-            self.emit(Event::Warning(format!("The session is not being saved: {error:#}")));
-        }
+        let mut session = self.session();
+        // After going back, the next message comes with the folder.
+        let needs_note = session.is_saved() && session.moved().is_none();
+        let result = session.set_cwd(cwd);
+        self.check_saved(&session, result);
+        drop(session);
         if needs_note {
             self.note(Message::folder_changed(&old, cwd));
         }
@@ -460,16 +461,29 @@ impl Agent {
     fn store(&self, entry: Entry) -> usize {
         let index = {
             let mut session = self.session();
-            match session.push(entry.clone()) {
-                Ok(index) => index,
-                Err(error) => {
-                    self.emit(Event::Warning(format!("The session is not being saved: {error:#}")));
-                    session.entries().len() - 1
-                }
-            }
+            let result = session.push(entry.clone());
+            self.check_saved(&session, result);
+            session.entries().len() - 1
         };
         self.emit(Event::Entry(index, entry));
         index
+    }
+
+    /// Warns when an entry could not be saved, once for each reason.
+    fn check_saved<T>(&self, session: &Session, result: anyhow::Result<T>) {
+        let mut reported = self.save_error.lock().unwrap();
+        match result {
+            Err(error) => {
+                let error = format!("{error:#}");
+                if *reported != error {
+                    self.emit(Event::Warning(format!("The session is not being saved: {error}")));
+                    *reported = error;
+                }
+            }
+            // Without a file, nothing was written.
+            Ok(_) if session.is_saved() => reported.clear(),
+            Ok(_) => {}
+        }
     }
 
     pub fn submit(&self, content: Vec<Part>) {
