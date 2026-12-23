@@ -30,13 +30,10 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let failed = start::discover_models(&shared).await;
     let session = start::open_session(&options.open, &start::current_dir()?)?;
     let asked = options.model.as_deref();
-    let choice = start::choose(&shared, asked, &session).filter(|choice| asked.is_none_or(|name| choice.model.name() == name));
-    let Some(choice) = choice else { return Err(start::no_model(&shared, asked, &failed)) };
-
-    if asked.is_none()
-        && let Some(lost) = start::lost_model(&session, &choice.model)
-    {
-        eprintln!("sai: {lost}");
+    let choice = start::choose(&shared, asked, &session).filter(|(_, warning)| asked.is_none() || warning.is_none());
+    let Some((choice, warning)) = choice else { return Err(start::no_model(&shared, asked, &failed)) };
+    if let Some(warning) = warning {
+        eprintln!("sai: {warning}");
     }
 
     let agent = start::agent(&shared, session, Some(choice));

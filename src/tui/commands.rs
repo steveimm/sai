@@ -165,12 +165,12 @@ impl App {
     }
 
     fn set_model(&mut self, name: &str) -> Result<()> {
-        let model = self.shared.find_model(name).with_context(|| format!("There is no model named {name}."))?;
+        let model = self.shared.find_model(name).with_context(|| self.shared.unknown_model(name))?;
+        let name = model.name();
         let level = start::default_level(&self.shared, &self.shared.state.read().unwrap(), &model);
         self.agent.set_choice(Choice { model, level });
         self.settled.cancel();
         self.notify(format!("Model: {name}"));
-        let name = name.to_string();
         self.save(|state| state.model = Some(name));
         Ok(())
     }
