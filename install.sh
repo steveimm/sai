@@ -69,6 +69,10 @@ main() {
 	mkdir -p "$bin"
 	cp "$folder/sai" "$bin/.sai-new"
 	chmod 755 "$bin/.sai-new"
+	if ! "$bin/.sai-new" --version >/dev/null 2>&1; then
+		rm -f "$bin/.sai-new"
+		fail "sai $version does not run on this system. Build it instead: $SOURCE"
+	fi
 	mv -f "$bin/.sai-new" "$bin/sai"
 	echo "Installed sai $version in $bin."
 	echo "Changes: https://github.com/$REPO/blob/main/CHANGELOG.md"
