@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 
-use crate::tools::read::image_mime;
+use crate::message::MAX_IMAGE_BYTES;
 use crate::tui::draft::Image;
 
 /// Terminals ignore longer sequences.
@@ -91,8 +91,9 @@ pub fn paste() -> Result<Pasted, &'static str> {
     };
 
     for data in images.iter().filter_map(&mut read) {
-        if let Some(mime) = image_mime(&data) {
-            return Ok(Pasted::Image(Image { mime: mime.into(), data: BASE64_STANDARD.encode(&data) }));
+        if let Some(image) = Image::new(&data) {
+            let fits = data.len() as u64 <= MAX_IMAGE_BYTES;
+            return if fits { Ok(Pasted::Image(image)) } else { Err("The image on the clipboard is larger than 10 MB.") };
         }
     }
     let texts = texts.iter().filter(|_| !is_remote()).filter_map(&mut read);

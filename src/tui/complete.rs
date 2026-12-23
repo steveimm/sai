@@ -17,7 +17,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::text::{resolve, single_line};
 use crate::tui::row;
-use crate::tui::theme::{accent, dim, text, theme};
+use crate::tui::theme::{accent, dim, theme};
 
 const MAX_FILES: usize = 50_000;
 const MAX_ITEMS: usize = 100;
@@ -298,7 +298,7 @@ impl Popup {
 
 impl Item {
     fn line(&self, selected: bool, column: usize) -> Line<'static> {
-        let style = if selected { accent() } else { text() };
+        let style = if selected { accent() } else { Style::new() };
         let letters = self.label.graphemes(true).zip(0u32..).map(|(letter, at)| {
             let style = if self.matched.contains(&at) { style.add_modifier(Modifier::BOLD) } else { style };
             Span::styled(letter.to_string(), style)
