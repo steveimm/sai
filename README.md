@@ -164,7 +164,8 @@ Put a space first to send a message that starts with `/` or `!`.
 
 Rejecting a call stops the run, so you can say what to do instead.
 Text that you type while a question is open goes to the input box. After that, choose with **↑** or **↓** before you press **enter**.
-The mode applies to subagents too and to sessions that you start later. Other open windows keep theirs.
+The mode applies to subagents too and to sessions that you start later.
+Other open windows keep theirs.
 `--permissions <mode>` sets the mode for one run and does not save it.
 `sai -p` cannot ask, so it refuses calls that need approval.
 
@@ -187,7 +188,8 @@ Read the diff of the working tree and list bugs first, then style.
 
 The model reads a skill when it needs it, and `/<skill>` uses one directly.
 With `disable-model-invocation: true` only you can use it, so it works as a saved prompt.
-A skill that you add while sai runs works with `/<skill>` at once. The model learns of it in the next session.
+A skill that you add while sai runs works with `/<skill>` at once.
+The model learns of it in the next session.
 
 ## MCP servers
 
