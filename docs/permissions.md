@@ -1,0 +1,46 @@
+# Permissions
+
+Which tool calls run without asking, and how to change that.
+
+| Mode | Behavior |
+| --- | --- |
+| **yolo** | Runs every tool call without asking. This is the default. |
+| **manual** | Asks before every call that can change something or send data. |
+| **auto** | Asks a classifier model first, and you only when it flags a call or fails. |
+
+Change the mode with `/permissions`, or with `/permissions auto` directly.
+The choice is saved and applies to subagents and to sessions that you start later.
+Other open windows keep theirs.
+`sai --permissions manual` sets the mode for one run and does not save it.
+The status line shows the mode.
+
+These modes are not a sandbox.
+An approved command can do anything that you can do.
+
+## Which calls need approval
+
+- Never: `read`, `grep`, `find`, and starting or stopping a subagent. Each call of a subagent is checked on its own.
+- Always: `bash`, `edit`, `write`, `web_search`, `web_fetch`, all MCP tools, and starting a background command or a watcher with a command.
+
+## Answer a question
+
+Choose with **↑** or **↓** and press **enter**.
+Rejecting a call stops the run, so you can say what to do instead.
+Text that you type while a question is open goes to the input box.
+Changes of files show their diff, and hidden characters in a command are made visible.
+
+## Auto mode
+
+The classifier is the model of the session, with little or no thinking.
+Choose another one in `/permissions`.
+It sees your messages, the earlier calls and the pending call, and answers whether the call is safe.
+Reading, building, testing and changes in the working directory are normally approved.
+Deleting outside of it, sending secrets, running downloaded code, publishing, and changing sai's own files are flagged, unless you asked for exactly that.
+When it does not answer within 30 seconds or its answer is unclear, sai asks you.
+The classifier is a model and can be wrong.
+
+## Without an interface
+
+`sai -p` cannot ask.
+In the modes manual and auto, it refuses calls that would need your answer and the run goes on.
+For a script that has to change files, use `sai -p --permissions yolo` in a folder or container where that is safe.

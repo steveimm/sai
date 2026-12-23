@@ -9,6 +9,7 @@ use ignore::WalkBuilder;
 use regex::Regex;
 
 use crate::config::{Config, sai_dir};
+use crate::docs;
 use crate::text::{display_path, single_line};
 
 const SYSTEM: &str = include_str!("prompts/system.md");
@@ -34,7 +35,7 @@ pub struct Skill {
 
 /// Built once per session and directory, because any change makes the server process the whole prompt again.
 pub fn system(config: &Config, cwd: &Path, subagent: bool) -> String {
-    let mut sections = vec![SYSTEM.trim().to_string(), STYLE.trim().to_string()];
+    let mut sections = vec![SYSTEM.trim().to_string(), STYLE.trim().to_string(), docs::section()];
     let (files, _) = context_files(cwd);
     if !files.is_empty() {
         let file = |(path, text): &(PathBuf, String)| format!("<file path={:?}>\n{}\n</file>", path.display().to_string(), text.trim());

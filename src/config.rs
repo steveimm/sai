@@ -358,7 +358,7 @@ mod tests {
 
     #[test]
     fn the_example_config_is_valid() {
-        let config: Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
+        let config: Config = toml::from_str(include_str!("../docs/config.example.toml")).unwrap();
         config.validate().unwrap();
         let name = config.model.clone().unwrap();
         assert!(config.models().iter().any(|model| model.name() == name));

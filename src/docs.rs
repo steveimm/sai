@@ -1,0 +1,82 @@
+use std::fs;
+use std::io::Result;
+use std::path::Path;
+
+use crate::config::{Config, sai_dir};
+use crate::session::create_private_dir;
+
+/// The documentation of this version. In each guide, the line below the title says what it is about.
+const GUIDES: [(&str, &str); 9] = [
+    ("configuration.md", include_str!("../docs/configuration.md")),
+    ("models.md", include_str!("../docs/models.md")),
+    ("mcp.md", include_str!("../docs/mcp.md")),
+    ("skills.md", include_str!("../docs/skills.md")),
+    ("permissions.md", include_str!("../docs/permissions.md")),
+    ("interface.md", include_str!("../docs/interface.md")),
+    ("sessions.md", include_str!("../docs/sessions.md")),
+    ("tools.md", include_str!("../docs/tools.md")),
+    ("scripts.md", include_str!("../docs/scripts.md")),
+];
+const OTHERS: [(&str, &str); 2] =
+    [("config.example.toml", include_str!("../docs/config.example.toml")), ("CHANGELOG.md", include_str!("../CHANGELOG.md"))];
+
+/// Puts the documentation where the agent can read it. Files of this version are left alone.
+pub fn install() -> Result<()> {
+    write(&sai_dir().join("docs"))
+}
+
+fn write(folder: &Path) -> Result<()> {
+    create_private_dir(folder)?;
+    for (name, text) in GUIDES.into_iter().chain(OTHERS) {
+        let path = folder.join(name);
+        if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+            fs::write(path, text)?;
+        }
+    }
+    Ok(())
+}
+
+/// Tells the model where to look when the user asks about sai.
+pub fn section() -> String {
+    let guide = |(name, text): (&str, &str)| format!("- {name}: {}", text.lines().nth(2).unwrap_or_default());
+    format!(
+        "# Questions about sai\n\
+         The documentation of this version of sai is in {}, and the user's config is {}. \
+         When the user asks about sai or wants to change its setup, read the files that fit before you answer or change anything.\n{}\n\
+         - config.example.toml: Every option of config.toml. CHANGELOG.md: What each version changed.",
+        sai_dir().join("docs").display(),
+        Config::path().display(),
+        GUIDES.map(guide).join("\n")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_of_another_version_are_replaced() {
+        let folder = std::env::temp_dir().join(format!("sai-docs-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("mcp.md"), "old").unwrap();
+        write(&folder).unwrap();
+        for (name, text) in GUIDES.into_iter().chain(OTHERS) {
+            assert_eq!(fs::read_to_string(folder.join(name)).unwrap(), text);
+        }
+        fs::remove_dir_all(folder).unwrap();
+
+        for (name, text) in GUIDES {
+            assert!(text.starts_with("# ") && text.lines().nth(2).is_some_and(|line| line.ends_with('.')), "{name}");
+        }
+    }
+
+    #[test]
+    fn links_between_the_guides_work() {
+        let link = regex::Regex::new(r"\]\(([^):]+)\)").unwrap();
+        for (name, text) in GUIDES {
+            for target in link.captures_iter(text).map(|found| found[1].to_string()) {
+                assert!(GUIDES.iter().any(|(guide, _)| *guide == target), "{name} links to {target}");
+            }
+        }
+    }
+}
