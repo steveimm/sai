@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -141,11 +142,17 @@ impl Tool {
 
     fn header(&self, width: usize, expanded: bool) -> Vec<Row> {
         let summary = summary(&self.name, &self.arguments, expanded);
+        // What a command is for comes first, and the command itself below it.
+        let purpose = argument(&self.arguments, "description").filter(|text| self.is_command() && !text.trim().is_empty());
+        let style = if purpose.is_some() { dim() } else { Style::new() };
+        let purpose = purpose.map(|text| single_line(&text));
+        let lines: Vec<(&str, Style)> =
+            purpose.iter().map(|text| (text.as_str(), Style::new())).chain(summary.lines().map(|line| (line, style))).collect();
+
         let gutter = [self.icon().span(), Span::raw(" ")];
-        let lines: Vec<&str> = summary.lines().collect();
         let mut rows = Vec::new();
-        for (index, line) in lines.iter().enumerate().take(if expanded { usize::MAX } else { COMMAND_ROWS }) {
-            let line = Span::raw(plain(head_str(line, MAX_LINE)));
+        for (index, (line, style)) in lines.iter().enumerate().take(if expanded { usize::MAX } else { COMMAND_ROWS }) {
+            let line = Span::styled(plain(head_str(line, MAX_LINE)), *style);
             let (line, first) = match index {
                 0 => (Line::from(vec![Span::styled(self.name.clone(), bold()), Span::raw(" "), line]), gutter.as_slice()),
                 _ => (Line::from(line), &[Span::raw("  ")][..]),
@@ -285,6 +292,55 @@ pub fn summary(name: &str, arguments: &str, expanded: bool) -> String {
     }
 }
 
+/// How finished calls are counted once they are folded. Other calls always stay in view.
+fn counted(name: &str) -> Option<[&'static str; 3]> {
+    Some(match name {
+        "read" => ["read", "file", "files"],
+        "grep" | "find" => ["ran", "search", "searches"],
+        "bash" => ["ran", "command", "commands"],
+        "web_search" => ["ran", "web search", "web searches"],
+        "web_fetch" => ["read", "web page", "web pages"],
+        name if name.starts_with("mcp__") => ["made", "MCP call", "MCP calls"],
+        _ => return None,
+    })
+}
+
+/// One line for a group of finished calls, such as "Read 2 files, ran 1 command".
+pub fn recap<'a>(cells: impl Iterator<Item = &'a Cell>, width: usize) -> Row {
+    let mut kinds: Vec<([&str; 3], HashSet<String>)> = Vec::new();
+    let mut failed = 0;
+    for cell in cells {
+        let Cell::Tool(tool) = cell else { continue };
+        let Some(words) = counted(&tool.name) else { continue };
+        // A file that was read in parts counts once.
+        let target = match tool.name.as_str() {
+            "read" => argument(&tool.arguments, "path"),
+            "web_fetch" => argument(&tool.arguments, "url"),
+            _ => None,
+        };
+        let target = target.unwrap_or_else(|| tool.id.clone());
+        match kinds.iter_mut().find(|(other, _)| *other == words) {
+            Some((_, targets)) => drop(targets.insert(target)),
+            None => kinds.push((words, HashSet::from([target]))),
+        }
+        failed += usize::from(tool.result.as_ref().is_some_and(|result| result.status == ToolStatus::Failed));
+    }
+
+    let mut text = String::new();
+    let mut last = "";
+    for ([verb, one, many], targets) in kinds {
+        let comma = if text.is_empty() { "" } else { ", " };
+        let verb_once = if verb == last { String::new() } else { format!("{verb} ") };
+        text.push_str(&format!("{comma}{verb_once}{}", plural(targets.len(), one, many)));
+        last = verb;
+    }
+    let mut spans = vec![Span::raw("  "), Span::styled(text[..1].to_uppercase() + &text[1..], dim())];
+    if failed > 0 {
+        spans.extend([Span::styled(" · ", dim()), Span::styled(format!("{failed} failed"), error())]);
+    }
+    Row { gutter: 2, ..Row::new(truncate(&spans.into(), width)).toggling() }
+}
+
 fn more(indent: &str, what: &str) -> Row {
     let mut spans = vec![Span::styled(format!("{indent}… {what} · "), dim())];
     spans.extend(hint("ctrl+o", "expand"));
@@ -343,6 +399,20 @@ fn indented(rows: Vec<Row>, first: Span<'static>) -> Vec<Row> {
 impl Cell {
     pub fn answer(source: impl Into<String>) -> Self {
         Self::Answer { source: source.into(), live: None }
+    }
+
+    /// Whether this is a thought or a call that folds into one line with its neighbours.
+    pub fn is_step(&self) -> bool {
+        let is_shown = |result: &ToolResult| matches!(result.status, ToolStatus::Rejected | ToolStatus::NotRun);
+        match self {
+            Self::Thinking { .. } => true,
+            Self::Tool(tool) => counted(&tool.name).is_some() && !tool.result.as_ref().is_some_and(is_shown),
+            _ => false,
+        }
+    }
+
+    pub fn is_unfinished(&self) -> bool {
+        matches!(self, Self::Tool(tool) if tool.result.is_none())
     }
 
     /// Whether the cell changes while time passes.

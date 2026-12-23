@@ -102,9 +102,9 @@ pub fn exists(agent: &Agent, name: &str) -> bool {
     definitions(agent).iter().any(|tool| name_of(tool) == name)
 }
 
-/// Whether a call can run together with its neighbours. All others run alone and in order.
-pub fn is_read_only(name: &str) -> bool {
-    matches!(name, "read" | "grep" | "find" | "web_search" | "web_fetch")
+/// Whether a call can run at the same time as its neighbours. All others run alone and in order.
+pub fn can_overlap(name: &str) -> bool {
+    matches!(name, "read" | "grep" | "find" | "bash" | "web_search" | "web_fetch")
 }
 
 /// Whether manual and auto mode check a call. Each call of a subagent is checked on its own.

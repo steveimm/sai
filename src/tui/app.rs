@@ -30,7 +30,7 @@ use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Answer, Item, Question, Reply, item_line};
 use crate::tui::draft::{Image, Prompt};
 use crate::tui::highlight;
-use crate::tui::row::truncate;
+use crate::tui::row::{self, truncate};
 use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, accent, bold, dim, hint, hints, warning};
 use crate::tui::transcript::{Transcript, prompt_text};
@@ -509,6 +509,7 @@ impl App {
                 }
             }
             Event::ToolStarted { id } => view.transcript.start_tool(&id),
+            Event::ToolFinished(result) => view.transcript.finish_tool(result),
             Event::ToolProgress { id, output } => view.transcript.set_output(&id, output),
             Event::ToolNote { id, note } => view.transcript.set_note(&id, note),
             Event::Compacting(compacting) => {
@@ -1181,7 +1182,7 @@ impl App {
         buffer.set_line(area.x, area.y, &truncate(&left, room), area.width);
     }
 
-    /// Model, thinking level, folder and how full the context is. Only the folder is cut when there is not enough room.
+    /// Model, thinking level, folder and how full the context is. Only the folder is cut, at its start, when there is not enough room.
     fn footer_facts(&self, room: usize) -> Line<'static> {
         let model = match self.agent.choice() {
             Some(Choice { model, level }) if model.config.thinking.levels().len() > 1 => format!("{} {level}", model.config.id),
@@ -1191,15 +1192,17 @@ impl App {
         };
         let mut parts = vec![vec![Span::styled(model, dim())]];
         let (used, window) = self.agent.context();
-        if let Some(percent) = (used * 100).checked_div(window) {
-            let style = if percent >= 85 { warning() } else { dim() };
-            parts.push(vec![Span::styled(format!("{percent}% of {}", format_tokens(window)), style)]);
+        if window > 0 {
+            let style = if used * 100 >= window * 85 { warning() } else { dim() };
+            parts.push(vec![Span::styled(format!("{}/{}", format_tokens(used), format_tokens(window)), style)]);
         }
 
         let taken: usize = parts.iter().flatten().map(|span| span.width() + 3).sum();
-        let folder = truncate(&Line::styled(display_path(&self.agent.cwd()), dim()), room.saturating_sub(taken));
-        if folder.width() > 1 {
-            parts.insert(1, folder.spans);
+        let path = display_path(&self.agent.cwd());
+        let shorter = path.match_indices('/').map(|(start, _)| format!("…{}", &path[start..]));
+        let folder = std::iter::once(path.clone()).chain(shorter).find(|folder| row::width(folder) + taken <= room);
+        if let Some(folder) = folder {
+            parts.insert(1, vec![Span::styled(folder, dim())]);
         }
         Line::from(parts.join(&Span::styled(" · ", dim())))
     }

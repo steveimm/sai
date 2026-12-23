@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use futures_util::StreamExt;
 use futures_util::future::join_all;
+use futures_util::stream::FuturesOrdered;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -23,18 +25,19 @@ enum Plan {
 }
 
 impl Agent {
-    /// Decides about all calls of a response, then runs them. Read-only neighbours run together, all others alone.
+    /// Decides about all calls of a response, then runs them. Neighbours run together unless they change files.
     /// Returns whether the user rejected a call, in which case none of them runs.
     pub async fn execute(self: &Arc<Self>, message: &Assistant, cancel: &CancellationToken) -> bool {
         let calls = &message.tool_calls;
         let mut plans: Vec<Plan> = calls.iter().map(|call| self.plan(call, message.stop)).collect();
         let rejected = self.review(calls, &mut plans, cancel).await;
 
-        let together = |a: &ToolCall, b: &ToolCall| tools::is_read_only(&a.name) && tools::is_read_only(&b.name);
+        let together = |a: &ToolCall, b: &ToolCall| tools::can_overlap(&a.name) && tools::can_overlap(&b.name);
         let mut plans = plans.into_iter();
         for group in calls.chunk_by(together) {
-            let running = group.iter().zip(plans.by_ref()).map(|(call, plan)| self.call(call, plan, cancel));
-            for result in join_all(running).await {
+            let mut running: FuturesOrdered<_> =
+                group.iter().zip(plans.by_ref()).map(|(call, plan)| self.call(call, plan, cancel)).collect();
+            while let Some(result) = running.next().await {
                 self.push(Entry::Message { message: Message::Tool(result) });
             }
         }
@@ -125,7 +128,10 @@ impl Agent {
             output.content.push(Part::text(reminder));
         }
         let status = if output.is_error { ToolStatus::Failed } else { ToolStatus::Completed };
-        ToolResult { diff: output.diff, duration_ms: millis(started.elapsed()), ..result(status, output.content, note) }
+        let result = ToolResult { diff: output.diff, duration_ms: millis(started.elapsed()), ..result(status, output.content, note) };
+        // The session gets the results in the order of the calls, but the user sees each one at once.
+        self.emit(Event::ToolFinished(result.clone()));
+        result
     }
 }
 
