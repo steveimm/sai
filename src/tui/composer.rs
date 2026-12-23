@@ -14,7 +14,7 @@ use crate::tui::draft::{Draft, Image, Prompt, TAB, TextRow, clean, pasted_image}
 use crate::tui::row;
 use crate::tui::theme::{bold, dim, theme};
 
-const HISTORY_LIMIT: usize = 100;
+pub const HISTORY_LIMIT: usize = 100;
 const UNDO_LIMIT: usize = 100;
 const GUTTER: u16 = 2;
 /// Columns on the right for the cursor after a full row and for the scroll marks.
@@ -59,9 +59,9 @@ pub struct Composer {
 }
 
 impl Composer {
-    pub fn new(history: Vec<String>) -> Self {
+    pub fn new() -> Self {
         let room = 80;
-        let mut composer = Self {
+        Self {
             draft: Draft::default(),
             cursor: 0,
             column: None,
@@ -78,11 +78,16 @@ impl Composer {
             folders: None,
             popup: None,
             dismissed: None,
-        };
-        for entry in history {
-            composer.remember(Draft::plain(clean(&entry)));
         }
-        composer
+    }
+
+    /// Replaces the prompts that ↑ goes through, oldest first.
+    pub fn set_history(&mut self, history: Vec<String>) {
+        self.history.clear();
+        self.recalled = None;
+        for entry in history {
+            self.remember(Draft::plain(clean(&entry)));
+        }
     }
 
     pub fn set_commands(&mut self, commands: Vec<Command>) {
@@ -236,16 +241,12 @@ impl Composer {
         }
     }
 
-    pub fn clear(&mut self) -> bool {
-        let filled = !self.is_empty();
-        self.take();
-        filled
-    }
-
+    /// Adds a draft as the newest entry. An equal older entry is removed.
     fn remember(&mut self, draft: Draft) {
-        if draft.text.trim().is_empty() || self.history.last() == Some(&draft) {
+        if draft.text.trim().is_empty() {
             return;
         }
+        self.history.retain(|entry| *entry != draft);
         self.history.push(draft);
         if self.history.len() > HISTORY_LIMIT {
             self.history.remove(0);
@@ -564,6 +565,20 @@ impl Composer {
             return Key::Handled;
         }
 
+        if matches!(popup.source, Source::Files) {
+            if !enter && item.label.ends_with('/') {
+                let inside = usize::from(insert.ends_with('"'));
+                self.replace(range, Draft::plain(format!("@{insert}")), Change::Other);
+                self.cursor -= inside;
+                self.refresh_popup();
+                return Key::Handled;
+            }
+            // A command would take the path for an option.
+            if self.draft.text.trim_start().starts_with('!') && item.label.starts_with('-') {
+                insert = complete::quote(&format!("./{}", item.label));
+            }
+        }
+
         let after = &self.draft.text[range.end..];
         if enter && matches!(popup.source, Source::Commands) && after.trim().is_empty() {
             // A command typed in full is also submitted without its argument.
@@ -695,7 +710,7 @@ mod tests {
     }
 
     fn typed(text: &str) -> Composer {
-        let mut composer = Composer::new(Vec::new());
+        let mut composer = Composer::new();
         write(&mut composer, text);
         composer
     }
@@ -800,7 +815,7 @@ mod tests {
 
     #[test]
     fn scrolls_inside_a_small_box() {
-        let mut composer = Composer::new(Vec::new());
+        let mut composer = Composer::new();
         composer.set(Prompt { text: "a\nb\nc\nd".into(), images: Vec::new() });
         let (rows, cursor) = screen(&mut composer, 10, 4);
         assert_eq!((rows[1].as_str(), rows[2].as_str(), cursor), ("› c      ↑", "  d", (3, 2)));
@@ -828,7 +843,7 @@ mod tests {
 
     #[test]
     fn images_stay_numbered_in_text_order() {
-        let mut composer = Composer::new(Vec::new());
+        let mut composer = Composer::new();
         composer.attach(image("a"));
         composer.attach(image("b"));
         press(&mut composer, "home");
@@ -857,8 +872,8 @@ mod tests {
         composer.take();
         composer.put_back();
         assert_eq!(composer.draft.text, "see [Pasted 12 lines]");
-        composer.clear();
-        press(&mut composer, "up up");
+        composer.take();
+        press(&mut composer, "up");
         assert_eq!(composer.draft.text, "see [Pasted 12 lines]");
     }
 
@@ -866,7 +881,7 @@ mod tests {
     fn pasted_image_path_attaches_the_image() {
         let root = folder("image");
         fs::write(root.join("my shot.PNG"), "data").unwrap();
-        let mut composer = Composer::new(Vec::new());
+        let mut composer = Composer::new();
         composer.set_cwd(root.clone());
         composer.paste(&format!("'{}'", root.join("my shot.PNG").display()));
         composer.paste("my\\ shot.PNG ");
@@ -879,7 +894,8 @@ mod tests {
 
     #[test]
     fn history_is_recalled_only_from_an_empty_or_unchanged_draft() {
-        let mut composer = Composer::new(["one", "two\nlines", "two\nlines"].map(String::from).to_vec());
+        let mut composer = Composer::new();
+        composer.set_history(["two\nlines", "one", "two\nlines"].map(String::from).to_vec());
         press(&mut composer, "up");
         assert_eq!(composer.text(), "two\nlines");
         press(&mut composer, "left");
@@ -894,7 +910,7 @@ mod tests {
 
         write(&mut composer, "draft");
         assert_eq!(press(&mut composer, "up"), Key::Ignored);
-        assert!(composer.clear());
+        composer.take();
         press(&mut composer, "up");
         assert_eq!(composer.text(), "draft");
     }
@@ -911,7 +927,7 @@ mod tests {
 
     fn with_commands(text: &str) -> Composer {
         let command = |name: &str, takes_argument| Command { name: name.into(), description: format!("About {name}"), takes_argument };
-        let mut composer = Composer::new(Vec::new());
+        let mut composer = Composer::new();
         composer.set_commands(vec![command("model", true), command("compact", true), command("resume", false), command("mcp", false)]);
         write(&mut composer, text);
         composer
@@ -957,21 +973,31 @@ mod tests {
         for name in [".git", "src/tui", "my docs", "target"] {
             fs::create_dir_all(root.join(name)).unwrap();
         }
-        for name in [".git/config", ".gitignore", "src/tui/composer.rs", "my docs/a.md", "target/composer.rs"] {
+        for name in [".git/config", ".gitignore", "src/tui/composer.rs", "my docs/a.md", "target/composer.rs", "-o"] {
             fs::write(root.join(name), "target\n").unwrap();
         }
-        let mut composer = Composer::new(Vec::new());
+        let mut composer = Composer::new();
         composer.set_cwd(root.clone());
 
         write(&mut composer, "read @compo");
         wait(&mut composer);
         press(&mut composer, "enter");
-        assert_eq!(composer.text(), "read @src/tui/composer.rs ");
-        write(&mut composer, "and @mydoc");
-        press(&mut composer, "tab");
-        assert_eq!(composer.text(), "read @src/tui/composer.rs and @\"my docs/\" ");
+        assert_eq!(composer.text(), "read src/tui/composer.rs ");
         write(&mut composer, "me@src @conf");
         assert!(!composer.completing());
+
+        let mut complete = |text: &str, keys: &str| {
+            composer.take();
+            write(&mut composer, text);
+            press(&mut composer, keys);
+            (composer.text(), composer.completing())
+        };
+        assert_eq!(complete("@src", "enter"), ("src/ ".into(), false));
+        assert_eq!(complete("@src", "tab"), ("@src/".into(), true));
+        assert_eq!(complete("@src", "tab tab tab"), ("src/tui/composer.rs ".into(), false));
+        assert_eq!(complete("@mydoc", "tab"), ("@\"my docs/\"".into(), true));
+        assert_eq!(complete("@mydoc", "tab a tab"), ("\"my docs/a.md\" ".into(), false));
+        assert_eq!(complete("!cat @-o", "tab"), ("!cat ./-o ".into(), false));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -984,7 +1010,7 @@ mod tests {
         fs::write(root.join("srcfile"), "").unwrap();
         std::os::unix::fs::symlink(root.join("src"), root.join("link")).unwrap();
         let complete = |text: &str, keys: &[&str]| {
-            let mut composer = Composer::new(Vec::new());
+            let mut composer = Composer::new();
             composer.set_cwd(root.clone());
             composer.paste(text);
             for key in keys {
@@ -1015,7 +1041,7 @@ mod tests {
         for width in 0..20 {
             for height in 0..8 {
                 screen(&mut composer, width, height);
-                screen(&mut Composer::new(Vec::new()), width, height);
+                screen(&mut Composer::new(), width, height);
             }
         }
         let mut composer = with_commands("/");

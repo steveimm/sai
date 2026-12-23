@@ -24,7 +24,8 @@ use crate::tui::cell::{Cell, Icon};
 use crate::tui::complete::{Command, unquote};
 use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, title};
 use crate::tui::draft::Prompt;
-use crate::tui::theme::{ALT, bold, dim, hint, hints};
+use crate::tui::history;
+use crate::tui::theme::{ALT, ANSWER_KEYS, bold, dim, hint, hints};
 use crate::tui::transcript::{Transcript, prompt_text, status_icon};
 use crate::{prompt, start};
 
@@ -85,6 +86,13 @@ pub enum Kind {
     Skills,
     Tasks,
     Thinking,
+}
+
+/// Whether a line in the input is a built-in command.
+pub fn is_builtin(text: &str) -> bool {
+    let name = text.strip_prefix('/').and_then(|line| line.split(char::is_whitespace).next());
+    let names = COMMANDS.iter().map(|(name, ..)| *name).chain(ALIASES.iter().map(|(alias, _)| *alias));
+    names.into_iter().any(|command| Some(command) == name)
 }
 
 /// What happens once the user accepts that background work ends.
@@ -337,7 +345,11 @@ impl App {
         self.load_skills();
         let cwd = self.agent.cwd();
         let folder = cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
-        self.requests.push(Request::Write(format!("\x1b]0;sai · {}\x07", folder.replace(char::is_control, " "))));
+        self.requests.push(Request::Title(format!("sai · {}", folder.replace(char::is_control, " "))));
+
+        let mut prompts = self.agent.session().prompts();
+        prompts.extend(history::load(&cwd));
+        self.composer.set_history(prompts);
         let (files, failed) = prompt::context_files(&cwd);
         self.composer.set_cwd(cwd);
 
@@ -622,10 +634,13 @@ impl App {
 
     fn open_help(&mut self) {
         let (send, edit, background) = (format!("{ALT}+s"), format!("{ALT}+↑"), format!("{ALT}+b"));
-        let answers = format!("ctrl+{ALT}+↑/↓");
+        let line = format!("add a line, also {ALT}+enter, in some terminals shift+enter");
         let keys = [
             ("enter", "send, or queue while the agent works"),
-            ("shift+enter", "add a line, also ctrl+j"),
+            ("ctrl+j", line.as_str()),
+            ("↑", "earlier prompts"),
+            ("ctrl+_", "undo"),
+            ("ctrl+w/u/k", "delete a word or to the start or end of the line"),
             ("esc", "interrupt, or close"),
             ("esc esc", "go back to an earlier message"),
             ("ctrl+c", "clear the input, twice to quit"),
@@ -638,9 +653,9 @@ impl App {
             ("ctrl+l", "choose the model"),
             ("ctrl+o", "show or hide details"),
             ("ctrl+g", "edit the input in $EDITOR"),
-            ("ctrl+v", "paste an image"),
+            ("ctrl+v", "paste an image or text"),
             ("pgup/pgdn", "scroll"),
-            (answers.as_str(), "previous or next answer"),
+            (ANSWER_KEYS, "previous or next answer"),
             ("@", "complete a file"),
             ("!", "run a command and show its output to the model"),
         ];
@@ -809,6 +824,7 @@ impl App {
         let pinned = self.pin.as_ref().map(|(index, _)| index.to_string());
         let Some(dialog) = &mut self.dialog else { return };
         let height = usize::from(area.height.saturating_sub(frame_rows(1)));
+        let width = usize::from(area.width.saturating_sub(4));
         match dialog {
             Dialog::List { kind, title: name, list } => {
                 let selected = list.selected();
@@ -842,10 +858,10 @@ impl App {
                 if list.len() > usize::from(list.rows()) {
                     heading.push_span(Span::styled(format!(" · {}", list.len()), dim()));
                 }
-                draw_frame(frame, area, heading, vec![list.lines(height)], hints(keys));
+                draw_frame(frame, area, heading, vec![list.lines(width, height)], hints(keys));
             }
             Dialog::Text { title: name, pager, task } => {
-                let body = pager.view(area.width.saturating_sub(4).into(), height);
+                let body = pager.view(width, height);
                 let mut keys = Vec::new();
                 if pager.is_scrollable() {
                     keys.push(("↑/↓", "scroll"));

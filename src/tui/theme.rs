@@ -117,3 +117,6 @@ pub fn hints<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Line<'s
 
 /// `alt` is named `option` on macOS keyboards.
 pub const ALT: &str = if cfg!(target_os = "macos") { "option" } else { "alt" };
+
+/// The keys that go between answers. On macOS, ctrl+↑ belongs to the system.
+pub const ANSWER_KEYS: &str = if cfg!(target_os = "macos") { "ctrl+option+↑/↓" } else { "ctrl+↑/↓" };

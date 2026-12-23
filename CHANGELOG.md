@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Automatic compaction with an optional custom prompt, and `/compact` with a focus.
 - `/rewind` and `esc` twice to go back to an earlier message. Files stay as they are.
 - Sessions that can be continued with `sai -c` and `sai --resume`, and `/cd` to continue in another folder.
+- Input history for each folder, also with drafts that were not sent.
 - Message queue with steering, follow-up and force send.
 - Skills and `AGENTS.md` files, and `/skills` to see which skills were found.
 - `sai -p` to answer one prompt without the interface.
