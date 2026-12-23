@@ -15,7 +15,7 @@ use crate::llm::message::{
 };
 use crate::process::background::Update;
 use crate::session::{Entry, Session};
-use crate::text::{count_tokens, format_duration, single_line};
+use crate::text::{count_tokens, format_duration, plain, single_line};
 use crate::tui::cell::{self, Cell, Icon, Tool};
 use crate::tui::markdown::Stream;
 use crate::tui::row::{self, Join, Row};
@@ -305,12 +305,14 @@ impl Transcript {
             }
         }
         let at = self.blocks.iter().rposition(|block| block.live).map_or(self.blocks.len(), |index| index + 1);
-        self.blocks.insert(at, Block::new(cell, true));
         // A command of the user can stand below the response.
-        self.forget_pointer(at);
-        if let Some(top) = self.top.as_mut().filter(|top| top.block >= at) {
-            top.block += 1;
+        if at < self.blocks.len() {
+            self.forget_pointer(at);
+            if let Some(top) = self.top.as_mut().filter(|top| top.block >= at) {
+                top.block += 1;
+            }
         }
+        self.blocks.insert(at, Block::new(cell, true));
     }
 
     /// Removes the unfinished response, for example before a retry.
@@ -359,7 +361,7 @@ impl Transcript {
             let is_closed = block.cell.is_thought() && !block.is_expanded(self.details);
             let top = if is_closed { Position { block: top.block + 1, row: 0 } } else { top };
             let kind = *old_kinds.get(top.block - start)?;
-            Some((kind, self.text_above(&self.of_kind(start..end, kind), top)))
+            Some((kind, self.place_in_text(&self.of_kind(start..end, kind), top)))
         });
 
         let mut live: Vec<Block> = self.blocks.drain(start..end).collect();
@@ -377,12 +379,14 @@ impl Transcript {
         if new_kinds == old_kinds {
             return;
         }
-        self.forget_pointer(start);
+        let kept = old_kinds.iter().zip(&new_kinds).take_while(|(old, new)| old == new).count();
+        self.forget_pointer(start + kept);
         match self.top {
             Some(top) if top.block >= end => self.top = Some(Position { block: top.block - end + new_end, ..top }),
-            Some(top) if top.block >= start && !new_kinds.starts_with(&old_kinds) => {
-                let place = reading.and_then(|(kind, above)| self.row_below(&self.of_kind(start..new_end, kind), above));
-                self.top = Some(place.unwrap_or(Position { block: new_end, row: 0 }));
+            // A place at the end stays as it is, because the same text can arrive again, as in a retry.
+            Some(top) if top.block >= start && kept < old_kinds.len() && start < self.blocks.len() => {
+                let row = reading.and_then(|(kind, place)| self.row_at(&self.of_kind(start..new_end, kind), place));
+                self.top = Some(row.unwrap_or(Position { block: new_end, row: 0 }));
             }
             _ => {}
         }
@@ -673,38 +677,49 @@ impl Transcript {
             return;
         }
         let top = self.top.filter(|top| top.row > 0 && top.block < self.blocks.len());
-        let above = top.map(|top| (top, self.text_above(&[top.block], top)));
+        let place = top.map(|top| (top.block, self.place_in_text(&[top.block], top)));
         self.area = area;
         self.selection = None;
-        if let Some((top, above)) = above {
-            self.top = self.row_below(&[top.block], above).or(Some(top));
+        if let Some((block, place)) = place {
+            self.top = self.row_at(&[block], place).or(self.top);
         }
     }
 
-    /// How much text of these blocks is above a position.
-    fn text_above(&mut self, blocks: &[usize], at: Position) -> usize {
+    /// How much text of these blocks is above a row, and how many rows without text follow from there.
+    fn place_in_text(&mut self, blocks: &[usize], at: Position) -> (usize, usize) {
         let mut above = 0;
-        for &block in blocks.iter().filter(|&&block| block <= at.block) {
-            let shown = if block == at.block { at.row } else { usize::MAX };
-            above += self.rows(block).iter().take(shown).map(text_length).sum::<usize>();
+        for &block in blocks.iter().filter(|&&block| block < at.block) {
+            above += match &self.blocks[block].cell {
+                // All of it, also when it is closed.
+                Cell::Thinking { text, .. } => text_length(&plain(text)),
+                _ => self.text_lengths(block).iter().sum(),
+            };
         }
-        above
+        let lengths = self.text_lengths(at.block);
+        let (passed, rest) = lengths.split_at(at.row.min(lengths.len()));
+        (above + passed.iter().sum::<usize>(), rest.iter().take_while(|&&length| length == 0).count())
     }
 
-    /// The first row of these blocks that this much text is above, or else their last one.
-    fn row_below(&mut self, blocks: &[usize], above: usize) -> Option<Position> {
-        let mut found = None;
-        let mut passed = 0;
+    /// The row at this place in the text of these blocks, or else their last one.
+    fn row_at(&mut self, blocks: &[usize], (above, blank): (usize, usize)) -> Option<Position> {
+        let mut rows = Vec::new();
         for &block in blocks {
-            for (row, text) in self.rows(block).iter().enumerate() {
-                passed += text_length(text);
-                found = Some(Position { block, row });
-                if passed > above {
-                    return found;
-                }
-            }
+            rows.extend(self.text_lengths(block).into_iter().enumerate().map(|(row, length)| (Position { block, row }, length)));
         }
-        found
+        let mut passed = 0;
+        let next = rows.iter().position(|(_, length)| {
+            passed += length;
+            passed > above
+        });
+        let row = next.unwrap_or(rows.len()).saturating_sub(blank);
+        rows.get(row).or(rows.last()).map(|&(at, _)| at)
+    }
+
+    /// How much text is in each row of a block. The label of a thought is none.
+    fn text_lengths(&mut self, block: usize) -> Vec<usize> {
+        let label = self.blocks[block].cell.is_thought().then(|| self.title_row(block));
+        let text = |row: &Row| text_length(&row::slice(&row.line, row.gutter, usize::MAX));
+        self.rows(block).iter().enumerate().map(|(index, row)| if Some(index) == label { 0 } else { text(row) }).collect()
     }
 
     pub fn draw(&mut self, buffer: &mut Buffer, area: Rect) {
@@ -975,10 +990,9 @@ impl Transcript {
     }
 }
 
-/// The columns of text in a row, which add up to the same at each width. So the space at which it was wrapped and a blank row count too.
-fn text_length(row: &Row) -> usize {
-    let text = row.line.width().saturating_sub(row.gutter) + usize::from(row.join == Join::Space);
-    text.max(1)
+/// The number of characters that are there at every width. Rules and the lines and padding of tables are not.
+fn text_length(text: &str) -> usize {
+    text.chars().filter(|&c| !c.is_whitespace() && c != '─').count()
 }
 
 /// The selected columns of a row, without its decoration.
@@ -1117,6 +1131,48 @@ mod tests {
         let shown = draw(&mut transcript, 8);
         transcript.text("More.");
         assert_eq!(draw_at(&mut transcript, 40, 8), shown);
+
+        // Below rules and tables, which have other rows at each width.
+        let table = "| Name | What it is for |\n| --- | --- |\n| one | some words that wrap when it is narrow |\n| two | short |\n";
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::answer(
+            (0..20).map(|number| format!("## Part {number}\n\nSome words of this part.\n\n---\n\n{table}\n")).collect::<String>(),
+        ));
+        let shown = draw_at(&mut transcript, 80, 2000);
+        let row = shown.iter().position(|row| row.contains("Part 8")).unwrap() - 1;
+        transcript.top = Some(Position { block: 0, row });
+        for width in [40, 24, 80] {
+            assert_eq!(draw_at(&mut transcript, width, 8)[..2], ["", "  Part 8"], "width {width}");
+        }
+    }
+
+    #[test]
+    fn what_the_user_reads_stays_when_the_same_text_arrives_again() {
+        let paragraphs = (0..40).map(|number| format!("Paragraph {number}\n\n")).collect::<String>();
+        let stream = |transcript: &mut Transcript| {
+            transcript.reasoning("Hm");
+            transcript.text(&paragraphs);
+        };
+        let mut transcript = Transcript::default();
+        transcript.push(lines(1));
+        stream(&mut transcript);
+        draw(&mut transcript, 8);
+        transcript.scroll(-30);
+        let shown = draw(&mut transcript, 8);
+        transcript.discard_live();
+        stream(&mut transcript);
+        assert_eq!(draw(&mut transcript, 8), shown);
+
+        // The task of a subagent, once it starts.
+        let prompt = || Cell::Prompt(paragraphs.clone());
+        let mut transcript = Transcript::default();
+        transcript.push_live(prompt());
+        draw(&mut transcript, 8);
+        transcript.scroll(-30);
+        let shown = draw(&mut transcript, 8);
+        transcript.discard_live();
+        transcript.push(prompt());
+        assert_eq!(draw(&mut transcript, 8), shown);
     }
 
     #[test]
@@ -1503,6 +1559,43 @@ mod tests {
         assert_eq!(first_rows(8), ["• Thought · 0 tokens|", "|  Paragraph 0"]);
         assert_eq!(first_rows(20), ["  Paragraph 5|"; 2]);
         assert_eq!(first_rows(80), ["│ line-9|│ line-10"; 2]);
+    }
+
+    #[test]
+    fn what_the_user_reads_in_a_thought_stays_when_it_is_joined_with_others() {
+        let thoughts = ["one", "two", "three", "four"].map(|name| (0..9).map(|line| format!("{name} {line}\n\n")).collect::<String>());
+        let reasoning = Reasoning { field: "reasoning".into(), text: thoughts.concat() };
+        let message = Assistant { text: "Text.\n\n".repeat(20), reasoning: Some(reasoning), ..Assistant::default() };
+        for are_all_open in [true, false] {
+            let mut transcript = Transcript::default();
+            transcript.set_thoughts(are_all_open);
+            transcript.push(lines(1));
+            for thought in &thoughts {
+                transcript.reasoning(thought);
+                transcript.text(&"Text.\n\n".repeat(5));
+            }
+            if !are_all_open {
+                transcript.toggle(Position { block: 5, row: 1 });
+            }
+            draw(&mut transcript, 6);
+            transcript.top = Some(Position { block: 5, row: 8 });
+            let shown = draw(&mut transcript, 6);
+            assert_eq!(shown[0], "  three 3");
+            transcript.finish_response(&message);
+            assert_eq!(draw(&mut transcript, 6), shown);
+        }
+    }
+
+    #[test]
+    fn a_selection_stays_when_only_a_message_is_added_below_the_answer() {
+        let mut transcript = Transcript::default();
+        let text = "One\n\nTwo\n\nThree";
+        transcript.text(text);
+        draw(&mut transcript, 20);
+        transcript.press(2, 2);
+        transcript.drag(20, 4);
+        transcript.finish_response(&Assistant { text: text.into(), stop: Stop::Length, ..Assistant::default() });
+        assert_eq!(transcript.release().as_deref(), Some("Two\n\nThree"));
     }
 
     #[test]
