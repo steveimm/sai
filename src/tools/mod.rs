@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
+use self::search::Limit;
 use crate::agent::Agent;
 use crate::diff::DiffLine;
 use crate::message::Part;
@@ -162,8 +163,8 @@ pub async fn run(name: &str, args: Value, context: &Context) -> Result<Output> {
     let (cwd, shared) = (context.cwd.clone(), context.agent.shared.clone());
     match name {
         "read" => blocking(&context.cancel, move |_| read::run(args, &cwd)).await,
-        "grep" => search::grep(args, context).await,
-        "find" => search::find(args, context).await,
+        "grep" => blocking(&context.cancel, move |cancel| search::grep(args, &cwd, &Limit::new(cancel))).await,
+        "find" => blocking(&context.cancel, move |cancel| search::find(args, &cwd, &Limit::new(cancel))).await,
         "bash" => bash::run(args, context).await,
         "edit" | "write" => {
             let plan = if name == "edit" { edit::plan } else { write::plan };
