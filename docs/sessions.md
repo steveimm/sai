@@ -7,12 +7,16 @@ How conversations are saved and continued, how to go back, and how compaction wo
 ```bash
 sai -c                 # the latest session of this folder
 sai --resume           # choose one
-sai --resume <id>      # a certain one, the ID is shown when you quit
+sai --resume <id>      # a certain one from any folder, the ID is shown when you quit
 ```
 
+The list has the sessions of this folder, and **tab** shows those of all folders.
 `/resume` does the same inside sai, and `/new` starts a new session.
 Every message is saved at once, so a session also continues after a crash.
-A continued session keeps its model and thinking level.
+
+A continued session keeps its folder, model and thinking level.
+It can be open in only one window at a time.
+Background tasks and subagents end when you leave a session, and `/new`, `/resume` and `/quit` ask first.
 
 ## Go back
 
@@ -23,38 +27,43 @@ Files stay as they are, so use git to restore them.
 ## Change the folder
 
 `/cd <folder>` continues the session in another folder, with the instructions and skills of that folder.
+From then on, `sai -c` finds the session in the new folder.
 
 ## Compaction
 
 When the context window is nearly full, sai asks the model for a summary of the older messages and continues with it.
-The recent messages stay as they are.
+The recent messages stay as they are, and the whole conversation stays on screen and in the file of the session.
 `/compact` does this at any time, and `/compact the API design` tells the model what matters most.
+
+These are the defaults in `config.toml`:
 
 ```toml
 [compaction]
 auto = true
 reserve_tokens = 16384
 keep_tokens = 20000
-prompt = "Summarize the conversation. Keep file paths, decisions and open tasks."
 ```
 
 | Option | Meaning |
 | --- | --- |
 | `auto` | `false` compacts only with `/compact` or when a request no longer fits. |
-| `reserve_tokens` | Compact when fewer tokens than this are left. |
-| `keep_tokens` | About this much of the recent conversation stays as it is. |
-| `prompt` | Replaces the built-in instructions for the summary. |
+| `reserve_tokens` | Compact when fewer tokens than this are left. At most a quarter of the context window. |
+| `keep_tokens` | About this much of the recent conversation stays as it is. At most a quarter of the context window. |
+| `prompt` | Replaces the built-in instructions for the summary, such as `"Summarize the conversation. Keep file paths and open tasks."` |
 
-Both numbers are at most a quarter of the context window.
+When compaction comes too early or too late, the size of the context window is probably wrong.
+Set `context_window` of the model, see [models.md](models.md).
 
 ## Files of a session
 
-A session is a folder in `~/.sai/sessions` with these files:
+A session is a folder in `~/.sai/sessions`, named after its start and its ID, with these files:
 
 | File | Content |
 | --- | --- |
 | `session.jsonl` | The conversation, one JSON object in each line. Compaction and going back add lines and remove none. |
-| `meta.json` | What the list of sessions shows. |
+| `meta.json` | ID, folder and title, which is the first message. The list of sessions reads it. |
+| `<id>.jsonl` | The conversation of a subagent. |
+| `process-<n>.log`, `watch-<n>.log` | Output of a background task, or of a command that printed more than the model sees. |
+| `result-<id>.txt` | A long result of an MCP tool. |
 
-The transcripts of subagents, the logs of commands and long results of MCP tools are in the same folder.
 To delete a session, delete its folder while it is not open.

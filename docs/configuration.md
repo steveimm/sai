@@ -9,7 +9,7 @@ Where sai keeps its files, how `config.toml` works, and how to check a change.
 | `~/.sai/config.toml` | Your config. sai never changes it by itself. |
 | `~/.sai/AGENTS.md` | Your instructions for every project, see [skills.md](skills.md). |
 | `~/.sai/skills` | Your skills, see [skills.md](skills.md). |
-| `~/.sai/state.json` | Choices made in the interface: model, thinking levels, permissions, classifier. |
+| `~/.sai/state.json` | Choices made in the interface: model, thinking level of each model, permissions, classifier. |
 | `~/.sai/history.jsonl` | What you typed, for **↑**. Delete it to forget. |
 | `~/.sai/sessions` | One folder for each session, see [sessions.md](sessions.md). |
 | `~/.sai/logs` | Standard error of MCP servers, one `mcp-<name>.log` each. |
@@ -22,14 +22,14 @@ A project has its own `AGENTS.md` and skills instead.
 
 ## config.toml
 
-sai starts without this file, but it needs at least one provider to do anything.
+sai starts only when this file has at least one provider.
 `config.example.toml` next to this file shows every option with a comment.
 An unknown option or a wrong value is an error, and sai does not start until it is corrected.
 
 | Key | Meaning |
 | --- | --- |
 | `model` | Model to use until you choose one with `/model`. Written as `provider/model`. |
-| `thinking` | Thinking level to start with: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. |
+| `thinking` | Thinking level until you choose one with `/thinking`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. |
 | `skills` | More folders with skills. Relative paths start at the working directory. |
 | `[compaction]` | When and how a long conversation is summarized, see [sessions.md](sessions.md). |
 | `[providers.<name>]` | A server with models, see [models.md](models.md). |
@@ -37,22 +37,27 @@ An unknown option or a wrong value is an error, and sai does not start until it 
 
 TOML needs the plain keys, such as `model`, before the first `[table]`.
 
-`${NAME}` in keys, headers and MCP settings is replaced by the environment variable.
+`${NAME}` in `api_key`, `headers` and the settings of an MCP server is replaced by the environment variable.
 Keep secrets in environment variables and not in this file.
+The variable must be exported in the shell that starts sai.
 
 ## What takes effect when
 
 - sai reads `config.toml` when it starts. After a change, quit and run `sai -c` to continue the same session.
 - Choices made in the interface apply at once and to sessions that you start later. Other open windows keep theirs.
-- A model or a thinking level chosen in the interface is used instead of the one in `config.toml`. Use `/model` and `/thinking` to change them.
+- A model or a thinking level chosen in the interface is used instead of the one in `config.toml`, also after a change of that file. Use `/model` and `/thinking` to change them.
 
 ## Check a change
 
 A second sai reads the new config and shows whether it works:
 
 ```bash
-sai -p "Say hello." < /dev/null                   # the config, the servers and the model
-sai -m local/new-model -p "Say hello." < /dev/null # a new model
+sai -p "Say hello." < /dev/null                    # the config, the MCP servers and the current model
+sai -m local/new-model -p "Say hello." < /dev/null # a new provider or model
 ```
 
 Problems go to standard error, such as a wrong option or an MCP server that did not start.
+A provider whose server does not answer is reported only when its model is asked for, so use `-m` after you add one.
+
+The check is saved as a session of the folder.
+When it is the latest one, `sai -c` continues the check, so use `sai --resume` to choose yours.
