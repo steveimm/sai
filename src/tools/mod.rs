@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use serde::de::DeserializeOwned;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Number, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use self::search::Limit;
@@ -237,15 +237,16 @@ pub fn parse<T: DeserializeOwned>(name: &str, mut args: Value) -> Result<T> {
     }
 }
 
-/// Corrects values that do not have the type of the definition. Models write numbers and lists as text,
-/// and some servers turn text that is valid JSON, such as the content of a package.json, into an object.
+/// Corrects values that do not have the type of the definition, as far as it is certain what the model wrote.
+/// Models write numbers and lists as text, and some servers turn text such as 404 into a number.
 pub fn fit(value: &mut Value, schema: &Value) {
     let fitted = match (schema["type"].as_str().unwrap_or_default(), &*value) {
-        ("string", Value::Object(_) | Value::Array(_)) => serde_json::to_string_pretty(value).ok().map(Value::String),
-        ("string", Value::Number(_) | Value::Bool(_)) => Some(value.to_string().into()),
-        ("integer", Value::Number(number)) => number.as_f64().filter(|_| number.is_f64()).map(|number| json!(number as i64)),
+        // The text of a fraction is lost: 3.10 has become 3.1.
+        ("string", Value::Number(number)) if !number.is_f64() => Some(number.to_string().into()),
+        ("string", Value::Bool(_)) => Some(value.to_string().into()),
+        ("integer", Value::Number(number)) => whole(number),
         ("integer", Value::String(text)) if text.trim().is_empty() => Some(Value::Null),
-        ("integer", Value::String(text)) => text.trim().parse::<f64>().ok().map(|number| json!(number as i64)),
+        ("integer", Value::String(text)) => serde_json::from_str(text.trim()).ok().and_then(|number| whole(&number)),
         ("array", Value::String(text)) => serde_json::from_str(text).ok().filter(Value::is_array),
         ("object", Value::String(text)) => serde_json::from_str(text).ok().filter(Value::is_object),
         ("number", Value::String(text)) => serde_json::from_str(text.trim()).ok().filter(Value::is_number),
@@ -260,6 +261,13 @@ pub fn fit(value: &mut Value, schema: &Value) {
         Value::Array(items) => items.iter_mut().for_each(|item| fit(item, &schema["items"])),
         _ => {}
     }
+}
+
+/// A number without a fraction as an integer.
+fn whole(number: &Number) -> Option<Value> {
+    let Some(float) = number.as_f64().filter(|_| number.is_f64()) else { return Some(json!(number)) };
+    let integer = float as i64;
+    (integer as f64 == float).then(|| json!(integer))
 }
 
 /// A time limit in seconds, where models also write 0 for none.
@@ -305,9 +313,6 @@ mod tests {
             fit(&mut value, &definition["function"]["parameters"]);
             value
         };
-        let package = json!({ "path": "package.json", "content": { "name": "x", "files": [1] } });
-        let content = "{\n  \"name\": \"x\",\n  \"files\": [\n    1\n  ]\n}";
-        assert_eq!(fitted(write::definition(), package)["content"], content);
 
         let search = json!({ "pattern": 404, "limit": "20", "context": 2.0, "ignore_case": "True" });
         let expected = json!({ "pattern": "404", "limit": 20, "context": 2, "ignore_case": true });
@@ -316,7 +321,17 @@ mod tests {
         let edits = json!({ "path": "f", "edits": "[{\"old_text\": \"1\", \"new_text\": 2}]" });
         assert_eq!(fitted(edit::definition(), edits)["edits"], json!([{ "old_text": "1", "new_text": "2" }]));
 
+        // Large numbers keep every digit.
+        assert_eq!(fitted(read::definition(), json!({ "limit": "9007199254740993" }))["limit"], 9_007_199_254_740_993_i64);
+
         // What cannot be corrected stays, so that the error shows it.
-        assert_eq!(fitted(read::definition(), json!({ "path": "f", "limit": "all" }))["limit"], "all");
+        for (definition, args) in [
+            (read::definition(), json!({ "path": "f", "limit": "all" })),
+            (read::definition(), json!({ "path": "f", "limit": "2.7" })),
+            (edit::definition(), json!({ "path": "f", "edits": [{ "old_text": 3.1, "new_text": 3.12 }] })),
+            (bash::definition(), json!({ "command": ["bash", "-c", "ls"] })),
+        ] {
+            assert_eq!(fitted(definition, args.clone()), args);
+        }
     }
 }
