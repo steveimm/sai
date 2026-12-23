@@ -18,11 +18,13 @@ use crate::subagent::Subagent;
 use crate::text::{
     count_tokens, display_path, format_duration, format_interval, format_tokens, head_str, plain, plural, resolve, single_line,
 };
-use crate::tui::app::{App, Focus, PIN_WIDTH, Request, View, to_prompt};
+use crate::tui::app::{App, Focus, Request, View, to_prompt};
 use crate::tui::cell::{Cell, Icon, status_icon};
 use crate::tui::complete::{Command, unquote};
 use crate::tui::dialog::{Item, LIST_ROWS, List, Pager, draw_frame, frame_rows, title};
+use crate::tui::draft::{Image, Prompt};
 use crate::tui::history;
+use crate::tui::panel::SPLIT_WIDTH;
 use crate::tui::theme::{ALT, ANSWER_KEYS, bold, dim, hint, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::{prompt, start};
@@ -30,8 +32,9 @@ use crate::{prompt, start};
 const PAGER_ROWS: u16 = 24;
 /// Running tasks that are named before a session is left.
 const MAX_TASKS: usize = 8;
-/// The author of prompts in lists.
+/// The authors of messages in lists.
 const USER: &str = "You";
+const ASSISTANT: &str = "Assistant";
 /// The classifier entry that means the model of the session.
 const SESSION_MODEL: &str = "";
 
@@ -43,9 +46,10 @@ enum Argument {
 }
 
 /// Name, description and argument.
-const COMMANDS: [(&str, &str, Argument); 17] = [
+const COMMANDS: [(&str, &str, Argument); 18] = [
     ("agents", "view subagents", Argument::None),
     ("bg", "view and stop background tasks", Argument::None),
+    ("btw", "ask a side question, also while the agent works", Argument::Optional),
     ("cd", "change the working directory", Argument::Required),
     ("compact", "summarize the conversation to free context", Argument::Optional),
     ("copy", "copy the last answer", Argument::None),
@@ -129,7 +133,7 @@ fn ago(time: SystemTime) -> String {
 
 impl App {
     /// Runs a built-in command, if there is one with this name.
-    pub fn command(&mut self, typed: &str, argument: &str) -> Option<Result<()>> {
+    pub fn command(&mut self, typed: &str, argument: &str, images: &[Image]) -> Option<Result<()>> {
         let name = ALIASES.iter().find(|(alias, _)| *alias == typed).map_or(typed, |(_, name)| name);
         let (.., accepted) = COMMANDS.iter().find(|(command, ..)| *command == name)?;
         if *accepted == Argument::None && !argument.is_empty() {
@@ -138,6 +142,7 @@ impl App {
         match name {
             "agents" => self.open_agents(),
             "bg" => self.open_tasks(),
+            "btw" => return Some(self.ask_aside(Prompt { text: argument.into(), images: images.to_vec() })),
             "cd" => return Some(self.change_dir(argument)),
             "compact" => {
                 if self.agent.is_running() {
@@ -184,7 +189,7 @@ impl App {
     // Model and effort.
 
     /// Applies a choice to this process and saves it for later ones.
-    fn save(&mut self, change: impl Fn(&mut State)) {
+    pub fn save(&mut self, change: impl Fn(&mut State)) {
         change(&mut self.shared.state.write().unwrap());
         if let Err(error) = State::update(change) {
             self.notify(format!("The choice is not saved. {error:#}"));
@@ -390,6 +395,7 @@ impl App {
         prompts.extend(history::load(&cwd));
         self.composer.set_history(prompts);
         let (files, failed) = prompt::context_files(&cwd);
+        self.panel.set_cwd(&cwd);
         self.composer.set_cwd(cwd);
 
         let is_new = !self.agent.session().visible().iter().any(|(_, entry)| matches!(entry, Entry::Message { .. }));
@@ -456,19 +462,20 @@ impl App {
 
     // Going back.
 
-    /// What the user can go back to, newest first.
+    /// What the user can go back to, in the order of the conversation.
     pub fn prompts(&self) -> Vec<Item> {
         let session = self.agent.session();
         let item = |(index, entry): (usize, &Entry)| {
             let (author, text) = message_text(entry)?;
             (author == USER).then(|| Item::new(index.to_string(), head_str(text.trim(), 300), ""))
         };
-        session.visible().into_iter().rev().filter_map(item).collect()
+        session.visible().into_iter().filter_map(item).collect()
     }
 
     pub fn open_rewind(&mut self) -> Result<()> {
         self.check_idle()?;
-        self.open_list(Kind::Rewind, "Go back to a message", List::new(self.prompts(), "There are no messages yet.").filterable());
+        let list = List::new(self.prompts(), "There are no messages yet.").at_end().filterable();
+        self.open_list(Kind::Rewind, "Go back to a message", list);
         Ok(())
     }
 
@@ -494,20 +501,19 @@ impl App {
     // Pinned message.
 
     fn open_pins(&mut self) {
-        let pinned = self.pin.as_ref().map(|(index, _)| index.to_string()).unwrap_or_default();
-        let list = List::new(self.pins(), "There are no messages yet.").select(&pinned);
+        let list = List::new(self.pins(), "There are no messages yet.").at_end();
         self.open_list(Kind::Pins, "Pin a message", list);
     }
 
     fn pins(&self) -> Vec<Item> {
-        let pinned = self.pin.as_ref().map(|(index, _)| *index);
+        let pinned = self.panel.pin.as_ref().map(|(index, _)| *index);
         let session = self.agent.session();
         let item = |(index, entry): (usize, &Entry)| {
             let (author, text) = message_text(entry)?;
             let label = format!("{author}: {}", head_str(text.trim(), 300));
             Some(Item::new(index.to_string(), label, "").current(Some(index) == pinned))
         };
-        session.visible().into_iter().rev().filter_map(item).collect()
+        session.visible().into_iter().filter_map(item).collect()
     }
 
     /// Shows new messages and the pinned one while the list is open.
@@ -521,9 +527,9 @@ impl App {
         }
     }
 
-    /// Shows the message of a session entry in the pinned pane.
+    /// Shows the message of a session entry in the panel.
     pub fn set_pin(&mut self, index: Option<usize>) {
-        self.pin = index.and_then(|index| {
+        self.panel.pin = index.and_then(|index| {
             let (author, text) = message_text(self.agent.session().entries().get(index)?)?;
             let cell = if author == USER { Cell::Prompt(text) } else { Cell::answer(text) };
             Some((index, Transcript::of_cell(cell)))
@@ -538,8 +544,10 @@ impl App {
     fn pin(&mut self, index: usize) {
         self.set_pin(Some(index));
         self.agent.push(Entry::Pin { entry: Some(index) });
-        if crossterm::terminal::size().is_ok_and(|(width, _)| width < PIN_WIDTH) {
-            self.notify(format!("The pinned message shows in windows of at least {PIN_WIDTH} columns."));
+        if crossterm::terminal::size().is_ok_and(|(width, _)| width < SPLIT_WIDTH) {
+            self.notify(format!("The pinned message shows in windows of at least {SPLIT_WIDTH} columns."));
+        } else if self.panel.shows_side() {
+            self.notify("The pinned message shows when the side chat is closed.");
         }
     }
 
@@ -825,7 +833,7 @@ impl App {
             }
             Kind::Effort => self.set_level(&item.id)?,
             Kind::Permissions if item.id == "classifier" => self.open_classifier(),
-            Kind::Permissions => drop(self.command("permissions", &item.id)),
+            Kind::Permissions => drop(self.command("permissions", &item.id, &[])),
             Kind::Pins => {
                 if let Ok(index) = item.id.parse() {
                     self.pin(index);
@@ -856,7 +864,7 @@ impl App {
     /// `x` on an item of a list.
     fn remove(&mut self, kind: Kind, id: &str) {
         match kind {
-            Kind::Pins if self.pin.as_ref().is_some_and(|(index, _)| index.to_string() == id) => self.unpin(),
+            Kind::Pins if self.panel.pin.as_ref().is_some_and(|(index, _)| index.to_string() == id) => self.unpin(),
             Kind::Tasks => self.stop_task(id),
             Kind::Agents => self.stop_agent(id),
             _ => {}
@@ -904,7 +912,7 @@ impl App {
     }
 
     pub fn draw_dialog(&mut self, frame: &mut Frame, area: Rect) {
-        let pinned = self.pin.as_ref().map(|(index, _)| index.to_string());
+        let pinned = self.panel.pin.as_ref().map(|(index, _)| index.to_string());
         let Some(dialog) = &mut self.dialog else { return };
         let height = usize::from(area.height.saturating_sub(frame_rows(1)));
         let width = usize::from(area.width.saturating_sub(4));
@@ -994,7 +1002,7 @@ fn field(name: &str, value: &str) -> Vec<Line<'static>> {
 fn message_text(entry: &Entry) -> Option<(&'static str, String)> {
     let (author, text) = match entry {
         Entry::Message { message: Message::User { content } } => (USER, prompt_text(content)),
-        Entry::Message { message: Message::Assistant(message) } => ("sai", message.text.trim().to_string()),
+        Entry::Message { message: Message::Assistant(message) } => (ASSISTANT, message.text.trim().to_string()),
         _ => return None,
     };
     (!text.trim().is_empty()).then_some((author, text))

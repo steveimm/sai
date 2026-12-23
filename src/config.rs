@@ -298,6 +298,8 @@ pub struct State {
     pub permissions: Mode,
     /// Model that judges tool calls in auto mode. The session model when unset.
     pub classifier: Option<String>,
+    /// The part of the window that the panel on the right takes.
+    pub panel: Option<f32>,
 }
 
 impl State {

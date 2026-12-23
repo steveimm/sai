@@ -7,7 +7,7 @@ use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{Agent, Approval, Event};
+use crate::agent::{Agent, Approval, Event, Role};
 use crate::config::{Mode, Model};
 use crate::llm::{self, Failure, Request};
 use crate::message::{Message, ToolCall, text_of};
@@ -208,9 +208,12 @@ async fn environment(cwd: &Path) -> Value {
 
 /// The user's messages and the agent's calls. Model text and tool results are left out, as they can carry injected instructions.
 fn transcript(agent: &Agent, call: &ToolCall) -> Vec<Value> {
-    match agent.parent.as_ref().and_then(|parent| parent.upgrade()) {
-        Some(parent) => [entries_of(&parent, "user", call), entries_of(agent, "main_agent_task", call)].concat(),
-        None => entries_of(agent, "user", call),
+    match &agent.role {
+        Role::Subagent(main) => {
+            let from_user = main.upgrade().map_or_else(Vec::new, |main| entries_of(&main, "user", call));
+            [from_user, entries_of(agent, "main_agent_task", call)].concat()
+        }
+        Role::Main | Role::Side(_) => entries_of(agent, "user", call),
     }
 }
 

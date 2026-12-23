@@ -70,6 +70,7 @@ A session is a folder in `~/.sai/sessions`, named after its start and its ID, wi
 | `session.jsonl` | The conversation, one JSON object in each line. Compaction and going back add lines and remove none. |
 | `meta.json` | ID, folder and title, which is the first message. The list of sessions reads it. |
 | `<id>.jsonl` | The conversation of a subagent. |
+| `side-<id>.jsonl` | The side chat of `/btw`. A continued session starts with an empty one. |
 | `process-<n>.log`, `watch-<n>.log` | Output of a background task, or of a command that printed more than the model sees. |
 | `result-<id>.txt` | A long result of an MCP tool. |
 

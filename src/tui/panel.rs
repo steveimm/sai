@@ -1,0 +1,347 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::Frame;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::Modifier;
+use ratatui::text::Line;
+use tokio::task::JoinHandle;
+
+use crate::agent::Agent;
+use crate::tui::app::{App, Focus, View, drive, take_rows, to_content, to_prompt, waiting_lines};
+use crate::tui::composer::{Composer, Key};
+use crate::tui::draft::Prompt;
+use crate::tui::row::truncate;
+use crate::tui::theme::{accent, bold, dim, hints};
+use crate::tui::transcript::Transcript;
+
+/// Narrower windows have no room for two columns.
+pub const SPLIT_WIDTH: u16 = 90;
+/// What the panel and the conversation keep at least.
+const MIN_WIDTHS: (u16, u16) = (30, 40);
+/// The part of the window that the panel takes until the user drags its line.
+const SHARE: f32 = 0.42;
+
+/// The column on the right. It shows the side chat, or the pinned message while that is closed.
+#[derive(Default)]
+pub struct Panel {
+    /// The pinned message and its entry.
+    pub pin: Option<(usize, Transcript)>,
+    pub side: Option<Side>,
+    /// A side chat that is closed keeps its messages.
+    is_side_open: bool,
+
+    /// Where the parts were in the last frame. Empty when they were not drawn.
+    area: Rect,
+    line: Rect,
+    close: Rect,
+    pointer: Position,
+    /// Set while the line is dragged: how far right of it the drag began.
+    resizing: Option<u16>,
+}
+
+/// A side chat. Its messages are in the view with the ID of its agent.
+pub struct Side {
+    pub agent: Arc<Agent>,
+    pub composer: Composer,
+    driver: JoinHandle<()>,
+}
+
+impl Panel {
+    pub fn shows_side(&self) -> bool {
+        self.is_side_open
+    }
+
+    pub fn contains(&self, at: (u16, u16)) -> bool {
+        self.area.contains(at.into())
+    }
+
+    /// Whether the wheel scrolls the panel at this place. Without a second column it does so everywhere.
+    pub fn is_under(&self, at: (u16, u16)) -> bool {
+        self.contains(at) || (self.area.x == 0 && !self.area.is_empty())
+    }
+
+    /// Moves the pointer. Returns whether something looks different because of that.
+    pub fn point(&mut self, at: (u16, u16)) -> bool {
+        let is_over = |panel: &Self| (panel.close.contains(panel.pointer), panel.line.contains(panel.pointer));
+        let before = is_over(self);
+        self.pointer = at.into();
+        before != is_over(self)
+    }
+
+    pub fn is_scanning(&self) -> bool {
+        self.side.as_ref().is_some_and(|side| side.composer.scanning())
+    }
+
+    pub fn tick(&mut self) {
+        self.side.iter_mut().for_each(|side| side.composer.tick());
+    }
+
+    pub fn set_cwd(&mut self, cwd: &Path) {
+        self.side.iter_mut().for_each(|side| side.composer.set_cwd(cwd.into()));
+    }
+}
+
+/// The width of the panel at a share of the window, with room for both sides.
+fn width_at(share: f32, window: u16) -> u16 {
+    let (panel, conversation) = MIN_WIDTHS;
+    let most = window.saturating_sub(conversation).max(panel);
+    ((share * f32::from(window)).round() as u16).clamp(panel, most)
+}
+
+impl App {
+    /// What the panel shows, also while the window is too narrow for it.
+    pub fn panel_transcript(&mut self) -> Option<&mut Transcript> {
+        match &self.panel.side {
+            Some(side) if self.panel.is_side_open => self.views.get_mut(&side.agent.id).map(|view| &mut view.transcript),
+            _ => self.panel.pin.as_mut().map(|(_, pin)| pin),
+        }
+    }
+
+    /// Draws the panel and returns the room that is left for the conversation.
+    pub fn draw_panel(&mut self, frame: &mut Frame, area: Rect) -> Rect {
+        (self.panel.area, self.panel.line, self.panel.close) = Default::default();
+        let is_split = area.width >= SPLIT_WIDTH;
+        let is_shown = if is_split { self.panel.is_side_open || self.panel.pin.is_some() } else { self.reads_side() };
+        if !is_shown || area.height <= 2 {
+            return area;
+        }
+        let width = if is_split { width_at(self.shared.state.read().unwrap().panel.unwrap_or(SHARE), area.width) } else { area.width };
+        let panel = &mut self.panel;
+        panel.area = Rect { x: area.right() - width, width, ..area };
+
+        let buffer = frame.buffer_mut();
+        let mut inner = panel.area;
+        if is_split {
+            // The empty column next to the line belongs to it, because one column is hard to hit.
+            panel.line = Rect { width: 2, ..panel.area };
+            inner = Rect { x: inner.x + 2, width: width - 2, ..inner };
+            let is_held = panel.resizing.is_some() || panel.line.contains(panel.pointer);
+            for y in area.y..area.bottom() {
+                buffer.set_string(panel.area.x, y, "│", if is_held { accent() } else { dim() });
+            }
+        }
+        panel.close = Rect { x: inner.right().saturating_sub(3), width: 3, height: 1, ..inner }.intersection(inner);
+        let title = if panel.is_side_open { "Side chat" } else { "Pinned" };
+        buffer.set_line(inner.x, inner.y, &Line::styled(title, accent().patch(bold())), inner.width);
+        let close = if panel.close.contains(panel.pointer) { accent().add_modifier(Modifier::REVERSED) } else { bold() };
+        buffer.set_stringn(panel.close.x, panel.close.y, " x ", panel.close.width.into(), close);
+
+        let body = Rect { y: inner.y + 2, height: inner.height - 2, ..inner };
+        if panel.is_side_open {
+            self.draw_side(frame, body);
+        } else if let Some((_, pin)) = &mut panel.pin {
+            pin.draw(buffer, body);
+        }
+        // One column stays empty in front of the line.
+        Rect { width: (area.width - width).saturating_sub(1), ..area }
+    }
+
+    /// Handles a click on the frame of the panel. Returns whether it was one.
+    pub fn press_panel(&mut self, at: (u16, u16)) -> bool {
+        // Replaces a drag whose end was never reported.
+        self.panel.resizing = self.panel.line.contains(at.into()).then(|| at.0 - self.panel.line.x);
+        if self.panel.close.contains(at.into()) {
+            if self.panel.shows_side() {
+                self.close_side()
+            } else {
+                self.unpin()
+            }
+            return true;
+        }
+        self.panel.resizing.is_some()
+    }
+
+    /// Moves the line to the pointer. Returns false when the drag began somewhere else.
+    pub fn drag_panel(&mut self, x: u16) -> bool {
+        let Some(offset) = self.panel.resizing else { return false };
+        let window = self.panel.area.right();
+        if window > 0 {
+            let width = width_at(f32::from((window + offset).saturating_sub(x)) / f32::from(window), window);
+            self.shared.state.write().unwrap().panel = Some(f32::from(width) / f32::from(window));
+        }
+        true
+    }
+
+    /// Ends the drag of the line and keeps the width for later sessions.
+    pub fn release_panel(&mut self) -> bool {
+        let was_resizing = self.panel.resizing.take().is_some();
+        let share = self.shared.state.read().unwrap().panel;
+        if was_resizing {
+            self.save(|state| state.panel = share);
+        }
+        was_resizing
+    }
+
+    // Side chat.
+
+    /// Opens the side chat and asks, or lets the user type when there is no question.
+    pub fn ask_aside(&mut self, question: Prompt) -> Result<()> {
+        self.check_images(&question)?;
+        if self.panel.side.is_none() {
+            let agent = self.agent.side_chat();
+            let mut composer = Composer::new();
+            composer.set_cwd(self.agent.cwd());
+            self.views.insert(agent.id.clone(), View::new(Transcript::default()));
+            let driver = drive(agent.clone(), self.settled.clone());
+            self.panel.side = Some(Side { agent, composer, driver });
+        }
+        self.panel.is_side_open = true;
+        self.focus = Focus::Side;
+
+        if let Some(side) = self.panel.side.as_ref().filter(|_| !question.text.trim().is_empty()) {
+            side.agent.submit(to_content(question));
+            self.panel_transcript().into_iter().for_each(Transcript::follow);
+        }
+        Ok(())
+    }
+
+    pub fn close_side(&mut self) {
+        self.panel.is_side_open = false;
+        self.focus = Focus::Input;
+    }
+
+    /// Leaves the side chat together with its session.
+    pub fn end_side(&mut self) {
+        self.panel.is_side_open = false;
+        if let Some(side) = self.panel.side.take() {
+            self.remember(&side.composer.input().text);
+            side.agent.close();
+            self.closing.push(side.driver);
+        }
+    }
+
+    /// Whether the user reads the side chat. While a question about a call is open, it is the conversation.
+    pub fn reads_side(&self) -> bool {
+        self.focus == Focus::Side && self.questions.is_empty()
+    }
+
+    pub fn side_key(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Esc {
+            self.reading().clear_selection();
+            if !self.typing().close_popup() && !self.interrupt_side() {
+                self.focus = Focus::Input;
+            }
+            return;
+        }
+        if self.shortcut(key) || (!self.typing().completing() && self.scroll_key(key)) {
+            return;
+        }
+        if self.typing().key(key) == Key::Submit {
+            let question = self.typing().take();
+            if let Err(error) = self.ask_aside(question) {
+                self.typing().put_back();
+                self.report(&error);
+            }
+        }
+    }
+
+    /// Clears, interrupts or closes, whichever comes first.
+    pub fn cancel_side(&mut self) {
+        let draft = self.typing().take().text;
+        self.remember(&draft);
+        if draft.is_empty() && !self.interrupt_side() {
+            self.close_side();
+        }
+    }
+
+    fn interrupt_side(&mut self) -> bool {
+        let Some(side) = &self.panel.side else { return false };
+        if side.agent.is_running() {
+            side.agent.interrupt();
+            return true;
+        }
+        self.is_side_connecting() && self.take_questions()
+    }
+
+    /// Whether questions wait because the model is not certain yet.
+    pub fn is_side_connecting(&self) -> bool {
+        !self.settled.is_cancelled() && self.panel.side.as_ref().is_some_and(|side| !side.agent.queue().messages.is_empty())
+    }
+
+    /// Moves the questions that were not sent to the input of the side chat. Returns whether there were any.
+    fn take_questions(&mut self) -> bool {
+        let Some(side) = &mut self.panel.side else { return false };
+        let content = side.agent.take_queue();
+        if content.is_empty() {
+            return false;
+        }
+        side.composer.prepend(to_prompt(content));
+        true
+    }
+
+    /// Nothing starts by itself after an interruption or an error.
+    pub fn side_ended(&mut self, id: &str) {
+        if self.panel.side.as_ref().is_some_and(|side| side.agent.id == id && side.agent.queue().hold) {
+            self.take_questions();
+        }
+    }
+
+    fn draw_side(&mut self, frame: &mut Frame, body: Rect) {
+        let is_covered = self.dialog.is_some() || !self.questions.is_empty();
+        let has_keys = self.focus == Focus::Side && !is_covered;
+        let Some(side) = &self.panel.side else { return };
+        let Some(view) = self.views.get(&side.agent.id) else { return };
+
+        let activity = view.activity().or_else(|| self.is_side_connecting().then(|| "Connecting".into()));
+        let is_busy = activity.is_some();
+        let status = activity.map(|activity| self.progress_line(view, &side.agent, activity, None, body.width.into()));
+        // Between sending and the start of the run, a question would only flash up.
+        let mut waiting = if is_busy { waiting_lines("next", &side.agent.queue().messages) } else { Vec::new() };
+        if !waiting.is_empty() {
+            waiting.push(Line::default());
+        }
+
+        let keys = match self.focus {
+            _ if is_covered => Line::default(),
+            Focus::Side => {
+                let escape = if is_busy { "interrupt" } else { "back" };
+                let last = if side.composer.is_empty() { ("ctrl+d", "close") } else { ("ctrl+c", "clear") };
+                hints([("enter", "ask"), ("esc", escape), last])
+            }
+            _ => hints([("/btw", "type here")]),
+        };
+
+        let Some(side) = &mut self.panel.side else { return };
+        let mut rest = body;
+        // In a low window, the input is more useful than its keys.
+        let keys_area = take_rows(&mut rest, usize::from(body.height > 3));
+        let input = take_rows(&mut rest, side.composer.height(body.width, (body.height / 2).max(3)).into());
+        side.composer.draw(frame, input, has_keys, "Ask a side question");
+
+        let waiting_area = take_rows(&mut rest, waiting.len());
+        let status_area = take_rows(&mut rest, if is_busy { 3 } else { 1 });
+        let status = status.filter(|_| status_area.height == 3).map(|line| (status_area.y + 1, line));
+        for (y, line) in
+            (waiting_area.y..waiting_area.bottom()).zip(waiting).chain(status).chain((keys_area.y..keys_area.bottom()).zip([keys]))
+        {
+            frame.buffer_mut().set_line(body.x, y, &truncate(&line, body.width.into()), body.width);
+        }
+
+        if let Some(view) = self.views.get_mut(&side.agent.id) {
+            view.transcript.draw(frame.buffer_mut(), rest);
+        }
+        if has_keys {
+            side.composer.draw_popup(frame, Rect { y: body.y, height: input.y - body.y, ..input });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_sides_stay_usable_at_every_width() {
+        for window in SPLIT_WIDTH..=250 {
+            for share in [0.0, 0.2, SHARE, 0.9, 1.0, f32::NAN, -1.0, f32::INFINITY] {
+                let width = width_at(share, window);
+                assert!(width >= MIN_WIDTHS.0 && window - width >= MIN_WIDTHS.1, "{width} of {window}");
+                // A width that was dragged is the same after a restart.
+                assert_eq!(width_at(f32::from(width) / f32::from(window), window), width);
+            }
+        }
+    }
+}
