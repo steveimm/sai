@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
+use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,13 +14,14 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{McpServer, sai_dir};
 use crate::exec::Group;
 use crate::http::{EventLines, client, describe, error_text, event_bytes};
 use crate::message::{Part, text_of};
-use crate::text::{expand_env, expand_home, head_str, middle_cut};
+use crate::text::{clean, display_path, expand_env, expand_home, head_str, middle_cut, tail_str};
 use crate::tools::{INTERRUPTED, Output};
 
 const PROTOCOL: &str = "2025-06-18";
@@ -30,6 +32,8 @@ const FIRST_WAIT: Duration = Duration::from_secs(10);
 /// How long an interrupted call waits to tell the server, which may be busy.
 const CANCEL_TIMEOUT: Duration = Duration::from_millis(500);
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(1000);
+/// How much of the log of a failed server its error contains.
+const MAX_LOG: usize = 500;
 const MAX_NAME: usize = 64;
 const MAX_RESULT: usize = 20_000;
 
@@ -41,10 +45,19 @@ pub enum Status {
     Disabled,
 }
 
-struct Tool {
+pub struct Tool {
     /// Name on the server.
-    name: String,
-    definition: Value,
+    pub name: String,
+    pub description: String,
+    /// What the model gets. None for a tool that is left out.
+    pub definition: Option<Value>,
+}
+
+impl Tool {
+    /// The name that the model uses.
+    fn exposed(&self) -> Option<&str> {
+        self.definition.as_ref().map(crate::tools::name_of)
+    }
 }
 
 struct Server {
@@ -60,13 +73,16 @@ struct Server {
 pub struct ServerInfo {
     pub name: String,
     pub status: Status,
-    pub tools: usize,
+    pub tools: Vec<Arc<Tool>>,
+    /// Names in the config that the server does not have.
+    missing: Vec<String>,
 }
 
 /// The configured MCP servers.
 pub struct Mcp {
     servers: Vec<Arc<Server>>,
-    waited: AtomicBool,
+    /// Until when requests wait for servers that are still starting.
+    deadline: Instant,
 }
 
 impl Mcp {
@@ -91,19 +107,35 @@ impl Mcp {
                 server.settled.cancel();
             });
         }
-        Arc::new(Self { servers, waited: AtomicBool::new(false) })
+        Arc::new(Self { servers, deadline: Instant::now() + FIRST_WAIT })
     }
 
     /// Gives servers a short time to start before the first request, so that their tools are part of it.
     pub async fn ready(&self, cancel: &CancellationToken) {
-        if self.waited.swap(true, Ordering::Relaxed) {
-            return;
-        }
         let settled = join_all(self.servers.iter().map(|server| server.settled.cancelled()));
-        tokio::select! {
-            _ = tokio::time::timeout(FIRST_WAIT, settled) => {}
-            _ = cancel.cancelled() => {}
+        let _ = cancel.run_until_cancelled(tokio::time::timeout_at(self.deadline, settled)).await;
+    }
+
+    /// Starts a failed server again. Returns when it is connected or has failed once more.
+    pub async fn reconnect(&self, name: &str) {
+        let Some(server) = self.servers.iter().find(|server| server.name == name) else { return };
+        {
+            let mut status = server.status.lock().unwrap();
+            if !matches!(*status, Status::Failed(_)) {
+                return;
+            }
+            *status = Status::Connecting;
         }
+        let _ = server.connected().await;
+    }
+
+    /// What the user should know about servers that are not as the config wants them.
+    pub fn problems(&self) -> Vec<String> {
+        let problems = |server: ServerInfo| match server.status {
+            Status::Failed(error) => vec![format!("The MCP server {} is not available. {error}", server.name)],
+            _ => server.missing.iter().map(|tool| format!("The MCP server {} has no tool named {tool}.", server.name)).collect(),
+        };
+        self.servers().into_iter().flat_map(problems).collect()
     }
 
     /// Asks all servers to end. Those that do not are killed with their connection.
@@ -119,21 +151,21 @@ impl Mcp {
     }
 
     pub fn definitions(&self) -> Vec<Value> {
-        self.servers.iter().flat_map(|server| server.tools()).map(|tool| tool.definition.clone()).collect()
+        self.servers.iter().flat_map(|server| server.tools()).filter_map(|tool| tool.definition.clone()).collect()
     }
 
     pub fn servers(&self) -> Vec<ServerInfo> {
-        let info = |server: &Arc<Server>| ServerInfo {
-            name: server.name.clone(),
-            status: server.status.lock().unwrap().clone(),
-            tools: server.tools().len(),
+        let info = |server: &Arc<Server>| {
+            let (name, status, tools) = (server.name.clone(), server.status.lock().unwrap().clone(), server.tools());
+            let is_missing = |name: &&String| status == Status::Connected && tools.iter().all(|tool| tool.name != **name);
+            ServerInfo { missing: server.config.tools.iter().filter(is_missing).cloned().collect(), name, status, tools }
         };
         self.servers.iter().map(info).collect()
     }
 
     pub async fn call(&self, name: &str, args: Value, cancel: &CancellationToken) -> Result<Output> {
         let found = self.servers.iter().find_map(|server| {
-            let tool = server.tools().into_iter().find(|tool| crate::tools::name_of(&tool.definition) == name)?;
+            let tool = server.tools().into_iter().find(|tool| tool.exposed() == Some(name))?;
             Some((server, tool))
         });
         let (server, tool) = found.with_context(|| format!("There is no tool named {name}."))?;
@@ -164,7 +196,7 @@ impl Server {
             Ok((connection, tools)) => {
                 let mut current = self.tools.lock().unwrap();
                 if current.is_empty() {
-                    *current = self.selected(tools);
+                    *current = self.describe(tools);
                 }
                 *self.status.lock().unwrap() = Status::Connected;
                 *slot = Some(connection.clone());
@@ -177,36 +209,32 @@ impl Server {
         }
     }
 
-    fn selected(&self, tools: Vec<Value>) -> Vec<Arc<Tool>> {
-        let allowed = |name: &str| self.config.tools.is_empty() || self.config.tools.iter().any(|tool| tool == name);
-        let mut selected: Vec<Arc<Tool>> = Vec::new();
+    fn describe(&self, tools: Vec<Value>) -> Vec<Arc<Tool>> {
+        let mut described: Vec<Arc<Tool>> = Vec::new();
         for tool in tools {
-            let Some(name) = tool["name"].as_str().filter(|name| allowed(name)) else { continue };
+            let Some(name) = tool["name"].as_str() else { continue };
+            let description = tool["description"].as_str().unwrap_or_default();
+            let is_wanted = self.config.tools.is_empty() || self.config.tools.iter().any(|wanted| wanted == name);
             let mut schema = if tool["inputSchema"].is_object() { tool["inputSchema"].clone() } else { json!({}) };
             schema["type"] = json!("object");
             if !schema["properties"].is_object() {
                 schema["properties"] = json!({});
             }
             // One property name that the model server does not accept would make it refuse every request.
-            if !schema["properties"].as_object().is_some_and(|properties| properties.keys().all(|name| is_plain_name(name))) {
-                continue;
-            }
+            let is_accepted = schema["properties"].as_object().is_some_and(|properties| properties.keys().all(|name| is_plain_name(name)));
             let mut exposed = exposed_name(&self.name, name);
-            if selected.iter().any(|other| crate::tools::name_of(&other.definition) == exposed) {
+            if described.iter().any(|other| other.exposed() == Some(&exposed)) {
                 exposed = with_hash(&exposed, name);
             }
             let definition = json!({
                 "type": "function",
-                "function": {
-                    "name": exposed,
-                    "description": tool["description"].as_str().unwrap_or_default(),
-                    "parameters": schema,
-                },
+                "function": { "name": exposed, "description": description, "parameters": schema },
             });
-            selected.push(Arc::new(Tool { name: name.into(), definition }));
+            let definition = (is_wanted && is_accepted).then_some(definition);
+            described.push(Arc::new(Tool { name: name.into(), description: description.into(), definition }));
         }
-        selected.sort_by(|a, b| a.name.cmp(&b.name));
-        selected
+        described.sort_by(|a, b| a.name.cmp(&b.name));
+        described
     }
 }
 
@@ -288,10 +316,14 @@ impl Connection {
     async fn open(name: &str, config: &McpServer) -> Result<Self> {
         match (&config.command, &config.url) {
             (Some(command), _) => {
-                let transport = Transport::Stdio(Pipes::spawn(name, command, config)?);
-                let connection = Self { transport, next_id: AtomicU64::new(1) };
-                connection.initialize().await?;
-                Ok(connection)
+                let log = sai_dir().join("logs").join(format!("mcp-{name}.log"));
+                let pipes = Pipes::spawn(command, config, &log)?;
+                let closed = pipes.closed.clone();
+                let connection = Self { transport: Transport::Stdio(pipes), next_id: AtomicU64::new(1) };
+                match connection.initialize().await {
+                    Err(_) if closed.is_cancelled() => bail!(ended_at_start(&log)),
+                    result => result.map(|()| connection),
+                }
             }
             (None, Some(url)) => Self::http(&expand_env(url)?, &expand_values(&config.headers)?).await,
             (None, None) => bail!("It has neither a command nor a url."),
@@ -323,7 +355,8 @@ impl Connection {
             "clientInfo": { "name": "sai", "version": env!("CARGO_PKG_VERSION") },
         });
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let result = tokio::time::timeout(CONNECT_TIMEOUT, self.exchange(id, "initialize", &params)).await??;
+        let result = tokio::time::timeout(CONNECT_TIMEOUT, self.exchange(id, "initialize", &params)).await;
+        let result = result.ok().context("It did not answer in time.")??;
         if let Transport::Http(http) = &self.transport {
             let version = result["protocolVersion"].as_str().unwrap_or(PROTOCOL);
             http.session.lock().unwrap().insert("mcp-protocol-version", version.parse()?);
@@ -391,6 +424,17 @@ fn expand_values(values: &BTreeMap<String, String>) -> Result<BTreeMap<String, S
     values.iter().map(|(name, value)| Ok((name.clone(), expand_env(value)?))).collect()
 }
 
+/// The end of what a server has printed, which mostly says why it ended.
+fn ended_at_start(log: &Path) -> String {
+    let printed = std::fs::read(log).unwrap_or_default();
+    let printed = clean(&String::from_utf8_lossy(&printed));
+    let printed = printed.trim();
+    let tail = tail_str(printed, MAX_LOG);
+    let whole_lines = tail.split_once('\n').filter(|_| tail.len() < printed.len()).map_or(tail, |(_, rest)| rest);
+    let place = format!("Log: {}", display_path(log));
+    ["It ended at start.", whole_lines, &place].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
 /// The answer to a request from the server. sai offers no features, so only pings succeed.
 fn answer(request: &Value) -> Option<Value> {
     let id = request.get("id")?;
@@ -406,18 +450,12 @@ fn reply_id(message: &Value) -> Option<u64> {
 }
 
 impl Pipes {
-    fn spawn(name: &str, command: &str, config: &McpServer) -> Result<Self> {
-        let logs = sai_dir().join("logs");
-        std::fs::create_dir_all(&logs)?;
+    fn spawn(command: &str, config: &McpServer, log: &Path) -> Result<Self> {
+        log.parent().map_or(Ok(()), std::fs::create_dir_all)?;
         let command = expand_env(command)?;
         let args = config.args.iter().map(|arg| expand_env(arg)).collect::<Result<Vec<String>>>()?;
         let mut process = Command::new(expand_home(&command));
-        process
-            .args(args)
-            .envs(expand_values(&config.env)?)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(File::create(logs.join(format!("mcp-{name}.log")))?);
+        process.args(args).envs(expand_values(&config.env)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(File::create(log)?);
         if let Some(cwd) = &config.cwd {
             process.current_dir(expand_home(&expand_env(cwd)?));
         }
@@ -466,7 +504,7 @@ impl Pipes {
         let (sender, reply) = oneshot::channel();
         self.waiting.lock().unwrap().insert(id, sender);
         self.write(message).await?;
-        reply.await.context("The server ended before it answered.")
+        reply.await.map_err(|_| anyhow!("The server ended before it answered."))
     }
 }
 
@@ -527,5 +565,26 @@ impl Http {
             }
         }
         bail!("The server closed the connection before it answered.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn every_request_waits_for_servers_that_are_starting() {
+        // Accepts connections and never answers.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = format!("[silent]\nurl = \"http://{}\"", listener.local_addr().unwrap());
+        let mcp = Mcp::start(&toml::from_str(&config).unwrap());
+
+        let interrupted = CancellationToken::new();
+        interrupted.cancel();
+        mcp.ready(&interrupted).await;
+        for _ in 0..2 {
+            let waited = tokio::time::timeout(Duration::from_millis(50), mcp.ready(&CancellationToken::new())).await;
+            assert!(waited.is_err());
+        }
     }
 }
