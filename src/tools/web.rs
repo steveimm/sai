@@ -152,9 +152,9 @@ impl Web {
         if let Some(connection) = &*slot {
             return Ok(connection.clone());
         }
-        let key = std::env::var("EXA_API_KEY").ok().filter(|key| !key.trim().is_empty());
-        let headers: BTreeMap<String, String> = key.map(|key| ("x-api-key".to_string(), key.trim().to_string())).into_iter().collect();
-        let connection = Arc::new(tokio::time::timeout(SEARCH_TIMEOUT, Connection::http(EXA_URL, &headers)).await??);
+        let headers: BTreeMap<String, String> = exa_key().map(|key| ("x-api-key".to_string(), key)).into_iter().collect();
+        let connection = tokio::time::timeout(SEARCH_TIMEOUT, Connection::http(EXA_URL, &headers)).await;
+        let connection = Arc::new(connection.ok().context("The search service did not answer in time.")??);
         *slot = Some(connection.clone());
         Ok(connection)
     }
@@ -162,7 +162,7 @@ impl Web {
     pub async fn fetch(&self, args: Value, cancel: &CancellationToken) -> Result<Output> {
         let args: FetchArgs = parse("web_fetch", args)?;
         let page = tokio::select! {
-            page = tokio::time::timeout(FETCH_TIMEOUT, self.page(&args.url, args.refresh)) => page.context("The page did not load in time.")??,
+            page = tokio::time::timeout(FETCH_TIMEOUT, self.page(&args.url, args.refresh)) => page.ok().context("The page did not load in time.")??,
             _ = cancel.cancelled() => bail!(INTERRUPTED),
         };
 
@@ -205,13 +205,20 @@ impl Web {
     }
 }
 
+fn exa_key() -> Option<String> {
+    std::env::var("EXA_API_KEY").ok().map(|key| key.trim().to_string()).filter(|key| !key.is_empty())
+}
+
 fn rate_limit(error: anyhow::Error) -> anyhow::Error {
     let text = format!("{error:#}");
     if text.contains("HTTP 429") {
         return anyhow!("The search limit is reached. Continue with other work and try again later. Setting EXA_API_KEY raises the limit.");
     }
     if text.contains("HTTP 401") || text.contains("HTTP 403") {
-        return anyhow!("The search service rejected EXA_API_KEY.");
+        return anyhow!(match exa_key() {
+            Some(_) => "The search service rejected EXA_API_KEY.",
+            None => "The search service needs a key on this network. Set EXA_API_KEY.",
+        });
     }
     error
 }
