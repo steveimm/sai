@@ -11,7 +11,6 @@ use tokio::task::JoinHandle;
 
 use crate::agent::Agent;
 use crate::tui::app::{App, Focus, View, drive, take_rows, to_content, to_prompt, waiting_lines};
-use crate::tui::cell::Cell;
 use crate::tui::composer::{Composer, Key};
 use crate::tui::draft::Prompt;
 use crate::tui::row::truncate;
@@ -142,14 +141,17 @@ impl App {
 
     /// Handles a click on the frame of the panel. Returns whether it was one.
     pub fn press_panel(&mut self, at: (u16, u16)) -> bool {
+        // Replaces a drag whose end was never reported.
+        self.panel.resizing = self.panel.line.contains(at.into()).then(|| at.0 - self.panel.line.x);
         if self.panel.close.contains(at.into()) {
-            if self.panel.shows_side() { self.close_side() } else { self.unpin() }
-        } else if self.panel.line.contains(at.into()) {
-            self.panel.resizing = Some(at.0 - self.panel.line.x);
-        } else {
-            return false;
+            if self.panel.shows_side() {
+                self.close_side()
+            } else {
+                self.unpin()
+            }
+            return true;
         }
-        true
+        self.panel.resizing.is_some()
     }
 
     /// Moves the line to the pointer. Returns false when the drag began somewhere else.
@@ -231,15 +233,16 @@ impl App {
             let question = self.typing().take();
             if let Err(error) = self.ask_aside(question) {
                 self.typing().put_back();
-                self.reading().push(Cell::Problem { text: format!("{error:#}"), severe: false });
+                self.report(&error);
             }
         }
     }
 
     /// Clears, interrupts or closes, whichever comes first.
     pub fn cancel_side(&mut self) {
-        let is_empty = self.typing().take().text.is_empty();
-        if is_empty && !self.interrupt_side() {
+        let draft = self.typing().take().text;
+        self.remember(&draft);
+        if draft.is_empty() && !self.interrupt_side() {
             self.close_side();
         }
     }
@@ -250,8 +253,12 @@ impl App {
             side.agent.interrupt();
             return true;
         }
-        // Without a model the questions still wait.
-        !self.settled.is_cancelled() && self.take_questions()
+        self.is_side_connecting() && self.take_questions()
+    }
+
+    /// Whether questions wait because the model is not certain yet.
+    pub fn is_side_connecting(&self) -> bool {
+        !self.settled.is_cancelled() && self.panel.side.as_ref().is_some_and(|side| !side.agent.queue().messages.is_empty())
     }
 
     /// Moves the questions that were not sent to the input of the side chat. Returns whether there were any.
@@ -278,17 +285,14 @@ impl App {
         let Some(side) = &self.panel.side else { return };
         let Some(view) = self.views.get(&side.agent.id) else { return };
 
-        let queue = side.agent.queue();
-        let is_connecting = !self.settled.is_cancelled() && !queue.messages.is_empty();
-        let activity = view.activity().or_else(|| is_connecting.then(|| "Connecting".into()));
+        let activity = view.activity().or_else(|| self.is_side_connecting().then(|| "Connecting".into()));
         let is_busy = activity.is_some();
         let status = activity.map(|activity| self.progress_line(view, &side.agent, activity, None, body.width.into()));
         // Between sending and the start of the run, a question would only flash up.
-        let mut waiting = if is_busy { waiting_lines("next", &queue.messages) } else { Vec::new() };
+        let mut waiting = if is_busy { waiting_lines("next", &side.agent.queue().messages) } else { Vec::new() };
         if !waiting.is_empty() {
             waiting.push(Line::default());
         }
-        drop(queue);
 
         let keys = match self.focus {
             _ if is_covered => Line::default(),

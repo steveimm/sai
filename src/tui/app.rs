@@ -486,10 +486,12 @@ impl App {
         self.main().push(Cell::Problem { text, severe: false });
     }
 
-    /// Shows an error in the transcript, where a long one is not cut.
+    /// Shows an error in the transcript that the user reads, where a long one is not cut.
     pub fn report(&mut self, error: &anyhow::Error) {
-        self.view(&self.agent.id.clone());
-        self.warn(format!("{error:#}"));
+        if !self.reads_side() {
+            self.view(&self.agent.id.clone());
+        }
+        self.reading().push(Cell::Problem { text: format!("{error:#}"), severe: false });
     }
 
     pub fn copy(&mut self, text: &str) {
@@ -508,7 +510,8 @@ impl App {
 
     /// How long nothing on screen changes by itself.
     fn idle_time(&self) -> Duration {
-        let running = self.views.values().any(|view| view.run.is_some()) || !self.shells.is_empty() || self.is_connecting();
+        let is_connecting = self.is_connecting() || self.is_side_connecting();
+        let running = self.views.values().any(|view| view.run.is_some()) || !self.shells.is_empty() || is_connecting;
         if running || self.dragging.is_some() || self.composer.scanning() || self.panel.is_scanning() {
             ANIMATION
         } else if self.notice.is_some() || self.pressed.is_some() || self.dialog.is_some() {
@@ -1164,7 +1167,7 @@ impl App {
         }
 
         self.draw_transcripts(frame, rest);
-        if !has_dialog {
+        if !has_dialog && self.focus == Focus::Input {
             self.composer.draw_popup(frame, Rect { y: 0, height: input.y, ..input });
         }
     }
