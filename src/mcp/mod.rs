@@ -511,7 +511,8 @@ impl Connection {
     pub async fn http(url: &str, headers: &BTreeMap<String, String>) -> Result<Self> {
         let mut map = HeaderMap::new();
         for (name, value) in headers {
-            map.insert(name.parse::<HeaderName>()?, value.parse::<HeaderValue>()?);
+            let context = || format!("The header {name} is not valid");
+            map.insert(name.parse::<HeaderName>().with_context(context)?, value.parse::<HeaderValue>().with_context(context)?);
         }
         let transport = Transport::Http(Http { url: url.into(), headers: map, session: Mutex::default() });
         let connection = Self { transport, next_id: AtomicU64::new(1) };
@@ -629,11 +630,12 @@ fn reply_id(message: &Value) -> Option<u64> {
 
 impl Pipes {
     fn spawn(command: &str, settings: &Settings, folder: &Path, log: &Path) -> Result<Self> {
-        log.parent().map_or(Ok(()), create_private_dir)?;
+        let created = log.parent().map_or(Ok(()), create_private_dir).and_then(|()| File::create(log));
+        let log = created.with_context(|| format!("Cannot write the log {}", log.display()))?;
         let command = expand_env(command)?;
         let args = settings.args.iter().map(|arg| expand_env(arg)).collect::<Result<Vec<String>>>()?;
         let mut process = Command::new(expand_home(&command));
-        process.args(args).envs(expand_values(&settings.env)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(File::create(log)?);
+        process.args(args).envs(expand_values(&settings.env)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log);
         process.current_dir(resolve(&expand_env(settings.cwd.as_deref().unwrap_or_default())?, folder));
         let (mut child, group) = Group::spawn(&mut process).with_context(|| format!("Cannot run {command}"))?;
         let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().context("no stdin")?));
