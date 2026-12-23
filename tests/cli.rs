@@ -297,6 +297,9 @@ fn the_nearest_skill_with_a_name_is_used() {
     let prompt = last(&requests[0]);
     assert!(prompt.starts_with("Follow this skill.") && prompt.contains("work/.agents/skills/both"), "{prompt}");
     assert!(prompt.ends_with("Text\n</skill>\n\nGreet Ann.\n\nAnd Bob."), "{prompt}");
+
+    sandbox.answer(&["-p", " /both stays text"]);
+    assert_eq!(last(&sandbox.requests()[1]), "/both stays text");
 }
 
 #[test]
