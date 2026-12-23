@@ -44,6 +44,14 @@ const BELOW: usize = usize::MAX;
 struct Selection {
     anchor: Point,
     head: Point,
+    /// The cell of a table that it stays in.
+    cell: Option<usize>,
+}
+
+impl Selection {
+    fn range(&self) -> (Point, Point) {
+        (self.anchor.min(self.head), self.anchor.max(self.head))
+    }
 }
 
 /// The last press of the mouse button.
@@ -648,7 +656,7 @@ impl Transcript {
         }
         let mut at = self.top.unwrap_or_else(|| self.last_top());
         self.visible.clear();
-        let selected = self.selected_range();
+        let selected = self.selection;
         for y in area.y..area.bottom() {
             while at.block < self.blocks.len() && at.row >= self.rows(at.block).len() {
                 at = Position { block: at.block + 1, row: 0 };
@@ -656,8 +664,8 @@ impl Transcript {
             let Some(row) = self.row(at) else { break };
             buffer.set_style(Rect { y, height: 1, ..area }, row.line.style);
             buffer.set_line(text.x, y, &row.line, text.width);
-            if let Some((start, end)) = selected
-                && let Some((from, to)) = columns(row, at, start, end)
+            if let Some(selection) = selected
+                && let Some((from, to, _)) = columns(row, at, selection)
             {
                 let to = to.min(row.line.width()).min(text.width.into()) as u16;
                 let from = (from as u16).min(to);
@@ -781,7 +789,7 @@ impl Transcript {
             // The character under the pointer is part of the selection in both directions.
             let after = |point: Point| Point { column: point.column.saturating_add(1), ..point };
             let (anchor, head) = if head < anchor { (after(anchor), head) } else { (anchor, after(head)) };
-            self.selection = Some(Selection { anchor, head });
+            self.selection = Some(Selection { anchor, head, cell: None });
         }
     }
 
@@ -839,12 +847,9 @@ impl Transcript {
         self.selection.take().is_some()
     }
 
-    fn selected_range(&self) -> Option<(Point, Point)> {
-        self.selection.map(|Selection { anchor, head }| (anchor.min(head), anchor.max(head)))
-    }
-
     fn selected_text(&mut self) -> Option<String> {
-        let (start, end) = self.selected_range()?;
+        let selection = self.selection?;
+        let (start, end) = selection.range();
         let mut text = String::new();
         let mut at = start.at;
         while at <= end.at && at.block < self.blocks.len() {
@@ -852,9 +857,9 @@ impl Transcript {
                 at = Position { block: at.block + 1, row: 0 };
                 continue;
             };
-            if let Some((from, to)) = columns(row, at, start, end) {
+            if let Some((from, to, join)) = columns(row, at, selection) {
                 if !text.is_empty() {
-                    match row.join {
+                    match join {
                         Join::Newline => {
                             text.truncate(text.trim_end_matches(' ').len());
                             text.push('\n');
@@ -872,26 +877,28 @@ impl Transcript {
 
     /// The word under the pointer, also when it was wrapped.
     fn word_at(&mut self, point: Point) -> Option<Selection> {
-        self.row(point.at)?;
+        let cell = self.row(point.at)?.cells.iter().position(|(columns, _)| columns.contains(&point.column));
         let rows = self.rows(point.at.block);
         let is_word = |letter: &str| letter.chars().all(|c| c.is_alphanumeric() || "_-./~:@+%#=?&".contains(c));
-        let first = (0..=point.at.row).rev().find(|&row| rows[row].join != Join::Nothing)?;
-        let end = (point.at.row + 1..rows.len()).find(|&row| rows[row].join != Join::Nothing).unwrap_or(rows.len());
+        let is_start = |&row: &usize| rows[row].text(cell).1 != Join::Nothing;
+        let first = (0..=point.at.row).rev().find(is_start)?;
+        let end = (point.at.row + 1..rows.len()).find(is_start).unwrap_or(rows.len());
 
         let mut word: Option<Selection> = None;
         let mut is_hit = false;
         for (index, row) in (first..).zip(&rows[first..end]) {
+            let (columns, _) = row.text(cell);
             let mut column = 0;
             for letter in row.line.to_string().graphemes(true) {
                 let select = |column| Point { at: Position { row: index, ..point.at }, column };
                 let start = select(column);
                 column += row::width(letter);
                 let end = select(column);
-                if start.column < row.gutter {
+                if !columns.contains(&start.column) {
                     continue;
                 }
                 if is_word(letter) {
-                    word.get_or_insert(Selection { anchor: start, head: end }).head = end;
+                    word.get_or_insert(Selection { anchor: start, head: end, cell }).head = end;
                     is_hit |= (start..end).contains(&point);
                 } else if is_hit {
                     return word;
@@ -910,18 +917,20 @@ impl Transcript {
         let first = (0..=point.at.row).rev().find(|&row| rows[row].join == Join::Newline)?;
         let last = (point.at.row + 1..rows.len()).find(|&row| rows[row].join == Join::Newline).unwrap_or(rows.len()) - 1;
         let select = |row, column| Point { at: Position { row, ..point.at }, column };
-        Some(Selection { anchor: select(first, 0), head: select(last, usize::MAX) })
+        Some(Selection { anchor: select(first, 0), head: select(last, usize::MAX), cell: None })
     }
 }
 
-/// The selected columns of a row, without its decoration.
-fn columns(row: &Row, at: Position, start: Point, end: Point) -> Option<(usize, usize)> {
+/// The selected columns of a row, without its decoration, and how they connect to the row above.
+fn columns(row: &Row, at: Position, selection: Selection) -> Option<(usize, usize, Join)> {
+    let (start, end) = selection.range();
     if at < start.at || at > end.at || row.join == Join::Decoration {
         return None;
     }
-    let from = if at == start.at { row::glyph_start(&row.line, start.column).max(row.gutter) } else { row.gutter };
-    let to = if at == end.at { end.column } else { usize::MAX };
-    Some((from, to.max(from)))
+    let (text, join) = row.text(selection.cell);
+    let from = if at == start.at { row::glyph_start(&row.line, start.column).max(text.start) } else { text.start };
+    let to = if at == end.at { end.column } else { text.end };
+    Some((from, to.max(from), join))
 }
 
 /// What the user typed. Images are named by labels in the text.
@@ -1119,6 +1128,29 @@ mod tests {
         assert_eq!(draw(&mut transcript, 10)[..2], ["• 設 定", "  は https://example.com/a/path/that/ok/"]);
         assert_eq!(clicks(&mut transcript, 2, (6, 0)).as_deref(), Some("設定はhttps://example.com/a/path/that/ok/"));
         for place in [(7, 0), (30, 0), (1, 1), (2, 1)] {
+            assert_eq!(clicks(&mut transcript, 2, place), None);
+        }
+    }
+
+    #[test]
+    fn a_double_click_in_a_table_selects_the_word_of_its_cell() {
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::answer("- | file | what |\n  |---|--:|\n  | target/release/build/output | 設定はtarget/release/ok |"));
+        let shown = draw(&mut transcript, 10);
+        let expected = [
+            "    target/release/b              設 定",
+            "    uild/output       は target/release",
+            "                                   /ok",
+        ];
+        assert_eq!(shown[2..5], expected);
+
+        for place in [(5, 2), (20, 2), (5, 3), (15, 3)] {
+            assert_eq!(clicks(&mut transcript, 2, place).as_deref(), Some("target/release/build/output"));
+        }
+        for place in [(35, 2), (38, 2), (23, 3), (38, 3), (36, 4)] {
+            assert_eq!(clicks(&mut transcript, 2, place).as_deref(), Some("設定はtarget/release/ok"));
+        }
+        for place in [(4, 2), (21, 2), (34, 2), (16, 3), (22, 3), (5, 4)] {
             assert_eq!(clicks(&mut transcript, 2, place), None);
         }
     }
