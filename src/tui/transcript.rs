@@ -142,12 +142,14 @@ impl Transcript {
         transcript
     }
 
-    /// Shows what a new session starts with, in place of an earlier version of it.
+    /// Shows the start of the conversation, in place of an earlier version of it.
+    /// The first one has to be there before anything is drawn, because positions count blocks.
     pub fn set_header(&mut self, lines: Vec<Line<'static>>) {
-        if matches!(self.blocks.first(), Some(Block { cell: Cell::Header(_), .. })) {
-            self.blocks.remove(0);
+        let header = Block::new(Cell::Header(lines), false);
+        match self.blocks.first_mut() {
+            Some(first) if matches!(first.cell, Cell::Header(_)) => *first = header,
+            _ => self.blocks.insert(0, header),
         }
-        self.blocks.insert(0, Block::new(Cell::Header(lines), false));
     }
 
     pub fn push(&mut self, cell: Cell) {
@@ -839,6 +841,28 @@ mod tests {
         assert_eq!(draw(&mut pinned, 5)[0], "  line 0");
         pinned.scroll(3);
         assert_eq!(draw(&mut pinned, 5)[0], "  line 3");
+    }
+
+    #[test]
+    fn a_new_header_does_not_move_what_the_user_reads() {
+        let header = |count: usize| (0..count).map(|fact| Line::raw(format!("fact {fact}"))).collect::<Vec<_>>();
+        let mut transcript = Transcript::default();
+        transcript.push(lines(30));
+        transcript.set_header(header(5));
+        draw(&mut transcript, 8);
+        transcript.scroll(-4);
+        let shown = draw(&mut transcript, 8);
+        transcript.press(2, 1);
+        transcript.drag(7, 2);
+
+        for count in [9, 4] {
+            transcript.set_header(header(count));
+            assert_eq!(draw(&mut transcript, 8), shown);
+        }
+        assert_eq!(transcript.release().as_deref(), Some("line 19\nline 2"));
+
+        transcript.scroll_to_start();
+        assert_eq!(draw(&mut transcript, 8)[3..6], ["  fact 3", "", "  line 0"]);
     }
 
     #[test]

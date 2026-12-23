@@ -13,7 +13,7 @@ It reads `AGENTS.md`, or `CLAUDE.md` where there is none:
 Files in folders below the working directory are not loaded.
 The model is told to read them before it changes files there.
 A change takes effect in a new session and when you continue one, such as with `sai -c`.
-A new session shows at the top which files it has loaded.
+A session shows at the top which files it has loaded.
 
 Good content is what the model cannot see in the code: commands to build and test, rules, and decisions with their reasons.
 Keep it short, because it is part of every request.
