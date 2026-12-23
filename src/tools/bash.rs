@@ -67,6 +67,7 @@ pub async fn run(args: Value, context: &Context) -> Result<Output> {
     let view = job.view();
     let (output, truncated) = last_output(&view);
     context.agent.background.forget(&job, truncated);
+    context.agent.warn_survivors(&job);
 
     let ending = match (view.status, view.exit_code) {
         (Status::Stopped, _) => Some("The user stopped this command.".to_string()),

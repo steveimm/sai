@@ -100,6 +100,7 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     let answer = agent.final_answer();
     agent.close();
     driver.await?;
+    events.take_warnings().into_iter().for_each(warn);
 
     let result = match outcome {
         Outcome::Done => answer.context("The model gave no answer.").and_then(|answer| print_answer(&answer)),

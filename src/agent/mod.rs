@@ -30,7 +30,7 @@ use crate::llm::claude::{Limit, Worker};
 use crate::llm::message::{Assistant, Message, Part, Stop, ToolResult, shell_result, to_wire};
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
-use crate::process::background::Background;
+use crate::process::background::{Background, Job};
 use crate::session::{Entry, Session};
 use crate::start;
 use crate::text::{first_names, format_duration, millis, new_id, tokens};
@@ -626,7 +626,7 @@ impl Agent {
         let lost = self.task_labels();
         let jobs = self.background.running_jobs();
         self.subagents.close().await;
-        self.background.shutdown().await;
+        self.stop_commands().await;
         self.claude.stop().await;
         // They add their output after the command has ended.
         let mut shells = std::mem::take(&mut *self.shells.lock().unwrap());
@@ -640,6 +640,18 @@ impl Agent {
         if self.session().may_have_tasks() {
             self.push(Entry::Closed);
         }
+    }
+
+    /// Stops all commands and watchers.
+    pub async fn stop_commands(&self) {
+        for job in self.background.shutdown().await {
+            self.warn_survivors(&job);
+        }
+    }
+
+    /// Tells the user when processes of a command that has ended go on.
+    pub fn warn_survivors(&self, job: &Job) {
+        job.survivors().into_iter().for_each(|text| self.emit(Event::Warning(text)));
     }
 
     /// One line for each background task and subagent that is still running.
