@@ -22,9 +22,18 @@ const PREVIEW_ROWS: usize = 10;
 const DIFF_ROWS: usize = 40;
 const COMMAND_ROWS: usize = 5;
 const THINKING_ROWS: usize = 4;
-const LOGO: [&str; 3] = ["▄█▀▀▀▀ ▄█▀▀█▄ ██", "▀█▄▄▄  ██▄▄██ ██", "▄▄▄▄█▀ ██  ██ ██"];
+const LOGO: [&str; 6] = [
+    "███████╗  █████╗  ██╗",
+    "██╔════╝ ██╔══██╗ ██║",
+    "███████╗ ███████║ ██║",
+    "╚════██║ ██╔══██║ ██║",
+    "███████║ ██║  ██║ ██║",
+    "╚══════╝ ╚═╝  ╚═╝ ╚═╝",
+];
 /// The logo with its margins.
-const LOGO_WIDTH: usize = 21;
+const LOGO_WIDTH: usize = 26;
+/// With fewer columns next to the logo, the text of the header is below it.
+const MIN_BESIDE: usize = 30;
 /// How many columns of a row the lines of a text fill on average, because many are short.
 const FILLED: usize = 50;
 /// Longer lines are cut before wrapping, because one line can hold a whole file.
@@ -440,14 +449,32 @@ fn tail_rows(text: &str, width: usize, limit: usize, style: Style) -> Vec<Row> {
     rows
 }
 
+/// The logo with its margins. The color changes from the top left to the bottom right, and the shadow of the letters is fainter.
+fn logo_rows() -> impl Iterator<Item = Vec<Span<'static>>> {
+    let letter = |row: usize, column: usize, c: char| {
+        let style = Style::new().fg(theme().logo((row + column) as f32 / (LOGO.len() + LOGO_WIDTH) as f32));
+        Span::styled(c.to_string(), if c == '█' { style } else { style.patch(dim()) })
+    };
+    LOGO.iter().enumerate().map(move |(row, text)| {
+        let text = format!("  {text}   ");
+        text.chars().enumerate().map(|(column, c)| letter(row, column, c)).collect()
+    })
+}
+
 fn header_rows(lines: &[Line<'static>], width: usize) -> Vec<Row> {
-    let room = width.saturating_sub(LOGO_WIDTH);
-    let beside = LOGO.iter().zip(lines).map(|(logo, line)| {
-        let row = Row::new(truncate(line, room)).prefixed(Span::raw("   "));
-        row.prefixed(Span::styled(*logo, accent())).prefixed(Span::raw("  "))
-    });
-    let below = lines.iter().skip(LOGO.len()).flat_map(|line| wrap(line, width, &[Span::raw("  ")], &[Span::raw("  ")]));
-    beside.chain(below).collect()
+    let indent = |width: usize| [Span::raw(" ".repeat(width))];
+    let text = |width: usize, margin: &[Span<'static>]| lines.iter().flat_map(|line| wrap(line, width, margin, margin)).collect::<Vec<_>>();
+    if width < LOGO_WIDTH + MIN_BESIDE {
+        let logo = logo_rows().filter(|_| width >= LOGO_WIDTH).map(Row::decoration);
+        return logo.chain([Row::blank()]).chain(text(width, &indent(2))).collect();
+    }
+
+    let mut rows = text(width, &indent(LOGO_WIDTH));
+    rows.resize_with(rows.len().max(LOGO.len()), || Row::decoration(Line::from(indent(LOGO_WIDTH).to_vec())));
+    for (row, logo) in rows.iter_mut().zip(logo_rows()) {
+        row.line.spans.splice(..1, logo);
+    }
+    rows
 }
 
 /// Whether a row of markdown is the first of a list item. A numbered heading looks similar, but its number is bold.
@@ -506,7 +533,7 @@ impl Cell {
             Self::Event { details, .. } if expanded => 1 + estimate(details.len(), width),
             Self::Thinking { .. } | Self::Event { .. } | Self::Timing(_) => 1,
             Self::Tool(tool) => tool.estimate(width, expanded),
-            Self::Header(lines) => lines.len(),
+            Self::Header(lines) => lines.len().max(LOGO.len()),
         }
     }
 
@@ -590,6 +617,23 @@ mod tests {
         let shown = |path: &str| short_path(path, Path::new("/work/app"));
         assert_eq!([shown("/work/app/src/a.rs"), shown("/work/app"), shown("src/a.rs")], ["src/a.rs", ".", "src/a.rs"]);
         assert_eq!([shown("/work/app2/a.rs"), shown("../b")], ["/work/app2/a.rs", "../b"]);
+    }
+
+    #[test]
+    fn the_text_of_the_header_is_beside_the_logo_or_below_it() {
+        let shown = |lines: usize, width: usize| -> Vec<String> {
+            let lines = (0..lines).map(|line| Line::raw(format!("line {line}"))).collect();
+            Cell::Header(lines).rows(width, false).iter().map(|row| row.line.to_string().trim_end().to_string()).collect()
+        };
+        let logo = |row: usize| format!("  {}", LOGO[row]);
+        let beside = shown(7, 60);
+        assert_eq!(
+            (beside.len(), &beside[0], &beside[6]),
+            (7, &format!("{}   line 0", logo(0)), &format!("{}line 6", " ".repeat(LOGO_WIDTH)))
+        );
+        assert_eq!(shown(1, 60)[1..], [1, 2, 3, 4, 5].map(logo));
+        assert_eq!(shown(1, 40)[5..], [logo(5), String::new(), "  line 0".into()]);
+        assert_eq!(shown(1, 20), ["", "  line 0"]);
     }
 
     #[test]

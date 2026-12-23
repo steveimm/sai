@@ -17,6 +17,8 @@ pub struct Theme {
     pub prompt_bg: Option<Color>,
     pub added_bg: Option<Color>,
     pub removed_bg: Option<Color>,
+    /// The start, the middle and the end of the color of the logo.
+    logo: Option<[Rgb; 3]>,
 }
 
 static THEME: OnceLock<Theme> = OnceLock::new();
@@ -39,6 +41,7 @@ impl Theme {
                 prompt_bg: None,
                 added_bg: None,
                 removed_bg: None,
+                logo: None,
             };
         }
 
@@ -57,7 +60,18 @@ impl Theme {
             prompt_bg: tint(0.14, 0.07),
             added_bg: Some(rgb((33, 58, 43), (218, 251, 225))),
             removed_bg: Some(rgb((74, 34, 29), (255, 235, 233))),
+            logo: Some(if dark {
+                [(219, 234, 254), (99, 168, 248), (59, 130, 246)]
+            } else {
+                [(96, 165, 250), (37, 99, 235), (30, 64, 175)]
+            }),
         }
+    }
+
+    /// The color of the logo at a place from 0 to 1.
+    pub fn logo(&self, at: f32) -> Color {
+        let Some([start, middle, end]) = self.logo else { return self.accent };
+        if at < 0.5 { blend(middle, start, at * 2.0) } else { blend(end, middle, at * 2.0 - 1.0) }
     }
 
     pub fn install(self) {
