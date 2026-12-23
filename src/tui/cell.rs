@@ -506,14 +506,14 @@ impl Cell {
             Self::Prompt(text) => prompt_rows(text, width),
             Self::Thinking { text, live } => {
                 let label = if *live { "Thinking".into() } else { format!("Thought · {}", count_tokens(tokens(text.len()))) };
-                let mut rows = vec![Row { toggles: !*live, ..Row::new(Span::styled(label, dim())) }];
+                let mut rows = vec![Row::new(Span::styled(label, dim())).toggling()];
                 let text = plain(text);
-                if *live {
+                if expanded {
+                    rows.extend(text.trim().lines().flat_map(|line| text_rows(line, inner, dim())));
+                } else if *live {
                     let mut tail = tail_rows(&text, inner, THINKING_ROWS, dim());
                     tail.retain(|row| row.join != Join::Decoration);
                     rows.extend(tail);
-                } else if expanded {
-                    rows.extend(text.trim().lines().flat_map(|line| text_rows(line, inner, dim())));
                 }
                 indented(rows, Span::styled("• ", dim()))
             }

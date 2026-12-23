@@ -85,7 +85,8 @@ Their results wait for your next message.
 
 - The line below the input shows the model, its effort, the folder, the tokens in the context window and its size, running background tasks, and the permission mode. The tokens are yellow from 85 percent.
 - Short messages, such as "Copied 12 characters.", appear for a few seconds on the right above the input.
-- Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls, and a click on the first or last row of a call or thought shows its details.
+- Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls, and a click on the first or last row of a call or thought shows its details. A click anywhere in open details closes them.
+- What you opened stays open while the agent works, also when its calls are folded. **ctrl+o** shows or hides all details again.
 - Changes of files and rejected calls always stay in view.
 - A conversation or a long text in a dialog that does not fit has a scroll bar on the right. Drag it, or click above or below it to jump there.
 
@@ -118,7 +119,7 @@ In windows with less than 90 columns, the side chat takes the place of the conve
 ## Copy and paste
 
 Selected text is copied when the mouse button is released.
-A double click selects a word and a triple click a line.
+A double click selects a word and a triple click a line, also in open details.
 Hold **shift** while you drag to select with the terminal itself, or **option** in iTerm2 and **fn** in macOS Terminal.
 
 Copying uses `wl-copy`, `xclip` or `xsel` on Linux.
