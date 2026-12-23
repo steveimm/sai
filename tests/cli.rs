@@ -302,6 +302,22 @@ fn effort_that_was_never_chosen_does_not_stick_to_a_session() {
 }
 
 #[test]
+fn reasoning_stays_when_the_effort_changes() {
+    let reply = |_: usize, _: &Value| Reply::Stream(vec![json!({ "reasoning_content": "Hm." }), json!({ "content": "Done." })], "stop");
+    let sandbox = Sandbox::new("effort-reasoning", reply);
+    sandbox.configure("effort = [\"low\", \"high\"]");
+    sandbox.answer(&["-p", "One"]);
+    // As /effort writes it.
+    let mut file = std::fs::File::options().append(true).open(sandbox.session_file()).unwrap();
+    writeln!(file, "{}", json!({ "type": "model", "model": "mock/m", "level": "low" })).unwrap();
+    sandbox.answer(&["-c", "-p", "Two"]);
+
+    let requests = sandbox.requests();
+    assert_eq!([&requests[0]["reasoning_effort"], &requests[1]["reasoning_effort"]], ["high", "low"]);
+    assert_eq!(messages(&requests[1])[2]["reasoning_content"], "Hm.");
+}
+
+#[test]
 fn a_full_context_is_compacted_and_the_request_sent_again() {
     let sandbox = Sandbox::new("compact", |number, request| {
         let compacting = request["tool_choice"] == "none";
@@ -854,6 +870,7 @@ while read -r line; do
     *'"request_id":"list"'*) ;;
     *tools/list_changed*) request list '"tools/list"' ;;
     *'"shouldQuery":false'*) say '{"type":"result"}' ;;
+    *'Use a new tool'*) message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__tool_search"}' '{"type":"input_json_delta","partial_json":"{\"query\":\"echo\"}"}' tool_use ;;
     *'Use a wrong tool'*) message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__gone"}' '{"type":"input_json_delta","partial_json":"{}"}' tool_use ;;
     *'"mcp_response"'*) message '{"type":"text"}' '{"type":"text_delta","text":"It says walrus."}' end_turn ;;
     *'"type":"user"'*'Read a.txt'* | *'Read a.txt'*'"type":"user"'*)
@@ -934,16 +951,23 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     let server = json!({ "command": "sh", "args": [sandbox.path("home/server.sh")] });
     sandbox.write("home/mcp.json", &json!({ "mcpServers": { "demo": server } }).to_string());
     sandbox.write("home/server.sh", MCP_SERVER);
+    // Claude Code refuses a new tool until then and goes on alone. sai does what was called, and tells the result to another process.
+    let (answer, error, starts) = run(&["-c", "-p", "Use a new tool"]);
+    assert_eq!((answer.as_str(), error.as_str()), ("Yes.\n", ""));
+    let (arguments, lines) = starts.last().unwrap();
+    assert!(arguments.contains(" --resume session-") && arguments.contains(" --fork-session "), "{arguments}");
+    let told = conversation(lines).concat();
+    assert!(told.starts_with("user?: The calls above") && told.contains("- mcp__demo__echo: Echo."), "{told}");
+
     let (answer, error, starts) = run(&["-c", "-p", "Read a.txt again"]);
     assert_eq!((answer.as_str(), error.as_str()), ("It says walrus.\n", ""));
     let (_, lines) = starts.last().unwrap();
-    let told = conversation(lines).concat();
-    assert!(told.starts_with("user?: Your instructions have changed.") && told.ends_with(" | Read a.txt again"), "{told}");
+    assert_eq!(conversation(lines), ["user?: Read a.txt again"]);
     let tools = answers(lines, "list");
     assert_eq!((tools.len(), &tools[0]), (2, &first_tools));
     let (known, new) = tools[1]["tools"].as_array().unwrap().split_at(first_tools["tools"].as_array().unwrap().len());
     assert!(json!(known) == first_tools["tools"], "The tools of the session have changed.");
-    assert_eq!((&new[0]["name"], new.len()), (&json!("tool_search"), 1));
+    assert_eq!([&new[0]["name"], &new[1]["name"]], ["tool_search", "demo__echo"]);
     // Only those at the start of a session are always loaded.
     let limit = json!({ "anthropic/maxResultSizeChars": 500000 });
     assert_eq!(known[0]["_meta"], json!({ "anthropic/maxResultSizeChars": 500000, "anthropic/alwaysLoad": true }));
@@ -964,6 +988,10 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
             "user: result walrus",
             "assistant: It says walrus.",
             "user: Sure?",
+            "assistant: Yes.",
+            "user: Use a new tool",
+            "assistant: mcp__sai__tool_search {\"query\":\"echo\"}",
+            "user: result Loaded. You can call these tools from your next response on:\n- mcp__demo__echo: Echo.",
             "assistant: Yes.",
             "user: Read a.txt again",
             "assistant: mcp__sai__read {\"path\":\"a.txt\"}",

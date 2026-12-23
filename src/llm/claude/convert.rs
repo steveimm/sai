@@ -127,7 +127,7 @@ fn other_id(id: &str) -> String {
     format!("again_{plain}")
 }
 
-fn short_name(name: &str) -> &str {
+pub fn short_name(name: &str) -> &str {
     name.strip_prefix("mcp__").unwrap_or(name)
 }
 

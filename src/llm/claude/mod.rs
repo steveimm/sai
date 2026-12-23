@@ -207,7 +207,7 @@ async fn answer(request: &Request<'_>, state: &mut State, reply: &mut Reply, on:
         running.tip = Some(place.clone());
         running.called = (reply.message.stop == Stop::Tools).then(Instant::now);
         state.latest = Some(place);
-        let is_waiting = reply.waits_for_results() && (request.allow_tools || reply.message.tool_calls.is_empty());
+        let is_waiting = reply.waits_for_results(&running.process.tools) && (request.allow_tools || reply.message.tool_calls.is_empty());
         if !is_waiting {
             // Its session gets other results than sai, or none, so the next process goes on in a copy without them.
             state.latest = None;

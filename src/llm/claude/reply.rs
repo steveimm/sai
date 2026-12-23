@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::convert::{PREFIX, names};
+use super::convert::{PREFIX, names, short_name};
 use super::process::NOT_SIGNED_IN;
 use crate::llm::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
 use crate::llm::{Attempt, Delta, Failure, classify};
@@ -87,9 +87,11 @@ impl Reply {
         false
     }
 
-    /// Whether Claude Code does nothing by itself now. It refuses calls that it does not understand, and goes on without sai.
-    pub fn waits_for_results(&self) -> bool {
-        self.message.tool_calls.iter().all(|call| self.names.values().any(|name| *name == call.name) && call.parsed().is_ok())
+    /// Whether Claude Code, which has these tools, does nothing by itself now.
+    /// It refuses calls that it does not understand, and goes on without sai.
+    pub fn waits_for_results(&self, tools: &[Value]) -> bool {
+        let is_known = |call: &ToolCall| tools.iter().any(|tool| tool["name"] == short_name(&call.name));
+        self.message.tool_calls.iter().all(|call| is_known(call) && call.parsed().is_ok())
     }
 
     /// Takes the event for a finished part of the answer, which Claude Code keeps also when the rest breaks off.
@@ -299,9 +301,9 @@ mod tests {
         let message = &reply.message;
         let call = message.tool_calls[0].arguments.as_str();
         assert_eq!((message.stop, message.text.as_str(), call, reply.last_part.as_str()), (Stop::Tools, "Look.", "{\"a\":1}", "c"));
-        assert!(reply.waits_for_results());
-        reply.message.tool_calls[0].name = "unknown".into();
-        assert!(!reply.waits_for_results());
+        assert!(reply.waits_for_results(&[json!({ "name": "demo__echo" })]));
+        // As with a tool that is new to the session, before Claude Code hears of it.
+        assert!(!reply.waits_for_results(&[json!({ "name": "read" })]));
     }
 
     #[test]
