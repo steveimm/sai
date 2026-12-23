@@ -890,11 +890,9 @@ impl App {
                 self.notify(format!("Moved to the background as {id}."));
             }
             KeyCode::Char('d') if ctrl && self.typing().is_empty() => {
-                if self.focus == Focus::Side {
-                    self.close_side();
-                    return true;
+                if !self.close_panel() {
+                    self.leave(Next::Quit).unwrap_or_else(|error| self.report(&error));
                 }
-                self.leave(Next::Quit).unwrap_or_else(|error| self.report(&error));
             }
             KeyCode::Char('l') if ctrl => self.open_models(),
             KeyCode::Char('g') if ctrl => self.requests.push(Request::Edit),

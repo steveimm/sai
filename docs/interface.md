@@ -18,7 +18,7 @@ All keys and commands, the input box, the message queue and the status line.
 | **esc** | Close a list or interrupt the agent. Queued messages return to the input. |
 | **esc** twice | Go back to an earlier message, when nothing runs and the input is empty. |
 | **ctrl+c** | Clear the input, or interrupt when it is empty. Twice to quit when nothing runs. |
-| **ctrl+d** | Quit when the input is empty. |
+| **ctrl+d** | When the input is empty, close the panel on the right, or quit when no panel is on screen. |
 | **ctrl+z** | Suspend sai. `fg` brings it back. |
 | **tab** | Switch queued messages between steering and follow-up, when the input is empty. |
 | **alt+s** | Interrupt and send the queued messages now. |
@@ -94,7 +94,7 @@ Their results wait for your next message.
 The panel shows the side chat of `/btw` or the message that you chose with `/pin`.
 When there are both, the side chat is in front.
 Drag the line on the left of the panel to change its width, which sai keeps for the next time.
-A click on the **x** in its corner closes the side chat or removes the pinned message.
+**ctrl+d** with an empty input, or a click on the **x** in its corner, closes the side chat or removes the pinned message.
 
 `/btw why this file?` asks a question about the conversation, and `/btw` alone opens the panel to type one or to go back to it.
 The agent goes on with its work, and nothing of the side chat enters the main conversation.
