@@ -68,6 +68,11 @@ enum Command {
 
 fn parse_args() -> Result<Command> {
     use lexopt::prelude::*;
+    // With anything else beside it, the word belongs to a prompt.
+    if std::env::args_os().skip(1).eq(["update"]) {
+        return Ok(Command::Update);
+    }
+
     let mut parser = lexopt::Parser::from_env();
     let mut options = Options::default();
     let mut words: Vec<String> = Vec::new();
@@ -86,9 +91,6 @@ fn parse_args() -> Result<Command> {
             Value(word) => words.push(word.string()?),
             other => return Err(other.unexpected().into()),
         }
-    }
-    if words == ["update"] && !options.print {
-        return Ok(Command::Update);
     }
     options.prompt = words.join(" ");
     Ok(Command::Run(options))
