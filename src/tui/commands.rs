@@ -845,7 +845,7 @@ impl App {
             ("↑", "earlier prompts"),
             ("ctrl+_", "undo"),
             ("ctrl+w/u/k", "delete a word or to the start or end of the line"),
-            ("esc", "interrupt, or close"),
+            ("esc", "interrupt, close, or leave shell mode"),
             ("esc esc", "go back to a message or another branch"),
             ("ctrl+c", "clear the input, twice to quit"),
             ("ctrl+d", "close the panel on the right, or quit"),
@@ -863,7 +863,7 @@ impl App {
             ("pgup/pgdn", "scroll"),
             (ANSWER_KEYS, "previous or next answer"),
             ("@", "complete a file"),
-            ("!", "run a command and show its output to the model"),
+            ("!", "shell mode: run a command and show its output to the model"),
         ];
         let config = display_path(&Config::path());
         let keys = keys.into_iter().map(|(key, action)| Item::new(key, key, action));

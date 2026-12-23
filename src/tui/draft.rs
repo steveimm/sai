@@ -300,9 +300,9 @@ impl Draft {
         glyphs
     }
 
-    pub fn rows(&self, width: usize) -> Vec<TextRow> {
+    pub fn rows(&self, from: usize, width: usize) -> Vec<TextRow> {
         let mut rows = Vec::new();
-        let mut start = 0;
+        let mut start = from;
         loop {
             let line_end = self.line_end(start);
             let glyphs = self.glyphs(start..line_end);

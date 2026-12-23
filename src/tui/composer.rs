@@ -72,7 +72,7 @@ impl Composer {
             history: Vec::new(),
             recalled: None,
             room,
-            rows: Draft::default().rows(room),
+            rows: Draft::default().rows(0, room),
             scroll: 0,
             commands: Vec::new(),
             files: FileIndex::new(PathBuf::from(".")),
@@ -93,6 +93,7 @@ impl Composer {
 
     pub fn set_commands(&mut self, commands: Vec<Command>) {
         self.commands = commands;
+        self.wrap();
     }
 
     pub fn set_cwd(&mut self, cwd: PathBuf) {
@@ -103,6 +104,31 @@ impl Composer {
 
     pub fn is_empty(&self) -> bool {
         self.draft.text.is_empty()
+    }
+
+    /// Whether enter runs the draft in the shell. The side chat has no commands, so `!` is only text there.
+    pub fn is_shell(&self) -> bool {
+        self.draft.text.starts_with('!') && !self.commands.is_empty()
+    }
+
+    /// Where the text that the user sees starts. The `!` of a shell command is drawn as the marker instead.
+    fn start(&self) -> usize {
+        usize::from(self.is_shell())
+    }
+
+    /// Makes text of a shell command. Returns false when the draft is not one.
+    pub fn leave_shell(&mut self) -> bool {
+        if !self.is_shell() {
+            return false;
+        }
+        // Another `!` would start a command again, so it gets a space in front.
+        let space = if self.draft.text.starts_with("!!") { " " } else { "" };
+        let cursor = self.cursor - 1 + space.len();
+        self.replace(0..1, Draft::plain(space), Change::Other);
+        self.go(cursor);
+        // A list that was closed stays closed, although its text has moved.
+        self.dismissed = self.dismissed.map(|start| start.saturating_sub(1) + space.len());
+        true
     }
 
     #[cfg(test)]
@@ -188,19 +214,20 @@ impl Composer {
     /// Pasting the same text again replaces its label by the text itself.
     pub fn paste(&mut self, text: &str) {
         let text = clean_paste(text);
-        if let Some(label) = self.draft.label_before(self.cursor, &text) {
-            self.replace(label, Draft::plain(text), Change::Other);
+        let label = self.draft.label_before(self.cursor, &text);
+        // Pasted text is a message. Only a typed `!` runs a command.
+        let start = label.as_ref().map_or(self.cursor, |label| label.start);
+        let space = if start == 0 && text.starts_with('!') { " " } else { "" };
+
+        if let Some(label) = label {
+            self.replace(label, Draft::plain(format!("{space}{text}")), Change::Other);
             return self.refresh_popup();
         }
         if let Some(image) = pasted_image(&text, self.files.cwd()) {
             return self.attach(image);
         }
-        // Pasted text is a message. Only a typed `!` runs a command.
-        let is_message = self.cursor == 0 && text.starts_with('!');
         let mut pasted = self.draft.pasted(text);
-        if is_message {
-            pasted.insert(0, Draft::plain(" "));
-        }
+        pasted.insert(0, Draft::plain(space));
         self.insert(pasted, Change::Other);
         self.refresh_popup();
     }
@@ -229,13 +256,18 @@ impl Composer {
 
     /// The draft as it would be sent.
     pub fn input(&self) -> Prompt {
-        self.draft.expand()
+        let mut input = self.draft.expand();
+        // A paste behind its label is a message, so its `!` may not run a command.
+        if input.text.starts_with('!') && !self.draft.text.starts_with('!') {
+            input.text.insert(0, ' ');
+        }
+        input
     }
 
     /// Empties the input box and keeps the draft in the history.
     pub fn take(&mut self) -> Prompt {
+        let input = self.input();
         let draft = std::mem::take(&mut self.draft);
-        let input = draft.expand();
         self.remember(draft);
         self.undo.clear();
         self.recalled = None;
@@ -271,7 +303,13 @@ impl Composer {
         self.cursor = cursor;
         self.column = None;
         self.last = Change::Other;
-        self.rows = self.draft.rows(self.room);
+        self.wrap();
+    }
+
+    /// Wraps the draft and keeps the cursor behind the marker.
+    fn wrap(&mut self) {
+        self.cursor = self.cursor.max(self.start());
+        self.rows = self.draft.rows(self.start(), self.room);
     }
 
     /// Every edit goes through here. Returns the removed part and leaves the cursor after the new one.
@@ -315,6 +353,10 @@ impl Composer {
         if range.is_empty() {
             return Key::Ignored;
         }
+        if range.start < self.start() {
+            self.leave_shell();
+            return Key::Handled;
+        }
         self.replace(range, Draft::default(), Change::Other);
         self.refresh_popup();
         Key::Handled
@@ -323,6 +365,11 @@ impl Composer {
     /// Deletes up to `to` and keeps the text for ctrl+y. Consecutive kills are joined.
     fn kill(&mut self, to: usize) -> Key {
         let at = self.cursor;
+        // Right behind the `!` of a shell command, this leaves shell mode. From further on, the `!` stays.
+        if to < at && at == self.start() {
+            return self.delete(to..at);
+        }
+        let to = to.max(self.start());
         if to == at {
             return Key::Ignored;
         }
@@ -357,6 +404,7 @@ impl Composer {
     fn go(&mut self, to: usize) -> Key {
         self.last = Change::Other;
         self.column = None;
+        let to = to.max(self.start());
         if to == self.cursor {
             return Key::Ignored;
         }
@@ -373,7 +421,7 @@ impl Composer {
             self.refresh_popup();
             return Key::Handled;
         }
-        if self.draft.text.trim().is_empty() { Key::Ignored } else { Key::Submit }
+        if self.draft.text[self.start()..].trim().is_empty() { Key::Ignored } else { Key::Submit }
     }
 
     fn up(&mut self) -> Key {
@@ -399,7 +447,7 @@ impl Composer {
 
     /// The history entry on display, when it is unchanged and the cursor is at one of its ends.
     fn recalled_entry(&self) -> Option<usize> {
-        let at_end = self.cursor == 0 || self.cursor == self.draft.text.len();
+        let at_end = self.cursor == self.start() || self.cursor == self.draft.text.len();
         self.recalled.filter(|&index| at_end && self.history[index] == self.draft)
     }
 
@@ -509,7 +557,7 @@ impl Composer {
         let line_start = self.draft.line_start(self.cursor);
         before[line_start..].rmatch_indices('@').find_map(|(at, _)| {
             let start = line_start + at;
-            let first = before[..start].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{\"'`".contains(c));
+            let first = before[self.start()..start].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{\"'`".contains(c));
             let end = match before[start + 1..].strip_prefix('"') {
                 Some(path) if !path.contains('"') => self.cursor + usize::from(after.starts_with('"')),
                 None if !before[start..].contains(char::is_whitespace) => end,
@@ -586,7 +634,7 @@ impl Composer {
                 return Key::Handled;
             }
             // A command would take the path for an option.
-            if self.draft.text.trim_start().starts_with('!') && item.label.starts_with('-') {
+            if self.is_shell() && item.label.starts_with('-') {
                 insert = complete::quote(&format!("./{}", item.label));
             }
         }
@@ -613,7 +661,7 @@ impl Composer {
         let room = usize::from(width.saturating_sub(GUTTER + MARGIN).max(1));
         if room != self.room {
             self.room = room;
-            self.rows = self.draft.rows(room);
+            self.wrap();
         }
     }
 
@@ -653,9 +701,7 @@ impl Composer {
             None => {}
         }
 
-        // The side chat has no commands, so `!` is only text there.
-        let is_command = self.draft.text.starts_with('!') && !self.commands.is_empty();
-        let (marker, style) = if is_command { ("! ", accent().patch(bold())) } else { ("› ", bold()) };
+        let (marker, style) = if self.is_shell() { ("! ", accent().patch(bold())) } else { ("› ", bold()) };
         let start = row::inset(body);
         buffer.set_stringn(start.x, body.y, marker, start.width.into(), if focused { style } else { dim() });
         let left = area.x + GUTTER.min(area.width - 1);
@@ -1026,6 +1072,68 @@ mod tests {
     }
 
     #[test]
+    fn the_mark_of_a_shell_command_is_shown_once() {
+        let shown = |composer: &mut Composer| {
+            let (rows, cursor) = screen(composer, 15, 4);
+            (rows[1..3].join("|").trim_end_matches('|').to_string(), cursor.0)
+        };
+        let mut composer = with_commands("!");
+        assert_eq!((shown(&mut composer), press(&mut composer, "enter")), ((" !".into(), 3), Key::Ignored));
+        write(&mut composer, "0123456789 a");
+        assert_eq!(shown(&mut composer), (" ! 0123456789|   a".into(), 4));
+
+        // Nothing goes in front of the mark, and it is only deleted from right behind it.
+        press(&mut composer, "home left alt+b");
+        assert_eq!(shown(&mut composer).1, 3);
+        press(&mut composer, "ctrl+k . / ctrl+w");
+        assert_eq!(composer.text(), "!");
+        press(&mut composer, "l s home backspace");
+        assert_eq!(shown(&mut composer), (" › ls".into(), 3));
+        write(&mut composer, "!");
+        assert_eq!(shown(&mut composer), (" ! ls".into(), 3));
+
+        press(&mut composer, "right");
+        assert!(composer.leave_shell());
+        assert_eq!(shown(&mut composer), (" › ls".into(), 4));
+        assert!(!composer.leave_shell());
+        press(&mut composer, "ctrl+_");
+        assert_eq!(composer.take().text, "!ls");
+        press(&mut composer, "up home down");
+        assert!(composer.is_empty());
+
+        // A space in front makes a message of it, until it is deleted.
+        composer.paste("!!");
+        press(&mut composer, "home delete");
+        assert_eq!(shown(&mut composer), (" ! !".into(), 3));
+        assert!(composer.leave_shell());
+        assert_eq!(shown(&mut composer), (" ›  !".into(), 4));
+        assert_eq!(shown(&mut typed("!ls")).0, " › !ls");
+
+        // Each key that deletes backwards leaves the mode, also when the command has a `!` of its own.
+        for key in ["backspace", "alt+backspace", "ctrl+w", "ctrl+u"] {
+            let mut composer = with_commands("!! a b");
+            press(&mut composer, "ctrl+w home");
+            press(&mut composer, key);
+            assert_eq!(shown(&mut composer), (" ›  ! a".into(), 4), "{key}");
+            press(&mut composer, "end ctrl+y");
+            assert_eq!(composer.text(), " ! a b", "{key}");
+        }
+
+        // Without a `!` in front, the label of a paste is a message, also when the paste starts with one.
+        let long = format!("!{}", "line\n".repeat(12));
+        for (text, keys) in [("!", "home backspace"), ("", "home delete"), ("a", "home delete")] {
+            let mut composer = with_commands(text);
+            composer.paste(&long);
+            assert_eq!(press(&mut composer, keys), Key::Handled);
+            assert_eq!(composer.draft.text, "[Pasted 12 lines]");
+            assert_eq!(composer.input().text, format!(" {long}"));
+            press(&mut composer, "end");
+            composer.paste(&long);
+            assert_eq!(composer.take().text, format!(" {long}"));
+        }
+    }
+
+    #[test]
     fn popup_sits_above_the_box_in_aligned_columns() {
         let mut composer = with_commands("/");
         let mut terminal = Terminal::new(TestBackend::new(25, 4)).unwrap();
@@ -1055,7 +1163,7 @@ mod tests {
         for name in [".git/config", ".gitignore", "src/tui/composer.rs", "my docs/a.md", "target/composer.rs", "-o"] {
             fs::write(root.join(name), "target\n").unwrap();
         }
-        let mut composer = Composer::new();
+        let mut composer = with_commands("");
         composer.set_cwd(root.clone());
 
         write(&mut composer, "read @compo");
@@ -1077,6 +1185,15 @@ mod tests {
         assert_eq!(complete("@mydoc", "tab"), ("@\"my docs/\"".into(), true));
         assert_eq!(complete("@mydoc", "tab a tab"), ("\"my docs/a.md\" ".into(), false));
         assert_eq!(complete("!cat @-o", "tab"), ("!cat ./-o ".into(), false));
+        assert_eq!(complete("!@-o", "tab"), ("!./-o ".into(), false));
+        assert_eq!(complete(" !cat @-o", "tab"), (" !cat -o ".into(), false));
+
+        // A list that esc has closed stays closed when the next esc leaves shell mode.
+        composer.take();
+        write(&mut composer, "!cat @compo");
+        assert!(composer.close_popup() && composer.leave_shell());
+        write(&mut composer, "s");
+        assert!(!composer.completing());
 
         // Ignored files are left out without a repository too. The Korean name is stored in parts, as Finder does.
         let korean = "\u{1112}\u{1161}\u{11ab}";
@@ -1140,6 +1257,7 @@ mod tests {
             for height in 0..8 {
                 screen(&mut composer, width, height);
                 screen(&mut Composer::new(), width, height);
+                screen(&mut with_commands("!ls"), width, height);
             }
         }
         let mut composer = with_commands("/");
