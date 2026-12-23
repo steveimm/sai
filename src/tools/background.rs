@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Context, Output, time_limit, tool};
+use super::{Context, Output, given, time_limit, tool};
 use crate::background::{CommandSpec, WatchMode};
 use crate::text::resolve;
 
@@ -149,9 +149,9 @@ fn create(args: &Args, context: &Context) -> Result<Value> {
             };
             (WatchMode::Interval, spec, interval)
         }
-        Some("until_success") => (WatchMode::UntilSuccess, args.spec(context)?, args.interval_seconds.unwrap_or(CHECK_INTERVAL)),
-        Some("on_change") => (WatchMode::OnChange, args.spec(context)?, args.interval_seconds.unwrap_or(CHECK_INTERVAL)),
+        Some("until_success") => (WatchMode::UntilSuccess, args.spec(context)?, given(args.interval_seconds).unwrap_or(CHECK_INTERVAL)),
+        Some("on_change") => (WatchMode::OnChange, args.spec(context)?, given(args.interval_seconds).unwrap_or(CHECK_INTERVAL)),
         _ => bail!("Provide a mode: until_success, on_change, or interval."),
     };
-    context.agent.background.watch(mode, Duration::from_secs(interval.max(1)), spec)
+    context.agent.background.watch(mode, Duration::from_secs(interval), spec)
 }
