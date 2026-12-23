@@ -85,6 +85,7 @@ Their results wait for your next message.
 
 - The line below the input shows the model, its effort, the folder, the tokens in the context window and its size, running background tasks, and the permission mode. The tokens are yellow from 85 percent.
 - Short messages, such as "Copied 12 characters.", appear for a few seconds on the right above the input.
+- The `●` in front of a tool call blinks while the call runs. `○` marks a call that waits.
 - Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls, and a click on the first or last row of a call or thought shows its details.
 - Changes of files and rejected calls always stay in view.
 - A conversation or a long text in a dialog that does not fit has a scroll bar on the right. Drag it, or click above or below it to jump there.
