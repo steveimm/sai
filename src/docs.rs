@@ -2,8 +2,7 @@ use std::fs;
 use std::io::Result;
 use std::path::Path;
 
-use crate::config::{Config, sai_dir};
-use crate::session::create_private_dir;
+use crate::config::{Config, create_private_dir, sai_dir};
 
 /// The documentation of this version. In each guide, the line below the title says what it is about.
 const GUIDES: [(&str, &str); 9] = [

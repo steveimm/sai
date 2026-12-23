@@ -19,9 +19,9 @@ use tokio_util::sync::CancellationToken;
 
 use self::search::Limit;
 use crate::agent::Agent;
+use crate::config::create_private_dir;
 use crate::diff::DiffLine;
 use crate::message::Part;
-use crate::session::create_private_dir;
 use crate::text::{head_str, middle_cut, new_id, plural, tokens};
 
 pub const INTERRUPTED: &str = "The user interrupted this call.";

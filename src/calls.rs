@@ -8,10 +8,10 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Event};
-use crate::message::{Assistant, Message, Part, Stop, ToolCall, ToolResult, ToolStatus, millis};
+use crate::message::{Assistant, Message, Part, Stop, ToolCall, ToolResult, ToolStatus};
 use crate::permissions::{self, Decision};
 use crate::session::Entry;
-use crate::text::head_str;
+use crate::text::{head_str, millis};
 use crate::tools;
 
 const INTERRUPTED: &str = "Not run: the user interrupted.";

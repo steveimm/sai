@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -424,10 +423,6 @@ fn replay_reasoning(message: &Assistant, model: &Model, wire: &mut Map<String, V
     if replay == Replay::Always {
         wire.insert("reasoning_content".into(), json!(""));
     }
-}
-
-pub fn millis(duration: Duration) -> u64 {
-    duration.as_millis() as u64
 }
 
 #[cfg(test)]
