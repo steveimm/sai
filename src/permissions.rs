@@ -120,7 +120,7 @@ async fn classify(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, V
     // Built by the serializer, so text in the transcript cannot pose as another entry.
     let input = json!({
         "environment": environment(&agent.cwd()).await,
-        "transcript": transcript(agent),
+        "transcript": transcript(agent, call),
         "pending_call": { "tool": call.name, "arguments": pending },
     });
     let question = format!(
@@ -206,14 +206,14 @@ async fn environment(cwd: &Path) -> Value {
 }
 
 /// The user's messages and the agent's calls. Model text and tool results are left out, as they can carry injected instructions.
-fn transcript(agent: &Agent) -> Vec<Value> {
+fn transcript(agent: &Agent, call: &ToolCall) -> Vec<Value> {
     match agent.parent.as_ref().and_then(|parent| parent.upgrade()) {
-        Some(parent) => [entries_of(&parent, "user"), entries_of(agent, "main_agent_task")].concat(),
-        None => entries_of(agent, "user"),
+        Some(parent) => [entries_of(&parent, "user", call), entries_of(agent, "main_agent_task", call)].concat(),
+        None => entries_of(agent, "user", call),
     }
 }
 
-fn entries_of(agent: &Agent, source: &str) -> Vec<Value> {
+fn entries_of(agent: &Agent, source: &str, next: &ToolCall) -> Vec<Value> {
     let session = agent.session();
     let outcome = |id: &str| {
         session.entries().iter().rev().find_map(|entry| match entry {
@@ -233,9 +233,14 @@ fn entries_of(agent: &Agent, source: &str) -> Vec<Value> {
                 entries.push(json!({ "source": source, "text": text }));
             }
             Entry::Message { message: Message::Assistant(message) } => {
-                for call in message.tool_calls.iter().rev() {
-                    // Calls without a result are the pending one and those next to it.
-                    let Some(status) = outcome(&call.id) else { continue };
+                // Calls of the same response that come first will have run by then.
+                let before = message.tool_calls.iter().position(|call| call.id == next.id).unwrap_or(0);
+                for (index, call) in message.tool_calls.iter().enumerate().rev() {
+                    let status = match outcome(&call.id) {
+                        Some(status) => json!(status),
+                        None if index < before => json!("pending"),
+                        None => continue,
+                    };
                     let arguments = middle_cut(&call.arguments, MAX_ACTION);
                     if arguments.len() > action_budget {
                         action_budget = 0;
