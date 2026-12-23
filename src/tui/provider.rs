@@ -6,7 +6,7 @@ use serde_json::Map;
 
 use crate::config::{Config, LEVELS, Model, Price};
 use crate::setup::{self, Entry, addresses, find_models, has};
-use crate::text::{display_path, format_tokens, new_id};
+use crate::text::{display_path, format_tokens, new_id, plain};
 use crate::tui::app::{App, Done};
 use crate::tui::cell::Icon;
 use crate::tui::commands::{Dialog, Kind};
@@ -221,7 +221,8 @@ impl Setup {
 
         let (models, error) = match models {
             Ok(models) => (Some(models), None),
-            Err(error) => (None, Some(format!("{error:#}"))),
+            // An unfinished escape sequence would take away what is added below.
+            Err(error) => (None, Some(plain(&format!("{error:#}")))),
         };
         if models.is_some() {
             self.form.set_text(ADDRESS, &address);
@@ -462,8 +463,9 @@ mod tests {
         note.iter().map(|line| line.to_string()).collect::<String>()
     }
 
+    /// The answer of the server ends inside an escape sequence, as when a long one is cut.
     fn failed(address: &str) -> Found {
-        (address.into(), Err(anyhow::anyhow!("Down.")))
+        (address.into(), Err(anyhow::anyhow!("Down.\u{1b}]8;;http://a")))
     }
 
     /// The form after the server was asked, by enter or because the user has come to the field for the ID.
