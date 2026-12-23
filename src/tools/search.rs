@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::{MAX_BYTES, Output, given, head_lines, regular_file, tool};
-use crate::text::{expand_home, head_str, resolve};
+use crate::text::{clip, expand_home, resolve};
 
 const MAX_MATCHES: usize = 100;
 const MAX_FILES: usize = 1000;
@@ -140,9 +140,7 @@ impl Matches {
     fn push(&mut self, mark: char, number: Option<u64>, line: &[u8]) {
         let line = String::from_utf8_lossy(line);
         let line = line.trim_end_matches(['\r', '\n']);
-        let cut = head_str(line, MAX_LINE);
-        let dots = if cut.len() < line.len() { "…" } else { "" };
-        self.rows.push(format!("{}{mark}{}{mark}{cut}{dots}", self.file, number.unwrap_or_default()));
+        self.rows.push(format!("{}{mark}{}{mark}{}", self.file, number.unwrap_or_default(), clip(line, MAX_LINE)));
     }
 }
 
