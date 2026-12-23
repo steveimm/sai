@@ -1252,20 +1252,20 @@ impl App {
         let text = inset(frame.area());
 
         let footer = take(1);
-        self.draw_footer(frame, inset(footer));
         self.refresh_dialog();
         let has_question = self.question().is_some();
         let has_dialog = has_question || self.dialog.is_some();
         let listed = if has_dialog { Vec::new() } else { self.listed() };
-        // Keys go back to the input box when the focused row is gone.
+        // Keys go back to the input box when the focused row is gone, or when a dialog or a question opens.
         let is_gone = match &self.focus {
             Focus::Input | Focus::Side => false,
             Focus::Agents(id) => !listed.iter().any(|item| item.id == *id),
-            Focus::Tasks => self.task_count().is_empty(),
+            Focus::Tasks => has_dialog || self.task_count().is_empty(),
         };
         if is_gone {
             self.focus = Focus::Input;
         }
+        self.draw_footer(frame, inset(footer));
         let agents = take(listed.len().min(AGENT_ROWS));
         self.draw_agents(frame, inset(agents), &listed);
 
