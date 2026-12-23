@@ -146,7 +146,8 @@ impl Transcript {
                 self.finish_tool(&id, result);
             }
             Message::Note { text } => self.push(Cell::Note(text.clone())),
-            Message::Summary { .. } => {}
+            // The line with the duration says it.
+            Message::Interrupted | Message::Summary { .. } => {}
         }
     }
 
