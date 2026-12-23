@@ -28,8 +28,6 @@ use crate::tools::web::Web;
 
 /// Models that an error names.
 const MAX_NAMES: usize = 10;
-/// A model that runs into the output limit in every call would never end.
-const MAX_CUT_CALLS: u32 = 3;
 
 /// What all agents of a running sai share.
 pub struct Shared {
@@ -596,13 +594,16 @@ impl Agent {
         let mut moment = Moment::Start;
         let mut recovered = false;
         let mut ended = Outcome::Done;
-        let mut cut_calls = 0;
+        let mut can_compact = true;
         loop {
             // Queued messages stay in the queue while compaction runs, so the user can still take them back.
-            if self.needs_compaction()
+            // After a failure, the next step would only ask for the same summary again.
+            if can_compact
+                && self.needs_compaction()
                 && let Err(error) = self.compact(None, cancel).await
                 && !cancel.is_cancelled()
             {
+                can_compact = false;
                 self.emit(Event::Warning(error));
             }
             let inputs = self.take_inputs(moment, cancel);
@@ -664,13 +665,8 @@ impl Agent {
                 moment = Moment::AtStop;
                 continue;
             }
-            let rejected = self.execute(&message, cancel).await;
-            if rejected {
-                return Outcome::Rejected;
-            }
-            cut_calls = if message.stop == Stop::Length { cut_calls + 1 } else { 0 };
-            if cut_calls == MAX_CUT_CALLS {
-                return Outcome::Cut;
+            if let Some(outcome) = self.execute(&message, cancel).await {
+                return outcome;
             }
             moment = Moment::AfterTools;
         }
@@ -703,7 +699,7 @@ impl Agent {
         message.usage.is_some_and(|usage| usage.total() + 64 >= self.window())
     }
 
-    fn fail(&self, error: String) -> Outcome {
+    pub fn fail(&self, error: String) -> Outcome {
         let message = Assistant { stop: Stop::Error, error: Some(error.clone()), ..Assistant::default() };
         self.push(Entry::Message { message: Message::Assistant(message) });
         Outcome::Failed(error)
@@ -743,7 +739,8 @@ impl Agent {
         }
         drop(queue);
 
-        if inputs.iter().any(|message| matches!(message, Message::User { .. })) {
+        // A watcher can lead to the same call in every run.
+        if moment == Moment::Start || inputs.iter().any(|message| matches!(message, Message::User { .. })) {
             *self.repeats.lock().unwrap() = Repeats::default();
         }
         self.emit(Event::Changed);
