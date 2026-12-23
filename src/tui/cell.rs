@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use crate::diff::{DiffLine, counts};
 use crate::message::{ToolResult, ToolStatus, text_of};
-use crate::text::{format_seconds, format_tokens, head_str, plain, plural, single_line, tokens};
+use crate::text::{count_tokens, format_seconds, head_str, plain, plural, single_line, tokens};
 use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};
 use crate::tui::row::{Join, Row, truncate, wrap};
@@ -355,7 +355,7 @@ impl Cell {
         match self {
             Self::Prompt(text) => prompt_rows(text, width),
             Self::Thinking { text, live } => {
-                let label = if *live { "Thinking".into() } else { format!("Thought · {} tokens", format_tokens(tokens(text.len()))) };
+                let label = if *live { "Thinking".into() } else { format!("Thought · {}", count_tokens(tokens(text.len()))) };
                 let mut rows = vec![Row { toggles: !*live, ..Row::new(Span::styled(label, dim())) }];
                 let text = plain(text);
                 if *live {

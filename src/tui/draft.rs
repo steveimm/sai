@@ -8,7 +8,7 @@ use ratatui::style::Style;
 use regex::Regex;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::text::{plain, resolve};
+use crate::text::{self, resolve};
 use crate::tui::complete;
 use crate::tui::row::{self, Glyph};
 use crate::tui::theme::accent;
@@ -64,10 +64,9 @@ fn image_label(number: usize) -> String {
     format!("[Image {number}]")
 }
 
-/// Pasted text without escape sequences and control characters. Tabs stay.
+/// Pasted text without escape sequences and control characters. Terminals send line breaks as carriage returns.
 pub fn clean(text: &str) -> String {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    text.split('\t').map(plain).collect::<Vec<_>>().join("\t")
+    text::clean(&text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
 /// Reads the image when the pasted text is the path of one, as terminals send it for dropped files.

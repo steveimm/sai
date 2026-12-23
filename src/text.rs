@@ -58,6 +58,11 @@ pub fn format_tokens(count: u64) -> String {
     }
 }
 
+/// A number of tokens with its unit.
+pub fn count_tokens(count: u64) -> String {
+    format!("{} {}", format_tokens(count), if count == 1 { "token" } else { "tokens" })
+}
+
 pub fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
@@ -101,8 +106,13 @@ pub fn display_path(path: &Path) -> String {
     }
 }
 
-/// Removes escape sequences and control characters so tool output cannot move the cursor or change colors.
+/// Text for the screen: `clean`, with tabs as spaces.
 pub fn plain(text: &str) -> String {
+    clean(text).replace('\t', "    ")
+}
+
+/// Removes escape sequences and control characters so tool output cannot move the cursor or change colors. Tabs stay.
+pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -111,8 +121,7 @@ pub fn plain(text: &str) -> String {
             '\r' if chars.peek() == Some(&'\n') => {}
             // A lone carriage return redraws the line, as progress bars do.
             '\r' => out.truncate(out.rfind('\n').map_or(0, |index| index + 1)),
-            '\t' => out.push_str("    "),
-            '\n' => out.push(c),
+            '\t' | '\n' => out.push(c),
             c if c.is_control() => {}
             c => out.push(c),
         }
@@ -145,4 +154,16 @@ pub fn new_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let random = std::hash::RandomState::new().build_hasher().finish();
     format!("{:08x}", random as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_output_keeps_tabs_and_loses_what_moves_the_cursor() {
+        let output = "all:\r\n\t\u{1b}[1mcc\u{1b}[0m\n10%\r20%\r100%\n\u{1b}]0;title\u{7}done";
+        assert_eq!(clean(output), "all:\n\tcc\n100%\ndone");
+        assert_eq!(plain("\ta"), "    a");
+    }
 }

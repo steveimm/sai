@@ -1,7 +1,7 @@
 use std::process::Command as Process;
 use std::time::SystemTime;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Local};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
@@ -15,7 +15,9 @@ use crate::mcp;
 use crate::message::Message;
 use crate::session::{self, Entry, Session};
 use crate::subagent::Subagent;
-use crate::text::{display_path, format_duration, format_interval, format_tokens, head_str, plain, plural, resolve, single_line};
+use crate::text::{
+    count_tokens, display_path, format_duration, format_interval, format_tokens, head_str, plain, plural, resolve, single_line,
+};
 use crate::tui::app::{App, Focus, PIN_WIDTH, Request, View};
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::complete::{Command, unquote};
@@ -26,6 +28,8 @@ use crate::tui::transcript::{Transcript, prompt_text, status_icon};
 use crate::{prompt, start};
 
 const PAGER_ROWS: u16 = 24;
+/// Running tasks that are named before a session is left.
+const MAX_TASKS: usize = 8;
 /// The classifier entry that means the model of the session.
 const SESSION_MODEL: &str = "";
 
@@ -114,8 +118,14 @@ impl App {
             "quit" => return Some(self.leave(Next::Quit)),
             "resume" => return Some(self.check_idle().map(|()| self.open_sessions(false))),
             "thinking" if argument.is_empty() => {
-                let level = self.agent.choice().map(|choice| choice.level).unwrap_or_default();
-                self.open_list(Kind::Thinking, "Thinking", List::new(self.levels(), "No model is selected.").select(&level));
+                let Some(Choice { model, level }) = self.agent.choice() else { return Some(Err(anyhow!("No model is selected."))) };
+                if model.config.thinking.levels().is_empty() {
+                    return Some(Err(anyhow!(
+                        "{} has no thinking levels. Add them to the config, such as thinking = [\"low\", \"high\"].",
+                        model.name()
+                    )));
+                }
+                self.open_list(Kind::Thinking, "Thinking", List::new(self.levels(), "").select(&level));
             }
             "thinking" => return Some(self.set_level(argument)),
             _ => return None,
@@ -257,7 +267,11 @@ impl App {
             return self.proceed(next);
         }
         let what = plural(tasks.len(), "running task ends", "running tasks end");
-        let lines = tasks.into_iter().take(8).map(Line::raw).collect();
+        let more = tasks.len().saturating_sub(MAX_TASKS);
+        let mut lines: Vec<Line> = tasks.into_iter().take(MAX_TASKS).map(Line::raw).collect();
+        if more > 0 {
+            lines.push(Line::styled(format!("{more} more"), dim()));
+        }
         self.dialog = Some(Dialog::Confirm { title: format!("{what} with this session"), lines, then: next });
         Ok(())
     }
@@ -383,7 +397,7 @@ impl App {
         }
         let tokens = child.agent.generated.load(std::sync::atomic::Ordering::Relaxed);
         if tokens > 0 {
-            detail.push_str(&format!(" · {} tokens", format_tokens(tokens)));
+            detail.push_str(&format!(" · {}", count_tokens(tokens)));
         }
         Item::new(child.id(), &child.title, detail).icon(status_icon(progress.status))
     }

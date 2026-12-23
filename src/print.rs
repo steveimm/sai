@@ -1,5 +1,7 @@
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use tokio::signal::unix::{SignalKind, signal};
@@ -9,13 +11,13 @@ use crate::agent::{Event, Outcome};
 use crate::message::Part;
 use crate::start;
 
+const INPUT_NOTICE: Duration = Duration::from_secs(2);
+
 /// Answers one prompt on standard output. Warnings go to standard error.
 pub async fn run(options: Options) -> Result<ExitCode> {
     let mut prompt = options.prompt.clone();
     if !std::io::stdin().is_terminal() {
-        let mut piped = String::new();
-        std::io::stdin().read_to_string(&mut piped)?;
-        prompt = format!("{prompt}\n\n{piped}").trim().to_string();
+        prompt = format!("{prompt}\n\n{}", read_input()?).trim().to_string();
     }
     if prompt.is_empty() {
         bail!("--print needs a prompt.");
@@ -82,4 +84,18 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         Outcome::Failed(error) => bail!(error),
         Outcome::Interrupted | Outcome::Rejected => bail!("Interrupted."),
     }
+}
+
+/// Reads standard input to its end. Says so when that takes long, because a script may have left it open by mistake.
+fn read_input() -> std::io::Result<String> {
+    let (reading, ended) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if ended.recv_timeout(INPUT_NOTICE) == Err(RecvTimeoutError::Timeout) {
+            eprintln!("sai: Waiting for the end of standard input. Add < /dev/null if there is none.");
+        }
+    });
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text)?;
+    drop(reading);
+    Ok(text)
 }
