@@ -15,7 +15,7 @@ The name after `providers.` is your choice.
 `base_url` ends where `/chat/completions` begins, usually with `/v1`.
 Without a list of models, sai asks the server which ones it has, at start and whenever `/model` opens.
 Such a model has no effort levels and no images until you describe it.
-Choose one with `/model` or **ctrl+l**.
+After a change, run `/reload` and choose a model with `/model` or **ctrl+l**.
 
 | Option | Meaning |
 | --- | --- |

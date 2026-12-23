@@ -41,7 +41,7 @@ const MAX_NAMES: usize = 10;
 
 /// What all agents of a running sai share.
 pub struct Shared {
-    pub config: Config,
+    pub config: RwLock<Arc<Config>>,
     pub state: RwLock<State>,
     pub models: RwLock<Vec<Arc<Model>>>,
     /// The model named on the command line, until one was chosen.
@@ -58,6 +58,18 @@ pub struct Shared {
 }
 
 impl Shared {
+    pub fn config(&self) -> Arc<Config> {
+        self.config.read().unwrap().clone()
+    }
+
+    /// Replaces the config and forgets what the servers of the old one have told.
+    pub fn set_config(&self, config: Config) {
+        let mut models = self.models.write().unwrap();
+        *models = config.models().into_iter().map(Arc::new).collect();
+        *self.config.write().unwrap() = Arc::new(config);
+        self.without_schema.lock().unwrap().clear();
+    }
+
     /// Finds a model by its full name, or by its ID alone when only one provider has it.
     pub fn find_model(&self, name: &str) -> Option<Arc<Model>> {
         let models = self.models.read().unwrap();
@@ -278,10 +290,8 @@ impl Agent {
 
     /// Continues the session in another directory. Background tasks stay where they are.
     pub fn change_dir(&self, cwd: &Path) {
-        let old = std::mem::replace(
-            &mut *self.place.write().unwrap(),
-            Place { cwd: cwd.into(), system: prompt::system(&self.shared.config, cwd, false) },
-        );
+        let old = self.cwd();
+        self.enter(cwd);
         let (needs_note, result) = {
             let mut session = self.session();
             // After going back, the next message comes with the folder.
@@ -291,8 +301,15 @@ impl Agent {
             self.emit(Event::Warning(format!("The session is not being saved: {error:#}")));
         }
         if needs_note {
-            self.note(Message::folder_changed(&old.cwd, cwd));
+            self.note(Message::folder_changed(&old, cwd));
         }
+    }
+
+    /// Builds the system prompt for a directory from what the files say now.
+    pub fn enter(&self, cwd: &Path) {
+        let system = prompt::system(&self.shared.config(), cwd, false);
+        *self.place.write().unwrap() = Place { cwd: cwd.into(), system };
+        self.update_context();
         self.emit(Event::Changed);
     }
 
@@ -314,6 +331,11 @@ impl Agent {
             self.push(Entry::Model { model, level });
         }
         self.emit(Event::Changed);
+    }
+
+    /// Leaves the agent without a model, until `set_choice` or the next run finds one.
+    pub fn forget_choice(&self) {
+        *self.choice.lock().unwrap() = None;
     }
 
     pub fn emit(&self, event: Event) {
@@ -982,7 +1004,8 @@ impl Agent {
     }
 
     fn needs_compaction(&self) -> bool {
-        let settings = &self.shared.config.compaction;
+        let config = self.shared.config();
+        let settings = &config.compaction;
         let window = self.window();
         if !settings.auto || window == 0 || !self.answered_since_compaction() {
             return false;
@@ -1032,9 +1055,9 @@ fn join_messages(messages: impl Iterator<Item = Vec<Part>>) -> Vec<Part> {
 #[cfg(test)]
 impl Shared {
     /// Without a config and servers.
-    fn in_memory() -> Arc<Self> {
+    pub fn in_memory() -> Arc<Self> {
         Arc::new(Self {
-            config: Config::default(),
+            config: RwLock::default(),
             state: RwLock::default(),
             models: RwLock::default(),
             asked: Mutex::default(),

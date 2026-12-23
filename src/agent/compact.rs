@@ -27,7 +27,7 @@ impl Agent {
         let (mut history, old_tokens, first_kept) = {
             let session = self.session();
             let context = session.context();
-            let cut = cut_point(&context, self.shared.config.compaction.keep(window), window / 2);
+            let cut = cut_point(&context, self.shared.config().compaction.keep(window), window / 2);
             let old = || context[..cut].iter().map(|(_, message)| message.as_ref());
             if old().all(|message| matches!(message, Message::Summary { .. })) {
                 return Ok(false);
@@ -36,7 +36,7 @@ impl Agent {
             (to_wire(&system, old(), &choice.model), old().map(Message::estimate).sum::<u64>(), first_kept)
         };
 
-        let mut instruction = self.shared.config.compaction.prompt.clone().unwrap_or_else(|| PROMPT.into());
+        let mut instruction = self.shared.config().compaction.prompt.clone().unwrap_or_else(|| PROMPT.into());
         if let Some(focus) = focus.filter(|focus| !focus.trim().is_empty()) {
             instruction.push_str(&format!("\n\nPay special attention to: {}", focus.trim()));
         }
@@ -44,7 +44,7 @@ impl Agent {
         let tools = tools::definitions(self);
         let fixed = tokens(system.len() + instruction.len()) + tools::estimate(&tools);
         let mut size = fixed + old_tokens;
-        let mut room = window - self.shared.config.compaction.reserve(window);
+        let mut room = window - self.shared.config().compaction.reserve(window);
 
         self.emit(Event::Activity(Some("Compacting")));
         let mut attempt = 1;

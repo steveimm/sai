@@ -85,7 +85,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 - Past reasoning goes back in the field it arrived in, byte for byte. See `Reasoning` and `to_wire`.
 - Never change or reorder earlier messages. Changing facts, such as finished tasks or a new folder, are new messages.
-- The system prompt changes only with the folder or the model. It has the date and no time.
+- The system prompt changes only with the folder or the model, and with `/reload`. It has the date and no time.
 - The list of tools stands in front of the conversation, so each change of it makes the server process everything again.
   Only `tool_search` and a change of the servers in `mcp.json` may change it. Loaded tools go to its end. See `tools::definitions`.
 - The system prompt names the servers with tools on demand, and never whether they work.
