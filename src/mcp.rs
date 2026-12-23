@@ -502,9 +502,9 @@ impl Http {
         }
 
         let mut lines = crate::llm::EventLines::default();
-        let mut bytes = response.bytes_stream();
+        let mut bytes = crate::llm::event_bytes(response);
         while let Some(data) = bytes.next().await {
-            for data in lines.push(&data?) {
+            for data in lines.push(data?.as_ref()) {
                 let Ok(event) = serde_json::from_str::<Value>(&data) else { continue };
                 if let Some(answer) = answer(&event) {
                     let _ = self.post(&answer).await;

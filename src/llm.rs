@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt, stream};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
@@ -11,6 +11,8 @@ use crate::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
 use crate::text::{head_str, new_id};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long a finished response waits for its usage and the end of the stream.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RETRIES: u32 = 5;
 const MAX_DELAY: Duration = Duration::from_secs(30);
 const ERROR_BYTES: usize = 2000;
@@ -101,7 +103,9 @@ pub async fn complete(request: &Request<'_>, cancel: &CancellationToken, mut on:
     let mut attempt = 0;
     loop {
         let (error, after) = match stream(request, &body, cancel, &mut on).await {
-            Ok(message) if message.is_empty() && attempt < 2 => ("The model returned an empty response.".to_string(), None),
+            Ok(message) if message.is_empty() && message.stop != Stop::Length && attempt < 2 => {
+                ("The model returned an empty response.".to_string(), None)
+            }
             Ok(message) => return Ok(message),
             Err(Attempt::Final(failure)) => return Err(failure),
             Err(Attempt::Again { error, after }) => (error, after),
@@ -249,12 +253,19 @@ pub struct EventLines(Vec<u8>);
 
 impl EventLines {
     pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        let start = self.0.len();
         self.0.extend_from_slice(bytes);
-        let Some(end) = self.0.iter().rposition(|&byte| byte == b'\n') else { return Vec::new() };
-        let complete: Vec<u8> = self.0.drain(..=end).collect();
+        // A line can end with LF, CRLF or CR. The empty lines that CRLF leaves are skipped.
+        let Some(end) = bytes.iter().rposition(|byte| b"\n\r".contains(byte)) else { return Vec::new() };
+        let complete: Vec<u8> = self.0.drain(..=start + end).collect();
         let text = String::from_utf8_lossy(&complete);
-        text.lines().filter_map(|line| line.strip_prefix("data:")).map(|data| data.trim().to_string()).collect()
+        text.split(['\n', '\r']).filter_map(|line| line.strip_prefix("data:")).map(|data| data.trim().to_string()).collect()
     }
+}
+
+/// The body of a response, followed by a line end, because the last line may come without one.
+pub fn event_bytes(response: reqwest::Response) -> impl Stream<Item = reqwest::Result<impl AsRef<[u8]>>> + Unpin {
+    response.bytes_stream().chain(stream::iter([Ok("\n".into())]))
 }
 
 /// The message being received.
@@ -267,8 +278,8 @@ struct Incoming {
 impl Incoming {
     fn chunk(&mut self, chunk: &Value, on: &mut impl FnMut(Delta)) -> Result<(), Attempt> {
         if let Some(error) = chunk.get("error").filter(|error| !error.is_null()) {
-            let text = error["message"].as_str().map_or_else(|| error.to_string(), String::from);
-            return Err(classify(None, &text, None));
+            let status = error["code"].as_u64().and_then(|code| code.try_into().ok());
+            return Err(classify(status, &chunk.to_string(), None));
         }
         let choice = &chunk["choices"][0];
         let usage = if chunk["usage"].is_object() { &chunk["usage"] } else { &choice["usage"] };
@@ -276,7 +287,8 @@ impl Incoming {
             self.message.usage = Some(parse_usage(usage));
         }
 
-        let delta = &choice["delta"];
+        // A server that does not stream sends the whole message at once.
+        let delta = if choice["delta"].is_object() { &choice["delta"] } else { &choice["message"] };
         let fields = ["reasoning_content", "reasoning", "reasoning_text"];
         let reasoning = fields.iter().find_map(|field| Some((*field, delta[*field].as_str().filter(|text| !text.is_empty())?)));
         if let Some((field, text)) = reasoning {
@@ -296,7 +308,7 @@ impl Incoming {
             let call = &self.calls.0[index];
             on(Delta::Tool { index, name: &call.name, arguments: &call.arguments });
         }
-        if let Some(reason) = choice["finish_reason"].as_str() {
+        if let Some(reason) = choice["finish_reason"].as_str().filter(|reason| !reason.is_empty()) {
             self.finish = Some(reason.into());
         }
         Ok(())
@@ -377,31 +389,36 @@ async fn stream(request: &Request<'_>, body: &Value, cancel: &CancellationToken,
     let status = response.status().as_u16();
     let after = retry_after(&response);
     let kind = response.headers().get("content-type").and_then(|value| value.to_str().ok()).unwrap_or_default().to_string();
-    if status != 200 || kind.starts_with("text/html") {
+    if status != 200 || kind.starts_with("text/html") || kind.starts_with("application/json") {
         let text = tokio::select! {
             text = response.text() => text.unwrap_or_default(),
             _ = cancel.cancelled() => return Err(aborted(incoming)),
         };
-        return Err(classify(Some(status), &text, after));
+        let Some(reply) = serde_json::from_str::<Value>(&text).ok().filter(|_| status == 200) else {
+            return Err(classify(Some(status), &text, after));
+        };
+        incoming.chunk(&reply, on)?;
+        return incoming.finish(true);
     }
 
-    let mut bytes = response.bytes_stream();
+    let mut bytes = event_bytes(response);
     let mut lines = EventLines::default();
     let mut done = false;
     loop {
+        let limit = if incoming.finish.is_some() { FINISH_TIMEOUT } else { IDLE_TIMEOUT };
         let next = tokio::select! {
-            next = tokio::time::timeout(IDLE_TIMEOUT, bytes.next()) => next,
+            next = tokio::time::timeout(limit, bytes.next()) => next,
             _ = cancel.cancelled() => return Err(aborted(incoming)),
         };
         let data = match next {
             Ok(Some(Ok(data))) => data,
-            // A finished response is complete even if the connection breaks afterwards.
-            Ok(Some(Err(_))) if incoming.finish.is_some() => break,
+            // A finished response is complete even if the connection breaks or stays open afterwards.
+            Ok(Some(Err(_))) | Err(_) if incoming.finish.is_some() => break,
             Ok(None) => break,
             Ok(Some(Err(error))) => return Err(Attempt::again(describe(&error))),
             Err(_) => return Err(Attempt::again("The server stopped sending data.")),
         };
-        for data in lines.push(&data).iter().filter(|data| !data.is_empty()) {
+        for data in lines.push(data.as_ref()).iter().filter(|data| !data.is_empty()) {
             if data == "[DONE]" {
                 done = true;
                 break;
