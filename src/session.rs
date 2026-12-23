@@ -440,16 +440,19 @@ impl Session {
         })
     }
 
-    /// The entry of the message that was last pinned on this branch, if it still is.
+    /// The entry of the pinned message. A pin that was made on this branch goes before one from another branch.
     pub fn pinned(&self) -> Option<usize> {
+        let (parents, _) = self.tree();
         let visible = self.visible();
-        let is_visible = |pinned: &usize| visible.binary_search_by_key(pinned, |(index, _)| *index).is_ok();
-        let latest = visible.iter().rev().find_map(|(_, entry)| match entry {
-            Entry::Pin { entry } if is_visible(entry) => Some(Some(*entry)),
-            Entry::Unpin { entry } if is_visible(entry) => Some(None),
+        let is_visible = |index: &usize| visible.binary_search_by_key(index, |(index, _)| *index).is_ok();
+        let pins = visible.iter().filter_map(|(index, entry)| match entry {
+            Entry::Pin { entry } if is_visible(entry) => Some((is_visible(&parents[*index]), *index, *entry)),
             _ => None,
         });
-        latest.flatten()
+
+        let (_, index, pinned) = pins.max()?;
+        let is_removed = self.entries[index..].iter().any(|entry| matches!(entry, Entry::Unpin { entry } if *entry == pinned));
+        (!is_removed).then_some(pinned)
     }
 
     /// Everything the user typed, oldest first.
@@ -641,6 +644,27 @@ mod tests {
         // An older pin does not come back.
         session.entries.extend([Entry::Pin { entry: 5 }, Entry::Unpin { entry: 5 }]);
         assert_eq!(session.pinned(), None);
+    }
+
+    #[test]
+    fn a_pin_of_a_message_that_several_branches_have_leaves_those_of_other_branches_alone() {
+        let mut session = Session::of([prompt("a"), answer("b"), prompt("c"), answer("d")]);
+        let mut then = |entries: &[Entry]| {
+            session.entries.extend_from_slice(entries);
+            session.pinned()
+        };
+        assert_eq!(then(&[Entry::Pin { entry: 4 }, Entry::Branch { after: 2 }, prompt("e")]), None);
+        assert_eq!(then(&[Entry::Pin { entry: 2 }]), Some(2));
+        assert_eq!(then(&[Entry::Unpin { entry: 2 }]), None);
+        assert_eq!(then(&[Entry::Branch { after: 4 }]), Some(4));
+
+        // One that was pinned elsewhere shows where nothing else was pinned.
+        assert_eq!(then(&[Entry::Pin { entry: 1 }, Entry::Pin { entry: 4 }, Entry::Branch { after: 2 }]), Some(1));
+        assert_eq!(then(&[Entry::Unpin { entry: 1 }]), None);
+        assert_eq!(then(&[Entry::Branch { after: 4 }]), Some(4));
+        // A removed one does not come back at an earlier point.
+        assert_eq!(then(&[Entry::Unpin { entry: 4 }, Entry::Branch { after: 1 }, Entry::Pin { entry: 1 }, prompt("f")]), Some(1));
+        assert_eq!(then(&[Entry::Unpin { entry: 1 }, Entry::Branch { after: 1 }]), None);
     }
 
     #[test]

@@ -155,6 +155,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   Nothing stores the parents, see `Session::tree`. Code that needs the conversation uses `Session::visible`, which has only the current branch.
 - Messages, compactions, recaps, timings and loaded tools belong to a branch.
   All other entries are facts, such as the model or the folder, and count on every branch.
+  A pin from another branch shows only while this one has none of its own, see `Session::pinned`.
 - What is said first after a `Branch` comes after messages that tell the model what has changed, see `Agent::changes`. So going back and forth in `/tree` adds none.
   Results of background tasks that arrived in another branch are repeated only for a branch that knows the task and does not have them.
   `Agent::push` adds these messages. Code that uses `Session::push` stores no message while `Session::moved` is set.
