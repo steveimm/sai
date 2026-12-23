@@ -6,7 +6,7 @@ use std::time::Duration;
 use futures_util::{Stream, StreamExt, stream};
 use serde_json::Value;
 
-use crate::text::head_str;
+use crate::text::clip;
 
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| builder().build().expect("the TLS backend is compiled in"));
 
@@ -23,20 +23,29 @@ pub fn header<'a>(response: &'a reqwest::Response, name: &str) -> Option<&'a str
     response.headers().get(name)?.to_str().ok()
 }
 
+/// Whether an address has the scheme of a web server. Without one, `localhost:8000` would be read as the scheme `localhost`.
+pub fn has_scheme(address: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| address.starts_with(scheme))
+}
+
 /// The error with its causes, because reqwest's own text leaves out why a connection failed.
+/// Names only the server, because the rest of an address can have a key.
 pub fn describe(error: &reqwest::Error) -> String {
     let causes: Vec<&dyn Error> = std::iter::successors(error.source(), |&cause| cause.source()).collect();
     let server = error.url().map(|url| url.origin().ascii_serialization());
     if let Some(server) = server.as_ref().filter(|_| error.is_timeout()) {
         return format!("{server} did not answer in time.");
     }
-    if let Some((server, cause)) = server.zip(causes.last()).filter(|_| error.is_connect()) {
+    if let Some((server, cause)) = server.as_ref().zip(causes.last()).filter(|_| error.is_connect()) {
         let is_refused = cause.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == io::ErrorKind::ConnectionRefused);
         let question = if is_refused { " Is the server running?" } else { "" };
         return format!("Cannot connect to {server}: {cause}.{question}");
     }
 
     let mut text = error.to_string();
+    if let Some((url, server)) = error.url().zip(server) {
+        text = text.replace(url.as_str(), &server);
+    }
     for cause in causes.iter().map(|cause| cause.to_string()) {
         if !text.contains(&cause) {
             text = format!("{text}: {cause}");
@@ -55,11 +64,11 @@ pub fn error_text(status: Option<u16>, body: &str, limit: usize) -> String {
             .or_else(|| value["error"].as_str())
             .or_else(|| value["detail"].as_str())
     });
-    let text = head_str(inner.unwrap_or(body).trim(), limit);
+    let text = clip(inner.unwrap_or(body).trim(), limit);
     match status {
         Some(status) if text.is_empty() => format!("HTTP {status}"),
         Some(status) => format!("HTTP {status}: {text}"),
-        None => text.to_string(),
+        None => text,
     }
 }
 
