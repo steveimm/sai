@@ -264,7 +264,7 @@ impl Agent {
         system + &model
     }
 
-    /// Continues the session in another directory. Subagents and background tasks stay where they are.
+    /// Continues the session in another directory. Background tasks stay where they are.
     pub fn change_dir(&self, cwd: &Path) {
         let old = std::mem::replace(
             &mut *self.place.write().unwrap(),
@@ -500,6 +500,9 @@ impl Agent {
             }
         }
         self.stop_tasks().await;
+        if matches!(self.role, Role::Main) {
+            self.session().clean_up();
+        }
     }
 
     /// Ends all background work and records it, so that a resumed session does not wait for it.
@@ -536,7 +539,6 @@ impl Agent {
         labels
     }
 
-    /// Adds what the model gets with the next message of the user.
     /// Adds everything that waits for the next message, before the session is left or copied.
     pub fn push_waiting(&self) {
         self.push_notes();
@@ -546,6 +548,7 @@ impl Agent {
         }
     }
 
+    /// Adds what the model gets with the next message of the user.
     fn push_notes(&self) {
         let notes = std::mem::take(&mut self.queue().notes);
         self.push_all(notes);

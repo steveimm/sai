@@ -122,6 +122,10 @@ impl Transcript {
         Self { cwd: cwd.into(), ..Self::default() }
     }
 
+    pub fn set_cwd(&mut self, cwd: &Path) {
+        self.cwd = cwd.into();
+    }
+
     pub fn load(session: &Session) -> Self {
         let mut transcript = Self::default();
         for (index, entry) in session.visible() {

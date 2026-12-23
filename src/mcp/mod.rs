@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -77,8 +77,8 @@ struct Server {
     deadline: Instant,
     /// Cancelled when the server is no longer needed.
     stopped: CancellationToken,
-    /// Whether the user knows of its problems.
-    reported: AtomicBool,
+    /// The problems that the user knows of.
+    reported: Mutex<Vec<String>>,
 }
 
 pub struct ServerInfo {
@@ -148,9 +148,22 @@ impl Mcp {
 
     /// What the user should know about servers that are not as their files want them. Names each server once.
     pub fn problems(&self) -> Vec<String> {
-        let is_due = |server: &Arc<Server>| server.settled.is_cancelled() || server.deadline <= Instant::now();
-        let new = self.list().into_iter().filter(|server| is_due(server) && !server.reported.swap(true, Ordering::Relaxed));
-        new.flat_map(|server| server.problems()).collect()
+        // One that is connected again is asked when the attempt has ended.
+        let is_due = |server: &Arc<Server>| match server.settled.is_cancelled() {
+            true => server.status() != Status::Connecting,
+            false => server.deadline <= Instant::now(),
+        };
+        let new = |server: Arc<Server>| {
+            let problems = server.problems();
+            let last = std::mem::replace(&mut *server.reported.lock().unwrap(), problems.clone());
+            if last == problems { Vec::new() } else { problems }
+        };
+        self.list().into_iter().filter(is_due).flat_map(new).collect()
+    }
+
+    /// Waits until every server has connected or failed.
+    pub async fn settled(&self) {
+        join_all(self.list().iter().map(|server| server.settled.cancelled())).await;
     }
 
     /// Ends all servers.
@@ -207,7 +220,7 @@ impl Server {
             settled: CancellationToken::new(),
             deadline: Instant::now() + FIRST_WAIT,
             stopped: CancellationToken::new(),
-            reported: AtomicBool::new(false),
+            reported: Mutex::default(),
         }
     }
 

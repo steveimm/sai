@@ -210,15 +210,7 @@ impl App {
         if let Some(side) = self.panel.side.take() {
             self.remember(&side.composer.input().text);
             side.agent.close();
-            // Without its conversation, nothing could open it again.
-            let orphan = (!self.agent.session().is_saved()).then(|| side.agent.session().path.clone());
-            self.closing.push(tokio::spawn(async move {
-                let _ = side.driver.await;
-                if let Some(path) = orphan {
-                    let _ = std::fs::remove_file(&path);
-                    let _ = path.parent().map(std::fs::remove_dir);
-                }
-            }));
+            self.closing.push(side.driver);
         }
     }
 

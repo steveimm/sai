@@ -404,6 +404,19 @@ impl App {
         let (shared, done) = (self.shared.clone(), self.done.clone());
         tokio::spawn(async move {
             shared.mcp.ready(&CancellationToken::new()).await;
+            let _ = done.send(Done::Servers);
+            // A slow server can still fail.
+            shared.mcp.settled().await;
+            done.send(Done::Servers)
+        });
+    }
+
+    /// Starts a failed server again.
+    pub fn reconnect_server(&self, name: String) {
+        // Without the agent itself, which would keep its session open.
+        let (shared, done) = (self.shared.clone(), self.done.clone());
+        tokio::spawn(async move {
+            shared.mcp.reconnect(&name).await;
             done.send(Done::Servers)
         });
     }
@@ -440,7 +453,7 @@ impl App {
         let draft = self.composer.input();
         self.composer = Composer::new();
         self.composer.set(draft);
-        self.enter_folder();
+        self.enter_folder(true);
     }
 
     /// Shows the session as it is now. The views of subagents stay.

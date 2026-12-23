@@ -215,6 +215,17 @@ impl Session {
         &self.entries
     }
 
+    /// Deletes the side chats of a session that was never saved, because nothing could open them again.
+    pub fn clean_up(&self) {
+        if self.is_saved() {
+            return;
+        }
+        for path in children(&self.folder()).iter().filter(|path| is_side(path)) {
+            let _ = fs::remove_file(path);
+        }
+        let _ = fs::remove_dir(self.folder());
+    }
+
     pub fn is_saved(&self) -> bool {
         self.file.is_some()
     }
@@ -388,8 +399,12 @@ pub fn children(folder: &Path) -> Vec<PathBuf> {
 /// The transcripts of a session's subagents, oldest first.
 pub fn subagents(folder: &Path) -> Vec<PathBuf> {
     let mut files = children(folder);
-    files.retain(|path| !path.file_name().unwrap_or_default().to_string_lossy().starts_with(SIDE));
+    files.retain(|path| !is_side(path));
     files
+}
+
+fn is_side(path: &Path) -> bool {
+    path.file_name().unwrap_or_default().to_string_lossy().starts_with(SIDE)
 }
 
 pub fn find(id: &str) -> Result<Info> {

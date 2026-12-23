@@ -8,9 +8,9 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
+use crate::agent::Choice;
 use crate::agent::prompt;
 use crate::agent::subagent::Subagent;
-use crate::agent::{Choice, Event};
 use crate::config::{Config, Mode, State};
 use crate::llm::message::Message;
 use crate::mcp;
@@ -398,14 +398,14 @@ impl App {
         let path = resolve(path, &self.agent.cwd()).canonicalize().with_context(|| format!("Cannot open {path}"))?;
         std::fs::read_dir(&path).with_context(|| format!("Cannot open {}", display_path(&path)))?;
         self.agent.change_dir(&path);
-        self.enter_folder();
+        self.enter_folder(true);
         Ok(())
     }
 
     /// Loads what depends on the working directory.
-    pub fn enter_folder(&mut self) {
+    pub fn enter_folder(&mut self, retry_servers: bool) {
         self.load_skills();
-        self.load_servers(true);
+        self.load_servers(retry_servers);
         let cwd = self.agent.cwd();
         let folder = cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
         self.requests.push(Request::Title(format!("sai · {}", folder.replace(char::is_control, " "))));
@@ -415,6 +415,7 @@ impl App {
         self.composer.set_history(prompts);
         let (files, failed) = prompt::context_files(&cwd);
         self.panel.set_cwd(&cwd);
+        self.main().set_cwd(&cwd);
         self.composer.set_cwd(cwd);
 
         self.show_header(&files);
@@ -516,7 +517,7 @@ impl App {
         self.agent.rewind(index);
         self.load_transcript();
         self.view(&self.agent.id.clone());
-        self.enter_folder();
+        self.enter_folder(false);
         self.composer.prepend(to_prompt(content));
         self.focus = Focus::Input;
         self.notify("Files stay as they are.");
@@ -731,15 +732,6 @@ impl App {
             _ => lines.extend(server.tools.iter().map(tool)),
         }
         lines
-    }
-
-    fn reconnect_server(&self, name: String) {
-        // Without the agent itself, which would keep its session open.
-        let (shared, id) = (self.shared.clone(), self.agent.id.clone());
-        tokio::spawn(async move {
-            shared.mcp.reconnect(&name).await;
-            shared.events.send(&id, Event::Changed);
-        });
     }
 
     fn open_help(&mut self) {
