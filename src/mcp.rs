@@ -408,13 +408,11 @@ impl Pipes {
             .envs(config.env.iter().map(|(name, value)| (name, expand_env(value))))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(File::create(logs.join(format!("mcp-{name}.log")))?)
-            .process_group(0);
+            .stderr(File::create(logs.join(format!("mcp-{name}.log")))?);
         if let Some(cwd) = &config.cwd {
             process.current_dir(expand_home(cwd));
         }
-        let mut child = process.spawn().with_context(|| format!("Cannot run {command}"))?;
-        let group = Group::of(&child);
+        let (mut child, group) = Group::spawn(&mut process).with_context(|| format!("Cannot run {command}"))?;
         let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().context("no stdin")?));
         let stdout = child.stdout.take().context("no stdout")?;
         let waiting = Waiting::default();

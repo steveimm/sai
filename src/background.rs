@@ -161,6 +161,7 @@ struct JobState {
     exit_code: Option<i32>,
     error: Option<String>,
     finished: Option<DateTime<Local>>,
+    stopped_children: bool,
     log: Log,
 }
 
@@ -184,6 +185,10 @@ pub struct JobView {
     pub output: String,
     /// Whether `output` is only the end of what the command printed.
     pub output_cut: bool,
+    /// Whether the log misses some of the output.
+    pub log_cut: bool,
+    /// Whether children of the command were still running when it ended.
+    pub stopped_children: bool,
     pub lines: usize,
     pub log_path: PathBuf,
 }
@@ -204,6 +209,8 @@ impl Job {
             error: state.error.clone(),
             output,
             output_cut,
+            log_cut: state.log.truncated(),
+            stopped_children: state.stopped_children,
             lines: state.log.lines,
             log_path: state.log.path.clone(),
         }
@@ -369,7 +376,15 @@ impl Background {
         let job = {
             let mut tasks = self.tasks();
             let (number, id, log) = tasks.create_log("process");
-            let state = JobState { status: Status::Running, background, exit_code: None, error: None, finished: None, log };
+            let state = JobState {
+                status: Status::Running,
+                background,
+                exit_code: None,
+                error: None,
+                finished: None,
+                stopped_children: false,
+                log,
+            };
             let job = Arc::new(Job {
                 id,
                 spec,
@@ -404,8 +419,9 @@ impl Background {
         let update = {
             let mut state = job.state();
             let status = match result {
-                Ok(Outcome::Exited(code)) => {
+                Ok(Outcome::Exited { code, stopped_children }) => {
                     state.exit_code = Some(code);
+                    state.stopped_children = stopped_children;
                     if code == 0 { Status::Completed } else { Status::Failed }
                 }
                 Ok(Outcome::TimedOut) => {
@@ -626,8 +642,10 @@ impl Background {
         .await;
 
         let checked = match result {
-            Ok(Outcome::Exited(code @ (126 | 127))) => Err(CheckError::Broken(format!("The check could not run (exit {code})."))),
-            Ok(Outcome::Exited(code)) => Ok(code),
+            Ok(Outcome::Exited { code: code @ (126 | 127), .. }) => {
+                Err(CheckError::Broken(format!("The check could not run (exit {code}).")))
+            }
+            Ok(Outcome::Exited { code, .. }) => Ok(code),
             Ok(Outcome::TimedOut) => Err(CheckError::TimedOut(limit.as_secs())),
             Ok(Outcome::Cancelled) => Err(CheckError::Broken("Stopped.".into())),
             Err(error) => Err(CheckError::Broken(format!("The check could not run: {error}"))),
@@ -701,11 +719,10 @@ impl Background {
         updates
     }
 
-    /// Stops everything and waits until the processes are gone.
+    /// Stops everything and waits until the processes are gone. Updates that were not delivered yet stay.
     pub async fn shutdown(&self) {
         let jobs: Vec<Arc<Job>> = {
             let mut tasks = self.tasks();
-            tasks.pending.clear();
             tasks.watchers.values().for_each(|watcher| watcher.cancel.cancel());
             tasks.watchers.clear();
             tasks.jobs.values().cloned().collect()

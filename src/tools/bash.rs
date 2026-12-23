@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Context, MAX_BYTES, MAX_LINES, Output, lenient, tail_lines, tool};
+use super::{Context, MAX_BYTES, MAX_LINES, Output, exists, lenient, tail_lines, time_limit, tool};
 use crate::background::{CommandSpec, Job, JobView, Status};
 use crate::text::tail_str;
 
@@ -40,7 +40,7 @@ pub async fn run(args: Value, context: &Context) -> Result<Output> {
         cwd: context.cwd.clone(),
         label: None,
         instruction: Some("The user moved this command to the background. Check its result and continue the original task.".into()),
-        timeout: args.timeout.map(|seconds| Duration::from_secs(seconds.max(1))),
+        timeout: time_limit(args.timeout),
     };
     let job = context.agent.background.start(spec, false)?;
     if watch(&job, context).await == Ending::Moved {
@@ -69,6 +69,10 @@ pub async fn run(args: Value, context: &Context) -> Result<Output> {
         text = ending.unwrap_or_else(|| "(no output)".into());
     } else if let Some(ending) = ending {
         text.push_str(&format!("\n\n{ending}"));
+    }
+    if view.stopped_children {
+        text.push_str("\n\n[Processes that this command left in the background were stopped when it ended.");
+        text.push_str(if exists(&context.agent, "bg_process") { " Use bg_process to keep a command running.]" } else { "]" });
     }
     Ok(Output { is_error, ..Output::text(text) })
 }
@@ -113,7 +117,8 @@ fn last_output(view: &JobView) -> (String, bool) {
     let truncated = kept < all.len() || end.len() < text.len() || view.output_cut;
     text = end.to_string();
     if truncated {
-        text.push_str(&format!("\n\n[Only the last {kept} of {} lines are shown. Full output: {}]", view.lines, view.log_path.display()));
+        let log = if view.log_cut { "Start of the output" } else { "Full output" };
+        text.push_str(&format!("\n\n[Only the last {kept} of {} lines are shown. {log}: {}]", view.lines, view.log_path.display()));
     }
     (text, truncated)
 }

@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Context, Output, lenient, tool};
+use super::{Context, Output, lenient, time_limit, tool};
 use crate::background::{CommandSpec, WatchMode};
 use crate::text::resolve;
 
@@ -38,7 +38,7 @@ impl Args {
             cwd,
             label: self.label.clone(),
             instruction: self.instruction.clone(),
-            timeout: self.timeout_seconds.map(|seconds| Duration::from_secs(seconds.max(1))),
+            timeout: time_limit(self.timeout_seconds),
         })
     }
 
