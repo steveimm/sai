@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use crossterm::event::{
-    Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind, poll, read,
 };
 use futures_util::StreamExt;
 use ratatui::Frame;
@@ -50,6 +50,8 @@ const ANIMATION: Duration = Duration::from_millis(100);
 /// How long the icon of what runs is shown, and then left out.
 const BLINK: Duration = Duration::from_millis(500);
 const NOTICE: Duration = Duration::from_secs(4);
+/// The wait for the rest of a key. crossterm gives out nothing without a wait, not even what it has already read.
+const REST_OF_KEY: Duration = Duration::from_millis(1);
 /// How long the second press of a key counts.
 const TWICE: Duration = Duration::from_secs(2);
 /// Without input for this long, the user may be elsewhere.
@@ -254,7 +256,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
                         continue;
                     }
                 }
-                Some(Ok(event)) => app.input(event),
+                Some(Ok(event)) => with_rest(event).into_iter().for_each(|event| app.input(event)),
                 _ => app.exit = Some(LOST),
             },
             (id, event) = events.recv() => {
@@ -735,6 +737,15 @@ impl App {
         true
     }
 
+    /// Continues in the input box with the queued messages. Returns whether there were any.
+    fn edit_queue(&mut self) -> bool {
+        let has_messages = self.restore_queue();
+        if has_messages {
+            self.focus = Focus::Input;
+        }
+        has_messages
+    }
+
     /// Tells the user through the terminal when its window is not in front. Terminals without notifications ring the bell.
     fn alert(&mut self, text: &str) {
         let is_present = self.terminal_focused.unwrap_or_else(|| self.last_input.elapsed() < AWAY);
@@ -958,13 +969,12 @@ impl App {
         match key.code {
             KeyCode::BackTab => self.cycle_effort().unwrap_or_else(|error| self.report(&error)),
             KeyCode::Tab if plain && self.typing().is_empty() => return self.agent.toggle_delivery(),
-            KeyCode::Up if alt => {
-                if self.restore_queue() {
-                    self.focus = Focus::Input;
-                }
-            }
+            KeyCode::Up if alt => drop(self.edit_queue()),
+            // Some terminals use alt+↑ for something else. Without messages, this key moves the cursor.
+            KeyCode::Left if key.modifiers == KeyModifiers::SHIFT => return self.edit_queue(),
             KeyCode::Char('s') if alt => drop(self.agent.force_send()),
-            KeyCode::Char('b') if alt => {
+            // On macOS, option+← arrives as alt+b too, and goes back a word in a draft.
+            KeyCode::Char('b') if alt && self.typing().is_empty() => {
                 let Some(id) = self.agent.background.move_latest() else { return false };
                 self.notify(format!("Moved to the background as {id}."));
             }
@@ -1303,7 +1313,7 @@ impl App {
     }
 
     fn draw_transcripts(&mut self, frame: &mut Frame, area: Rect) {
-        let movable = !self.is_covered() && self.agent.background.latest_foreground().is_some();
+        let movable = !self.is_covered() && self.typing().is_empty() && self.agent.background.latest_foreground().is_some();
         self.main().set_movable(movable);
         let is_icon_off = self.started.elapsed().as_millis() / BLINK.as_millis() % 2 == 1;
         let shows_thoughts = self.shared.state.read().unwrap().thoughts;
@@ -1381,7 +1391,6 @@ impl App {
         let mut lines = waiting_lines(name, &queue.messages);
         if !self.is_covered() {
             let force = format!("{ALT}+s");
-            let edit = format!("{ALT}+↑");
             let other = if queue.delivery == Delivery::Steer { "switch to follow-up" } else { "switch to steering" };
             let mut keys = Vec::new();
             if is_running && is_empty {
@@ -1390,7 +1399,7 @@ impl App {
             if is_running {
                 keys.push((force.as_str(), "send now"));
             }
-            keys.push((edit.as_str(), "edit"));
+            keys.push(("shift+←", "edit"));
             let mut hint = hints(keys);
             hint.spans.insert(0, Span::raw("  "));
             lines.push(hint);
@@ -1504,6 +1513,33 @@ fn plain_key(key: KeyEvent) -> KeyEvent {
     if key.modifiers == KeyModifiers::CONTROL { KeyEvent { code, modifiers: KeyModifiers::NONE, ..key } } else { key }
 }
 
+/// An esc with what has arrived together with it, because it can be the start of another key.
+fn with_rest(event: Input) -> Vec<Input> {
+    let is_esc = event.as_key_event().is_some_and(|key| key.code == KeyCode::Esc);
+    let mut events = vec![event];
+    while is_esc
+        && events.len() < 3
+        && poll(REST_OF_KEY).unwrap_or(false)
+        && let Ok(event) = read()
+    {
+        events.push(event);
+    }
+    join_alt_arrow(events)
+}
+
+/// Some terminals put an esc in front of an arrow key for alt. crossterm reads that as esc, `[` or `O`, and a letter.
+fn join_alt_arrow(events: Vec<Input>) -> Vec<Input> {
+    let codes: Vec<KeyCode> = events.iter().filter_map(Input::as_key_event).map(|key| key.code).collect();
+    let arrow = match codes[..] {
+        [KeyCode::Esc, KeyCode::Char('[' | 'O'), KeyCode::Char('A')] => KeyCode::Up,
+        [KeyCode::Esc, KeyCode::Char('[' | 'O'), KeyCode::Char('B')] => KeyCode::Down,
+        [KeyCode::Esc, KeyCode::Char('[' | 'O'), KeyCode::Char('C')] => KeyCode::Right,
+        [KeyCode::Esc, KeyCode::Char('[' | 'O'), KeyCode::Char('D')] => KeyCode::Left,
+        _ => return events,
+    };
+    vec![Input::Key(KeyEvent::new(arrow, KeyModifiers::ALT))]
+}
+
 /// Cuts rows off the end of an area, as far as it has them.
 pub fn take_rows(area: &mut Rect, height: usize) -> Rect {
     let height = u16::try_from(height).unwrap_or(u16::MAX).min(area.height);
@@ -1537,4 +1573,24 @@ pub fn to_prompt(content: Vec<Part>) -> Prompt {
         }
     }
     prompt
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_esc_in_front_of_an_arrow_key_is_alt() {
+        let typed = |keys: &str| -> Vec<Input> {
+            let code = |c| if c == '\x1b' { KeyCode::Esc } else { KeyCode::Char(c) };
+            keys.chars().map(|c| Input::Key(code(c).into())).collect()
+        };
+        let alt = |code| vec![Input::Key(KeyEvent::new(code, KeyModifiers::ALT))];
+        assert_eq!(join_alt_arrow(typed("\x1b[A")), alt(KeyCode::Up));
+        assert_eq!(join_alt_arrow(typed("\x1bOD")), alt(KeyCode::Left));
+        // Everything else stays as it was typed.
+        for keys in ["\x1b", "\x1b[", "\x1b[Z", "\x1bab"] {
+            assert_eq!(join_alt_arrow(typed(keys)), typed(keys));
+        }
+    }
 }

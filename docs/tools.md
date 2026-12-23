@@ -31,7 +31,7 @@ Every command runs in a new `bash` in the working directory, without terminal in
 It has the environment that sai was started with and does not read `~/.bashrc`, so aliases do not work.
 A program that needs a password or a menu fails instead of waiting.
 There is no time limit unless the model sets one.
-**esc** stops a command, and **alt+b** moves it to the background, so that the agent can go on.
+**esc** stops a command, and **alt+b** with an empty input moves it to the background, so that the agent can go on.
 What a command leaves running with `&` is stopped when it ends.
 The model sees the last 2000 lines or 50 KB of the output.
 When that is not all, the output is saved in the folder of the session, up to 50 MB.

@@ -814,8 +814,9 @@ impl App {
     }
 
     fn open_help(&mut self) {
-        let (send, edit, background) = (format!("{ALT}+s"), format!("{ALT}+↑"), format!("{ALT}+b"));
+        let (send, background) = (format!("{ALT}+s"), format!("{ALT}+b"));
         let line = format!("add a line, also {ALT}+enter, in some terminals shift+enter");
+        let edit = format!("edit queued messages, in some terminals also {ALT}+↑");
         let keys = [
             ("enter", "send, or queue while the agent works"),
             ("ctrl+j", line.as_str()),
@@ -828,8 +829,8 @@ impl App {
             ("ctrl+d", "close the panel on the right, or quit"),
             ("tab", "switch queued messages between steering and follow-up"),
             (send.as_str(), "interrupt and send queued messages now"),
-            (edit.as_str(), "edit queued messages"),
-            (background.as_str(), "send the running command to the background"),
+            ("shift+←", edit.as_str()),
+            (background.as_str(), "send the running command to the background, when the input is empty"),
             ("↓", "select a subagent or the background tasks"),
             ("shift+tab", "change the effort"),
             ("ctrl+l", "choose the model"),
