@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - Agent for any OpenAI-compatible Chat Completions endpoint, with past reasoning sent back in the field it arrived in.
 - Full-screen interface with markdown, syntax highlighting, diffs, mouse selection, sticky prompts and a pinned message.
+- Text search with the engine of ripgrep, which is part of the binary.
 - Tools: `read`, `grep`, `find`, `bash`, `edit`, `write`, `web_search`, `web_fetch`, `subagent`, `bg_process` and `bg_watch`.
 - MCP servers over stdio and HTTP as additional tools.
 - Subagents that run in the background, with their own transcripts.
