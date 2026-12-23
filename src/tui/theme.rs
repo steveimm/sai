@@ -69,10 +69,6 @@ pub fn theme() -> &'static Theme {
     THEME.get_or_init(|| Theme::new(None, false))
 }
 
-pub fn text() -> Style {
-    Style::new()
-}
-
 pub fn bold() -> Style {
     Style::new().add_modifier(Modifier::BOLD)
 }
@@ -82,7 +78,7 @@ pub fn dim() -> Style {
     Style::new().add_modifier(Modifier::DIM)
 }
 
-/// Dialog titles, list cursors, running items and the viewed item.
+/// Dialog titles, list cursors, and running items.
 pub fn accent() -> Style {
     Style::new().fg(theme().accent)
 }

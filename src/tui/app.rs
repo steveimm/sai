@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -23,13 +23,14 @@ use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Shared};
 use crate::message::{Part, text_of};
 use crate::session::{Entry, Session};
 use crate::subagent::{Status, Subagent};
-use crate::text::{count_tokens, display_path, format_duration, format_tokens, plural, single_line};
+use crate::text::{count_tokens, display_path, format_duration, format_tokens, new_id, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::clipboard::{self, Pasted};
 use crate::tui::commands::{Dialog, Next, is_builtin};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Answer, Item, Question, Reply, item_line};
 use crate::tui::draft::{Image, Prompt};
+use crate::tui::editor;
 use crate::tui::highlight;
 use crate::tui::history;
 use crate::tui::row::{self, truncate};
@@ -131,8 +132,6 @@ pub struct App {
     pub viewing: String,
     /// Subagents from an earlier run of this session, once their list was opened.
     pub earlier: Vec<Item>,
-    /// Finished subagents that left the list below the input box.
-    hidden: HashSet<String>,
     pub pin: Option<(usize, Transcript)>,
 
     pub composer: Composer,
@@ -143,7 +142,6 @@ pub struct App {
     questions: VecDeque<Question>,
     pub focus: Focus,
     pub shells: Vec<Shell>,
-    shell_count: u32,
 
     started: Instant,
     notice: Option<(Line<'static>, Instant)>,
@@ -188,27 +186,14 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let mut input = EventStream::new();
     let mut hangup = signal(SignalKind::hangup())?;
     let mut terminate = signal(SignalKind::terminate())?;
+    // While an editor has the terminal and after it was given back, ctrl+c is a signal. It must not end sai before its processes.
+    let _interrupt = signal(SignalKind::interrupt())?;
     let mut drawn: Option<Instant> = None;
     let mut ticked = Instant::now();
     let mut dirty = true;
     while app.exit.is_none() {
         for request in std::mem::take(&mut app.requests) {
-            match request {
-                Request::Write(sequence) => terminal.write(&sequence)?,
-                Request::Title(title) => terminal.set_title(title)?,
-                // The reader thread would take the keys that the other program should get.
-                Request::Edit => {
-                    drop(input);
-                    let edited = terminal.suspended(|| app.edit_draft())?;
-                    edited.unwrap_or_else(|error| app.notify(format!("{error:#}")));
-                    input = EventStream::new();
-                }
-                Request::Suspend => {
-                    drop(input);
-                    terminal.stop()?;
-                    input = EventStream::new();
-                }
-            }
+            input = app.serve(request, &mut terminal, input)?;
         }
         // Counted from the last tick, so that a stream of events cannot hold it back.
         if ticked.elapsed() >= app.idle_time() {
@@ -253,20 +238,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
 
     drop(input);
     drop(terminal);
-    app.remember(&app.composer.input().text);
-    let code = app.exit.unwrap_or_default();
-    if app.agent.session().is_saved() && code != LOST {
-        println!("To resume this session:\nsai --resume {}", app.agent.id);
-    }
-    app.agent.close();
-    app.settled.cancel();
-    app.closing.push(app.driver);
-    let ended = async {
-        futures_util::future::join_all(app.closing).await;
-        app.shared.mcp.close().await;
-    };
-    let _ = tokio::time::timeout(Duration::from_secs(5), ended).await;
-    Ok(ExitCode::from(code))
+    Ok(app.end().await)
 }
 
 struct Started {
@@ -308,7 +280,6 @@ impl App {
             views: HashMap::new(),
             viewing: agent.id.clone(),
             earlier: Vec::new(),
-            hidden: HashSet::new(),
             pin: None,
             composer: Composer::new(),
             skills: Vec::new(),
@@ -317,7 +288,6 @@ impl App {
             questions: VecDeque::new(),
             focus: Focus::Input,
             shells: Vec::new(),
-            shell_count: 0,
             started: Instant::now(),
             notice: None,
             pressed: None,
@@ -340,6 +310,52 @@ impl App {
             done.send(Done::Servers)
         });
         app
+    }
+
+    /// Does what needs the terminal. The reader thread of `input` would take the keys that another program should get.
+    fn serve(&mut self, request: Request, terminal: &mut Terminal, input: EventStream) -> Result<EventStream> {
+        match request {
+            Request::Write(sequence) => terminal.write(&sequence)?,
+            Request::Title(title) => terminal.set_title(title)?,
+            Request::Edit => {
+                drop(input);
+                let edited = terminal.suspended(|| self.edit_draft())?;
+                edited.unwrap_or_else(|error| self.notify(format!("{error:#}")));
+                return Ok(EventStream::new());
+            }
+            Request::Suspend => {
+                drop(input);
+                terminal.stop()?;
+                return Ok(EventStream::new());
+            }
+        }
+        Ok(input)
+    }
+
+    fn edit_draft(&mut self) -> Result<()> {
+        let prompt = self.composer.input();
+        let text = editor::edit(&prompt.text)?.trim_end().to_string();
+        self.composer.set(Prompt { text, images: prompt.images });
+        self.focus = Focus::Input;
+        Ok(())
+    }
+
+    /// Stops all work once the terminal is free, and returns the exit code.
+    async fn end(mut self) -> ExitCode {
+        self.remember(&self.composer.input().text);
+        let code = self.exit.unwrap_or_default();
+        if self.agent.session().is_saved() && code != LOST {
+            println!("To resume this session:\nsai --resume {}", self.agent.id);
+        }
+        self.agent.close();
+        self.settled.cancel();
+        self.closing.push(self.driver);
+        let ended = async {
+            futures_util::future::join_all(self.closing).await;
+            self.shared.mcp.close().await;
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(5), ended).await;
+        ExitCode::from(code)
     }
 
     /// Asks the servers for their models.
@@ -373,7 +389,6 @@ impl App {
         self.load_transcript();
         self.viewing = self.agent.id.clone();
         self.earlier.clear();
-        self.hidden.clear();
         self.questions.clear();
         self.focus = Focus::Input;
         self.list_problem.clear();
@@ -494,14 +509,10 @@ impl App {
         self.prepare_view(id);
         // Sessions that were left still send events while they end.
         let Some(view) = self.views.get_mut(id) else { return };
-        let compacting = view.run.as_ref().is_some_and(|run| run.compacting);
-        if let Some(run) = view.run.as_mut().filter(|_| matches!(event, Event::Text(_) | Event::Reasoning(_) | Event::Draft { .. })) {
-            run.retry = None;
-        }
 
         match event {
             Event::RunStarted => {
-                let child = self.agent.subagents.list().into_iter().find(|child| child.id() == id);
+                let child = self.agent.subagents.find(id).ok();
                 let agent = child.as_ref().map_or(&self.agent, |child| &child.agent);
                 let generated = agent.generated.load(Ordering::Relaxed);
                 view.run = Some(Run { started: Instant::now(), generated, compacting: false, retry: None });
@@ -516,11 +527,8 @@ impl App {
             }
             Event::Entry(index, entry) => {
                 view.transcript.add(index, &entry);
-                if is_main {
-                    self.shells.retain(|shell| self.views[&self.agent.id].transcript.has_running(&shell.id));
-                }
+                self.refresh_pins();
             }
-            Event::Text(_) | Event::Reasoning(_) | Event::Draft { .. } if compacting => {}
             Event::Text(text) => view.transcript.text(&text),
             Event::Reasoning(text) => view.transcript.reasoning(&text),
             Event::Draft { index, name, arguments } => view.transcript.draft(index, &name, &arguments),
@@ -531,7 +539,10 @@ impl App {
                 }
             }
             Event::ToolStarted { id } => view.transcript.start_tool(&id),
-            Event::ToolFinished(result) => view.transcript.finish_tool(result),
+            Event::ToolFinished(result) => {
+                self.shells.retain(|shell| shell.id != result.call_id);
+                view.transcript.finish_tool(result);
+            }
             Event::ToolProgress { id, output } => view.transcript.set_output(&id, output),
             Event::ToolNote { id, note } => view.transcript.set_note(&id, note),
             Event::Compacting(compacting) => {
@@ -629,6 +640,10 @@ impl App {
         }
         if ctrl('c') {
             return self.cancel_key(again == Some(Twice::Quit));
+        }
+        // Works behind a question too, to read what led to it.
+        if ctrl('o') && self.dialog.is_none() {
+            return self.current().toggle_details();
         }
         if let Some(question) = self.question() {
             return match question.key(key) {
@@ -766,7 +781,7 @@ impl App {
         let ctrl = key.modifiers == KeyModifiers::CONTROL;
         let plain = key.modifiers.is_empty();
         match key.code {
-            KeyCode::BackTab => self.cycle_thinking(),
+            KeyCode::BackTab => self.cycle_thinking().unwrap_or_else(|error| self.report(&error)),
             KeyCode::Tab if plain && self.composer.is_empty() => return self.agent.toggle_delivery(),
             KeyCode::Up if alt => drop(self.restore_queue()),
             KeyCode::Char('s') if alt => drop(self.agent.force_send()),
@@ -778,7 +793,6 @@ impl App {
                 self.leave(Next::Quit).unwrap_or_else(|error| self.report(&error));
             }
             KeyCode::Char('l') if ctrl => self.open_models(),
-            KeyCode::Char('o') if ctrl => self.current().toggle_details(),
             KeyCode::Char('g') if ctrl => self.requests.push(Request::Edit),
             KeyCode::Char('v') if ctrl => {
                 let done = self.done.clone();
@@ -791,23 +805,19 @@ impl App {
 
     // The list of agents and the task counter below the input box.
 
-    /// IDs of the session and the subagents that are listed.
+    /// The session, its running subagents and the one that is shown.
     fn listed(&self) -> Vec<Item> {
-        let mut items = Vec::new();
-        for child in self.agent.subagents.list() {
-            if !self.hidden.contains(child.id()) || self.viewing == child.id() {
-                items.push(self.agent_item(&child));
-            }
-        }
+        let mut children = self.agent.subagents.list();
+        children.retain(|child| child.progress().status.is_active() || self.viewing == child.id());
+        let mut items: Vec<Item> = children.iter().map(|child| self.agent_item(child)).collect();
         if let Some(item) = self.earlier.iter().find(|item| item.id == self.viewing) {
             items.push(Item::new(&item.id, &item.label, ""));
         }
         if !items.is_empty() {
-            items.insert(0, Item::new(&self.agent.id, "Main session", ""));
+            let icon = if self.agent.is_running() { Icon::Running } else { Icon::Waiting };
+            items.insert(0, Item::new(&self.agent.id, "Main session", "").icon(icon));
         }
-        for item in &mut items {
-            item.icon = Some(if item.id == self.viewing { Icon::Running } else { Icon::Waiting });
-        }
+        items.iter_mut().for_each(|item| item.is_shown = item.id == self.viewing);
         items
     }
 
@@ -865,7 +875,7 @@ impl App {
     }
 
     fn child(&self, id: &str) -> Option<Arc<Subagent>> {
-        self.agent.subagents.list().into_iter().find(|child| child.id() == id)
+        self.agent.subagents.find(id).ok()
     }
 
     /// Adds the view of a subagent. Until its run starts, the task is all there is to show.
@@ -930,8 +940,6 @@ impl App {
             let name = model.name();
             return self.give_back(&anyhow!("{name} does not accept images. Set images = true in the config if it does."));
         }
-        let finished = self.agent.subagents.list().into_iter().filter(|child| !child.progress().status.is_active());
-        self.hidden.extend(finished.map(|child| child.id().to_string()));
         self.view(&self.agent.id.clone());
 
         let images = prompt.images.into_iter().map(|Image { mime, data }| Part::Image { mime, data });
@@ -939,8 +947,7 @@ impl App {
     }
 
     fn run_shell(&mut self, command: String) {
-        self.shell_count += 1;
-        let id = format!("shell-{}", self.shell_count);
+        let id = new_id();
         let cancel = CancellationToken::new();
         self.view(&self.agent.id.clone());
         self.main().start_shell(&id, &command);
@@ -1023,10 +1030,10 @@ impl App {
         let has_question = self.question().is_some();
         let has_dialog = has_question || self.dialog.is_some();
         let listed = if has_dialog { Vec::new() } else { self.listed() };
-        // Keys go back to the input box when the focused list is gone.
-        let is_gone = match self.focus {
+        // Keys go back to the input box when the focused row is gone.
+        let is_gone = match &self.focus {
             Focus::Input => false,
-            Focus::Agents(_) => listed.is_empty(),
+            Focus::Agents(id) => !listed.iter().any(|item| item.id == *id),
             Focus::Tasks => self.task_count().is_empty(),
         };
         if is_gone {
@@ -1061,7 +1068,7 @@ impl App {
         for (y, line) in (queue_area.y..queue_area.bottom()).zip(queue) {
             frame.buffer_mut().set_line(0, y, &truncate(&line, width.into()), width);
         }
-        let status = self.status_line();
+        let status = self.status_line(width.into());
         let status_area = take(if status.is_some() { 3 } else { 1 });
         if let Some(line) = status
             && status_area.height == 3
@@ -1098,7 +1105,7 @@ impl App {
         self.current().draw(frame.buffer_mut(), chat);
     }
 
-    fn status_line(&mut self) -> Option<Line<'static>> {
+    fn status_line(&mut self, width: usize) -> Option<Line<'static>> {
         let scrolled = !self.current().is_following();
         let is_main = self.is_main();
         let child = self.child(&self.viewing);
@@ -1111,12 +1118,9 @@ impl App {
             _ if scrolled => Some("back to the end"),
             _ => (!is_main).then_some("back to the main session"),
         };
-        let mut parts: Vec<Vec<Span>> = Vec::new();
-        if let Some(action) = escape.filter(|_| !is_asked && self.dialog.is_none()) {
-            parts.push(hint("esc", action).to_vec());
-        }
+        let escape = escape.filter(|_| !is_asked && self.dialog.is_none()).map(|action| hint("esc", action).to_vec());
 
-        let retry = view.run.as_ref().and_then(|run| run.retry.as_ref());
+        let retry = view.run.as_ref().and_then(|run| run.retry.as_ref()).filter(|(_, until, _)| *until > Instant::now());
         let label = match (&view.run, retry) {
             _ if is_asked => "Waiting for approval".into(),
             (_, Some((attempt, until, error))) => {
@@ -1128,19 +1132,29 @@ impl App {
             (Some(_), _) => "Working".into(),
             _ if is_connecting => "Connecting".into(),
             _ if child.as_ref().is_some_and(|child| child.progress().status == Status::Queued) => "Waiting for a free slot".into(),
-            _ => return parts.pop().map(Line::from),
+            _ => return escape.map(Line::from),
         };
+        let label = Line::styled(label, bold());
+        let taken = |facts: &[Vec<Span>]| 2 + facts.iter().flatten().map(Span::width).sum::<usize>() + 3 * facts.len();
+        let mut facts: Vec<Vec<Span>> = Vec::new();
+        facts.extend(view.run.as_ref().map(|run| vec![Span::styled(format_duration(run.started.elapsed()), dim())]));
+        facts.extend(escape);
+
+        // The number of tokens is shown when there is room, and a long label is cut, so that the key stays in view.
         if let Some(run) = &view.run {
             let agent = child.as_ref().map_or(&self.agent, |child| &child.agent);
             let tokens = agent.generated.load(Ordering::Relaxed).saturating_sub(run.generated);
-            if tokens > 0 {
-                parts.insert(0, vec![Span::styled(count_tokens(tokens), dim())]);
+            let count = vec![Span::styled(count_tokens(tokens), dim())];
+            if tokens > 0 && label.width() + taken(&facts) + 3 + count[0].width() <= width {
+                facts.insert(1, count);
             }
-            parts.insert(0, vec![Span::styled(format_duration(run.started.elapsed()), dim())]);
         }
+        let label = truncate(&label, width.saturating_sub(taken(&facts)));
         let step = (self.started.elapsed().as_millis() / ANIMATION.as_millis()) as usize % SPINNER.len();
-        parts.insert(0, vec![Span::styled(SPINNER[step], accent()), Span::raw(" "), Span::styled(label, bold())]);
-        Some(Line::from(parts.join(&Span::styled(" · ", dim()))))
+        let mut first = vec![Span::styled(SPINNER[step], accent()), Span::raw(" ")];
+        first.extend(label.spans);
+        facts.insert(0, first);
+        Some(Line::from(facts.join(&Span::styled(" · ", dim()))))
     }
 
     fn queue_lines(&self) -> Vec<Line<'static>> {

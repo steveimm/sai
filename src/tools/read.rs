@@ -8,11 +8,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{MAX_BYTES, MAX_LINES, Output, given, regular_file, tool};
-use crate::message::Part;
+use crate::message::{MAX_IMAGE_BYTES, Part, image_mime};
 use crate::text::resolve;
 
 const MAX_ENTRIES: usize = 500;
-const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 /// Enough to recognize images and binary files.
 const HEAD_BYTES: u64 = 8000;
 
@@ -35,17 +34,6 @@ pub fn definition() -> Value {
         }),
         &["path"],
     )
-}
-
-/// The image type from the file's first bytes.
-pub fn image_mime(data: &[u8]) -> Option<&'static str> {
-    match data {
-        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
-        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
-        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
-        _ => None,
-    }
 }
 
 pub fn run(args: Value, cwd: &Path) -> Result<Output> {
