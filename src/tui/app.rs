@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use crossterm::event::{
     Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -25,7 +25,7 @@ use crate::subagent::{Status, Subagent};
 use crate::text::{display_path, format_duration, format_tokens, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::clipboard;
-use crate::tui::commands::Dialog;
+use crate::tui::commands::{Dialog, Next};
 use crate::tui::composer::{Composer, Image, Input as Draft, Key};
 use crate::tui::dialog::{Answer, Item, Question, Reply, item_line};
 use crate::tui::highlight;
@@ -115,8 +115,8 @@ pub struct App {
     /// The transcripts of the session and its subagents by ID.
     pub views: HashMap<String, View>,
     pub viewing: String,
-    /// Titles of subagents from an earlier run of this session.
-    pub earlier: HashMap<String, String>,
+    /// Subagents from an earlier run of this session, once their list was opened.
+    pub earlier: Vec<Item>,
     /// Finished subagents that left the list below the input box.
     hidden: HashSet<String>,
     pub pin: Option<(usize, Transcript)>,
@@ -284,7 +284,7 @@ impl App {
             asked,
             views: HashMap::new(),
             viewing: agent.id.clone(),
-            earlier: HashMap::new(),
+            earlier: Vec::new(),
             hidden: HashSet::new(),
             pin: None,
             composer: Composer::new(Vec::new()),
@@ -380,6 +380,12 @@ impl App {
 
     fn warn(&mut self, text: String) {
         self.main().push(Cell::Problem { text, severe: false });
+    }
+
+    /// Shows an error in the transcript, where a long one is not cut.
+    pub fn report(&mut self, error: &anyhow::Error) {
+        self.view(&self.agent.id.clone());
+        self.warn(format!("{error:#}"));
     }
 
     pub fn copy(&mut self, text: &str) {
@@ -689,7 +695,9 @@ impl App {
                 let Some(id) = self.agent.background.move_latest() else { return false };
                 self.notify(format!("Moved to the background as {id}."));
             }
-            KeyCode::Char('d') if ctrl && self.composer.is_empty() => self.quit(),
+            KeyCode::Char('d') if ctrl && self.composer.is_empty() => {
+                self.leave(Next::Quit).unwrap_or_else(|error| self.report(&error));
+            }
             KeyCode::Char('l') if ctrl => self.open_models(),
             KeyCode::Char('o') if ctrl => self.current().toggle_details(),
             KeyCode::Char('g') if ctrl => self.requests.push(Request::Edit),
@@ -712,8 +720,8 @@ impl App {
                 items.push(self.agent_item(&child));
             }
         }
-        if let Some(title) = self.earlier.get(&self.viewing) {
-            items.push(Item::new(&self.viewing, title, ""));
+        if let Some(item) = self.earlier.iter().find(|item| item.id == self.viewing) {
+            items.push(Item::new(&item.id, &item.label, ""));
         }
         if !items.is_empty() {
             items.insert(0, Item::new(&self.agent.id, "Main session", ""));
@@ -810,20 +818,18 @@ impl App {
         }
         if let Some(line) = text.strip_prefix('/') {
             let (name, argument) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-            if self.command(name, argument.trim()) {
-                return;
+            if let Some(result) = self.command(name, argument.trim()) {
+                return result.unwrap_or_else(|error| self.give_back(&error));
             }
             if let Some(skill) = self.skills.iter().find(|skill| skill.name == name) {
-                match prompt::invoke_skill(skill, argument.trim()) {
+                return match prompt::invoke_skill(skill, argument.trim()) {
                     Ok(text) => self.send(Draft { text, images: draft.images }),
-                    Err(error) => self.notify(format!("{error:#}")),
-                }
-                return;
+                    Err(error) => self.give_back(&error),
+                };
             }
             // Absolute paths also start with a slash.
             if !name.contains('/') {
-                self.notify(format!("There is no command named /{name}."));
-                return self.composer.set(draft);
+                return self.give_back(&anyhow!("There is no command named /{name}."));
             }
         }
         if !text.is_empty() || !draft.images.is_empty() {
@@ -831,11 +837,17 @@ impl App {
         }
     }
 
+    /// Returns what could not be sent to the input box.
+    fn give_back(&mut self, error: &anyhow::Error) {
+        self.composer.put_back();
+        self.report(error);
+    }
+
     pub fn send(&mut self, draft: Draft) {
         let model = self.agent.choice().map(|choice| choice.model);
         if let Some(model) = model.filter(|model| !draft.images.is_empty() && !model.config.images) {
-            self.notify(format!("{} does not accept images. Set images = true in the config if it does.", model.name()));
-            return self.composer.set(draft);
+            let name = model.name();
+            return self.give_back(&anyhow!("{name} does not accept images. Set images = true in the config if it does."));
         }
         let finished = self.agent.subagents.list().into_iter().filter(|child| !child.progress().status.is_active());
         self.hidden.extend(finished.map(|child| child.id().to_string()));

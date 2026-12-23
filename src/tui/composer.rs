@@ -508,6 +508,12 @@ impl Composer {
         self.popup = None;
     }
 
+    /// The draft as it would be sent.
+    pub fn input(&self) -> Input {
+        self.draft.expand()
+    }
+
+    /// Empties the input box and keeps the draft in the history.
     pub fn take(&mut self) -> Input {
         let draft = std::mem::take(&mut self.draft);
         let input = draft.expand();
@@ -518,6 +524,14 @@ impl Composer {
         self.dismissed = None;
         self.show(Draft::default(), 0);
         input
+    }
+
+    /// Undoes `take` for a draft that could not be sent.
+    pub fn put_back(&mut self) {
+        if let Some(draft) = self.history.pop() {
+            let end = draft.text.len();
+            self.show(draft, end);
+        }
     }
 
     pub fn clear(&mut self) -> bool {
@@ -1131,6 +1145,18 @@ mod tests {
         let input = composer.take();
         assert_eq!(input.text, "one [Image 1] two [Image 2]");
         assert_eq!(input.images, [image("a"), image("b")]);
+    }
+
+    #[test]
+    fn a_draft_that_was_not_sent_returns_unchanged() {
+        let mut composer = typed("see ");
+        composer.paste(&"line\n".repeat(12));
+        composer.take();
+        composer.put_back();
+        assert_eq!(composer.draft.text, "see [Pasted 12 lines]");
+        composer.clear();
+        press(&mut composer, "up up");
+        assert_eq!(composer.draft.text, "see [Pasted 12 lines]");
     }
 
     #[test]
