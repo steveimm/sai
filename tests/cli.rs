@@ -524,6 +524,7 @@ fn searches_skip_ignored_files_and_pipes() {
             ("find", json!({ "pattern": "**/*" })),
             ("grep", json!({ "pattern": "word", "glob": "*", "ignore_case": null })),
             ("find", json!({ "pattern": "*.js", "path": "modules" })),
+            ("find", json!({ "pattern": "*.js", "path": "link" })),
         ]),
         _ => text("Done."),
     });
@@ -534,13 +535,14 @@ fn searches_skip_ignored_files_and_pipes() {
     {
         sandbox.write(&format!("work/{path}"), text);
     }
+    std::os::unix::fs::symlink("modules", sandbox.path("work/link")).unwrap();
     // Reading a pipe that nobody writes to would never end.
     assert!(Command::new("mkfifo").arg(sandbox.path("work/pipe")).status().unwrap().success());
     sandbox.answer(&["-p", "Look"]);
 
     let requests = sandbox.requests();
     let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
-    assert_eq!(results, [".gitignore\na.js\npipe", "a.js:1:word", "modules/b.js"]);
+    assert_eq!(results, [".gitignore\na.js\nlink\npipe", "a.js:1:word", "modules/b.js", "link/b.js"]);
 }
 
 #[test]
