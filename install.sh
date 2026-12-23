@@ -19,7 +19,6 @@ target() {
 	case "$(uname -s)-$(uname -m)" in
 	Linux-x86_64) echo x86_64-unknown-linux-gnu ;;
 	Linux-aarch64 | Linux-arm64) echo aarch64-unknown-linux-gnu ;;
-	Darwin-x86_64) echo x86_64-apple-darwin ;;
 	Darwin-arm64) echo aarch64-apple-darwin ;;
 	*) fail "There is no release for $(uname -s) on $(uname -m). Build it instead: $SOURCE" ;;
 	esac
