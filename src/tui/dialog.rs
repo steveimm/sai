@@ -45,13 +45,17 @@ pub fn draw_frame(frame: &mut Frame, area: Rect, title: Line<'static>, sections:
     frame.render_widget(block, area);
     let inner = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner };
 
+    // The hint line stays visible in a window that is too small for the rest.
+    let room = usize::from(inner.height).saturating_sub(2);
     let mut lines = vec![title];
     for section in sections.into_iter().filter(|section| !section.is_empty()) {
-        lines.push(divider(inner.width));
+        // The last row is for the section and not for its divider.
+        if lines.len() + 1 < room {
+            lines.push(divider(inner.width));
+        }
         lines.extend(section);
     }
-    // The hint line stays visible in a window that is too small for the rest.
-    lines.truncate(usize::from(inner.height).saturating_sub(2));
+    lines.truncate(room);
     lines.push(divider(inner.width));
     lines.push(hints);
     for (y, line) in (inner.y..inner.bottom()).zip(lines) {
@@ -119,7 +123,7 @@ pub struct List {
     selected: Option<String>,
     /// Whether the cursor starts at the last item, as in a list in the order of the conversation.
     from_end: bool,
-    /// Whether the user has moved the cursor or typed.
+    /// Whether the user has moved the cursor to another item.
     is_moved: bool,
     scroll: usize,
     /// The most rows of items on screen.
@@ -166,7 +170,7 @@ impl List {
 
     /// Puts the cursor on an item that may arrive while the list is open, unless the user has moved it.
     pub fn follow(&mut self, id: &str) {
-        if !self.is_moved && self.items.iter().any(|item| item.id == id) {
+        if !self.is_moved && self.shown().iter().any(|item| item.id == id) {
             self.selected = Some(id.into());
         }
     }
@@ -221,8 +225,7 @@ impl List {
             }
             _ => return,
         };
-        self.selected = shown.get(target).map(|item| item.id.clone());
-        self.is_moved = true;
+        self.move_to(shown.get(target).map(|item| item.id.clone()));
     }
 
     /// Moves the cursor without going around the ends.
@@ -230,8 +233,12 @@ impl List {
         let shown = self.shown();
         let current = shown.iter().position(|item| Some(&item.id) == self.selected.as_ref()).unwrap_or(0);
         let target = current.saturating_add_signed(rows).min(shown.len().saturating_sub(1));
-        self.selected = shown.get(target).map(|item| item.id.clone());
-        self.is_moved = true;
+        self.move_to(shown.get(target).map(|item| item.id.clone()));
+    }
+
+    fn move_to(&mut self, id: Option<String>) {
+        self.is_moved |= id != self.selected;
+        self.selected = id;
     }
 
     pub fn filter(&self) -> &str {
@@ -246,7 +253,6 @@ impl List {
     fn edit_filter(&mut self, edit: impl FnOnce(&mut String)) {
         let Some(filter) = &mut self.filter else { return };
         edit(filter);
-        self.is_moved = true;
         if self.selected().is_none() {
             self.restart();
         }
@@ -263,7 +269,10 @@ impl List {
     /// The visible part of the list, with the filter above it.
     pub fn lines(&mut self, width: usize, height: usize) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
-        if let Some(filter) = &self.filter {
+        // A single row is for the item.
+        if let Some(filter) = &self.filter
+            && height > 1
+        {
             let typed = if filter.is_empty() { Span::styled("type to filter", dim()) } else { Span::raw(filter.clone()) };
             lines.push(Line::from(vec![Span::styled("/ ", dim()), typed]));
         }
@@ -613,11 +622,32 @@ mod tests {
         list.follow("c");
         assert_eq!(list.selected().unwrap().id, "b");
 
-        // What was typed before the items arrived chooses among them.
-        list.type_filter("d");
-        list.set_items(items(&["a", "c", "d", "dd"]));
-        list.follow("c");
-        assert_eq!(list.selected().unwrap().id, "d");
+        // Keys that had nothing to move to do not count, and what was typed before the items arrived chooses among them.
+        for (typed, selected) in [("", "c"), ("d", "d")] {
+            let mut list = List::new(Vec::new(), "").filterable();
+            press(&mut list, KeyCode::Down);
+            list.step(1);
+            list.type_filter("x");
+            press(&mut list, KeyCode::Backspace);
+            list.type_filter(typed);
+            list.set_items(items(&["a", "c", "d", "dd"]));
+            list.follow("c");
+            assert_eq!(list.selected().unwrap().id, selected);
+        }
+    }
+
+    #[test]
+    fn the_selected_item_is_visible_in_a_low_window() {
+        for height in 6..=LEAST_ROWS {
+            let mut list = List::new(["a", "b"].map(|id| Item::new(id, id, "")).to_vec(), "").filterable().select("b");
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, height)).unwrap();
+            let frame = terminal.draw(|frame| {
+                let lines = list.lines(16, height.saturating_sub(frame_rows(1)).into());
+                draw_frame(frame, frame.area(), title("Model"), vec![lines], hints([("esc", "close")]));
+            });
+            let shown: String = frame.unwrap().buffer.content.iter().map(|cell| cell.symbol()).collect();
+            assert!(shown.contains("Model") && shown.contains("› b") && shown.contains("esc close"), "{height}: {shown}");
+        }
     }
 
     #[test]
