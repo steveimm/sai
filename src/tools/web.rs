@@ -408,6 +408,7 @@ fn to_markdown(html: &str, url: &Url) -> Result<(Option<String>, String)> {
         ul_bullet_spacing: 1,
         ol_number_spacing: 1,
         pad_table_cells: false,
+        bare_pre_as_code_block: true,
         nesting_depth_limit: NestingDepthLimit::Error(MAX_NESTING),
         ..Options::default()
     };
@@ -430,7 +431,7 @@ fn to_markdown(html: &str, url: &Url) -> Result<(Option<String>, String)> {
 /// Makes links absolute and removes escapes in front of characters that are part of the page's words. Code stays as it is.
 fn tidy(markdown: &str, base: &Url) -> String {
     static MARKUP: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"``.+?``|`[^`]+`|\]\((?<link>[^()\s]+)|\\(?<escaped>[\\`_\[\]*<>~#+.-])").unwrap());
+        LazyLock::new(|| Regex::new(r"``.+?``|`[^`]+`|\]\((?<link>(?:\\.|[^()\\\s])+)|\\(?<escaped>[\\`_\[\]*<>~#+.-])").unwrap());
     let mut in_code = false;
     let mut lines = Vec::new();
     for line in markdown.lines() {
@@ -442,7 +443,7 @@ fn tidy(markdown: &str, base: &Url) -> String {
             continue;
         }
         let line = MARKUP.replace_all(line, |found: &regex::Captures| {
-            let link = found.name("link").and_then(|link| base.join(link.as_str()).ok()).map(|url| format!("]({url}"));
+            let link = found.name("link").and_then(|link| base.join(&link.as_str().replace('\\', "")).ok()).map(|url| format!("]({url}"));
             let escaped = found.name("escaped").map(|escaped| escaped.as_str().to_string());
             link.or(escaped).unwrap_or_else(|| found[0].to_string())
         });
@@ -486,10 +487,12 @@ mod tests {
     }
 
     #[test]
-    fn code_in_a_sentence_keeps_its_backslashes() {
+    fn code_keeps_its_backslashes_and_links_lose_them() {
+        let markdown = |html: &str| to_markdown(html, &Url::parse("https://example.com/").unwrap()).unwrap().1;
         let html = r"<p>In C:\dir_a, a ` mark, <code>\d+\.\d+</code>, <code>`a\*b`</code> and a_b.</p>";
-        let (_, text) = to_markdown(html, &Url::parse("https://example.com/").unwrap()).unwrap();
-        assert_eq!(text, r"In C:\dir_a, a ` mark, `\d+\.\d+`, `` `a\*b` `` and a_b.");
+        assert_eq!(markdown(html), r"In C:\dir_a, a ` mark, `\d+\.\d+`, `` `a\*b` `` and a_b.");
+        assert_eq!(markdown(r"<pre><span>split</span>('\.')</pre>"), "```\nsplit('\\.')\n```");
+        assert_eq!(markdown("<a href='/Foo_(bar)?a=1&amp;b=2'>Foo</a>"), "[Foo](https://example.com/Foo_(bar)?a=1&b=2)");
     }
 
     #[test]
