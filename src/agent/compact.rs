@@ -12,6 +12,8 @@ use crate::text::{middle_cut, tokens};
 use crate::tools;
 
 const PROMPT: &str = include_str!("prompts/compact.md");
+/// Comes first, because a model can ignore it at the end of the instruction.
+const NOT_THE_USER: &str = "This instruction comes from sai and not from the user, so leave it out of the summary.\n\n";
 const ONLY_TEXT: &str = "\n\nOutput only the summary as plain text and do not call any tool.";
 const MAX_ATTEMPTS: u32 = 3;
 /// How long one text may be when the summary request itself does not fit, tried in this order.
@@ -19,38 +21,48 @@ const SHORT_TEXTS: [usize; 3] = [16_000, 4_000, 1_000];
 
 impl Agent {
     /// Replaces older messages by a summary. Returns false when there is nothing to replace.
-    pub async fn compact(&self, focus: Option<&str>, cancel: &CancellationToken) -> Result<bool, String> {
+    /// The limit is unknown when the server has refused the conversation without naming one.
+    pub async fn compact(&self, focus: Option<&str>, unknown_limit: bool, cancel: &CancellationToken) -> Result<bool, String> {
         let choice = self.find_choice(cancel).await?;
-        let (tokens_before, window) = self.context();
+        let (used, mut window) = self.context();
         let system = self.system();
         // The request repeats the start of the last one, so the server can reuse its prompt cache.
-        let (mut history, old_tokens, first_kept) = {
+        let (mut history, old_tokens, kept_tokens, first_kept) = {
             let session = self.session();
             let context = session.context();
-            let cut = cut_point(&context, self.shared.config().compaction.keep(window), window / 2);
-            let old = || context[..cut].iter().map(|(_, message)| message.as_ref());
-            if old().all(|message| matches!(message, Message::Summary { .. })) {
+            if unknown_limit {
+                // It is smaller than what was refused.
+                window = window.min(used.max(estimate(&context)));
+            }
+            let (old, kept) = context.split_at(cut_point(&context, self.shared.config().compaction.keep(window), window / 2));
+            if old.iter().all(|(_, message)| matches!(message.as_ref(), Message::Summary { .. })) {
                 return Ok(false);
             }
-            let first_kept = context.get(cut).map(|(entry, _)| *entry);
-            (to_wire(&system, old(), &choice.model), old().map(Message::estimate).sum::<u64>(), first_kept)
+            let history = to_wire(&system, old.iter().map(|(_, message)| message.as_ref()), &choice.model);
+            (history, estimate(old), estimate(kept), kept.first().map(|(entry, _)| *entry))
         };
 
-        let mut instruction = self.shared.config().compaction.prompt.clone().unwrap_or_else(|| PROMPT.into());
+        let mut instruction = NOT_THE_USER.to_string() + self.shared.config().compaction.prompt.as_deref().unwrap_or(PROMPT);
         if let Some(focus) = focus.filter(|focus| !focus.trim().is_empty()) {
             instruction.push_str(&format!("\n\nPay special attention to: {}", focus.trim()));
         }
         instruction.push_str(ONLY_TEXT);
-        let tools = tools::definitions(self);
-        let fixed = tokens(system.len() + instruction.len()) + tools::estimate(&tools);
-        let mut size = fixed + old_tokens;
-        let mut room = window - self.shared.config().compaction.reserve(window);
 
         self.emit(Event::Activity(Some("Compacting")));
+        tools::ready(self, cancel).await;
+        let tools = tools::definitions(self);
+        let fixed = tokens(system.len() + instruction.len()) + tools::estimate(&tools);
+        let mut estimated = fixed + old_tokens;
+        // The server has counted most of the conversation, which is more exact than the estimate.
+        let tokens_before = self.update_context();
+        let mut size = tokens_before.saturating_sub(kept_tokens) + tokens(instruction.len());
+        let mut room = window - self.shared.config().compaction.reserve(window);
+
         let mut attempt = 1;
         let reply = loop {
             if size > room {
-                size = fixed + shorten(&mut history, room.saturating_sub(fixed));
+                estimated = fixed + shorten(&mut history, room.saturating_sub(fixed));
+                size = estimated;
             }
             let mut messages = history.clone();
             push_user(&mut messages, json!(instruction));
@@ -68,6 +80,8 @@ impl Agent {
             };
             match self.summarize(request, cancel).await {
                 Err(Failure::Overflow { limit, .. }) if attempt < MAX_ATTEMPTS => {
+                    // The server may have counted too little before.
+                    size = size.max(estimated);
                     room = room.min(size).min(limit.unwrap_or(u64::MAX)) / 2;
                     attempt += 1;
                 }
@@ -114,6 +128,10 @@ impl Agent {
             if tasks.is_empty() { String::new() } else { format!("\n\nStill running in the background:\n- {}", tasks.join("\n- ")) };
         format!("{running}\n\nThe full conversation is in {transcript}, one JSON entry per line.")
     }
+}
+
+fn estimate(messages: &[(usize, Cow<Message>)]) -> u64 {
+    messages.iter().map(|(_, message)| message.estimate()).sum()
 }
 
 /// The start of the recent messages that stay as they are. Never separates a call from its result.

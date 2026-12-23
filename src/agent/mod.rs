@@ -588,8 +588,8 @@ impl Agent {
             if let Some(summary) = self.take_summary() {
                 let cancel = self.begin();
                 let result = match summary {
-                    Summary::Compaction { focus } => match self.compact(Some(&focus), &cancel).await {
-                        Ok(false) => Err("There is nothing to compact yet.".into()),
+                    Summary::Compaction { focus } => match self.compact(Some(&focus), false, &cancel).await {
+                        Ok(false) => Err("There is nothing to compact yet. The recent messages stay as they are.".into()),
                         result => result.map(drop),
                     },
                     Summary::Recap => self.recap(&cancel).await,
@@ -750,7 +750,7 @@ impl Agent {
             // After a failure, the next step would only ask for the same summary again.
             if can_compact
                 && self.needs_compaction()
-                && let Err(error) = self.compact(None, cancel).await
+                && let Err(error) = self.compact(None, false, cancel).await
                 && !cancel.is_cancelled()
             {
                 can_compact = false;
@@ -780,7 +780,7 @@ impl Agent {
                     let error = Some("The context window was full before this response was complete.".into());
                     let cut = Assistant { stop: Stop::Error, error, tool_calls: Vec::new(), ..message };
                     self.push(Entry::Message { message: Message::Assistant(cut) });
-                    match self.make_room(None, cancel).await {
+                    match self.make_room(None, false, cancel).await {
                         Ok(()) => continue,
                         Err(outcome) => return outcome,
                     }
@@ -801,7 +801,7 @@ impl Agent {
                     }
                     recovered = true;
                     moment = Moment::AfterTools;
-                    match self.make_room(Some(message), cancel).await {
+                    match self.make_room(Some(message), limit.is_none(), cancel).await {
                         Ok(()) => continue,
                         Err(outcome) => return outcome,
                     }
@@ -827,8 +827,8 @@ impl Agent {
     }
 
     /// Compacts after the window was full. With the error of a refused request, something has to be compacted.
-    async fn make_room(&self, refused: Option<String>, cancel: &CancellationToken) -> Result<(), Outcome> {
-        match (self.compact(None, cancel).await, refused) {
+    async fn make_room(&self, refused: Option<String>, unknown_limit: bool, cancel: &CancellationToken) -> Result<(), Outcome> {
+        match (self.compact(None, unknown_limit, cancel).await, refused) {
             (Ok(false), Some(message)) => Err(self.fail(message)),
             (Ok(_), _) => Ok(()),
             (Err(_), _) if cancel.is_cancelled() => Err(Outcome::Interrupted),

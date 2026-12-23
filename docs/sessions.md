@@ -46,7 +46,7 @@ From then on, `sai -c` finds the session in the new folder.
 When the context window is nearly full, sai asks the model for a summary of the older messages and continues with it.
 The recent messages stay as they are.
 `/usage` shows what fills the window, with the largest file of instructions, MCP server and message.
-`/compact` summarizes at any time, and `/compact the API design` tells the model what matters most.
+`/compact` summarizes earlier, once the conversation is longer than `keep_tokens`, and `/compact the API design` tells the model what matters most.
 
 These are the defaults in `config.toml`:
 

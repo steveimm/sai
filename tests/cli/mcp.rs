@@ -111,6 +111,23 @@ fn mcp_tools_on_demand_are_declared_once_they_were_searched() {
 }
 
 #[test]
+fn compaction_waits_for_the_servers_of_its_tools() {
+    let sandbox = Sandbox::new("mcp-compact", |_, _| text("Hello."));
+    let server =
+        json!({ "command": "sh", "args": ["-c", "sleep 0.5; exec sh server.sh"], "exposure": "direct", "cwd": sandbox.path("work") });
+    sandbox.write("home/mcp.json", &json!({ "mcpServers": { "demo": server } }).to_string());
+    sandbox.write("work/server.sh", MCP_SERVER);
+    sandbox.configure("context_window = 32000");
+    sandbox.answer(&["-p", &"some words ".repeat(5000)]);
+    // The conversation is compacted before the message is sent.
+    sandbox.answer(&["-c", "-p", &"some words ".repeat(3000)]);
+
+    let requests = sandbox.requests();
+    assert_eq!((requests.len(), &requests[1]["tool_choice"]), (3, &json!("none")));
+    assert!(requests[1]["tools"] == requests[0]["tools"]);
+}
+
+#[test]
 fn a_failed_mcp_server_is_named_with_its_last_words() {
     let sandbox = Sandbox::new("mcp-failed", |_, _| text("Hello."));
     sandbox.write(
