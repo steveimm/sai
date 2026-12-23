@@ -22,6 +22,7 @@ use crate::tui::app::{App, Focus, Request, View, to_prompt};
 use crate::tui::cell::{Cell, Icon, status_icon};
 use crate::tui::complete::{Command, unquote};
 use crate::tui::dialog::{Item, LIST_ROWS, List, Pager, draw_frame, frame_rows, title};
+use crate::tui::draft::{Image, Prompt};
 use crate::tui::history;
 use crate::tui::panel::SPLIT_WIDTH;
 use crate::tui::theme::{ALT, ANSWER_KEYS, bold, dim, hint, hints};
@@ -45,9 +46,10 @@ enum Argument {
 }
 
 /// Name, description and argument.
-const COMMANDS: [(&str, &str, Argument); 16] = [
+const COMMANDS: [(&str, &str, Argument); 17] = [
     ("agents", "view subagents", Argument::None),
     ("bg", "view and stop background tasks", Argument::None),
+    ("btw", "ask a side question, also while the agent works", Argument::Optional),
     ("cd", "change the working directory", Argument::Required),
     ("compact", "summarize the conversation to free context", Argument::Optional),
     ("copy", "copy the last answer", Argument::None),
@@ -129,7 +131,7 @@ fn ago(time: SystemTime) -> String {
 
 impl App {
     /// Runs a built-in command, if there is one with this name.
-    pub fn command(&mut self, typed: &str, argument: &str) -> Option<Result<()>> {
+    pub fn command(&mut self, typed: &str, argument: &str, images: &[Image]) -> Option<Result<()>> {
         let name = ALIASES.iter().find(|(alias, _)| *alias == typed).map_or(typed, |(_, name)| name);
         let (.., accepted) = COMMANDS.iter().find(|(command, ..)| *command == name)?;
         if *accepted == Argument::None && !argument.is_empty() {
@@ -138,6 +140,7 @@ impl App {
         match name {
             "agents" => self.open_agents(),
             "bg" => self.open_tasks(),
+            "btw" => return Some(self.ask_aside(Prompt { text: argument.into(), images: images.to_vec() })),
             "cd" => return Some(self.change_dir(argument)),
             "compact" => {
                 if self.agent.is_running() {
@@ -378,6 +381,7 @@ impl App {
         prompts.extend(history::load(&cwd));
         self.composer.set_history(prompts);
         let (files, failed) = prompt::context_files(&cwd);
+        self.panel.set_cwd(&cwd);
         self.composer.set_cwd(cwd);
 
         let is_new = !self.agent.session().visible().iter().any(|(_, entry)| matches!(entry, Entry::Message { .. }));
@@ -527,6 +531,8 @@ impl App {
         self.agent.push(Entry::Pin { entry: Some(index) });
         if crossterm::terminal::size().is_ok_and(|(width, _)| width < SPLIT_WIDTH) {
             self.notify(format!("The pinned message shows in windows of at least {SPLIT_WIDTH} columns."));
+        } else if self.panel.shows_side() {
+            self.notify("The pinned message shows when the side chat is closed.");
         }
     }
 
@@ -810,7 +816,7 @@ impl App {
                 self.open_permissions();
             }
             Kind::Permissions if item.id == "classifier" => self.open_classifier(),
-            Kind::Permissions => drop(self.command("permissions", &item.id)),
+            Kind::Permissions => drop(self.command("permissions", &item.id, &[])),
             Kind::Pins => {
                 if let Ok(index) = item.id.parse() {
                     self.pin(index);
