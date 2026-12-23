@@ -147,7 +147,7 @@ pub struct Info {
 
 impl Info {
     pub fn is_named(&self, name: &str) -> bool {
-        self.name.as_ref().is_some_and(|own| own.to_lowercase() == name.to_lowercase())
+        self.name.as_ref().is_some_and(|own| own.to_lowercase() == single_line(name).to_lowercase())
     }
 }
 
@@ -481,18 +481,22 @@ fn is_side(path: &Path) -> bool {
     path.file_name().unwrap_or_default().to_string_lossy().starts_with(SIDE)
 }
 
-/// The session with this name, or whose ID starts with this.
+/// The session with this ID or name, or else the one whose ID starts with this.
 pub fn find(wanted: &str) -> Result<Info> {
-    pick(list(None), wanted)
+    pick(&list(None), wanted)
 }
 
-fn pick(sessions: Vec<Info>, wanted: &str) -> Result<Info> {
-    let mut matches = sessions.into_iter().filter(|session| session.id.starts_with(wanted) || session.is_named(wanted));
-    let found = matches.next().with_context(|| format!("There is no session \"{wanted}\"."))?;
-    if matches.next().is_some() {
-        bail!("Several sessions match \"{wanted}\". Choose one in the list, or use the full ID.");
+fn pick(sessions: &[Info], wanted: &str) -> Result<Info> {
+    // A short name can be the start of another session's ID, so the more exact way wins.
+    let ways: [&dyn Fn(&Info) -> bool; 3] =
+        [&|session| session.id == wanted, &|session| session.is_named(wanted), &|session| session.id.starts_with(wanted)];
+    let mut matches = ways.iter().map(|way| sessions.iter().filter(|session| way(session)).collect::<Vec<_>>());
+
+    match matches.find(|found| !found.is_empty()).as_deref() {
+        None => bail!("There is no session \"{wanted}\"."),
+        Some([session]) => Ok((*session).clone()),
+        Some(_) => bail!("Several sessions match \"{wanted}\". Choose one in the list, or use the full ID."),
     }
-    Ok(found)
 }
 
 #[cfg(test)]
@@ -660,12 +664,19 @@ mod tests {
             name: name.map(String::from),
             modified: SystemTime::UNIX_EPOCH,
         };
-        let sessions =
-            [session("ab12", Some("Über login")), session("ab34", Some("Twice")), session("cd56", Some("twice")), session("ef78", None)];
-        let find = |wanted: &str| pick(sessions.to_vec(), wanted).map(|session| session.id).map_err(|error| error.to_string());
+        let sessions = [
+            session("ab12", Some("Über login")),
+            session("ab34", Some("Twice")),
+            session("cd56", Some("twice")),
+            session("ef78", Some("c")),
+            session("ef90", Some("ab12")),
+        ];
+        let find = |wanted: &str| pick(&sessions, wanted).map(|session| session.id).map_err(|error| error.to_string());
 
         assert_eq!(find("ab1").unwrap(), "ab12");
-        assert_eq!(find("über LOGIN").unwrap(), "ab12");
+        assert_eq!(find("über  LOGIN").unwrap(), "ab12");
+        assert_eq!(find("c").unwrap(), "ef78", "a name wins over the start of an ID");
+        assert_eq!(find("ab12").unwrap(), "ab12", "a full ID wins over a name");
         for unknown in ["login", "Hello"] {
             assert_eq!(find(unknown).unwrap_err(), format!("There is no session \"{unknown}\"."));
         }

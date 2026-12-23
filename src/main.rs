@@ -28,7 +28,7 @@ Usage: sai [options] [prompt]
        sai update             install the latest version
 
   -c, --continue         continue the latest session of this folder
-  -r, --resume [session] choose a session to continue, or continue the one with this ID or name
+  -r, --resume [session] choose a session to continue, or give its ID or name
   -m, --model <name>     use this model, as provider/model or only its ID
   -p, --print <prompt>   print the answer without opening the interface
   --permissions <mode>   use this mode for one run: yolo, manual or auto
