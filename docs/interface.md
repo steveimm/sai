@@ -46,6 +46,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/permissions` | Choose which tool calls need approval, see [permissions.md](permissions.md). |
 | `/new`, `/resume` | Start or continue a session. `/clear` does the same as `/new`. |
 | `/tree` | Go back to a message or another branch of the conversation, see [sessions.md](sessions.md). Files stay as they are. |
+| `/rename <name>` | Name the session, see [sessions.md](sessions.md). |
 | `/cd <folder>` | Continue the session in another folder. |
 | `/usage` | Show what fills the context window, and the requests and tokens of this session by model. |
 | `/compact [focus]` | Summarize the conversation to free context. |

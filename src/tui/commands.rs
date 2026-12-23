@@ -35,6 +35,8 @@ use crate::tui::usage;
 const PAGER_ROWS: u16 = 24;
 /// Running tasks that are named before a session is left.
 const MAX_TASKS: usize = 8;
+/// The most characters in the name of a session.
+const MAX_NAME: usize = 100;
 /// The authors of messages in lists.
 const USER: &str = "You";
 pub const ASSISTANT: &str = "Assistant";
@@ -59,7 +61,7 @@ impl Argument {
 }
 
 /// Name, description and argument.
-const COMMANDS: [(&str, &str, Argument); 18] = [
+const COMMANDS: [(&str, &str, Argument); 19] = [
     ("agents", "view subagents", Argument::None),
     ("bg", "view and stop background tasks", Argument::None),
     ("btw", "ask a side question, also while the agent works", Argument::Optional("[question]")),
@@ -74,7 +76,8 @@ const COMMANDS: [(&str, &str, Argument); 18] = [
     ("pin", "keep a message in view", Argument::None),
     ("quit", "quit sai", Argument::None),
     ("recap", "show a short summary of the session", Argument::None),
-    ("resume", "continue another session", Argument::Optional("[id]")),
+    ("rename", "name the session", Argument::Required("<name>")),
+    ("resume", "continue another session", Argument::Optional("[id or name]")),
     ("skills", "show skills", Argument::None),
     ("tree", "go back to a message or another branch", Argument::None),
     ("usage", "show the context and the tokens used", Argument::None),
@@ -180,6 +183,7 @@ impl App {
             "pin" => self.open_pins(),
             "quit" => return Some(self.leave(Next::Quit)),
             "recap" => self.summarize(Summary::Recap, "The recap comes when the agent is done."),
+            "rename" => return Some(self.rename(argument)),
             "resume" if !argument.is_empty() => return Some(self.resume(argument)),
             "resume" => return Some(self.check_idle().map(|()| self.open_sessions(false))),
             "skills" => {
@@ -336,16 +340,35 @@ impl App {
         let sessions = session::list((!all).then_some(cwd.as_path())).into_iter().filter(|session| session.id != self.agent.id);
         let item = |session: session::Info| {
             let place = if all { format!(" · {}", display_path(&session.cwd)) } else { String::new() };
-            Item::new(session.path.to_string_lossy(), session.title, format!("{}{place}", ago(session.modified)))
+            let detail = format!("{}{place}", ago(session.modified));
+            let path = session.path.to_string_lossy();
+            match session.name {
+                Some(name) => Item::new(path, name, detail).more(session.title),
+                None => Item::new(path, session.title, detail),
+            }
         };
         let empty = if all { "There are no other sessions." } else { "There are no other sessions in this folder." };
         self.open_list(Kind::Sessions { all }, "Resume a session", List::new(sessions.map(item).collect(), empty).filterable());
     }
 
-    fn resume(&mut self, id: &str) -> Result<()> {
-        let session = session::find(id)?;
+    fn rename(&mut self, argument: &str) -> Result<()> {
+        let name = single_line(argument);
+        if name.is_empty() {
+            bail!("Add a name, such as /rename login page.");
+        }
+        if name.chars().count() > MAX_NAME {
+            bail!("The name is too long. It can have {MAX_NAME} characters.");
+        }
+        self.notify(format!("Named the session \"{name}\"."));
+        self.agent.push(Entry::Name { name });
+        self.show_title();
+        Ok(())
+    }
+
+    fn resume(&mut self, wanted: &str) -> Result<()> {
+        let session = session::find(wanted)?;
         if session.id == self.agent.id {
-            bail!("The session {id} is already open.");
+            bail!("The session \"{wanted}\" is already open.");
         }
         self.leave(Next::Open(session.path))
     }
@@ -417,8 +440,7 @@ impl App {
         self.load_skills();
         self.load_servers(retry_servers);
         let cwd = self.agent.cwd();
-        let folder = cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
-        self.requests.push(Request::Title(format!("sai · {}", folder.replace(char::is_control, " "))));
+        self.show_title();
 
         let mut prompts = self.agent.session().prompts();
         prompts.extend(history::load(&cwd));
@@ -430,6 +452,14 @@ impl App {
 
         self.show_header(&files);
         failed.into_iter().for_each(|text| self.warn(text));
+    }
+
+    /// Names the session or its folder in the title of the terminal.
+    fn show_title(&mut self) {
+        let cwd = self.agent.cwd();
+        let folder = || cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
+        let name = self.agent.session().name().map_or_else(folder, String::from);
+        self.requests.push(Request::Title(format!("sai · {}", name.replace(char::is_control, " "))));
     }
 
     /// Shows the header of the conversation as it is now.

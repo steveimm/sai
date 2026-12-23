@@ -21,6 +21,8 @@ use crate::tui::theme::{accent, bold, dim, hints, theme, warning};
 pub const LIST_ROWS: usize = 10;
 /// Columns of one part of `Item::branches`.
 const BRANCH_WIDTH: usize = 3;
+/// Columns that `Item::more` needs at least. With fewer it would only look like a cut detail.
+const MIN_MORE: usize = 10;
 /// Keys typed for something else must not answer a question.
 const SETTLE: Duration = Duration::from_millis(500);
 /// Rows of a dialog above its first section: the border, the title and a divider.
@@ -79,6 +81,8 @@ pub struct Item {
     pub label: String,
     /// Dim text after the label.
     pub detail: String,
+    /// Dim text at the end, which gets only the room that is left.
+    pub more: String,
     /// Makes the label bold, as for the agent on screen.
     pub is_shown: bool,
 }
@@ -86,6 +90,11 @@ pub struct Item {
 impl Item {
     pub fn new(id: impl Into<String>, label: impl Into<String>, detail: impl Into<String>) -> Self {
         Self { id: id.into(), label: label.into(), detail: detail.into(), ..Self::default() }
+    }
+
+    pub fn more(mut self, more: impl Into<String>) -> Self {
+        self.more = more.into();
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -156,7 +165,7 @@ impl List {
     fn shown(&self) -> Vec<&Item> {
         let filter = self.filter().to_lowercase();
         let matches = |item: &&Item| {
-            let text = format!("{} {}", item.label, item.detail).to_lowercase();
+            let text = format!("{} {} {}", item.label, item.detail, item.more).to_lowercase();
             filter.split_whitespace().all(|word| text.contains(word))
         };
         if filter.is_empty() {
@@ -265,14 +274,21 @@ pub fn item_line(item: &Item, selected: bool, has_icons: bool, width: usize) -> 
     if has_icons {
         spans.extend([item.icon.map_or(Span::raw(" "), Icon::span), Span::raw(" ")]);
     }
-    let detail = if item.detail.is_empty() { String::new() } else { format!(" · {}", single_line(&item.detail)) };
+    let part = |text: &str| if text.is_empty() { String::new() } else { format!(" · {}", single_line(text)) };
+    let detail = part(&item.detail);
     let taken = spans.iter().map(Span::width).sum::<usize>() + row::width(&detail);
     let style = if item.is_shown { bold() } else { Style::new() };
     let label = Line::styled(single_line(&item.label), if selected { style.patch(accent()) } else { style });
 
     spans.extend(truncate(&label, width.saturating_sub(taken).max(width / 3)));
     spans.push(Span::styled(detail, dim()));
-    truncate(&Line::from(spans), width)
+    let mut line = truncate(&Line::from(spans), width);
+
+    let room = width.saturating_sub(line.width());
+    if room >= MIN_MORE {
+        line.spans.extend(truncate(&Line::styled(part(&item.more), dim()), room));
+    }
+    line
 }
 
 /// Scrollable text.
@@ -584,6 +600,14 @@ mod tests {
         assert_eq!(row("fix the failing test", "2h ago"), "  ● fix the fa… · 2h ago");
         assert_eq!(row("日本語テキスト", "2h ago"), "  ● 日本語テキ… · 2h ago");
         assert_eq!(row("fix the failing test", "2h ago · ~/Git/project"), "  ● fix the… · 2h ago ·…");
+
+        let item = |label: &str| Item::new("", label, "2h ago").more("the first message");
+        assert_eq!(item_line(&item("login"), false, false, 24).to_string(), "  login · 2h ago");
+        assert_eq!(item_line(&item("login"), false, false, 30).to_string(), "  login · 2h ago · the first …");
+        assert_eq!(item_line(&item("fix the failing test"), false, false, 24).to_string(), "  fix the fail… · 2h ago");
+        let mut list = List::new(vec![item("login"), Item::new("other", "other", "")], "").filterable();
+        list.type_filter("message login");
+        assert_eq!(list.count(), 1);
     }
 
     #[test]
