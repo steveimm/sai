@@ -216,6 +216,7 @@ impl App {
     }
 
     fn summarize(&mut self, summary: Summary, notice: &str) {
+        self.view(&self.agent.id.clone());
         if self.agent.is_running() {
             self.notify(notice);
         }
@@ -586,9 +587,6 @@ impl App {
             (after, after == session.end(), prompt)
         };
 
-        if is_here && prompt.is_none() {
-            return Ok(());
-        }
         if !is_here {
             self.agent.go_to(after);
             self.load_transcript();
