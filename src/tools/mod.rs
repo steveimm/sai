@@ -9,7 +9,8 @@ pub mod web;
 mod write;
 
 use std::fs::{self, File, Metadata};
-use std::io::Write;
+use std::io::{self, Write};
+use std::os::fd::IntoRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -168,11 +169,13 @@ impl Change {
             fs::create_dir_all(parent).with_context(|| format!("Cannot create the folder of {name}"))?;
         }
 
-        let mut file = File::create(&path).with_context(|| format!("Cannot write {name}"))?;
-        if let Err(error) = file.write_all(content.as_bytes()) {
-            // On a full disk, the old content fits again, because the file was emptied first.
-            let restored = old.map_or_else(|| fs::remove_file(&path), |old| fs::write(&path, old));
-            let state = if restored.is_ok() { "" } else { ", which is incomplete now" };
+        if let Err(error) = overwrite(&path, content.as_bytes()) {
+            let _ = match &old {
+                Some(old) => overwrite(&path, old),
+                // The path can be a link, which stays.
+                None => fs::canonicalize(&path).and_then(fs::remove_file),
+            };
+            let state = if fs::read(&path).ok() == old { "" } else { ", which is incomplete now" };
             return Err(error).with_context(|| format!("Cannot write {name}{state}"));
         }
 
@@ -180,6 +183,17 @@ impl Change {
         let text = if is_new { format!("Created {name} ({lines}).") } else { format!("Changed {name}. It has {lines} now.") };
         Ok(Output { diff, ..Output::text(text) })
     }
+}
+
+/// Replaces the content without emptying the file first, so that on a full disk the old content still has its place.
+/// A new file with the same name would break hard links and files that are mounted into a container.
+fn overwrite(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut file = File::options().write(true).create(true).truncate(false).open(path)?;
+    file.write_all(data)?;
+    file.set_len(data.len() as u64)?;
+
+    // Network drives can report a full disk only here.
+    if unsafe { libc::close(file.into_raw_fd()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 /// What a file change would do, for the question to the user. Empty for other tools and for calls that will fail.
