@@ -32,7 +32,7 @@ impl Agent {
         let mut plans: Vec<Plan> = calls.iter().map(|call| self.plan(call, message.stop)).collect();
         let rejected = self.review(calls, &mut plans, cancel).await;
 
-        let together = |a: &ToolCall, b: &ToolCall| tools::can_overlap(&a.name) && tools::can_overlap(&b.name);
+        let together = |a: &ToolCall, b: &ToolCall| tools::can_overlap(self, &a.name) && tools::can_overlap(self, &b.name);
         let mut plans = plans.into_iter();
         for group in calls.chunk_by(together) {
             let mut running: FuturesOrdered<_> =

@@ -102,8 +102,8 @@ pub fn exists(agent: &Agent, name: &str) -> bool {
 }
 
 /// Whether a call can run at the same time as its neighbours. All others run alone and in order.
-pub fn can_overlap(name: &str) -> bool {
-    matches!(name, "read" | "grep" | "find" | "bash" | "web_search" | "web_fetch")
+pub fn can_overlap(agent: &Agent, name: &str) -> bool {
+    matches!(name, "read" | "grep" | "find" | "bash" | "web_search" | "web_fetch") || agent.shared.mcp.is_read_only(name)
 }
 
 /// Whether manual and auto mode check a call. Each call of a subagent is checked on its own.

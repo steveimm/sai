@@ -15,7 +15,7 @@ What the model can do, with its limits: files, search, commands, web, subagents 
 
 MCP servers add more, see [mcp.md](mcp.md).
 Independent calls of one response run at the same time.
-`edit` and `write` run alone and in order.
+`edit`, `write` and MCP tools that are not marked as read-only by their server run alone and in order.
 There is no option to turn a built-in tool off.
 
 ## Search

@@ -50,6 +50,8 @@ pub struct Tool {
     pub description: String,
     /// What the model gets. None for a tool that is left out.
     pub definition: Option<Value>,
+    /// What the server says about it.
+    is_read_only: bool,
 }
 
 impl Tool {
@@ -163,12 +165,19 @@ impl Mcp {
         self.servers.iter().map(info).collect()
     }
 
-    pub async fn call(&self, name: &str, args: Value, cancel: &CancellationToken) -> Result<Output> {
-        let found = self.servers.iter().find_map(|server| {
+    fn find(&self, name: &str) -> Option<(&Arc<Server>, Arc<Tool>)> {
+        self.servers.iter().find_map(|server| {
             let tool = server.tools().into_iter().find(|tool| tool.exposed() == Some(name))?;
             Some((server, tool))
-        });
-        let (server, tool) = found.with_context(|| format!("There is no tool named {name}."))?;
+        })
+    }
+
+    pub fn is_read_only(&self, name: &str) -> bool {
+        self.find(name).is_some_and(|(_, tool)| tool.is_read_only)
+    }
+
+    pub async fn call(&self, name: &str, args: Value, cancel: &CancellationToken) -> Result<Output> {
+        let (server, tool) = self.find(name).with_context(|| format!("There is no tool named {name}."))?;
         let connection = cancel.run_until_cancelled(server.connected()).await.context(INTERRUPTED)??;
         let params = json!({ "name": tool.name, "arguments": args });
         Ok(to_output(&connection.request("tools/call", params, CALL_TIMEOUT, cancel).await?))
@@ -232,7 +241,8 @@ impl Server {
                 "function": { "name": exposed, "description": description, "parameters": schema },
             });
             let definition = (is_wanted && is_accepted).then_some(definition);
-            described.push(Arc::new(Tool { name: name.into(), description: description.into(), definition }));
+            let is_read_only = tool["annotations"]["readOnlyHint"] == true;
+            described.push(Arc::new(Tool { name: name.into(), description: description.into(), definition, is_read_only }));
         }
         described.sort_by(|a, b| a.name.cmp(&b.name));
         described
