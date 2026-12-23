@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::http::has_scheme;
 use crate::llm::message::Usage;
 use crate::text::{env_var, expand_env, home, resolve};
 
@@ -16,10 +17,15 @@ pub fn sai_dir() -> PathBuf {
     std::env::var_os("SAI_HOME").map_or_else(|| home().join(".sai"), PathBuf::from)
 }
 
+/// Where the user keeps files for agents. All other folders belong to a project.
+pub fn own_folders() -> [PathBuf; 2] {
+    [sai_dir(), home().join(".agents")]
+}
+
 /// Where projects and the user keep `name` for agents, such as `skills`. The nearest folder comes first and the user's own last.
 pub fn agent_paths(name: &str, cwd: &Path) -> Vec<PathBuf> {
     let project = cwd.ancestors().flat_map(|dir| [dir.join(".sai"), dir.join(".agents")]);
-    project.chain([sai_dir(), home().join(".agents")]).map(|folder| folder.join(name)).collect()
+    project.chain(own_folders()).map(|folder| folder.join(name)).collect()
 }
 
 /// Creates a folder that other users cannot read.
@@ -289,7 +295,7 @@ impl Config {
                 if has_access || !provider.base_url.is_empty() {
                     bail!("{name} is Claude Code, which uses its own account. Remove base_url, api_key, api_key_env and headers.");
                 }
-            } else if !["http://", "https://"].iter().any(|scheme| provider.base_url.starts_with(scheme)) {
+            } else if !has_scheme(&provider.base_url) {
                 bail!("The base_url of {name} must start with http:// or https://.");
             }
             for model in &provider.models {

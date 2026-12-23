@@ -2,6 +2,7 @@ mod files;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,6 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -20,11 +23,11 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{create_private_dir, sai_dir};
-use crate::http::{EventLines, client, describe, error_text, event_bytes, header};
-use crate::llm::message::{Part, text_of};
+use crate::http::{EventLines, client, describe, error_text, event_bytes, has_scheme, header};
+use crate::llm::message::{MAX_IMAGE_BYTES, Part, image_mime, text_of};
 use crate::mcp::files::{Definition, Settings};
 use crate::process::exec::Group;
-use crate::text::{NO_HASH, clean, display_path, expand_env, expand_home, hash, head_str, resolve, single_line, tail_str};
+use crate::text::{NO_HASH, clean, display_path, expand_env, expand_home, hash, head_str, new_id, resolve, single_line, tail_str};
 use crate::tools::{INTERRUPTED, Output};
 
 const PROTOCOL: &str = "2025-06-18";
@@ -239,9 +242,25 @@ impl Mcp {
 
     pub async fn call(&self, name: &str, args: Value, cancel: &CancellationToken) -> Result<Output> {
         let (server, tool) = self.find(name).with_context(|| format!("There is no tool named {name}."))?;
-        let connection = cancel.run_until_cancelled(server.connected()).await.context(INTERRUPTED)??;
         let params = json!({ "name": tool.name, "arguments": args });
-        Ok(to_output(&connection.request("tools/call", params, CALL_TIMEOUT, cancel).await?))
+        Ok(to_output(&call_tool(|| server.connected(), params, CALL_TIMEOUT, cancel).await?))
+    }
+}
+
+/// Calls a tool on the connection that `connected` gives. Calls it again on a new one when the server has dropped the session.
+pub async fn call_tool<F: Future<Output = Result<Arc<Connection>>>>(
+    connected: impl Fn() -> F,
+    params: Value,
+    limit: Duration,
+    cancel: &CancellationToken,
+) -> Result<Value> {
+    let attempt = || async {
+        let connection = cancel.run_until_cancelled(connected()).await.context(INTERRUPTED)??;
+        connection.request("tools/call", params.clone(), limit, cancel).await
+    };
+    match attempt().await {
+        Err(error) if error.is::<SessionExpired>() => attempt().await,
+        result => result,
     }
 }
 
@@ -398,9 +417,11 @@ impl Server {
             if described.iter().any(|other| other.exposed() == Some(&exposed)) {
                 exposed = with_hash(&exposed, name);
             }
+            // The model would not know whose tool it is when the name does not show it.
+            let origin = if exposed.contains(&server) { String::new() } else { format!("\n\nMCP server: {server}") };
             let definition = json!({
                 "type": "function",
-                "function": { "name": exposed, "description": description, "parameters": schema },
+                "function": { "name": exposed, "description": format!("{description}{origin}"), "parameters": schema },
             });
             let definition = (is_wanted && is_accepted).then_some(definition);
             let is_read_only = tool["annotations"]["readOnlyHint"] == true;
@@ -411,23 +432,28 @@ impl Server {
     }
 }
 
-/// `mcp__server__tool` with only the characters that model servers accept.
+/// `mcp__server__tool` with only the characters that model servers accept. No two servers give the same names.
 fn full_name(server: &str, tool: &str) -> String {
-    let clean = |c: char| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' };
-    format!("mcp__{server}__{tool}").chars().map(clean).collect()
+    let clean = |name: &str| name.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "_");
+    let mut name = clean(server);
+    // The first `__` has to be the end of this part.
+    if name != server || name.contains("__") || name.ends_with('_') {
+        name = with_hash(&name, server);
+    }
+    format!("mcp__{name}__{}", clean(tool))
 }
 
 /// The full name, shortened to the length that model servers accept.
 fn exposed_name(server: &str, tool: &str) -> String {
     let name = full_name(server, tool);
-    if name.len() <= MAX_NAME { name } else { with_hash(&name, tool) }
+    if name.len() <= MAX_NAME { name } else { with_hash(&name, &format!("{server} {tool}")) }
 }
 
 fn is_plain_name(name: &str) -> bool {
     (1..=MAX_NAME).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
-/// Keeps shortened names apart.
+/// Keeps shortened and changed names apart.
 fn with_hash(name: &str, original: &str) -> String {
     let hash = hash(NO_HASH, original.as_bytes());
     format!("{}_{:08x}", head_str(name, MAX_HEAD), hash as u32)
@@ -439,7 +465,8 @@ fn to_output(result: &Value) -> Output {
         content.push(match (block["type"].as_str(), block["data"].as_str()) {
             (Some("text"), _) => Part::text(block["text"].as_str().unwrap_or_default()),
             (Some("image"), Some(data)) => {
-                Part::Image { mime: block["mimeType"].as_str().unwrap_or("image/png").into(), data: data.into() }
+                let mime = block["mimeType"].as_str().unwrap_or("unknown");
+                image(data).unwrap_or_else(|| Part::text(format!("({mime} image left out)")))
             }
             (Some("resource"), _) => {
                 let resource = &block["resource"];
@@ -460,6 +487,13 @@ fn to_output(result: &Value) -> Output {
         content.insert(0, Part::Text { text });
     }
     Output { is_error: result["isError"] == true, ..Output::parts(content) }
+}
+
+/// None for an image that model servers do not accept. It would make them refuse every later request.
+fn image(data: &str) -> Option<Part> {
+    let data: String = data.split_whitespace().collect();
+    let bytes = BASE64_STANDARD.decode(&data).ok().filter(|bytes| bytes.len() as u64 <= MAX_IMAGE_BYTES)?;
+    Some(Part::Image { mime: image_mime(&bytes)?.into(), data })
 }
 
 /// A session with one server.
@@ -488,6 +522,8 @@ struct Http {
     headers: HeaderMap,
     /// Session ID and protocol version from the handshake.
     session: Mutex<HeaderMap>,
+    /// Cancelled when the server has dropped the session.
+    closed: CancellationToken,
 }
 
 impl Connection {
@@ -495,15 +531,22 @@ impl Connection {
         match (&settings.command, &settings.url) {
             (Some(command), _) => {
                 let log = sai_dir().join("logs").join(format!("mcp-{}.log", name.replace('/', "_")));
-                let pipes = Pipes::spawn(command, settings, folder, &log)?;
+                let (errors, printed) = new_log(&log).with_context(|| format!("Cannot write the log {}", log.display()))?;
+                let pipes = Pipes::spawn(command, settings, folder, errors)?;
                 let closed = pipes.closed.clone();
                 let connection = Self { transport: Transport::Stdio(pipes), next_id: AtomicU64::new(1) };
                 match connection.initialize().await {
-                    Err(_) if closed.is_cancelled() => bail!(ended_at_start(&log)),
+                    Err(_) if closed.is_cancelled() => bail!(ended_at_start(printed, &log)),
                     result => result.map(|()| connection),
                 }
             }
-            (None, Some(url)) => Self::http(&expand_env(url)?, &expand_values(&settings.headers)?).await,
+            (None, Some(url)) => {
+                let url = expand_env(url)?;
+                if !has_scheme(&url) {
+                    bail!("Its url must start with http:// or https://.");
+                }
+                Self::http(&url, &expand_values(&settings.headers)?).await
+            }
             (None, None) => bail!("It has neither a command nor a url."),
         }
     }
@@ -514,17 +557,19 @@ impl Connection {
             let context = || format!("The header {name} is not valid");
             map.insert(name.parse::<HeaderName>().with_context(context)?, value.parse::<HeaderValue>().with_context(context)?);
         }
-        let transport = Transport::Http(Http { url: url.into(), headers: map, session: Mutex::default() });
+        let transport =
+            Transport::Http(Http { url: url.into(), headers: map, session: Mutex::default(), closed: CancellationToken::new() });
         let connection = Self { transport, next_id: AtomicU64::new(1) };
         connection.initialize().await?;
         Ok(connection)
     }
 
-    fn is_open(&self) -> bool {
-        match &self.transport {
-            Transport::Stdio(pipes) => !pipes.closed.is_cancelled(),
-            Transport::Http(_) => true,
-        }
+    pub fn is_open(&self) -> bool {
+        let closed = match &self.transport {
+            Transport::Stdio(pipes) => &pipes.closed,
+            Transport::Http(http) => &http.closed,
+        };
+        !closed.is_cancelled()
     }
 
     async fn initialize(&self) -> Result<()> {
@@ -534,8 +579,7 @@ impl Connection {
             "clientInfo": { "name": "sai", "version": env!("CARGO_PKG_VERSION") },
         });
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let result = tokio::time::timeout(CONNECT_TIMEOUT, self.exchange(id, "initialize", &params)).await;
-        let result = result.ok().context("It did not answer in time.")??;
+        let result = self.exchange(id, "initialize", &params).await?;
         if let Transport::Http(http) = &self.transport {
             let version = result["protocolVersion"].as_str().unwrap_or(PROTOCOL);
             http.session.lock().unwrap().insert("mcp-protocol-version", version.parse()?);
@@ -557,20 +601,10 @@ impl Connection {
         }
     }
 
-    pub async fn request(&self, method: &str, params: Value, limit: Duration, cancel: &CancellationToken) -> Result<Value> {
+    async fn request(&self, method: &str, params: Value, limit: Duration, cancel: &CancellationToken) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let exchange = async {
-            match self.exchange(id, method, &params).await {
-                // The server has dropped the session, so start a new one.
-                Err(error) if error.is::<SessionExpired>() => {
-                    Box::pin(self.initialize()).await?;
-                    self.exchange(id, method, &params).await
-                }
-                result => result,
-            }
-        };
         let reason = tokio::select! {
-            result = exchange => return result,
+            result = self.exchange(id, method, &params) => return result,
             _ = tokio::time::sleep(limit) => "The MCP server did not answer in time.",
             _ = cancel.cancelled() => INTERRUPTED,
         };
@@ -603,10 +637,20 @@ fn expand_values(values: &BTreeMap<String, String>) -> Result<BTreeMap<String, S
     values.iter().map(|(name, value)| Ok((name.clone(), expand_env(value)?))).collect()
 }
 
+/// A new file to write to and to read from. It replaces the old one, to which the server of another sai may still write.
+fn new_log(path: &Path) -> Result<(File, File)> {
+    path.parent().map_or(Ok(()), create_private_dir)?;
+    let own = path.with_extension(new_id());
+    let files = (File::create(&own)?, File::open(&own)?);
+    std::fs::rename(own, path)?;
+    Ok(files)
+}
+
 /// The end of what a server has printed, which mostly says why it ended.
-fn ended_at_start(log: &Path) -> String {
-    let printed = std::fs::read(log).unwrap_or_default();
-    let printed = clean(&String::from_utf8_lossy(&printed));
+fn ended_at_start(mut printed: File, log: &Path) -> String {
+    let mut bytes = Vec::new();
+    let _ = printed.read_to_end(&mut bytes);
+    let printed = clean(&String::from_utf8_lossy(&bytes));
     let printed = printed.trim();
     let tail = tail_str(printed, MAX_LOG);
     let whole_lines = tail.split_once('\n').filter(|_| tail.len() < printed.len()).map_or(tail, |(_, rest)| rest);
@@ -629,13 +673,11 @@ fn reply_id(message: &Value) -> Option<u64> {
 }
 
 impl Pipes {
-    fn spawn(command: &str, settings: &Settings, folder: &Path, log: &Path) -> Result<Self> {
-        let created = log.parent().map_or(Ok(()), create_private_dir).and_then(|()| File::create(log));
-        let log = created.with_context(|| format!("Cannot write the log {}", log.display()))?;
+    fn spawn(command: &str, settings: &Settings, folder: &Path, errors: File) -> Result<Self> {
         let command = expand_env(command)?;
         let args = settings.args.iter().map(|arg| expand_env(arg)).collect::<Result<Vec<String>>>()?;
         let mut process = Command::new(expand_home(&command));
-        process.args(args).envs(expand_values(&settings.env)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log);
+        process.args(args).envs(expand_values(&settings.env)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(errors);
         process.current_dir(resolve(&expand_env(settings.cwd.as_deref().unwrap_or_default())?, folder));
         let (mut child, group) = Group::spawn(&mut process).with_context(|| format!("Cannot run {command}"))?;
         let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().context("no stdin")?));
@@ -710,7 +752,7 @@ impl Http {
         let response = request.send().await.map_err(|error| anyhow!(describe(&error)))?;
         let status = response.status().as_u16();
         if status == 404 && has_session {
-            self.session.lock().unwrap().clear();
+            self.closed.cancel();
             bail!(SessionExpired);
         }
         if !response.status().is_success() {
@@ -727,7 +769,7 @@ impl Http {
         let response = self.post(message).await?;
         let kind = header(&response, "content-type").unwrap_or_default();
         if !kind.starts_with("text/event-stream") {
-            return response.json().await.context("The server sent an unreadable reply");
+            return response.json().await.map_err(|error| anyhow!("The server sent an unreadable reply: {}", describe(&error)));
         }
 
         let mut lines = EventLines::default();
@@ -748,6 +790,10 @@ impl Http {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicU32};
+
+    use tokio::io::AsyncReadExt;
+
     use super::*;
 
     fn definition(name: &str, url: &str) -> Definition {
@@ -793,6 +839,28 @@ mod tests {
         assert_eq!(load(&mcp), (["add", "find", "list"].map(|name| format!("mcp__notes__{name}")).into(), vec![]));
     }
 
+    #[test]
+    fn two_servers_never_give_a_tool_the_same_name() {
+        assert_eq!(exposed_name("my_notes", "add"), "mcp__my_notes__add");
+        let [first, second] = ["1", "2"].map(|end| format!("a-server-with-a-name-that-leaves-no-room-for-that-of-a-tool-{end}"));
+        for (one, other) in [
+            (("메모", "add"), ("일정", "add")),
+            (("my.notes", "add"), ("my_notes", "add")),
+            (("docs", "wiki__search"), ("docs__wiki", "search")),
+            (("docs", "_search"), ("docs_", "search")),
+            ((first.as_str(), "add"), (second.as_str(), "add")),
+        ] {
+            assert_ne!(exposed_name(one.0, one.1), exposed_name(other.0, other.1));
+        }
+
+        // The model still knows whose tool it is.
+        let told = |name: &str| {
+            let tools = Server::new(definition(name, ""), Path::new("/")).describe(vec![json!({ "name": "add", "description": "Adds." })]);
+            tools[0].definition.as_ref().unwrap()["function"]["description"].as_str().unwrap().to_string()
+        };
+        assert_eq!((told("메모"), told("notes")), ("Adds.\n\nMCP server: 메모".into(), "Adds.".into()));
+    }
+
     #[tokio::test]
     async fn a_request_waits_only_for_servers_of_declared_tools() {
         // Accepts connections and never answers.
@@ -808,7 +876,7 @@ mod tests {
             tokio::time::timeout(Duration::from_millis(50), mcp.ready(&loaded, &cancel)).await.is_err()
         };
         assert!(!waits(&mcp, "mcp__other__add").await);
-        assert!(waits(&mcp, "mcp__my_notes__add").await);
+        assert!(waits(&mcp, &exposed_name("my.notes", "add")).await);
         assert!(waits(&mcp, &exposed_name(long, "add")).await);
 
         servers[0].settings.as_mut().unwrap().exposure = files::Exposure::Direct;
@@ -817,5 +885,111 @@ mod tests {
         let interrupted = CancellationToken::new();
         interrupted.cancel();
         mcp.ready(&[], &interrupted).await;
+    }
+
+    /// Serves MCP over HTTP. `reply` turns the method, the message and its session ID into a whole response.
+    async fn serve(reply: impl Fn(&str, &Value, u32) -> String + Send + Sync + 'static) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut stream = BufReader::new(stream);
+                let (mut line, mut length, mut session) = (String::new(), 0, 0);
+                while stream.read_line(&mut line).await.unwrap() > 2 {
+                    match line.trim().split_once(": ") {
+                        Some(("content-length", value)) => length = value.parse().unwrap(),
+                        Some(("mcp-session-id", value)) => session = value.parse().unwrap(),
+                        _ => {}
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; length];
+                stream.read_exact(&mut body).await.unwrap();
+                let message: Value = serde_json::from_slice(&body).unwrap();
+                stream.write_all(reply(message["method"].as_str().unwrap(), &message, session).as_bytes()).await.unwrap();
+            }
+        });
+        url
+    }
+
+    fn response(status: u16, session: u32, body: &str) -> String {
+        let length = body.len();
+        format!("HTTP/1.1 {status} x\r\nmcp-session-id: {session}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}")
+    }
+
+    #[tokio::test]
+    async fn a_dropped_session_is_replaced_once_and_also_after_a_failed_try() {
+        #[derive(Default)]
+        struct Sessions {
+            started: AtomicU32,
+            /// Sessions up to this one are gone.
+            dropped: AtomicU32,
+            is_down: AtomicBool,
+        }
+        let sessions = Arc::new(Sessions::default());
+        let state = sessions.clone();
+        let url = serve(move |method, message, session| {
+            let result = match method {
+                "initialize" if state.is_down.load(Ordering::Relaxed) => return response(503, 0, "starting"),
+                "initialize" => {
+                    let session = state.started.fetch_add(1, Ordering::Relaxed) + 1;
+                    return response(200, session, &json!({ "id": message["id"], "result": {} }).to_string());
+                }
+                _ if session == 0 => return response(400, 0, "a session is needed"),
+                _ if session <= state.dropped.load(Ordering::Relaxed) => return response(404, 0, ""),
+                "tools/list" => json!({ "tools": [{ "name": "add" }] }),
+                _ => json!({ "content": [{ "type": "text", "text": "added" }] }),
+            };
+            response(200, session, &json!({ "id": message["id"], "result": result }).to_string())
+        })
+        .await;
+
+        let mcp = Mcp::default();
+        mcp.replace(vec![definition("notes", &url)], Path::new("/"), false);
+        mcp.settled().await;
+        let cancel = CancellationToken::new();
+        let call = async || mcp.call("mcp__notes__add", json!({}), &cancel).await.map(|output| output.content);
+        let added = vec![Part::text("added")];
+
+        sessions.dropped.store(1, Ordering::Relaxed);
+        let (first, second) = tokio::join!(call(), call());
+        assert_eq!((first.unwrap(), second.unwrap()), (added.clone(), added.clone()));
+        assert_eq!(sessions.started.load(Ordering::Relaxed), 2);
+
+        sessions.dropped.store(2, Ordering::Relaxed);
+        sessions.is_down.store(true, Ordering::Relaxed);
+        assert!(format!("{:#}", call().await.unwrap_err()).contains("HTTP 503: starting"));
+        assert!(mcp.list()[0].has_failed());
+        sessions.is_down.store(false, Ordering::Relaxed);
+        assert_eq!(call().await.unwrap(), added);
+    }
+
+    #[tokio::test]
+    async fn errors_do_not_show_the_key_in_an_address() {
+        for reply in [String::new(), response(200, 1, "no JSON")] {
+            let url = serve(move |_, _, _| reply.clone()).await;
+            let error = Connection::http(&format!("{url}/mcp?key=secret"), &BTreeMap::new()).await.err().unwrap();
+            let error = format!("{error:#}");
+            assert!(error.contains(&url) && !error.contains("secret"), "{error}");
+        }
+    }
+
+    #[test]
+    fn only_images_that_model_servers_accept_are_kept() {
+        let png = b"\x89PNG and more";
+        let encoded = BASE64_STANDARD.encode(png);
+        let image = |mime: &str, data: &str| json!({ "type": "image", "mimeType": mime, "data": data });
+        let blocks = [
+            image("image/jpg", &format!("{}\n{}", &encoded[..8], &encoded[8..])),
+            image("image/svg+xml", "PHN2Zz4="),
+            image("image/png", "?"),
+        ];
+        assert_eq!(
+            to_output(&json!({ "content": blocks })).content,
+            [
+                Part::text("(image/svg+xml image left out)\n(image/png image left out)"),
+                Part::Image { mime: "image/png".into(), data: encoded },
+            ]
+        );
     }
 }
