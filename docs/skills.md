@@ -12,7 +12,8 @@ It reads `AGENTS.md`, or `CLAUDE.md` where there is none:
 
 Files in folders below the working directory are not loaded.
 The model is told to read them before it changes files there.
-A change takes effect in the next session.
+A change takes effect in a new session and when you continue one, such as with `sai -c`.
+A new session shows at the top which files it has loaded.
 
 Good content is what the model cannot see in the code: commands to build and test, rules, and decisions with their reasons.
 Keep it short, because it is part of every request.
@@ -22,6 +23,7 @@ Keep it short, because it is part of every request.
 A skill is a folder with a `SKILL.md` that explains how to do one kind of task.
 Only its name and description are in the prompt.
 The model reads the file when a task matches.
+This one is `~/.sai/skills/review/SKILL.md`, or `.sai/skills/review/SKILL.md` for one project:
 
 ```markdown
 ---
@@ -34,8 +36,10 @@ Read the diff of the working tree and list bugs first, then style.
 | Field | Meaning |
 | --- | --- |
 | `description` | Required. Says what the skill does and when to use it, because the model decides by this text. |
-| `name` | Name of the command, without spaces. Left out, it is the name of the folder. |
+| `name` | Name of the command, without spaces. Left out, it is the name of the folder. The name of a built-in command, such as `help`, does not work. |
 | `disable-model-invocation` | `true` hides the skill from the model. Only you can use it, so it works as a saved prompt. |
+
+Other fields are ignored.
 
 The folder can hold more files, such as scripts or references.
 Name them in `SKILL.md` with paths relative to its folder.
@@ -44,13 +48,15 @@ sai looks for skills in this order, and the first one with a name is used:
 
 1. `.sai/skills` and `.agents/skills` of the working directory, then of every folder above it.
 2. `~/.sai/skills` and `~/.agents/skills`.
-3. The folders of `skills` in `config.toml`, such as `skills = ["~/.claude/skills"]`.
+3. The folders of `skills` in `config.toml`, such as `skills = ["~/.claude/skills", ".claude/skills"]`.
+
+Skills can be in subfolders of these, up to three folders deep.
 
 ## Use a skill
 
 - The model uses a skill by itself when its description matches the task.
-- `/review src/main.rs` uses it directly. What follows the name goes with it. This also works in `sai -p "/review src/main.rs"`.
+- `/review src/main.rs` uses it directly. What follows the name is added after the text of the skill, and placeholders such as `$ARGUMENTS` are not replaced. This also works in `sai -p "/review src/main.rs"`.
 - `/skills` lists all skills and says why one was not loaded.
 
 A skill that you add while sai runs works with `/<skill>` at once.
-The model learns of it in the next session.
+The model learns of it in a new session or when you continue this one with `sai -c`.

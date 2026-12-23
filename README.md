@@ -62,7 +62,8 @@ base_url = "http://localhost:8000/v1"
 ```
 
 sai asks the server which models it has.
-Then start it in your project:
+[Models](docs/models.md) explains keys, context windows and what each server needs, such as a larger window for Ollama.
+Then start sai in your project:
 
 ```bash
 sai                        # new session

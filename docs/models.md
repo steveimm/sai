@@ -13,21 +13,24 @@ base_url = "http://localhost:8000/v1"
 
 The name after `providers.` is your choice.
 `base_url` ends where `/chat/completions` begins, usually with `/v1`.
-Without a list of models, sai asks the server which ones it has.
+Without a list of models, sai asks the server which ones it has, at start and whenever `/model` opens.
+Such a model has no thinking levels and no images until you describe it.
 Choose one with `/model` or **ctrl+l**.
 
 | Option | Meaning |
 | --- | --- |
 | `base_url` | Address of the server. |
-| `api_key_env` | Environment variable that holds the key. |
-| `api_key` | The key itself, or `"${NAME}"`. |
+| `api_key_env` | Name of the environment variable that holds the key. It is sent as `Authorization: Bearer`. |
+| `api_key` | The key itself, or `"${NAME}"`. Used instead of `api_key_env` when both are set. |
 | `headers` | More HTTP headers, such as `{ "X-Title" = "sai" }`. |
 | `models` | The models to offer. Left out, they come from the server. |
+
+Leave out both key options for a server without a key.
 
 ## Describe a model
 
 Describe a model to set its context window, thinking levels, image support or request options.
-When you describe one model of a provider, sai offers only the described ones.
+When you describe one model of a provider, sai offers only the described ones, so describe all that you use.
 
 ```toml
 [[providers.local.models]]
@@ -40,16 +43,17 @@ extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_
 
 | Option | Meaning |
 | --- | --- |
-| `id` | Name of the model on the server. The only required option. |
+| `id` | Name of the model, exactly as `<base_url>/models` lists it. The only required option. |
 | `context_window` | Size in tokens. Compaction depends on it. |
 | `max_tokens` | Limit for one response. Left out, the server decides. |
 | `images` | Whether the model accepts images. `false` by default. |
 | `thinking` | Supported levels, as a list or as a map from level to the value the server expects. |
 | `reasoning` | `auto` sends past reasoning back in the field it arrived in. `always` adds an empty field where a message has none. `never` leaves it out. |
-| `extra_body` | Added to every request. |
+| `extra_body` | Added to every request. A field that sai sends too is replaced. |
 
-When neither the config nor the server says how large the context window is, sai assumes 128000 tokens.
-Set `context_window` when it is smaller.
+When neither the config nor the server says how large the context window is, sai assumes 128000 tokens, and `/model` shows it as `assumed`.
+Set `context_window` to the real size then.
+The instructions and tools of sai alone take about 4000 tokens.
 
 ## Thinking levels
 
@@ -57,14 +61,23 @@ The levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`.
 List the ones that the model supports.
 **shift+tab** switches between them and `/thinking` shows them.
 
+sai starts with the level last chosen for the model, then `thinking` at the top of `config.toml`, then `medium`.
+When the model does not have it, the nearest level is used, and the higher of two that are equally near.
+
 The level is sent as `reasoning_effort`, unless `extra_body` has a placeholder:
 
 - `$effort` becomes the value of the current level.
 - `$thinking` becomes `false` for `off` and `true` for all others.
 
+In a list, `off` has no value, so nothing is sent for it and the server uses its default.
+Use a map or `$thinking` when the server has to be told.
+
 ```toml
 # gpt-oss on vLLM
 thinking = ["low", "medium", "high"]
+
+# A server that stops thinking with reasoning_effort = "none", such as vLLM, llama.cpp and Ollama.
+thinking = { off = "none", low = "low", high = "high" }
 
 # DeepSeek. The map sends another value than the name of the level.
 thinking = { off = "disabled", high = "enabled" }
@@ -72,20 +85,29 @@ extra_body = { thinking = { type = "$effort" } }
 reasoning = "always"
 ```
 
-DeepSeek rejects past messages without reasoning while it thinks, so it needs `reasoning = "always"`.
+DeepSeek rejects a conversation with tool calls when past messages have no reasoning, so it needs `reasoning = "always"`.
 Use `reasoning = "never"` for a server that rejects the reasoning field.
 
 ## Servers
 
-- **vLLM** must parse tool calls and reasoning itself. Start it with `--enable-auto-tool-choice`, `--tool-call-parser` and `--reasoning-parser`.
-- **SGLang** needs `--tool-call-parser` and `--reasoning-parser`.
-- **llama.cpp** needs `--jinja` for tool calls. `-c` sets the context window.
-- **Ollama** uses a small context window by default. Start it with a larger `OLLAMA_CONTEXT_LENGTH` and set the same number as `context_window`. Its address is `http://localhost:11434/v1`.
+- **vLLM** must parse tool calls and reasoning itself. Start it with `--enable-auto-tool-choice`, `--tool-call-parser` and `--reasoning-parser`. The names of the parsers depend on the model and are in its documentation.
+- **SGLang** needs `--tool-call-parser` and `--reasoning-parser`, also with names that depend on the model.
+- **llama.cpp** has the address `http://localhost:9931/v1`, or port 8080 in older versions, which also need `--jinja` for tool calls. `-c` sets the context window.
+- **Ollama** has the address `http://localhost:11434/v1`. With less than 24 GiB of video memory its context window is only about 4000 tokens, which is too small for sai. Start it with a larger `OLLAMA_CONTEXT_LENGTH`, describe the model and set the same number as `context_window`.
 - **LM Studio** has the address `http://localhost:1234/v1`.
 
-sai repeats the previous request and adds to its end, so the server can reuse what it has already processed.
+## Find a problem
+
+`curl <base_url>/models` shows whether the server runs, the IDs of its models and, on some servers, their context window.
+
+- Tool calls or thoughts appear as text in the answer: the server does not parse them, see its entry above.
+- **shift+tab** changes nothing or an image is refused: describe the model with `thinking` or `images`.
+- The model forgets the task or its answers are cut: `context_window` is larger than the window of the server, or `max_tokens` is too small.
+- `The environment variable NAME is not set.`: export it in the shell that starts sai.
 
 ## Which model is used
 
 The first of these that is available: `-m`, the last model of a continued session, the last choice with `/model`, `model` in the config, the first model of the list.
 `-m` takes `provider/model`, or only the ID when one provider has it.
+It counts for one run and does not change the last choice.
+When the wanted model is missing, sai says which one it uses instead, and `sai -p -m` stops with an error.

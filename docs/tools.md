@@ -4,7 +4,7 @@ What the model can do, with its limits: files, search, commands, web, subagents 
 
 | Tool | Action |
 | --- | --- |
-| `read` | Reads a text file, an image or the entries of a folder. Up to 2000 lines or 50 KB at once. |
+| `read` | Reads a text file, an image or the entries of a folder. Up to 2000 lines or 50 KB at once. Images need a model with `images = true`, see [models.md](models.md). |
 | `grep` | Searches file contents with the engine of ripgrep, which is part of sai. |
 | `find` | Finds files by name. |
 | `bash` | Runs a command and waits for it. |
@@ -20,24 +20,28 @@ There is no option to turn a built-in tool off.
 
 ## Search
 
-`grep` and `find` skip `.git` and files that `.gitignore` ignores.
+`grep` and `find` skip `.git` and files that `.gitignore` or `.ignore` names.
+Other hidden files are searched.
+`grep` returns 100 matches unless the model asks for more, and `find` returns up to 1000 files.
 Each stops after 30 seconds and returns what it has found.
 
 ## Commands
 
 Every command runs in a new `bash` in the working directory, without terminal input.
+It has the environment that sai was started with and does not read `~/.bashrc`, so aliases do not work.
 A program that needs a password or a menu fails instead of waiting.
 There is no time limit unless the model sets one.
 **esc** stops a command, and **alt+b** moves it to the background, so that the agent can go on.
+What a command leaves running with `&` is stopped when it ends.
 The model sees the last 2000 lines or 50 KB of the output.
-The whole output, up to 50 MB, is in the folder of the session.
+When that is not all, the output is saved in the folder of the session, up to 50 MB.
 
 ## Background tasks
 
 The model can start a command in the background, such as a server or a long build, and is told when it ends.
-It can also watch a condition: until a check succeeds, whenever its output changes, or as a reminder at an interval.
+It can also watch a condition: until a check succeeds or 30 minutes have passed, whenever its output changes, or as a reminder at an interval of at least a minute.
 `/bg` shows all tasks and their output, and **x** stops one.
-Background tasks end with sai.
+Background tasks end with sai, and when you change to another session.
 In `sai -p` there are none.
 
 ## Subagents
@@ -53,5 +57,7 @@ To use one, say so in your message, for example "Let a subagent review the diff"
 
 `web_search` uses the hosted MCP service of [Exa](https://exa.ai/docs), which works without a key up to its free limit.
 Set the environment variable `EXA_API_KEY` to use your account.
-`web_fetch` loads public pages directly and turns them into Markdown.
-It does not run JavaScript, and it does not open addresses of the own computer or the local network.
+Behind a proxy or over IPv6, Exa requires a key.
+`web_fetch` loads public pages of up to 5 MB, without a proxy, and turns them into Markdown.
+It does not run JavaScript, does not read PDF files, and does not open addresses of this computer or the local network.
+For these, the model can use `curl` with `bash`.
