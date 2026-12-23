@@ -144,6 +144,8 @@ enum Twice {
 pub struct App {
     pub shared: Arc<Shared>,
     pub agent: Arc<Agent>,
+    /// The model named on the command line, for a session from the list that sai has started with.
+    asked: Option<String>,
     driver: JoinHandle<()>,
     /// Drivers of sessions that were left and are still ending their tasks.
     pub closing: Vec<JoinHandle<()>>,
@@ -206,6 +208,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     }
     app.composer.set(Prompt { text: options.prompt, images: Vec::new() });
     if options.open == Open::Choose {
+        app.asked = options.model;
         app.open_sessions(false);
     } else {
         app.submit();
@@ -312,6 +315,7 @@ impl App {
     fn new(shared: Arc<Shared>, session: Session, done: UnboundedSender<Done>) -> Self {
         let Started { agent, settled, driver, .. } = start_agent(&shared, session, false);
         let mut app = Self {
+            asked: None,
             driver,
             closing: Vec::new(),
             settled,
@@ -487,6 +491,10 @@ impl App {
         self.agent.close();
         self.settled.cancel();
         self.shells.drain(..).for_each(|shell| shell.cancel.cancel());
+        if self.asked.is_some() {
+            // The session behind the list has already used it up.
+            *self.shared.asked.lock().unwrap() = self.asked.take();
+        }
         let Started { agent, settled, driver, warning } = start_agent(&self.shared, session, self.is_listed);
         self.agent = agent;
         self.settled = settled;
@@ -1083,6 +1091,8 @@ impl App {
     // Sending.
 
     fn submit(&mut self) {
+        // A session that is opened after the first list was closed keeps its own model.
+        self.asked = None;
         let draft = self.composer.take();
         self.remember(&draft.text);
         // A space in front of `/` or `!` makes a message of it.

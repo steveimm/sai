@@ -3,7 +3,7 @@ name = "sai"
 version = "1.2.0"
 edition = "2024"
 rust-version = "1.91"
-description = "A lean coding agent for any OpenAI-compatible endpoint"
+description = "A lean coding agent for the terminal"
 license = "MIT"
 repository = "https://github.com/steveimm/sai"
 
