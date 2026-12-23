@@ -687,12 +687,17 @@ impl Agent {
 
     /// Adds what the model gets with the next message of the user.
     fn push_notes(&self) {
-        let notes = std::mem::take(&mut self.queue().notes);
-        self.push_all(notes);
+        let mut messages = std::mem::take(&mut self.queue().notes);
         let updates = self.background.take_user_updates();
         if !updates.is_empty() {
-            self.push(Entry::Message { message: Message::Updates { updates } });
+            messages.push(Message::Updates { updates });
         }
+        if messages.is_empty() {
+            return;
+        }
+        self.push_all(messages);
+        self.update_context();
+        self.emit(Event::Changed);
     }
 
     pub fn push_all(&self, messages: impl IntoIterator<Item = Message>) {
@@ -1199,6 +1204,22 @@ mod tests {
         let first_kept = agent.session().entries().len();
         agent.push(Entry::Compaction { summary: "Hello.".into(), first_kept, tokens_before: 9 });
         assert_eq!([tell(), tell()], [true, false]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A command that the user ran.
+    fn shell(output: &str) -> Message {
+        let (id, command) = ("a".into(), "b".into());
+        Message::Shell { id, command, cwd: "/".into(), output: output.into(), exit_code: Some(0), duration_ms: 1 }
+    }
+
+    #[test]
+    fn the_output_of_a_command_of_the_user_counts_at_once() {
+        let (agent, _, folder) = agent("counted", System::default());
+        let before = agent.context().0;
+        agent.note(shell(&"word ".repeat(1000)));
+        agent.push_notes();
+        assert!(agent.context().0 > before + 1000);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
