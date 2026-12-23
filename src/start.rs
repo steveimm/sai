@@ -61,7 +61,7 @@ fn no_provider() -> String {
 
 pub fn open_session(open: &Open, cwd: &Path) -> Result<Session> {
     match open {
-        Open::New | Open::Choose => Ok(Session::new(cwd)),
+        Open::New | Open::Choose => check_folder(cwd).map(|()| Session::new(cwd)),
         Open::Latest => match session::list(Some(cwd)).first() {
             Some(info) => resume(&info.path, cwd),
             None => bail!("There is no session in this folder yet."),
@@ -78,6 +78,7 @@ const REOPENED: &str = "The session was opened again. Background tasks and subag
 pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {
     let mut session = Session::open(path)?;
     if !session.cwd.is_dir() {
+        check_folder(cwd)?;
         let message = Message::folder_changed(&session.cwd, cwd);
         session.set_cwd(cwd)?;
         session.push(Entry::Message { message })?;
@@ -180,9 +181,7 @@ pub fn no_model(shared: &Shared, failed: &[String]) -> anyhow::Error {
 }
 
 pub fn current_dir() -> Result<PathBuf> {
-    let path = std::env::current_dir().context("The current folder no longer exists")?;
-    check_folder(&path)?;
-    Ok(path)
+    std::env::current_dir().context("The current folder no longer exists")
 }
 
 /// Sessions, requests and updates of background tasks have the working directory as text.
