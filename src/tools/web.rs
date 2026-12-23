@@ -209,6 +209,11 @@ fn exa_key() -> Option<String> {
     std::env::var("EXA_API_KEY").ok().map(|key| key.trim().to_string()).filter(|key| !key.is_empty())
 }
 
+/// Whether the search service knows the user. It allows more requests then.
+pub fn has_key() -> bool {
+    exa_key().is_some()
+}
+
 fn rate_limit(error: anyhow::Error) -> anyhow::Error {
     let text = format!("{error:#}");
     if text.contains("HTTP 429") {

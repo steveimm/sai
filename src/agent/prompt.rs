@@ -7,14 +7,21 @@ use anyhow::{Context, Result, anyhow, bail};
 use ignore::WalkBuilder;
 use regex::Regex;
 
+use crate::agent::Shared;
 use crate::config::{Config, sai_dir};
 use crate::docs;
 use crate::mcp;
 use crate::text::{display_path, read_text, single_line};
+use crate::tools::web;
 
 const SYSTEM: &str = include_str!("prompts/system.md");
 /// Condensed from the general skill of no-slop-101. Its coding skill ships with sai, see `docs`.
 const STYLE: &str = include_str!("prompts/style.md");
+/// For an agent that can run tasks in the background.
+const BACKGROUND: &str = include_str!("prompts/background.md");
+/// Without a key, the search service allows only a few requests.
+const SEARCH_LIMIT: &str = "- web_search has a rate limit. When it says that the limit is reached, do not try again right away or in a loop. \
+    Continue with other work and try again after a while.";
 const SUBAGENT: &str = "You are a subagent. Your task was written by the main agent, not by the user. \
     Nobody can answer questions, so decide yourself and say what you assumed. \
     Only your last message is returned, so it must contain all findings and name the files you changed.";
@@ -44,8 +51,11 @@ pub struct System {
 }
 
 /// Built at the start and again only by /cd and /reload, because any change makes the server process the whole prompt again.
-pub fn system(config: &Config, cwd: &Path, subagent: bool) -> System {
-    let mut sections = vec![SYSTEM.trim().to_string(), STYLE.trim().to_string(), docs::section()];
+pub fn system(shared: &Shared, cwd: &Path, subagent: bool) -> System {
+    let config = &shared.config();
+    let limit = if web::has_key() { "" } else { SEARCH_LIMIT };
+    let work = format!("{}\n{limit}", SYSTEM.trim());
+    let mut sections = vec![work.trim_end().to_string(), STYLE.trim().to_string(), docs::section()];
     let (files, _) = context_files(cwd);
     if !files.is_empty() {
         let file = |(path, text): &(PathBuf, String)| format!("<file path={:?}>\n{}\n</file>", path.display().to_string(), text.trim());
@@ -63,9 +73,11 @@ pub fn system(config: &Config, cwd: &Path, subagent: bool) -> System {
     }
     let date = chrono::Local::now().format("%Y-%m-%d");
     sections.push(format!("# Environment\nWorking directory: {}\nPlatform: {}\nDate: {date}", cwd.display(), std::env::consts::OS));
-    // At the end, so that the server can reuse what it has processed for the main agent.
+    // What differs is at the end, so that the server can reuse for a subagent what it has processed for the main agent.
     if subagent {
         sections.push(SUBAGENT.into());
+    } else if shared.interactive {
+        sections.push(BACKGROUND.trim().into());
     }
     System { text: sections.join("\n\n"), servers }
 }
@@ -217,6 +229,16 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn only_an_agent_with_background_tasks_hears_of_them() {
+        let (shared, cwd) = (Shared::in_memory(), Path::new("/"));
+        let (main, subagent) = (system(&shared, cwd, false).text, system(&shared, cwd, true).text);
+        assert!(main.contains("bg_watch") && !subagent.contains("bg_watch"));
+        // The server reuses everything up to the end of the environment.
+        let shared = main.split_once("# Waiting").unwrap().0;
+        assert!(subagent.starts_with(shared) && shared.contains("# Environment"));
+    }
 
     #[test]
     fn reads_the_common_forms_of_skill_headers() {
