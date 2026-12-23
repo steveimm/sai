@@ -75,8 +75,6 @@ pub struct ServerInfo {
     pub name: String,
     pub status: Status,
     pub tools: Vec<Arc<Tool>>,
-    /// Names in the config that the server does not have.
-    missing: Vec<String>,
 }
 
 /// The configured MCP servers.
@@ -132,11 +130,7 @@ impl Mcp {
 
     /// What the user should know about servers that are not as the config wants them.
     pub fn problems(&self) -> Vec<String> {
-        let problems = |server: ServerInfo| match server.status {
-            Status::Failed(error) => vec![format!("The MCP server {} is not available. {error}", server.name)],
-            _ => server.missing.iter().map(|tool| format!("The MCP server {} has no tool named {tool}.", server.name)).collect(),
-        };
-        self.servers().into_iter().flat_map(problems).collect()
+        self.servers.iter().flat_map(|server| server.problems()).collect()
     }
 
     /// Asks all servers to end. Those that do not are killed with their connection.
@@ -156,12 +150,7 @@ impl Mcp {
     }
 
     pub fn servers(&self) -> Vec<ServerInfo> {
-        let info = |server: &Arc<Server>| {
-            let (name, status) = (server.name.clone(), server.status.lock().unwrap().clone());
-            let tools = server.tools();
-            let is_missing = |name: &&String| status == Status::Connected && tools.iter().all(|tool| tool.name != **name);
-            ServerInfo { missing: server.config.tools.iter().filter(is_missing).cloned().collect(), name, status, tools }
-        };
+        let info = |server: &Arc<Server>| ServerInfo { name: server.name.clone(), status: server.status(), tools: server.tools() };
         self.servers.iter().map(info).collect()
     }
 
@@ -187,6 +176,29 @@ impl Mcp {
 impl Server {
     fn tools(&self) -> Vec<Arc<Tool>> {
         self.tools.lock().unwrap().clone()
+    }
+
+    fn status(&self) -> Status {
+        self.status.lock().unwrap().clone()
+    }
+
+    fn problems(&self) -> Vec<String> {
+        let name = &self.name;
+        match self.status() {
+            Status::Disabled => return Vec::new(),
+            Status::Connecting => return vec![format!("The MCP server {name} is still starting. Its tools are added when it is ready.")],
+            Status::Failed(error) => return vec![format!("The MCP server {name} is not available. {error}")],
+            Status::Connected => {}
+        }
+        let tools = self.tools();
+        let problem = |wanted: &String| match tools.iter().find(|tool| tool.name == *wanted) {
+            None => Some(format!("The MCP server {name} has no tool named {wanted}.")),
+            Some(tool) if tool.definition.is_none() => Some(format!(
+                "The tool {wanted} of the MCP server {name} is left out, because model servers do not accept the names of its parameters."
+            )),
+            Some(_) => None,
+        };
+        self.config.tools.iter().filter_map(problem).collect()
     }
 
     /// The live connection. Starts the server, also when it has ended since the last call.

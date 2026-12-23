@@ -55,7 +55,7 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, mut event
         }
         warn(warning);
     }
-
+    failed.into_iter().for_each(warn);
     prompt::context_files(&session.cwd).1.into_iter().for_each(warn);
     let (skills, _) = prompt::skills(&shared.config, &session.cwd);
     let prompt = prompt::expand_skill(prompt, &skills)?.unwrap_or_else(|| prompt.trim().into());
