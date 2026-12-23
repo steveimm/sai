@@ -217,7 +217,7 @@ fn search_params(args: SearchArgs, count: u64) -> Result<Value> {
 }
 
 fn exa_key() -> Option<String> {
-    std::env::var("EXA_API_KEY").ok().map(|key| key.trim().to_string()).filter(|key| !key.is_empty())
+    filled(std::env::var("EXA_API_KEY").ok())
 }
 
 /// Whether the search service knows the user. It allows more requests then.
@@ -347,7 +347,7 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
 
 /// Checks the URL, including addresses written as numbers, which never reach the resolver.
 fn public_url(url: &str) -> Result<Url> {
-    let mut url = Url::parse(url.trim()).context("This is not a full http or https URL")?;
+    let mut url = Url::parse(url.trim()).context("This is not a valid http or https URL")?;
     if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
         bail!("Use an http or https URL without a user name.");
     }
@@ -450,7 +450,7 @@ fn to_markdown(html: &str, url: &Url) -> Result<(Option<String>, String)> {
     let root = tree.root();
 
     let title = root.find(named("title")).and_then(|title| title.first_child()?.text().map(|text| single_line(&text)));
-    let title = title.filter(|title| !title.is_empty()).map(|title| head_str(&unescape(&title), MAX_TITLE).to_string());
+    let title = title.filter(|title| !title.is_empty()).map(|title| clip(&unescape(&title), MAX_TITLE));
     let base = root.find(named("base")).and_then(|base| url.join(&base.attr("href")?).ok()).unwrap_or_else(|| url.clone());
 
     let mut articles = 0;
@@ -484,7 +484,7 @@ fn is_inside(node: &Node<'_>, fits: impl Fn(&Node<'_>) -> bool) -> bool {
 }
 
 /// Makes links absolute and leaves out what is not part of the content.
-/// Without a base, the result is only for comparing sizes. So links have no address, and an <aside> is left out, as it can be a long sidebar.
+/// Without a base, the result is only for comparing sizes. So links have no address, and an <aside>, often a long sidebar, is left out.
 fn converter(base: Option<Url>) -> HtmlToMarkdown {
     let options = Options {
         bullet_list_marker: BulletListMarker::Dash,
@@ -676,7 +676,7 @@ mod tests {
     fn the_title_is_short_and_no_text_of_the_page() {
         let html = format!("<title>{}</title><noscript>Turn on JavaScript.</noscript><div id='root'></div>", "long ".repeat(1000));
         let (title, text) = to_markdown(&html, &Url::parse("https://example.com/").unwrap()).unwrap();
-        assert_eq!(title.unwrap().len(), MAX_TITLE);
+        assert_eq!(title.unwrap().len(), MAX_TITLE + "…".len());
         assert_eq!(text, "");
     }
 
