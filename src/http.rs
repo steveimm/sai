@@ -6,7 +6,7 @@ use std::time::Duration;
 use futures_util::{Stream, StreamExt, stream};
 use serde_json::Value;
 
-use crate::text::head_str;
+use crate::text::clip;
 
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| builder().build().expect("the TLS backend is compiled in"));
 
@@ -64,11 +64,11 @@ pub fn error_text(status: Option<u16>, body: &str, limit: usize) -> String {
             .or_else(|| value["error"].as_str())
             .or_else(|| value["detail"].as_str())
     });
-    let text = head_str(inner.unwrap_or(body).trim(), limit);
+    let text = clip(inner.unwrap_or(body).trim(), limit);
     match status {
         Some(status) if text.is_empty() => format!("HTTP {status}"),
         Some(status) => format!("HTTP {status}: {text}"),
-        None => text.to_string(),
+        None => text,
     }
 }
 

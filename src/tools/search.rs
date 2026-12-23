@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::{MAX_BYTES, Output, given, tool};
-use crate::text::{composed, expand_home, head_str, resolve};
+use crate::text::{clip, composed, expand_home, resolve};
 
 const MAX_MATCHES: usize = 100;
 const MAX_FILES: usize = 1000;
@@ -192,9 +192,7 @@ impl Matches {
     fn row(&self, mark: char, number: Option<u64>, line: &[u8]) -> String {
         let line = String::from_utf8_lossy(line);
         let line = line.trim_end_matches(['\r', '\n']);
-        let cut = head_str(line, MAX_LINE);
-        let dots = if cut.len() < line.len() { "…" } else { "" };
-        format!("{}{mark}{}{mark}{cut}{dots}\n", self.file, number.unwrap_or_default())
+        format!("{}{mark}{}{mark}{}\n", self.file, number.unwrap_or_default(), clip(line, MAX_LINE))
     }
 
     /// Adds rows, or ends the search when they are too many.

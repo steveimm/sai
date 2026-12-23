@@ -30,7 +30,8 @@ Choose with **↑** or **↓** and press **enter**.
 Rejecting a call stops the run, so you can say what to do instead.
 Text that you type while a question is open goes to the input box.
 After that, choose again before **enter** answers.
-Changes of files show their diff, and hidden characters in a command are made visible.
+Changes of files show their diff, and hidden characters are made visible.
+When a link in the path of a file leads somewhere else, the question names that place.
 
 ## Auto mode
 
@@ -40,7 +41,7 @@ It sees your messages, the earlier calls and the pending call, and answers wheth
 Reading, building, testing and changes in the working directory are normally approved.
 Deleting outside of it, running downloaded code, publishing, and changing sai's own files are flagged, unless you asked for exactly that.
 Sending secrets or code to a place that you did not name, and that is no git remote of the project, is always flagged.
-When it does not answer within 30 seconds or its answer is unclear, sai asks you.
+When it does not answer within 30 seconds, its answer is unclear, or a call has more than 20 KB of arguments, such as a long new file, sai asks you.
 
 ## Without an interface
 

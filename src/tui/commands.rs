@@ -18,7 +18,7 @@ use crate::process::background::{Status, WatchMode};
 use crate::session::{self, Entry, Session};
 use crate::start;
 use crate::text::{
-    count_tokens, display_path, first_names, format_duration, format_interval, format_tokens, head_str, plain, plural, resolve, single_line,
+    clip, count_tokens, display_path, first_names, format_duration, format_interval, format_tokens, plain, plural, resolve, single_line,
 };
 use crate::tui::app::{App, Focus, Request, View, to_prompt};
 use crate::tui::cell::{Cell, Icon, status_icon};
@@ -1154,7 +1154,7 @@ fn field(name: &str, value: &str) -> Vec<Line<'static>> {
 /// How lists name a message.
 pub fn message_label(entry: &Entry) -> Option<String> {
     let (author, text) = message_text(entry)?;
-    Some(format!("{author}: {}", head_str(text.trim(), 300)))
+    Some(format!("{author}: {}", clip(text.trim(), 300)))
 }
 
 /// Author and text of messages that can be pinned.
