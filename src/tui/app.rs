@@ -513,14 +513,10 @@ impl App {
         self.prepare_view(id);
         // Sessions that were left still send events while they end.
         let Some(view) = self.views.get_mut(id) else { return };
-        let compacting = view.run.as_ref().is_some_and(|run| run.compacting);
-        if let Some(run) = view.run.as_mut().filter(|_| matches!(event, Event::Text(_) | Event::Reasoning(_) | Event::Draft { .. })) {
-            run.retry = None;
-        }
 
         match event {
             Event::RunStarted => {
-                let child = self.agent.subagents.list().into_iter().find(|child| child.id() == id);
+                let child = self.agent.subagents.find(id).ok();
                 let agent = child.as_ref().map_or(&self.agent, |child| &child.agent);
                 let generated = agent.generated.load(Ordering::Relaxed);
                 view.run = Some(Run { started: Instant::now(), generated, compacting: false, retry: None });
@@ -534,7 +530,6 @@ impl App {
                 }
             }
             Event::Entry(index, entry) => view.transcript.add(index, &entry),
-            Event::Text(_) | Event::Reasoning(_) | Event::Draft { .. } if compacting => {}
             Event::Text(text) => view.transcript.text(&text),
             Event::Reasoning(text) => view.transcript.reasoning(&text),
             Event::Draft { index, name, arguments } => view.transcript.draft(index, &name, &arguments),
@@ -882,7 +877,7 @@ impl App {
     }
 
     fn child(&self, id: &str) -> Option<Arc<Subagent>> {
-        self.agent.subagents.list().into_iter().find(|child| child.id() == id)
+        self.agent.subagents.find(id).ok()
     }
 
     /// Adds the view of a subagent. Until its run starts, the task is all there is to show.
@@ -1077,7 +1072,7 @@ impl App {
         for (y, line) in (queue_area.y..queue_area.bottom()).zip(queue) {
             frame.buffer_mut().set_line(0, y, &truncate(&line, width.into()), width);
         }
-        let status = self.status_line();
+        let status = self.status_line(width.into());
         let status_area = take(if status.is_some() { 3 } else { 1 });
         if let Some(line) = status
             && status_area.height == 3
@@ -1114,7 +1109,7 @@ impl App {
         self.current().draw(frame.buffer_mut(), chat);
     }
 
-    fn status_line(&mut self) -> Option<Line<'static>> {
+    fn status_line(&mut self, width: usize) -> Option<Line<'static>> {
         let scrolled = !self.current().is_following();
         let is_main = self.is_main();
         let child = self.child(&self.viewing);
@@ -1127,12 +1122,9 @@ impl App {
             _ if scrolled => Some("back to the end"),
             _ => (!is_main).then_some("back to the main session"),
         };
-        let mut parts: Vec<Vec<Span>> = Vec::new();
-        if let Some(action) = escape.filter(|_| !is_asked && self.dialog.is_none()) {
-            parts.push(hint("esc", action).to_vec());
-        }
+        let escape = escape.filter(|_| !is_asked && self.dialog.is_none()).map(|action| hint("esc", action).to_vec());
 
-        let retry = view.run.as_ref().and_then(|run| run.retry.as_ref());
+        let retry = view.run.as_ref().and_then(|run| run.retry.as_ref()).filter(|(_, until, _)| *until > Instant::now());
         let label = match (&view.run, retry) {
             _ if is_asked => "Waiting for approval".into(),
             (_, Some((attempt, until, error))) => {
@@ -1144,19 +1136,29 @@ impl App {
             (Some(_), _) => "Working".into(),
             _ if is_connecting => "Connecting".into(),
             _ if child.as_ref().is_some_and(|child| child.progress().status == Status::Queued) => "Waiting for a free slot".into(),
-            _ => return parts.pop().map(Line::from),
+            _ => return escape.map(Line::from),
         };
+        let label = Line::styled(label, bold());
+        let taken = |facts: &[Vec<Span>]| 2 + facts.iter().flatten().map(Span::width).sum::<usize>() + 3 * facts.len();
+        let mut facts: Vec<Vec<Span>> = Vec::new();
+        facts.extend(view.run.as_ref().map(|run| vec![Span::styled(format_duration(run.started.elapsed()), dim())]));
+        facts.extend(escape);
+
+        // The number of tokens is shown when there is room, and a long label is cut, so that the key stays in view.
         if let Some(run) = &view.run {
             let agent = child.as_ref().map_or(&self.agent, |child| &child.agent);
             let tokens = agent.generated.load(Ordering::Relaxed).saturating_sub(run.generated);
-            if tokens > 0 {
-                parts.insert(0, vec![Span::styled(count_tokens(tokens), dim())]);
+            let count = vec![Span::styled(count_tokens(tokens), dim())];
+            if tokens > 0 && label.width() + taken(&facts) + 3 + count[0].width() <= width {
+                facts.insert(1, count);
             }
-            parts.insert(0, vec![Span::styled(format_duration(run.started.elapsed()), dim())]);
         }
+        let label = truncate(&label, width.saturating_sub(taken(&facts)));
         let step = (self.started.elapsed().as_millis() / ANIMATION.as_millis()) as usize % SPINNER.len();
-        parts.insert(0, vec![Span::styled(SPINNER[step], accent()), Span::raw(" "), Span::styled(label, bold())]);
-        Some(Line::from(parts.join(&Span::styled(" · ", dim()))))
+        let mut first = vec![Span::styled(SPINNER[step], accent()), Span::raw(" ")];
+        first.extend(label.spans);
+        facts.insert(0, first);
+        Some(Line::from(facts.join(&Span::styled(" · ", dim()))))
     }
 
     fn queue_lines(&self) -> Vec<Line<'static>> {
