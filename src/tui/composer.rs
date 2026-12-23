@@ -741,10 +741,9 @@ impl Composer {
         }
     }
 
-    pub fn draw_popup(&mut self, frame: &mut Frame, above: Rect) {
-        if let Some(popup) = &mut self.popup {
-            popup.draw(frame, above);
-        }
+    /// Draws the list above the input box and returns where it is.
+    pub fn draw_popup(&mut self, frame: &mut Frame, above: Rect) -> Rect {
+        self.popup.as_mut().map(|popup| popup.draw(frame, above)).unwrap_or_default()
     }
 }
 
@@ -1138,7 +1137,9 @@ mod tests {
     fn popup_sits_above_the_box_in_aligned_columns() {
         let mut composer = with_commands("/");
         let mut terminal = Terminal::new(TestBackend::new(25, 4)).unwrap();
-        terminal.draw(|frame| composer.draw_popup(frame, Rect::new(0, 0, 25, 3))).unwrap();
+        let mut area = Rect::default();
+        terminal.draw(|frame| area = composer.draw_popup(frame, Rect::new(0, 0, 25, 3))).unwrap();
+        assert_eq!(area, Rect::new(0, 0, 25, 3));
         terminal.backend().assert_buffer_lines([
             Line::from(vec![
                 Span::raw(" "),
@@ -1262,7 +1263,8 @@ mod tests {
         let mut composer = with_commands("/");
         for (width, height) in [(1, 1), (3, 2), (5, 9), (40, 1)] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            terminal.draw(|frame| composer.draw_popup(frame, Rect::new(0, 0, width + 5, height + 5))).unwrap();
+            let above = Rect::new(0, 0, width + 5, height + 5);
+            terminal.draw(|frame| _ = composer.draw_popup(frame, above)).unwrap();
         }
     }
 }
