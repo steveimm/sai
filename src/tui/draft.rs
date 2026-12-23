@@ -8,6 +8,7 @@ use ratatui::style::Style;
 use regex::Regex;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::message::{MAX_IMAGE_BYTES, image_mime};
 use crate::text::{self, resolve};
 use crate::tui::complete;
 use crate::tui::row::{self, Glyph};
@@ -23,6 +24,13 @@ pub struct Image {
     pub mime: String,
     /// Base64.
     pub data: String,
+}
+
+impl Image {
+    /// None for data that is not an image.
+    pub fn new(data: &[u8]) -> Option<Self> {
+        Some(Self { mime: image_mime(data)?.into(), data: BASE64_STANDARD.encode(data) })
+    }
 }
 
 /// What is sent, with the pastes expanded. The text has an `[Image N]` label for every image, in order.
@@ -65,7 +73,7 @@ fn image_label(number: usize) -> String {
 }
 
 /// Pasted text without escape sequences and control characters. Terminals send line breaks as carriage returns.
-pub fn clean(text: &str) -> String {
+pub fn clean_paste(text: &str) -> String {
     text::clean(&text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
@@ -76,18 +84,16 @@ pub fn pasted_image(text: &str, cwd: &Path) -> Option<Image> {
         return None;
     }
     let extension = path.rsplit_once('.')?.1.to_lowercase();
-    let mime = match extension.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => return None,
-    };
+    if !["png", "jpg", "jpeg", "gif", "webp"].contains(&extension.as_str()) {
+        return None;
+    }
 
     let unescaped = path.replace("\\ ", " ").replace("\\(", "(").replace("\\)", ")");
     let path = resolve(if quote.is_some() { path } else { &unescaped }, cwd);
-    let data = path.is_file().then(|| std::fs::read(path).ok())??;
-    Some(Image { mime: mime.into(), data: BASE64_STANDARD.encode(data) })
+    if !path.metadata().is_ok_and(|file| file.is_file() && file.len() <= MAX_IMAGE_BYTES) {
+        return None;
+    }
+    Image::new(&std::fs::read(path).ok()?)
 }
 
 impl Draft {
@@ -114,7 +120,7 @@ impl Draft {
     /// Images without a label in the text get one at the end.
     pub fn from_prompt(prompt: Prompt) -> Self {
         static LABEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[Image \d+\]").unwrap());
-        let mut draft = Self::plain(clean(&prompt.text));
+        let mut draft = Self::plain(clean_paste(&prompt.text));
         let mut at = 0;
         for (number, image) in (1..).zip(prompt.images) {
             let label = LABEL.find_at(&draft.text, at).map(|label| label.range());

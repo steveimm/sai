@@ -17,7 +17,7 @@ use crate::tui::highlight::{highlight, language_of};
 use crate::tui::row::{self, truncate, wrap};
 use crate::tui::theme::{accent, bold, dim, hints, theme, warning};
 
-const LIST_ROWS: usize = 10;
+pub const LIST_ROWS: usize = 10;
 /// Keys typed for something else must not answer a question.
 const SETTLE: Duration = Duration::from_millis(500);
 /// Rows of a question besides the call: the frame, a divider and the two choices.
@@ -46,6 +46,8 @@ pub fn draw_frame(frame: &mut Frame, area: Rect, title: Line<'static>, sections:
     lines.push(divider(inner.width));
     lines.push(hints);
     for (y, line) in (inner.y..inner.bottom()).zip(lines) {
+        // The tint of a changed line goes to the edge.
+        frame.buffer_mut().set_style(Rect { y, height: 1, ..inner }, line.style);
         frame.buffer_mut().set_line(inner.x, y, &truncate(&line, inner.width.into()), inner.width);
     }
 }
@@ -60,7 +62,7 @@ pub const fn frame_rows(sections: u16) -> u16 {
 }
 
 pub fn title(text: &str) -> Line<'static> {
-    Line::styled(text.to_string(), accent().patch(bold()))
+    Line::styled(single_line(text), accent().patch(bold()))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -70,11 +72,13 @@ pub struct Item {
     pub label: String,
     /// Dim text after the label.
     pub detail: String,
+    /// Makes the label bold, as for the agent on screen.
+    pub is_shown: bool,
 }
 
 impl Item {
     pub fn new(id: impl Into<String>, label: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self { id: id.into(), icon: None, label: label.into(), detail: detail.into() }
+        Self { id: id.into(), icon: None, label: label.into(), detail: detail.into(), is_shown: false }
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -133,6 +137,9 @@ impl List {
             let text = format!("{} {}", item.label, item.detail).to_lowercase();
             filter.split_whitespace().all(|word| text.contains(word))
         };
+        if filter.is_empty() {
+            return self.items.iter().collect();
+        }
         self.items.iter().filter(matches).collect()
     }
 
@@ -140,8 +147,9 @@ impl List {
         self.shown().into_iter().find(|item| Some(&item.id) == self.selected.as_ref())
     }
 
-    pub fn len(&self) -> usize {
-        self.items.len()
+    /// How many items match the filter.
+    pub fn count(&self) -> usize {
+        self.shown().len()
     }
 
     /// Handles the keys that move the cursor or change the filter.
@@ -193,7 +201,7 @@ impl List {
     }
 
     pub fn rows(&self) -> u16 {
-        self.shown().len().clamp(1, LIST_ROWS) as u16 + u16::from(self.filter.is_some())
+        self.count().clamp(1, LIST_ROWS) as u16 + u16::from(self.filter.is_some())
     }
 
     /// The visible part of the list, with the filter above it.
@@ -228,7 +236,8 @@ pub fn item_line(item: &Item, selected: bool, width: usize) -> Line<'static> {
     }
     let detail = if item.detail.is_empty() { String::new() } else { format!(" · {}", single_line(&item.detail)) };
     let taken = spans.iter().map(Span::width).sum::<usize>() + row::width(&detail);
-    let label = Line::styled(single_line(&item.label), if selected { accent() } else { Style::new() });
+    let style = if item.is_shown { bold() } else { Style::new() };
+    let label = Line::styled(single_line(&item.label), if selected { style.patch(accent()) } else { style });
 
     spans.extend(truncate(&label, width.saturating_sub(taken).max(width / 3)));
     spans.push(Span::styled(detail, dim()));
@@ -278,7 +287,11 @@ impl Pager {
     pub fn rows(&mut self, width: usize) -> usize {
         let width = width.max(1);
         if width != self.width {
-            self.rows = self.lines.iter().flat_map(|line| wrap(line, width, &[], &[Span::raw("  ")])).map(|row| row.line).collect();
+            let rows = |line: &Line<'static>| {
+                let style = line.style;
+                wrap(line, width, &[], &[Span::raw("  ")]).into_iter().map(move |row| row.line.style(style))
+            };
+            self.rows = self.lines.iter().flat_map(rows).collect();
             self.width = width;
         }
         self.rows.len()
@@ -441,7 +454,7 @@ impl Question {
 
         let tool = &self.approval.tool;
         let heading = match &self.approval.subagent {
-            Some(subagent) => format!("Allow {tool} for the subagent \"{}\"?", single_line(subagent)),
+            Some(subagent) => format!("Allow {tool} for the subagent \"{subagent}\"?"),
             None => format!("Allow {tool}?"),
         };
         if !self.fits {
@@ -454,12 +467,19 @@ impl Question {
         let body = self.pager.view(inner, height);
         let choice = |label: &str, selected: bool| item_line(&Item::new("", label, ""), selected, inner);
         let choices = vec![choice("Allow", self.allow == Some(true)), choice("Reject", self.allow == Some(false))];
-        let mut keys = vec![("↑/↓", "select"), ("enter", "confirm")];
+        let mut keys = vec![("↑/↓", "select")];
+        if self.allow.is_some() {
+            keys.push(("enter", "confirm"));
+        }
         if self.pager.is_scrollable() {
             keys.push(("pgup/pgdn", "scroll"));
         }
         keys.push(("esc", "reject"));
-        draw_frame(frame, area, title(&heading), vec![body, choices], hints(keys));
+        let mut keys = hints(keys);
+        if self.allow.is_none() {
+            keys.push_span(Span::styled(" · Your text is in the input.", dim()));
+        }
+        draw_frame(frame, area, title(&heading), vec![body, choices], keys);
     }
 }
 
@@ -482,6 +502,14 @@ mod tests {
         assert!(list.selected().is_none());
         press(&mut list, KeyCode::Down);
         assert_eq!(list.selected().unwrap().id, "c");
+    }
+
+    #[test]
+    fn the_count_and_the_rows_follow_the_filter() {
+        let mut list = List::new((0..12).map(|id| Item::new(id.to_string(), format!("item {id}"), "")).collect(), "").filterable();
+        assert_eq!((list.count(), list.rows()), (12, 11));
+        list.type_filter("ITEM 1");
+        assert_eq!((list.count(), list.rows()), (3, 4));
     }
 
     #[test]
@@ -520,6 +548,8 @@ mod tests {
         question.quiet_since = Some(Instant::now() - SETTLE);
         assert_eq!(question.key(KeyEvent::from(KeyCode::Char('a'))), Reply::Ignored);
         question.typed();
+        let shown = draw(&mut question, 30);
+        assert!(!shown.contains("enter confirm") && shown.contains("esc reject · Your text is in the input."), "{shown}");
         assert_eq!(question.key(enter), Reply::Handled);
         assert_eq!(question.key(KeyEvent::from(KeyCode::Esc)), Reply::Handled);
 

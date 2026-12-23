@@ -16,7 +16,7 @@ use crate::config::{Config, Model, State};
 use crate::diff::DiffLine;
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
-use crate::message::{Assistant, Message, Part, Stop, ToolResult, to_wire};
+use crate::message::{Assistant, Message, Part, Stop, ToolResult, shell_result, to_wire};
 use crate::prompt;
 use crate::session::{Entry, Session};
 use crate::start;
@@ -27,6 +27,8 @@ use crate::tools::web::Web;
 
 /// Models that an error names.
 const MAX_NAMES: usize = 10;
+/// A model that runs into the output limit in every call would never end.
+const MAX_CUT_CALLS: u32 = 3;
 
 /// What all agents of a running sai share.
 pub struct Shared {
@@ -101,7 +103,7 @@ pub enum Event {
         id: String,
         note: String,
     },
-    /// A call has ended. Its entry follows once the calls before it have ended too.
+    /// A call or a command of the user has ended. Its entry follows when the conversation can take it.
     ToolFinished(ToolResult),
     Compacting(bool),
     Approval(Box<Approval>),
@@ -343,8 +345,6 @@ impl Agent {
         index
     }
 
-    // Called by the UI.
-
     pub fn submit(&self, content: Vec<Part>) {
         {
             let mut queue = self.queue();
@@ -424,7 +424,9 @@ impl Agent {
         let context = self.tool_context(&id, cancel);
         let outcome = tools::shell(&command, &context).await;
         let (output, exit_code) = outcome.unwrap_or_else(|error| (format!("{error:#}"), Some(1)));
-        self.note(Message::Shell { command, cwd, output, exit_code, duration_ms: millis(started.elapsed()) });
+        let duration_ms = millis(started.elapsed());
+        self.emit(Event::ToolFinished(shell_result(&id, &output, exit_code, duration_ms)));
+        self.note(Message::Shell { id, command, cwd, output, exit_code, duration_ms });
     }
 
     pub fn tool_context(self: &Arc<Self>, id: &str, cancel: CancellationToken) -> tools::Context {
@@ -446,7 +448,7 @@ impl Agent {
     pub async fn drive(self: Arc<Self>) {
         let mut background = self.background.subscribe();
         while !self.closed.load(Ordering::Relaxed) {
-            self.push_all(std::mem::take(&mut self.queue().notes));
+            self.push_notes();
             if let Some(focus) = self.take_compaction() {
                 let cancel = self.begin();
                 match self.compact(Some(&focus), &cancel).await {
@@ -478,6 +480,7 @@ impl Agent {
         let lost = self.task_labels();
         self.subagents.close().await;
         self.background.shutdown().await;
+        self.push_notes();
         // Notices come in batches.
         while self.background.has_updates() || self.subagents.has_results() {
             self.push_all(self.take_notices());
@@ -502,6 +505,16 @@ impl Agent {
             labels.push(format!("subagent {}: {}", child.id(), child.title));
         }
         labels
+    }
+
+    /// Adds what the model gets with the next message of the user.
+    fn push_notes(&self) {
+        let notes = std::mem::take(&mut self.queue().notes);
+        self.push_all(notes);
+        let updates = self.background.take_user_updates();
+        if !updates.is_empty() {
+            self.push(Entry::Message { message: Message::Updates { updates } });
+        }
     }
 
     fn push_all(&self, messages: Vec<Message>) {
@@ -598,10 +611,9 @@ impl Agent {
                     let error = Some("The context window was full before this response was complete.".into());
                     let cut = Assistant { stop: Stop::Error, error, tool_calls: Vec::new(), ..message };
                     self.push(Entry::Message { message: Message::Assistant(cut) });
-                    match self.compact(None, cancel).await {
-                        Ok(_) => continue,
-                        Err(_) if cancel.is_cancelled() => return Outcome::Interrupted,
-                        Err(error) => return self.fail(error),
+                    match self.make_room(None, cancel).await {
+                        Ok(()) => continue,
+                        Err(outcome) => return outcome,
                     }
                 }
                 Ok(message) => message,
@@ -620,11 +632,9 @@ impl Agent {
                     }
                     recovered = true;
                     moment = Moment::AfterTools;
-                    match self.compact(None, cancel).await {
-                        Ok(true) => continue,
-                        Ok(false) => return self.fail(message),
-                        Err(_) if cancel.is_cancelled() => return Outcome::Interrupted,
-                        Err(error) => return self.fail(format!("{message}\n{error}")),
+                    match self.make_room(Some(message), cancel).await {
+                        Ok(()) => continue,
+                        Err(outcome) => return outcome,
                     }
                 }
                 Err(failure) => return self.fail(failure.message()),
@@ -649,6 +659,17 @@ impl Agent {
                 return Outcome::Cut;
             }
             moment = Moment::AfterTools;
+        }
+    }
+
+    /// Compacts after the window was full. With the error of a refused request, something has to be compacted.
+    async fn make_room(&self, refused: Option<String>, cancel: &CancellationToken) -> Result<(), Outcome> {
+        match (self.compact(None, cancel).await, refused) {
+            (Ok(false), Some(message)) => Err(self.fail(message)),
+            (Ok(_), _) => Ok(()),
+            (Err(_), _) if cancel.is_cancelled() => Err(Outcome::Interrupted),
+            (Err(error), Some(message)) => Err(self.fail(format!("{message}\n{error}"))),
+            (Err(error), None) => Err(self.fail(error)),
         }
     }
 
@@ -852,8 +873,6 @@ fn response_text((_, entry): (usize, &Entry)) -> Option<&str> {
     }
 }
 
-/// A model that runs into the output limit in every call would never end.
-const MAX_CUT_CALLS: u32 = 3;
 /// One message from several, with the parts in their original order.
 fn join_messages(messages: impl Iterator<Item = Vec<Part>>) -> Vec<Part> {
     let mut joined: Vec<Part> = Vec::new();

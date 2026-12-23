@@ -48,6 +48,7 @@ src/tui/cell.rs        how each kind of cell looks
 src/tui/dialog.rs      dialog frame, list, pager, approval question
 src/tui/composer.rs    input box, draft.rs has its text and images, complete.rs its popup
 src/tui/history.rs     what the user typed, for later sessions
+src/tui/editor.rs      edits a text in $EDITOR
 src/tui/markdown.rs    markdown, with markdown/stream.rs for unfinished text
 src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 ```
@@ -113,7 +114,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 - Hints are a **bold key** and a dim action, joined by ` · `. Use `theme::hints`. Keys are lowercase, such as `enter`, `esc` and `ctrl+o`.
   Actions are short verbs without "to". `theme::ALT` shows `option` on macOS.
-- Icons: `○` waiting, `●` running, on or viewed, `✓` success, `✗` error, `■` stopped or warning. Use `cell::Icon`.
+- Icons: `○` waiting, `●` running or on, `✓` success, `✗` error, `■` stopped or warning. Use `cell::Icon`.
 - `›` marks the cursor of a list and the input. `│` and `╰` frame the output of a tool.
 - Dialogs have a rounded frame, an accent title, dim dividers and a hint line. `esc` closes them or goes back.
 - Full sentences end with a period. Messages that end in a value do not, such as `Permissions: auto`.
