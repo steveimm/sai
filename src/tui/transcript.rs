@@ -875,30 +875,32 @@ impl Transcript {
         self.row(point.at)?;
         let rows = self.rows(point.at.block);
         let is_word = |letter: &str| letter.chars().all(|c| c.is_alphanumeric() || "_-./~:@+%#=?&".contains(c));
-        let is_hit = |word: &Selection| (word.anchor..word.head).contains(&point);
         let first = (0..=point.at.row).rev().find(|&row| rows[row].join != Join::Nothing)?;
         let end = (point.at.row + 1..rows.len()).find(|&row| rows[row].join != Join::Nothing).unwrap_or(rows.len());
 
         let mut word: Option<Selection> = None;
+        let mut is_hit = false;
         for (index, row) in (first..).zip(&rows[first..end]) {
             let mut column = 0;
             for letter in row.line.to_string().graphemes(true) {
                 let select = |column| Point { at: Position { row: index, ..point.at }, column };
                 let start = select(column);
                 column += row::width(letter);
+                let end = select(column);
                 if start.column < row.gutter {
                     continue;
                 }
                 if is_word(letter) {
-                    word.get_or_insert(Selection { anchor: start, head: start }).head = select(column);
-                } else if word.as_ref().is_some_and(is_hit) {
+                    word.get_or_insert(Selection { anchor: start, head: end }).head = end;
+                    is_hit |= (start..end).contains(&point);
+                } else if is_hit {
                     return word;
                 } else {
                     word = None;
                 }
             }
         }
-        word.filter(is_hit)
+        word.filter(|_| is_hit)
     }
 
     /// The whole line of the source, also when it was wrapped.
@@ -1107,7 +1109,16 @@ mod tests {
             assert_eq!(clicks(&mut transcript, 2, place).as_deref(), Some("日本語"));
         }
         // Beside a word there is nothing to select.
-        for place in [(1, 0), (20, 0), (32, 2), (33, 2), (7, 3), (20, 3)] {
+        for place in [(1, 0), (20, 0), (1, 2), (32, 2), (33, 2), (7, 3), (20, 3)] {
+            assert_eq!(clicks(&mut transcript, 2, place), None);
+        }
+
+        // A row can also end early inside a word.
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::answer("設定はhttps://example.com/a/path/that/ok/"));
+        assert_eq!(draw(&mut transcript, 10)[..2], ["• 設 定", "  は https://example.com/a/path/that/ok/"]);
+        assert_eq!(clicks(&mut transcript, 2, (6, 0)).as_deref(), Some("設定はhttps://example.com/a/path/that/ok/"));
+        for place in [(7, 0), (30, 0), (1, 1), (2, 1)] {
             assert_eq!(clicks(&mut transcript, 2, place), None);
         }
     }
