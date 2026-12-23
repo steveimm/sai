@@ -1459,7 +1459,7 @@ impl App {
     /// In a narrow window, the end of the line is cut too.
     fn footer_facts(&self, room: usize) -> Line<'static> {
         let model = match self.agent.choice() {
-            Some(Choice { model, level }) if model.config.effort.levels().len() > 1 => format!("{} {level}", model.label()),
+            Some(Choice { model, level, .. }) if model.config.effort.levels().len() > 1 => format!("{} {level}", model.label()),
             Some(Choice { model, .. }) => model.label().into(),
             None if self.is_listed => "no model".into(),
             None => "connecting".into(),

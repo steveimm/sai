@@ -154,3 +154,4 @@ The first of these that is available: `-m`, the last model of a continued sessio
 `-m` takes `provider/model`, or only the ID or the name when one model has it.
 It counts for one run and does not change the last choice.
 When the wanted model is missing, sai says which one it uses instead, and `sai -p -m` stops with an error.
+A session whose model was missing returns to it when you continue it later, unless you have chosen another one.

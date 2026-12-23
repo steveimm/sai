@@ -208,12 +208,21 @@ pub struct Queue {
 pub struct Choice {
     pub model: Arc<Model>,
     pub level: String,
+    /// Takes the place of a model that is not available.
+    pub is_fallback: bool,
 }
 
 impl Choice {
-    /// The level for the session file. Without levels to choose from, it is empty, so that it never counts as a choice.
-    pub fn saved_level(&self) -> &str {
-        if self.model.config.effort.levels().is_empty() { "" } else { &self.level }
+    /// What the session has to record. It keeps its own model while another one takes its place.
+    pub fn entry(&self, session: &Session) -> Option<Entry> {
+        // Without levels to choose from, it is empty, so that it never counts as a choice.
+        let level = if self.model.config.effort.levels().is_empty() { "" } else { &self.level };
+        let model = self.model.name();
+        let is_new = match session.last_model() {
+            Some((own, _)) if self.is_fallback && own != model => false,
+            last => last != Some((&model, level)),
+        };
+        is_new.then(|| Entry::Model { model, level: level.into() })
     }
 }
 
@@ -362,13 +371,12 @@ impl Agent {
     }
 
     pub fn set_choice(&self, choice: Choice) {
-        let (model, level) = (choice.model.name(), choice.saved_level().to_string());
+        let entry = choice.entry(&self.session());
         *self.choice.lock().unwrap() = Some(choice);
         self.shared.asked.lock().unwrap().take();
         self.window.store(u64::MAX, Ordering::Relaxed);
-        let is_new = self.session().last_model() != Some((&model, &level));
-        if is_new {
-            self.push(Entry::Model { model, level });
+        if let Some(entry) = entry {
+            self.push(entry);
         }
         self.emit(Event::Changed);
     }

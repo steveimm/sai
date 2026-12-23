@@ -34,6 +34,24 @@ fn effort_that_was_never_chosen_does_not_stick_to_a_session() {
 }
 
 #[test]
+fn a_session_returns_to_its_model_after_another_one_took_its_place() {
+    let sandbox = Sandbox::new("fallback", |_, _| text("Hello."));
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    sandbox.answer(&["-p", "first"]);
+    sandbox.write("home/config.toml", &config.replace("\"m\"", "\"other\""));
+    let output = sandbox.sai(&["-c", "-p", "second"]);
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "sai: The model mock/m is not available. Using mock/other.\n");
+
+    // One that the user names stays.
+    sandbox.write("home/config.toml", &config.replace("{ id = \"m\" }", "{ id = \"m\" }, { id = \"other\" }"));
+    for args in [&["-c", "-p", "third"][..], &["-c", "-m", "other", "-p", "fourth"], &["-c", "-p", "fifth"]] {
+        sandbox.answer(args);
+    }
+    let models: Vec<Value> = sandbox.requests().iter().map(|request| request["model"].clone()).collect();
+    assert_eq!(models, ["m", "other", "m", "other", "other"]);
+}
+
+#[test]
 fn each_branch_repeats_its_own_requests_and_hears_once_what_has_changed() {
     let sandbox = Sandbox::new("branches", |_, request| match last(request) {
         "second" => calls(&[("bash", json!({ "command": "echo ran" }))]),

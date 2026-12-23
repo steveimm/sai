@@ -130,9 +130,7 @@ pub fn choose(shared: &Shared, session: &Session) -> Option<(Choice, Option<Stri
     let names = wanted(shared, session);
     let first = || shared.models.read().unwrap().first().cloned();
     let model = names.iter().find_map(|name| shared.find_model(name)).or_else(first)?;
-    let last = session.last_model().filter(|(name, level)| *name == model.name() && !level.is_empty());
-    let level = last.and_then(|(_, level)| model.config.effort.nearest(level)).map(String::from);
-    let level = level.unwrap_or_else(|| default_level(shared, &shared.state.read().unwrap(), &model));
+    let level = level(shared, session, &model);
 
     let asked = shared.asked.lock().unwrap().take();
     let missing = names.first().filter(|name| shared.find_model(name).is_none());
@@ -140,7 +138,7 @@ pub fn choose(shared: &Shared, session: &Session) -> Option<(Choice, Option<Stri
         Some(_) => shared.unknown_model(name),
         None => format!("The model {name} is not available. Using {}.", model.name()),
     });
-    Some((Choice { model, level }, warning))
+    Some((Choice { model, level, is_fallback: warning.is_some() }, warning))
 }
 
 /// Whether `choose` finds the model that is wanted most, also before the servers have listed theirs.
@@ -153,19 +151,18 @@ pub fn is_settled(shared: &Shared, session: &Session) -> bool {
     }
 }
 
-/// The level last used with this model, or the configured one, as far as the model supports it.
-pub fn default_level(shared: &Shared, state: &State, model: &Model) -> String {
-    let config = shared.config();
-    let wanted = state.effort.get(&model.name()).or(config.effort.as_ref());
-    model.config.effort.nearest(wanted.map_or("medium", String::as_str)).unwrap_or("off").into()
+/// The level of the session with this model, the one last used with it or the configured one, as far as the model supports it.
+pub fn level(shared: &Shared, session: &Session, model: &Model) -> String {
+    let (name, config, state) = (model.name(), shared.config(), shared.state.read().unwrap());
+    let own = session.last_model().filter(|(last, level)| *last == name && !level.is_empty()).map(|(_, level)| level);
+    let wanted = own.or(state.effort.get(&name).or(config.effort.as_ref()).map(String::as_str));
+    model.config.effort.nearest(wanted.unwrap_or("medium")).unwrap_or("off").into()
 }
 
 pub fn agent(shared: &Arc<Shared>, mut session: Session, choice: Option<Choice>) -> Arc<Agent> {
-    if let Some(choice) = &choice
-        && session.last_model() != Some((&choice.model.name(), choice.saved_level()))
-    {
+    if let Some(entry) = choice.as_ref().and_then(|choice| choice.entry(&session)) {
         // Kept for resuming. Nothing is written before the first message, so this cannot fail for a new session.
-        let _ = session.push(Entry::Model { model: choice.model.name(), level: choice.saved_level().into() });
+        let _ = session.push(entry);
     }
     let system = prompt::system(shared, &session.cwd, false);
     Agent::new(shared.clone(), session, system, choice, Role::Main)
@@ -214,7 +211,7 @@ mod tests {
         session.push(Entry::Model { model: "p/m".into(), level: "high".into() }).unwrap();
         let choose_with = |models: &str| {
             shared.set_config(config(&format!("effort = \"low\"\n[providers.p]\nbase_url = \"http://a\"\nmodels = [{models}]")));
-            let (Choice { model, level }, warning) = choose(&shared, &session).unwrap();
+            let (Choice { model, level, .. }, warning) = choose(&shared, &session).unwrap();
             (model.name(), model.config.window(), level, warning)
         };
 
