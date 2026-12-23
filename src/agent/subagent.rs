@@ -109,11 +109,16 @@ impl Subagents {
         std::mem::take(&mut self.inner().results)
     }
 
-    /// Stops all subagents and waits for them.
-    pub async fn close(&self) {
+    /// Tells all subagents to stop. Returns those that were active.
+    pub fn stop(&self) -> Vec<Arc<Subagent>> {
         let active = self.active();
         active.iter().for_each(|child| child.cancel());
-        for child in active.iter().filter(|child| child.progress().started.is_some()) {
+        active
+    }
+
+    /// Stops all subagents and waits for them.
+    pub async fn close(&self) {
+        for child in self.stop().iter().filter(|child| child.progress().started.is_some()) {
             child.ended.cancelled().await;
         }
     }
@@ -174,7 +179,7 @@ fn start_queued(parent: &Arc<Agent>) {
         let parent = parent.clone();
         tokio::spawn(async move {
             let outcome = child.agent.run().await;
-            child.agent.stop_commands().await;
+            child.agent.background.shutdown().await;
             child.agent.claude.stop().await;
             finish(&parent, &child, outcome);
             child.ended.cancel();
@@ -193,13 +198,8 @@ fn finish(parent: &Arc<Agent>, child: &Arc<Subagent>, outcome: Outcome) {
         Outcome::Failed(_) => Status::Failed,
     };
     let duration = progress.elapsed();
-    let result = SubagentResult {
-        id: child.id().into(),
-        title: child.title.clone(),
-        status,
-        duration_ms: millis(duration),
-        answer: answer(&child.agent, status, &outcome),
-    };
+    let answer = [vec![answer(&child.agent, status, &outcome)], child.agent.background.survivors()].concat().join("\n\n");
+    let result = SubagentResult { id: child.id().into(), title: child.title.clone(), status, duration_ms: millis(duration), answer };
     // The result comes first, so that a subagent that is no longer active always has one.
     parent.subagents.inner().results.push(result);
     *child.state.lock().unwrap() = Progress { status, duration: Some(duration), ..progress };

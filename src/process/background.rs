@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -191,7 +191,6 @@ struct JobState {
     error: Option<String>,
     finished: Option<DateTime<Local>>,
     stopped_children: bool,
-    has_survivors: bool,
     log: Log,
 }
 
@@ -251,12 +250,6 @@ impl Job {
         clip(self.spec.label.as_deref().unwrap_or(&self.spec.command))
     }
 
-    /// What the user has to know when some processes could not be stopped and go on.
-    pub fn survivors(&self) -> Option<String> {
-        let command = clip(&single_line(&self.spec.command));
-        self.state().has_survivors.then(|| survivors_of(&format!("\"{command}\"")))
-    }
-
     /// Bytes the command has printed so far.
     pub fn received(&self) -> usize {
         self.state().log.received
@@ -310,6 +303,7 @@ pub struct Watcher {
     pub spec: CommandSpec,
     state: Mutex<WatcherState>,
     cancel: CancellationToken,
+    done: CancellationToken,
 }
 
 pub struct WatcherView {
@@ -364,6 +358,7 @@ struct Tasks {
     jobs: BTreeMap<u32, Arc<Job>>,
     watchers: BTreeMap<u32, Arc<Watcher>>,
     pending: Vec<Update>,
+    survivors: BTreeSet<String>,
     next: u32,
 }
 
@@ -388,11 +383,14 @@ impl Tasks {
 pub struct Background {
     tasks: Mutex<Tasks>,
     changed: watch::Sender<()>,
+    /// Shows a warning to the user.
+    warn: Box<dyn Fn(String) + Send + Sync>,
 }
 
 impl Background {
-    pub fn new(directory: PathBuf) -> Arc<Self> {
-        Arc::new(Self { tasks: Mutex::new(Tasks { directory, ..Tasks::default() }), changed: watch::Sender::new(()) })
+    pub fn new(directory: PathBuf, warn: impl Fn(String) + Send + Sync + 'static) -> Arc<Self> {
+        let tasks = Mutex::new(Tasks { directory, ..Tasks::default() });
+        Arc::new(Self { tasks, changed: watch::Sender::new(()), warn: Box::new(warn) })
     }
 
     fn tasks(&self) -> MutexGuard<'_, Tasks> {
@@ -419,7 +417,6 @@ impl Background {
                 error: None,
                 finished: None,
                 stopped_children: false,
-                has_survivors: false,
                 log,
             };
             let job = Arc::new(Job {
@@ -453,8 +450,8 @@ impl Background {
         )
         .await;
 
+        let has_survivors = result.as_ref().is_ok_and(|end| end.has_survivors);
         let update = {
-            let has_survivors = result.as_ref().is_ok_and(|end| end.has_survivors);
             let mut state = job.state();
             let status = match result.map(|end| end.outcome) {
                 Ok(Outcome::Exited { code, stopped_children }) => {
@@ -472,7 +469,6 @@ impl Background {
                     Status::Failed
                 }
             };
-            state.has_survivors = has_survivors;
             if has_survivors {
                 add_survivors(&mut state.error);
             }
@@ -500,11 +496,26 @@ impl Background {
             })
         };
 
+        if has_survivors {
+            self.report_survivors(&job.spec.command);
+        }
         if let Some(update) = update {
             self.queue(update);
         }
         job.done.cancel();
         self.changed.send_replace(());
+    }
+
+    /// Tells the user that processes of a command go on, and keeps it for the model.
+    fn report_survivors(&self, command: &str) {
+        let text = survivors_of(&format!("\"{}\"", clip(&single_line(command))));
+        self.tasks().survivors.insert(text.clone());
+        (self.warn)(text);
+    }
+
+    /// One sentence for each command that could not be stopped.
+    pub fn survivors(&self) -> Vec<String> {
+        self.tasks().survivors.iter().cloned().collect()
     }
 
     /// Moves the most recently started foreground command to the background.
@@ -593,7 +604,8 @@ impl Background {
             let mut tasks = self.tasks();
             let (number, id, log) = tasks.create_log("watch");
             let state = WatcherState { last_check: None, exit_code: None, error: None, output: String::new(), log };
-            let watcher = Arc::new(Watcher { id, mode, interval, spec, state: Mutex::new(state), cancel: CancellationToken::new() });
+            let (cancel, done) = (CancellationToken::new(), CancellationToken::new());
+            let watcher = Arc::new(Watcher { id, mode, interval, spec, state: Mutex::new(state), cancel, done });
             tasks.watchers.insert(number, watcher.clone());
             watcher
         };
@@ -604,6 +616,7 @@ impl Background {
     }
 
     async fn run_watcher(self: Arc<Self>, watcher: Arc<Watcher>) {
+        let _done = watcher.done.clone().drop_guard();
         let deadline = tokio::time::Instant::now() + GIVE_UP_AFTER;
         let mut previous: Option<(i32, Vec<u8>)> = None;
         let mut previous_error: Option<String> = None;
@@ -685,7 +698,7 @@ impl Background {
         .await;
 
         let has_survivors = result.as_ref().is_ok_and(|end| end.has_survivors);
-        let checked = match result.map(|end| end.outcome) {
+        let mut checked = match result.map(|end| end.outcome) {
             Ok(Outcome::Exited { code: code @ (126 | 127), .. }) => {
                 Err(CheckError::Broken(format!("The check could not run (exit {code}).")))
             }
@@ -694,13 +707,20 @@ impl Background {
             Ok(Outcome::Cancelled) => Err(CheckError::Broken("Stopped.".into())),
             Err(error) => Err(CheckError::Broken(format!("The check could not run: {error}"))),
         };
+        let mut error = checked.as_ref().err().map(ToString::to_string);
+        if has_survivors {
+            add_survivors(&mut error);
+            // Each check leaves more processes behind, so the agent has to know, also when it only took too long.
+            checked = checked.map_err(|_| CheckError::Broken(error.clone().unwrap_or_default()));
+            if watcher.state().error != error {
+                self.report_survivors(&watcher.spec.command);
+            }
+        }
+
         let mut state = watcher.state();
         state.last_check = Some(Local::now());
         state.exit_code = checked.as_ref().ok().copied();
-        state.error = checked.as_ref().err().map(ToString::to_string);
-        if has_survivors {
-            add_survivors(&mut state.error);
-        }
+        state.error = error;
         state.output = tail_str(&clean(&String::from_utf8_lossy(&output)), READ_BYTES).to_string();
         checked.map(|code| (code, output))
     }
@@ -773,22 +793,21 @@ impl Background {
         updates
     }
 
+    /// Tells everything to stop. Returns what fires when the processes of each task are gone.
+    pub fn stop(&self) -> Vec<CancellationToken> {
+        let tasks = self.tasks();
+        tasks.jobs.values().for_each(|job| job.stop());
+        tasks.watchers.values().for_each(|watcher| watcher.cancel.cancel());
+        let jobs = tasks.jobs.values().map(|job| &job.done);
+        jobs.chain(tasks.watchers.values().map(|watcher| &watcher.done)).cloned().collect()
+    }
+
     /// Stops everything and waits until the processes are gone. Updates that were not delivered yet stay.
-    /// Returns the commands that had not ended before.
-    pub async fn shutdown(&self) -> Vec<Arc<Job>> {
-        let jobs: Vec<Arc<Job>> = {
-            let mut tasks = self.tasks();
-            tasks.watchers.values().for_each(|watcher| watcher.cancel.cancel());
-            tasks.watchers.clear();
-            tasks.jobs.values().filter(|job| !job.done.is_cancelled()).cloned().collect()
-        };
-        for job in &jobs {
-            job.stop();
+    pub async fn shutdown(&self) {
+        for done in self.stop() {
+            done.cancelled().await;
         }
-        for job in &jobs {
-            job.done.cancelled().await;
-        }
-        jobs
+        self.tasks().watchers.clear();
     }
 }
 
@@ -804,7 +823,7 @@ mod tests {
     #[tokio::test]
     async fn the_end_of_a_command_of_the_user_is_no_work_for_the_agent() {
         let folder = std::env::temp_dir().join(format!("sai-background-{}", new_id()));
-        let background = Background::new(folder.clone());
+        let background = Background::new(folder.clone(), drop);
         background.start(spec("true"), true).unwrap().done.cancelled().await;
 
         assert!(!background.has_updates() && background.take_updates().is_empty());
@@ -814,11 +833,25 @@ mod tests {
 
     #[tokio::test]
     async fn a_log_that_could_not_be_written_is_not_named() {
-        let background = Background::new("/dev/null/logs".into());
+        let background = Background::new("/dev/null/logs".into(), drop);
         let job = background.start(spec("echo a"), true).unwrap();
         job.done.cancelled().await;
 
         assert_eq!((job.view().output.as_str(), job.view().log_path), ("a\n", None));
         assert!(!serde_json::to_string(&background.take_user_updates()).unwrap().contains("log"));
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_waits_for_the_check_of_a_watcher() {
+        let background = Background::new("/dev/null/logs".into(), drop);
+        let command = "trap 'sleep 0.1; exit' TERM; echo ready; sleep 300 & wait";
+        background.watch(WatchMode::OnChange, Duration::from_secs(60), spec(command));
+        let watcher = background.watchers().remove(0);
+        while !watcher.state().log.tail.ends_with(b"ready\n") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        background.shutdown().await;
+        assert_eq!(watcher.view().error.as_deref(), Some("Stopped."));
     }
 }
