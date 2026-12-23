@@ -306,7 +306,7 @@ pub fn subagents(folder: &Path) -> Vec<PathBuf> {
 
 pub fn find(id: &str) -> Result<Info> {
     let mut matches = list(None).into_iter().filter(|session| session.id.starts_with(id));
-    let found = matches.next().with_context(|| format!("No session with ID {id}."))?;
+    let found = matches.next().with_context(|| format!("There is no session {id}."))?;
     if matches.next().is_some() {
         bail!("Several sessions start with {id}. Use the full ID.");
     }
