@@ -133,7 +133,8 @@ fn compaction_leaves_room_for_the_summary() {
                 Some(limit) if limit < 2000 => Reply::Stream(vec![json!({ "content": "Cut" })], "length"),
                 _ => text("Summary of the work."),
             },
-            0..4 => calls(&[("bash", json!({ "command": format!("yes 'some words' | head -c 45000 # {number}") }))]),
+            // One step that is too large to stay, so the whole conversation is summarized.
+            0 => calls(&vec![("bash", json!({ "command": "yes 'some words' | head -c 45000" })); 4]),
             _ => text("Done."),
         };
         within(32_000, request, reply)
