@@ -16,7 +16,7 @@ const MIN_REMINDER: u64 = 60;
 struct Args {
     action: String,
     id: Option<String>,
-    mode: Option<String>,
+    mode: Option<WatchMode>,
     command: Option<String>,
     cwd: Option<String>,
     label: Option<String>,
@@ -134,26 +134,24 @@ pub fn watch(args: Value, context: &Context) -> Result<Output> {
 }
 
 fn create(args: &Args, context: &Context) -> Result<Value> {
-    let (mode, spec, interval) = match args.mode.as_deref() {
-        Some("interval") => {
-            let interval = args.interval_seconds.context("Provide interval_seconds.")?;
-            if interval < MIN_REMINDER {
-                bail!("Reminders need at least {MIN_REMINDER} seconds between them.");
-            }
-            args.instruction.as_ref().context("Provide an instruction.")?;
-            let spec = CommandSpec {
-                command: String::new(),
-                cwd: context.cwd.clone(),
-                label: args.label.clone(),
-                instruction: args.instruction.clone(),
-                timeout: None,
-                by_user: false,
-            };
-            (WatchMode::Interval, spec, interval)
+    let mode = args.mode.context("Provide a mode: until_success, on_change, or interval.")?;
+    let (spec, interval) = if mode == WatchMode::Interval {
+        let interval = args.interval_seconds.context("Provide interval_seconds.")?;
+        if interval < MIN_REMINDER {
+            bail!("Reminders need at least {MIN_REMINDER} seconds between them.");
         }
-        Some("until_success") => (WatchMode::UntilSuccess, args.spec(context)?, args.interval_seconds.unwrap_or(CHECK_INTERVAL)),
-        Some("on_change") => (WatchMode::OnChange, args.spec(context)?, args.interval_seconds.unwrap_or(CHECK_INTERVAL)),
-        _ => bail!("Provide a mode: until_success, on_change, or interval."),
+        let instruction = args.instruction.clone().filter(|text| !text.trim().is_empty()).context("Provide an instruction.")?;
+        let spec = CommandSpec {
+            command: String::new(),
+            cwd: context.cwd.clone(),
+            label: args.label.clone(),
+            instruction: Some(instruction),
+            timeout: None,
+            by_user: false,
+        };
+        (spec, interval)
+    } else {
+        (args.spec(context)?, args.interval_seconds.unwrap_or(CHECK_INTERVAL))
     };
-    context.agent.background.watch(mode, Duration::from_secs(interval.max(1)), spec)
+    Ok(context.agent.background.watch(mode, Duration::from_secs(interval.max(1)), spec))
 }

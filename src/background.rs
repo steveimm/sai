@@ -547,15 +547,7 @@ impl Background {
         Ok(job.info())
     }
 
-    pub fn watch(self: &Arc<Self>, mode: WatchMode, interval: Duration, spec: CommandSpec) -> Result<Value> {
-        let blank = |text: Option<&str>| text.unwrap_or_default().trim().is_empty();
-        if mode == WatchMode::Interval && blank(spec.instruction.as_deref()) {
-            bail!("Provide an instruction for the reminder.");
-        }
-        if mode != WatchMode::Interval && blank(Some(&spec.command)) {
-            bail!("Provide a non-empty check command.");
-        }
-
+    pub fn watch(self: &Arc<Self>, mode: WatchMode, interval: Duration, spec: CommandSpec) -> Value {
         let watcher = {
             let mut tasks = self.tasks();
             let (number, id, log) = tasks.create_log("watch");
@@ -567,7 +559,7 @@ impl Background {
 
         tokio::spawn(self.clone().run_watcher(watcher.clone()));
         self.changed.send_replace(());
-        Ok(watcher.info())
+        watcher.info()
     }
 
     async fn run_watcher(self: Arc<Self>, watcher: Arc<Watcher>) {
