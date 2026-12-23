@@ -593,3 +593,19 @@ fn commands_of_one_response_run_together() {
     let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
     assert_eq!(results, ["a", "b"]);
 }
+
+/// In a container, sai or a program that never collects can be the parent of ended processes.
+#[test]
+#[cfg(target_os = "linux")]
+fn an_ended_process_that_nobody_collects_does_not_count_as_running() {
+    use std::os::unix::process::CommandExt;
+
+    let sandbox = Sandbox::new("zombies", |number, _| match number {
+        0 => calls(&[("bash", json!({ "command": "(sleep 0.05 &); echo started; sleep 0.3" }))]),
+        _ => text("Done."),
+    });
+    let mut command = sandbox.command(&["-p", "Start it"]);
+    let adopt = || if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    assert!(unsafe { command.pre_exec(adopt) }.output().unwrap().status.success());
+    assert_eq!(last(&sandbox.requests()[1]), "started");
+}
