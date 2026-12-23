@@ -243,6 +243,12 @@ pub fn fit(value: &mut Value, schema: &Value) {
     let fitted = match (schema["type"].as_str().unwrap_or_default(), &*value) {
         ("string", Value::Object(_) | Value::Array(_)) => serde_json::to_string_pretty(value).ok().map(Value::String),
         ("string", Value::Number(_) | Value::Bool(_)) => Some(value.to_string().into()),
+        // An empty text for a choice means that the model leaves it out, as for a number.
+        ("string", Value::String(text))
+            if text.is_empty() && schema["enum"].as_array().is_some_and(|choices| !choices.contains(&*value)) =>
+        {
+            Some(Value::Null)
+        }
         ("integer", Value::Number(number)) => number.as_f64().filter(|_| number.is_f64()).map(|number| json!(number as i64)),
         ("integer", Value::String(text)) if text.trim().is_empty() => Some(Value::Null),
         ("integer", Value::String(text)) => text.trim().parse::<f64>().ok().map(|number| json!(number as i64)),
@@ -315,6 +321,10 @@ mod tests {
 
         let edits = json!({ "path": "f", "edits": "[{\"old_text\": \"1\", \"new_text\": 2}]" });
         assert_eq!(fitted(edit::definition(), edits)["edits"], json!([{ "old_text": "1", "new_text": "2" }]));
+
+        let watcher = json!({ "action": "list", "mode": "", "command": "", "interval_seconds": "" });
+        let expected = json!({ "action": "list", "mode": null, "command": "", "interval_seconds": null });
+        assert_eq!(fitted(background::watch_definition(), watcher), expected);
 
         // What cannot be corrected stays, so that the error shows it.
         assert_eq!(fitted(read::definition(), json!({ "path": "f", "limit": "all" }))["limit"], "all");
