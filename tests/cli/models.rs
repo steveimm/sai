@@ -1,0 +1,172 @@
+use std::io::Write;
+
+use serde_json::{Value, json};
+
+use crate::sandbox::{Reply, Sandbox, calls, last, messages, text};
+
+#[test]
+fn a_tool_run_replays_reasoning_and_keeps_the_prefix() {
+    let sandbox = Sandbox::new("tools", |number, _| match number {
+        0 => calls(&[
+            ("read", json!({ "path": "a.txt" })),
+            ("edit", json!({ "path": "a.txt", "edits": [{ "old_text": "two", "new_text": "2" }] })),
+            ("nope", json!({})),
+            ("bash", json!("{bad")),
+            ("bash", json!({ "command": "cat a.txt; exit 3" })),
+        ]),
+        1 => text("Done."),
+        _ => text("Still here."),
+    });
+    sandbox.write("work/a.txt", "one\r\ntwo\r\n");
+    assert_eq!(sandbox.answer(&["-p", "Change it"]), "Done.");
+    assert_eq!(std::fs::read_to_string(sandbox.path("work/a.txt")).unwrap(), "one\r\n2\r\n");
+    assert_eq!(sandbox.answer(&["-c", "-p", "And now?"]), "Still here.");
+
+    let requests = sandbox.requests();
+    let run = messages(&requests[1]);
+    assert_eq!(run[2]["reasoning_content"], "I need the files.\n");
+    assert_eq!(run[2]["tool_calls"].as_array().unwrap().len(), 5);
+    let results: Vec<(&str, &str)> =
+        run[3..].iter().map(|message| (message["tool_call_id"].as_str().unwrap(), message["content"].as_str().unwrap())).collect();
+    let ids: Vec<&str> = run[2]["tool_calls"].as_array().unwrap().iter().map(|call| call["id"].as_str().unwrap()).collect();
+    assert_eq!(results.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ids);
+    assert_eq!(
+        results[2].1,
+        "There is no tool named nope. The tools are: read, grep, find, bash, edit, write, web_search, web_fetch, subagent."
+    );
+    assert!(results[3].1.starts_with("The arguments are not valid JSON"));
+    assert!(results[4].1.contains("one") && results[4].1.ends_with("Exit code: 3"));
+
+    // Every request starts with the one before it, also after the session was resumed.
+    for pair in requests.windows(2) {
+        assert!(messages(&pair[1]).starts_with(messages(&pair[0])));
+        assert_eq!(pair[0]["tools"], pair[1]["tools"]);
+    }
+}
+
+#[test]
+fn reasoning_stays_when_the_effort_changes() {
+    let reply = |_: usize, _: &Value| Reply::Stream(vec![json!({ "reasoning_content": "Hm." }), json!({ "content": "Done." })], "stop");
+    let sandbox = Sandbox::new("effort-reasoning", reply);
+    sandbox.configure("effort = [\"low\", \"high\"]");
+    sandbox.answer(&["-p", "One"]);
+    // As /effort writes it.
+    let mut file = std::fs::File::options().append(true).open(sandbox.session_file()).unwrap();
+    writeln!(file, "{}", json!({ "type": "model", "model": "mock/m", "level": "low" })).unwrap();
+    sandbox.answer(&["-c", "-p", "Two"]);
+
+    let requests = sandbox.requests();
+    assert_eq!([&requests[0]["reasoning_effort"], &requests[1]["reasoning_effort"]], ["high", "low"]);
+    assert_eq!(messages(&requests[1])[2]["reasoning_content"], "Hm.");
+}
+
+#[test]
+fn busy_servers_are_retried_and_other_errors_end_the_run() {
+    let sandbox = Sandbox::new("errors", |number, _| match number {
+        0 => Reply::Error(503, "The server is busy"),
+        1 => text("Here."),
+        _ => Reply::Error(400, "No such option"),
+    });
+    assert_eq!(sandbox.answer(&["-p", "Hello"]), "Here.");
+    let output = sandbox.sai(&["-p", "Hello"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("No such option"));
+    assert_eq!(sandbox.requests().len(), 3);
+}
+
+#[test]
+fn a_response_that_breaks_off_is_requested_again() {
+    let sandbox = Sandbox::new("broken", |number, _| match number {
+        0 => {
+            let half = json!({ "choices": [{ "delta": { "content": "Half of" }, "finish_reason": "" }], "usage": { "prompt_tokens": 9, "completion_tokens": 2 } });
+            Reply::Raw("text/event-stream", format!("data: {half}\n\n"))
+        }
+        // The last line comes without a line end.
+        _ => Reply::Raw("text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"All\"},\"finish_reason\":\"stop\"}]}".into()),
+    });
+    assert_eq!(sandbox.answer(&["-p", "Hello"]), "All");
+    assert_eq!(sandbox.requests().len(), 2);
+    assert_eq!(sandbox.usage(), [(9, 2), (0, 0)]);
+}
+
+#[test]
+fn answers_and_errors_can_come_without_a_stream() {
+    let sandbox = Sandbox::new("json", |number, _| {
+        let reply = match number {
+            0 => json!({ "choices": [{ "message": { "content": "Hello." }, "finish_reason": "stop" }] }),
+            1 => json!({ "choices": [{ "message": { "content": null, "refusal": "I cannot." }, "finish_reason": "stop" }] }),
+            _ => json!({ "error": { "message": "No such model", "code": 404 } }),
+        };
+        Reply::Raw("application/json", reply.to_string())
+    });
+    assert_eq!(sandbox.answer(&["-p", "Hello"]), "Hello.");
+    assert_eq!(sandbox.answer(&["-p", "Hello"]), "I cannot.");
+    let output = sandbox.sai(&["-p", "Hello"]);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("No such model"));
+    assert_eq!(sandbox.requests().len(), 3);
+}
+
+#[test]
+fn a_model_is_found_by_its_id_when_only_one_provider_has_it() {
+    let sandbox = Sandbox::new("models", |_, _| text("Hello."));
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    let other = config.replace("mock", "other").replace("{ id = \"m\" }", "{ id = \"m\" }, { id = \"n\" }");
+    sandbox.write("home/config.toml", &format!("model = \"mock/typo\"\n{config}{other}"));
+
+    sandbox.answer(&["-m", "n", "-p", "Hello"]);
+    assert_eq!(sandbox.requests()[0]["model"], "n");
+    let error = |args: &[&str]| String::from_utf8(sandbox.sai(args).stderr).unwrap();
+    assert_eq!(error(&["-m", "m", "-p", "Hello"]), "sai: There is no model named m. Available: mock/m, other/m, other/n.\n");
+    assert_eq!(error(&["-p", "Hello"]), "sai: The model mock/typo is not available. Using mock/m.\n");
+
+    // A server that is down is named, also when another one answers. Nothing listens on port 1.
+    sandbox.write("home/config.toml", &format!("{config}[providers.down]\nbase_url = \"http://127.0.0.1:1/v1\"\n"));
+    let error = error(&["-p", "Hello"]);
+    assert!(error.starts_with("sai: Cannot list the models of down. Cannot connect to http://127.0.0.1:1: "), "{error}");
+    assert!(error.ends_with(". Is the server running?\n"), "{error}");
+}
+
+#[test]
+fn a_model_that_makes_no_progress_is_reminded_and_then_stopped() {
+    let sandbox = Sandbox::new("stuck", |number, request| match messages(request)[1]["content"].as_str().unwrap() {
+        "Repeat" => calls(&[("bash", json!("{bad"))]),
+        // Calls that differ are work, however many there are.
+        "Count" if number < 13 => calls(&[("read", json!({ "path": "a.txt", "offset": number }))]),
+        "Count" => text("Done."),
+        _ => {
+            let call =
+                json!({ "tool_calls": [{ "index": 0, "function": { "name": "write", "arguments": format!("{{\"path\": \"{number}") } }] });
+            Reply::Stream(vec![call], "length")
+        }
+    });
+    assert_eq!(sandbox.answer(&["-p", "Count"]), "Done.");
+
+    let failed = |prompt: &str| {
+        let before = sandbox.requests().len();
+        let output = sandbox.sai(&["-p", prompt]);
+        assert_eq!(output.status.code(), Some(1));
+        (String::from_utf8(output.stderr).unwrap(), sandbox.requests().len() - before)
+    };
+    let (error, count) = failed("Repeat");
+    assert_eq!((error.as_str(), count), ("sai: The run was ended, because the model made the same call 12 times in a row.\n", 12));
+    assert!(last(sandbox.requests().last().unwrap()).starts_with("The arguments are not valid JSON"));
+    let reminders = messages(sandbox.requests().last().unwrap()).iter().filter(|message| message.to_string().contains("in a row")).count();
+    assert_eq!(reminders, 3);
+
+    let (error, count) = failed("Cut");
+    assert_eq!((error.contains("output limit cut the tool calls of 3 responses in a row"), count), (true, 3), "{error}");
+}
+
+#[test]
+fn what_a_request_costs_is_stored() {
+    let sandbox = Sandbox::new("cost", |_, _| {
+        let details = json!({ "cached_tokens": 5, "cache_write_tokens": 2 });
+        let usage = json!({ "prompt_tokens": 10, "completion_tokens": 2, "prompt_tokens_details": details });
+        let reply = json!({ "choices": [{ "delta": { "content": "Done." }, "finish_reason": "stop" }], "usage": usage });
+        Reply::Raw("text/event-stream", format!("data: {reply}\n\n"))
+    });
+    sandbox.answer(&["-p", "Hello"]);
+    sandbox.configure("price = { input = 1e6, output = 1e7, cached_input = 1e8, cache_write = 1e9 }");
+    sandbox.answer(&["-c", "-p", "Hello"]);
+    assert_eq!(sandbox.costs(), [0.0, 2523.0]);
+}

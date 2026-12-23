@@ -216,7 +216,8 @@ This applies to the interface, prompts, documentation, comments and commit messa
 ## Tests
 
 - Test real use and edge cases that broke or could break. Do not test that code does what it says line by line.
-- Unit tests are at the end of a file, or in a file of their own when there are many, as for `markdown`. `tests/cli.rs` runs the real program against a mock server and a mock `claude`, and needs no model.
+- Unit tests are at the end of a file, or in a file of their own when there are many, as for `markdown`. `tests/cli` runs the real program against a mock server and a mock `claude`, and needs no model.
+  It has a file for each topic, and they are one program, because each file directly in `tests` is built and linked on its own.
 - Check changes of the interface in a real terminal, for example with tmux, at a normal and a narrow size, on a dark and a light background.
 - Tests must not touch `~/.sai`, so set `SAI_HOME`. Unset `DISPLAY` and `WAYLAND_DISPLAY`, or a test replaces the user's clipboard.
 

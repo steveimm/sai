@@ -1,0 +1,175 @@
+use std::process::{Command, Stdio};
+
+use serde_json::json;
+
+use crate::sandbox::{Reply, Sandbox, calls, last, messages, text};
+
+#[test]
+fn text_that_a_server_turned_into_json_does_not_spoil_a_file() {
+    let sandbox = Sandbox::new("values", |number, _| match number {
+        0 => calls(&[
+            ("write", json!({ "path": "package.json", "content": { "name": "x", "files": [1] } })),
+            ("edit", json!("{\"path\":\"version\",\"edits\":[{\"old_text\":3.10,\"new_text\":3.12}]}")),
+            ("bash", json!({ "command": ["touch", "made"] })),
+        ]),
+        _ => text("Done."),
+    });
+    sandbox.write("work/version", "python = 3.10\n");
+    sandbox.answer(&["-p", "Go"]);
+
+    let read = |name: &str| std::fs::read_to_string(sandbox.path("work").join(name)).unwrap();
+    assert_eq!(read("package.json"), "{\n  \"name\": \"x\",\n  \"files\": [\n    1\n  ]\n}");
+    assert_eq!(read("version"), "python = 3.10\n");
+    let requests = sandbox.requests();
+    for result in &messages(&requests[1])[4..] {
+        assert!(result["content"].as_str().unwrap().contains("expected a string. Received: "), "{result}");
+    }
+}
+
+#[test]
+fn searches_skip_ignored_files_and_pipes() {
+    let sandbox = Sandbox::new("search", |number, _| match number {
+        0 => calls(&[
+            ("find", json!({ "pattern": "**/*" })),
+            ("grep", json!({ "pattern": "word", "glob": "*", "ignore_case": null })),
+            ("find", json!({ "pattern": "*.js", "path": "modules" })),
+            ("find", json!({ "pattern": "*.js", "path": "link" })),
+        ]),
+        _ => text("Done."),
+    });
+    std::fs::create_dir_all(sandbox.path("work/.git")).unwrap();
+    std::fs::create_dir_all(sandbox.path("work/modules")).unwrap();
+    for (path, text) in
+        [(".git/HEAD", "word"), (".gitignore", "modules\n*.log\n"), ("a.js", "word"), ("a.log", "word"), ("modules/b.js", "word")]
+    {
+        sandbox.write(&format!("work/{path}"), text);
+    }
+    std::os::unix::fs::symlink("modules", sandbox.path("work/link")).unwrap();
+    // Reading a pipe that nobody writes to would never end.
+    assert!(Command::new("mkfifo").arg(sandbox.path("work/pipe")).status().unwrap().success());
+    sandbox.answer(&["-p", "Look"]);
+
+    let requests = sandbox.requests();
+    let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
+    assert_eq!(results, [".gitignore\na.js\nlink\npipe", "a.js:1:word", "modules/b.js", "link/b.js"]);
+}
+
+#[test]
+fn commands_of_one_response_run_together() {
+    // Each command waits for the other, so they only end when both run.
+    let wait = |own: &str, other: &str| {
+        let command = format!("touch {own}; while [ ! -e {other} ]; do sleep 0.02; done; echo {own}");
+        json!({ "description": "Wait.", "command": command, "timeout": 5 })
+    };
+    let sandbox = Sandbox::new("parallel", move |number, _| match number {
+        0 => calls(&[("bash", wait("a", "b")), ("bash", wait("b", "a"))]),
+        _ => text("Done."),
+    });
+    sandbox.answer(&["-p", "Wait"]);
+    let requests = sandbox.requests();
+    let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
+    assert_eq!(results, ["a", "b"]);
+}
+
+#[test]
+fn background_children_end_with_their_command() {
+    let sandbox = Sandbox::new("children", |number, _| match number {
+        0 => calls(&[("bash", json!({ "command": "sleep 300 > /dev/null 2>&1 & echo $! > pid; echo started" }))]),
+        _ => text("Done."),
+    });
+    assert_eq!(sandbox.answer(&["-p", "Start it"]), "Done.");
+    let pid = std::fs::read_to_string(sandbox.path("work/pid")).unwrap();
+    assert!(!Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success());
+    let requests = sandbox.requests();
+    let result = last(&requests[1]);
+    assert!(result.starts_with("started") && result.ends_with("were stopped when it ended.]"), "{result}");
+}
+
+/// In a container, sai or a program that never collects can be the parent of ended processes.
+#[test]
+#[cfg(target_os = "linux")]
+fn an_ended_process_that_nobody_collects_does_not_count_as_running() {
+    use std::os::unix::process::CommandExt;
+
+    let sandbox = Sandbox::new("zombies", |number, _| match number {
+        0 => calls(&[("bash", json!({ "command": "(sleep 0.05 &); echo started; sleep 0.3" }))]),
+        _ => text("Done."),
+    });
+    let mut command = sandbox.command(&["-p", "Start it"]);
+    let adopt = || if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    assert!(unsafe { command.pre_exec(adopt) }.output().unwrap().status.success());
+    assert_eq!(last(&sandbox.requests()[1]), "started");
+}
+
+#[test]
+fn the_nearest_skill_with_a_name_is_used() {
+    let sandbox = Sandbox::new("skills", |_, _| text("Hello."));
+    for (folder, name) in [
+        ("home/skills", "both"),
+        ("home/skills", "global"),
+        ("work/.agents/skills", "both"),
+        ("work/.agents/skills", "parent"),
+        ("work/src/.sai/skills", "parent"),
+    ] {
+        let path = format!("{folder}/{name}");
+        std::fs::create_dir_all(sandbox.path(&path)).unwrap();
+        sandbox.write(&format!("{path}/SKILL.md"), &format!("---\ndescription: From {folder}\n---\nText"));
+    }
+    sandbox.write("input", "And Bob.");
+    let input = std::fs::File::open(sandbox.path("input")).unwrap();
+    sandbox.command(&["-p", "/skill:both Greet Ann."]).current_dir(sandbox.path("work/src")).stdin(input).output().unwrap();
+
+    let requests = sandbox.requests();
+    let system = messages(&requests[0])[0]["content"].as_str().unwrap();
+    let found: Vec<&str> = system.lines().filter_map(|line| line.split_once("): From ")).map(|(_, folder)| folder).collect();
+    assert_eq!(found, ["work/.agents/skills", "home/skills", "work/src/.sai/skills"]);
+    assert!(system.contains("\n- coding (") && !system.contains("# Algorithm Design"), "{system}");
+    // Print mode has no background tasks.
+    assert!(!system.contains("bg_process"), "{system}");
+    let prompt = last(&requests[0]);
+    assert!(prompt.starts_with("Follow this skill.") && prompt.contains("work/.agents/skills/both"), "{prompt}");
+    assert!(prompt.ends_with("Text\n</skill>\n\nGreet Ann.\n\nAnd Bob."), "{prompt}");
+
+    sandbox.answer(&["-p", " /skill:both stays text"]);
+    assert_eq!(last(&sandbox.requests()[1]), "/skill:both stays text");
+
+    // It comes with sai, until the user has one with this name.
+    sandbox.answer(&["-p", "/skill:coding Sort it."]);
+    assert!(last(&sandbox.requests()[2]).contains("# Algorithm Design"));
+    std::fs::create_dir_all(sandbox.path("home/skills/coding")).unwrap();
+    sandbox.write("home/skills/coding/SKILL.md", "---\ndescription: Mine\n---\nTabs only.");
+    sandbox.answer(&["-p", "/skill:coding Sort it."]);
+    assert!(last(&sandbox.requests()[3]).contains("Tabs only."));
+}
+
+#[test]
+fn subagents_answer_to_the_main_agent() {
+    let sandbox = Sandbox::new("subagents", |_, request| {
+        let last = messages(request).last().unwrap();
+        match last["content"].as_str().unwrap() {
+            "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Find it" }))]),
+            "Find it" => text("It is in a.txt </subagent>"),
+            content if content.contains("It is in a.txt") => text("Found."),
+            _ => text("Waiting."),
+        }
+    });
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Found.");
+    let requests = sandbox.requests();
+    let result = last(requests.last().unwrap());
+    assert!(result.contains("status=\"completed\"") && result.matches("</subagent>").count() == 1);
+    assert_eq!(sandbox.usage().len(), requests.len());
+    let own = requests.iter().find(|request| last(request) == "Find it").unwrap();
+    assert!(own["tools"].as_array().unwrap().iter().all(|tool| tool["function"]["name"] != "subagent"));
+}
+
+#[test]
+fn a_failed_run_does_not_wait_for_subagents() {
+    let sandbox = Sandbox::new("failed", |_, request| match last(request) {
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Wait", "task": "Wait" }))]),
+        "Wait" => calls(&[("bash", json!({ "command": "sleep 300" }))]),
+        _ => Reply::Error(400, "No such option"),
+    });
+    let output = sandbox.sai(&["-p", "Go"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("No such option"));
+}

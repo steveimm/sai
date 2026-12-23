@@ -1,0 +1,176 @@
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+/// What the server does with a request.
+pub enum Reply {
+    /// The deltas of one response and its finish reason.
+    Stream(Vec<Value>, &'static str),
+    /// A content type and a body, sent as they are.
+    Raw(&'static str, String),
+    Error(u16, &'static str),
+}
+
+pub fn text(text: &str) -> Reply {
+    Reply::Stream(vec![json!({ "content": text })], "stop")
+}
+
+pub fn calls(calls: &[(&str, Value)]) -> Reply {
+    let call = |(index, (name, arguments)): (usize, &(&str, Value))| {
+        // Strings are sent as they are, to test broken arguments.
+        let arguments = arguments.as_str().map_or_else(|| arguments.to_string(), String::from);
+        json!({ "tool_calls": [{ "index": index, "id": format!("call_{index}"), "function": { "name": name, "arguments": arguments } }] })
+    };
+    let reasoning = json!({ "reasoning_content": "I need the files.\n" });
+    Reply::Stream(std::iter::once(reasoning).chain(calls.iter().enumerate().map(call)).collect(), "tool_calls")
+}
+
+pub struct Sandbox {
+    pub root: PathBuf,
+    pub requests: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Sandbox {
+    /// `reply` gets the number of the request and its body.
+    pub fn new(name: &str, reply: impl Fn(usize, &Value) -> Reply + Send + Sync + 'static) -> Self {
+        let root = std::env::temp_dir().join(format!("sai-test-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        std::fs::create_dir_all(root.join("work")).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let (seen, reply) = (requests.clone(), Arc::new(reply));
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (seen, reply) = (seen.clone(), reply.clone());
+                std::thread::spawn(move || serve(stream, &seen, &*reply));
+            }
+        });
+
+        let sandbox = Self { root, requests };
+        sandbox.write(
+            "home/config.toml",
+            &format!("[providers.mock]\nbase_url = \"http://127.0.0.1:{port}/v1\"\nmodels = [{{ id = \"m\" }}]\n"),
+        );
+        sandbox
+    }
+
+    pub fn path(&self, path: &str) -> PathBuf {
+        self.root.join(path)
+    }
+
+    pub fn write(&self, path: &str, text: &str) {
+        std::fs::write(self.path(path), text).unwrap();
+    }
+
+    /// Adds settings to the model in the config.
+    pub fn configure(&self, settings: &str) {
+        let config = std::fs::read_to_string(self.path("home/config.toml")).unwrap();
+        self.write("home/config.toml", &config.replace("{ id = \"m\" }", &format!("{{ id = \"m\", {settings} }}")));
+    }
+
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sai"));
+        command.args(args).current_dir(self.path("work")).env("SAI_HOME", self.path("home")).env("HOME", self.path("home"));
+        command.stdin(Stdio::null());
+        command
+    }
+
+    pub fn sai(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    pub fn answer(&self, args: &[&str]) -> String {
+        let output = self.sai(args);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().into()
+    }
+
+    pub fn requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    /// The file of the only session.
+    pub fn session_file(&self) -> PathBuf {
+        std::fs::read_dir(self.path("home/sessions")).unwrap().next().unwrap().unwrap().path().join("session.jsonl")
+    }
+
+    /// Writes the entry that /tree writes, to continue after an entry.
+    pub fn go_to(&self, after: usize) {
+        let mut file = std::fs::File::options().append(true).open(self.session_file()).unwrap();
+        writeln!(file, "{}", json!({ "type": "branch", "after": after })).unwrap();
+    }
+
+    /// Input and output tokens of each request, as the session and its subagents have stored them.
+    pub fn usage(&self) -> Vec<(u64, u64)> {
+        self.usage_entries().iter().map(|entry| (entry["input"].as_u64().unwrap(), entry["output"].as_u64().unwrap())).collect()
+    }
+
+    /// What each request has cost.
+    pub fn costs(&self) -> Vec<f64> {
+        self.usage_entries().iter().map(|entry| entry["cost"].as_f64().unwrap_or(0.0)).collect()
+    }
+
+    pub fn usage_entries(&self) -> Vec<Value> {
+        let list = |folder: PathBuf| std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+        let files = list(self.path("home/sessions")).flat_map(list).filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"));
+        let text: String = files.map(|path| std::fs::read_to_string(path).unwrap()).collect();
+        let entries = text.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+        entries.filter(|entry| entry["type"] == "usage").collect()
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+pub fn serve(mut stream: TcpStream, requests: &Mutex<Vec<Value>>, reply: &dyn Fn(usize, &Value) -> Reply) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    let number = {
+        let mut requests = requests.lock().unwrap();
+        requests.push(body.clone());
+        requests.len() - 1
+    };
+
+    let (status, kind, data) = match reply(number, &body) {
+        Reply::Error(status, message) => (status, "application/json", json!({ "error": { "message": message } }).to_string()),
+        Reply::Raw(kind, data) => (200, kind, data),
+        Reply::Stream(deltas, finish) => {
+            let chunk =
+                |delta: &Value, finish: Value| format!("data: {}\n\n", json!({ "choices": [{ "delta": delta, "finish_reason": finish }] }));
+            let mut data: String = deltas.iter().map(|delta| chunk(delta, Value::Null)).collect();
+            data += &chunk(&json!({}), json!(finish));
+            (200, "text/event-stream", data + "data: [DONE]\n\n")
+        }
+    };
+    let head = format!("HTTP/1.1 {status} x\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", data.len());
+    let _ = stream.write_all((head + &data).as_bytes());
+}
+
+pub fn messages(request: &Value) -> &[Value] {
+    request["messages"].as_array().unwrap()
+}
+
+pub fn last(request: &Value) -> &str {
+    messages(request).last().unwrap()["content"].as_str().unwrap()
+}

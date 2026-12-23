@@ -1,0 +1,166 @@
+use std::process::Stdio;
+
+use serde_json::{Value, json};
+
+use crate::sandbox::{Reply, Sandbox, calls, last, messages, text};
+
+#[test]
+fn a_session_continues_by_its_name_and_other_words_are_a_prompt() {
+    let sandbox = Sandbox::new("name", |_, _| text("Hello."));
+    sandbox.answer(&["-p", "first"]);
+
+    // Writes the name where /rename writes it for the list of sessions.
+    let file = std::fs::read_dir(sandbox.path("home/sessions")).unwrap().next().unwrap().unwrap().path().join("meta.json");
+    let mut meta: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    meta["name"] = json!("Login page");
+    std::fs::write(&file, meta.to_string()).unwrap();
+
+    sandbox.answer(&["--resume", "login page", "-p", "second"]);
+    assert_eq!(messages(&sandbox.requests()[1]).iter().filter(|message| message["role"] == "user").count(), 2);
+    let output = sandbox.sai(&["--resume", "login", "-p", "third"]);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("needs the ID or the name of a session"));
+}
+
+#[test]
+fn effort_that_was_never_chosen_does_not_stick_to_a_session() {
+    let sandbox = Sandbox::new("effort", |_, _| text("Hello."));
+    sandbox.answer(&["-p", "Hello"]);
+    // The user describes the model afterwards, as the guide says.
+    sandbox.configure("effort = [\"off\", \"low\", \"high\"]");
+    sandbox.answer(&["-c", "-p", "Hello again"]);
+
+    let efforts: Vec<Value> = sandbox.requests().iter().map(|request| request["reasoning_effort"].clone()).collect();
+    assert_eq!(efforts, [Value::Null, json!("high")]);
+}
+
+#[test]
+fn each_branch_repeats_its_own_requests_and_hears_once_what_has_changed() {
+    let sandbox = Sandbox::new("branches", |_, request| match last(request) {
+        "second" => calls(&[("bash", json!({ "command": "echo ran" }))]),
+        _ => text("Yes."),
+    });
+    sandbox.answer(&["-p", "first"]);
+    sandbox.answer(&["-c", "-p", "second"]);
+
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    sandbox.go_to(session.lines().position(|line| line.contains("second")).unwrap() - 1);
+    sandbox.answer(&["-c", "-p", "other"]);
+    sandbox.answer(&["-c", "-p", "more"]);
+    sandbox.go_to(session.lines().count() - 1);
+    sandbox.answer(&["-c", "-p", "third"]);
+
+    let requests = sandbox.requests();
+    let [_, second, worked, other, more, third] = &requests[..] else { panic!("{}", requests.len()) };
+    assert_eq!(messages(other)[..3], messages(second)[..3]);
+    assert!(last(other).starts_with("The user continued from an earlier point.") && last(other).ends_with("\n\nother"), "{}", last(other));
+    assert!(messages(more).starts_with(messages(other)));
+    // The other branch did no work, so nothing is new here.
+    assert!(messages(third).starts_with(messages(worked)));
+    assert_eq!((last(more), last(third)), ("more", "third"));
+}
+
+#[test]
+fn only_after_a_crash_the_model_hears_that_tasks_were_lost() {
+    let sandbox = Sandbox::new("crash", |_, request| match last(request) {
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Look" }))]),
+        "Look" => calls(&[("bash", json!({ "command": "touch looking; [ -e fast ] || exec sleep 5" }))]),
+        content if content.starts_with("Results of subagents") => text("Reported."),
+        _ => text("Yes."),
+    });
+    let is_told = |request: &Value| messages(request).iter().any(|message| message.to_string().contains("The session was opened again"));
+    let mut child = sandbox.command(&["-p", "Go"]).stdout(Stdio::null()).spawn().unwrap();
+    while !sandbox.path("work/looking").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    for _ in 0..2 {
+        sandbox.answer(&["-c", "-p", "Hello?"]);
+    }
+    let requests = sandbox.requests();
+    assert!(is_told(&requests[requests.len() - 2]));
+    assert_eq!(last(requests.last().unwrap()), "Hello?");
+
+    sandbox.write("work/fast", "");
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Reported.");
+    sandbox.answer(&["-c", "-p", "Hello?"]);
+    assert!(!is_told(sandbox.requests().last().unwrap()));
+}
+
+/// Refuses requests that do not fit the window, as a real server does.
+fn within(window: usize, request: &Value, reply: Reply) -> Reply {
+    let size = request["messages"].to_string().len() / 4 + request["max_tokens"].as_u64().unwrap_or(0) as usize;
+    if size > window { Reply::Error(400, "The prompt is longer than the context length of this model") } else { reply }
+}
+
+#[test]
+fn a_full_context_is_compacted_and_the_request_sent_again() {
+    let sandbox = Sandbox::new("compact", |number, request| {
+        let compacting = request["tool_choice"] == "none";
+        match number {
+            0 | 1 => text(&"A long answer. ".repeat(4000)),
+            _ if compacting => text("Summary of the work."),
+            _ if last(request) == "Third" && messages(request).len() > 5 => {
+                Reply::Error(400, "This model's maximum context length is 60000 tokens. However, you requested 70000 tokens.")
+            }
+            _ => text("Continued."),
+        }
+    });
+    sandbox.answer(&["-p", "First"]);
+    sandbox.answer(&["-c", "-p", "Second"]);
+    assert_eq!(sandbox.answer(&["-c", "-p", "Third"]), "Continued.");
+
+    let requests = sandbox.requests();
+    let (compaction, retried) = (&requests[3], &requests[4]);
+    let shared = messages(&requests[2]).len() - 1;
+    assert_eq!(messages(compaction)[..shared], messages(&requests[2])[..shared]);
+    assert!(messages(retried)[1..].iter().any(|message| message["content"].as_str().unwrap().contains("Summary of the work.")));
+    assert!(messages(retried).len() < messages(&requests[2]).len());
+    assert!(last(retried).ends_with("Third"));
+    // The refused request and the summary count too.
+    assert_eq!(sandbox.usage().len(), requests.len());
+}
+
+#[test]
+fn compaction_leaves_room_for_the_summary() {
+    let sandbox = Sandbox::new("room", |number, request| {
+        let reply = match number {
+            _ if request["tool_choice"] == "none" => match request["max_tokens"].as_u64() {
+                Some(limit) if limit < 1000 => Reply::Stream(vec![json!({ "content": "Cut" })], "length"),
+                _ => text("Summary of the work."),
+            },
+            0..3 => calls(&[("bash", json!({ "command": format!("yes 'some words' | head -c 45000 # {number}") }))]),
+            _ => text("Done."),
+        };
+        within(32_000, request, reply)
+    });
+    sandbox.configure("context_window = 32000, max_tokens = 8192");
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+}
+
+#[test]
+fn a_history_that_does_not_fit_is_shortened_for_the_summary() {
+    let sandbox = Sandbox::new("shorten", |_, request| {
+        let compacting = request["tool_choice"] == "none";
+        within(20_000, request, text(if compacting { "Summary of the log." } else { "Here." }))
+    });
+    // The server has less room than the config says.
+    sandbox.configure("context_window = 32000");
+    assert_eq!(sandbox.answer(&["-p", &"error at line; ".repeat(8000)]), "Here.");
+    assert_eq!(sandbox.answer(&["-c", "-p", "Hello?"]), "Here.");
+    assert!(messages(sandbox.requests().last().unwrap())[1]["content"].as_str().unwrap().contains("Summary of the log."));
+}
+
+#[test]
+fn a_failed_summary_is_not_asked_for_again_in_the_same_run() {
+    let sandbox = Sandbox::new("summary", |number, request| match number {
+        _ if request["tool_choice"] == "none" => Reply::Stream(vec![json!({ "content": "Cut" })], "length"),
+        0..6 => calls(&[("bash", json!({ "command": format!("yes 'some words' | head -c 30000 # {number}") }))]),
+        _ => text("Done."),
+    });
+    sandbox.configure("context_window = 32000");
+    let output = sandbox.sai(&["-p", "Go"]);
+    assert_eq!(output.stdout, b"Done.\n");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(error, "sai: Compaction failed. The summary was cut by the output limit.\n");
+}
