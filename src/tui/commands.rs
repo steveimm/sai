@@ -8,9 +8,9 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use crate::agent::Choice;
 use crate::agent::prompt;
 use crate::agent::subagent::Subagent;
+use crate::agent::{Choice, Summary};
 use crate::config::{Config, Mode, State};
 use crate::llm::message::Message;
 use crate::mcp;
@@ -49,7 +49,7 @@ enum Argument {
 }
 
 /// Name, description and argument.
-const COMMANDS: [(&str, &str, Argument); 17] = [
+const COMMANDS: [(&str, &str, Argument); 18] = [
     ("agents", "view subagents", Argument::None),
     ("bg", "view and stop background tasks", Argument::None),
     ("btw", "ask a side question, also while the agent works", Argument::Optional),
@@ -63,6 +63,7 @@ const COMMANDS: [(&str, &str, Argument); 17] = [
     ("permissions", "choose which tool calls need approval", Argument::Optional),
     ("pin", "keep a message in view", Argument::None),
     ("quit", "quit sai", Argument::None),
+    ("recap", "show a short summary of the session", Argument::None),
     ("resume", "continue another session", Argument::Optional),
     ("skills", "show skills", Argument::None),
     ("tree", "go back to a message or another branch", Argument::None),
@@ -152,12 +153,7 @@ impl App {
             "bg" => self.open_tasks(),
             "btw" => return Some(self.ask_aside(Prompt { text: argument.into(), images: images.to_vec() })),
             "cd" => return Some(self.change_dir(argument)),
-            "compact" => {
-                if self.agent.is_running() {
-                    self.notify("Compacts when the agent is done.");
-                }
-                self.agent.request_compaction(argument.into());
-            }
+            "compact" => self.summarize(Summary::Compaction { focus: argument.into() }, "Compacts when the agent is done."),
             "effort" if argument.is_empty() => return Some(self.open_effort()),
             "effort" => return Some(self.set_level(argument)),
             "help" => self.open_help(),
@@ -173,6 +169,7 @@ impl App {
             "permissions" => return Some(Mode::named(argument).map(|mode| self.set_mode(mode))),
             "pin" => self.open_pins(),
             "quit" => return Some(self.leave(Next::Quit)),
+            "recap" => self.summarize(Summary::Recap, "The recap comes when the agent is done."),
             "resume" if !argument.is_empty() => return Some(self.resume(argument)),
             "resume" => return Some(self.check_idle().map(|()| self.open_sessions(false))),
             "skills" => {
@@ -187,6 +184,13 @@ impl App {
             _ => return None,
         }
         Some(Ok(()))
+    }
+
+    fn summarize(&mut self, summary: Summary, notice: &str) {
+        if self.agent.is_running() {
+            self.notify(notice);
+        }
+        self.agent.request_summary(summary);
     }
 
     fn open_list(&mut self, kind: Kind, title: &'static str, list: List) {

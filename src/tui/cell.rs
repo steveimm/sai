@@ -350,7 +350,7 @@ fn counted(name: &str) -> Option<[&'static str; 3]> {
 }
 
 /// One line for a group of finished calls, such as "Read 2 files, ran 1 command".
-pub fn recap<'a>(cells: impl Iterator<Item = &'a Cell>, width: usize) -> Row {
+pub fn fold_row<'a>(cells: impl Iterator<Item = &'a Cell>, width: usize) -> Row {
     let mut kinds: Vec<([&str; 3], HashSet<String>)> = Vec::new();
     let mut failed = 0;
     for cell in cells {

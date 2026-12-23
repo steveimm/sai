@@ -67,7 +67,8 @@ struct Run {
     started: Instant,
     /// Tokens the agent had generated before.
     generated: u64,
-    compacting: bool,
+    /// What it does while it does not work on a message.
+    activity: Option<&'static str>,
     retry: Option<(u32, Instant, String)>,
 }
 
@@ -84,12 +85,8 @@ impl View {
             let left = until.saturating_duration_since(Instant::now()).as_secs();
             return Some(format!("Retry {attempt} in {left}s · {}", single_line(error)));
         }
-        let name = match () {
-            _ if run.compacting => "Compacting",
-            _ if self.transcript.is_thinking() => "Thinking",
-            _ => "Working",
-        };
-        Some(name.into())
+        let of_message = if self.transcript.is_thinking() { "Thinking" } else { "Working" };
+        Some(run.activity.unwrap_or(of_message).into())
     }
 }
 
@@ -602,7 +599,7 @@ impl App {
                 let side = self.panel.side.as_ref().filter(|_| !is_main).map(|side| &side.agent);
                 let agent = child.as_ref().map(|child| &child.agent).or(side).unwrap_or(&self.agent);
                 let generated = agent.generated.load(Ordering::Relaxed);
-                view.run = Some(Run { started: Instant::now(), generated, compacting: false, retry: None });
+                view.run = Some(Run { started: Instant::now(), generated, activity: None, retry: None });
                 view.transcript.discard_live();
             }
             Event::RunEnded { outcome } => {
@@ -634,9 +631,9 @@ impl App {
             }
             Event::ToolProgress { id, output } => view.transcript.set_output(&id, output),
             Event::ToolNote { id, note } => view.transcript.set_note(&id, note),
-            Event::Compacting(compacting) => {
+            Event::Activity(activity) => {
                 if let Some(run) = &mut view.run {
-                    run.compacting = compacting;
+                    run.activity = activity;
                 }
             }
             Event::Approval(approval) => {

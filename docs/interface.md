@@ -51,6 +51,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/cd <folder>` | Continue the session in another folder. |
 | `/usage` | Show what fills the context window, and the requests and tokens of this session by model. |
 | `/compact [focus]` | Summarize the conversation to free context. |
+| `/recap` | Show a short summary of the session. |
 | `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
 | `/btw [question]` | Ask a side question in the panel on the right, also while the agent works. |
 | `/pin` | Keep a message in view in the same panel. **x** in the same list removes it. |

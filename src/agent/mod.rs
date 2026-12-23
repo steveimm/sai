@@ -3,10 +3,12 @@ mod compact;
 pub mod events;
 mod permissions;
 pub mod prompt;
+mod recap;
 mod side;
 pub mod subagent;
 
 use std::collections::{HashSet, VecDeque};
+use std::mem::discriminant;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
@@ -111,7 +113,8 @@ pub enum Event {
     },
     /// A call or a command of the user has ended. Its entry follows when the conversation can take it.
     ToolFinished(ToolResult),
-    Compacting(bool),
+    /// What the run does while it does not work on a message, for the status line.
+    Activity(Option<&'static str>),
     Approval(Box<Approval>),
     /// Queue, context size, subagent list or another live value changed.
     Changed,
@@ -149,6 +152,14 @@ pub enum Delivery {
     FollowUp,
 }
 
+/// A summary that the user asked for. It is made between two runs.
+pub enum Summary {
+    /// Takes the place of older messages. The focus says what matters most.
+    Compaction { focus: String },
+    /// Only the user sees it.
+    Recap,
+}
+
 /// User messages that the agent has not received yet, and what may start the next run.
 #[derive(Default)]
 pub struct Queue {
@@ -158,7 +169,7 @@ pub struct Queue {
     force: bool,
     /// After an interruption, everything waits for the user's next message.
     pub hold: bool,
-    compact: Option<String>,
+    summaries: VecDeque<Summary>,
     /// Messages for the model that do not start a run.
     notes: Vec<Message>,
 }
@@ -438,7 +449,7 @@ impl Agent {
         // The agent takes messages under the same lock, so a message is either sent or still in the queue.
         let mut queue = self.queue();
         queue.hold = true;
-        queue.compact = None;
+        queue.summaries.clear();
         self.cancel();
     }
 
@@ -448,8 +459,12 @@ impl Agent {
         }
     }
 
-    pub fn request_compaction(&self, focus: String) {
-        self.queue().compact = Some(focus);
+    /// Makes a summary once nothing runs. The same kind is made once, however often the user asks until then.
+    pub fn request_summary(&self, summary: Summary) {
+        let mut queue = self.queue();
+        queue.summaries.retain(|other| discriminant(other) != discriminant(&summary));
+        queue.summaries.push_back(summary);
+        drop(queue);
         self.wake.notify_one();
     }
 
@@ -496,13 +511,19 @@ impl Agent {
         let mut background = self.background.subscribe();
         while !self.closed.load(Ordering::Relaxed) {
             self.push_notes();
-            if let Some(focus) = self.take_compaction() {
+            if let Some(summary) = self.take_summary() {
                 let cancel = self.begin();
-                match self.compact(Some(&focus), &cancel).await {
-                    Ok(true) => {}
-                    Ok(false) => self.emit(Event::Warning("There is nothing to compact yet.".into())),
-                    Err(_) if cancel.is_cancelled() => {}
-                    Err(error) => self.emit(Event::Warning(error)),
+                let result = match summary {
+                    Summary::Compaction { focus } => match self.compact(Some(&focus), &cancel).await {
+                        Ok(false) => Err("There is nothing to compact yet.".into()),
+                        result => result.map(drop),
+                    },
+                    Summary::Recap => self.recap(&cancel).await,
+                };
+                if let Err(error) = result
+                    && !cancel.is_cancelled()
+                {
+                    self.emit(Event::Warning(error));
                 }
                 self.end();
                 self.emit(Event::RunEnded { outcome: Outcome::Done });
@@ -584,8 +605,10 @@ impl Agent {
         }
     }
 
-    fn take_compaction(&self) -> Option<String> {
-        self.queue().compact.take()
+    /// The next summary to make. A message that is to be sent now goes first.
+    fn take_summary(&self) -> Option<Summary> {
+        let mut queue = self.queue();
+        if queue.force { None } else { queue.summaries.pop_front() }
     }
 
     fn has_work(&self) -> bool {
@@ -638,11 +661,9 @@ impl Agent {
             let Some(main) = main.upgrade() else { return Outcome::Interrupted };
             return self.answer_aside(&main, cancel).await;
         }
-        if self.choice().is_none()
-            && let Err(error) = self.find_choice(cancel).await
-        {
+        if let Err(error) = self.find_choice(cancel).await {
             self.push_all(self.take_inputs(Moment::Start, cancel));
-            return self.fail(format!("{error:#}"));
+            return if cancel.is_cancelled() { Outcome::Interrupted } else { self.fail(error) };
         }
         let mut moment = Moment::Start;
         let mut recovered = false;
@@ -736,16 +757,21 @@ impl Agent {
         }
     }
 
-    /// Asks the servers for their models again, because one may have started since sai did.
-    pub async fn find_choice(&self, cancel: &CancellationToken) -> anyhow::Result<()> {
-        let failed = cancel.run_until_cancelled(start::discover_models(&self.shared)).await;
+    /// The chosen model. Without one, asks the servers for their models again, because one may have started since sai did.
+    pub async fn find_choice(&self, cancel: &CancellationToken) -> Result<Choice, String> {
+        if let Some(choice) = self.choice() {
+            return Ok(choice);
+        }
+        let failed = cancel.run_until_cancelled(start::discover_models(&self.shared)).await.ok_or("Interrupted.")?;
         // The user may have chosen one in the meantime.
-        let Some(failed) = failed.filter(|_| self.choice().is_none()) else { return Ok(()) };
+        if let Some(choice) = self.choice() {
+            return Ok(choice);
+        }
         let found = start::choose(&self.shared, &self.session());
-        let Some((choice, warning)) = found else { return Err(start::no_model(&self.shared, &failed)) };
-        self.set_choice(choice);
+        let (choice, warning) = found.ok_or_else(|| start::no_model(&self.shared, &failed).to_string())?;
+        self.set_choice(choice.clone());
         warning.into_iter().for_each(|text| self.emit(Event::Warning(text)));
-        Ok(())
+        Ok(choice)
     }
 
     fn fills_window(&self, message: &Assistant) -> bool {
@@ -800,18 +826,20 @@ impl Agent {
         inputs
     }
 
+    /// The messages of the next request.
+    fn conversation(&self, model: &Model) -> Vec<Value> {
+        let system = self.system();
+        let session = self.session();
+        to_wire(&system, session.context().iter().map(|(_, message)| message.as_ref()), model)
+    }
+
     async fn request(&self, choice: &Choice, cancel: &CancellationToken) -> Result<Assistant, Failure> {
         self.shared.mcp.ready(cancel).await;
-        let system = self.system();
-        let messages = {
-            let session = self.session();
-            to_wire(&system, session.context().iter().map(|(_, message)| message.as_ref()), &choice.model)
-        };
         let tools = tools::definitions(self);
         let request = Request {
             model: &choice.model,
             level: &choice.level,
-            messages,
+            messages: self.conversation(&choice.model),
             tools: &tools,
             response_format: None,
             allow_tools: true,
@@ -975,14 +1003,10 @@ fn join_messages(messages: impl Iterator<Item = Vec<Part>>) -> Vec<Part> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_command_that_leaving_stops_is_in_the_session() {
-        let folder = std::env::temp_dir().join(format!("sai-test-{}-leaving", std::process::id()));
-        let events = Events::default();
-        let shared = Shared {
+impl Shared {
+    /// Without a config and servers.
+    fn in_memory() -> Arc<Self> {
+        Arc::new(Self {
             config: Config::default(),
             state: RwLock::default(),
             models: RwLock::default(),
@@ -991,11 +1015,23 @@ mod tests {
             mcp: Mcp::default(),
             web: Web::default(),
             files: Default::default(),
-            events: events.clone(),
+            events: Events::default(),
             interactive: true,
-        };
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_command_that_leaving_stops_is_in_the_session() {
+        let folder = std::env::temp_dir().join(format!("sai-test-{}-leaving", std::process::id()));
+        let shared = Shared::in_memory();
+        let events = shared.events.clone();
         // The session of a subagent, because it can be in any folder.
-        let agent = Agent::new(Arc::new(shared), Session::child(&std::env::temp_dir(), &folder, "Test"), String::new(), None, Role::Main);
+        let agent = Agent::new(shared, Session::child(&std::env::temp_dir(), &folder, "Test"), String::new(), None, Role::Main);
         let driver = tokio::spawn(agent.clone().drive());
         agent.shell("echo part; sleep 20".into(), "a".into(), CancellationToken::new());
         while !matches!(events.recv().await, (_, Event::ToolProgress { .. })) {}

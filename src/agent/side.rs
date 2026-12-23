@@ -41,12 +41,11 @@ impl Agent {
 
     async fn ask_model(&self, main: &Agent, cancel: &CancellationToken) -> Outcome {
         self.push_all(self.take_inputs(Moment::Start, cancel));
-        if main.choice().is_none()
-            && let Err(error) = main.find_choice(cancel).await
-        {
-            return self.fail(format!("{error:#}"));
-        }
-        let Some(choice) = main.choice().filter(|_| !cancel.is_cancelled()) else { return Outcome::Interrupted };
+        let choice = match main.find_choice(cancel).await {
+            _ if cancel.is_cancelled() => return Outcome::Interrupted,
+            Ok(choice) => choice,
+            Err(error) => return self.fail(error),
+        };
 
         self.shared.mcp.ready(cancel).await;
         let (used, window) = main.context();

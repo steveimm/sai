@@ -20,7 +20,7 @@ const SHORT_TEXTS: [usize; 3] = [16_000, 4_000, 1_000];
 impl Agent {
     /// Replaces older messages by a summary. Returns false when there is nothing to replace.
     pub async fn compact(&self, focus: Option<&str>, cancel: &CancellationToken) -> Result<bool, String> {
-        let Some(choice) = self.choice() else { return Err("Choose a model first.".into()) };
+        let choice = self.find_choice(cancel).await?;
         let (tokens_before, window) = self.context();
         let system = self.system();
         // The request repeats the start of the last one, so the server can reuse its prompt cache.
@@ -45,7 +45,7 @@ impl Agent {
         let mut size = fixed + old_tokens;
         let mut room = window - self.shared.config.compaction.reserve(window);
 
-        self.emit(Event::Compacting(true));
+        self.emit(Event::Activity(Some("Compacting")));
         let mut attempt = 1;
         let reply = loop {
             if size > room {
@@ -71,13 +71,9 @@ impl Agent {
                 reply => break reply,
             }
         };
-        self.emit(Event::Compacting(false));
+        self.emit(Event::Activity(None));
 
-        let message = reply.map_err(|failure| format!("Compaction failed. {}", failure.message()))?;
-        let summary = message.text.trim();
-        if summary.is_empty() || message.stop == Stop::Length || !message.tool_calls.is_empty() {
-            return Err("Compaction failed. The model gave no complete summary.".into());
-        }
+        let summary = reply.map_err(|failure| format!("Compaction failed. {}", failure.message()))?;
         let first_kept = first_kept.unwrap_or_else(|| self.session().entries().len());
         let summary = format!("{summary}{}", self.appendix());
         self.push(Entry::Compaction { summary, first_kept, tokens_before });
@@ -86,15 +82,24 @@ impl Agent {
         Ok(true)
     }
 
-    async fn summarize(&self, request: Request<'_>, cancel: &CancellationToken) -> Result<crate::llm::message::Assistant, Failure> {
-        self.complete(request, cancel, |delta| match delta {
+    /// Sends a request for a summary and returns its text, which is never empty or cut.
+    pub async fn summarize(&self, request: Request<'_>, cancel: &CancellationToken) -> Result<String, Failure> {
+        let on = |delta: Delta| match delta {
             Delta::Text(text) | Delta::Reasoning(text) => {
                 self.generated.fetch_add(tokens(text.len()), Ordering::Relaxed);
             }
             Delta::Retry { attempt, delay, error } => self.emit(Event::Retry { attempt, delay, error: error.into() }),
             Delta::Tool { .. } | Delta::Usage(_) => {}
-        })
-        .await
+        };
+        let message = self.complete(request, cancel, on).await?;
+        let text = message.text.trim();
+        let problem = match () {
+            _ if message.stop == Stop::Length => "The summary was cut by the output limit.",
+            _ if !message.tool_calls.is_empty() => "The model called a tool instead of answering.",
+            _ if text.is_empty() => "The model returned an empty response.",
+            _ => return Ok(text.into()),
+        };
+        Err(Failure::Fatal { status: None, message: problem.into() })
     }
 
     /// What a summary may leave out: the IDs of background work, which the agent needs to manage it, and the path of the transcript.
