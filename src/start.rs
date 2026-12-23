@@ -31,6 +31,7 @@ pub fn shared(interactive: bool) -> Result<(Arc<Shared>, Events, Option<String>)
         state: RwLock::new(state),
         without_schema: Mutex::default(),
         web: Web::default(),
+        files: Mutex::default(),
         events,
         interactive,
     };
