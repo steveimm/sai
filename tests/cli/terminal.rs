@@ -94,3 +94,14 @@ fn text_typed_during_the_start_is_in_the_input_box() {
     assert_eq!(last(&sandbox.requests()[0]), "early and late");
     assert_eq!(terminal.close(), Some(129));
 }
+
+#[test]
+fn a_draft_is_kept_when_the_terminal_closes_while_a_dialog_is_open() {
+    let sandbox = Sandbox::new("closed", |_, _| text("Hello."));
+    let mut terminal = Terminal::start(sandbox.command(&[]), "unfinished");
+    terminal.read_until("unfinished");
+    terminal.write("\x0c");
+    terminal.read_until("Model");
+    assert_eq!(terminal.close(), Some(129));
+    assert!(std::fs::read_to_string(sandbox.path("home/history.jsonl")).unwrap().contains("unfinished"));
+}

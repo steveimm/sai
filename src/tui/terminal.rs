@@ -1,4 +1,5 @@
 use std::io::{self, BufWriter, Read, Stdout, Write};
+use std::mem::ManuallyDrop;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -39,7 +40,8 @@ fn blank() -> io::Result<Inner> {
 
 /// The full-screen terminal. The shell's screen comes back when it is dropped, also after a panic.
 pub struct Terminal {
-    inner: Inner,
+    /// Not dropped at the end, because ratatui then shows the cursor and panics when the terminal is gone.
+    inner: ManuallyDrop<Inner>,
     title: String,
 }
 
@@ -105,7 +107,7 @@ impl Terminal {
         let input = ask_for_color();
         Theme::new(parse_color(&input), truecolor).install();
         enter()?;
-        Ok((Self { inner: blank()?, title: String::new() }, typed(&input)))
+        Ok((Self { inner: ManuallyDrop::new(blank()?), title: String::new() }, typed(&input)))
     }
 
     /// Draws one frame. The terminal shows it at once, so no half-drawn state is visible.
@@ -128,7 +130,7 @@ impl Terminal {
         restore();
         let result = work();
         enter()?;
-        self.inner = blank()?;
+        *self.inner = blank()?;
         self.show_title()?;
         Ok(result)
     }
