@@ -123,12 +123,12 @@ impl Tool {
     }
 
     fn rows(&self, width: usize, expanded: bool) -> Vec<Row> {
-        let mut rows = self.header(width, expanded);
+        let mut rows: Vec<Row> = self.header(width, expanded).into_iter().map(Row::toggling).collect();
         let mut body = self.body(width.saturating_sub(2).max(1), expanded);
         let status = self.status();
         let closed = !status.spans.is_empty();
         if closed {
-            body.push(Row::new(truncate(&status, width.saturating_sub(2))));
+            body.push(Row::new(truncate(&status, width.saturating_sub(2))).toggling());
         }
         let last = body.len().saturating_sub(1);
         rows.extend(body.into_iter().enumerate().map(|(index, row)| {
@@ -287,7 +287,7 @@ pub fn summary(name: &str, arguments: &str, expanded: bool) -> String {
 fn more(indent: &str, what: &str) -> Row {
     let mut spans = vec![Span::styled(format!("{indent}… {what} · "), dim())];
     spans.extend(hint("ctrl+o", "expand"));
-    Row::decoration(spans)
+    Row::decoration(spans).toggling()
 }
 
 fn text_rows(line: &str, width: usize, style: Style) -> Vec<Row> {
@@ -349,23 +349,13 @@ impl Cell {
         matches!(self, Self::Tool(tool) if tool.is_running())
     }
 
-    /// Whether ctrl+o or a click shows more of this cell.
-    pub fn is_expandable(&self) -> bool {
-        match self {
-            Self::Thinking { live, .. } => !live,
-            Self::Tool(_) => true,
-            Self::Event { details, .. } => !details.is_empty(),
-            _ => false,
-        }
-    }
-
     pub fn rows(&mut self, width: usize, expanded: bool) -> Vec<Row> {
         let inner = width.saturating_sub(2).max(1);
         match self {
             Self::Prompt(text) => prompt_rows(text, width),
             Self::Thinking { text, live } => {
                 let label = if *live { "Thinking".into() } else { format!("Thought · {} tokens", format_tokens(tokens(text.len()))) };
-                let mut rows = vec![Row::new(Span::styled(label, dim()))];
+                let mut rows = vec![Row { toggles: !*live, ..Row::new(Span::styled(label, dim())) }];
                 let text = plain(text);
                 if *live {
                     let mut tail = tail_rows(&text, inner, THINKING_ROWS, dim());
@@ -386,6 +376,7 @@ impl Cell {
             Self::Tool(tool) => tool.rows(width, expanded),
             Self::Event { icon, title, details } => {
                 let mut rows = wrap(title, width, &[icon.span(), Span::raw(" ")], &[Span::raw("  ")]);
+                rows.iter_mut().for_each(|row| row.toggles = !details.is_empty());
                 if expanded && !details.is_empty() {
                     rows.extend(markdown::render(details, inner).into_iter().map(|row| row.prefixed(Span::styled("│ ", dim()))));
                 }

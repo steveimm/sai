@@ -22,11 +22,13 @@ pub struct Row {
     pub join: Join,
     /// Columns of decoration at the start, such as gutters, that are not part of the text.
     pub gutter: usize,
+    /// Whether a click here shows or hides the details of the cell.
+    pub toggles: bool,
 }
 
 impl Row {
     pub fn new(line: impl Into<Line<'static>>) -> Self {
-        Self { line: line.into(), join: Join::Newline, gutter: 0 }
+        Self { line: line.into(), join: Join::Newline, gutter: 0, toggles: false }
     }
 
     /// A row that is never copied.
@@ -42,6 +44,11 @@ impl Row {
     pub fn prefixed(mut self, prefix: Span<'static>) -> Self {
         self.gutter += prefix.width();
         self.line.spans.insert(0, prefix);
+        self
+    }
+
+    pub fn toggling(mut self) -> Self {
+        self.toggles = true;
         self
     }
 }
@@ -90,7 +97,7 @@ pub fn wrap(line: &Line<'_>, width: usize, first: &[Span<'static>], rest: &[Span
         let (end, next, next_join) = break_at(&glyphs, start, room);
         let mut spans = prefix.to_vec();
         spans.extend(collect(&glyphs[start..end]));
-        rows.push(Row { line: Line::from(spans), join, gutter });
+        rows.push(Row { join, gutter, ..Row::new(spans) });
         if next >= glyphs.len() {
             return rows;
         }
