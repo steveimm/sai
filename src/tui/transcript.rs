@@ -921,11 +921,12 @@ fn code_block(output: &str) -> String {
 
 fn update_cell(update: &Update) -> Cell {
     let failed = update.error.is_some() || (update.kind == "process" && update.exit_code != Some(0));
+    let error = update.error.as_ref().map(|error| format!("{error}\n\n")).unwrap_or_default();
     let text = update.label.as_deref().or(update.command.as_deref()).or(update.instruction.as_deref()).unwrap_or_default();
     Cell::Event {
         icon: if failed { Icon::Failed } else { Icon::Done },
         title: event_title(format!("{} {}", update.id, update.event.replace('_', " ")), text),
-        details: code_block(&update.output),
+        details: code_block(&(error + &update.output)),
     }
 }
 
@@ -965,6 +966,18 @@ mod tests {
         assert_eq!(draw(&mut pinned, 5)[0], "  line 0");
         pinned.scroll(3);
         assert_eq!(draw(&mut pinned, 5)[0], "  line 3");
+    }
+
+    #[test]
+    fn a_background_command_that_failed_says_why() {
+        let update = json!({
+            "id": "process-1", "kind": "process", "event": "failed", "command": "make", "cwd": "/",
+            "error": "Timed out after 1 second.", "output": "part", "output_truncated": false,
+        });
+        let mut transcript = Transcript::of_cell(update_cell(&serde_json::from_value(update).unwrap()));
+        transcript.toggle_details();
+        let shown = draw(&mut transcript, 9).join("\n");
+        assert!(shown.contains("Timed out after 1 second.") && shown.contains("part"), "{shown}");
     }
 
     #[test]
