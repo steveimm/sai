@@ -23,7 +23,7 @@ use anyhow::{Context, Result, bail};
 use crate::config::Mode;
 
 const HELP: &str = "\
-sai, a lean coding agent for any OpenAI-compatible endpoint
+sai, a lean coding agent for the terminal
 
 Usage: sai [options] [prompt]
        sai update             install the latest version
@@ -31,7 +31,7 @@ Usage: sai [options] [prompt]
   -c, --continue         continue the latest session of this folder
   -r, --resume [session] choose a session to continue, or give its ID or name
   -m, --model <name>     use this model, as provider/model or only its ID or name
-  -p, --print <prompt>   print the answer without opening the interface
+  -p, --print            print the answer without opening the interface
   --permissions <mode>   use this mode for one run: yolo, manual or auto
   -h, --help             show this help
   -V, --version          show the version
