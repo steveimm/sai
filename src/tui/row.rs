@@ -1,5 +1,3 @@
-use std::ops::Range;
-
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -34,15 +32,13 @@ pub struct Row {
     pub join: Join,
     /// Columns of decoration at the start, such as gutters, that are not part of the text.
     pub gutter: usize,
-    /// The columns of the text in each cell of a table, and how it connects to the row above.
-    pub cells: Vec<(Range<usize>, Join)>,
     /// Whether a click here shows or hides the details of the cell.
     pub toggles: bool,
 }
 
 impl Row {
     pub fn new(line: impl Into<Line<'static>>) -> Self {
-        Self { line: line.into(), join: Join::Newline, gutter: 0, cells: Vec::new(), toggles: false }
+        Self { line: line.into(), join: Join::Newline, gutter: 0, toggles: false }
     }
 
     /// A row that is never copied.
@@ -56,18 +52,9 @@ impl Row {
 
     /// Puts decoration in front of the row.
     pub fn prefixed(mut self, prefix: Span<'static>) -> Self {
-        let width = prefix.width();
-        self.gutter += width;
-        for (columns, _) in &mut self.cells {
-            *columns = columns.start + width..columns.end + width;
-        }
+        self.gutter += prefix.width();
         self.line.spans.insert(0, prefix);
         self
-    }
-
-    /// The columns of the text, or only of that in one cell of a table, and how it connects to the row above.
-    pub fn text(&self, cell: Option<usize>) -> (Range<usize>, Join) {
-        cell.and_then(|index| self.cells.get(index)).cloned().unwrap_or((self.gutter..usize::MAX, self.join))
     }
 
     pub fn toggling(mut self) -> Self {

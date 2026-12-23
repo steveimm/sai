@@ -1,7 +1,7 @@
 use pulldown_cmark::Alignment;
 use ratatui::text::{Line, Span};
 
-use crate::tui::row::{Join, Row, width, wrap};
+use crate::tui::row::{Row, width, wrap};
 use crate::tui::theme::dim;
 
 const GAP: usize = 2;
@@ -73,31 +73,27 @@ impl Table {
         let height = wrapped.iter().map(Vec::len).max().unwrap_or(0);
         let row = |index: usize| {
             let mut spans = Vec::new();
-            let mut texts = Vec::new();
-            let mut start = 0;
             // Spaces are only added in front of text, so rows have none at the end.
             let mut pending = 0;
             for (column, &width) in widths.iter().enumerate() {
-                let part = wrapped.get(column).and_then(|rows| rows.get(index));
-                let used = part.map_or(0, |part| part.line.width());
+                let line = wrapped.get(column).and_then(|rows| rows.get(index)).map(|row| &row.line);
+                let used = line.map_or(0, Line::width);
                 let free = width - used;
                 let left = match self.alignments.get(column) {
                     Some(Alignment::Right) => free,
                     Some(Alignment::Center) => free / 2,
                     _ => 0,
                 };
-                texts.push((start + left..start + left + used, part.map_or(Join::Newline, |part| part.join)));
-                start += width + GAP;
                 pending += left;
-                if let Some(part) = part.filter(|_| used > 0) {
+                if let Some(line) = line.filter(|_| used > 0) {
                     spans.push(Span::raw(" ".repeat(pending)));
-                    spans.extend(part.line.spans.iter().cloned());
+                    spans.extend(line.spans.iter().cloned());
                     pending = 0;
                 }
                 pending += free - left + GAP;
             }
             spans.retain(|span| !span.content.is_empty());
-            Row { cells: texts, ..Row::new(spans) }
+            Row::new(spans)
         };
         (0..height).map(row).collect()
     }
