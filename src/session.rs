@@ -124,6 +124,8 @@ pub struct Session {
     file: Option<File>,
     /// How many entries the file holds. Entries that could not be written are written with the next one.
     saved: usize,
+    /// Whether meta.json still has to be written.
+    is_meta_old: bool,
 }
 
 /// Kept next to the session file, so listing sessions does not read their content.
@@ -183,7 +185,7 @@ impl Session {
 
     fn create(id: String, cwd: &Path, path: PathBuf, created: DateTime<Local>, title: Option<String>) -> Self {
         let header = Entry::Session { version: VERSION, id: id.clone(), cwd: cwd.into(), created, title };
-        Self { id, cwd: cwd.into(), path, entries: vec![header], file: None, saved: 0 }
+        Self { id, cwd: cwd.into(), path, entries: vec![header], file: None, saved: 0, is_meta_old: true }
     }
 
     /// Reads a session without the intent to continue it.
@@ -205,7 +207,15 @@ impl Session {
             Entry::Cwd { cwd } => Some(cwd),
             _ => None,
         });
-        Ok(Self { id: id.clone(), cwd: last_cwd.unwrap_or(cwd).clone(), path: path.into(), saved: entries.len(), entries, file: None })
+        Ok(Self {
+            id: id.clone(),
+            cwd: last_cwd.unwrap_or(cwd).clone(),
+            path: path.into(),
+            saved: entries.len(),
+            entries,
+            file: None,
+            is_meta_old: false,
+        })
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -254,19 +264,20 @@ impl Session {
     pub fn push(&mut self, entry: Entry) -> Result<usize> {
         self.entries.push(entry);
         let index = self.entries.len() - 1;
-        let is_first = self.file.is_none();
-        if is_first && matches!(self.entries[index], Entry::Message { .. }) {
-            self.file = Some(self.create_file()?);
-        }
-        self.write_entries()?;
-        let changes_meta = match &self.entries[index] {
+        self.is_meta_old |= match &self.entries[index] {
             // The first prompt is the title, and a session can start with something else.
             Entry::Message { message: Message::User { .. } } => self.prompts().len() == 1,
             Entry::Cwd { .. } | Entry::Name { .. } => true,
             _ => false,
         };
-        if self.is_saved() && (is_first || changes_meta) {
+
+        if self.file.is_none() && matches!(self.entries[index], Entry::Message { .. }) {
+            self.file = Some(self.create_file()?);
+        }
+        self.write_entries()?;
+        if self.is_saved() && self.is_meta_old {
             self.write_meta()?;
+            self.is_meta_old = false;
         }
         Ok(index)
     }
@@ -696,6 +707,30 @@ mod tests {
 
         fs::write(folder.join(META), r#"{"id":"ab12","cwd":"/","title":"a"}"#).unwrap();
         assert_eq!(listed(), expected("", "/"));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_a_full_disk_kept_out_of_the_list_gets_there_with_the_next_entry() {
+        let folder = std::env::temp_dir().join(format!("sai-full-{}", std::process::id()));
+        let mut session = Session::create("ab12".into(), Path::new("/"), folder.join(FILE), Local::now(), None);
+        let listed = || info(&folder).map(|info| (info.title, info.name));
+
+        // It is in the way of the new meta.json.
+        let blocked = folder.join(format!("{META}.tmp"));
+        fs::create_dir_all(&blocked).unwrap();
+        session.push(prompt("a")).unwrap_err();
+        fs::remove_dir(&blocked).unwrap();
+        assert_eq!(listed(), None);
+        session.push(answer("b")).unwrap();
+        assert_eq!(listed(), Some(("a".into(), None)));
+
+        let read_only = File::open(&session.path).unwrap();
+        let file = session.file.replace(read_only);
+        session.push(Entry::Name { name: "late".into() }).unwrap_err();
+        session.file = file;
+        session.push(answer("c")).unwrap();
+        assert_eq!(listed(), Some(("a".into(), Some("late".into()))));
         fs::remove_dir_all(folder).unwrap();
     }
 
