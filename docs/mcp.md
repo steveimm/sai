@@ -70,7 +70,8 @@ When two files define a server with the same name, the first one is used.
 So `"github": { "disabled": true }` in a project turns off your own server there.
 
 The servers belong to the folder of the session.
-After `/cd`, `/resume` or a change of a file, servers with the same entry in the same file keep running, others stop and new ones start.
+After `/cd` and `/resume`, and when `/mcp` reads the files again, servers with the same entry in the same file keep running in the folder in which they started.
+The others stop and new ones start.
 
 ## Tools
 
