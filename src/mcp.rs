@@ -156,7 +156,8 @@ impl Mcp {
 
     pub fn servers(&self) -> Vec<ServerInfo> {
         let info = |server: &Arc<Server>| {
-            let (name, status, tools) = (server.name.clone(), server.status.lock().unwrap().clone(), server.tools());
+            let (name, status) = (server.name.clone(), server.status.lock().unwrap().clone());
+            let tools = server.tools();
             let is_missing = |name: &&String| status == Status::Connected && tools.iter().all(|tool| tool.name != **name);
             ServerInfo { missing: server.config.tools.iter().filter(is_missing).cloned().collect(), name, status, tools }
         };
@@ -194,9 +195,10 @@ impl Server {
         let result = tokio::time::timeout(CONNECT_TIMEOUT, attempt).await.unwrap_or_else(|_| Err(anyhow!("It did not answer in time.")));
         match result {
             Ok((connection, tools)) => {
-                let mut current = self.tools.lock().unwrap();
-                if current.is_empty() {
-                    *current = self.describe(tools);
+                // No lock is held while the list is built or another lock is taken, because the interface reads both for every frame.
+                if self.tools().is_empty() {
+                    let described = self.describe(tools);
+                    *self.tools.lock().unwrap() = described;
                 }
                 *self.status.lock().unwrap() = Status::Connected;
                 *slot = Some(connection.clone());
