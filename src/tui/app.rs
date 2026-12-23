@@ -40,6 +40,8 @@ const FRAME: Duration = Duration::from_millis(16);
 const ANIMATION: Duration = Duration::from_millis(100);
 const NOTICE: Duration = Duration::from_secs(4);
 const QUIT: Duration = Duration::from_secs(2);
+/// Without input for this long, the user may be elsewhere.
+const AWAY: Duration = Duration::from_secs(20);
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const WHEEL_ROWS: isize = 3;
 const QUEUE_ROWS: usize = 3;
@@ -134,7 +136,9 @@ pub struct App {
     started: Instant,
     notice: Option<(Line<'static>, Instant)>,
     quit_pressed: Option<Instant>,
-    terminal_focused: bool,
+    /// Not known until the focus changes. Some terminals never report it.
+    terminal_focused: Option<bool>,
+    last_input: Instant,
     dragging: Option<(u16, u16)>,
     drag_on_pin: bool,
     pin_close: Rect,
@@ -299,7 +303,8 @@ impl App {
             started: Instant::now(),
             notice: None,
             quit_pressed: None,
-            terminal_focused: true,
+            terminal_focused: None,
+            last_input: Instant::now(),
             dragging: None,
             drag_on_pin: false,
             pin_close: Rect::default(),
@@ -538,22 +543,26 @@ impl App {
         true
     }
 
-    /// Tells the user through the terminal when its window is not in front.
+    /// Tells the user through the terminal when its window is not in front. Terminals without notifications ring the bell.
     fn alert(&mut self, text: &str) {
-        if !self.terminal_focused {
-            self.requests.push(Request::Write(format!("\x1b]9;sai: {text}\x07")));
+        let is_present = self.terminal_focused.unwrap_or_else(|| self.last_input.elapsed() < AWAY);
+        if !is_present {
+            self.requests.push(Request::Write(format!("\x1b]9;sai: {text}\x07\x07")));
         }
     }
 
     // Input.
 
     fn input(&mut self, event: Input) {
+        if matches!(event, Input::Key(_) | Input::Paste(_) | Input::Mouse(_)) {
+            self.last_input = Instant::now();
+        }
         match event {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
             Input::Paste(text) => self.paste(&text),
             Input::Mouse(mouse) => self.mouse(mouse),
-            Input::FocusGained => self.terminal_focused = true,
-            Input::FocusLost => self.terminal_focused = false,
+            Input::FocusGained => self.terminal_focused = Some(true),
+            Input::FocusLost => self.terminal_focused = Some(false),
             _ => {}
         }
     }
