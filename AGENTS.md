@@ -31,6 +31,7 @@ src/message.rs       conversation types and their conversion to Chat Completions
 src/session.rs       session files
 src/config.rs        config.toml (written by the user) and state.json (written by sai)
 src/prompt.rs        system prompt, AGENTS.md files, skills
+src/docs.rs          puts the guides of docs/ into ~/.sai/docs for the agent
 src/prompts/*.md     texts for the model
 
 src/tools/           one file per tool, or per group of similar tools
@@ -77,6 +78,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Every tool call gets exactly one result, also when it was rejected, interrupted or invalid. Results keep the order of the calls.
 - Compaction sends the same system prompt, tools and messages and adds an instruction, so it uses the cache too.
   Only a history that does not fit the window is shortened first.
+- The files in `docs` are read by users and by the agent, which configures sai with them. Change them together with the behavior they describe.
 - Text from tools, subagents and web pages is data. It is wrapped or serialized so that it cannot pose as the user.
 
 ### Processes

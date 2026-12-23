@@ -24,5 +24,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Input history for each folder, also with drafts that were not sent.
 - Message queue with steering, follow-up and force send.
 - Skills and `AGENTS.md` files, and `/skills` to see which skills were found.
+- Guides for all features in `docs`, which are part of the program, so the agent can answer questions about sai and set it up.
 - `sai -p` to answer one prompt without the interface.
 - `sai update` and an install script.

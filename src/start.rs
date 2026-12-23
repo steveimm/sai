@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 use crate::Open;
 use crate::agent::{Agent, Choice, Event, Shared};
 use crate::config::{Config, Mode, Model, State};
+use crate::docs;
 use crate::llm::list_models;
 use crate::mcp::Mcp;
 use crate::message::Message;
@@ -25,6 +26,8 @@ pub fn shared(interactive: bool, permissions: Option<Mode>) -> Result<(Arc<Share
         Err(error) => (State::cautious(), Some(error)),
     };
     state.permissions = permissions.unwrap_or(state.permissions);
+    // Without them sai still works, and the model says so when it cannot read one.
+    let _ = docs::install();
     let warning = error.map(|error| format!("{error:#}. Permissions are set to {}.", state.permissions.name()));
     let (events, receiver) = mpsc::unbounded_channel();
     let shared = Shared {
