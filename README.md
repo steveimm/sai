@@ -5,7 +5,7 @@ It works with any OpenAI-compatible endpoint, such as vLLM, SGLang, llama.cpp, L
 
 - One binary, no runtime. The first frame is on screen in about 20 ms.
 - Past reasoning is sent back in the field it arrived in, and requests only grow at the end, so prefix caches stay valid.
-- Subagents, background tasks, MCP servers, web search, permissions and compaction are built in.
+- Subagents, background tasks, side questions, MCP servers, web search, permissions and compaction are built in.
 - One look and one set of defaults. There are no themes and no plugins.
 
 ## Install
