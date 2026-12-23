@@ -178,8 +178,8 @@ impl Matcher {
             return Vec::new();
         }
         // The loose form loses these. They can be the indentation of the next line.
-        let is_space = |c: char| c.is_whitespace() && c != '\n';
-        let spaces = if self.loose { &old[old.trim_end_matches(is_space).len()..] } else { "" };
+        let is_space = |c: char| self.loose && c.is_whitespace() && c != '\n';
+        let spaces: String = old[old.trim_end_matches(is_space).len()..].chars().map(plain_character).collect();
 
         let mut found = Vec::new();
         let mut from = 0;
@@ -187,7 +187,7 @@ impl Matcher {
             let start = from + index;
             let end = start + text.len();
             let rest = &self.text[end..];
-            if rest.starts_with(spaces) {
+            if rest.starts_with(&spaces) {
                 found.push(self.offsets[start]..self.offsets[end + spaces.len()]);
             } else if rest.is_empty() || rest.starts_with('\n') {
                 found.push(self.offsets[start]..self.offsets[end]);
@@ -233,6 +233,8 @@ mod tests {
     fn spaces_at_the_end_of_old_text_are_in_the_file_or_its_line_ends() {
         let say = "    say(\u{201c}hi\u{201d});\n    done();\n";
         assert_eq!(apply(say, &[edit("say(\"hi\");\n    ", "bye();\n    ")], "f").unwrap(), "    bye();\n    done();\n");
+        let say = "\u{201c}hi\u{201d}\n\u{3000}\u{3000}done\n";
+        assert_eq!(apply(say, &[edit("\"hi\"\n\u{3000}\u{3000}", "bye\n\u{3000}\u{3000}")], "f").unwrap(), "bye\n\u{3000}\u{3000}done\n");
         assert_eq!(apply("a();\nb();", &[edit("a(); ", "c();")], "f").unwrap(), "c();\nb();");
         assert!(apply("x = 10\n", &[edit("x = 1 ", "x = 2 ")], "f").is_err());
     }
