@@ -9,7 +9,7 @@ Where sai keeps its files, how `config.toml` works, and how to check a change.
 | `~/.sai/config.toml` | Your config. sai never changes it by itself. |
 | `~/.sai/AGENTS.md` | Your instructions for every project, see [skills.md](skills.md). |
 | `~/.sai/skills` | Your skills, see [skills.md](skills.md). |
-| `~/.sai/state.json` | Choices made in the interface: model, thinking level of each model, permissions, classifier. |
+| `~/.sai/state.json` | Choices made in the interface: model, thinking level of each model, permissions, classifier, width of the panel. |
 | `~/.sai/history.jsonl` | What you typed, for **↑**. Delete it to forget. |
 | `~/.sai/sessions` | One folder for each session, see [sessions.md](sessions.md). |
 | `~/.sai/logs` | Standard error of MCP servers, one `mcp-<name>.log` each. |

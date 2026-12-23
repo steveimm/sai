@@ -115,6 +115,12 @@ impl List {
         self
     }
 
+    /// Starts at the last item instead of the first one.
+    pub fn at_end(mut self) -> Self {
+        self.selected = self.items.last().map(|item| item.id.clone());
+        self
+    }
+
     pub fn select(mut self, id: &str) -> Self {
         if self.items.iter().any(|item| item.id == id) {
             self.selected = Some(id.into());

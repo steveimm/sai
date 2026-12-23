@@ -50,7 +50,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/cd <folder>` | Continue the session in another folder. |
 | `/compact [focus]` | Summarize the conversation to free context. |
 | `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
-| `/pin` | Keep a message in view on the right, in windows of at least 90 columns. **x** in the same list removes it. |
+| `/pin` | Keep a message in view in the panel on the right. |
 | `/copy` | Copy the last answer. |
 | `/mcp` | Show MCP servers and their state. |
 | `/skills` | Show the skills and why one was not loaded. |
@@ -84,6 +84,13 @@ Their results wait for your next message.
 - The line below the input shows the model, its thinking level, the folder, the tokens in the context window and its size, running background tasks, and the permission mode. The tokens are yellow from 85 percent.
 - Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls, and a click on the first or last row of a call or thought shows its details.
 - Changes of files and rejected calls always stay in view.
+
+## The panel on the right
+
+The panel shows the message that you chose with `/pin`.
+Drag the line on its left to change its width, which sai keeps for the next time.
+A click on the **x** in its corner removes the message, and so does **x** in the list of `/pin`.
+It needs a window of at least 90 columns.
 
 ## Copy and paste
 

@@ -11,6 +11,7 @@ mod editor;
 mod highlight;
 mod history;
 mod markdown;
+mod panel;
 mod row;
 mod terminal;
 mod theme;
