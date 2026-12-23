@@ -446,6 +446,10 @@ impl App {
         let (_, path) = unquote(argument);
         let path = resolve(path, &self.agent.cwd()).canonicalize().with_context(|| format!("Cannot open {path}"))?;
         std::fs::read_dir(&path).with_context(|| format!("Cannot open {}", display_path(&path)))?;
+        if path == self.agent.cwd() {
+            self.notify("This is already the working directory.");
+            return Ok(());
+        }
         self.agent.change_dir(&path);
         self.enter_folder(true);
         Ok(())
