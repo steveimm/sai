@@ -655,10 +655,13 @@ fn reply_id(message: &Value) -> Option<u64> {
 impl Pipes {
     fn spawn(command: &str, settings: &Settings, folder: &Path, log: &Path) -> Result<Self> {
         log.parent().map_or(Ok(()), create_private_dir)?;
+        File::create(log)?;
+        // The server of another sai can write to the same file, so each write goes to its end.
+        let errors = File::options().append(true).open(log)?;
         let command = expand_env(command)?;
         let args = settings.args.iter().map(|arg| expand_env(arg)).collect::<Result<Vec<String>>>()?;
         let mut process = Command::new(expand_home(&command));
-        process.args(args).envs(expand_values(&settings.env)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(File::create(log)?);
+        process.args(args).envs(expand_values(&settings.env)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(errors);
         process.current_dir(resolve(&expand_env(settings.cwd.as_deref().unwrap_or_default())?, folder));
         let (mut child, group) = Group::spawn(&mut process).with_context(|| format!("Cannot run {command}"))?;
         let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().context("no stdin")?));
