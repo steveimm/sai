@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures_util::StreamExt;
 use regex::Regex;
-use reqwest::header::CONTENT_TYPE;
+use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use reqwest::{Method, RequestBuilder};
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
@@ -114,12 +114,10 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
     let post = match request.model.server.kind {
         Kind::ClaudeCode => None,
         // Only the bytes stay in memory while the answer arrives.
-        Kind::OpenaiChatCompletions => Some(
-            open(&request.model.server, Method::POST, "/chat/completions")
-                .map_err(|error| Failure::Fatal { status: None, message: error.to_string() })?
-                .header(CONTENT_TYPE, "application/json")
-                .body(request.body().to_string()),
-        ),
+        Kind::OpenaiChatCompletions => Some(request.post().map_err(|error| {
+            let message = format!("Cannot send a request to {}. {error}", request.model.provider);
+            Failure::Fatal { status: None, message }
+        })?),
     };
     let mut attempt = 0;
     loop {
@@ -166,6 +164,11 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
 impl Request<'_> {
     fn empty_message(&self) -> Assistant {
         Assistant { model: self.model.name(), stop: Stop::Aborted, ..Assistant::default() }
+    }
+
+    fn post(&mut self) -> Result<reqwest::Request> {
+        let builder = open(&self.model.server, Method::POST, "/chat/completions")?.header(CONTENT_TYPE, "application/json");
+        builder.body(self.body().to_string()).build().map_err(|error| anyhow!(describe(&error)))
     }
 
     /// Takes the messages out of the request, because a copy of a long conversation needs much memory.
@@ -398,14 +401,14 @@ fn parse_usage(usage: &Value) -> Usage {
 
 async fn stream(
     request: &Request<'_>,
-    post: &RequestBuilder,
+    post: &reqwest::Request,
     cancel: &CancellationToken,
     on: &mut impl FnMut(Delta),
 ) -> Result<Assistant, Attempt> {
     let mut incoming = Incoming { message: request.empty_message(), calls: Calls::default(), finish: None };
     let aborted = |incoming: Incoming| Attempt::Final(Failure::Aborted(Box::new(incoming.message)));
 
-    let sent = post.try_clone().expect("the body is in memory").send();
+    let sent = client().execute(post.try_clone().expect("the body is in memory"));
     let response = tokio::select! {
         sent = tokio::time::timeout(IDLE_TIMEOUT, sent) => match sent {
             Ok(Ok(response)) => response,
@@ -462,14 +465,18 @@ async fn stream(
     incoming.finish(done)
 }
 
-/// A request to a provider, with its key and headers.
+/// A request to a provider, with its key and headers. Names the one that cannot be sent, because reqwest does not.
 fn open(provider: &Provider, method: Method, path: &str) -> Result<RequestBuilder> {
+    const PROBLEM: &str = "has a line break or another character that cannot be sent.";
     let mut builder = client().request(method, format!("{}{path}", provider.base_url.trim_end_matches('/')));
     if let Some(key) = provider.key()? {
+        ensure!(key.parse::<HeaderValue>().is_ok(), "The API key {PROBLEM}");
         builder = builder.bearer_auth(key);
     }
     for (name, value) in &provider.headers {
-        builder = builder.header(name, expand_env(value)?);
+        let value = expand_env(value)?;
+        ensure!(name.parse::<HeaderName>().is_ok() && value.parse::<HeaderValue>().is_ok(), "The header `{name}` {PROBLEM}");
+        builder = builder.header(name, value);
     }
     Ok(builder)
 }

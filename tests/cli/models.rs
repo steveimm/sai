@@ -104,6 +104,25 @@ fn answers_and_errors_can_come_without_a_stream() {
     let output = sandbox.sai(&["-p", "Hello"]);
     assert!(String::from_utf8_lossy(&output.stderr).contains("No such model"));
     assert_eq!(sandbox.requests().len(), 3);
+#[test]
+fn a_setting_that_cannot_be_sent_is_named() {
+    let sandbox = Sandbox::new("unsendable", |_, _| text("Hello."));
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    let error = |setting: &str| {
+        sandbox.write("home/config.toml", &config.replace("models =", &format!("{setting}\nmodels =")));
+        let output = sandbox.sai(&["-p", "Hello"]);
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let problem = "has a line break or another character that cannot be sent.";
+    assert_eq!(error("api_key = \"secret\\r\""), format!("sai: Cannot send a request to mock. The API key {problem}\n"));
+    for (name, value) in [("X Title", "sai"), ("X-Title", "한국")] {
+        let message = format!("sai: Cannot send a request to mock. The header `{name}` {problem}\n");
+        assert_eq!(error(&format!("headers = {{ \"{name}\" = \"{value}\" }}")), message);
+    }
+    assert!(sandbox.requests().is_empty());
+}
+
 }
 
 #[test]
