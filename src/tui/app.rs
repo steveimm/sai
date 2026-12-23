@@ -601,7 +601,7 @@ impl App {
         let running = self.views.values().any(|view| view.run.is_some()) || !self.shells.is_empty() || is_connecting;
         if running || self.dragging.is_some() || self.composer.scanning() || self.panel.is_scanning() {
             ANIMATION
-        } else if self.notice.is_some() || self.pressed.is_some() || self.dialog.is_some() {
+        } else if self.notice.is_some() || self.pressed.is_some() || self.is_dialog_live() {
             Duration::from_millis(500)
         } else {
             Duration::from_secs(3600)

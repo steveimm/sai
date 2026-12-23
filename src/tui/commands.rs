@@ -1007,6 +1007,15 @@ impl App {
         self.dialog = Some(dialog);
     }
 
+    /// Whether the dialog shows something that changes without an event, such as the time that a task has taken.
+    pub fn is_dialog_live(&self) -> bool {
+        match &self.dialog {
+            Some(Dialog::List { kind, .. }) => matches!(kind, Kind::Agents | Kind::Tasks | Kind::Servers),
+            Some(Dialog::Text { task, .. }) => task.is_some(),
+            _ => false,
+        }
+    }
+
     pub fn dialog_height(&mut self, width: u16) -> u16 {
         match &mut self.dialog {
             Some(Dialog::List { list, .. }) => list.rows() + frame_rows(1),
