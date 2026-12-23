@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{Context, MAX_BYTES, Output, head_lines, lenient, tool};
+use super::{Context, MAX_BYTES, Output, head_lines, lenient, regular_file, tool};
 use crate::text::{head_str, resolve};
 
 const MAX_MATCHES: usize = 100;
@@ -68,16 +68,21 @@ struct FindArgs {
 
 /// Files below a folder in sorted order, with an optional glob.
 fn walk(root: &Path, glob: Option<&str>) -> Result<impl Iterator<Item = PathBuf>> {
-    let mut overrides = OverrideBuilder::new(root);
-    overrides.add("!.git")?;
+    let mut globs = OverrideBuilder::new(root);
     if let Some(glob) = glob {
         // A leading ./ never matches.
         let (not, rest) = glob.strip_prefix('!').map_or(("", glob), |rest| ("!", rest));
-        overrides.add(&format!("{not}{}", rest.trim_start_matches("./"))).with_context(|| format!("Invalid glob: {glob}"))?;
+        globs.add(&format!("{not}{}", rest.trim_start_matches("./"))).with_context(|| format!("Invalid glob: {glob}"))?;
     }
+    let globs = globs.build()?;
     let in_repository = root.ancestors().any(|folder| folder.join(".git").exists());
     let mut builder = WalkBuilder::new(root);
-    builder.hidden(false).require_git(in_repository).overrides(overrides.build()?).sort_by_file_name(|a, b| a.cmp(b));
+    builder.hidden(false).require_git(in_repository).sort_by_file_name(|a, b| a.cmp(b));
+    // As overrides of the walker, the globs would also bring back ignored files.
+    builder.filter_entry(move |entry| {
+        let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
+        entry.file_name() != ".git" && !globs.matched(entry.path(), is_folder).is_ignore()
+    });
     let files = builder.build().flatten().filter(|entry| entry.file_type().is_some_and(|kind| !kind.is_dir()));
     Ok(files.map(|entry| entry.into_path()))
 }
@@ -112,7 +117,7 @@ pub async fn grep(args: Value, context: &Context) -> Result<Output> {
             if cancel.is_cancelled() {
                 bail!("The search was interrupted.");
             }
-            if path.metadata().is_ok_and(|meta| meta.len() > MAX_FILE_BYTES) {
+            if !regular_file(&path, "").is_ok_and(|metadata| metadata.len() <= MAX_FILE_BYTES) {
                 continue;
             }
             let Ok(data) = std::fs::read(&path) else { continue };

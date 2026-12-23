@@ -5,7 +5,7 @@ use anyhow::{Context as _, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Change, Context, Output, tool};
+use super::{Change, Context, Output, regular_file, tool};
 use crate::text::{plural, resolve};
 use crate::tui::diff::diff;
 
@@ -33,6 +33,9 @@ pub fn definition() -> Value {
 pub(super) fn plan(args: Value, cwd: &Path) -> Result<Change> {
     let Args { path: name, content } = super::parse("write", args)?;
     let path = resolve(&name, cwd);
+    if path.exists() {
+        regular_file(&path, &name)?;
+    }
     let old = fs::read(&path).ok().map(|data| String::from_utf8_lossy(&data).into_owned());
     let is_new = old.is_none();
     let old = old.unwrap_or_default();

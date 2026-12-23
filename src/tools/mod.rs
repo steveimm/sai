@@ -5,10 +5,12 @@ pub mod read;
 mod search;
 mod write;
 
+use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -186,6 +188,20 @@ pub fn lenient<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opti
         Some(number) if number >= 0.0 => Ok(Some(number as u64)),
         _ => Err(serde::de::Error::custom("expected a non-negative number")),
     }
+}
+
+/// A time limit in seconds, where models also write 0 for none.
+pub fn time_limit(seconds: Option<u64>) -> Option<Duration> {
+    seconds.filter(|seconds| *seconds > 0).map(Duration::from_secs)
+}
+
+/// Refuses folders, pipes and devices. Reading a pipe or device could wait or go on forever.
+pub fn regular_file(path: &Path, name: &str) -> Result<Metadata> {
+    let metadata = fs::metadata(path).with_context(|| format!("Cannot read {name}"))?;
+    if !metadata.is_file() {
+        bail!("{name} is not a regular file.");
+    }
+    Ok(metadata)
 }
 
 /// How many lines from the start fit both limits.
