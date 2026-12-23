@@ -12,11 +12,19 @@ use serde_json::{Value, json};
 enum Reply {
     /// The deltas of one response and its finish reason.
     Stream(Vec<Value>, &'static str),
+    /// A content type and a body, sent as they are.
+    Raw(&'static str, String),
     Error(u16, &'static str),
 }
 
 fn text(text: &str) -> Reply {
     Reply::Stream(vec![json!({ "content": text })], "stop")
+}
+
+/// Refuses requests that do not fit the window, as a real server does.
+fn within(window: usize, request: &Value, reply: Reply) -> Reply {
+    let size = request["messages"].to_string().len() / 4 + request["max_tokens"].as_u64().unwrap_or(0) as usize;
+    if size > window { Reply::Error(400, "The prompt is longer than the context length of this model") } else { reply }
 }
 
 fn calls(calls: &[(&str, Value)]) -> Reply {
@@ -68,6 +76,12 @@ impl Sandbox {
         std::fs::write(self.path(path), text).unwrap();
     }
 
+    /// Adds settings to the model in the config.
+    fn configure(&self, settings: &str) {
+        let config = std::fs::read_to_string(self.path("home/config.toml")).unwrap();
+        self.write("home/config.toml", &config.replace("{ id = \"m\" }", &format!("{{ id = \"m\", {settings} }}")));
+    }
+
     fn sai(&self, args: &[&str]) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sai"));
         command.args(args).current_dir(self.path("work")).env("SAI_HOME", self.path("home")).env("HOME", self.path("home"));
@@ -114,6 +128,7 @@ fn serve(mut stream: TcpStream, requests: &Mutex<Vec<Value>>, reply: &dyn Fn(usi
 
     let (status, kind, data) = match reply(number, &body) {
         Reply::Error(status, message) => (status, "application/json", json!({ "error": { "message": message } }).to_string()),
+        Reply::Raw(kind, data) => (200, kind, data),
         Reply::Stream(deltas, finish) => {
             let chunk =
                 |delta: &Value, finish: Value| format!("data: {}\n\n", json!({ "choices": [{ "delta": delta, "finish_reason": finish }] }));
@@ -193,7 +208,7 @@ fn a_full_context_is_compacted_and_the_request_sent_again() {
             0 | 1 => text(&"A long answer. ".repeat(4000)),
             _ if compacting => text("Summary of the work."),
             _ if last(request) == "Third" && messages(request).len() > 5 => {
-                Reply::Error(400, "This model's maximum context length is 40000 tokens. However, you requested 50000 tokens.")
+                Reply::Error(400, "This model's maximum context length is 60000 tokens. However, you requested 70000 tokens.")
             }
             _ => text("Continued."),
         }
@@ -269,4 +284,141 @@ done
     );
     assert_eq!(sandbox.answer(&["-p", "Echo"]), "Echoed.");
     assert_eq!(last(&sandbox.requests()[1]), "heard: over here");
+}
+
+#[test]
+fn compaction_leaves_room_for_the_summary() {
+    let sandbox = Sandbox::new("room", |number, request| {
+        let reply = match number {
+            _ if request["tool_choice"] == "none" => match request["max_tokens"].as_u64() {
+                Some(limit) if limit < 1000 => Reply::Stream(vec![json!({ "content": "Cut" })], "length"),
+                _ => text("Summary of the work."),
+            },
+            0..3 => calls(&[("bash", json!({ "command": format!("yes 'some words' | head -c 45000 # {number}") }))]),
+            _ => text("Done."),
+        };
+        within(32_000, request, reply)
+    });
+    sandbox.configure("context_window = 32000, max_tokens = 8192");
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+}
+
+#[test]
+fn a_history_that_does_not_fit_is_shortened_for_the_summary() {
+    let sandbox = Sandbox::new("shorten", |_, request| {
+        let compacting = request["tool_choice"] == "none";
+        within(20_000, request, text(if compacting { "Summary of the log." } else { "Here." }))
+    });
+    // The server has less room than the config says.
+    sandbox.configure("context_window = 32000");
+    assert_eq!(sandbox.answer(&["-p", &"error at line; ".repeat(8000)]), "Here.");
+    assert_eq!(sandbox.answer(&["-c", "-p", "Hello?"]), "Here.");
+    assert!(messages(sandbox.requests().last().unwrap())[1]["content"].as_str().unwrap().contains("Summary of the log."));
+}
+
+#[test]
+fn background_children_end_with_their_command() {
+    let sandbox = Sandbox::new("children", |number, _| match number {
+        0 => calls(&[("bash", json!({ "command": "sleep 300 > /dev/null 2>&1 & echo $! > pid; echo started" }))]),
+        _ => text("Done."),
+    });
+    assert_eq!(sandbox.answer(&["-p", "Start it"]), "Done.");
+    let pid = std::fs::read_to_string(sandbox.path("work/pid")).unwrap();
+    assert!(!Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success());
+    let requests = sandbox.requests();
+    let result = last(&requests[1]);
+    assert!(result.starts_with("started") && result.ends_with("were stopped when it ended.]"), "{result}");
+}
+
+#[test]
+fn a_failed_run_does_not_wait_for_subagents() {
+    let sandbox = Sandbox::new("failed", |_, request| match last(request) {
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Wait", "task": "Wait" }))]),
+        "Wait" => calls(&[("bash", json!({ "command": "sleep 300" }))]),
+        _ => Reply::Error(400, "No such option"),
+    });
+    let output = sandbox.sai(&["-p", "Go"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("No such option"));
+}
+
+#[test]
+fn an_empty_answer_is_not_replaced_by_an_earlier_one() {
+    let sandbox = Sandbox::new("empty", |_, request| {
+        let empty = Reply::Stream(vec![json!({ "reasoning_content": "Hm." })], "length");
+        match last(request) {
+            "First" => text("An answer."),
+            "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Look" }))]),
+            "Look" => Reply::Stream(
+                vec![
+                    json!({ "content": "I will look." }),
+                    json!({ "tool_calls": [{ "index": 0, "id": "a", "function": { "name": "find", "arguments": "{\"pattern\":\"*\"}" } }] }),
+                ],
+                "tool_calls",
+            ),
+            content if content.starts_with("Started") => text("Waiting."),
+            content if content.starts_with("Results") => text("Reported."),
+            _ => empty,
+        }
+    });
+    sandbox.answer(&["-p", "First"]);
+    let output = sandbox.sai(&["-c", "-p", "Second"]);
+    assert!(!output.status.success() && output.stdout.trim_ascii().is_empty());
+
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Reported.");
+    assert!(last(sandbox.requests().last().unwrap()).contains("status=\"incomplete\""));
+}
+
+#[test]
+fn a_response_that_breaks_off_is_requested_again() {
+    let sandbox = Sandbox::new("broken", |number, _| match number {
+        0 => {
+            Reply::Raw("text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"Half of\"},\"finish_reason\":\"\"}]}\n\n".into())
+        }
+        // The last line comes without a line end.
+        _ => Reply::Raw("text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"All\"},\"finish_reason\":\"stop\"}]}".into()),
+    });
+    assert_eq!(sandbox.answer(&["-p", "Hello"]), "All");
+    assert_eq!(sandbox.requests().len(), 2);
+}
+
+#[test]
+fn answers_and_errors_can_come_without_a_stream() {
+    let sandbox = Sandbox::new("json", |number, _| {
+        let reply = match number {
+            0 => json!({ "choices": [{ "message": { "content": "Hello." }, "finish_reason": "stop" }] }),
+            _ => json!({ "error": { "message": "No such model", "code": 404 } }),
+        };
+        Reply::Raw("application/json", reply.to_string())
+    });
+    assert_eq!(sandbox.answer(&["-p", "Hello"]), "Hello.");
+    let output = sandbox.sai(&["-p", "Hello"]);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("No such model"));
+    assert_eq!(sandbox.requests().len(), 2);
+}
+
+#[test]
+fn searches_skip_ignored_files_and_pipes() {
+    let sandbox = Sandbox::new("search", |number, _| match number {
+        0 => calls(&[
+            ("find", json!({ "pattern": "**/*" })),
+            ("grep", json!({ "pattern": "word", "glob": "*" })),
+            ("find", json!({ "pattern": "*.js", "path": "modules" })),
+        ]),
+        _ => text("Done."),
+    });
+    std::fs::create_dir_all(sandbox.path("work/.git")).unwrap();
+    std::fs::create_dir_all(sandbox.path("work/modules")).unwrap();
+    for (path, text) in
+        [(".git/HEAD", "word"), (".gitignore", "modules\n*.log\n"), ("a.js", "word"), ("a.log", "word"), ("modules/b.js", "word")]
+    {
+        sandbox.write(&format!("work/{path}"), text);
+    }
+    // Reading a pipe that nobody writes to would never end.
+    assert!(Command::new("mkfifo").arg(sandbox.path("work/pipe")).status().unwrap().success());
+    sandbox.answer(&["-p", "Look"]);
+
+    let requests = sandbox.requests();
+    let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
+    assert_eq!(results, [".gitignore\na.js\npipe", "a.js:1:word", "b.js"]);
 }
