@@ -354,9 +354,6 @@ impl App {
     async fn end(mut self) -> ExitCode {
         self.remember(&self.composer.input().text);
         let code = self.exit.unwrap_or_default();
-        if self.agent.session().is_saved() && code != LOST {
-            println!("To resume this session:\nsai --resume {}", self.agent.id);
-        }
         self.agent.close();
         self.settled.cancel();
         self.shells.iter().for_each(|shell| shell.cancel.cancel());
@@ -366,6 +363,10 @@ impl App {
             self.shared.mcp.close().await;
         };
         let _ = tokio::time::timeout(Duration::from_secs(5), ended).await;
+        // The last command of the user can be the first entry that is saved.
+        if self.agent.session().is_saved() && code != LOST {
+            println!("To resume this session:\nsai --resume {}", self.agent.id);
+        }
         ExitCode::from(code)
     }
 
