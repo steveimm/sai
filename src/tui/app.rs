@@ -28,7 +28,7 @@ use crate::llm::message::{Part, text_of};
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, format_tokens, new_id, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
-use crate::tui::clipboard::{self, Pasted};
+use crate::tui::clipboard::{self, Copied, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Answer, Item, Pager, Question, Reply, item_line};
@@ -581,13 +581,15 @@ impl App {
 
     fn copy(&mut self, text: &str) {
         match clipboard::copy(text) {
-            Ok(sequence) => {
+            Ok(copied) => {
                 let count = plural(text.chars().count(), "character", "characters");
-                self.notify(match sequence {
-                    Some(_) => format!("Asked the terminal to copy {count}. Some ignore this."),
-                    None => format!("Copied {count}."),
-                });
-                self.requests.extend(sequence.map(Request::Write));
+                match copied {
+                    Copied::ByTool => self.notify(format!("Copied {count}.")),
+                    Copied::ByTerminal(sequence) => {
+                        self.notify(format!("Asked the terminal to copy {count}. Some terminals ignore this."));
+                        self.requests.extend(sequence.map(Request::Write));
+                    }
+                }
             }
             Err(error) => self.notify(error),
         }
