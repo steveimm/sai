@@ -25,6 +25,8 @@ const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RETRIES: u32 = 5;
 const ERROR_BYTES: usize = 2000;
+const STALLED: &str = "The server stopped sending data.";
+const BROKEN_OFF: &str = "The connection closed before the response was complete.";
 /// Room between the estimated prompt and the window, since the estimate is rough.
 const MIN_MARGIN: u64 = 4096;
 /// The estimate can be too high, so a full window still leaves room for a short response.
@@ -143,10 +145,6 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
             Err(Attempt::Final(failure)) => return Err(failure),
             Err(Attempt::Again { error, after }) => (error, after),
         };
-        if let Some(after) = after.filter(|after| *after > MAX_SERVER_DELAY) {
-            let message = format!("{error}\nThe server asks to wait {}.", format_interval(after));
-            return Err(Failure::Fatal { status: None, message });
-        }
         attempt += 1;
         if attempt > MAX_RETRIES {
             return Err(Failure::Fatal { status: None, message: error });
@@ -355,7 +353,7 @@ impl Incoming {
             Some("error" | "error_finish" | "network_error" | "abort") => {
                 return Err(Attempt::again("The server ended the response with an error."));
             }
-            None if !done => return Err(Attempt::again("The connection closed before the response was complete.")),
+            None if !done => return Err(Attempt::again(BROKEN_OFF)),
             _ if has_calls => Stop::Tools,
             _ => Stop::End,
         };
@@ -427,21 +425,19 @@ async fn stream(
     let after = retry_after(&response);
     let kind = header(&response, "content-type").unwrap_or_default().to_string();
     if status != 200 || kind.starts_with("text/html") || kind.starts_with("application/json") {
-        let read = tokio::select! {
-            read = tokio::time::timeout(IDLE_TIMEOUT, response.text()) => read,
-            _ = cancel.cancelled() => return Err(aborted(incoming)),
-        };
-        let text = match read {
-            Ok(Ok(text)) => text,
+        let text = match cancel.run_until_cancelled(read(response)).await {
+            Some(Ok(text)) => text,
             // The status of an error says enough without its text.
-            _ if status != 200 => String::new(),
-            Ok(Err(error)) => return Err(Attempt::again(describe(&error))),
-            Err(_) => return Err(Attempt::again("The server stopped sending data.")),
+            Some(Err(_)) if status != 200 => String::new(),
+            Some(Err(error)) => return Err(Attempt::again(error)),
+            None => return Err(aborted(incoming)),
         };
-        // Some servers report an error with status 200.
-        let is_reply = |reply: &Value| status == 200 && (reply["choices"].is_array() || !reply["error"].is_null());
-        let Some(reply) = serde_json::from_str::<Value>(&text).ok().filter(is_reply) else {
-            return Err(classify(Some(status), &text, after));
+        let reply = match serde_json::from_str::<Value>(&text) {
+            // Some servers report an error with status 200.
+            Ok(reply) if status == 200 && (reply["choices"].is_array() || !reply["error"].is_null()) => reply,
+            // Without an announced length, only the text shows that the connection broke.
+            Err(error) if status == 200 && error.is_eof() => return Err(Attempt::again(BROKEN_OFF)),
+            _ => return Err(classify(Some(status), &text, after)),
         };
         incoming.chunk(&reply, on)?;
         return incoming.finish(true);
@@ -462,7 +458,7 @@ async fn stream(
             Ok(Some(Err(_))) | Err(_) if incoming.finish.is_some() => break,
             Ok(None) => break,
             Ok(Some(Err(error))) => return Err(Attempt::again(describe(&error))),
-            Err(_) => return Err(Attempt::again("The server stopped sending data.")),
+            Err(_) => return Err(Attempt::again(STALLED)),
         };
         for data in lines.push(data.as_ref()).iter().filter(|data| !data.is_empty()) {
             if data == "[DONE]" {
@@ -478,6 +474,19 @@ async fn stream(
         }
     }
     incoming.finish(done)
+}
+
+/// Reads a body that is no stream. Some servers send spaces while the model works, so only a silence has a time limit.
+async fn read(mut response: reqwest::Response) -> Result<String, String> {
+    let mut body = Vec::new();
+    loop {
+        match tokio::time::timeout(IDLE_TIMEOUT, response.chunk()).await {
+            Ok(Ok(Some(data))) => body.extend_from_slice(&data),
+            Ok(Ok(None)) => return Ok(String::from_utf8_lossy(&body).into()),
+            Ok(Err(error)) => return Err(describe(&error)),
+            Err(_) => return Err(STALLED.into()),
+        }
+    }
 }
 
 /// A request to a provider, with its key and headers. Names the one that cannot be sent, because reqwest does not.
@@ -541,10 +550,12 @@ fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt
         return Attempt::Final(Failure::Overflow { message, limit });
     }
     let temporary = status.is_none_or(|status| matches!(status, 408 | 409 | 425 | 429) || status >= 500);
-    if temporary && !PERMANENT.is_match(body) {
+    let long_wait = after.filter(|after| *after > MAX_SERVER_DELAY);
+    if temporary && long_wait.is_none() && !PERMANENT.is_match(body) {
         return Attempt::Again { error: message, after };
     }
-    Attempt::Final(Failure::Fatal { status, message })
+    let wait = long_wait.map(|after| format!("\nThe server asks to wait {}.", format_interval(after)));
+    Attempt::Final(Failure::Fatal { status, message: message + &wait.unwrap_or_default() })
 }
 
 /// Asks the server which models it has. Used for providers without configured models.
@@ -599,6 +610,16 @@ mod tests {
             assert_eq!(limit(Some(400), body), Some(20000), "{body}");
         }
         assert_eq!(limit(Some(500), "Context size has been exceeded."), None);
+    }
+
+    #[test]
+    fn a_long_wait_is_named_instead_of_tried_again() {
+        let classify = |body: &str, seconds| classify(Some(429), body, Some(Duration::from_secs(seconds)));
+        assert!(matches!(classify("Rate limit reached.", 30), Attempt::Again { .. }));
+        for body in ["Rate limit reached.", "Daily quota exceeded."] {
+            let Attempt::Final(failure) = classify(body, 7200) else { panic!("{body}") };
+            assert_eq!(failure.message(), format!("HTTP 429: {body}\nThe server asks to wait 2h."));
+        }
     }
 
     #[test]

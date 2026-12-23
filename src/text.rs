@@ -39,7 +39,7 @@ pub fn format_duration(duration: Duration) -> String {
     }
 }
 
-/// How often something happens. Without the seconds or minutes when they are zero.
+/// A length of time without its seconds or minutes when they are zero.
 pub fn format_interval(duration: Duration) -> String {
     let text = format_duration(duration);
     text.strip_suffix(" 0s").or(text.strip_suffix(" 0m")).unwrap_or(&text).into()

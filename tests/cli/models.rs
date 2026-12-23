@@ -82,12 +82,14 @@ fn a_response_that_breaks_off_is_requested_again() {
             Reply::Raw("text/event-stream", format!("data: {half}\n\n"))
         }
         1 => Reply::Cut("application/json", "{\"choices\": [".into()),
+        // Without an announced length, the end looks like that of a complete body.
+        2 => Reply::Raw("application/json", "{\"choices\": [{\"message\": {\"content\": \"Al".into()),
         // The last line comes without a line end.
         _ => Reply::Raw("text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"All\"},\"finish_reason\":\"stop\"}]}".into()),
     });
     assert_eq!(sandbox.answer(&["-p", "Hello"]), "All");
-    assert_eq!(sandbox.requests().len(), 3);
-    assert_eq!(sandbox.usage(), [(9, 2), (0, 0), (0, 0)]);
+    assert_eq!(sandbox.requests().len(), 4);
+    assert_eq!(sandbox.usage(), [(9, 2), (0, 0), (0, 0), (0, 0)]);
 }
 
 #[test]
