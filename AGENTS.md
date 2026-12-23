@@ -48,6 +48,7 @@ src/tui/cell.rs        how each kind of cell looks
 src/tui/dialog.rs      dialog frame, list, pager, approval question
 src/tui/composer.rs    input box, draft.rs has its text and images, complete.rs its popup
 src/tui/history.rs     what the user typed, for later sessions
+src/tui/editor.rs      edits a text in $EDITOR
 src/tui/markdown.rs    markdown, with markdown/stream.rs for unfinished text
 src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 ```

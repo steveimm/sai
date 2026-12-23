@@ -7,6 +7,7 @@ mod composer;
 mod dialog;
 mod diff;
 mod draft;
+mod editor;
 mod highlight;
 mod history;
 mod markdown;
