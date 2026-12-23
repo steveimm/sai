@@ -796,6 +796,11 @@ impl App {
         if self.dialog.is_some() { None } else { self.questions.front_mut() }
     }
 
+    /// Whether keys go to a dialog or a question.
+    pub fn is_covered(&self) -> bool {
+        self.dialog.is_some() || !self.questions.is_empty()
+    }
+
     fn answer(&mut self, answer: Answer) {
         if let Some(question) = self.questions.pop_front() {
             let _ = question.approval.reply.send(answer == Answer::Allow);

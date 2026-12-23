@@ -169,11 +169,6 @@ impl App {
         (!self.is_covered() && self.typing().is_empty()).then_some(("ctrl+d", "close"))
     }
 
-    /// Whether keys go to a dialog or a question.
-    pub fn is_covered(&self) -> bool {
-        self.dialog.is_some() || !self.questions.is_empty()
-    }
-
     /// Moves the line to the pointer. Returns false when the drag began somewhere else.
     pub fn drag_panel(&mut self, x: u16) -> bool {
         let Some(offset) = self.panel.resizing else { return false };
