@@ -13,6 +13,7 @@ use crate::text::{new_id, tokens};
 
 /// Rough size of an image in tokens, since servers do not report it.
 const IMAGE_TOKENS: u64 = 1200;
+pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 const INTERRUPTED: &str = "The user interrupted the work here. What was running was stopped and may be partly done.";
 /// The name of commands that the user runs with `!`.
 pub const SHELL: &str = "!";
@@ -29,6 +30,17 @@ pub enum Part {
 impl Part {
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text { text: text.into() }
+    }
+}
+
+/// The type of an image from its first bytes, because the name of a file can be wrong.
+pub fn image_mime(data: &[u8]) -> Option<&'static str> {
+    match data {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
     }
 }
 
