@@ -83,18 +83,24 @@ impl Shared {
         self.limits.lock().unwrap().iter().filter(|limit| limit.is_current()).cloned().collect()
     }
 
-    /// Finds a model by its full name, or by its ID alone when only one provider has it.
+    /// Finds a model by its full name, which is what sai stores. An ID of another provider can look the same.
+    pub fn model_named(&self, name: &str) -> Option<Arc<Model>> {
+        self.models.read().unwrap().iter().find(|model| model.name() == name).cloned()
+    }
+
+    /// Finds a model that the user names: by its full name, or by its ID or label alone when only one model has it.
     pub fn find_model(&self, name: &str) -> Option<Arc<Model>> {
-        let models = self.models.read().unwrap();
-        let mut similar = models.iter().filter(|model| model.config.id == name || model.label() == name);
-        let only = similar.next().filter(|_| similar.next().is_none());
-        models.iter().find(|model| model.name() == name).or(only).cloned()
+        self.model_named(name).or_else(|| {
+            let models = self.models.read().unwrap();
+            let mut similar = models.iter().filter(|model| model.config.id == name || model.label() == name);
+            similar.next().filter(|_| similar.next().is_none()).cloned()
+        })
     }
 
     /// Whether the model that checks calls in auto mode is known, if the user has chosen one.
     pub fn knows_classifier(&self) -> bool {
         let name = self.state.read().unwrap().classifier.clone();
-        name.is_none_or(|name| self.find_model(&name).is_some())
+        name.is_none_or(|name| self.model_named(&name).is_some())
     }
 
     /// Says that there is no such model and which ones there are.
@@ -213,15 +219,12 @@ pub struct Choice {
 }
 
 impl Choice {
-    /// What the session has to record. It keeps its own model while another one takes its place.
+    /// What the session has to record. A fallback is not what the user wants, so the session returns to the wanted model later.
     pub fn entry(&self, session: &Session) -> Option<Entry> {
         // Without levels to choose from, it is empty, so that it never counts as a choice.
         let level = if self.model.config.effort.levels().is_empty() { "" } else { &self.level };
         let model = self.model.name();
-        let is_new = match session.last_model() {
-            Some((own, _)) if self.is_fallback && own != model => false,
-            last => last != Some((&model, level)),
-        };
+        let is_new = !self.is_fallback && session.last_model() != Some((&model, level));
         is_new.then(|| Entry::Model { model, level: level.into() })
     }
 }

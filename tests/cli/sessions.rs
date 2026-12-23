@@ -37,18 +37,25 @@ fn effort_that_was_never_chosen_does_not_stick_to_a_session() {
 fn a_session_returns_to_its_model_after_another_one_took_its_place() {
     let sandbox = Sandbox::new("fallback", |_, _| text("Hello."));
     let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
-    sandbox.answer(&["-p", "first"]);
-    sandbox.write("home/config.toml", &config.replace("\"m\"", "\"other\""));
-    let output = sandbox.sai(&["-c", "-p", "second"]);
-    assert_eq!(String::from_utf8(output.stderr).unwrap(), "sai: The model mock/m is not available. Using mock/other.\n");
+    // The ID of the other model is the full name of the wanted one.
+    let [other, both] =
+        ["{ id = \"mock/m\" }", "{ id = \"mock/m\" }, { id = \"m\" }"].map(|models| config.replace("{ id = \"m\" }", models));
+    sandbox.write("home/state.json", "{ \"model\": \"mock/m\" }");
+
+    // First a new session, then one that has a model.
+    for args in [&["-p", "Hello"][..], &["-c", "-p", "Hello"]] {
+        sandbox.write("home/config.toml", &other);
+        let output = sandbox.sai(args);
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), "sai: The model mock/m is not available. Using mock/mock/m.\n");
+        sandbox.write("home/config.toml", &both);
+        sandbox.answer(&["-c", "-p", "Hello"]);
+    }
 
     // One that the user names stays.
-    sandbox.write("home/config.toml", &config.replace("{ id = \"m\" }", "{ id = \"m\" }, { id = \"other\" }"));
-    for args in [&["-c", "-p", "third"][..], &["-c", "-m", "other", "-p", "fourth"], &["-c", "-p", "fifth"]] {
-        sandbox.answer(args);
-    }
+    sandbox.answer(&["-c", "-m", "mock/mock/m", "-p", "Hello"]);
+    sandbox.answer(&["-c", "-p", "Hello"]);
     let models: Vec<Value> = sandbox.requests().iter().map(|request| request["model"].clone()).collect();
-    assert_eq!(models, ["m", "other", "m", "other", "other"]);
+    assert_eq!(models, ["mock/m", "m", "mock/m", "m", "mock/m", "mock/m"]);
 }
 
 #[test]

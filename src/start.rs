@@ -118,37 +118,43 @@ pub async fn discover_models(shared: &Shared) -> Vec<String> {
 }
 
 /// The models to start with, the most wanted first: the one asked for, that of the session, the last one used and the configured one.
-fn wanted(shared: &Shared, session: &Session) -> Vec<String> {
-    let asked = shared.asked.lock().unwrap().clone();
-    let last = session.last_model().map(|(model, _)| model.to_string());
-    let used = shared.state.read().unwrap().model.clone();
-    [asked, last, used, shared.config().model.clone()].into_iter().flatten().collect()
+/// Each is a name and the model, if it is available.
+fn wanted(shared: &Shared, session: &Session) -> Vec<(String, Option<Arc<Model>>)> {
+    let written = |name: String| (name.clone(), shared.find_model(&name));
+    let stored = |name: String| (name.clone(), shared.model_named(&name));
+
+    let asked = shared.asked.lock().unwrap().clone().map(written);
+    let last = session.last_model().map(|(model, _)| stored(model.into()));
+    let used = shared.state.read().unwrap().model.clone().map(stored);
+    let configured = shared.config().model.clone().map(written);
+    [asked, last, used, configured].into_iter().flatten().collect()
 }
 
 /// The first wanted model that is available, or the first of all.
 /// Comes with a warning when the most wanted one is not available.
 pub fn choose(shared: &Shared, session: &Session) -> Option<(Choice, Option<String>)> {
-    let names = wanted(shared, session);
+    let wanted = wanted(shared, session);
     let first = || shared.models.read().unwrap().first().cloned();
-    let model = names.iter().find_map(|name| shared.find_model(name)).or_else(first)?;
+    let model = wanted.iter().find_map(|(_, model)| model.clone()).or_else(first)?;
     let level = level(shared, session, &model);
 
     let asked = shared.asked.lock().unwrap().take();
-    let missing = names.first().filter(|name| shared.find_model(name).is_none());
-    let warning = missing.map(|name| match asked {
-        Some(_) => shared.unknown_model(name),
-        None => format!("The model {name} is not available. Using {}.", model.name()),
+    let is_missing = |index: usize| wanted.get(index).is_some_and(|(_, model)| model.is_none());
+    let warning = is_missing(0).then(|| match &asked {
+        Some(name) => shared.unknown_model(name),
+        None => format!("The model {} is not available. Using {}.", wanted[0].0, model.name()),
     });
-    Some((Choice { model, level, is_fallback: warning.is_some() }, warning))
+    // A wrong name after `-m` counts for nothing, so the next one is what the user wants.
+    let is_fallback = is_missing(0) && (asked.is_none() || is_missing(1));
+    Some((Choice { model, level, is_fallback }, warning))
 }
 
 /// Whether `choose` finds the model that is wanted most, also before the servers have listed theirs.
 pub fn is_settled(shared: &Shared, session: &Session) -> bool {
-    let models = shared.models.read().unwrap();
     match wanted(shared, session).first() {
         // Another server may have a model with the same ID, so an ID alone is not certain yet.
-        Some(name) => models.iter().any(|model| model.name() == *name),
-        None => !models.is_empty(),
+        Some((name, _)) => shared.model_named(name).is_some(),
+        None => !shared.models.read().unwrap().is_empty(),
     }
 }
 
@@ -237,5 +243,19 @@ mod tests {
         let (failed, ()) = tokio::join!(discover_models(&shared), reply);
         let names: Vec<String> = shared.models.read().unwrap().iter().map(|model| model.name()).collect();
         assert_eq!((failed.is_empty(), names), (true, vec!["p/new".to_string()]));
+    }
+
+    #[test]
+    fn a_wrong_name_after_m_does_not_make_the_next_wanted_model_a_replacement() {
+        let shared = Shared::in_memory();
+        shared.set_config(config("[providers.p]\nbase_url = \"http://a\"\nmodels = [{ id = \"m\" }]"));
+        let is_replacement = |used: &str| {
+            *shared.asked.lock().unwrap() = Some("typo".into());
+            shared.state.write().unwrap().model = Some(used.into());
+            let (choice, warning) = choose(&shared, &Session::new(Path::new("/"))).unwrap();
+            assert_eq!(warning.unwrap(), "There is no model named typo. Available: p/m.");
+            choice.is_fallback
+        };
+        assert_eq!([is_replacement("p/m"), is_replacement("p/gone")], [false, true]);
     }
 }

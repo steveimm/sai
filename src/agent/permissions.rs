@@ -104,7 +104,7 @@ async fn classify(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, V
     let unclear = |reason: String| Check::Ask("not classified, ", Some(format!("Auto mode could not classify this call: {reason}")));
     let configured = agent.shared.state.read().unwrap().classifier.clone();
     let model = match &configured {
-        Some(name) => match agent.shared.find_model(name) {
+        Some(name) => match agent.shared.model_named(name) {
             Some(model) => model,
             None => return unclear(format!("the classifier model {name} is not available.")),
         },
