@@ -214,7 +214,8 @@ Write it for a user, such as `fix: keep the draft when a prompt fails`, and not 
    It holds the new version in `Cargo.toml` and `Cargo.lock` and the new part of `CHANGELOG.md`.
    Never change these by hand.
 2. To release, merge that pull request. Only the owner does this or asks for it.
-3. release-please then creates the tag and a draft release. The `release` workflow tests and builds on Linux and macOS,
+   `ci` on `main` has to be green before, because the `release` workflow does not run the tests again.
+3. release-please then creates the tag and a draft release. The `release` workflow builds on Linux and macOS,
    adds the binaries to the draft and publishes it. `install.sh` and `sai update` see a release only after that.
 
 - When a job fails, the draft stays hidden. Repeat it with `gh run rerun <id> --failed`.

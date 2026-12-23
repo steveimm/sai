@@ -32,7 +32,6 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
-      - run: cargo test --locked
       - name: Build and pack
         run: |
           cargo build --release --locked --target ${{ matrix.target }}
