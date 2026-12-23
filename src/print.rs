@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Options;
 use crate::agent::{Event, Outcome};
+use crate::config::Config;
 use crate::message::Part;
 use crate::start;
 
@@ -16,11 +17,9 @@ const INPUT_NOTICE: Duration = Duration::from_secs(2);
 
 /// Answers one prompt on standard output. Warnings go to standard error.
 pub async fn run(options: Options) -> Result<ExitCode> {
-    // Reading the config first shows a mistake in it before the input has ended.
-    let (shared, mut events, warning) = start::shared(false)?;
-    if let Some(warning) = warning {
-        eprintln!("sai: {warning}");
-    }
+    // A mistake in the config shows before the input has ended.
+    // MCP servers start after the input, because a signal while it is read would leave them behind.
+    Config::load()?;
     let mut prompt = options.prompt.clone();
     if !std::io::stdin().is_terminal() {
         prompt = format!("{prompt}\n\n{}", read_input()?).trim().to_string();
@@ -29,6 +28,10 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         bail!("--print needs a prompt.");
     }
 
+    let (shared, mut events, warning) = start::shared(false)?;
+    if let Some(warning) = warning {
+        eprintln!("sai: {warning}");
+    }
     let failed = start::discover_models(&shared).await;
     let session = start::open_session(&options.open, &start::current_dir()?)?;
     let asked = options.model.as_deref();
