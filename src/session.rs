@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
+use crate::agent::STILL_RUN;
 use crate::agent::prompt::as_typed;
 use crate::config::{create_private_dir, sai_dir};
 use crate::llm::message::{Message, SubagentResult, Usage, text_of};
@@ -105,12 +106,14 @@ impl Entry {
         matches!(self, Self::Message { message: Message::Tool(_) | Message::Shell { .. } })
     }
 
-    /// Whether a call or a command of the user has started this background task or used it, because then its output has the ID.
+    /// Whether the model knows this background task from here. The output of a call or a command that has started or used it has the ID,
+    /// and so does the list of those that still run.
     fn names_task(&self, id: &str) -> bool {
         let names = |output: &str| output.split(|c: char| !c.is_alphanumeric() && c != '-').any(|word| word == id);
         match self {
             Self::Message { message: Message::Tool(result) } => names(&text_of(&result.content)),
             Self::Message { message: Message::Shell { output, .. } } => names(output),
+            Self::Message { message: Message::Note { text } } => text.contains(STILL_RUN) && names(text),
             _ => false,
         }
     }
@@ -393,8 +396,11 @@ impl Session {
 
         // A change and a failed check say only together, and in their order, how a watcher is.
         let is_new = |id: &str| {
-            let of_task = |update: &&&Update| update.id == id;
-            !known_updates.iter().filter(of_task).eq(all_updates.iter().filter(of_task))
+            // Whether the watcher was active only says when the update was delivered.
+            let of_task = |updates: &[&Update]| -> Vec<Update> {
+                updates.iter().filter(|update| update.id == id).map(|update| Update { active: None, ..(*update).clone() }).collect()
+            };
+            of_task(&known_updates) != of_task(&all_updates)
         };
         updates.retain(|update| is_known(&update.id) && is_new(&update.id));
         results.retain(|result| is_known(&result.id) && !known_results.contains(result));
@@ -806,6 +812,8 @@ mod tests {
         assert_eq!(missed(&[&broken], &[&up, &broken]), "up broken ");
         assert_eq!(missed(&[&up, &broken], &[&down, &up]), "up ");
         assert_eq!(missed(&[&up, &broken], &[&up, &broken]), "");
+        // Another branch got it after the watcher was deleted.
+        assert_eq!(missed(&[&up], &[&Update { active: Some(false), ..up.clone() }]), "");
     }
 
     #[test]

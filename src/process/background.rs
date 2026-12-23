@@ -731,12 +731,16 @@ impl Background {
 
     /// The oldest updates that the agent should react to.
     pub fn take_updates(&self) -> Vec<Update> {
-        let mut tasks = self.tasks();
-        let mut updates: Vec<Update> = tasks.pending.extract_if(.., |update| !update.by_user).take(MAX_NOTICES).collect();
-        for update in updates.iter_mut().filter(|update| update.active.is_some()) {
-            update.active = Some(tasks.watchers.values().any(|watcher| watcher.id == update.id));
-        }
+        let mut updates: Vec<Update> = self.tasks().pending.extract_if(.., |update| !update.by_user).take(MAX_NOTICES).collect();
+        self.set_active(&mut updates);
         updates
+    }
+
+    /// Sets for the updates of watchers whether these still run.
+    pub fn set_active(&self, updates: &mut [Update]) {
+        for update in updates.iter_mut().filter(|update| update.active.is_some()) {
+            update.active = Some(self.watcher(&update.id).is_some());
+        }
     }
 
     /// Stops everything and waits until the processes are gone. Updates that were not delivered yet stay.

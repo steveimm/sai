@@ -39,6 +39,8 @@ use crate::tools::web::Web;
 
 /// The start of the note that the user has stopped a background task.
 pub const STOPPED: &str = "The user stopped the background task";
+/// In front of the list of background tasks that a branch hears about.
+pub const STILL_RUN: &str = "These background tasks still run:";
 /// What a branch hears about its background tasks when none runs. After a crash, sai does not know about older ones.
 const ALL_ENDED: &str = "All background tasks that were started since the session was last opened have ended.";
 
@@ -409,7 +411,7 @@ impl Agent {
 
     /// What is no longer as it was at the point from which the user continued. Empty once something was said there.
     fn changes(&self) -> Vec<Message> {
-        let (folder, has_work, may_have_ended, was_closed, results) = {
+        let (folder, has_work, may_have_ended, was_closed, mut results) = {
             let session = self.session();
             let Some((after, moved)) = session.moved() else { return Vec::new() };
             let folder = session.entries()[..=after].iter().rev().find_map(|entry| match entry {
@@ -425,11 +427,13 @@ impl Agent {
             // This branch knows what became of the tasks from before `Closed` or this note. `Closed` comes right after the note about it,
             // so it can be the next entry.
             let visible = session.visible().into_iter().rev().skip_while(|(index, _)| *index > after + 1).map(|(_, entry)| entry);
-            let has_tasks = visible.take_while(|entry| !is_closed(entry) && !has_note(entry, ALL_ENDED)).any(starts_task);
+            let mut current = visible.take_while(|entry| !is_closed(entry) && !has_note(entry, ALL_ENDED));
+            let has_tasks = current.any(|entry| starts_task(entry) || has_note(entry, STILL_RUN));
             // The session can also have been closed after going back.
             let was_closed = has_tasks && session.entries()[after + 1..].iter().any(is_closed);
-            // A stopped task has no result. A call has stopped it, or a note says that the user did.
-            let may_have_ended = has_tasks && (has_work || later.iter().any(|entry| has_note(entry, STOPPED)));
+            // A task that ends in any other way has a result, which is repeated.
+            let may_stop_task = |entry: &Entry| matches!(entry, Entry::Message { message } if tools::may_stop_task(message));
+            let may_have_ended = has_tasks && later.iter().any(|entry| may_stop_task(entry) || has_note(entry, STOPPED));
 
             let folder = folder.filter(|folder| *folder != session.cwd);
             (folder, has_work, may_have_ended, was_closed, session.missed_results(later))
@@ -445,9 +449,14 @@ impl Agent {
         }
         let tasks = self.task_labels();
         if !tasks.is_empty() && (has_work || may_have_ended) {
-            notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
+            notes.push(format!("{STILL_RUN}\n- {}", tasks.join("\n- ")));
         } else if may_have_ended && !was_closed {
             notes.push(ALL_ENDED.into());
+        }
+        for message in &mut results {
+            if let Message::Updates { updates } = message {
+                self.background.set_active(updates);
+            }
         }
         let folder = folder.map(|folder| Message::folder_changed(&folder, &self.cwd()));
         let note = (!notes.is_empty()).then(|| Message::Note { text: notes.join("\n") });
@@ -1160,6 +1169,8 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::process::background::{CommandSpec, WatchMode};
 
@@ -1243,6 +1254,14 @@ mod tests {
         assert_eq!(told(&[moved.clone(), stopped.clone(), back.clone()]), ALL_ENDED);
         assert_eq!(told(&[moved.clone(), stopped.clone(), Entry::Closed, back.clone()]), start::REOPENED);
         assert_eq!(told(&[moved.clone(), stopped.clone(), back.clone(), Entry::Closed]), start::REOPENED);
+        // The branch can know the task only from what it was told.
+        let running = said(Message::Note { text: format!("{STILL_RUN}\n- process-1 (4s): b") });
+        assert_eq!(told(&[running.clone(), stopped.clone(), back.clone()]), ALL_ENDED);
+        assert_eq!(told(&[running, stopped.clone(), Entry::Closed, back.clone()]), start::REOPENED);
+        // The model can stop a task too. Other calls say nothing about it.
+        let call = |name: &str| said(Message::Tool(ToolResult { name: name.into(), ..shell_result("a", "Done.", Some(0), 1) }));
+        assert!(told(&[moved.clone(), call("bg_process"), back.clone()]).ends_with(ALL_ENDED));
+        assert!(told(&[moved.clone(), call("read"), back.clone()]).ends_with("so read them again."));
         // Nothing has changed, this branch has no tasks, or it knows that they have ended.
         let answer = said(Message::Assistant(Assistant::default()));
         assert_eq!(told(&[moved.clone(), answer.clone(), back.clone()]), "");
@@ -1282,14 +1301,22 @@ mod tests {
         let (told, second) = say(second);
         assert_eq!(told, "");
 
+        // The second branch knows the watcher only from the note.
+        let (told, first) = say(first);
+        assert_eq!(told, "");
+        let update = json!({
+            "id": "watch-1", "kind": "watcher", "event": "changed", "active": true,
+            "cwd": "/", "output": "up", "output_truncated": false, "log_path": "/log",
+        });
+        agent.push_all([Message::Updates { updates: vec![serde_json::from_value(update).unwrap()] }]);
         agent.background.delete_watcher("watch-1").unwrap();
         agent.push_all([Message::Note { text: format!("{STOPPED} watch-1: true") }]);
-        let (told, first) = say(first);
-        assert_eq!(told, ALL_ENDED);
-        let (told, second) = say(second + 1);
+        let (told, second) = say(second);
+        assert!(told.starts_with(ALL_ENDED) && told.contains("\"active\":false"), "{told}");
+        let (told, first) = say(first + 2);
         assert_eq!(told, "");
-        assert_eq!(say(first).0, "");
         assert_eq!(say(second).0, "");
+        assert_eq!(say(first).0, "");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

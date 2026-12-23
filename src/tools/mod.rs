@@ -134,6 +134,11 @@ pub fn starts_task(message: &Message) -> bool {
     }
 }
 
+/// Whether a call may have stopped a background process or a watcher, which then has no result. A stopped subagent has one.
+pub fn may_stop_task(message: &Message) -> bool {
+    matches!(message, Message::Tool(result) if matches!(result.name.as_str(), "bg_process" | "bg_watch"))
+}
+
 /// Whether manual and auto mode check a call. Each call of a subagent is checked on its own.
 pub fn needs_approval(name: &str, arguments: &Map<String, Value>) -> bool {
     let action = arguments.get("action").and_then(Value::as_str).unwrap_or_default();
