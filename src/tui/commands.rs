@@ -881,9 +881,9 @@ impl App {
                     }
                 }
                 KeyCode::Char('r') if *kind == Kind::Servers => {
+                    // The files may have changed while the list is open.
+                    self.load_servers(false);
                     if let Some(item) = list.selected() {
-                        // The entry may have been corrected while the list is open.
-                        self.load_servers(false);
                         self.reconnect_server(item.id.clone());
                     }
                 }
