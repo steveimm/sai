@@ -1102,13 +1102,6 @@ mod tests {
         press(&mut composer, "up home down");
         assert!(composer.is_empty());
 
-        // The list of files that esc closed stays closed.
-        write(&mut composer, "!cat @RE");
-        assert!(composer.close_popup() && composer.leave_shell());
-        write(&mut composer, "A");
-        assert!(!composer.completing());
-        composer.take();
-
         // A space in front makes a message of it, until it is deleted.
         composer.paste("!!");
         press(&mut composer, "home delete");
@@ -1193,6 +1186,13 @@ mod tests {
         assert_eq!(complete("!cat @-o", "tab"), ("!cat ./-o ".into(), false));
         assert_eq!(complete("!@-o", "tab"), ("!./-o ".into(), false));
         assert_eq!(complete(" !cat @-o", "tab"), (" !cat -o ".into(), false));
+
+        // A list that esc has closed stays closed when the next esc leaves shell mode.
+        composer.take();
+        write(&mut composer, "!cat @compo");
+        assert!(composer.close_popup() && composer.leave_shell());
+        write(&mut composer, "s");
+        assert!(!composer.completing());
 
         // Ignored files are left out without a repository too. The Korean name is stored in parts, as Finder does.
         let korean = "\u{1112}\u{1161}\u{11ab}";
