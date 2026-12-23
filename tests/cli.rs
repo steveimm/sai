@@ -5,6 +5,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -269,6 +270,32 @@ fn a_model_is_found_by_its_id_when_only_one_provider_has_it() {
     let error = error(&["-p", "Hello"]);
     assert!(error.starts_with("sai: Cannot list the models of down. Cannot connect to http://127.0.0.1:1: "), "{error}");
     assert!(error.ends_with(". Is the server running?\n"), "{error}");
+}
+
+#[test]
+fn print_mode_waits_only_for_lists_of_models_that_it_needs() {
+    let sandbox = Sandbox::new("lists", |_, _| text("Done."));
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    sandbox.write("home/config.toml", &format!("{config}[providers.other]\nbase_url = \"http://{}/v1\"\n", other.local_addr().unwrap()));
+
+    // The other server says nothing before the model was asked.
+    let requests = sandbox.requests.clone();
+    let has_waited = std::thread::spawn(move || {
+        let (mut stream, _) = other.accept().unwrap();
+        let start = Instant::now();
+        while requests.lock().unwrap().is_empty() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stream.write_all(b"HTTP/1.1 500 x\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").unwrap();
+        requests.lock().unwrap().is_empty()
+    });
+    let output = sandbox.sai(&["-p", "-m", "mock/m", "Hello"]);
+    assert!(!has_waited.join().unwrap());
+    assert_eq!(output.stdout, b"Done.\n");
+    // Its problem is named all the same.
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("Cannot list the models of other."), "{error}");
 }
 
 #[test]
