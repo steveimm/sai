@@ -61,6 +61,17 @@ fn reasoning_stays_when_the_effort_changes() {
 }
 
 #[test]
+fn placeholders_become_the_level_wherever_they_are() {
+    let sandbox = Sandbox::new("placeholders", |_, _| text("Done."));
+    sandbox
+        .configure(r#"effort = ["off", "high"], extra_body = { kwargs = { on = "$thinking", list = ["$effort", { on = "$thinking" }] } }"#);
+    sandbox.answer(&["-p", "One"]);
+    let request = &sandbox.requests()[0];
+    assert_eq!(request["kwargs"], json!({ "on": true, "list": ["high", { "on": true }] }));
+    assert!(request.get("reasoning_effort").is_none());
+}
+
+#[test]
 fn busy_servers_are_retried_and_other_errors_end_the_run() {
     let sandbox = Sandbox::new("errors", |number, _| match number {
         0 => Reply::Error(503, "The server is busy"),

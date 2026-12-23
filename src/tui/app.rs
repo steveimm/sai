@@ -32,7 +32,7 @@ use crate::tui::clipboard::{self, Copied, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Answer, Item, LEAST_ROWS, Pager, Question, Reply, item_line};
-use crate::tui::draft::{Image, Prompt};
+use crate::tui::draft::{Image, Prompt, paste_line};
 use crate::tui::editor;
 use crate::tui::highlight;
 use crate::tui::history;
@@ -655,6 +655,9 @@ impl App {
                     self.warn(problem);
                 }
             }
+            Done::Pasted(Ok(Pasted::Image(_))) if matches!(self.dialog, Some(Dialog::Setup(_))) => {
+                self.notify("Only text can be pasted here.");
+            }
             Done::Pasted(Ok(Pasted::Image(image))) => self.typing().attach(image),
             Done::Pasted(Ok(Pasted::Text(text))) => self.paste(&text),
             Done::Pasted(Err(error)) => self.notify(error),
@@ -776,7 +779,7 @@ impl App {
 
     fn paste(&mut self, text: &str) {
         match &mut self.dialog {
-            Some(Dialog::List { list, .. }) => list.type_filter(&single_line(text)),
+            Some(Dialog::List { list, .. }) => list.type_filter(&paste_line(text)),
             Some(Dialog::Setup(setup)) => setup.paste(text),
             Some(_) => {}
             None => {

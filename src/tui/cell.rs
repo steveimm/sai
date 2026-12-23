@@ -197,13 +197,13 @@ impl Tool {
         for (index, (line, style)) in lines.iter().enumerate().take(if expanded { usize::MAX } else { COMMAND_ROWS }) {
             let line = Span::styled(plain(&clip(line, MAX_LINE)), *style);
             let (line, first) = match index {
-                0 => (Line::from(vec![Span::styled(self.name.clone(), bold()), Span::raw(" "), line]), gutter.as_slice()),
+                0 => (Line::from(vec![Span::styled(single_line(&self.name), bold()), Span::raw(" "), line]), gutter.as_slice()),
                 _ => (Line::from(line), &[Span::raw("  ")][..]),
             };
             rows.extend(wrap(&line, width, first, &[Span::raw("  ")]));
         }
         if rows.is_empty() {
-            rows.push(Row::new(Line::from(vec![gutter[0].clone(), Span::raw(" "), Span::styled(self.name.clone(), bold())])));
+            rows.push(Row::new(Line::from(vec![gutter[0].clone(), Span::raw(" "), Span::styled(single_line(&self.name), bold())])));
         }
         let shown = if expanded { rows.len() } else { rows.len().min(COMMAND_ROWS) };
         if shown < rows.len() || (!expanded && lines.len() > COMMAND_ROWS) {

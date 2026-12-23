@@ -137,8 +137,7 @@ impl Composer {
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Key {
-        // Shortcuts of the system or the terminal, which some terminals also report.
-        if key.modifiers.intersects(KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META) {
+        if is_system_key(key) {
             return Key::Ignored;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -745,6 +744,11 @@ impl Composer {
     pub fn draw_popup(&mut self, frame: &mut Frame, above: Rect) -> Rect {
         self.popup.as_mut().map(|popup| popup.draw(frame, above)).unwrap_or_default()
     }
+}
+
+/// Whether it is a shortcut of the system or the terminal, which some terminals also report.
+pub fn is_system_key(key: KeyEvent) -> bool {
+    key.modifiers.intersects(KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META)
 }
 
 #[cfg(test)]
