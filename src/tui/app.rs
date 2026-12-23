@@ -785,7 +785,7 @@ impl App {
         let ctrl = key.modifiers == KeyModifiers::CONTROL;
         let plain = key.modifiers.is_empty();
         match key.code {
-            KeyCode::BackTab => self.cycle_thinking().unwrap_or_else(|error| self.report(&error)),
+            KeyCode::BackTab => self.cycle_effort().unwrap_or_else(|error| self.report(&error)),
             KeyCode::Tab if plain && self.composer.is_empty() => return self.agent.toggle_delivery(),
             KeyCode::Up if alt => drop(self.restore_queue()),
             KeyCode::Char('s') if alt => drop(self.agent.force_send()),
@@ -1253,10 +1253,10 @@ impl App {
         buffer.set_line(area.x, area.y, &truncate(&left, room), area.width);
     }
 
-    /// Model, thinking level, folder and how full the context is. Only the folder is cut, at its start, when there is not enough room.
+    /// Model, effort, folder and how full the context is. Only the folder is cut, at its start, when there is not enough room.
     fn footer_facts(&self, room: usize) -> Line<'static> {
         let model = match self.agent.choice() {
-            Some(Choice { model, level }) if model.config.thinking.levels().len() > 1 => format!("{} {level}", model.config.id),
+            Some(Choice { model, level }) if model.config.effort.levels().len() > 1 => format!("{} {level}", model.config.id),
             Some(Choice { model, .. }) => model.config.id.clone(),
             None if self.settled.is_cancelled() => "no model".into(),
             None => "connecting".into(),

@@ -9,7 +9,7 @@ Where sai keeps its files, how `config.toml` works, and how to check a change.
 | `~/.sai/config.toml` | Your config. sai never changes it by itself. |
 | `~/.sai/AGENTS.md` | Your instructions for every project, see [skills.md](skills.md). |
 | `~/.sai/skills` | Your skills, see [skills.md](skills.md). |
-| `~/.sai/state.json` | Choices made in the interface: model, thinking level of each model, permissions, classifier. |
+| `~/.sai/state.json` | Choices made in the interface: model, effort of each model, permissions, classifier. |
 | `~/.sai/history.jsonl` | What you typed, for **↑**. Delete it to forget. |
 | `~/.sai/sessions` | One folder for each session, see [sessions.md](sessions.md). |
 | `~/.sai/logs` | Standard error of MCP servers, one `mcp-<name>.log` each. |
@@ -29,7 +29,7 @@ An unknown option or a wrong value is an error, and sai does not start until it 
 | Key | Meaning |
 | --- | --- |
 | `model` | Model to use until you choose one with `/model`. Written as `provider/model`. |
-| `thinking` | Thinking level until you choose one with `/thinking`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. |
+| `effort` | How much the model thinks, until you choose a level with `/effort`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. |
 | `skills` | More folders with skills. Relative paths start at the working directory. |
 | `[compaction]` | When and how a long conversation is summarized, see [sessions.md](sessions.md). |
 | `[providers.<name>]` | A server with models, see [models.md](models.md). |
@@ -45,7 +45,7 @@ The variable must be exported in the shell that starts sai.
 
 - sai reads `config.toml` when it starts. After a change, quit and run `sai -c` to continue the same session.
 - Choices made in the interface apply at once and to sessions that you start later. Other open windows keep theirs.
-- A model or a thinking level chosen in the interface is used instead of the one in `config.toml`, also after a change of that file. Use `/model` and `/thinking` to change them.
+- A model or an effort chosen in the interface is used instead of the one in `config.toml`, also after a change of that file. Use `/model` and `/effort` to change them.
 
 ## Check a change
 

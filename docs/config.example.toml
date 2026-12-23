@@ -2,8 +2,8 @@
 
 # Used until you choose a model with /model. Written as provider/model.
 model = "local/Qwen/Qwen3.6-27B"
-# Used until you choose a level with /thinking: off, minimal, low, medium, high, xhigh or max.
-thinking = "high"
+# Used until you choose a level with /effort: off, minimal, low, medium, high, xhigh or max.
+effort = "high"
 # More folders with skills. Relative paths start at the working directory.
 skills = ["~/.claude/skills", ".claude/skills"]
 
@@ -29,14 +29,14 @@ id = "Qwen/Qwen3.6-27B"
 context_window = 131072
 images = true
 # Two levels. "$thinking" below becomes false for off and true for the others.
-thinking = ["off", "high"]
+effort = ["off", "high"]
 extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_thinking = true }, temperature = 0.6, top_p = 0.95 }
 
 # gpt-oss on vLLM. Without a placeholder in extra_body, the level is sent as reasoning_effort.
 [[providers.local.models]]
 id = "openai/gpt-oss-120b"
 context_window = 131072
-thinking = ["low", "medium", "high"]
+effort = ["low", "medium", "high"]
 
 # A hosted service. The key comes from an environment variable.
 [providers.deepseek]
@@ -52,7 +52,7 @@ context_window = 1000000
 # Limit for one response. Left out, the server decides.
 # max_tokens = 16384
 # A map sends another value than the name of the level.
-thinking = { off = "disabled", high = "enabled" }
+effort = { off = "disabled", high = "enabled" }
 # DeepSeek rejects a conversation with tool calls when past messages have no reasoning_content.
 reasoning = "always"
 extra_body = { thinking = { type = "$effort" } }

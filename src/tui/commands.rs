@@ -49,6 +49,7 @@ const COMMANDS: [(&str, &str, Argument); 16] = [
     ("cd", "change the working directory", Argument::Required),
     ("compact", "summarize the conversation to free context", Argument::Optional),
     ("copy", "copy the last answer", Argument::None),
+    ("effort", "choose the effort", Argument::Optional),
     ("help", "show keys and commands", Argument::None),
     ("mcp", "show MCP servers", Argument::None),
     ("model", "choose the model", Argument::Optional),
@@ -59,7 +60,6 @@ const COMMANDS: [(&str, &str, Argument); 16] = [
     ("resume", "continue another session", Argument::Optional),
     ("rewind", "go back to an earlier message", Argument::None),
     ("skills", "show skills", Argument::None),
-    ("thinking", "choose the thinking level", Argument::Optional),
 ];
 
 /// Other names of commands, which are not shown.
@@ -89,6 +89,7 @@ pub enum Dialog {
 pub enum Kind {
     Agents,
     Classifier,
+    Effort,
     Models,
     Permissions,
     Pins,
@@ -97,7 +98,6 @@ pub enum Kind {
     Sessions { all: bool },
     Skills,
     Tasks,
-    Thinking,
 }
 
 /// Whether a line in the input is a built-in command.
@@ -147,6 +147,8 @@ impl App {
                 Some(answer) => self.copy(&answer),
                 None => self.notify("There is no answer to copy yet."),
             },
+            "effort" if argument.is_empty() => return Some(self.open_effort()),
+            "effort" => return Some(self.set_level(argument)),
             "help" => self.open_help(),
             "mcp" => self.open_list(Kind::Servers, "MCP servers", List::new(self.servers(), "No MCP servers are configured.")),
             "model" if argument.is_empty() => self.open_models(),
@@ -163,8 +165,6 @@ impl App {
                 let list = List::new(self.skill_items(), "There are no skills.").filterable();
                 self.open_list(Kind::Skills, "Skills", list);
             }
-            "thinking" if argument.is_empty() => return Some(self.open_thinking()),
-            "thinking" => return Some(self.set_level(argument)),
             _ => return None,
         }
         Some(Ok(()))
@@ -174,7 +174,7 @@ impl App {
         self.dialog = Some(Dialog::List { kind, title, list });
     }
 
-    // Model and thinking level.
+    // Model and effort.
 
     /// Applies a choice to this process and saves it for later ones.
     fn save(&mut self, change: impl Fn(&mut State)) {
@@ -216,46 +216,46 @@ impl App {
         Ok(())
     }
 
-    /// The choice of a model that has thinking levels.
-    fn thinking_choice(&self) -> Result<Choice> {
+    /// The choice of a model that has effort levels.
+    fn effort_choice(&self) -> Result<Choice> {
         let choice = self.agent.choice().context("No model is selected.")?;
-        if choice.model.config.thinking.levels().is_empty() {
+        if choice.model.config.effort.levels().is_empty() {
             let name = choice.model.name();
-            bail!("{name} has no thinking levels. Add them to the config, such as thinking = [\"low\", \"high\"].");
+            bail!("{name} has no effort levels. Add them to the config, such as effort = [\"low\", \"high\"].");
         }
         Ok(choice)
     }
 
-    fn open_thinking(&mut self) -> Result<()> {
-        let level = self.thinking_choice()?.level;
-        self.open_list(Kind::Thinking, "Thinking", List::new(self.levels(), "").select(&level));
+    fn open_effort(&mut self) -> Result<()> {
+        let level = self.effort_choice()?.level;
+        self.open_list(Kind::Effort, "Effort", List::new(self.levels(), "").select(&level));
         Ok(())
     }
 
     fn levels(&self) -> Vec<Item> {
         let Some(Choice { model, level }) = self.agent.choice() else { return Vec::new() };
-        model.config.thinking.levels().into_iter().map(|name| Item::new(name, name, "").current(name == level)).collect()
+        model.config.effort.levels().into_iter().map(|name| Item::new(name, name, "").current(name == level)).collect()
     }
 
     fn set_level(&mut self, level: &str) -> Result<()> {
-        let mut choice = self.thinking_choice()?;
-        if !choice.model.config.thinking.levels().contains(&level) {
-            bail!("{} has no thinking level {level}.", choice.model.name());
+        let mut choice = self.effort_choice()?;
+        if !choice.model.config.effort.levels().contains(&level) {
+            bail!("{} has no effort level {level}.", choice.model.name());
         }
         choice.level = level.into();
         let name = choice.model.name();
         self.agent.set_choice(choice);
-        self.notify(format!("Thinking: {level}"));
+        self.notify(format!("Effort: {level}"));
         let level = level.to_string();
-        self.save(|state| drop(state.thinking.insert(name.clone(), level.clone())));
+        self.save(|state| drop(state.effort.insert(name.clone(), level.clone())));
         Ok(())
     }
 
-    pub fn cycle_thinking(&mut self) -> Result<()> {
-        let choice = self.thinking_choice()?;
-        let levels = choice.model.config.thinking.levels();
+    pub fn cycle_effort(&mut self) -> Result<()> {
+        let choice = self.effort_choice()?;
+        let levels = choice.model.config.effort.levels();
         if levels.len() == 1 {
-            self.notify(format!("{} has one thinking level.", choice.model.name()));
+            self.notify(format!("{} has one effort level.", choice.model.name()));
             return Ok(());
         }
         let index = levels.iter().position(|level| *level == choice.level).map_or(0, |index| (index + 1) % levels.len());
@@ -710,7 +710,7 @@ impl App {
             (edit.as_str(), "edit queued messages"),
             (background.as_str(), "send the running command to the background"),
             ("↓", "select a subagent or the background tasks"),
-            ("shift+tab", "change the thinking level"),
+            ("shift+tab", "change the effort"),
             ("ctrl+l", "choose the model"),
             ("ctrl+o", "show or hide details"),
             ("ctrl+g", "edit the input in $EDITOR"),
@@ -807,6 +807,7 @@ impl App {
                 self.save(|state| state.classifier = Some(item.id.clone()).filter(|id| id != SESSION_MODEL));
                 self.open_permissions();
             }
+            Kind::Effort => self.set_level(&item.id)?,
             Kind::Permissions if item.id == "classifier" => self.open_classifier(),
             Kind::Permissions => drop(self.command("permissions", &item.id)),
             Kind::Pins => {
@@ -835,7 +836,6 @@ impl App {
                 let lines = self.task_details(&item.id).unwrap_or_default();
                 self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, task: Some(item.id) });
             }
-            Kind::Thinking => self.set_level(&item.id)?,
         }
         Ok(())
     }
@@ -865,7 +865,7 @@ impl App {
                 Kind::Tasks => list.set_items(self.tasks()),
                 // Updated with every new entry, because all messages of the session are in it.
                 Kind::Pins => {}
-                Kind::Classifier | Kind::Permissions | Kind::Rewind | Kind::Sessions { .. } | Kind::Skills | Kind::Thinking => {}
+                Kind::Classifier | Kind::Effort | Kind::Permissions | Kind::Rewind | Kind::Sessions { .. } | Kind::Skills => {}
             },
             Dialog::Text { pager, task: Some(task), .. } => {
                 // The details stay when the task is gone.

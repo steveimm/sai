@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Added
 
 - Agent for any OpenAI-compatible Chat Completions endpoint, with past reasoning sent back in the field it arrived in.
-- Status line with the model, thinking level, folder and tokens in the context window.
+- Status line with the model, effort, folder and tokens in the context window.
 - Timeline of short messages, with finished calls between them folded into one line such as "Read 2 files, ran 1 command".
 - Independent tool calls of one response run at the same time.
 - Full-screen interface with markdown, syntax highlighting, diffs, mouse selection, sticky prompts and a pinned message.
