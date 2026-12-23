@@ -50,13 +50,10 @@ impl Group {
     /// Whether a process of the group has not ended yet. In some containers nothing collects ended processes, so they stay in it.
     fn is_alive(&mut self) -> bool {
         let Some(group) = self.id.filter(|id| unsafe { libc::killpg(*id, 0) } == 0) else { return false };
-        if is_running(self.seen, group) {
-            return true;
-        }
         // Without /proc, as on macOS, every member counts.
         let Ok(processes) = fs::read_dir("/proc") else { return true };
-        let mut ids = processes.flatten().filter_map(|process| process.file_name().to_str()?.parse().ok());
-        let found = ids.find(|id| is_running(*id, group));
+        let ids = processes.flatten().filter_map(|process| process.file_name().to_str()?.parse().ok());
+        let found = std::iter::once(self.seen).chain(ids).find(|id| is_running(*id, group));
         self.seen = found.unwrap_or(0);
         found.is_some()
     }
@@ -77,9 +74,12 @@ impl Drop for Group {
 fn is_running(process: i32, group: i32) -> bool {
     let stat = fs::read(format!("/proc/{process}/stat")).unwrap_or_default();
     let stat = String::from_utf8_lossy(&stat);
-    // The name of the program is in parentheses and can contain anything. State, parent and group follow it.
-    let mut fields = stat.rsplit(')').next().unwrap_or_default().split_whitespace();
-    fields.next().is_some_and(|state| state != "Z") && fields.nth(1) == Some(group.to_string().as_str())
+    // The name of the program is in parentheses and can contain anything. The state and the numbers follow it.
+    let fields: Vec<&str> = stat.rsplit(')').next().unwrap_or_default().split_whitespace().collect();
+    let [state, _parent, member_of, ..] = fields[..] else { return false };
+    // A program whose first thread has ended has the same state, but it still has other threads.
+    let has_ended = state == "Z" && fields.get(17) == Some(&"1");
+    member_of == group.to_string() && !has_ended
 }
 
 /// Runs a shell command in its own session with stdout and stderr merged in order.
