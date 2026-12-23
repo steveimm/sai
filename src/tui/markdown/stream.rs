@@ -1,12 +1,15 @@
 use std::borrow::Cow;
 
 use pulldown_cmark::{CodeBlockKind, Event, Tag};
+use unicode_width::UnicodeWidthChar;
 
 use super::{Code, Document, append, render};
-use crate::tui::row::Row;
+use crate::tui::row::{Row, width};
 
-/// Longest label of an unfinished link, and longest unfinished cell of a table header. After that a `[` or `|` is taken as text.
-const MAX_OPEN_TEXT: usize = 80;
+/// Longest label of an unfinished link. After that a `[` is taken as text.
+const MAX_OPEN_LABEL: usize = 80;
+/// Widest cell of a header whose table has not begun. After that the line is taken as text, such as `|x| is the size of x`.
+const MAX_HEADER_CELL: usize = 40;
 
 /// A message that is still arriving. Finished blocks are kept and only the last one is rendered again.
 /// Unfinished markers at the end are closed or hidden, so use `render` for the message once it is complete.
@@ -200,7 +203,7 @@ fn live_end(source: &str) -> Cow<'_, str> {
 fn hide_partial_marker(source: &str) -> &str {
     let start = source.rfind('\n').map_or(0, |end| end + 1);
     let line = unquoted(&source[start..]).trim_end();
-    let is_symbol = line.len() < 3 && line.chars().all(|c| "-=*+_#>".contains(c)) || line.chars().all(|c| c == '`' || c == '~');
+    let is_symbol = line.len() < 3 && line.chars().all(|c| "-=*+_#".contains(c)) || line.chars().all(|c| c == '`' || c == '~');
     let digits = line.trim_end_matches(['.', ')']);
     let is_number = !digits.is_empty() && digits.len() < 4 && digits.bytes().all(|byte| byte.is_ascii_digit());
     let after_text = source[..start].lines().next_back().is_some_and(|line| !unquoted(line).is_empty());
@@ -215,26 +218,35 @@ fn unquoted(line: &str) -> &str {
 /// Hides an unfinished last row, and a header until the line below it is there. None when the source does not end in a table.
 fn hide_partial_table(source: &str) -> Option<&str> {
     let bars = |line: &str| line.matches('|').count() - line.matches("\\|").count();
+    let is_delimiter = |line: &str| unquoted(line).chars().all(|c| "|-:".contains(c) || c.is_whitespace());
     let rows: Vec<&str> = source.split_inclusive('\n').rev().take_while(|line| unquoted(line).starts_with('|')).collect();
     let (last, header) = (rows.first()?, rows.last()?);
-    if header.rsplit('|').next().is_some_and(|cell| cell.len() > MAX_OPEN_TEXT) {
+
+    let is_long = header.split('|').any(|cell| width(cell.trim()) > MAX_HEADER_CELL);
+    let is_text = rows.iter().rev().nth(1).map_or(is_long, |below| !is_delimiter(below));
+    if is_text {
         return None;
     }
 
     let is_complete = last.ends_with('\n') || last.trim_end().ends_with('|') && bars(last) >= bars(header);
     let hidden = match (rows.len(), is_complete) {
         (1, _) => last.len(),
-        (2, false) => last.len() + header.len(),
+        (2, false) if !is_long => last.len() + header.len(),
         (_, false) => last.len(),
         _ => 0,
     };
     Some(&source[..source.len() - hidden])
 }
 
+#[derive(Default)]
 struct Marker {
     symbol: char,
     count: usize,
     at: usize,
+    /// Can open and close, such as the `*` in `5*3`.
+    is_inside: bool,
+    /// More likely part of a product or a name than emphasis, so it is not closed at the end.
+    is_text: bool,
 }
 
 /// Returns where to cut the text and what to append, so that all inline markers in it are closed.
@@ -269,13 +281,13 @@ fn close_inline(text: &str) -> (usize, String) {
                 }
             },
             '*' | '_' | '~' => {
-                toggle(&mut open, Marker { symbol, count, at }, before, text[next..].chars().next());
+                toggle(&mut open, Marker { symbol, count, at, ..Marker::default() }, before, text[next..].chars().next());
                 at = next;
             }
             '[' => {
                 // A bracket after a word, as in `items[0]`, does not start a link.
                 if !before.is_some_and(char::is_alphanumeric) {
-                    open.push(Marker { symbol, count: 1, at });
+                    open.push(Marker { symbol, count: 1, at, ..Marker::default() });
                 }
                 at += 1;
             }
@@ -305,13 +317,13 @@ fn close_inline(text: &str) -> (usize, String) {
     }
 
     end = text[..end].trim_end().len();
-    while let Some(Marker { symbol, count, at }) = open.pop() {
+    for Marker { symbol, count, at, .. } in open.into_iter().rev().filter(|marker| !marker.is_text) {
         let content = text[(at + count).min(end)..end].trim();
         if closing.is_empty() && (content.is_empty() || symbol == '[' && content.eq_ignore_ascii_case("x")) {
             end = text[..at].trim_end().len();
         } else if symbol != '[' {
             closing.extend(std::iter::repeat_n(symbol, count));
-        } else if content.len() <= MAX_OPEN_TEXT {
+        } else if content.len() <= MAX_OPEN_LABEL {
             closing.push_str("]()");
         }
     }
@@ -326,24 +338,29 @@ fn toggle(open: &mut Vec<Marker>, mut run: Marker, before: Option<char>, after: 
     let is_space = |c: Option<char>| c.is_none_or(char::is_whitespace);
     let is_punctuation = |c: Option<char>| c.is_some_and(|c| c.is_ascii_punctuation());
     let is_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    let is_ascii_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
 
     let mut can_close = !is_space(before) && (!is_punctuation(before) || is_space(after) || is_punctuation(after));
     let mut can_open = after.is_none() || !is_space(after) && (!is_punctuation(after) || is_space(before) || is_punctuation(before));
-    // Such as the `*` in `**5*3**`, which does not close the `**`.
-    let is_inside = can_close && can_open && after.is_some();
     match run.symbol {
         '_' => {
             can_close &= !is_word(after);
             can_open &= !is_word(before);
+            // Such as `x}_i`, `/_app` or `"_id"`.
+            run.is_text = before.is_some_and(|c| !c.is_whitespace() && !"([*~".contains(c));
         }
-        // `5*3` is more likely a product than emphasis. Scripts without spaces do have emphasis inside words.
-        '*' => can_open &= !(is_ascii_word(before) && is_ascii_word(after)),
+        '*' => {
+            // Such as `5*3` or `(a+b)*c`. Scripts without spaces, whose characters are mostly wide, do have emphasis inside words.
+            let ends_factor = |c: char| ")]}".contains(c) || c.is_alphanumeric() && c.width() == Some(1);
+            run.is_text = before.is_some_and(ends_factor) && after.is_some_and(|c| c.is_ascii());
+        }
         _ => {}
     }
+    run.is_inside = can_close && can_open && after.is_some();
 
     while can_close && run.count > 0 {
-        let closes = |marker: &Marker| marker.symbol == run.symbol && !(is_inside && marker.count + run.count == 3);
+        // The `*` in `**5*3**` neither closes the first `**` nor is closed by the last one.
+        let closes =
+            |marker: &Marker| marker.symbol == run.symbol && !((marker.is_inside || run.is_inside) && marker.count + run.count == 3);
         let Some(index) = open.iter().rposition(closes) else {
             break;
         };

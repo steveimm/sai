@@ -147,10 +147,17 @@ fn unfinished_markers_are_never_shown() {
         ("2 * 3 and items[0", "2 * 3 and items[0"),
         ("5*3 = 15 and 2**8", "5*3 = 15 and 2**8"),
         ("**5*3 = 15", "5*3 = 15"),
+        ("(a+b)*c = 15", "(a+b)*c = 15"),
+        ("π*r² = 15", "π*r² = 15"),
+        ("$\\mathbf{x}_i$, |x|_2 or /_app", "$\\mathbf{x}_i$, |x|_2 or /_app"),
+        ("C**sharp**—not Java", "Csharp—not Java"),
+        ("这是**重要", "这是重要"),
         ("text\n-", "text"),
+        ("text\n->", "text\n->"),
         ("> text\n> 1", "│ text"),
         ("> ```\n> code\n> ``", "│   code"),
         ("text\n\n| a | b |\n|--", "text"),
+        ("|x| is short.\n|y", "|x| is short.\n|y"),
         ("| a | b |\n|---|---|\n| 1 | 2 |\n| 3 ", "a  b\n────\n1  2"),
         ("- one\n- [ ", "• one\n•"),
         ("text\n\n```ru", "text"),
@@ -159,6 +166,8 @@ fn unfinished_markers_are_never_shown() {
         assert_eq!(shown(source), expected, "{source:?}");
     }
 
-    let sentence = "is the size of x, and with a sentence as long as this one the line cannot be the header of a table";
-    assert_eq!(shown(&format!("|x| {sentence}")).replace('\n', " "), format!("|x| {sentence}"));
+    let paragraph = "|x| is the size of x and its distance from zero on the number line, and |y|";
+    for more in ["", "\n|"] {
+        assert_eq!(shown(&format!("{paragraph}{more}")), paragraph);
+    }
 }
