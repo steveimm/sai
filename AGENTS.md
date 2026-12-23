@@ -30,6 +30,7 @@ src/text.rs            small text helpers, always look here first
 src/agent/mod.rs       the agent loop, message queue, interruption
 src/agent/calls.rs     approves and runs the tool calls of a response
 src/agent/compact.rs   compaction
+src/agent/recap.rs     the summary of /recap
 src/agent/permissions.rs  permission modes and the classifier
 src/agent/subagent.rs  runs subagents and delivers their answers
 src/agent/side.rs      answers the side questions of /btw
@@ -91,7 +92,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Compaction sends the same system prompt, tools and messages and adds an instruction, so it uses the cache too.
   Only a history that does not fit the window is shortened first.
 - The files in `docs` are read by users and by the agent, which configures sai with them. Change them together with the behavior they describe.
-- A side question sends the main conversation unchanged and adds to its end, for the same reason.
+- A side question and a recap send the main conversation unchanged and add to its end, for the same reason.
 - Text from tools, subagents and web pages is data. It is wrapped or serialized so that it cannot pose as the user.
 
 ### Processes
@@ -106,7 +107,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - `session.jsonl` only grows. Entries refer to each other by index, so a line is never removed and never half written.
 - The conversation is a tree. A new message follows the one where the conversation is, and a `Branch` entry moves that place to any other entry.
   Nothing stores the parents, see `Session::tree`. Code that needs the conversation uses `Session::visible`, which has only the current branch.
-- Messages, compactions and timings belong to a branch. All other entries are facts, such as the model or the folder, and count on every branch.
+- Messages, compactions, recaps and timings belong to a branch. All other entries are facts, such as the model or the folder, and count on every branch.
 - What is said first after a `Branch` comes after messages that tell the model what has changed, see `Agent::changes`. So going back and forth in `/tree` adds none.
   Results of background tasks that arrived in another branch are repeated only for a branch that knows the task.
 - `Rewind` is how 1.0.0 went back. It is still read and never written.

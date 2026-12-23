@@ -686,7 +686,7 @@ fn a_failed_summary_is_not_asked_for_again_in_the_same_run() {
     let output = sandbox.sai(&["-p", "Go"]);
     assert_eq!(output.stdout, b"Done.\n");
     let error = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(error, "sai: Compaction failed. The model gave no complete summary.\n");
+    assert_eq!(error, "sai: Compaction failed. The summary was cut by the output limit.\n");
 }
 
 #[test]

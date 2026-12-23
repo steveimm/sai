@@ -42,6 +42,10 @@ pub enum Entry {
         first_kept: usize,
         tokens_before: u64,
     },
+    /// A summary for the user, which model requests leave out.
+    Recap {
+        text: String,
+    },
     /// How long a run took, shown below its last response.
     Timing {
         duration_ms: u64,
@@ -99,7 +103,7 @@ impl Entry {
 
     /// Part of the conversation, and so of one branch. All other entries are facts that count on every branch.
     pub fn is_said(&self) -> bool {
-        matches!(self, Self::Message { .. } | Self::Compaction { .. } | Self::Timing { .. })
+        matches!(self, Self::Message { .. } | Self::Compaction { .. } | Self::Recap { .. } | Self::Timing { .. })
     }
 }
 
