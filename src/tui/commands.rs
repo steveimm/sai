@@ -96,12 +96,12 @@ pub enum Dialog {
         title: &'static str,
         list: List,
     },
-    /// `list` is the dialog it was opened from, and `task` the background task it shows.
+    /// `list` is the dialog it was opened from, and `source` what changes while it is open.
     Text {
         title: String,
         pager: Pager,
         list: Option<Box<Dialog>>,
-        task: Option<String>,
+        source: Option<Source>,
     },
     Confirm {
         title: String,
@@ -109,6 +109,12 @@ pub enum Dialog {
         then: Next,
     },
     Setup(Box<Setup>),
+}
+
+/// A background task by its ID, or an MCP server by its name.
+pub enum Source {
+    Task(String),
+    Server(String),
 }
 
 /// The title of the dialog that changes when the limits arrive.
@@ -205,7 +211,7 @@ impl App {
             "tree" => return Some(self.open_tree()),
             "usage" => {
                 let pager = Pager::new(usage::lines(&self.agent));
-                self.dialog = Some(Dialog::Text { title: USAGE.into(), pager, list: None, task: None });
+                self.dialog = Some(Dialog::Text { title: USAGE.into(), pager, list: None, source: None });
                 let has_limits = !self.shared.limits().is_empty();
                 if has_limits || self.agent.uses_claude_code() || self.agent.has_used_claude_code() {
                     self.ask_limits();
@@ -810,8 +816,8 @@ impl App {
     }
 
     /// Where a server comes from and its state, then its error or its tools. Tools that the model cannot get are dim.
-    fn server_details(&self, name: &str) -> Vec<Line<'static>> {
-        let Some(server) = self.shared.mcp.servers().into_iter().find(|server| server.name == name) else { return Vec::new() };
+    fn server_details(&self, name: &str) -> Option<Vec<Line<'static>>> {
+        let server = self.shared.mcp.servers().into_iter().find(|server| server.name == name)?;
         let mut lines = field("File", &display_path(&server.file));
         lines.extend(field("State", &server_state(&server).1));
         lines.push(Line::default());
@@ -827,7 +833,7 @@ impl App {
             mcp::Status::Failed(error) => lines.extend(text_lines(error)),
             _ => lines.extend(server.tools.iter().map(tool)),
         }
-        lines
+        Some(lines)
     }
 
     fn open_help(&mut self) {
@@ -913,11 +919,11 @@ impl App {
                 }
                 _ => list.key(key),
             },
-            Dialog::Text { pager, list, task, .. } => match key.code {
+            Dialog::Text { pager, list, source, .. } => match key.code {
                 KeyCode::Esc => return self.dialog = list.take().map(|list| *list),
                 _ if is_x => {
-                    if let Some(task) = task {
-                        self.stop_task(task);
+                    if let Some(Source::Task(id)) = source {
+                        self.stop_task(id);
                     }
                 }
                 code => drop(pager.key(code)),
@@ -951,7 +957,7 @@ impl App {
             Kind::Help if is_command(&item) => self.typing().paste(&format!("{} ", item.id)),
             Kind::Help => {
                 let pager = Pager::new(text_lines(&item.detail));
-                self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, task: None });
+                self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, source: None });
             }
             Kind::Permissions if item.id == "classifier" => self.open_classifier(),
             Kind::Permissions => drop(self.command("permissions", &item.id, &[])),
@@ -968,16 +974,18 @@ impl App {
             }
             Kind::Skills => {
                 let pager = Pager::new(text_lines(&item.detail));
-                self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, task: None });
+                self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, source: None });
             }
             Kind::Servers => {
-                let lines = self.server_details(&item.id);
-                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, task: None });
+                let lines = self.server_details(&item.id).unwrap_or_default();
+                let source = Source::Server(item.id);
+                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, source: Some(source) });
             }
             Kind::Sessions { .. } => self.leave(Next::Open(item.id.into()))?,
             Kind::Tasks => {
                 let lines = self.task_details(&item.id).unwrap_or_default();
-                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, task: Some(item.id) });
+                let source = Source::Task(item.id);
+                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, source: Some(source) });
             }
             Kind::Tree => self.continue_from(item.id.parse()?)?,
         }
@@ -1018,9 +1026,13 @@ impl App {
                 Kind::Effort | Kind::Help | Kind::Permissions | Kind::Providers => {}
                 Kind::Sessions { .. } | Kind::Skills | Kind::Tree => {}
             },
-            Dialog::Text { pager, task: Some(task), .. } => {
-                // The details stay when the task is gone.
-                if let Some(lines) = self.task_details(task) {
+            Dialog::Text { pager, source: Some(source), .. } => {
+                let lines = match source {
+                    Source::Task(id) => self.task_details(id),
+                    Source::Server(name) => self.server_details(name),
+                };
+                // The details stay when the task or the server is gone.
+                if let Some(lines) = lines {
                     pager.set_lines(lines);
                 }
             }
@@ -1087,13 +1099,13 @@ impl App {
                 }
                 draw_frame(frame, area, heading, vec![lines], hints(keys));
             }
-            Dialog::Text { title: name, pager, list, task } => {
+            Dialog::Text { title: name, pager, list, source } => {
                 let body = pager.view(width, height);
                 let mut keys = Vec::new();
                 if pager.is_scrollable() {
                     keys.push(("↑/↓", "scroll"));
                 }
-                if task.as_ref().is_some_and(|task| self.agent.background.is_active(task)) {
+                if matches!(source, Some(Source::Task(id)) if self.agent.background.is_active(id)) {
                     keys.push(("x", "stop"));
                 }
                 keys.push(("esc", if list.is_some() { "back" } else { "close" }));

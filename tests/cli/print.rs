@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::net::TcpListener;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -59,11 +60,12 @@ fn a_closed_pipe_and_a_signal_end_print_mode_quietly() {
         std::thread::sleep(std::time::Duration::from_secs(if last(request) == "Wait" { 60 } else { 0 }));
         text("Hello.")
     });
-    let mut closed = sandbox.command(&["-p", "Hello"]);
-    let mut child = closed.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    drop(child.stdout.take());
-    let output = child.wait_with_output().unwrap();
-    assert_eq!((output.status.code(), String::from_utf8(output.stderr).unwrap()), (Some(0), String::new()));
+    for args in [&["-p", "Hello"][..], &["--help"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = sandbox.command(args).stdout(writer).output().unwrap();
+        assert_eq!((output.status.code(), String::from_utf8(output.stderr).unwrap()), (Some(0), String::new()));
+    }
 
     let mut child = sandbox.command(&["-p", "Wait"]).stderr(Stdio::null()).spawn().unwrap();
     while sandbox.requests().len() < 2 {
@@ -71,6 +73,28 @@ fn a_closed_pipe_and_a_signal_end_print_mode_quietly() {
     }
     assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
     assert_eq!(child.wait().unwrap().code(), Some(143));
+}
+
+#[test]
+fn a_signal_that_was_ignored_at_the_start_does_not_end_print_mode() {
+    let sandbox = Sandbox::new("nohup", |_, _| {
+        std::thread::sleep(Duration::from_millis(500));
+        text("Hello.")
+    });
+    let mut command = sandbox.command(&["-p", "Hello"]);
+    // As nohup does it.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        })
+    };
+    let child = command.stdout(Stdio::piped()).spawn().unwrap();
+    while sandbox.requests().is_empty() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(Command::new("kill").args(["-HUP", &child.id().to_string()]).status().unwrap().success());
+    assert_eq!(child.wait_with_output().unwrap().stdout, b"Hello.\n");
 }
 
 #[test]
