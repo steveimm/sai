@@ -1,25 +1,52 @@
 name: release
 
+# Started by hand. Nothing in the repository changes before all tests and builds have passed.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, such as 0.2.0
+        required: true
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency: release
+
+env:
+  VERSION: ${{ inputs.version }}
 
 jobs:
-  check:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  prepare:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Check that the tag, the version and the changelog agree
+      - name: Set the version and close the changelog
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          grep -qx "version = \"$version\"" Cargo.toml
-          grep -qF "## [$version]" CHANGELOG.md
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Write the version as x.y.z, such as 0.2.0."
+          [ -z "$(git ls-remote --tags origin "refs/tags/v$VERSION")" ] || fail "Version $VERSION is released already."
+
+          awk '/^## \[/ { found = /^## \[Unreleased\]/; next } found' CHANGELOG.md > notes.md
+          grep -q "^- " notes.md || fail "Unreleased in CHANGELOG.md is empty."
+          sed -i "s/^## \[Unreleased\].*/&\n\n## [$VERSION] - $(date +%F)/" CHANGELOG.md
+
+          sed -i "0,/^version = .*/s//version = \"$VERSION\"/" Cargo.toml
+          cargo update --workspace
+      - uses: actions/upload-artifact@v7
+        with:
+          name: files
+          path: |
+            Cargo.toml
+            Cargo.lock
+            CHANGELOG.md
+            notes.md
 
   build:
-    needs: check
+    needs: prepare
     strategy:
       matrix:
         include:
@@ -31,6 +58,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: files
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Pack
@@ -41,22 +71,36 @@ jobs:
           if command -v sha256sum; then sha256sum "$archive"; else shasum -a 256 "$archive"; fi | tail -1 > "$archive.sha256"
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.target }}
+          name: sai-${{ matrix.target }}
           path: sai-*
 
   publish:
-    needs: build
+    needs: [test, build]
+    # A run from another branch only tests the build.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          name: files
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: sai-*
           path: dist
           merge-multiple: true
-      - name: Publish with the notes from the changelog
+      - name: Commit, tag and publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          awk -v heading="## [$version]" 'index($0, "## [") == 1 { found = index($0, heading) == 1; next } found' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md
+          # The tag exists already when only the last step failed before and is repeated.
+          if [ -z "$(git ls-remote --tags origin "refs/tags/v$VERSION")" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -qm "chore: release $VERSION" Cargo.toml Cargo.lock CHANGELOG.md
+            git tag "v$VERSION"
+            git push --atomic origin HEAD:main "v$VERSION"
+          fi
+          gh release create "v$VERSION" dist/* --verify-tag --title "v$VERSION" --notes-file notes.md

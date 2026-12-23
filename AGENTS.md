@@ -153,15 +153,14 @@ This applies to the interface, prompts, documentation, comments and commit messa
 - Add every change that a user notices to `Unreleased` in `CHANGELOG.md`, in the same commit.
 - Versions follow Semantic Versioning. Before 1.0, a minor version may change the config or the session format in a way that needs action.
 
-To release:
+A push to `main` runs the `ci` workflow on Linux. Run it by hand to test macOS too, which costs more minutes.
 
-1. Run the `ci` workflow by hand with `gh workflow run ci`. Unlike a push, it also tests macOS.
-2. Set the version in `Cargo.toml` and run `cargo check`, which updates `Cargo.lock`.
-3. Rename `Unreleased` in `CHANGELOG.md` to `[x.y.z] - YYYY-MM-DD` and add a new empty `Unreleased` above it.
-4. Commit as `chore: release x.y.z`, then tag it as `vx.y.z` and push the commit and the tag.
-
-The `release` workflow checks the tag, builds all targets and publishes them with the notes from the changelog.
-`install.sh` and `sai update` take the latest release from there.
+To release, write under `Unreleased` in `CHANGELOG.md` what changed and push it.
+Then start the `release` workflow on GitHub with the new version, or run `gh workflow run release -f version=x.y.z`.
+It tests on Linux and macOS and builds all targets.
+After that it sets the version, closes the changelog, commits, tags and publishes the release with the notes from the changelog.
+When something fails before, the repository does not change. A run from another branch only tests the build.
+`install.sh` and `sai update` download the latest release from there.
 
 ## Decisions
 
