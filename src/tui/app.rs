@@ -895,8 +895,10 @@ impl App {
 
     fn interrupt(&mut self) -> bool {
         if self.agent.is_running() {
-            // It can promise a summary, which does not come any more.
-            self.notice = None;
+            // It can promise a summary, which does not come any more. After the first press, it can say that one was cancelled.
+            if !self.agent.is_stopping() {
+                self.notice = None;
+            }
             if self.agent.interrupt() {
                 self.notify("The waiting summary was cancelled.");
             }

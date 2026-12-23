@@ -381,6 +381,11 @@ impl Agent {
         self.run.lock().unwrap().is_some()
     }
 
+    /// Whether the run was interrupted and has not ended yet.
+    pub fn is_stopping(&self) -> bool {
+        self.run.lock().unwrap().as_ref().is_some_and(CancellationToken::is_cancelled)
+    }
+
     /// Tokens in use and the size of the context window.
     pub fn context(&self) -> (u64, u64) {
         (self.context_tokens.load(Ordering::Relaxed), self.window())
