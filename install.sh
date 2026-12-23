@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs or updates sai.
-# curl -fsSL https://raw.githubusercontent.com/steveimm/sai/main/install.sh | sh
+# curl -fsSL https://raw.githubusercontent.com/steveimm/sai/main/install.sh | bash
 #
 # SAI_VERSION      release to install, such as 0.2.0, instead of the latest one
 # SAI_INSTALL_DIR  folder for the program, ~/.local/bin by default

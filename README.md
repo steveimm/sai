@@ -13,17 +13,18 @@ It works with any OpenAI-compatible endpoint, such as vLLM, SGLang, llama.cpp, L
 Linux and macOS, x86_64 and arm64:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/steveimm/sai/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/steveimm/sai/main/install.sh | bash
 ```
 
-This downloads the latest release, checks its checksum and puts `sai` into `~/.local/bin`.
+This needs no Rust.
+It downloads the latest release, checks its checksum and puts `sai` into `~/.local/bin`.
 Set `SAI_INSTALL_DIR` for another folder or `SAI_VERSION` for another version.
-The Linux builds need glibc 2.35 or later, which Ubuntu 22.04 and Debian 12 have.
+The Linux builds need glibc 2.34 or later, which Ubuntu 22.04, Debian 12 and RHEL 9 have.
 
-While the repository is private, use the GitHub CLI to get the script:
+While the repository is private, log in to the [GitHub CLI](https://cli.github.com) with `gh auth login` and use it to get the script:
 
 ```bash
-gh api repos/steveimm/sai/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
+gh api repos/steveimm/sai/contents/install.sh -H "Accept: application/vnd.github.raw" | bash
 ```
 
 To build it yourself with [Rust](https://rustup.rs) 1.91 or later and a C compiler:
@@ -40,7 +41,7 @@ For a private repository, git needs access to it. Run `gh auth setup-git` once.
 sai update
 ```
 
-This installs the latest release over the running program.
+This downloads the latest release and replaces the running program.
 If you build from source, run the `cargo install` command again.
 [CHANGELOG.md](CHANGELOG.md) lists what changed.
 
