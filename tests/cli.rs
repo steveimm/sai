@@ -390,6 +390,8 @@ fn the_nearest_skill_with_a_name_is_used() {
     let found: Vec<&str> = system.lines().filter_map(|line| line.split_once("): From ")).map(|(_, folder)| folder).collect();
     assert_eq!(found, ["work/.agents/skills", "home/skills", "work/src/.sai/skills"]);
     assert!(system.contains("\n- coding (") && !system.contains("# Algorithm Design"), "{system}");
+    // Print mode has no background tasks.
+    assert!(!system.contains("bg_process"), "{system}");
     let prompt = last(&requests[0]);
     assert!(prompt.starts_with("Follow this skill.") && prompt.contains("work/.agents/skills/both"), "{prompt}");
     assert!(prompt.ends_with("Text\n</skill>\n\nGreet Ann.\n\nAnd Bob."), "{prompt}");
