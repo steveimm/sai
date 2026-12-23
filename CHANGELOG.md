@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.2.0](https://github.com/steveimm/sai/compare/v1.1.0...v1.2.0) (2026-12-23)
+
+
+### Features
+
+* a model can have a name that is shown instead of its ID ([23e4413](https://github.com/steveimm/sai/commit/23e44136818df476c9b7049e08c39ba27426273a))
+* add a model and its server with /provider ([#29](https://github.com/steveimm/sai/issues/29)) ([23e4413](https://github.com/steveimm/sai/commit/23e44136818df476c9b7049e08c39ba27426273a))
+* keep the skills that come with sai in ~/.sai/skills ([#24](https://github.com/steveimm/sai/issues/24)) ([73ef69c](https://github.com/steveimm/sai/commit/73ef69ca000e77b5512d40b916c65c68ae0d79c1))
+* leave a margin on the left, as wide as the one on the right ([#25](https://github.com/steveimm/sai/issues/25)) ([f2ea9fd](https://github.com/steveimm/sai/commit/f2ea9fd4a8c8c7d137a6b091dcaac96616e44dd5))
+* name the skills and MCP servers in the header ([#26](https://github.com/steveimm/sai/issues/26)) ([147c61d](https://github.com/steveimm/sai/commit/147c61d8dd37fb4adb6b014fe1ab2a28fc7789b5))
+* search in /help ([#28](https://github.com/steveimm/sai/issues/28)) ([5aa23f4](https://github.com/steveimm/sai/commit/5aa23f4afb9443f28699e518b510814ab2b4ff96))
+* wait with background tasks instead of sleep ([#23](https://github.com/steveimm/sai/issues/23)) ([ed0269f](https://github.com/steveimm/sai/commit/ed0269f20e37f1192c62c6581f20d996a9dc5237))
+
 ## [1.1.0](https://github.com/steveimm/sai/compare/v1.0.0...v1.1.0) (2026-12-23)
 
 
