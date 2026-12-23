@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::prompt;
 use crate::agent::subagent::{Status, Subagent};
 use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Shared};
+use crate::config::Config;
 use crate::llm::message::{Part, text_of};
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_duration, format_tokens, new_id, plural, single_line};
@@ -111,7 +112,8 @@ pub struct Shell {
 
 /// Results of work that the app started.
 pub enum Done {
-    Models(Vec<String>),
+    /// The config whose servers were asked for their models, and what failed.
+    Models(Arc<Config>, Vec<String>),
     Servers,
     Pasted(Result<Pasted, &'static str>),
 }
@@ -181,9 +183,6 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     }
     let cwd = start::current_dir()?;
     let (shared, events, warning) = start::shared(&options)?;
-    if shared.config.providers.is_empty() {
-        return Err(start::no_model(&shared, &[]));
-    }
     let session = start::open_session(&options.open, &cwd)?;
     let (done, mut finished) = unbounded_channel();
 
@@ -393,8 +392,32 @@ impl App {
     /// Asks the servers for their models.
     pub fn list_models(&mut self) {
         self.is_listed = false;
-        let (shared, done) = (self.shared.clone(), self.done.clone());
-        tokio::spawn(async move { done.send(Done::Models(start::discover_models(&shared).await)) });
+        let (shared, config, done) = (self.shared.clone(), self.shared.config(), self.done.clone());
+        tokio::spawn(async move { done.send(Done::Models(config, start::discover_models(&shared).await)) });
+    }
+
+    /// Chooses a model when there is none, once it is certain which one is wanted.
+    fn settle(&mut self) {
+        if !self.is_listed && !start::is_settled(&self.shared, &self.agent.session()) {
+            return;
+        }
+        if self.agent.choice().is_none() {
+            let found = start::choose(&self.shared, &self.agent.session());
+            if let Some((choice, warning)) = found {
+                self.agent.set_choice(choice);
+                warning.into_iter().for_each(|text| self.warn(text));
+            }
+        }
+        self.settled.cancel();
+    }
+
+    /// Continues with another config. The model stays the same one, as the new config describes it.
+    pub fn use_config(&mut self, config: Config) {
+        self.shared.set_config(config);
+        self.agent.forget_choice();
+        self.list_problem.clear();
+        self.list_models();
+        self.settle();
     }
 
     /// Starts and stops MCP servers as the files for the working directory say. Problems are shown once they are known.
@@ -422,9 +445,11 @@ impl App {
 
     /// Leaves the current session and continues with another one.
     pub fn switch(&mut self, mut session: Session) {
-        // A new session continues with the current model.
-        if let Some(choice) = self.agent.choice().filter(|_| session.last_model().is_none()) {
-            let _ = session.push(Entry::Model { model: choice.model.name(), level: choice.saved_level().into() });
+        // A new session continues with the current model, also while the servers are asked whether they still have it.
+        if session.last_model().is_none()
+            && let Some((model, level)) = self.agent.session().last_model()
+        {
+            let _ = session.push(Entry::Model { model: model.into(), level: level.into() });
         }
         self.end_side();
         self.agent.close();
@@ -556,16 +581,11 @@ impl App {
 
     fn work_done(&mut self, done: Done) {
         match done {
-            Done::Models(failed) => {
+            // The config was loaded again in the meantime. The answer for the new one follows.
+            Done::Models(config, _) if !Arc::ptr_eq(&config, &self.shared.config()) => {}
+            Done::Models(_, failed) => {
                 self.is_listed = true;
-                if self.agent.choice().is_none() {
-                    let found = start::choose(&self.shared, &self.agent.session());
-                    if let Some((choice, warning)) = found {
-                        self.agent.set_choice(choice);
-                        warning.into_iter().for_each(|text| self.warn(text));
-                    }
-                }
-                self.settled.cancel();
+                self.settle();
 
                 let severe = self.agent.choice().is_none();
                 let text = if severe { start::no_model(&self.shared, &failed).to_string() } else { failed.join("\n") };
@@ -1376,7 +1396,7 @@ impl App {
         let model = match self.agent.choice() {
             Some(Choice { model, level }) if model.config.effort.levels().len() > 1 => format!("{} {level}", model.config.id),
             Some(Choice { model, .. }) => model.config.id.clone(),
-            None if self.settled.is_cancelled() => "no model".into(),
+            None if self.is_listed => "no model".into(),
             None => "connecting".into(),
         };
         let mut parts = vec![vec![Span::styled(model, dim())]];

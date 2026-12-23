@@ -54,6 +54,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
 | `/btw [question]` | Ask a side question in the panel on the right, also while the agent works. |
 | `/pin` | Keep a message in view in the same panel. **x** in the same list removes it. |
+| `/reload` | Read `config.toml`, `AGENTS.md`, skills and `mcp.json` again, see [configuration.md](configuration.md). |
 | `/mcp` | Read the `mcp.json` files again and show the MCP servers with their state, see [mcp.md](mcp.md). |
 | `/skills` | Show the skills and why one was not loaded. |
 | `/skill:<name>` | Use a skill, see [skills.md](skills.md). |

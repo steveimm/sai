@@ -43,7 +43,7 @@ pub struct System {
     pub servers: Vec<String>,
 }
 
-/// Built once per session and directory, because any change makes the server process the whole prompt again.
+/// Built at the start and again only by /cd and /reload, because any change makes the server process the whole prompt again.
 pub fn system(config: &Config, cwd: &Path, subagent: bool) -> System {
     let mut sections = vec![SYSTEM.trim().to_string(), STYLE.trim().to_string(), docs::section()];
     let (files, _) = context_files(cwd);

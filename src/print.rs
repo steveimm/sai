@@ -55,7 +55,7 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     }
     failed.into_iter().for_each(warn);
     prompt::context_files(&session.cwd).1.into_iter().for_each(warn);
-    let (skills, _) = prompt::skills(&shared.config, &session.cwd);
+    let (skills, _) = prompt::skills(&shared.config(), &session.cwd);
     let prompt = prompt::expand_skill(prompt, &skills)?.unwrap_or_else(|| prompt.trim().into());
     let agent = start::agent(shared, session, Some(choice));
     let driver = tokio::spawn(agent.clone().drive());

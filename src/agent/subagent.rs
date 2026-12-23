@@ -142,7 +142,7 @@ pub fn start(parent: &Arc<Agent>, title: String, task: String) -> Result<Arc<Sub
     let choice = parent.choice().context("Choose a model before starting a subagent.")?;
     let cwd = parent.cwd();
     let session = Session::child(&cwd, &parent.session().folder(), &title);
-    let system = prompt::system(&parent.shared.config, &cwd, true);
+    let system = prompt::system(&parent.shared.config(), &cwd, true);
     let agent = Agent::new(parent.shared.clone(), session, system, Some(choice), Role::Subagent(Arc::downgrade(parent)));
     agent.submit(vec![Part::text(task)]);
 
