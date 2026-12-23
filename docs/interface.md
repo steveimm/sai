@@ -28,6 +28,7 @@ All keys and commands, the input box, the message queue and the status line.
 | **shift+tab** | Change the effort. |
 | **ctrl+l** | Choose the model. |
 | **ctrl+o** | Show or hide the details of all tool calls and thoughts, also while sai asks for approval. |
+| **ctrl+t** | Show or hide the full text of all thoughts, also in later sessions. |
 | **ctrl+g** | Edit the input in `$VISUAL`, `$EDITOR` or `vi`. |
 | **ctrl+v** | Paste an image or text. |
 | **pgup**, **pgdn**, wheel | Scroll. |
