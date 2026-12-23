@@ -7,11 +7,11 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
-use reqwest::Url;
+use reqwest::{StatusCode, Url};
 use serde_json::{Map, Value, json};
 
 use crate::config::{Config, Kind, Model, Price, Provider, create_private_dir, sai_dir};
-use crate::llm::list_models;
+use crate::llm::{ask_models, read_models};
 use crate::text::display_path;
 
 /// Domains that exist only in a local network, where few servers have https.
@@ -56,14 +56,18 @@ impl Entry {
             bail!("{name}/{} is already in {}. Change it there.", self.id, display_path(&Config::path()));
         }
 
-        let same = config.provider_for(&self.base_url, &self.api_key);
+        let same = config.provider_for(&self.base_url, &self.api_key).map(|(_, provider)| provider);
+        let access = |provider: &Provider| (provider.written_key(), provider.headers.clone());
         // A provider without models offers all of its server, and would lose them with the first one described.
-        let known = same.filter(|(_, provider)| !provider.models.is_empty()).map(|(name, _)| (name, String::new()));
+        let can_grow = |provider: &Provider| {
+            !provider.models.is_empty() && provider.is_for(&self.base_url, &self.api_key) && same.map(access) == Some(access(provider))
+        };
+        let known = config.providers.iter().filter(|(_, provider)| can_grow(provider)).map(|(name, _)| (name.as_str(), String::new()));
         let new = new_name(&self.base_url, &config.providers);
-        let server = self.server(&new, same.map(|(_, provider)| provider))?;
+        let server = self.server(&new, same)?;
 
         // A list of models in brackets cannot grow at the end of the file, so the server gets a second entry then.
-        for (name, server) in known.into_iter().chain([(new.as_str(), server)]) {
+        for (name, server) in known.chain([(new.as_str(), server)]) {
             let lines = format!("{}{server}[[providers.{}.models]]\n{}", gap(text), key(name), self.model()?);
             let is_added = |config: Config| config.providers.get(name).is_some_and(has_model);
             if Config::parse(&format!("{text}{lines}")).is_ok_and(is_added) {
@@ -75,10 +79,10 @@ impl Entry {
 
     /// An entry for the server, with the key and the headers that the config already has for it.
     fn server(&self, name: &str, same: Option<&Provider>) -> Result<String> {
-        let same = same.cloned().unwrap_or_default();
-        let typed = Some(self.api_key.clone()).filter(|key| !key.is_empty());
+        let typed = || Provider { api_key: Some(self.api_key.clone()).filter(|key| !key.is_empty()), ..Provider::default() };
+        let same = same.cloned().unwrap_or_else(typed);
         let mut lines = format!("[providers.{name}]\nbase_url = {}\n", quote(&self.base_url));
-        for (name, value) in [("api_key", typed.or(same.api_key)), ("api_key_env", same.api_key_env)] {
+        for (name, value) in [("api_key", same.api_key), ("api_key_env", same.api_key_env)] {
             if let Some(value) = value {
                 lines.push_str(&format!("{name} = {}\n", quote(&value)));
             }
@@ -117,11 +121,9 @@ impl Entry {
             lines.push_str(&format!("effort = [{}]\n", list(|level| format!("\"{level}\""))));
         }
         if !self.template_kwargs.is_empty() {
-            let body = toml::Value::try_from(json!({ "chat_template_kwargs": self.template_kwargs }));
-            lines.push_str(&format!(
-                "extra_body = {}\n",
-                body.context("The config cannot hold these template kwargs, for example because of null")?
-            ));
+            let body = toml::Value::try_from(json!({ "chat_template_kwargs": self.template_kwargs })).ok();
+            let problem = "The template kwargs have a value that config.toml cannot hold, such as null or a very large number. Remove it.";
+            lines.push_str(&format!("extra_body = {}\n", body.context(problem)?));
         }
         Ok(lines)
     }
@@ -165,14 +167,21 @@ fn append(text: &str, lines: &str, has_secret: bool) -> Result<()> {
         if has_secret {
             file.set_permissions(Permissions::from_mode(0o600))?;
         }
-        file.write_all(lines.as_bytes())
+        let length = file.metadata()?.len();
+        file.write_all(lines.as_bytes()).inspect_err(|_| {
+            // With half a line at its end, the config would be invalid.
+            let _ = file.set_len(length);
+        })
     };
     write().with_context(|| format!("Cannot write {}", display_path(&path)))
 }
 
-/// Why a valid file does not take new lines, such as one with all providers in brackets.
+/// Why a valid file does not take new lines.
 fn closed(path: &Path) -> String {
-    format!("Nothing can be added to the end of {} as the file is written. Add it by hand.", display_path(path))
+    let path = display_path(path);
+    format!(
+        "All providers in {path} are in one pair of brackets, so sai cannot add to them. Write each one below its own [providers.name]."
+    )
 }
 
 fn quote(text: &str) -> String {
@@ -230,7 +239,7 @@ pub async fn find_models(addresses: Vec<String>, api_key: &str, config: &Config)
     let ask = |address: String| async move {
         let known = config.provider_for(&address, api_key).map(|(_, provider)| provider.clone());
         let new = || Provider { base_url: address.clone(), api_key: Some(api_key.into()), ..Provider::default() };
-        let models = list_models("", &known.unwrap_or_else(new)).await;
+        let models = models_at(&address, &known.unwrap_or_else(new)).await;
         (address, models)
     };
     let mut answers = join_all(addresses.into_iter().map(ask)).await;
@@ -242,6 +251,24 @@ pub async fn find_models(addresses: Vec<String>, api_key: &str, config: &Config)
     };
     let best = (0..answers.len()).min_by_key(|&index| doubt(&answers[index])).unwrap_or(0);
     answers.swap_remove(best)
+}
+
+/// The models of a server. One that redirects is an error, because a prompt loses its text at a 301 or 302.
+async fn models_at(address: &str, provider: &Provider) -> Result<Vec<Model>> {
+    let response = ask_models(provider).await?;
+    match redirected(address, response.url()) {
+        // A wrong path is no better at the other address.
+        Some(other) if response.status() != StatusCode::NOT_FOUND => bail!("The server redirects to {other}. Use that address."),
+        _ => read_models("", provider, response).await,
+    }
+}
+
+/// The address to which a server has redirected the question for its models. An added slash is no other address.
+fn redirected(address: &str, answered: &Url) -> Option<String> {
+    let place = |url: &Url| (url.origin(), url.path().trim_end_matches('/').to_string());
+    let asked = Url::parse(&format!("{address}/models")).ok()?;
+    let other = answered.as_str().trim_end_matches('/').strip_suffix("/models")?;
+    (place(&asked) != place(answered)).then(|| other.into())
 }
 
 #[cfg(test)]
@@ -315,7 +342,13 @@ mod tests {
         assert_eq!(name(&Entry { api_key: "k".into(), ..entry.clone() }, &described), "gpu/org/model");
         assert_eq!(name(&Entry { api_key: "other".into(), ..entry.clone() }, &described), "local/org/model");
         assert_eq!(name(&entry, server), "local/org/model");
-        assert_eq!(name(&entry, &format!("{server}models = [{{ id = \"a\" }}]")), "local/org/model");
+
+        // A list in brackets leads to a second entry, which gets the next models too. An entry with another key does not.
+        let full = format!("{server}models = [{{ id = \"a\" }}]");
+        let (_, first, lines) = add(&entry, &full);
+        let open = "[providers.hall]\nbase_url = \"http://10.0.0.1/v1\"\n[[providers.hall.models]]\nid = \"a\"";
+        let next = Entry { id: "next".into(), ..entry.clone() };
+        assert_eq!((first.as_str(), name(&next, &format!("{full}{lines}\n{open}")).as_str()), ("local/org/model", "local/next"));
 
         // A new entry for the same server can reach it as the old one does.
         let hidden = "[providers.gpu]\nbase_url = \"http://10.0.0.1/v1\"\napi_key_env = \"KEY\"\nheaders = { \"X-A\" = \"b\" }";
@@ -325,10 +358,14 @@ mod tests {
             (name.as_str(), provider.api_key_env.as_deref(), provider.headers["X-A"].as_str()),
             ("local/org/model", Some("KEY"), "b")
         );
+        // The same key can be written in another way.
+        let typed = Entry { api_key: "${KEY}".into(), ..entry.clone() };
+        assert_eq!(add(&typed, hidden).2, add(&entry, hidden).2);
+        assert_eq!(add(&typed, &format!("{hidden}\n[[providers.gpu.models]]\nid = \"a\"")).1, "gpu/org/model");
 
         let there = format!("{server}models = [{{ id = \"org/model\" }}]");
         assert!(entry.lines(&there).unwrap_err().to_string().starts_with("gpu/org/model is already in "));
-        assert!(entry.lines("providers = {}\n").unwrap_err().to_string().ends_with("Add it by hand."));
+        assert!(entry.lines("providers = {}\n").unwrap_err().to_string().contains("in one pair of brackets"));
     }
 
     #[tokio::test]
@@ -343,6 +380,9 @@ mod tests {
                 let length = stream.read(&mut request).await.unwrap();
                 let request = String::from_utf8_lossy(&request[..length]).to_lowercase();
                 let (status, body) = match request.starts_with("get /models ") {
+                    false if request.starts_with("get /old/") => ("301 Moved Permanently\r\nlocation: /models", ""),
+                    false if request.starts_with("get /slash/models ") => ("307 Temporary Redirect\r\nlocation: /slash/models/", ""),
+                    false if request.starts_with("get /slash/models/ ") => ("200 OK", r#"{ "data": [] }"#),
                     false => ("404 Not Found", ""),
                     true if request.contains("bearer right") => ("200 OK", r#"{ "data": [{ "id": "m" }] }"#),
                     true => ("401 Unauthorized", ""),
@@ -360,6 +400,12 @@ mod tests {
         assert!(address == root && format!("{:#}", models.unwrap_err()).contains("HTTP 401"));
         let (address, models) = ask(&root, "right", String::new()).await;
         assert_eq!((address, models.unwrap()[0].config.id.as_str()), (root.clone(), "m"));
+        // Prompts would fail there, and so does the list when it needs the key, which is not sent to another address.
+        for key in ["right", "wrong"] {
+            let error = ask(&format!("{root}/old/v1"), key, String::new()).await.1.unwrap_err();
+            assert_eq!(error.to_string(), format!("The server redirects to {root}. Use that address."));
+        }
+        assert!(ask(&format!("{root}/slash"), "", String::new()).await.1.is_ok());
         // The key comes from the entry that the model would be added to.
         let provider = |name: &str, more: &str| format!("[providers.{name}]\nbase_url = \"{root}\"\n{more}\n");
         let config = provider("a", "api_key = \"wrong\"") + &provider("b", "api_key = \"right\"\nmodels = [{ id = \"n\" }]");

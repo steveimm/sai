@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use regex::Regex;
 use reqwest::header::CONTENT_TYPE;
-use reqwest::{Method, RequestBuilder};
+use reqwest::{Method, RequestBuilder, Response};
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 use tokio_util::sync::CancellationToken;
@@ -474,7 +474,7 @@ fn open(provider: &Provider, method: Method, path: &str) -> Result<RequestBuilde
     Ok(builder)
 }
 
-fn retry_after(response: &reqwest::Response) -> Option<Duration> {
+fn retry_after(response: &Response) -> Option<Duration> {
     if let Some(millis) = header(response, "retry-after-ms").and_then(|value| value.trim().parse().ok()) {
         return Some(Duration::from_millis(millis));
     }
@@ -528,8 +528,17 @@ pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> 
     if provider.kind == Kind::ClaudeCode {
         return claude::within(LIST_TIMEOUT, claude::list_models(name, provider)).await;
     }
+    read_models(name, provider, ask_models(provider).await?).await
+}
+
+/// The answer of a server to the question which models it has. It can come from another address after a redirect.
+pub async fn ask_models(provider: &Provider) -> Result<Response> {
     let sent = open(provider, Method::GET, "/models")?.timeout(LIST_TIMEOUT).send();
-    let response = sent.await.map_err(|error| anyhow!(describe(&error)))?;
+    sent.await.map_err(|error| anyhow!(describe(&error)))
+}
+
+/// The models in the answer of `ask_models`.
+pub async fn read_models(name: &str, provider: &Provider, response: Response) -> Result<Vec<Model>> {
     let (status, url) = (response.status(), response.url().clone());
     let text = response.text().await.map_err(|error| anyhow!(describe(&error)))?;
     if !status.is_success() {

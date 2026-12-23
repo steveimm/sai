@@ -94,9 +94,14 @@ impl Provider {
         }
     }
 
+    /// The key as `api_key` has it, also when the config only names its variable.
+    pub fn written_key(&self) -> Option<String> {
+        self.api_key.clone().or_else(|| self.api_key_env.as_ref().map(|name| format!("${{{name}}}")))
+    }
+
     /// Whether it is for this server and key. An empty key stands for any.
     pub fn is_for(&self, address: &str, api_key: &str) -> bool {
-        let has_key = api_key.is_empty() || self.api_key.as_deref() == Some(api_key);
+        let has_key = api_key.is_empty() || self.written_key().as_deref() == Some(api_key);
         has_key && self.base_url.trim_end_matches('/') == address
     }
 }
