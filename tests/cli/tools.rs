@@ -73,16 +73,24 @@ fn commands_of_one_response_run_together() {
 
 #[test]
 fn background_children_end_with_their_command() {
-    let sandbox = Sandbox::new("children", |number, _| match number {
-        0 => calls(&[("bash", json!({ "command": "sleep 300 > /dev/null 2>&1 & echo $! > pid; echo started" }))]),
+    // With `set -m`, a child has a process group of its own, as `timeout` gives it to its command.
+    let sleep = |options: &str, pid: &str| format!("{options} sleep 300 > /dev/null 2>&1 & echo $! > {pid}; echo started");
+    let (same, own) = (json!({ "command": sleep("", "same") }), json!({ "command": sleep("set -m;", "own") }));
+    let late = json!({ "command": sleep("set -m;", "late") + "; wait", "timeout": 1 });
+    let sandbox = Sandbox::new("children", move |number, _| match number {
+        0 => calls(&[("bash", same.clone()), ("bash", own.clone()), ("bash", late.clone())]),
         _ => text("Done."),
     });
     assert_eq!(sandbox.answer(&["-p", "Start it"]), "Done.");
-    let pid = std::fs::read_to_string(sandbox.path("work/pid")).unwrap();
-    assert!(!Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success());
+
+    for name in ["same", "own", "late"] {
+        let pid = std::fs::read_to_string(sandbox.path("work").join(name)).unwrap();
+        assert!(!Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success(), "{name}");
+    }
     let requests = sandbox.requests();
-    let result = last(&requests[1]);
-    assert!(result.starts_with("started") && result.ends_with("were stopped when it ended.]"), "{result}");
+    let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
+    let stopped = "started\n\n[Processes that this command left in the background were stopped when it ended.]";
+    assert_eq!(results, [stopped, stopped, "started\n\nTimed out after 1 second."]);
 }
 
 /// In a container, sai or a program that never collects can be the parent of ended processes.

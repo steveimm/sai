@@ -146,6 +146,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Every command runs in its own session, so it cannot use sai's terminal. Its children end with it, unless it was moved to the background.
 - Time limits and interruption also apply while children still write after the shell has ended. They get at most two seconds.
 - Nothing started by sai survives it, except clipboard tools, and Claude Code for the second that it needs to end.
+  A program that starts a session of its own, such as a daemon, is out of reach and goes on. See `Group`.
 
 ### Sessions
 

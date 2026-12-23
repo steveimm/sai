@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::os::fd::OwnedFd;
@@ -12,11 +13,15 @@ use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 
 const TERM_GRACE: Duration = Duration::from_millis(500);
+/// A killed process can take a moment to free its memory. One of another user does not end at all.
+const KILL_GRACE: Duration = Duration::from_secs(3);
+const END_POLL: Duration = Duration::from_millis(20);
 const CHILDREN_POLL: Duration = Duration::from_millis(250);
 /// How long the output must stay quiet after the shell has ended while a child is still there.
 const DRAIN_GRACE: Duration = Duration::from_millis(100);
 /// Children that never stop writing get this long after the shell has ended.
 const DRAIN_LIMIT: Duration = Duration::from_secs(2);
+const NOT_STOPPED: &str = "\n[Some processes of this command could not be stopped, for example because they run as another user.]\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -30,36 +35,37 @@ pub enum Outcome {
     Cancelled,
 }
 
-/// Kills the whole process group when dropped.
+/// All processes in the session of a command. They are killed when this is dropped.
 pub struct Group {
+    /// The session has the ID of the process that started it.
     id: Option<i32>,
-    /// The process that was seen running last. Looking there first saves a search through all processes.
-    seen: i32,
 }
 
 impl Group {
-    /// Starts a command in a session of its own, whose ID is also that of the process group.
+    /// Starts a command in a session of its own.
     /// Without sai's terminal, a program such as sudo cannot write over the screen or wait for keys.
     pub fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
         let new_session = || if unsafe { libc::setsid() } == -1 { Err(io::Error::last_os_error()) } else { Ok(()) };
         let child = unsafe { command.pre_exec(new_session) }.spawn()?;
-        let group = Self { id: child.id().map(|id| id as i32), seen: 0 };
+        let group = Self { id: child.id().map(|id| id as i32) };
         Ok((child, group))
     }
 
-    /// Whether a process of the group has not ended yet. In some containers nothing collects ended processes, so they stay in it.
-    fn is_alive(&mut self) -> bool {
-        let Some(group) = self.id.filter(|id| unsafe { libc::killpg(*id, 0) } == 0) else { return false };
-        // Without /proc, as on macOS, every member counts.
-        let Ok(processes) = fs::read_dir("/proc") else { return true };
-        let ids = processes.flatten().filter_map(|process| process.file_name().to_str()?.parse().ok());
-        let found = std::iter::once(self.seen).chain(ids).find(|id| is_running(*id, group));
-        self.seen = found.unwrap_or(0);
-        found.is_some()
+    /// The processes that have not ended yet.
+    fn running(&self) -> Vec<i32> {
+        let Some(session) = self.id else { return Vec::new() };
+        let is_member = |process: &i32| unsafe { libc::getsid(*process) } == session && !has_ended(*process);
+        all_processes().into_iter().filter(is_member).collect()
     }
 
+    fn is_alive(&self) -> bool {
+        !self.running().is_empty()
+    }
+
+    /// A program such as `timeout` has a process group of its own, so there can be several.
     pub fn signal(&self, signal: i32) {
-        if let Some(group) = self.id {
+        let groups: BTreeSet<i32> = self.running().iter().map(|process| unsafe { libc::getpgid(*process) }).collect();
+        for group in groups.into_iter().filter(|group| *group > 0) {
             unsafe { libc::killpg(group, signal) };
         }
     }
@@ -71,15 +77,31 @@ impl Drop for Group {
     }
 }
 
-fn is_running(process: i32, group: i32) -> bool {
-    let stat = fs::read(format!("/proc/{process}/stat")).unwrap_or_default();
+#[cfg(target_os = "macos")]
+fn all_processes() -> Vec<i32> {
+    // Without a buffer, it returns a number with room for new ones.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let mut processes = vec![0; count.max(0) as usize];
+    let count = unsafe { libc::proc_listallpids(processes.as_mut_ptr().cast(), size_of_val(&processes[..]) as i32) };
+    processes.truncate(count.max(0) as usize);
+    processes
+}
+
+#[cfg(not(target_os = "macos"))]
+fn all_processes() -> Vec<i32> {
+    let processes = fs::read_dir("/proc").into_iter().flatten().flatten();
+    processes.filter_map(|process| process.file_name().to_str()?.parse().ok()).collect()
+}
+
+/// In some containers nothing collects ended processes, so they stay in their session.
+fn has_ended(process: i32) -> bool {
+    // macOS has no /proc, and there an ended process has no session.
+    let Ok(stat) = fs::read(format!("/proc/{process}/stat")) else { return cfg!(not(target_os = "macos")) };
     let stat = String::from_utf8_lossy(&stat);
     // The name of the program is in parentheses and can contain anything. The state and the numbers follow it.
     let fields: Vec<&str> = stat.rsplit(')').next().unwrap_or_default().split_whitespace().collect();
-    let [state, _parent, member_of, ..] = fields[..] else { return false };
     // A program whose first thread has ended has the same state, but it still has other threads.
-    let has_ended = state == "Z" && fields.get(17) == Some(&"1");
-    member_of == group.to_string() && !has_ended
+    fields.first() == Some(&"Z") && fields.get(17) == Some(&"1")
 }
 
 /// Runs a shell command in its own session with stdout and stderr merged in order.
@@ -118,13 +140,10 @@ pub async fn run(
     let mut buffer = vec![0; 16 * 1024];
     let mut open = true;
     let mut exited: Option<(i32, Instant)> = None;
-    let outcome = loop {
+    let mut outcome = loop {
         // After the shell has ended, its children may still write. The wait starts again with every piece of output.
         let children = exited.is_some() && wait_for_children();
-        let quiet = match exited {
-            Some((_, at)) if !children => DRAIN_LIMIT.saturating_sub(at.elapsed()).min(DRAIN_GRACE),
-            _ => CHILDREN_POLL,
-        };
+        let mut is_quiet = false;
         tokio::select! {
             read = reader.read(&mut buffer), if open => match read {
                 Ok(0) | Err(_) => open = false,
@@ -134,15 +153,14 @@ pub async fn run(
                 let status = status?;
                 exited = Some((status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)), Instant::now()));
             }
-            _ = tokio::time::sleep(quiet), if exited.is_some() => {
-                if let Some((code, _)) = exited.filter(|_| !(children && group.is_alive())) {
-                    break Outcome::Exited { code, stopped_children: group.is_alive() };
-                }
-            }
+            _ = tokio::time::sleep(if children { CHILDREN_POLL } else { DRAIN_GRACE }), if exited.is_some() => is_quiet = true,
             _ = &mut deadline => break Outcome::TimedOut,
             _ = cancel.cancelled() => break Outcome::Cancelled,
         }
-        if let Some((code, _)) = exited.filter(|_| !open && !group.is_alive()) {
+        let Some((code, at)) = exited else { continue };
+        // Output that never pauses leaves no quiet moment, so the limit counts at any time.
+        let is_over = !children && (is_quiet || at.elapsed() >= DRAIN_LIMIT);
+        if is_over || ((is_quiet || !open) && !group.is_alive()) {
             break Outcome::Exited { code, stopped_children: false };
         }
     };
@@ -152,13 +170,51 @@ pub async fn run(
         let ended = async {
             let _ = child.wait().await;
             while group.is_alive() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                tokio::time::sleep(END_POLL).await;
             }
         };
-        let _ = tokio::time::timeout(TERM_GRACE, ended).await;
-        group.signal(libc::SIGKILL);
-        let _ = child.wait().await;
+        // What the processes print while they end still counts.
+        let read = async {
+            while let Ok(count @ 1..) = reader.read(&mut buffer).await {
+                on_data(&buffer[..count]);
+            }
+        };
+        let _ = tokio::time::timeout(TERM_GRACE, async { tokio::join!(ended, read) }).await;
+
+        // A process can start another one before the signal reaches it.
+        let killed = async {
+            while group.is_alive() {
+                group.signal(libc::SIGKILL);
+                tokio::time::sleep(END_POLL).await;
+            }
+            child.wait().await
+        };
+        let has_ended = tokio::time::timeout(KILL_GRACE, killed).await.is_ok();
+        if !has_ended {
+            on_data(NOT_STOPPED.as_bytes());
+        }
+        if let Outcome::Exited { stopped_children, .. } = &mut outcome {
+            *stopped_children = has_ended;
+        }
     }
     group.id = None;
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn what_a_stopped_command_prints_at_its_end_counts() {
+        let cancel = CancellationToken::new();
+        let mut output = Vec::new();
+        let on_data = |data: &[u8]| {
+            output.extend_from_slice(data);
+            cancel.cancel();
+        };
+        let command = "trap 'echo saved; exit' TERM; echo ready; sleep 300 & wait";
+        let outcome = run(command, Path::new("/"), None, &cancel, || false, on_data).await.unwrap();
+        assert_eq!((outcome, String::from_utf8(output).unwrap().as_str()), (Outcome::Cancelled, "ready\nsaved\n"));
+    }
 }
