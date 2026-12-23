@@ -35,9 +35,12 @@ fn append(rows: &mut Vec<Row>, block: Vec<Row>, spaced: bool) {
     rows.extend(block);
 }
 
-/// Wraps lines of text. An empty heading or link leaves an empty line, which gets no row.
+/// Wraps lines of text. A block without any text, such as an empty heading, gets no rows.
 fn flow(lines: &[Line<'static>], max_width: usize) -> Vec<Row> {
-    lines.iter().filter(|line| line.width() > 0).flat_map(|line| wrap(line, max_width, &[], &[])).collect()
+    if lines.iter().all(|line| line.width() == 0) {
+        return Vec::new();
+    }
+    lines.iter().flat_map(|line| wrap(line, max_width, &[], &[])).collect()
 }
 
 fn room(max_width: usize, decoration: usize) -> Option<usize> {

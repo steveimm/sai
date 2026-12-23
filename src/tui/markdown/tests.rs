@@ -86,6 +86,11 @@ fn headings_are_shown_without_number_signs() {
 }
 
 #[test]
+fn hard_breaks_keep_the_blank_line_between_them() {
+    assert_eq!(text(&render("one\\\n\\\ntwo", 16)), ["one", "", "two"]);
+}
+
+#[test]
 fn unfinished_markers_are_never_shown() {
     let shown = |source: &str| {
         let mut stream = Stream::new();

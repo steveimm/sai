@@ -87,6 +87,10 @@ Setext
 
 #
 
+Hard breaks\
+\
+with a blank line between them
+
 * other marker
 + another list
 
