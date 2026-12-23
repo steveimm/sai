@@ -545,7 +545,11 @@ impl App {
                 }
                 KeyCode::Tab => {
                     if let Kind::Sessions { all } = *kind {
-                        return self.open_sessions(!all);
+                        self.open_sessions(!all);
+                        if let Some(Dialog::List { list: opened, .. }) = &mut self.dialog {
+                            opened.type_filter(list.filter());
+                        }
+                        return;
                     }
                 }
                 KeyCode::Char('p') if *kind == Kind::Pins => {
@@ -558,7 +562,7 @@ impl App {
                         self.remove(*kind, &item.id.clone());
                     }
                 }
-                _ => drop(list.key(key)),
+                _ => list.key(key),
             },
             Dialog::Text { pager, task, .. } => match key.code {
                 KeyCode::Esc => {
@@ -649,7 +653,7 @@ impl App {
             Dialog::Text { pager, task: Some(task), .. } => {
                 // The details stay when the task is gone.
                 if let Some(lines) = self.task_details(task) {
-                    pager.lines = lines;
+                    pager.set_lines(lines);
                 }
             }
             Dialog::Text { .. } | Dialog::Confirm { .. } => {}
@@ -657,8 +661,8 @@ impl App {
         self.dialog = Some(dialog);
     }
 
-    pub fn dialog_height(&self, width: u16) -> u16 {
-        match &self.dialog {
+    pub fn dialog_height(&mut self, width: u16) -> u16 {
+        match &mut self.dialog {
             Some(Dialog::List { list, .. }) => list.rows() + frame_rows(1),
             Some(Dialog::Text { pager, .. }) => {
                 let rows = pager.rows(width.saturating_sub(4).into());

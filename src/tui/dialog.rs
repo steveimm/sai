@@ -13,12 +13,16 @@ use crate::text::single_line;
 use crate::tui::cell::Icon;
 use crate::tui::diff::{self, DiffLine};
 use crate::tui::highlight::{highlight, language_of};
-use crate::tui::row::{Row, truncate, wrap};
+use crate::tui::row::{truncate, wrap};
 use crate::tui::theme::{accent, bold, dim, hints, theme, warning};
 
 const LIST_ROWS: usize = 10;
-/// Keys typed for something else must not answer a question that has just appeared.
+/// Keys typed for something else must not answer a question.
 const SETTLE: Duration = Duration::from_millis(500);
+/// Rows of a question besides the call: the frame, a divider and the two choices.
+const QUESTION_ROWS: u16 = frame_rows(2) + 2;
+/// Rows of a long call that are always visible, with one for the text that says how much follows.
+const CALL_ROWS: usize = 4;
 
 /// Draws a dialog at the bottom of `area` and returns the space above it. Sections are separated by dividers.
 pub fn draw_frame(frame: &mut Frame, area: Rect, title: Line<'static>, sections: Vec<Vec<Line<'static>>>, hints: Line<'static>) {
@@ -123,7 +127,7 @@ impl List {
     }
 
     fn shown(&self) -> Vec<&Item> {
-        let filter = self.filter.as_deref().unwrap_or_default().to_lowercase();
+        let filter = self.filter().to_lowercase();
         let matches = |item: &&Item| {
             let text = format!("{} {}", item.label, item.detail).to_lowercase();
             filter.split_whitespace().all(|word| text.contains(word))
@@ -140,34 +144,51 @@ impl List {
     }
 
     /// Handles the keys that move the cursor or change the filter.
-    pub fn key(&mut self, key: KeyEvent) -> bool {
+    pub fn key(&mut self, key: KeyEvent) {
         let shown = self.shown();
         let last = shown.len().saturating_sub(1);
         let current = shown.iter().position(|item| Some(&item.id) == self.selected.as_ref());
         let target = match key.code {
             KeyCode::Up => current.map_or(0, |index| if index == 0 { last } else { index - 1 }),
             KeyCode::Down => current.map_or(0, |index| if index == last { 0 } else { index + 1 }),
-            KeyCode::PageUp => current.unwrap_or(0).saturating_sub(LIST_ROWS),
-            KeyCode::PageDown => (current.unwrap_or(0) + LIST_ROWS).min(last),
+            KeyCode::PageUp => return self.step(-(LIST_ROWS as isize)),
+            KeyCode::PageDown => return self.step(LIST_ROWS as isize),
             KeyCode::Home => 0,
             KeyCode::End => last,
-            code => return self.type_filter(code, key.modifiers),
+            KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => return self.type_filter(c.encode_utf8(&mut [0; 4])),
+            KeyCode::Backspace => {
+                return self.edit_filter(|filter| {
+                    filter.pop();
+                });
+            }
+            _ => return,
         };
         self.selected = shown.get(target).map(|item| item.id.clone());
-        true
     }
 
-    fn type_filter(&mut self, code: KeyCode, modifiers: KeyModifiers) -> bool {
-        let Some(filter) = &mut self.filter else { return false };
-        match code {
-            KeyCode::Char(c) if (modifiers - KeyModifiers::SHIFT).is_empty() => filter.push(c),
-            KeyCode::Backspace => drop(filter.pop()),
-            _ => return false,
-        }
+    /// Moves the cursor without going around the ends.
+    pub fn step(&mut self, rows: isize) {
+        let shown = self.shown();
+        let current = shown.iter().position(|item| Some(&item.id) == self.selected.as_ref()).unwrap_or(0);
+        let target = current.saturating_add_signed(rows).min(shown.len().saturating_sub(1));
+        self.selected = shown.get(target).map(|item| item.id.clone());
+    }
+
+    pub fn filter(&self) -> &str {
+        self.filter.as_deref().unwrap_or_default()
+    }
+
+    /// Adds to the filter, when the list has one.
+    pub fn type_filter(&mut self, text: &str) {
+        self.edit_filter(|filter| filter.push_str(text));
+    }
+
+    fn edit_filter(&mut self, edit: impl FnOnce(&mut String)) {
+        let Some(filter) = &mut self.filter else { return };
+        edit(filter);
         if self.selected().is_none() {
             self.selected = self.shown().first().map(|item| item.id.clone());
         }
-        true
     }
 
     pub fn rows(&self) -> u16 {
@@ -213,10 +234,12 @@ pub fn item_line(item: &Item, selected: bool) -> Line<'static> {
 /// Scrollable text.
 #[derive(Default)]
 pub struct Pager {
-    pub lines: Vec<Line<'static>>,
+    lines: Vec<Line<'static>>,
+    /// The lines wrapped to a width, which is 0 before that.
+    rows: Vec<Line<'static>>,
+    width: usize,
     scroll: usize,
     height: usize,
-    total: usize,
 }
 
 impl Pager {
@@ -224,38 +247,54 @@ impl Pager {
         Self { lines, ..Self::default() }
     }
 
+    pub fn set_lines(&mut self, lines: Vec<Line<'static>>) {
+        self.lines = lines;
+        self.width = 0;
+    }
+
     pub fn key(&mut self, code: KeyCode) -> bool {
-        let page = self.height.saturating_sub(1).max(1);
-        self.scroll = match code {
-            KeyCode::Up => self.scroll.saturating_sub(1),
-            KeyCode::Down => self.scroll + 1,
-            KeyCode::PageUp => self.scroll.saturating_sub(page),
-            KeyCode::PageDown => self.scroll + page,
-            KeyCode::Home => 0,
-            KeyCode::End => usize::MAX,
+        let page = self.height.saturating_sub(1).max(1) as isize;
+        match code {
+            KeyCode::Up => self.scroll(-1),
+            KeyCode::Down => self.scroll(1),
+            KeyCode::PageUp => self.scroll(-page),
+            KeyCode::PageDown => self.scroll(page),
+            KeyCode::Home => self.scroll = 0,
+            KeyCode::End => self.scroll = usize::MAX,
             _ => return false,
-        };
+        }
         true
     }
 
-    fn wrapped(&self, width: usize) -> Vec<Row> {
-        self.lines.iter().flat_map(|line| wrap(line, width.max(1), &[], &[Span::raw("  ")])).collect()
+    pub fn scroll(&mut self, rows: isize) {
+        self.scroll = self.scroll.saturating_add_signed(rows);
     }
 
-    pub fn rows(&self, width: usize) -> usize {
-        self.wrapped(width).len()
+    /// The number of rows at a width.
+    pub fn rows(&mut self, width: usize) -> usize {
+        let width = width.max(1);
+        if width != self.width {
+            self.rows = self.lines.iter().flat_map(|line| wrap(line, width, &[], &[Span::raw("  ")])).map(|row| row.line).collect();
+            self.width = width;
+        }
+        self.rows.len()
     }
 
     pub fn is_scrollable(&self) -> bool {
-        self.total > self.height
+        self.rows.len() > self.height
     }
 
+    /// The visible part. Its last row says how much follows.
     pub fn view(&mut self, width: usize, height: usize) -> Vec<Line<'static>> {
-        let rows = self.wrapped(width);
+        let total = self.rows(width);
         self.height = height;
-        self.total = rows.len();
-        self.scroll = self.scroll.min(rows.len().saturating_sub(height));
-        rows.into_iter().skip(self.scroll).take(height).map(|row| row.line).collect()
+        self.scroll = self.scroll.min(total.saturating_sub(height));
+        let mut shown: Vec<_> = self.rows.iter().skip(self.scroll).take(height).cloned().collect();
+        let hidden = total - self.scroll - shown.len();
+        if hidden > 0 && height > 1 {
+            shown[height - 1] = Line::styled(format!("… {} more rows", hidden + 1), dim());
+        }
+        shown
     }
 }
 
@@ -277,9 +316,13 @@ fn reveal(text: &str) -> String {
 pub struct Question {
     pub approval: Approval,
     pager: Pager,
+    /// The width that the pager was filled for.
+    width: Option<usize>,
     allow: bool,
-    /// When it was first on screen.
-    shown: Option<Instant>,
+    /// Whether enough of the call is on screen to allow it.
+    fits: bool,
+    /// When it was first on screen, or when the user last typed.
+    quiet_since: Option<Instant>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -288,22 +331,49 @@ pub enum Answer {
     Reject,
 }
 
+/// What a key did to a question.
+#[derive(Debug, PartialEq)]
+pub enum Reply {
+    Answer(Answer),
+    Handled,
+    Ignored,
+}
+
 impl Question {
     pub fn new(approval: Approval) -> Self {
-        Self { approval, pager: Pager::default(), allow: true, shown: None }
+        Self { approval, pager: Pager::default(), width: None, allow: true, fits: false, quiet_since: None }
     }
 
-    pub fn key(&mut self, key: KeyEvent) -> Option<Answer> {
-        if self.shown.is_none_or(|shown| shown.elapsed() < SETTLE) {
-            return None;
+    /// Whether the user has seen the question and is not typing.
+    pub fn is_ready(&self) -> bool {
+        self.quiet_since.is_some_and(|since| since.elapsed() >= SETTLE)
+    }
+
+    pub fn typed(&mut self) {
+        self.quiet_since = Some(Instant::now());
+    }
+
+    /// Keys that are not for the question belong to the draft.
+    pub fn key(&mut self, key: KeyEvent) -> Reply {
+        if !key.modifiers.is_empty() {
+            return Reply::Ignored;
         }
         match key.code {
+            KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Esc if !self.is_ready() => {}
+            KeyCode::Esc => return Reply::Answer(Answer::Reject),
             KeyCode::Up | KeyCode::Down => self.allow = !self.allow,
-            KeyCode::Enter => return Some(if self.allow { Answer::Allow } else { Answer::Reject }),
-            KeyCode::Esc => return Some(Answer::Reject),
-            code => drop(self.pager.key(code)),
+            KeyCode::Enter if !self.fits => {}
+            KeyCode::Enter => return Reply::Answer(if self.allow { Answer::Allow } else { Answer::Reject }),
+            code if self.pager.is_scrollable() && self.pager.key(code) => {}
+            _ => return Reply::Ignored,
         }
-        None
+        Reply::Handled
+    }
+
+    /// Returns whether there was something to scroll.
+    pub fn scroll(&mut self, rows: isize) -> bool {
+        self.pager.scroll(rows);
+        self.pager.is_scrollable()
     }
 
     /// Everything the call contains, with the part that says where it acts first.
@@ -345,21 +415,34 @@ impl Question {
 
     pub fn height(&mut self, width: u16, max: u16) -> u16 {
         let inner = usize::from(width.saturating_sub(4));
-        self.pager.lines = self.describe(inner);
-        (self.pager.rows(inner) as u16).saturating_add(frame_rows(2) + 2).min(max)
+        if self.width != Some(inner) {
+            self.width = Some(inner);
+            self.pager.set_lines(self.describe(inner));
+        }
+        let rows = self.pager.rows(inner);
+        let least = QUESTION_ROWS + rows.min(CALL_ROWS) as u16;
+        u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(QUESTION_ROWS).min(max).max(least)
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
-        self.shown.get_or_insert_with(Instant::now);
+        self.quiet_since.get_or_insert_with(Instant::now);
         let inner = usize::from(area.width.saturating_sub(4));
-        let height = usize::from(area.height.saturating_sub(frame_rows(2) + 2));
-        let body = self.pager.view(inner, height);
+        let height = usize::from(area.height.saturating_sub(QUESTION_ROWS));
+        self.fits = height >= self.pager.rows(inner).min(CALL_ROWS);
 
         let tool = &self.approval.tool;
         let heading = match &self.approval.subagent {
             Some(subagent) => format!("Allow {tool} for the subagent \"{}\"?", single_line(subagent)),
             None => format!("Allow {tool}?"),
         };
+        if !self.fits {
+            let body = self.pager.view(inner, area.height.saturating_sub(frame_rows(1)).into());
+            let mut keys = hints([("esc", "reject")]);
+            keys.extend([Span::styled(" · ", dim()), Span::styled("Enlarge the window to allow.", warning())]);
+            return draw_frame(frame, area, title(&heading), vec![body], keys);
+        }
+
+        let body = self.pager.view(inner, height);
         let choice = |label: &str, selected: bool| item_line(&Item::new("", label, ""), selected);
         let choices = vec![choice("Allow", self.allow), choice("Reject", !self.allow)];
         let mut keys = vec![("↑/↓", "select"), ("enter", "confirm")];
@@ -390,6 +473,53 @@ mod tests {
         assert!(list.selected().is_none());
         press(&mut list, KeyCode::Down);
         assert_eq!(list.selected().unwrap().id, "c");
+    }
+
+    fn question(lines: usize) -> Question {
+        let command = (0..lines).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n");
+        let arguments = serde_json::json!({ "command": command }).as_object().unwrap().clone();
+        let (reply, _) = tokio::sync::oneshot::channel();
+        Question::new(Approval { subagent: None, tool: "bash".into(), arguments, preview: Vec::new(), reason: None, reply })
+    }
+
+    /// Draws the question as high as it wants to be in a window and returns its rows.
+    fn draw(question: &mut Question, height: u16) -> String {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, height)).unwrap();
+        let frame = terminal.draw(|frame| {
+            let wanted = question.height(60, height.saturating_sub(4)).min(height);
+            question.draw(frame, Rect::new(0, 0, 60, wanted));
+        });
+        frame.unwrap().buffer.content.chunks(60).map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>() + "\n").collect()
+    }
+
+    #[test]
+    fn typing_never_answers_a_question() {
+        let mut question = question(1);
+        draw(&mut question, 30);
+        let enter = KeyEvent::from(KeyCode::Enter);
+        assert_eq!(question.key(enter), Reply::Handled);
+
+        question.quiet_since = Some(Instant::now() - SETTLE);
+        assert_eq!(question.key(KeyEvent::from(KeyCode::Char('a'))), Reply::Ignored);
+        question.typed();
+        assert_eq!(question.key(enter), Reply::Handled);
+        assert_eq!(question.key(KeyEvent::from(KeyCode::Esc)), Reply::Handled);
+
+        question.quiet_since = Some(Instant::now() - SETTLE);
+        assert_eq!(question.key(enter), Reply::Answer(Answer::Allow));
+    }
+
+    #[test]
+    fn a_question_is_only_allowed_when_the_call_is_visible() {
+        let mut question = question(20);
+        let shown = draw(&mut question, 13);
+        assert!(shown.contains("line 1 ") && shown.contains("… 18 more rows") && shown.contains("› Allow"), "{shown}");
+
+        let shown = draw(&mut question, 12);
+        assert!(shown.contains("esc reject · Enlarge the window") && !shown.contains("Allow\n"), "{shown}");
+        question.quiet_since = Some(Instant::now() - SETTLE);
+        assert_eq!(question.key(KeyEvent::from(KeyCode::Enter)), Reply::Handled);
+        assert_eq!(question.key(KeyEvent::from(KeyCode::Esc)), Reply::Answer(Answer::Reject));
     }
 
     #[test]

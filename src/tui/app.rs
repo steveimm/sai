@@ -26,7 +26,7 @@ use crate::tui::cell::{Cell, Icon};
 use crate::tui::clipboard;
 use crate::tui::commands::Dialog;
 use crate::tui::composer::{Composer, Image, Input as Draft, Key};
-use crate::tui::dialog::{Answer, Item, Question, item_line};
+use crate::tui::dialog::{Answer, Item, Question, Reply, item_line};
 use crate::tui::highlight;
 use crate::tui::row::truncate;
 use crate::tui::terminal::Terminal;
@@ -496,10 +496,17 @@ impl App {
     fn input(&mut self, event: Input) {
         match event {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
-            Input::Paste(text) if self.dialog.is_none() && self.question().is_none() => {
-                self.focus = Focus::Input;
-                self.composer.paste(&text);
-            }
+            Input::Paste(text) => match &mut self.dialog {
+                Some(Dialog::List { list, .. }) => list.type_filter(&single_line(&text)),
+                Some(_) => {}
+                None => {
+                    self.focus = Focus::Input;
+                    self.composer.paste(&text);
+                    if let Some(question) = self.question() {
+                        question.typed();
+                    }
+                }
+            },
             Input::Mouse(mouse) => self.mouse(mouse),
             Input::FocusGained => self.terminal_focused = true,
             Input::FocusLost => self.terminal_focused = false,
@@ -531,12 +538,11 @@ impl App {
             return self.cancel_key();
         }
         if let Some(question) = self.question() {
-            if let Some(answer) = question.key(key) {
-                self.answer(answer);
-            } else {
-                self.scroll_key(key);
-            }
-            return;
+            return match question.key(key) {
+                Reply::Answer(answer) => self.answer(answer),
+                Reply::Handled => {}
+                Reply::Ignored => self.type_behind_question(key),
+            };
         }
         if self.dialog.is_some() {
             return self.dialog_key(key);
@@ -555,10 +561,22 @@ impl App {
         }
     }
 
+    /// What the user types while a question is open goes to the draft.
+    fn type_behind_question(&mut self, key: KeyEvent) {
+        if !self.scroll_key(key)
+            && self.composer.key(key) == Key::Handled
+            && let Some(question) = self.question()
+        {
+            question.typed();
+        }
+    }
+
     /// Closes, clears or stops the nearest thing, and quits when pressed twice.
     fn cancel_key(&mut self) {
-        if self.question().is_some() {
-            self.answer(Answer::Reject);
+        if let Some(question) = self.question() {
+            if question.is_ready() {
+                self.answer(Answer::Reject);
+            }
         } else if self.dialog.take().is_some() || self.composer.clear() || self.interrupt() {
             self.quit_pressed = None;
         } else if self.quit_pressed.is_some_and(|pressed| pressed.elapsed() < QUIT) {
@@ -786,11 +804,25 @@ impl App {
         if on_pin { &mut self.pin.as_mut().expect("a message is pinned").1 } else { self.current() }
     }
 
+    fn wheel(&mut self, at: (u16, u16), direction: isize) {
+        let rows = direction * WHEEL_ROWS;
+        match &mut self.dialog {
+            Some(Dialog::List { list, .. }) => list.step(direction),
+            Some(Dialog::Text { pager, .. }) => pager.scroll(rows),
+            Some(Dialog::Confirm { .. }) => {}
+            None => {
+                if !self.question().is_some_and(|question| question.scroll(rows)) {
+                    self.pane(Some(at)).scroll(rows);
+                }
+            }
+        }
+    }
+
     fn mouse(&mut self, mouse: MouseEvent) {
         let at = (mouse.column, mouse.row);
         match mouse.kind {
-            MouseEventKind::ScrollUp => self.pane(Some(at)).scroll(-WHEEL_ROWS),
-            MouseEventKind::ScrollDown => self.pane(Some(at)).scroll(WHEEL_ROWS),
+            MouseEventKind::ScrollUp => self.wheel(at, -1),
+            MouseEventKind::ScrollDown => self.wheel(at, 1),
             MouseEventKind::Down(MouseButton::Left) if self.pin_close.contains(at.into()) => self.unpin(),
             MouseEventKind::Down(MouseButton::Left) => {
                 self.current().clear_selection();
