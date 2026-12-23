@@ -111,8 +111,11 @@ fn after_going_back_a_crash_and_a_missing_folder_hide_nothing_that_has_changed()
 
 #[test]
 fn a_session_that_cannot_be_saved_is_reported_once_with_its_folder() {
-    let sandbox = Sandbox::new("unsaved", |number, _| match number {
-        0 => calls(&[("bash", json!({ "command": "echo ran" }))]),
+    let sandbox = Sandbox::new("unsaved", |_, request| match last(request) {
+        "Go" => calls(&[
+            ("bash", json!({ "command": "echo ran" })),
+            ("subagent", json!({ "action": "start", "title": "Look", "task": "Look" })),
+        ]),
         _ => text("Done."),
     });
     sandbox.write("home/sessions", "");

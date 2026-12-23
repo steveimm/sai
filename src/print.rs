@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::io::{ErrorKind, IsTerminal, Read, Write};
 use std::pin::pin;
@@ -75,9 +76,15 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     let work = async {
         agent.submit(vec![Part::text(prompt)]);
         let mut outcome = None;
+        let mut warned = HashSet::new();
         loop {
             match events.recv().await {
-                (_, Event::Warning(text)) => warn(text),
+                // Subagents use the same servers and the same folder, so they can report the same problem.
+                (_, Event::Warning(text)) => {
+                    if warned.insert(text.clone()) {
+                        warn(text);
+                    }
+                }
                 (_, Event::Retry { attempt, error, .. }) => warn(format!("Retry {attempt}: {error}")),
                 (id, Event::RunEnded { outcome: ended }) if id == agent.id => match ended {
                     // The answers of subagents start another run.
