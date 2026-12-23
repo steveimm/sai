@@ -18,7 +18,7 @@ use serde_json::{Map, Number, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use self::search::Limit;
-use crate::agent::Agent;
+use crate::agent::{Agent, Event};
 use crate::config::create_private_dir;
 use crate::diff::DiffLine;
 use crate::message::Part;
@@ -57,15 +57,16 @@ impl Output {
 
 /// What a running tool call can use.
 pub struct Context {
+    /// The ID of the call.
+    pub id: String,
     pub agent: Arc<Agent>,
     pub cwd: PathBuf,
     pub cancel: CancellationToken,
-    pub on_progress: Box<dyn Fn(String) + Send + Sync>,
 }
 
 impl Context {
     fn progress(&self, output: String) {
-        (self.on_progress)(output);
+        self.agent.emit(Event::ToolProgress { id: self.id.clone(), output });
     }
 }
 

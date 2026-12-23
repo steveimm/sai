@@ -428,9 +428,7 @@ impl Agent {
     }
 
     pub fn tool_context(self: &Arc<Self>, id: &str, cancel: CancellationToken) -> tools::Context {
-        let (agent, id) = (self.clone(), id.to_string());
-        let on_progress = Box::new(move |output| agent.emit(Event::ToolProgress { id: id.clone(), output }));
-        tools::Context { agent: self.clone(), cwd: self.cwd(), cancel, on_progress }
+        tools::Context { id: id.into(), agent: self.clone(), cwd: self.cwd(), cancel }
     }
 
     pub fn wake(&self) {
