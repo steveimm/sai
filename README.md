@@ -23,16 +23,9 @@ To uninstall, delete `~/.local/bin/sai` and `~/.sai`, which holds the config and
 
 ## Set up
 
-Create `~/.sai/config.toml` with at least one provider:
-
-```toml
-[providers.local]
-base_url = "http://localhost:8000/v1"
-```
-
-See [Models](docs/models.md) for API keys, context windows and the settings of each server.
-
-Then start sai in your project:
+Start `sai` in your project and run `/provider` to add a model.
+It asks for the address of the server, the API key and what the model supports, and saves them in `~/.sai/config.toml`.
+[Models](docs/models.md) has the settings of each server and how to write the file yourself.
 
 ```bash
 sai                        # new session

@@ -36,6 +36,7 @@ use crate::tui::editor;
 use crate::tui::highlight;
 use crate::tui::history;
 use crate::tui::panel::Panel;
+use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, accent, bold, dim, hint, hints, warning};
@@ -116,6 +117,8 @@ pub enum Done {
     Models(Arc<Config>, Vec<String>),
     Servers,
     Pasted(Result<Pasted, &'static str>),
+    /// The answer to a question of the form of /provider, with its ID.
+    Setup(String, Found),
 }
 
 /// Work that needs the terminal.
@@ -138,7 +141,7 @@ pub struct App {
     driver: JoinHandle<()>,
     /// Drivers of sessions that were left and are still ending their tasks.
     pub closing: Vec<JoinHandle<()>>,
-    done: UnboundedSender<Done>,
+    pub done: UnboundedSender<Done>,
     /// Cancelled once it is certain which model the session uses. Runs start only after that.
     pub settled: CancellationToken,
     /// Whether all servers have listed their models or failed. False while they are asked again.
@@ -158,6 +161,8 @@ pub struct App {
     /// Skills that cannot be used, with the reason.
     pub skipped: Vec<(PathBuf, String)>,
     pub dialog: Option<Dialog>,
+    /// The form of /provider when it was closed before the model was added.
+    pub setup: Option<Box<Setup>>,
     pub questions: VecDeque<Question>,
     pub focus: Focus,
     pub shells: Vec<Shell>,
@@ -314,6 +319,7 @@ impl App {
             skills: Vec::new(),
             skipped: Vec::new(),
             dialog: None,
+            setup: None,
             questions: VecDeque::new(),
             focus: Focus::Input,
             shells: Vec::new(),
@@ -478,6 +484,10 @@ impl App {
         self.composer = Composer::new();
         self.composer.set(draft);
         self.enter_folder(true);
+        if !self.has_provider() {
+            self.list_problem = start::no_model(&self.shared, &[]).to_string();
+            self.warn(self.list_problem.clone());
+        }
     }
 
     /// Shows the session as it is now. The views of subagents stay.
@@ -587,8 +597,10 @@ impl App {
                 self.is_listed = true;
                 self.settle();
 
-                let severe = self.agent.choice().is_none();
-                let text = if severe { start::no_model(&self.shared, &failed).to_string() } else { failed.join("\n") };
+                let has_model = self.agent.choice().is_some();
+                // Before there is a provider, nothing has failed.
+                let severe = !has_model && self.has_provider();
+                let text = if has_model { failed.join("\n") } else { start::no_model(&self.shared, &failed).to_string() };
                 if !text.is_empty() && text != self.list_problem {
                     self.main().push(Cell::Problem { text: text.clone(), severe });
                 }
@@ -604,6 +616,7 @@ impl App {
             Done::Pasted(Ok(Pasted::Image(image))) => self.typing().attach(image),
             Done::Pasted(Ok(Pasted::Text(text))) => self.paste(&text),
             Done::Pasted(Err(error)) => self.notify(error),
+            Done::Setup(id, found) => self.setup_answered(&id, found),
         }
     }
 
@@ -714,6 +727,7 @@ impl App {
     fn paste(&mut self, text: &str) {
         match &mut self.dialog {
             Some(Dialog::List { list, .. }) => list.type_filter(&single_line(text)),
+            Some(Dialog::Setup(setup)) => setup.paste(text),
             Some(_) => {}
             None => {
                 self.leave_list();
@@ -723,6 +737,11 @@ impl App {
                 }
             }
         }
+    }
+
+    pub fn paste_clipboard(&self) {
+        let done = self.done.clone();
+        tokio::task::spawn_blocking(move || done.send(Done::Pasted(clipboard::paste())));
     }
 
     /// The question on screen. A dialog that the user has opened is finished first.
@@ -812,7 +831,10 @@ impl App {
             }
             return;
         }
-        if self.dialog.take().is_some() {
+        if let Some(dialog) = self.dialog.take() {
+            if let Dialog::Setup(setup) = dialog {
+                self.setup = Some(setup);
+            }
             return;
         }
         if self.focus == Focus::Side {
@@ -918,10 +940,7 @@ impl App {
             }
             KeyCode::Char('l') if ctrl => self.open_models(),
             KeyCode::Char('g') if ctrl => self.requests.push(Request::Edit),
-            KeyCode::Char('v') if ctrl => {
-                let done = self.done.clone();
-                tokio::task::spawn_blocking(move || done.send(Done::Pasted(clipboard::paste())));
-            }
+            KeyCode::Char('v') if ctrl => self.paste_clipboard(),
             _ => return false,
         }
         true
@@ -1060,6 +1079,10 @@ impl App {
         self.report(error);
     }
 
+    pub fn has_provider(&self) -> bool {
+        !self.shared.config().providers.is_empty()
+    }
+
     pub fn check_images(&self, prompt: &Prompt) -> Result<()> {
         let model = self.agent.choice().map(|choice| choice.model);
         if let Some(model) = model.filter(|model| !prompt.images.is_empty() && !model.config.images) {
@@ -1069,6 +1092,10 @@ impl App {
     }
 
     pub fn send(&mut self, prompt: Prompt) {
+        if !self.has_provider() {
+            self.composer.put_back();
+            return self.notify("Add a provider first, with /provider.");
+        }
         if let Err(error) = self.check_images(&prompt) {
             return self.give_back(&error);
         }
@@ -1098,6 +1125,7 @@ impl App {
         match &mut self.dialog {
             Some(Dialog::List { list, .. }) => list.step(direction),
             Some(Dialog::Text { pager, .. }) => pager.scroll(rows),
+            Some(Dialog::Setup(setup)) => setup.step(direction),
             Some(Dialog::Confirm { .. }) => {}
             None => {
                 if !self.question().is_some_and(|question| question.scroll(rows)) {
@@ -1395,8 +1423,8 @@ impl App {
     /// Model, effort, folder and how full the context is. Only the folder is cut, at its start, when there is not enough room.
     fn footer_facts(&self, room: usize) -> Line<'static> {
         let model = match self.agent.choice() {
-            Some(Choice { model, level }) if model.config.effort.levels().len() > 1 => format!("{} {level}", model.config.id),
-            Some(Choice { model, .. }) => model.config.id.clone(),
+            Some(Choice { model, level }) if model.config.effort.levels().len() > 1 => format!("{} {level}", model.label()),
+            Some(Choice { model, .. }) => model.label().into(),
             None if self.is_listed => "no model".into(),
             None => "connecting".into(),
         };

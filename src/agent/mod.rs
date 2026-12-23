@@ -70,8 +70,8 @@ impl Shared {
     /// Finds a model by its full name, or by its ID alone when only one provider has it.
     pub fn find_model(&self, name: &str) -> Option<Arc<Model>> {
         let models = self.models.read().unwrap();
-        let mut same_id = models.iter().filter(|model| model.config.id == name);
-        let only = same_id.next().filter(|_| same_id.next().is_none());
+        let mut similar = models.iter().filter(|model| model.config.id == name || model.label() == name);
+        let only = similar.next().filter(|_| similar.next().is_none());
         models.iter().find(|model| model.name() == name).or(only).cloned()
     }
 

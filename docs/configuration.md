@@ -6,7 +6,7 @@ Where sai keeps its files, how `config.toml` works, and how to check a change.
 
 | Path | Content |
 | --- | --- |
-| `~/.sai/config.toml` | Your config. sai never changes it by itself. |
+| `~/.sai/config.toml` | Your config. `/provider` adds models to its end. |
 | `~/.sai/AGENTS.md` | Your instructions for every project, see [skills.md](skills.md). |
 | `~/.sai/skills` | Your skills and those that come with sai, see [skills.md](skills.md). |
 | `~/.sai/mcp.json` | Your MCP servers, see [mcp.md](mcp.md). |
@@ -22,7 +22,6 @@ A project can have its own `AGENTS.md`, skills and `mcp.json`, but no `config.to
 
 ## config.toml
 
-sai starts only when this file has at least one provider.
 `config.example.toml` next to this file shows every option with a comment.
 An unknown option or a wrong value is an error, and sai does not start until it is corrected.
 

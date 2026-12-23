@@ -15,7 +15,7 @@ sai update                 # install the latest version
 | --- | --- |
 | `-c`, `--continue` | Continue the latest session of this folder. |
 | `-r`, `--resume [session]` | Choose a session to continue, or continue the one with this ID or name. |
-| `-m`, `--model <name>` | Use this model, as `provider/model` or only its ID. |
+| `-m`, `--model <name>` | Use this model, as `provider/model` or only its ID or name. |
 | `-p`, `--print <prompt>` | Print the answer and exit, without the interface. |
 | `--permissions <mode>` | Use this mode for one run: `yolo`, `manual` or `auto`. |
 | `-h`, `--help` | Show the options. |
