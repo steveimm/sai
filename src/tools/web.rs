@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{INTERRUPTED, Output, given, parse, tool};
+use super::{INTERRUPTED, Output, filled, given, parse, tool};
 use crate::http::{self, describe, header};
 use crate::mcp::Connection;
 use crate::text::{clean, head_str, single_line};
@@ -109,27 +109,7 @@ impl Web {
     pub async fn search(&self, args: Value, cancel: &CancellationToken) -> Result<Output> {
         let args: SearchArgs = parse("web_search", args)?;
         let count = given(args.count).unwrap_or(5).min(15);
-        let mut params = json!({
-            "query": args.query,
-            "numResults": count,
-            "type": "auto",
-            "enableHighlights": true,
-            "highlightsMaxCharacters": 1200,
-        });
-        if !args.include_domains.is_empty() {
-            params["includeDomains"] = json!(args.include_domains);
-        }
-        if !args.exclude_domains.is_empty() {
-            params["excludeDomains"] = json!(args.exclude_domains);
-        }
-        let date =
-            |name: &str, value: &str| value.parse::<NaiveDate>().map_err(|_| anyhow!("{name} must be a date in the form YYYY-MM-DD."));
-        if let Some(day) = &args.published_after {
-            params["startPublishedDate"] = json!(format!("{}T00:00:00.000Z", date("published_after", day)?));
-        }
-        if let Some(day) = &args.published_before {
-            params["endPublishedDate"] = json!(format!("{}T23:59:59.999Z", date("published_before", day)?));
-        }
+        let params = search_params(args, count)?;
 
         let connection = cancel.run_until_cancelled(self.exa()).await.context(INTERRUPTED)?.map_err(rate_limit)?;
         let request = json!({ "name": "web_search_advanced_exa", "arguments": params });
@@ -172,8 +152,8 @@ impl Web {
             bail!("The page has only {total} characters.");
         }
         let limit = given(args.max_chars).unwrap_or(DEFAULT_CHARS).clamp(1000, MAX_CHARS) as usize;
-        let body = match args.find.as_deref().map(str::trim).filter(|find| !find.is_empty()) {
-            Some(find) => passages(&page.text, find, offset, limit)?,
+        let body = match filled(args.find) {
+            Some(find) => passages(&page.text, &find, offset, limit)?,
             None => {
                 let content: String = page.text.chars().skip(offset).take(limit).collect();
                 let end = offset + content.chars().count();
@@ -203,6 +183,33 @@ impl Web {
         pages.insert(url.into(), page.clone());
         Ok(page)
     }
+}
+
+fn search_params(args: SearchArgs, count: u64) -> Result<Value> {
+    let mut params = json!({
+        "query": args.query,
+        "numResults": count,
+        "type": "auto",
+        "enableHighlights": true,
+        "highlightsMaxCharacters": 1200,
+    });
+    if !args.include_domains.is_empty() {
+        params["includeDomains"] = json!(args.include_domains);
+    }
+    if !args.exclude_domains.is_empty() {
+        params["excludeDomains"] = json!(args.exclude_domains);
+    }
+    let date = |name: &str, value: Option<String>| {
+        let day = filled(value).map(|day| day.parse::<NaiveDate>()).transpose();
+        day.map_err(|_| anyhow!("{name} must be a date in the form YYYY-MM-DD."))
+    };
+    if let Some(day) = date("published_after", args.published_after)? {
+        params["startPublishedDate"] = json!(format!("{day}T00:00:00.000Z"));
+    }
+    if let Some(day) = date("published_before", args.published_before)? {
+        params["endPublishedDate"] = json!(format!("{day}T23:59:59.999Z"));
+    }
+    Ok(params)
 }
 
 fn exa_key() -> Option<String> {
@@ -479,6 +486,15 @@ mod tests {
             assert!(public_url(url).is_err(), "{url}");
         }
         assert!(public_url("https://93.184.215.14/page#part").is_ok_and(|url| url.fragment().is_none()));
+    }
+
+    #[test]
+    fn an_empty_date_is_left_out() {
+        let params = |args: Value| search_params(parse("web_search", args).unwrap(), 5);
+        let found = params(json!({ "query": "sai", "published_after": "", "published_before": "2026-01-31" })).unwrap();
+        assert_eq!(found.get("startPublishedDate"), None);
+        assert_eq!(found["endPublishedDate"], "2026-01-31T23:59:59.999Z");
+        assert!(params(json!({ "query": "sai", "published_after": "last week" })).is_err());
     }
 
     #[test]
