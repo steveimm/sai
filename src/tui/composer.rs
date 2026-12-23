@@ -241,7 +241,7 @@ impl Composer {
         }
     }
 
-    /// Adds a draft as the newest entry, where an equal one moves to.
+    /// Adds a draft as the newest entry. An equal older entry is removed.
     fn remember(&mut self, draft: Draft) {
         if draft.text.trim().is_empty() {
             return;

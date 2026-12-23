@@ -133,20 +133,25 @@ sai -m local/other-model   # use another model
 | **ctrl+home**, **ctrl+end** | Go to the start or the end of the conversation. |
 | **ctrl+↑**, **ctrl+↓** | Go to the previous or next answer. On macOS **ctrl+option+↑** and **ctrl+option+↓**. |
 
-Some terminals, such as GNOME Terminal and macOS Terminal, send the same code for **enter** and **shift+enter**. Use **ctrl+j** there.
+Some terminals, such as GNOME Terminal and macOS Terminal, send the same code for **enter** and **shift+enter**.
+Use **ctrl+j** there.
 On macOS, **alt** is **option**.
 It works as a key only when the terminal sends it as Meta, such as with "Use Option as Meta key" in Terminal.
-Pasting with **ctrl+v** needs `wl-paste` or `xclip` on Linux. On macOS, images need `pngpaste`.
+Pasting with **ctrl+v** needs `wl-paste` or `xclip` on Linux.
+On macOS, images need `pngpaste`.
 Selected text is copied when the mouse button is released. A double click selects a word and a triple click a line.
-Copying uses `wl-copy`, `xclip` or `xsel` on Linux. Without one, sai asks the terminal, and not every terminal does it.
+Copying uses `wl-copy`, `xclip` or `xsel` on Linux.
+Without one, sai asks the terminal, and not every terminal does it.
 Hold **shift** while you drag to select with the terminal itself.
 Steering messages reach the model after its current tool calls, follow-ups once it is done.
 
 sai notifies you through the terminal when it needs an answer or is done and you are elsewhere.
 In tmux, `set -g focus-events on` lets sai know whether you are looking.
 
-Type `@` to complete a file. **tab** opens a folder.
-Type `!` to run a command yourself. The model sees the command and its output with your next message.
+Type `@` to complete a file.
+**tab** opens a folder.
+Type `!` to run a command yourself.
+The model sees the command and its output with your next message.
 
 ### Commands
 
