@@ -95,7 +95,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 ### Sessions
 
-- A session is a folder with `session.jsonl`, `meta.json`, subagent transcripts and command logs.
+- A session is a folder with `session.jsonl`, `meta.json`, transcripts of subagents and side chats, and command logs.
 - `session.jsonl` only grows. Entries refer to each other by index, so a line is never removed and never half written.
 - Going back adds a `Rewind` entry. Code that needs the conversation uses `Session::visible`, which leaves out what was dropped.
 - New fields need `#[serde(default)]`, so that old sessions still open. Unknown entry types are kept as `Unknown`.
