@@ -131,12 +131,16 @@ impl FileIndex {
         true
     }
 
+    /// Finds paths by a part of them. The path of a folder finds what is in it.
     pub fn search(&self, query: &str) -> Vec<Item> {
-        let ranked = rank(query, Config::DEFAULT.match_paths(), self.paths.iter().map(String::as_str));
+        let is_folder = query.ends_with('/') && self.paths.iter().any(|path| path == query);
+        let (folder, query) = if is_folder { (query, "") } else { ("", query) };
+        let paths: Vec<&str> = self.paths.iter().map(String::as_str).filter(|path| path.starts_with(folder) && *path != folder).collect();
+
+        let ranked = rank(query, Config::DEFAULT.match_paths(), paths.iter().copied());
         let item = |(index, matched): (usize, Vec<u32>)| {
-            let path = &self.paths[index];
-            let insert = if path.contains(char::is_whitespace) { format!("@\"{path}\"") } else { format!("@{path}") };
-            Item { label: path.clone(), matched, description: String::new(), insert }
+            let path = paths[index];
+            Item { label: path.into(), matched, description: String::new(), insert: quote(path) }
         };
         ranked.into_iter().map(item).collect()
     }
@@ -153,6 +157,11 @@ fn list_files(cwd: &Path) -> Vec<String> {
     let mut paths: Vec<String> = entries.filter_map(path).take(MAX_FILES).collect();
     paths.sort_by_cached_key(|path| (path.trim_end_matches('/').matches('/').count(), path.to_lowercase()));
     paths
+}
+
+/// Puts a path with spaces in quotes.
+pub fn quote(path: &str) -> String {
+    if path.contains(char::is_whitespace) { format!("\"{path}\"") } else { path.into() }
 }
 
 /// Splits a typed path into its opening quote and the text inside the quotes.

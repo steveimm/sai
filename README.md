@@ -145,7 +145,8 @@ Steering messages reach the model after its current tool calls, follow-ups once 
 sai notifies you through the terminal when it needs an answer or is done and you are elsewhere.
 In tmux, `set -g focus-events on` lets sai know whether you are looking.
 
-Type `@` to complete a file and `!` to run a command yourself. The model sees the command and its output with your next message.
+Type `@` to complete a file. **tab** opens a folder.
+Type `!` to run a command yourself. The model sees the command and its output with your next message.
 
 ### Commands
 
