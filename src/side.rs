@@ -16,7 +16,7 @@ const NOTE: &str = "\
 Everything above is the main conversation, which goes on elsewhere. From here on, the user asks you side questions about it. \
 Answer them from what you know. You cannot use tools here, so do not call any, and do not continue the main task. \
 The main conversation does not get these questions and answers.";
-const UNFINISHED: &str = "This call has not finished yet.";
+const UNFINISHED: &str = "This call has no result yet.";
 
 /// Messages with their entries, see `Session::context`.
 type Context<'a> = [(usize, Cow<'a, Message>)];
@@ -30,6 +30,16 @@ impl Agent {
 
     /// Answers the questions that wait with one request to the model of the main agent.
     pub async fn answer_aside(&self, main: &Agent, cancel: &CancellationToken) -> Outcome {
+        let start = self.session().entries().len();
+        let outcome = self.ask_model(main, cancel).await;
+        if matches!(outcome, Outcome::Failed(_)) {
+            // A question that the server refuses would make all later ones fail too.
+            self.push(Entry::Rewind { entry: start });
+        }
+        outcome
+    }
+
+    async fn ask_model(&self, main: &Agent, cancel: &CancellationToken) -> Outcome {
         self.push_all(self.take_inputs(Moment::Start, cancel));
         if main.choice().is_none()
             && let Err(error) = main.find_choice(cancel).await
