@@ -17,9 +17,6 @@ env:
   VERSION: ${{ inputs.version }}
 
 jobs:
-  test:
-    uses: ./.github/workflows/ci.yml
-
   prepare:
     runs-on: ubuntu-latest
     steps:
@@ -51,31 +48,33 @@ jobs:
       matrix:
         include:
           # An older system, so that the program also runs with older versions of glibc.
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
-          - { target: x86_64-apple-darwin, os: macos-latest }
-          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { os: ubuntu-22.04, targets: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, targets: aarch64-unknown-linux-gnu }
+          # One job for both, because free macOS machines are rare.
+          - { os: macos-latest, targets: x86_64-apple-darwin aarch64-apple-darwin }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: files
-      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Pack
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.targets }}
+      - run: cargo test --locked
+      - name: Build and pack
         run: |
-          archive="sai-${{ matrix.target }}.tar.gz"
-          cp target/${{ matrix.target }}/release/sai .
-          tar -czf "$archive" sai README.md CHANGELOG.md LICENSE
-          if command -v sha256sum; then sha256sum "$archive"; else shasum -a 256 "$archive"; fi | tail -1 > "$archive.sha256"
+          for target in ${{ matrix.targets }}; do
+            cargo build --release --locked --target "$target"
+            cp "target/$target/release/sai" .
+            tar -czf "sai-$target.tar.gz" sai README.md CHANGELOG.md LICENSE
+            shasum -a 256 "sai-$target.tar.gz" > "sai-$target.tar.gz.sha256"
+          done
       - uses: actions/upload-artifact@v7
         with:
-          name: sai-${{ matrix.target }}
+          name: sai-${{ matrix.os }}
           path: sai-*
 
   publish:
-    needs: [test, build]
+    needs: build
     # A run from another branch only tests the build.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
