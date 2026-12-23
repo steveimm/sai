@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::{INTERRUPTED, Output, given, parse, tool};
-use crate::http::describe;
+use crate::http::{self, describe, header};
 use crate::mcp::Connection;
 use crate::text::{clean, head_str, single_line};
 
@@ -310,9 +310,7 @@ impl Resolve for PublicResolver {
 }
 
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .user_agent(concat!("sai/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(10))
+    http::builder()
         .redirect(reqwest::redirect::Policy::none())
         // A proxy would resolve names itself and skip the address check.
         .no_proxy()
@@ -341,17 +339,17 @@ async fn download(mut url: Url) -> Result<Page> {
         let request = CLIENT.get(url.clone()).header("accept", "text/markdown, text/html;q=0.9, text/plain;q=0.8, */*;q=0.5");
         let mut response = request.send().await.map_err(|error| anyhow!(describe(&error)))?;
         let status = response.status();
-        let header = |name: &str| response.headers().get(name).and_then(|value| value.to_str().ok()).map(String::from);
+
         if status.is_redirection() {
-            let target = header("location").context("The server sent a redirect without a target.")?;
-            url = public_url(url.join(&target)?.as_str())?;
+            let target = header(&response, "location").context("The server sent a redirect without a target.")?;
+            url = public_url(url.join(target)?.as_str())?;
             continue;
         }
         if !status.is_success() {
             bail!("The page returned HTTP {}.", status.as_u16());
         }
 
-        let content_type = header("content-type").unwrap_or_else(|| "text/plain".into()).to_lowercase();
+        let content_type = header(&response, "content-type").unwrap_or("text/plain").to_lowercase();
         let kind = content_type.split(';').next().unwrap_or_default().trim().to_string();
         let readable = kind.starts_with("text/") || ["json", "xml", "yaml", "javascript"].iter().any(|format| kind.ends_with(format));
         if !readable {
