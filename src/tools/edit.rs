@@ -7,8 +7,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Change, Context, Output, regular_file, tool};
+use crate::diff::diff;
 use crate::text::resolve;
-use crate::tui::diff::diff;
 
 #[derive(Deserialize)]
 struct Args {

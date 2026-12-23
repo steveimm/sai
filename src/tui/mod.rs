@@ -5,7 +5,7 @@ mod commands;
 mod complete;
 mod composer;
 mod dialog;
-pub mod diff;
+mod diff;
 mod highlight;
 mod markdown;
 mod row;

@@ -2,6 +2,7 @@ mod agent;
 mod background;
 mod compact;
 mod config;
+mod diff;
 mod exec;
 mod llm;
 mod mcp;

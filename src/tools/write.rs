@@ -6,8 +6,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Change, Context, Output, regular_file, tool};
+use crate::diff::diff;
 use crate::text::{plural, resolve};
-use crate::tui::diff::diff;
 
 /// Larger files are written without showing what changed.
 const MAX_DIFF_BYTES: usize = 512 * 1024;

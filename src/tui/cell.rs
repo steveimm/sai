@@ -6,9 +6,10 @@ use ratatui::text::{Line, Span};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use crate::diff::{DiffLine, counts};
 use crate::message::{ToolResult, ToolStatus, text_of};
 use crate::text::{format_seconds, format_tokens, head_str, plain, plural, single_line, tokens};
-use crate::tui::diff::{self, DiffLine};
+use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};
 use crate::tui::row::{Join, Row, truncate, wrap};
 use crate::tui::theme::{ALT, accent, bold, dim, error, hint, success, theme, warning};
@@ -205,7 +206,7 @@ impl Tool {
         match (&self.result, self.started) {
             (Some(result), _) => {
                 if !result.diff.is_empty() {
-                    let (added, removed) = diff::counts(&result.diff);
+                    let (added, removed) = counts(&result.diff);
                     text(format!("+{added} -{removed}"));
                 } else if self.name == "read" && result.status == ToolStatus::Completed {
                     text(plural(text_of(&result.content).lines().count(), "line", "lines"));

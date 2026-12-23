@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::background::Background;
 use crate::config::{Config, Model, State};
+use crate::diff::DiffLine;
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
 use crate::message::{Assistant, Message, Part, Stop, ToolCall, ToolResult, ToolStatus, millis, to_wire};
@@ -22,7 +23,6 @@ use crate::session::{Entry, Session};
 use crate::subagent::Subagents;
 use crate::text::{format_duration, head_str, new_id, tokens};
 use crate::tools;
-use crate::tui::diff::DiffLine;
 use crate::web::Web;
 
 /// What all agents of a running sai share.
