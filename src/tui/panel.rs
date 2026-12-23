@@ -293,6 +293,7 @@ impl App {
         let Some(side) = &self.panel.side else { return false };
         if side.agent.is_running() {
             side.agent.interrupt();
+            self.take_questions();
             return true;
         }
         self.is_side_connecting() && self.take_questions()

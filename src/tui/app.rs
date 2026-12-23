@@ -895,9 +895,13 @@ impl App {
 
     fn interrupt(&mut self) -> bool {
         if self.agent.is_running() {
+            // It can promise a summary, which does not come any more.
+            self.notice = None;
             if self.agent.interrupt() {
                 self.notify("The waiting summary was cancelled.");
             }
+            // At once, because the user can send the next message before the run has ended.
+            self.restore_queue();
         } else if self.is_connecting() {
             self.restore_queue();
         } else if let Some(shell) = self.shells.last() {
