@@ -23,7 +23,7 @@ use crate::tui::cell::{Cell, Icon};
 use crate::tui::complete::{Command, unquote};
 use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, title};
 use crate::tui::draft::Prompt;
-use crate::tui::theme::{ALT, bold, dim, hint, hints};
+use crate::tui::theme::{ALT, ANSWER_KEYS, bold, dim, hint, hints};
 use crate::tui::transcript::{Transcript, prompt_text, status_icon};
 use crate::{prompt, start};
 
@@ -528,10 +528,13 @@ impl App {
 
     fn open_help(&mut self) {
         let (send, edit, background) = (format!("{ALT}+s"), format!("{ALT}+↑"), format!("{ALT}+b"));
-        let answers = format!("ctrl+{ALT}+↑/↓");
+        let line = format!("add a line, also {ALT}+enter, in some terminals shift+enter");
         let keys = [
             ("enter", "send, or queue while the agent works"),
-            ("shift+enter", "add a line, also ctrl+j"),
+            ("ctrl+j", line.as_str()),
+            ("↑", "earlier prompts"),
+            ("ctrl+_", "undo"),
+            ("ctrl+w/u/k", "delete a word or to the start or end of the line"),
             ("esc", "interrupt, or go back"),
             ("ctrl+c", "clear the input, twice to quit"),
             ("tab", "switch queued messages between steering and follow-up"),
@@ -545,7 +548,7 @@ impl App {
             ("ctrl+g", "edit the input in $EDITOR"),
             ("ctrl+v", "paste an image"),
             ("pgup/pgdn", "scroll"),
-            (answers.as_str(), "previous or next answer"),
+            (ANSWER_KEYS, "previous or next answer"),
             ("@", "complete a file"),
             ("!", "run a command and show its output to the model"),
         ];
