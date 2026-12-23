@@ -187,6 +187,7 @@ This applies to the interface, prompts, documentation, comments and commit messa
 
 1. Never commit to `main`. Create a branch from it, named after the change, such as `feat/side-chat` or `fix/resize-crash`.
 2. Commit there. Put related files into one commit. The commits of a branch do not reach `main`, so only their readers matter.
+   Commits have no co-author, and neither they nor pull requests say which tool wrote them.
 3. Open a pull request with `gh pr create`. The `ci` workflow tests it on Linux and macOS, and the `title` workflow checks its title.
 4. When both are green, merge it with `gh pr merge --squash`. The repository allows only squash merges and deletes the branch.
 
