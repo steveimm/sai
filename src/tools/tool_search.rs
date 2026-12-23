@@ -125,10 +125,6 @@ fn search(query: &str, servers: &[ServerInfo]) -> Vec<Match> {
     for server in servers {
         for tool in &server.tools {
             let Some(name) = tool.exposed() else { continue };
-            // Two servers can differ only in characters that names of tools cannot have.
-            if matches.iter().any(|other| other.name == name) {
-                continue;
-            }
             let is_named = [name, &tool.name, &server.name].iter().any(|name| name.eq_ignore_ascii_case(query));
             let rank = Rank { is_named, ..Places::new(server, tool).rank(&wanted) };
             matches.push(Match { name: name.into(), description: clip(&tool.summary(), MAX_DESCRIPTION), rank });
@@ -339,12 +335,6 @@ mod tests {
         let servers = [server("Slack", "", &chat), github];
         let found: Vec<String> = search("slack channels and github issues", &servers).into_iter().map(|found| found.name).collect();
         assert_eq!(found, ["mcp__Slack__slack_list_channels", "mcp__github__create_issue", "mcp__github__get_issue"]);
-    }
-
-    #[test]
-    fn servers_with_the_same_name_for_the_model_give_one_match() {
-        let named = |name: &str| ServerInfo { name: name.into(), ..server("a_b", "", &[("add", "Add a note.", "text")]) };
-        assert_eq!(search("add a note", &[named("a.b"), named("a_b")]).len(), 1);
     }
 
     #[test]

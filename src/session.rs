@@ -287,7 +287,8 @@ impl Session {
     }
 
     fn create_file(&self) -> Result<File> {
-        create_private_dir(&self.folder())?;
+        let folder = self.folder();
+        create_private_dir(&folder).with_context(|| format!("Cannot create {}", folder.display()))?;
         let file = File::options()
             .append(true)
             .create_new(true)

@@ -1,8 +1,10 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use icu_normalizer::ComposingNormalizerBorrowed;
 use regex::Regex;
 
 /// The hash of nothing.
@@ -161,6 +163,11 @@ pub fn follow_links(path: &Path) -> Option<PathBuf> {
         }
     }
     (links > 0).then(|| real.components().collect())
+}
+
+/// The form to compare file names in. On macOS, é and Korean letters can be stored in parts, while keyboards and models write them as one.
+pub fn composed(name: &str) -> Cow<'_, str> {
+    ComposingNormalizerBorrowed::new_nfc().normalize(name)
 }
 
 /// Reads a file from any editor, without a byte order mark and Windows line ends. Invalid UTF-8 is replaced.

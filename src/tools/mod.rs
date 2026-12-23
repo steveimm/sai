@@ -2,13 +2,13 @@ mod background;
 mod bash;
 mod edit;
 pub mod read;
-mod search;
+pub mod search;
 mod subagent;
 mod tool_search;
 pub mod web;
 mod write;
 
-use std::fs::{self, Metadata};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -316,31 +316,21 @@ pub fn time_limit(seconds: Option<u64>) -> Option<Duration> {
 }
 
 /// Refuses folders, pipes and devices. Reading a pipe or device could wait or go on forever.
-pub fn regular_file(path: &Path, name: &str) -> Result<Metadata> {
-    let metadata = fs::metadata(path).with_context(|| format!("Cannot read {name}"))?;
-    if !metadata.is_file() {
+pub fn regular_file(path: &Path, name: &str) -> Result<()> {
+    if !fs::metadata(path).with_context(|| format!("Cannot read {name}"))?.is_file() {
         bail!("{name} is not a regular file.");
     }
-    Ok(metadata)
-}
-
-/// How many lines from the start fit both limits.
-pub fn head_lines(lines: &[&str], max_lines: usize, max_bytes: usize) -> usize {
-    fitting(lines.iter(), max_lines, max_bytes)
+    Ok(())
 }
 
 /// How many lines from the end fit both limits. At least one.
 pub fn tail_lines(lines: &[&str], max_lines: usize, max_bytes: usize) -> usize {
-    fitting(lines.iter().rev(), max_lines, max_bytes).max(lines.len().min(1))
-}
-
-fn fitting<'a>(lines: impl Iterator<Item = &'a &'a str>, max_lines: usize, max_bytes: usize) -> usize {
     let mut bytes = 0;
     let fits = |line: &&&str| {
         bytes += line.len() + 1;
         bytes <= max_bytes
     };
-    lines.take(max_lines).take_while(fits).count()
+    lines.iter().rev().take(max_lines).take_while(fits).count().max(lines.len().min(1))
 }
 
 #[cfg(test)]
