@@ -24,6 +24,9 @@ use crate::text::{format_duration, new_id, tokens};
 use crate::tools;
 use crate::tools::web::Web;
 
+/// Models that an error names.
+const MAX_NAMES: usize = 10;
+
 /// What all agents of a running sai share.
 pub struct Shared {
     pub config: Config,
@@ -41,8 +44,23 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// Finds a model by its full name, or by its ID alone when only one provider has it.
     pub fn find_model(&self, name: &str) -> Option<Arc<Model>> {
-        self.models.read().unwrap().iter().find(|model| model.name() == name).cloned()
+        let models = self.models.read().unwrap();
+        let mut same_id = models.iter().filter(|model| model.config.id == name);
+        let only = same_id.next().filter(|_| same_id.next().is_none());
+        models.iter().find(|model| model.name() == name).or(only).cloned()
+    }
+
+    /// Says that there is no such model and which ones there are.
+    pub fn unknown_model(&self, name: &str) -> String {
+        let names: Vec<String> = self.models.read().unwrap().iter().map(|model| model.name()).collect();
+        let listed = names[..names.len().min(MAX_NAMES)].join(", ");
+        match names.len().saturating_sub(MAX_NAMES) {
+            _ if names.is_empty() => format!("There is no model named {name}."),
+            0 => format!("There is no model named {name}. Available: {listed}."),
+            more => format!("There is no model named {name}. Available: {listed} and {more} more."),
+        }
     }
 }
 
@@ -247,10 +265,13 @@ impl Agent {
     }
 
     pub fn set_choice(&self, choice: Choice) {
-        let entry = Entry::Model { model: choice.model.name(), level: choice.level.clone() };
+        let (model, level) = (choice.model.name(), choice.level.clone());
         *self.choice.lock().unwrap() = Some(choice);
         self.window.store(u64::MAX, Ordering::Relaxed);
-        self.push(entry);
+        let is_new = self.session().last_model() != Some((&model, &level));
+        if is_new {
+            self.push(Entry::Model { model, level });
+        }
         self.emit(Event::Changed);
     }
 

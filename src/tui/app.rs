@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Shared};
 use crate::message::Part;
-use crate::session::Session;
+use crate::session::{Entry, Session};
 use crate::subagent::{Status, Subagent};
 use crate::text::{count_tokens, display_path, format_duration, format_tokens, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
@@ -250,19 +250,19 @@ struct Started {
     agent: Arc<Agent>,
     settled: CancellationToken,
     driver: JoinHandle<()>,
-    /// Says that the model of the session is gone.
-    lost: Option<String>,
+    /// Says that the wanted model is not available.
+    warning: Option<String>,
 }
 
 /// Starts the agent of a session. It has no model and waits while a server that is still to answer may have the wanted one.
 fn start_agent(shared: &Arc<Shared>, session: Session, asked: Option<&str>, is_listed: bool) -> Started {
     let settled = CancellationToken::new();
-    let mut choice = None;
+    let mut found = None;
     if is_listed || start::is_settled(shared, asked, &session) {
         settled.cancel();
-        choice = start::choose(shared, asked, &session);
+        found = start::choose(shared, asked, &session);
     }
-    let lost = choice.as_ref().filter(|_| asked.is_none()).and_then(|choice| start::lost_model(&session, &choice.model));
+    let (choice, warning) = found.map_or((None, None), |(choice, warning)| (Some(choice), warning));
 
     let agent = start::agent(shared, session, choice);
     let (driven, certain) = (agent.clone(), settled.clone());
@@ -270,7 +270,7 @@ fn start_agent(shared: &Arc<Shared>, session: Session, asked: Option<&str>, is_l
         certain.cancelled().await;
         driven.drive().await;
     });
-    Started { agent, settled, driver, lost }
+    Started { agent, settled, driver, warning }
 }
 
 impl App {
@@ -323,17 +323,21 @@ impl App {
     }
 
     /// Leaves the current session and continues with another one.
-    pub fn switch(&mut self, session: Session) {
+    pub fn switch(&mut self, mut session: Session) {
+        // A new session continues with the current model.
+        if let Some(Choice { model, level }) = self.agent.choice().filter(|_| session.last_model().is_none()) {
+            let _ = session.push(Entry::Model { model: model.name(), level });
+        }
         self.agent.close();
         self.settled.cancel();
         self.shells.drain(..).for_each(|shell| shell.cancel.cancel());
-        let Started { agent, settled, driver, lost } = start_agent(&self.shared, session, None, self.is_listed);
+        let Started { agent, settled, driver, warning } = start_agent(&self.shared, session, None, self.is_listed);
         self.agent = agent;
         self.settled = settled;
         self.closing.push(std::mem::replace(&mut self.driver, driver));
         self.closing.retain(|driver| !driver.is_finished());
         self.show_session();
-        lost.into_iter().for_each(|text| self.warn(text));
+        warning.into_iter().for_each(|text| self.warn(text));
     }
 
     /// Resets everything that belongs to one session.
@@ -421,11 +425,10 @@ impl App {
                 self.is_listed = true;
                 let asked = self.asked.take();
                 if !self.settled.is_cancelled() {
-                    let choice = start::choose(&self.shared, asked.as_deref(), &self.agent.session());
-                    if let Some(choice) = choice {
-                        let lost = start::lost_model(&self.agent.session(), &choice.model).filter(|_| asked.is_none());
+                    let found = start::choose(&self.shared, asked.as_deref(), &self.agent.session());
+                    if let Some((choice, warning)) = found {
                         self.agent.set_choice(choice);
-                        lost.into_iter().for_each(|text| self.warn(text));
+                        warning.into_iter().for_each(|text| self.warn(text));
                     }
                     self.settled.cancel();
                 }
@@ -435,9 +438,6 @@ impl App {
                     return self.main().push(Cell::Problem { text, severe: true });
                 }
                 failed.into_iter().for_each(|text| self.warn(text));
-                if let Some(asked) = asked.filter(|asked| self.shared.find_model(asked).is_none()) {
-                    self.warn(format!("There is no model named {asked}."));
-                }
             }
             Done::Servers => {
                 for server in self.shared.mcp.servers() {

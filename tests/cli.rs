@@ -204,6 +204,20 @@ fn busy_servers_are_retried_and_other_errors_end_the_run() {
 }
 
 #[test]
+fn a_model_is_found_by_its_id_when_only_one_provider_has_it() {
+    let sandbox = Sandbox::new("models", |_, _| text("Hello."));
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    let other = config.replace("mock", "other").replace("{ id = \"m\" }", "{ id = \"m\" }, { id = \"n\" }");
+    sandbox.write("home/config.toml", &format!("model = \"mock/typo\"\n{config}{other}"));
+
+    sandbox.answer(&["-m", "n", "-p", "Hello"]);
+    assert_eq!(sandbox.requests()[0]["model"], "n");
+    let error = |args: &[&str]| String::from_utf8(sandbox.sai(args).stderr).unwrap();
+    assert_eq!(error(&["-m", "m", "-p", "Hello"]), "sai: There is no model named m. Available: mock/m, other/m, other/n.\n");
+    assert_eq!(error(&["-p", "Hello"]), "sai: The model mock/typo is not available. Using mock/m.\n");
+}
+
+#[test]
 fn a_full_context_is_compacted_and_the_request_sent_again() {
     let sandbox = Sandbox::new("compact", |number, request| {
         let compacting = request["tool_choice"] == "none";
