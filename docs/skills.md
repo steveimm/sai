@@ -36,7 +36,7 @@ Read the diff of the working tree and list bugs first, then style.
 | Field | Meaning |
 | --- | --- |
 | `description` | Required. Says what the skill does and when to use it, because the model decides by this text. |
-| `name` | Name of the command, without spaces. Left out, it is the name of the folder. The name of a built-in command, such as `help`, does not work. |
+| `name` | Name of the command, without spaces. Left out, it is the name of the folder. When it is the name of a built-in command, such as `help`, only the model can use the skill. |
 | `disable-model-invocation` | `true` hides the skill from the model. Only you can use it, so it works as a saved prompt. |
 
 Other fields are ignored.
@@ -56,7 +56,7 @@ Skills can be in subfolders of these, up to three folders deep.
 
 - The model uses a skill by itself when its description matches the task.
 - `/review src/main.rs` uses it directly. What follows the name is added after the text of the skill, and placeholders such as `$ARGUMENTS` are not replaced. This also works in `sai -p "/review src/main.rs"`.
-- `/skills` lists all skills and says why one was not loaded.
+- `/skills` lists all skills and says why one was not loaded or has no command.
 
 A skill that you add while sai runs works with `/<skill>` at once.
 The model learns of it in a new session or when you continue this one with `sai -c`.

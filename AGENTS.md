@@ -74,7 +74,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Past reasoning goes back in the field it arrived in, byte for byte. See `Reasoning` and `to_wire`.
 - Never change or reorder earlier messages. Changing facts, such as finished tasks or a new folder, are new messages.
 - The system prompt changes only with the folder or the model. It has the date and no time.
-- Calls of one response run together, except those that change files or belong to an MCP server that does not call them read-only.
+- Reads, searches, commands and read-only MCP tools of one response run together. All other calls run alone and in order.
   See `tools::can_overlap`.
 - Every tool call gets exactly one result, also when it was rejected, interrupted or invalid. Results keep the order of the calls.
 - Compaction sends the same system prompt, tools and messages and adds an instruction, so it uses the cache too.

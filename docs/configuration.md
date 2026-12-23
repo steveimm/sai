@@ -56,8 +56,8 @@ sai -p "Say hello." < /dev/null                    # the config, the MCP servers
 sai -m local/new-model -p "Say hello." < /dev/null # a new provider or model
 ```
 
-Problems go to standard error, such as a wrong option or an MCP server that did not start.
-A provider whose server does not answer is reported only when its model is asked for, so use `-m` after you add one.
+Problems go to standard error, such as a wrong option, a provider that does not list its models or an MCP server that did not start.
+A provider with `models` in the config is asked only when you use one of them, so use `-m` after you add one.
 
 The check is saved as a session of the folder.
 When it is the latest one, `sai -c` continues the check, so use `sai --resume` to choose yours.

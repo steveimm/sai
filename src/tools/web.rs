@@ -16,8 +16,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{INTERRUPTED, Output, parse, tool};
-use crate::http::describe;
+use super::{INTERRUPTED, Output, given, parse, tool};
+use crate::http::{self, describe, header};
 use crate::mcp::Connection;
 use crate::text::{clean, head_str, single_line};
 
@@ -108,7 +108,7 @@ pub struct Web {
 impl Web {
     pub async fn search(&self, args: Value, cancel: &CancellationToken) -> Result<Output> {
         let args: SearchArgs = parse("web_search", args)?;
-        let count = args.count.unwrap_or(5).clamp(1, 15);
+        let count = given(args.count).unwrap_or(5).min(15);
         let mut params = json!({
             "query": args.query,
             "numResults": count,
@@ -152,9 +152,9 @@ impl Web {
         if let Some(connection) = &*slot {
             return Ok(connection.clone());
         }
-        let key = std::env::var("EXA_API_KEY").ok().filter(|key| !key.trim().is_empty());
-        let headers: BTreeMap<String, String> = key.map(|key| ("x-api-key".to_string(), key.trim().to_string())).into_iter().collect();
-        let connection = Arc::new(tokio::time::timeout(SEARCH_TIMEOUT, Connection::http(EXA_URL, &headers)).await??);
+        let headers: BTreeMap<String, String> = exa_key().map(|key| ("x-api-key".to_string(), key)).into_iter().collect();
+        let connection = tokio::time::timeout(SEARCH_TIMEOUT, Connection::http(EXA_URL, &headers)).await;
+        let connection = Arc::new(connection.ok().context("The search service did not answer in time.")??);
         *slot = Some(connection.clone());
         Ok(connection)
     }
@@ -162,7 +162,7 @@ impl Web {
     pub async fn fetch(&self, args: Value, cancel: &CancellationToken) -> Result<Output> {
         let args: FetchArgs = parse("web_fetch", args)?;
         let page = tokio::select! {
-            page = tokio::time::timeout(FETCH_TIMEOUT, self.page(&args.url, args.refresh)) => page.context("The page did not load in time.")??,
+            page = tokio::time::timeout(FETCH_TIMEOUT, self.page(&args.url, args.refresh)) => page.ok().context("The page did not load in time.")??,
             _ = cancel.cancelled() => bail!(INTERRUPTED),
         };
 
@@ -171,7 +171,7 @@ impl Web {
         if offset > 0 && offset >= total {
             bail!("The page has only {total} characters.");
         }
-        let limit = args.max_chars.unwrap_or(DEFAULT_CHARS).clamp(1000, MAX_CHARS) as usize;
+        let limit = given(args.max_chars).unwrap_or(DEFAULT_CHARS).clamp(1000, MAX_CHARS) as usize;
         let body = match args.find.as_deref().map(str::trim).filter(|find| !find.is_empty()) {
             Some(find) => passages(&page.text, find, offset, limit)?,
             None => {
@@ -205,13 +205,20 @@ impl Web {
     }
 }
 
+fn exa_key() -> Option<String> {
+    std::env::var("EXA_API_KEY").ok().map(|key| key.trim().to_string()).filter(|key| !key.is_empty())
+}
+
 fn rate_limit(error: anyhow::Error) -> anyhow::Error {
     let text = format!("{error:#}");
     if text.contains("HTTP 429") {
         return anyhow!("The search limit is reached. Continue with other work and try again later. Setting EXA_API_KEY raises the limit.");
     }
     if text.contains("HTTP 401") || text.contains("HTTP 403") {
-        return anyhow!("The search service rejected EXA_API_KEY.");
+        return anyhow!(match exa_key() {
+            Some(_) => "The search service rejected EXA_API_KEY.",
+            None => "The search service needs a key on this network. Set EXA_API_KEY.",
+        });
     }
     error
 }
@@ -310,9 +317,7 @@ impl Resolve for PublicResolver {
 }
 
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .user_agent(concat!("sai/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(10))
+    http::builder()
         .redirect(reqwest::redirect::Policy::none())
         // A proxy would resolve names itself and skip the address check.
         .no_proxy()
@@ -341,17 +346,17 @@ async fn download(mut url: Url) -> Result<Page> {
         let request = CLIENT.get(url.clone()).header("accept", "text/markdown, text/html;q=0.9, text/plain;q=0.8, */*;q=0.5");
         let mut response = request.send().await.map_err(|error| anyhow!(describe(&error)))?;
         let status = response.status();
-        let header = |name: &str| response.headers().get(name).and_then(|value| value.to_str().ok()).map(String::from);
+
         if status.is_redirection() {
-            let target = header("location").context("The server sent a redirect without a target.")?;
-            url = public_url(url.join(&target)?.as_str())?;
+            let target = header(&response, "location").context("The server sent a redirect without a target.")?;
+            url = public_url(url.join(target)?.as_str())?;
             continue;
         }
         if !status.is_success() {
             bail!("The page returned HTTP {}.", status.as_u16());
         }
 
-        let content_type = header("content-type").unwrap_or_else(|| "text/plain".into()).to_lowercase();
+        let content_type = header(&response, "content-type").unwrap_or("text/plain").to_lowercase();
         let kind = content_type.split(';').next().unwrap_or_default().trim().to_string();
         let readable = kind.starts_with("text/") || ["json", "xml", "yaml", "javascript"].iter().any(|format| kind.ends_with(format));
         if !readable {
@@ -403,6 +408,7 @@ fn to_markdown(html: &str, url: &Url) -> Result<(Option<String>, String)> {
         ul_bullet_spacing: 1,
         ol_number_spacing: 1,
         pad_table_cells: false,
+        bare_pre_as_code_block: true,
         nesting_depth_limit: NestingDepthLimit::Error(MAX_NESTING),
         ..Options::default()
     };
@@ -422,10 +428,10 @@ fn to_markdown(html: &str, url: &Url) -> Result<(Option<String>, String)> {
     Ok((title.filter(|title| !title.is_empty()), tidy(&article.unwrap_or(body), &base)))
 }
 
-/// Makes links absolute and removes escapes in front of characters that are part of the page's words.
+/// Makes links absolute and removes escapes in front of characters that are part of the page's words. Code stays as it is.
 fn tidy(markdown: &str, base: &Url) -> String {
-    static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\]\(([^()\s]+)").unwrap());
-    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\([_\[\]*<>~#+.-])").unwrap());
+    static MARKUP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"``.+?``|`[^`]+`|\]\((?<link>(?:\\.|[^()\\\s])+)|\\(?<escaped>[\\`_\[\]*<>~#+.-])").unwrap());
     let mut in_code = false;
     let mut lines = Vec::new();
     for line in markdown.lines() {
@@ -436,11 +442,12 @@ fn tidy(markdown: &str, base: &Url) -> String {
             lines.push(line.to_string());
             continue;
         }
-        let line = LINK.replace_all(line, |found: &regex::Captures| match base.join(&found[1]) {
-            Ok(url) => format!("]({url}"),
-            Err(_) => found[0].to_string(),
+        let line = MARKUP.replace_all(line, |found: &regex::Captures| {
+            let link = found.name("link").and_then(|link| base.join(&link.as_str().replace('\\', "")).ok()).map(|url| format!("]({url}"));
+            let escaped = found.name("escaped").map(|escaped| escaped.as_str().to_string());
+            link.or(escaped).unwrap_or_else(|| found[0].to_string())
         });
-        lines.push(ESCAPE.replace_all(&line, "$1").into_owned());
+        lines.push(line.into_owned());
     }
     lines.join("\n")
 }
@@ -477,6 +484,15 @@ mod tests {
         assert!(!text.contains("Menu"));
         assert!(text.contains("https://example.com/api"));
         assert!(passages(&text, "MAX_OUTPUT_TOKENS or [raw]", 0, 5000).unwrap().starts_with("[offset 0]"));
+    }
+
+    #[test]
+    fn code_keeps_its_backslashes_and_links_lose_them() {
+        let markdown = |html: &str| to_markdown(html, &Url::parse("https://example.com/").unwrap()).unwrap().1;
+        let html = r"<p>In C:\dir_a, a ` mark, <code>\d+\.\d+</code>, <code>`a\*b`</code> and a_b.</p>";
+        assert_eq!(markdown(html), r"In C:\dir_a, a ` mark, `\d+\.\d+`, `` `a\*b` `` and a_b.");
+        assert_eq!(markdown(r"<pre><span>split</span>('\.')</pre>"), "```\nsplit('\\.')\n```");
+        assert_eq!(markdown("<a href='/Foo_(bar)?a=1&amp;b=2'>Foo</a>"), "[Foo](https://example.com/Foo_(bar)?a=1&b=2)");
     }
 
     #[test]

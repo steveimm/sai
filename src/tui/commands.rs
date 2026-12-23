@@ -373,7 +373,7 @@ impl App {
         let (skills, skipped) = prompt::skills(&self.shared.config, &self.agent.cwd());
         let (taken, skills): (Vec<_>, Vec<_>) = skills.into_iter().partition(is_command);
         self.skipped = skipped;
-        self.skipped.extend(taken.into_iter().map(|skill| (skill.path, "Its name belongs to a command.".into())));
+        self.skipped.extend(taken.into_iter().map(|skill| (skill.path, "Only the model can use it. A command has the same name.".into())));
         self.skills = skills;
 
         let builtin = COMMANDS.map(|(name, description, argument)| Command {

@@ -81,11 +81,20 @@ fn apply(original: &str, edits: &[Edit], path: &str) -> Result<String> {
         if edit.old_text.is_empty() {
             bail!("{name} is empty. Use write to create a file.");
         }
+        let mut new = edit.new_text.replace("\r\n", "\n");
         let mut matches = exact.find(&edit.old_text);
         if matches.is_empty() {
             matches = Matcher::new(original, true).find(&edit.old_text);
         }
-        found.push((only_match(original, matches, &name, path)?, edit, index));
+        // The last line of the file can lack the line break that old_text has.
+        if matches.is_empty()
+            && let Some(old) = edit.old_text.strip_suffix('\n')
+        {
+            matches = Matcher::new(original, true).find(old);
+            matches.retain(|range| range.end == original.len());
+            new = new.strip_suffix('\n').unwrap_or(&new).into();
+        }
+        found.push((only_match(original, matches, &name, path)?, new, index));
     }
 
     found.sort_by_key(|(range, _, _)| range.start);
@@ -96,8 +105,7 @@ fn apply(original: &str, edits: &[Edit], path: &str) -> Result<String> {
     }
 
     let mut changed = original.to_string();
-    for (range, edit, _) in found.into_iter().rev() {
-        let new = edit.new_text.replace("\r\n", "\n");
+    for (range, new, _) in found.into_iter().rev() {
         let new = if uses_crlf(original, range.start) { new.replace('\n', "\r\n") } else { new };
         changed.replace_range(range, &new);
     }
@@ -203,6 +211,12 @@ mod tests {
         let body = "\u{feff}one\r\ntwo\r\nthree\nfour\n";
         let changed = apply(body, &[edit("one\ntwo", "1\n2"), edit("three", "3\n3")], "f").unwrap();
         assert_eq!(changed, "\u{feff}1\r\n2\r\n3\n3\nfour\n");
+    }
+
+    #[test]
+    fn the_last_line_can_lack_its_line_break() {
+        assert_eq!(apply("a\nb\nc", &[edit("b\nc\n", "b\nd\n")], "f").unwrap(), "a\nb\nd");
+        assert!(apply("a\nbc", &[edit("b\n", "d\n")], "f").is_err());
     }
 
     #[test]

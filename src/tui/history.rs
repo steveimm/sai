@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::config::sai_dir;
-use crate::session::create_private_dir;
+use crate::config::{create_private_dir, sai_dir};
 use crate::tui::composer::HISTORY_LIMIT;
 
 /// How much of the end of the file is read.

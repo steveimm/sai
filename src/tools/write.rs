@@ -30,7 +30,11 @@ pub fn definition() -> Value {
     )
 }
 
-pub fn plan(args: Value, cwd: &Path) -> Result<Change> {
+pub fn plan(mut args: Value, cwd: &Path) -> Result<Change> {
+    // Some servers turn text that is valid JSON, such as a package.json, into JSON.
+    if let Some(content) = args.get_mut("content").filter(|content| content.is_object() || content.is_array()) {
+        *content = serde_json::to_string_pretty(content)?.into();
+    }
     let Args { path: name, content } = super::parse("write", args)?;
     let path = resolve(&name, cwd);
     if path.exists() {

@@ -85,37 +85,38 @@ pub async fn discover_models(shared: &Shared) -> Vec<String> {
     failed
 }
 
-/// The model to start with: the one asked for, that of the session, the last one used, the configured one, or the first.
+/// The models to start with, the most wanted first: the one asked for, that of the session, the last one used and the configured one.
+fn wanted(shared: &Shared, session: &Session) -> Vec<String> {
+    let asked = shared.asked.lock().unwrap().clone();
+    let last = session.last_model().map(|(model, _)| model.to_string());
+    let used = shared.state.read().unwrap().model.clone();
+    [asked, last, used, shared.config.model.clone()].into_iter().flatten().collect()
+}
+
+/// The first wanted model that is available, or the first of all.
 /// Comes with a warning when the most wanted one is not available.
 pub fn choose(shared: &Shared, session: &Session) -> Option<(Choice, Option<String>)> {
-    let last = session.last_model();
-    let state = shared.state.read().unwrap();
-    let asked = shared.asked.lock().unwrap().clone();
-    let names = [asked.as_deref(), last.map(|(model, _)| model), state.model.as_deref(), shared.config.model.as_deref()];
-    let names = || names.into_iter().flatten();
+    let names = wanted(shared, session);
     let first = || shared.models.read().unwrap().first().cloned();
-    let model = names().find_map(|name| shared.find_model(name)).or_else(first)?;
-    let level = last.filter(|(name, _)| *name == model.name()).map(|(_, level)| level.to_string());
-    let level = level.unwrap_or_else(|| default_level(shared, &state, &model));
+    let model = names.iter().find_map(|name| shared.find_model(name)).or_else(first)?;
+    let level = session.last_model().filter(|(name, _)| *name == model.name()).map(|(_, level)| level.to_string());
+    let level = level.unwrap_or_else(|| default_level(shared, &shared.state.read().unwrap(), &model));
 
-    let missing = names().next().filter(|name| shared.find_model(name).is_none());
+    let asked = shared.asked.lock().unwrap().take();
+    let missing = names.first().filter(|name| shared.find_model(name).is_none());
     let warning = missing.map(|name| match asked {
         Some(_) => shared.unknown_model(name),
         None => format!("The model {name} is not available. Using {}.", model.name()),
     });
-    shared.asked.lock().unwrap().take();
     Some((Choice { model, level }, warning))
 }
 
 /// Whether `choose` finds the model that is wanted most, also before the servers have listed theirs.
 pub fn is_settled(shared: &Shared, session: &Session) -> bool {
-    let last = session.last_model().map(|(model, _)| model);
-    let state = shared.state.read().unwrap();
     let models = shared.models.read().unwrap();
-    let asked = shared.asked.lock().unwrap();
-    match asked.as_deref().or(last).or(state.model.as_deref()).or(shared.config.model.as_deref()) {
+    match wanted(shared, session).first() {
         // Another server may have a model with the same ID, so an ID alone is not certain yet.
-        Some(name) => models.iter().any(|model| model.name() == name),
+        Some(name) => models.iter().any(|model| model.name() == *name),
         None => !models.is_empty(),
     }
 }

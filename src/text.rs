@@ -45,6 +45,11 @@ pub fn format_seconds(duration: Duration) -> String {
     if duration.as_secs() < 60 { format!("{:.1}s", duration.as_secs_f64()) } else { format_duration(duration) }
 }
 
+/// The form in which sessions store durations.
+pub fn millis(duration: Duration) -> u64 {
+    duration.as_millis() as u64
+}
+
 /// Estimates the tokens in a text, at 3.5 bytes per token.
 pub fn tokens(bytes: usize) -> u64 {
     bytes as u64 * 2 / 7
