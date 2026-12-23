@@ -54,8 +54,9 @@ pub fn open_session(open: &Open, cwd: &Path) -> Result<Session> {
     }
 }
 
-/// What the model hears after a crash, when nothing could record which tasks were lost.
-const CRASHED: &str = "sai ended unexpectedly. Background tasks and subagents without a result until here ended with it.";
+/// What the model hears when nothing recorded which tasks were lost. A crash leaves their processes running.
+const REOPENED: &str = "The session was opened again. Background tasks and subagents without a result until here will not report one, \
+                        but their processes may still run.";
 
 /// Opens a saved session. It continues in `cwd` when its own folder no longer exists.
 pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {
@@ -66,8 +67,9 @@ pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {
         session.push(Entry::Message { message })?;
     }
     if session.may_have_tasks() {
-        session.push(Entry::Message { message: Message::Note { text: CRASHED.into() } })?;
-        session.push(Entry::Closed)?;
+        // With a full disk, the session can still be read. The next entry writes them or shows the error.
+        let _ = session.push(Entry::Message { message: Message::Note { text: REOPENED.into() } });
+        let _ = session.push(Entry::Closed);
     }
     Ok(session)
 }

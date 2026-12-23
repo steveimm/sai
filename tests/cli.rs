@@ -647,7 +647,7 @@ fn only_after_a_crash_the_model_hears_that_tasks_were_lost() {
         content if content.starts_with("Results of subagents") => text("Reported."),
         _ => text("Yes."),
     });
-    let is_told = |request: &Value| messages(request).iter().any(|message| message.to_string().contains("sai ended unexpectedly"));
+    let is_told = |request: &Value| messages(request).iter().any(|message| message.to_string().contains("The session was opened again"));
     let mut child = sandbox.command(&["-p", "Go"]).stdout(Stdio::null()).spawn().unwrap();
     while !sandbox.path("work/looking").exists() {
         std::thread::sleep(std::time::Duration::from_millis(10));
