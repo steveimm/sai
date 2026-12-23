@@ -133,6 +133,8 @@ async fn classify(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, V
         ask_model(agent, &model, &question, cancel).await
     };
     let reply = tokio::select! {
+        // An interrupted request ends by itself and stores what it used, so it goes first.
+        biased;
         reply = tokio::time::timeout(TIMEOUT, ask) => reply,
         _ = cancel.cancelled() => return Check::Cancelled,
     };
