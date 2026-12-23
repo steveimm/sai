@@ -58,6 +58,8 @@ pub struct Transcript {
     expanded: bool,
     /// The first row on screen. `None` follows the end.
     top: Option<Position>,
+    /// Never follows the end, as in the pinned pane.
+    fixed: bool,
     area: Rect,
     /// The transcript row at each screen row of the last frame.
     visible: Vec<Position>,
@@ -74,11 +76,19 @@ impl Transcript {
         transcript
     }
 
+    /// A single cell that is read from its start.
     pub fn of_cell(cell: Cell) -> Self {
-        let mut transcript = Self::default();
+        let mut transcript = Self { fixed: true, top: Some(Position::default()), ..Self::default() };
         transcript.push(cell);
-        transcript.top = Some(Position::default());
         transcript
+    }
+
+    /// Shows what a new session starts with, in place of an earlier version of it.
+    pub fn set_header(&mut self, lines: Vec<Line<'static>>) {
+        if matches!(self.blocks.first(), Some(Block { cell: Cell::Lines(_), .. })) {
+            self.blocks.remove(0);
+        }
+        self.blocks.insert(0, Block { cell: Cell::Lines(lines), live: false, expanded: None, layout: None });
     }
 
     pub fn push(&mut self, cell: Cell) {
@@ -176,7 +186,7 @@ impl Transcript {
         }
     }
 
-    fn push_live(&mut self, cell: Cell) {
+    pub fn push_live(&mut self, cell: Cell) {
         for block in self.blocks.iter_mut().filter(|block| block.live) {
             if let Cell::Thinking { live, .. } = &mut block.cell {
                 *live = false;
@@ -339,7 +349,7 @@ impl Transcript {
 
     fn scroll_to(&mut self, at: Position) {
         let last = self.last_top();
-        self.top = (at < last).then_some(at);
+        self.top = if self.fixed { Some(at.min(last)) } else { (at < last).then_some(at) };
     }
 
     pub fn scroll(&mut self, rows: isize) {
@@ -405,9 +415,10 @@ impl Transcript {
 
     pub fn draw(&mut self, buffer: &mut Buffer, area: Rect) {
         self.resize(area);
-        let last = self.last_top();
-        self.top = self.top.filter(|top| *top < last);
-        let mut at = self.top.unwrap_or(last);
+        if let Some(top) = self.top {
+            self.scroll_to(top);
+        }
+        let mut at = self.top.unwrap_or_else(|| self.last_top());
         self.visible.clear();
         let selected = self.selected_range();
         for y in area.y..area.bottom() {
@@ -483,13 +494,16 @@ impl Transcript {
     }
 
     pub fn drag(&mut self, x: u16, y: u16) {
-        if y < self.area.y {
+        // The transcript can start at the top of the window, where the pointer cannot go above it.
+        let began_below = self.click.is_some_and(|(_, anchor, _)| self.visible.first().is_some_and(|first| anchor.at > *first));
+        if y < self.area.y || (y == self.area.y && began_below) {
             self.scroll(-1);
         } else if y >= self.area.bottom() {
             self.scroll(1);
         }
-        let (Some(head), Some((_, anchor, _))) = (self.point(x, y), self.click) else { return };
-        if head != anchor || self.selection.is_some() {
+        let (Some(head), Some((_, anchor, count))) = (self.point(x, y), self.click) else { return };
+        // A selected word or line stays while the pointer does not move.
+        if head != anchor || (count == 1 && self.selection.is_some()) {
             // The character under the pointer is part of the selection in both directions.
             let after = |point: Point| Point { column: point.column.saturating_add(1), ..point };
             let (anchor, head) = if head < anchor { (after(anchor), head) } else { (anchor, after(head)) };
@@ -497,13 +511,14 @@ impl Transcript {
         }
     }
 
-    /// Ends a click or drag. A plain click opens or closes the details of a cell. Returns the selected text.
+    /// Ends a click or drag and returns the selected text. Only some rows toggle details, so text can be double-clicked.
     pub fn release(&mut self) -> Option<String> {
         if self.selection.is_some() {
             return self.selected_text().filter(|text| !text.is_empty());
         }
         let (_, point, _) = self.click?;
-        let block = self.blocks.get_mut(point.at.block).filter(|block| block.cell.is_expandable())?;
+        self.row(point.at).filter(|row| row.toggles)?;
+        let block = &mut self.blocks[point.at.block];
         block.expanded = Some(!block.expanded.unwrap_or(self.expanded));
         // The clicked cell stays in place.
         self.top = self.visible.first().copied();
@@ -622,5 +637,66 @@ pub fn status_icon(status: Status) -> Icon {
         Status::Completed => Icon::Done,
         Status::Rejected | Status::Failed => Icon::Failed,
         Status::Incomplete | Status::Stopped => Icon::Stopped,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draw(transcript: &mut Transcript, height: u16) -> Vec<String> {
+        let area = Rect::new(0, 0, 40, height);
+        let mut buffer = Buffer::empty(area);
+        transcript.draw(&mut buffer, area);
+        buffer.content.chunks(40).map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>().trim_end().to_string()).collect()
+    }
+
+    fn lines(count: usize) -> Cell {
+        Cell::Lines((0..count).map(|line| Line::raw(format!("line {line}"))).collect())
+    }
+
+    #[test]
+    fn a_pinned_message_stays_at_its_start() {
+        let mut pinned = Transcript::of_cell(lines(10));
+        assert_eq!(draw(&mut pinned, 20)[0], "  line 0");
+        assert_eq!(draw(&mut pinned, 5)[0], "  line 0");
+        pinned.scroll(3);
+        assert_eq!(draw(&mut pinned, 5)[0], "  line 3");
+    }
+
+    #[test]
+    fn dragging_to_the_first_row_scrolls_up() {
+        let mut transcript = Transcript::default();
+        transcript.push(lines(30));
+        assert_eq!(draw(&mut transcript, 5)[0], "  line 25");
+        transcript.press(5, 0);
+        transcript.drag(9, 0);
+        assert_eq!(draw(&mut transcript, 5)[0], "  line 25");
+
+        transcript.press(5, 3);
+        for row in ["  line 24", "  line 23"] {
+            transcript.drag(2, 0);
+            assert_eq!(draw(&mut transcript, 5)[0], row);
+        }
+        assert!(transcript.release().unwrap().ends_with("line 27\nline"));
+    }
+
+    #[test]
+    fn text_of_a_tool_can_be_clicked_without_moving_it() {
+        let mut transcript = Transcript::default();
+        transcript.start_shell("id", "seq 30");
+        transcript.set_output("id", (0..30).map(|line| format!("line-{line}\n")).collect());
+        let shown = draw(&mut transcript, 20);
+        assert_eq!((shown[1].as_str(), shown[7].as_str()), ("│ … 20 earlier lines · ctrl+o expand", "│ line-25"));
+
+        for _ in 0..2 {
+            transcript.press(4, 7);
+            transcript.drag(4, 7);
+            draw(&mut transcript, 20);
+        }
+        assert_eq!(transcript.release().as_deref(), Some("line-25"));
+        transcript.press(4, 1);
+        transcript.release();
+        assert_eq!(draw(&mut transcript, 20)[1], "│ line-0");
     }
 }
