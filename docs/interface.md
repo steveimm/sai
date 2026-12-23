@@ -51,7 +51,6 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/compact [focus]` | Summarize the conversation to free context. |
 | `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
 | `/pin` | Keep a message in view on the right, in windows of at least 90 columns. **x** in the same list removes it. |
-| `/copy` | Copy the last answer. |
 | `/mcp` | Show MCP servers and their state. |
 | `/skills` | Show the skills and why one was not loaded. |
 | `/<skill>` | Use a skill, see [skills.md](skills.md). |
