@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::IsTerminal;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
@@ -11,7 +12,6 @@ use crossterm::event::{
 use futures_util::StreamExt;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Shared};
 use crate::message::Part;
 use crate::session::Session;
+use crate::subagent::{Status, Subagent};
 use crate::text::{display_path, format_duration, format_tokens, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::clipboard;
@@ -30,7 +31,7 @@ use crate::tui::dialog::{Answer, Item, Question, Reply, item_line};
 use crate::tui::highlight;
 use crate::tui::row::truncate;
 use crate::tui::terminal::Terminal;
-use crate::tui::theme::{ALT, accent, bold, dim, hints, warning};
+use crate::tui::theme::{ALT, accent, bold, dim, hint, hints, warning};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::{Open, Options, prompt, start};
 
@@ -77,6 +78,13 @@ pub enum Focus {
     Tasks,
 }
 
+/// A running command that the user started with `!`.
+pub struct Shell {
+    id: String,
+    pub command: String,
+    cancel: CancellationToken,
+}
+
 /// Results of work that the app started.
 pub enum Done {
     Models(Vec<String>),
@@ -98,8 +106,10 @@ pub struct App {
     /// Drivers of sessions that were left and are still ending their tasks.
     closing: Vec<JoinHandle<()>>,
     done: UnboundedSender<Done>,
-    /// Runs start only after providers have reported their models.
-    discovered: CancellationToken,
+    /// Cancelled once it is certain which model the session uses. Runs start only after that.
+    pub settled: CancellationToken,
+    /// Whether all servers have listed their models or failed.
+    is_listed: bool,
     asked: Option<String>,
 
     /// The transcripts of the session and its subagents by ID.
@@ -116,10 +126,10 @@ pub struct App {
     pub dialog: Option<Dialog>,
     questions: VecDeque<Question>,
     pub focus: Focus,
-    /// Commands the user runs with `!`.
-    shells: Vec<(String, CancellationToken)>,
+    pub shells: Vec<Shell>,
     shell_count: u32,
 
+    started: Instant,
     notice: Option<(Line<'static>, Instant)>,
     quit_pressed: Option<Instant>,
     terminal_focused: bool,
@@ -225,6 +235,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         println!("To resume this session:\nsai --resume {}", app.agent.id);
     }
     app.agent.close();
+    app.settled.cancel();
     app.closing.push(app.driver);
     let ended = async {
         futures_util::future::join_all(app.closing).await;
@@ -239,23 +250,37 @@ fn title(session: &Session) -> String {
     format!("sai · {folder}")
 }
 
-fn drive(agent: &Arc<Agent>, discovered: &CancellationToken) -> JoinHandle<()> {
-    let (agent, discovered) = (agent.clone(), discovered.clone());
-    tokio::spawn(async move {
-        discovered.cancelled().await;
-        agent.drive().await;
-    })
+/// Starts the agent of a session. It has no model and waits while a server that is still to answer may have the wanted one.
+fn start_agent(
+    shared: &Arc<Shared>,
+    session: Session,
+    asked: Option<&str>,
+    is_listed: bool,
+) -> (Arc<Agent>, CancellationToken, JoinHandle<()>) {
+    let settled = CancellationToken::new();
+    let mut choice = None;
+    if is_listed || start::is_settled(shared, asked, &session) {
+        settled.cancel();
+        choice = start::choose(shared, asked, &session);
+    }
+
+    let agent = start::agent(shared, session, choice);
+    let (driven, certain) = (agent.clone(), settled.clone());
+    let driver = tokio::spawn(async move {
+        certain.cancelled().await;
+        driven.drive().await;
+    });
+    (agent, settled, driver)
 }
 
 impl App {
     fn new(shared: Arc<Shared>, session: Session, done: UnboundedSender<Done>, asked: Option<String>) -> Self {
-        let discovered = CancellationToken::new();
-        let choice = start::choose(&shared, asked.as_deref(), &session);
-        let agent = start::agent(&shared, session, choice);
+        let (agent, settled, driver) = start_agent(&shared, session, asked.as_deref(), false);
         let mut app = Self {
-            driver: drive(&agent, &discovered),
+            driver,
             closing: Vec::new(),
-            discovered,
+            settled,
+            is_listed: false,
             asked,
             views: HashMap::new(),
             viewing: agent.id.clone(),
@@ -269,6 +294,7 @@ impl App {
             focus: Focus::Input,
             shells: Vec::new(),
             shell_count: 0,
+            started: Instant::now(),
             notice: None,
             quit_pressed: None,
             terminal_focused: true,
@@ -299,10 +325,11 @@ impl App {
     /// Leaves the current session and continues with another one.
     pub fn switch(&mut self, session: Session) {
         self.agent.close();
-        self.shells.drain(..).for_each(|(_, cancel)| cancel.cancel());
-        let choice = start::choose(&self.shared, None, &session);
-        self.agent = start::agent(&self.shared, session, choice);
-        let driver = drive(&self.agent, &self.discovered);
+        self.settled.cancel();
+        self.shells.drain(..).for_each(|shell| shell.cancel.cancel());
+        let (agent, settled, driver) = start_agent(&self.shared, session, None, self.is_listed);
+        self.agent = agent;
+        self.settled = settled;
         self.closing.push(std::mem::replace(&mut self.driver, driver));
         self.closing.retain(|driver| !driver.is_finished());
         self.show_session();
@@ -367,8 +394,8 @@ impl App {
 
     /// How long nothing on screen changes by itself.
     fn idle_time(&self) -> Duration {
-        let running = self.views.values().any(|view| view.run.is_some()) || !self.shells.is_empty() || self.dragging.is_some();
-        if running || self.composer.scanning() {
+        let running = self.views.values().any(|view| view.run.is_some()) || !self.shells.is_empty() || self.is_connecting();
+        if running || self.dragging.is_some() || self.composer.scanning() {
             ANIMATION
         } else if self.notice.is_some() || self.quit_pressed.is_some() || self.dialog.is_some() {
             Duration::from_millis(500)
@@ -389,23 +416,24 @@ impl App {
     fn work_done(&mut self, done: Done) {
         match done {
             Done::Models(failed) => {
-                let choice = {
-                    let session = self.agent.session();
-                    start::choose(&self.shared, self.asked.as_deref(), &session)
-                };
-                let name = |choice: &Option<Choice>| choice.as_ref().map(|choice| choice.model.name());
-                match choice {
-                    Some(choice) if name(&self.agent.choice()).as_ref() != Some(&choice.model.name()) => self.agent.set_choice(choice),
-                    Some(_) => failed.into_iter().for_each(|text| self.warn(text)),
-                    None => {
-                        let text = start::no_model(&self.shared, self.asked.as_deref(), &failed).to_string();
-                        self.main().push(Cell::Problem { text, severe: true });
+                self.is_listed = true;
+                let asked = self.asked.take();
+                if !self.settled.is_cancelled() {
+                    let choice = start::choose(&self.shared, asked.as_deref(), &self.agent.session());
+                    if let Some(choice) = choice {
+                        self.agent.set_choice(choice);
                     }
+                    self.settled.cancel();
                 }
-                if let Some(asked) = self.asked.take().filter(|asked| self.shared.find_model(asked).is_none()) {
+
+                if self.agent.choice().is_none() {
+                    let text = start::no_model(&self.shared, asked.as_deref(), &failed).to_string();
+                    return self.main().push(Cell::Problem { text, severe: true });
+                }
+                failed.into_iter().for_each(|text| self.warn(text));
+                if let Some(asked) = asked.filter(|asked| self.shared.find_model(asked).is_none()) {
                     self.warn(format!("There is no model named {asked}."));
                 }
-                self.discovered.cancel();
             }
             Done::Servers => {
                 for server in self.shared.mcp.servers() {
@@ -421,14 +449,9 @@ impl App {
 
     fn agent_event(&mut self, id: &str, event: Event) {
         let is_main = id == self.agent.id;
-        if !self.views.contains_key(id) {
-            // Sessions that were left still send events while they end.
-            if !self.agent.subagents.list().iter().any(|child| child.id() == id) {
-                return;
-            }
-            self.views.insert(id.into(), View::new(Transcript::default()));
-        }
-        let view = self.views.get_mut(id).expect("the view was just added");
+        self.prepare_view(id);
+        // Sessions that were left still send events while they end.
+        let Some(view) = self.views.get_mut(id) else { return };
         let compacting = view.run.as_ref().is_some_and(|run| run.compacting);
         if let Some(run) = view.run.as_mut().filter(|_| matches!(event, Event::Text(_) | Event::Reasoning(_) | Event::Draft { .. })) {
             run.retry = None;
@@ -436,9 +459,11 @@ impl App {
 
         match event {
             Event::RunStarted => {
-                let agent = self.agent.subagents.list().into_iter().find(|child| child.id() == id).map(|child| child.agent.clone());
-                let generated = agent.as_ref().unwrap_or(&self.agent).generated.load(std::sync::atomic::Ordering::Relaxed);
+                let child = self.agent.subagents.list().into_iter().find(|child| child.id() == id);
+                let agent = child.as_ref().map_or(&self.agent, |child| &child.agent);
+                let generated = agent.generated.load(Ordering::Relaxed);
                 view.run = Some(Run { started: Instant::now(), generated, compacting: false, retry: None });
+                view.transcript.discard_live();
             }
             Event::RunEnded { outcome } => {
                 view.run = None;
@@ -450,7 +475,7 @@ impl App {
             Event::Entry(index, entry) => {
                 view.transcript.add(index, &entry);
                 if is_main {
-                    self.shells.retain(|(id, _)| self.views[&self.agent.id].transcript.has_running(id));
+                    self.shells.retain(|shell| self.views[&self.agent.id].transcript.has_running(&shell.id));
                 }
             }
             Event::Text(_) | Event::Reasoning(_) | Event::Draft { .. } if compacting => {}
@@ -483,16 +508,23 @@ impl App {
     fn run_ended(&mut self, outcome: &Outcome) {
         // What was not sent returns to the input box, because nothing starts by itself after an interruption.
         if self.agent.queue().hold {
-            let content = self.agent.take_queue();
-            if !content.is_empty() {
-                self.composer.prepend(to_draft(content));
-            }
+            self.restore_queue();
         }
         match outcome {
             Outcome::Done | Outcome::Cut if self.agent.subagents.active().is_empty() => self.alert("Finished"),
             Outcome::Failed(_) => self.alert("Failed"),
             _ => {}
         }
+    }
+
+    /// Moves the queued messages to the input box. Returns whether there were any.
+    fn restore_queue(&mut self) -> bool {
+        let content = self.agent.take_queue();
+        if content.is_empty() {
+            return false;
+        }
+        self.composer.prepend(to_draft(content));
+        true
     }
 
     /// Tells the user through the terminal when its window is not in front.
@@ -600,12 +632,19 @@ impl App {
     fn interrupt(&mut self) -> bool {
         if self.agent.is_running() {
             self.agent.interrupt();
-        } else if let Some((_, cancel)) = self.shells.last() {
-            cancel.cancel();
+        } else if self.is_connecting() {
+            self.restore_queue();
+        } else if let Some(shell) = self.shells.last() {
+            shell.cancel.cancel();
         } else {
             return false;
         }
         true
+    }
+
+    /// Whether messages wait because the model is not certain yet.
+    fn is_connecting(&self) -> bool {
+        !self.settled.is_cancelled() && !self.agent.queue().messages.is_empty()
     }
 
     fn escape(&mut self) {
@@ -644,12 +683,7 @@ impl App {
             KeyCode::Esc => self.escape(),
             KeyCode::BackTab => self.cycle_thinking(),
             KeyCode::Tab if plain && self.composer.is_empty() => return self.agent.toggle_delivery(),
-            KeyCode::Up if alt => {
-                let content = self.agent.take_queue();
-                if !content.is_empty() {
-                    self.composer.prepend(to_draft(content));
-                }
-            }
+            KeyCode::Up if alt => drop(self.restore_queue()),
             KeyCode::Char('s') if alt => drop(self.agent.force_send()),
             KeyCode::Char('b') if alt => {
                 let Some(id) = self.agent.background.move_latest() else { return false };
@@ -743,7 +777,25 @@ impl App {
         true
     }
 
+    fn child(&self, id: &str) -> Option<Arc<Subagent>> {
+        self.agent.subagents.list().into_iter().find(|child| child.id() == id)
+    }
+
+    /// Adds the view of a subagent. Until its run starts, the task is all there is to show.
+    fn prepare_view(&mut self, id: &str) {
+        if self.views.contains_key(id) {
+            return;
+        }
+        let Some(child) = self.child(id) else { return };
+        let mut transcript = Transcript::default();
+        if let Some(task) = child.agent.queue().messages.front() {
+            transcript.push_live(Cell::Prompt(prompt_text(task)));
+        }
+        self.views.insert(id.into(), View::new(transcript));
+    }
+
     pub fn view(&mut self, id: &str) {
+        self.prepare_view(id);
         self.viewing = id.into();
         self.current().follow();
     }
@@ -799,7 +851,7 @@ impl App {
         let cancel = CancellationToken::new();
         self.view(&self.agent.id.clone());
         self.main().start_shell(&id, &command);
-        self.shells.push((id.clone(), cancel.clone()));
+        self.shells.push(Shell { id: id.clone(), command: command.clone(), cancel: cancel.clone() });
         tokio::spawn(self.agent.clone().shell(command, id, cancel));
     }
 
@@ -907,7 +959,7 @@ impl App {
         for (y, line) in (queue_area.y..queue_area.bottom()).zip(queue) {
             frame.buffer_mut().set_line(0, y, &truncate(&line, width.into()), width);
         }
-        let status = self.status_line(has_question);
+        let status = self.status_line();
         let status_area = take(if status.is_some() { 3 } else { 1 });
         if let Some(line) = status
             && status_area.height == 3
@@ -944,45 +996,56 @@ impl App {
         self.current().draw(frame.buffer_mut(), chat);
     }
 
-    fn status_line(&mut self, has_question: bool) -> Option<Line<'static>> {
+    fn status_line(&mut self) -> Option<Line<'static>> {
         let scrolled = !self.current().is_following();
+        let is_main = self.is_main();
+        let child = self.child(&self.viewing);
         let view = self.views.get(&self.viewing).or_else(|| self.views.get(&self.agent.id))?;
+        let is_asked = !self.questions.is_empty();
+        let is_connecting = is_main && self.is_connecting();
         let escape = match () {
-            _ if scrolled && (view.run.is_none() || !self.is_main()) => Some("back to the end"),
-            _ if !self.is_main() => Some("back to the main session"),
-            _ => view.run.is_some().then_some("interrupt"),
+            _ if is_connecting => Some("cancel"),
+            _ if is_main && (view.run.is_some() || !self.shells.is_empty()) => Some("interrupt"),
+            _ if scrolled => Some("back to the end"),
+            _ => (!is_main).then_some("back to the main session"),
         };
-        let Some(run) = &view.run else { return escape.map(|action| hints([("esc", action)])) };
-        let agent = self.agent.subagents.list().into_iter().find(|child| child.id() == self.viewing).map(|child| child.agent.clone());
-        let generated = agent.as_ref().unwrap_or(&self.agent).generated.load(std::sync::atomic::Ordering::Relaxed);
-        let elapsed = run.started.elapsed();
-        let label = match &run.retry {
-            Some((attempt, until, error)) => {
+        let mut parts: Vec<Vec<Span>> = Vec::new();
+        if let Some(action) = escape.filter(|_| !is_asked && self.dialog.is_none()) {
+            parts.push(hint("esc", action).to_vec());
+        }
+
+        let retry = view.run.as_ref().and_then(|run| run.retry.as_ref());
+        let label = match (&view.run, retry) {
+            _ if is_asked => "Waiting for approval".into(),
+            (_, Some((attempt, until, error))) => {
                 let left = until.saturating_duration_since(Instant::now()).as_secs();
                 format!("Retry {attempt} in {left}s · {}", single_line(error))
             }
-            None if has_question => "Waiting for approval".into(),
-            None if run.compacting => "Compacting".into(),
-            None if view.transcript.is_thinking() => "Thinking".into(),
-            None => "Working".into(),
+            (Some(run), _) if run.compacting => "Compacting".into(),
+            (Some(_), _) if view.transcript.is_thinking() => "Thinking".into(),
+            (Some(_), _) => "Working".into(),
+            _ if is_connecting => "Connecting".into(),
+            _ if child.as_ref().is_some_and(|child| child.progress().status == Status::Queued) => "Waiting for a free slot".into(),
+            _ => return parts.pop().map(Line::from),
         };
-        let step = (elapsed.as_millis() / ANIMATION.as_millis()) as usize % SPINNER.len();
-        let mut spans = vec![Span::styled(SPINNER[step], accent()), Span::raw(" "), Span::styled(label, bold())];
-        spans.push(Span::styled(format!(" · {}", format_duration(elapsed)), dim()));
-        let tokens = generated.saturating_sub(run.generated);
-        if tokens > 0 {
-            spans.push(Span::styled(format!(" · {} tokens", format_tokens(tokens)), dim()));
+        if let Some(run) = &view.run {
+            let agent = child.as_ref().map_or(&self.agent, |child| &child.agent);
+            let tokens = agent.generated.load(Ordering::Relaxed).saturating_sub(run.generated);
+            if tokens > 0 {
+                parts.insert(0, vec![Span::styled(format!("{} tokens", format_tokens(tokens)), dim())]);
+            }
+            parts.insert(0, vec![Span::styled(format_duration(run.started.elapsed()), dim())]);
         }
-        if let Some(action) = escape.filter(|_| !has_question && self.dialog.is_none()) {
-            spans.push(Span::styled(" · ", dim()));
-            spans.extend(hints([("esc", action)]).spans);
-        }
-        Some(Line::from(spans))
+        let step = (self.started.elapsed().as_millis() / ANIMATION.as_millis()) as usize % SPINNER.len();
+        parts.insert(0, vec![Span::styled(SPINNER[step], accent()), Span::raw(" "), Span::styled(label, bold())]);
+        Some(Line::from(parts.join(&Span::styled(" · ", dim()))))
     }
 
     fn queue_lines(&self) -> Vec<Line<'static>> {
         let queue = self.agent.queue();
-        if queue.messages.is_empty() || !self.agent.is_running() {
+        let is_running = self.agent.is_running();
+        // Between sending and the start of the run, the queue would only flash up.
+        if queue.messages.is_empty() || (!is_running && self.settled.is_cancelled()) {
             return Vec::new();
         }
         let name = if queue.delivery == Delivery::Steer { "steering" } else { "follow-up" };
@@ -996,10 +1059,14 @@ impl App {
         let force = format!("{ALT}+s");
         let edit = format!("{ALT}+↑");
         let other = if queue.delivery == Delivery::Steer { "switch to follow-up" } else { "switch to steering" };
-        let mut keys = vec![(force.as_str(), "send now"), (edit.as_str(), "edit")];
-        if self.composer.is_empty() {
-            keys.insert(0, ("tab", other));
+        let mut keys = Vec::new();
+        if is_running && self.composer.is_empty() {
+            keys.push(("tab", other));
         }
+        if is_running {
+            keys.push((force.as_str(), "send now"));
+        }
+        keys.push((edit.as_str(), "edit"));
         let mut hint = hints(keys);
         hint.spans.insert(0, Span::raw("  "));
         lines.push(hint);
@@ -1044,44 +1111,42 @@ impl App {
         right.push(Span::styled(format!("{} mode", mode.name()), dim()));
         let right = Line::from(right);
 
+        let room = usize::from(area.width).saturating_sub(if right.width() + 20 < area.width.into() { right.width() + 3 } else { 0 });
         let left = if self.quit_pressed.is_some() {
             hints([("ctrl+c", "again to quit")])
         } else if let Some((notice, _)) = &self.notice {
             notice.clone()
         } else {
-            self.footer_facts()
+            self.footer_facts(room)
         };
-        let room = usize::from(area.width).saturating_sub(right.width() + 3);
         let buffer = frame.buffer_mut();
         if right.width() + 20 < area.width.into() {
             buffer.set_line(area.right() - 1 - right.width() as u16, area.y, &right, area.width);
-            buffer.set_line(area.x, area.y, &truncate(&left, room), area.width);
-        } else {
-            buffer.set_line(area.x, area.y, &truncate(&left, area.width.into()), area.width);
         }
+        buffer.set_line(area.x, area.y, &truncate(&left, room), area.width);
     }
 
-    /// Model, thinking level, folder and how full the context is.
-    fn footer_facts(&self) -> Line<'static> {
-        let mut parts = Vec::new();
-        match self.agent.choice() {
-            Some(Choice { model, level }) if model.config.thinking.levels().len() > 1 => parts.push(format!("{} {level}", model.config.id)),
-            Some(Choice { model, .. }) => parts.push(model.config.id.clone()),
-            None if self.discovered.is_cancelled() => parts.push("no model".into()),
-            None => parts.push("connecting".into()),
-        }
-        parts.push(display_path(&self.agent.cwd()));
+    /// Model, thinking level, folder and how full the context is. Only the folder is cut when there is not enough room.
+    fn footer_facts(&self, room: usize) -> Line<'static> {
+        let model = match self.agent.choice() {
+            Some(Choice { model, level }) if model.config.thinking.levels().len() > 1 => format!("{} {level}", model.config.id),
+            Some(Choice { model, .. }) => model.config.id.clone(),
+            None if self.settled.is_cancelled() => "no model".into(),
+            None => "connecting".into(),
+        };
+        let mut parts = vec![vec![Span::styled(model, dim())]];
         let (used, window) = self.agent.context();
-        let mut style = Style::new().patch(dim());
-        let mut line = Line::styled(parts.join(" · "), dim());
         if let Some(percent) = (used * 100).checked_div(window) {
-            if percent >= 85 {
-                style = warning();
-            }
-            line.push_span(Span::styled(" · ", dim()));
-            line.push_span(Span::styled(format!("{percent}% of {}", format_tokens(window)), style));
+            let style = if percent >= 85 { warning() } else { dim() };
+            parts.push(vec![Span::styled(format!("{percent}% of {}", format_tokens(window)), style)]);
         }
-        line
+
+        let taken: usize = parts.iter().flatten().map(|span| span.width() + 3).sum();
+        let folder = truncate(&Line::styled(display_path(&self.agent.cwd()), dim()), room.saturating_sub(taken));
+        if folder.width() > 1 {
+            parts.insert(1, folder.spans);
+        }
+        Line::from(parts.join(&Span::styled(" · ", dim())))
     }
 }
 
