@@ -45,7 +45,7 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
         code = &mut stopped => return Ok(interrupted(code)),
     };
     let session = start::open_session(&options.open, &start::current_dir()?)?;
-    shared.mcp.load(&session.cwd);
+    shared.mcp.load(&session.cwd, false);
     let Some((choice, warning)) = start::choose(shared, &session) else { return Err(start::no_model(shared, &failed)) };
     if let Some(warning) = warning {
         // Nobody would notice that another model answers than the one asked for.

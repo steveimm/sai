@@ -97,16 +97,17 @@ pub struct Mcp {
 
 impl Mcp {
     /// Reads the `mcp.json` files for a folder. Servers with the same entry keep running, others stop and new ones start.
-    pub fn load(&self, cwd: &Path) {
-        self.replace(files::read(cwd), cwd);
+    /// With `retry`, those that have failed start again too.
+    pub fn load(&self, cwd: &Path, retry: bool) {
+        self.replace(files::read(cwd), cwd, retry);
     }
 
-    fn replace(&self, definitions: Vec<Definition>, cwd: &Path) {
+    fn replace(&self, definitions: Vec<Definition>, cwd: &Path, retry: bool) {
         let mut servers = self.servers.lock().unwrap();
         let mut old = std::mem::take(&mut *servers);
         let mut new = Vec::new();
         for definition in definitions {
-            if let Some(index) = old.iter().position(|server| server.definition == definition) {
+            if let Some(index) = old.iter().position(|server| server.definition == definition && !(retry && server.has_failed())) {
                 servers.push(old.swap_remove(index));
             } else {
                 let server = Arc::new(Server::new(definition, cwd));
@@ -231,6 +232,10 @@ impl Server {
 
     fn tools(&self) -> Vec<Arc<Tool>> {
         self.tools.lock().unwrap().clone()
+    }
+
+    fn has_failed(&self) -> bool {
+        matches!(self.status(), Status::Failed(_))
     }
 
     fn status(&self) -> Status {
@@ -671,15 +676,19 @@ mod tests {
     #[tokio::test]
     async fn only_servers_with_another_entry_are_replaced() {
         let mcp = Mcp::default();
-        mcp.replace(vec![definition("kept", "http://127.0.0.1:1"), definition("changed", "http://127.0.0.1:1")], Path::new("/a"));
+        mcp.replace(vec![definition("kept", "http://127.0.0.1:1"), definition("changed", "http://127.0.0.1:1")], Path::new("/a"), false);
         let before = mcp.list();
-        mcp.replace(vec![definition("changed", "http://127.0.0.1:2"), definition("kept", "http://127.0.0.1:1")], Path::new("/b"));
+        mcp.replace(vec![definition("changed", "http://127.0.0.1:2"), definition("kept", "http://127.0.0.1:1")], Path::new("/b"), false);
         let after = mcp.list();
         mcp.ready(&CancellationToken::new()).await;
 
         assert!(Arc::ptr_eq(&before[0], &after[1]) && !Arc::ptr_eq(&before[1], &after[0]));
         assert!(before[1].stopped.is_cancelled() && !before[0].stopped.is_cancelled());
         assert_eq!((mcp.problems().len(), mcp.problems().len()), (2, 0));
+
+        // Another session gives a failed server another try.
+        mcp.replace(vec![definition("kept", "http://127.0.0.1:1")], Path::new("/b"), true);
+        assert!(!Arc::ptr_eq(&before[0], &mcp.list()[0]));
     }
 
     #[tokio::test]
@@ -687,7 +696,7 @@ mod tests {
         // Accepts connections and never answers.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mcp = Mcp::default();
-        mcp.replace(vec![definition("silent", &format!("http://{}", listener.local_addr().unwrap()))], Path::new("/"));
+        mcp.replace(vec![definition("silent", &format!("http://{}", listener.local_addr().unwrap()))], Path::new("/"), false);
 
         let interrupted = CancellationToken::new();
         interrupted.cancel();

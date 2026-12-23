@@ -164,7 +164,7 @@ impl App {
             "help" => self.open_help(),
             "mcp" => {
                 // The files may have changed, for example because the agent has added a server.
-                self.load_servers();
+                self.load_servers(false);
                 self.open_list(Kind::Servers, "MCP servers", List::new(self.servers(), "No MCP servers are configured."));
             }
             "model" if argument.is_empty() => self.open_models(),
@@ -345,8 +345,7 @@ impl App {
         if !matches!(next, Next::Quit) {
             self.check_idle()?;
         }
-        let mut tasks = self.agent.task_labels();
-        tasks.extend(self.shells.iter().map(|shell| format!("command: {}", shell.command)));
+        let tasks = self.running_tasks();
         if tasks.is_empty() {
             return self.proceed(next);
         }
@@ -360,12 +359,23 @@ impl App {
         Ok(())
     }
 
+    /// What would end together with the session.
+    fn running_tasks(&self) -> Vec<String> {
+        let commands = self.shells.iter().map(|shell| format!("command: {}", shell.command));
+        self.agent.task_labels().into_iter().chain(commands).collect()
+    }
+
     fn proceed(&mut self, next: Next) -> Result<()> {
+        // The agent can have started to work while the question was open.
+        if !matches!(next, Next::Quit) {
+            self.check_idle()?;
+        }
         match next {
             Next::New => self.switch(Session::new(&self.agent.cwd())),
             Next::Fork => {
-                let has_tasks = !self.agent.task_labels().is_empty();
-                let copy = self.agent.session().fork(has_tasks)?;
+                let tasks = self.running_tasks();
+                self.agent.push_waiting();
+                let copy = self.agent.session().fork(&tasks)?;
                 self.switch(start::resume(&copy, &self.agent.cwd())?);
                 self.notify("This is a copy. The original is in /resume.");
             }
@@ -380,6 +390,10 @@ impl App {
             bail!("Name a folder, such as /cd src.");
         }
         self.check_idle()?;
+        // They use the MCP servers of this folder.
+        if !self.agent.subagents.active().is_empty() {
+            bail!("Subagents are running. Wait for them or stop them in /agents.");
+        }
         let (_, path) = unquote(argument);
         let path = resolve(path, &self.agent.cwd()).canonicalize().with_context(|| format!("Cannot open {path}"))?;
         std::fs::read_dir(&path).with_context(|| format!("Cannot open {}", display_path(&path)))?;
@@ -391,7 +405,7 @@ impl App {
     /// Loads what depends on the working directory.
     pub fn enter_folder(&mut self) {
         self.load_skills();
-        self.load_servers();
+        self.load_servers(true);
         let cwd = self.agent.cwd();
         let folder = cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
         self.requests.push(Request::Title(format!("sai · {}", folder.replace(char::is_control, " "))));
@@ -403,12 +417,17 @@ impl App {
         self.panel.set_cwd(&cwd);
         self.composer.set_cwd(cwd);
 
+        self.show_header(&files);
+        failed.into_iter().for_each(|text| self.warn(text));
+    }
+
+    /// Shows what a session starts with, as long as it has no messages.
+    pub fn show_header(&mut self, files: &[(PathBuf, String)]) {
         let is_new = !self.agent.session().visible().iter().any(|(_, entry)| matches!(entry, Entry::Message { .. }));
         if is_new {
-            let header = self.header(&files);
+            let header = self.header(files);
             self.main().set_header(header);
         }
-        failed.into_iter().for_each(|text| self.warn(text));
     }
 
     /// Finds the skills of the working directory and completes them together with the commands.
@@ -499,6 +518,7 @@ impl App {
         self.view(&self.agent.id.clone());
         self.enter_folder();
         self.composer.prepend(to_prompt(content));
+        self.focus = Focus::Input;
         self.notify("Files stay as they are.");
         Ok(())
     }
@@ -596,6 +616,7 @@ impl App {
             self.views.insert(id.into(), View::new(Transcript::load(&session)));
         }
         self.view(id);
+        self.focus = Focus::Input;
         Ok(())
     }
 
@@ -713,10 +734,11 @@ impl App {
     }
 
     fn reconnect_server(&self, name: String) {
-        let agent = self.agent.clone();
+        // Without the agent itself, which would keep its session open.
+        let (shared, id) = (self.shared.clone(), self.agent.id.clone());
         tokio::spawn(async move {
-            agent.shared.mcp.reconnect(&name).await;
-            agent.emit(Event::Changed);
+            shared.mcp.reconnect(&name).await;
+            shared.events.send(&id, Event::Changed);
         });
     }
 
@@ -785,15 +807,10 @@ impl App {
                         return;
                     }
                 }
-                KeyCode::Char('p') if *kind == Kind::Pins => {
-                    if let Some(index) = list.selected().and_then(|item| item.id.parse().ok()) {
-                        self.pin(index);
-                    }
-                }
                 KeyCode::Char('r') if *kind == Kind::Servers => {
                     if let Some(item) = list.selected() {
                         // The entry may have been corrected while the list is open.
-                        self.load_servers();
+                        self.load_servers(false);
                         self.reconnect_server(item.id.clone());
                     }
                 }
@@ -934,7 +951,7 @@ impl App {
                 match kind {
                     _ if id.is_none() => {}
                     Kind::Pins if id == pinned.as_deref() => keys.push(("x", "unpin")),
-                    Kind::Pins => keys.push(("p", "pin")),
+                    Kind::Pins => keys.push(("enter", "pin")),
                     Kind::Agents => keys.push(("enter", "view")),
                     Kind::Tasks | Kind::Servers => keys.push(("enter", "details")),
                     Kind::Rewind => keys.push(("enter", "go back")),

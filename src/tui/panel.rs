@@ -185,7 +185,7 @@ impl App {
             let agent = self.agent.side_chat();
             let mut composer = Composer::new();
             composer.set_cwd(self.agent.cwd());
-            self.views.insert(agent.id.clone(), View::new(Transcript::default()));
+            self.views.insert(agent.id.clone(), View::new(Transcript::in_folder(&self.agent.cwd())));
             let driver = drive(agent.clone(), self.settled.clone());
             self.panel.side = Some(Side { agent, composer, driver });
         }
@@ -210,7 +210,15 @@ impl App {
         if let Some(side) = self.panel.side.take() {
             self.remember(&side.composer.input().text);
             side.agent.close();
-            self.closing.push(side.driver);
+            // Without its conversation, nothing could open it again.
+            let orphan = (!self.agent.session().is_saved()).then(|| side.agent.session().path.clone());
+            self.closing.push(tokio::spawn(async move {
+                let _ = side.driver.await;
+                if let Some(path) = orphan {
+                    let _ = std::fs::remove_file(&path);
+                    let _ = path.parent().map(std::fs::remove_dir);
+                }
+            }));
         }
     }
 

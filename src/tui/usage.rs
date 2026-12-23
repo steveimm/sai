@@ -1,4 +1,5 @@
 use std::cmp::Reverse;
+use std::path::Path;
 
 use ratatui::text::{Line, Span};
 
@@ -109,13 +110,13 @@ fn parts(agent: &Agent) -> Vec<Part> {
         Part {
             name: "Conversation",
             tokens: conversation,
-            largest: heaviest.map(|message| (name_of(message, &messages), message.estimate())),
+            largest: heaviest.map(|message| (name_of(message, &messages, &agent.cwd()), message.estimate())),
         },
     ]
 }
 
 /// How the user recognizes a message.
-fn name_of(message: &Message, messages: &[&Message]) -> String {
+fn name_of(message: &Message, messages: &[&Message], cwd: &Path) -> String {
     let quoted = |text: &str| {
         let text = single_line(text);
         let head = head_str(&text, MAX_NAME);
@@ -130,7 +131,7 @@ fn name_of(message: &Message, messages: &[&Message]) -> String {
                 _ => None,
             });
             let call = calls.flatten().find(|call| call.id == *call_id);
-            let what = call.map(|call| summary(name, &call.arguments, false)).unwrap_or_default();
+            let what = call.map(|call| summary(name, &call.arguments, cwd, false)).unwrap_or_default();
             format!("the result of {name} {}", quoted(&what))
         }
         Message::Assistant(_) => "a response of the model".into(),

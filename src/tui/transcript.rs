@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
@@ -100,6 +101,8 @@ pub struct Transcript {
     blocks: Vec<Block>,
     /// Entries before this index are already shown.
     next: usize,
+    /// Paths in it are shown without it.
+    cwd: PathBuf,
     expanded: bool,
     /// The first row on screen. `None` follows the end.
     top: Option<Position>,
@@ -115,6 +118,10 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    pub fn in_folder(cwd: &Path) -> Self {
+        Self { cwd: cwd.into(), ..Self::default() }
+    }
+
     pub fn load(session: &Session) -> Self {
         let mut transcript = Self::default();
         for (index, entry) in session.visible() {
@@ -163,14 +170,8 @@ impl Transcript {
                 let duration = format_duration(Duration::from_millis(*duration_ms));
                 self.push(Cell::Timing(format!("{word} {duration} · {}", finished.format("%-I:%M %p"))));
             }
-            Entry::Session { .. }
-            | Entry::Pin { .. }
-            | Entry::Model { .. }
-            | Entry::Usage { .. }
-            | Entry::Rewind { .. }
-            | Entry::Cwd { .. }
-            | Entry::Closed
-            | Entry::Unknown => {}
+            Entry::Session { cwd, .. } | Entry::Cwd { cwd } => self.cwd.clone_from(cwd),
+            Entry::Pin { .. } | Entry::Model { .. } | Entry::Usage { .. } | Entry::Rewind { .. } | Entry::Closed | Entry::Unknown => {}
         }
     }
 
@@ -184,7 +185,7 @@ impl Transcript {
             Message::Shell { id, command, output, exit_code, duration_ms, .. } => {
                 match self.blocks.iter().rposition(|block| matches!(&block.cell, Cell::Tool(tool) if tool.id == *id)) {
                     Some(index) => self.move_to_end(index),
-                    None => self.push(Cell::Tool(Box::new(Tool::new(id, SHELL, &Tool::shell_arguments(command))))),
+                    None => self.push(Cell::Tool(Box::new(Tool::new(id, SHELL, &Tool::shell_arguments(command), &self.cwd)))),
                 }
                 self.finish_tool(shell_result(id, output, *exit_code, *duration_ms));
             }
@@ -236,10 +237,10 @@ impl Transcript {
         let draft = self.blocks.iter_mut().rfind(|block| block.live && matches!(&block.cell, Cell::Tool(tool) if tool.id == id));
         match draft {
             Some(block) => {
-                block.cell = Cell::Tool(Box::new(Tool::new(&id, name, arguments)));
+                block.cell = Cell::Tool(Box::new(Tool::new(&id, name, arguments, &self.cwd)));
                 block.layout = None;
             }
-            None => self.push_live(Cell::Tool(Box::new(Tool::new(&id, name, arguments)))),
+            None => self.push_live(Cell::Tool(Box::new(Tool::new(&id, name, arguments, &self.cwd)))),
         }
     }
 
@@ -273,7 +274,9 @@ impl Transcript {
         if !message.text.trim().is_empty() {
             cells.push(Cell::answer(message.text.trim()));
         }
-        cells.extend(message.tool_calls.iter().map(|call| Cell::Tool(Box::new(Tool::new(&call.id, &call.name, &call.arguments)))));
+        cells.extend(
+            message.tool_calls.iter().map(|call| Cell::Tool(Box::new(Tool::new(&call.id, &call.name, &call.arguments, &self.cwd)))),
+        );
         if let Some(error) = &message.error {
             cells.push(Cell::Problem { text: error.clone(), severe: true });
         }
@@ -327,7 +330,7 @@ impl Transcript {
     }
 
     pub fn start_shell(&mut self, id: &str, command: &str) {
-        self.push(Cell::Tool(Box::new(Tool::new(id, SHELL, &Tool::shell_arguments(command)))));
+        self.push(Cell::Tool(Box::new(Tool::new(id, SHELL, &Tool::shell_arguments(command), &self.cwd))));
         self.start_tool(id);
     }
 
@@ -500,6 +503,8 @@ impl Transcript {
 
     pub fn follow(&mut self) {
         self.top = None;
+        // Finished calls do not fold while text is selected.
+        self.clear_selection();
     }
 
     pub fn is_following(&self) -> bool {
@@ -908,7 +913,7 @@ mod tests {
     fn a_response_that_breaks_off_while_the_user_reads_leaves_a_valid_transcript() {
         let mut transcript = Transcript::default();
         transcript.push(lines(10));
-        transcript.push(Cell::Tool(Box::new(Tool::new("1", "read", r#"{"path":"a"}"#))));
+        transcript.push(Cell::Tool(Box::new(Tool::new("1", "read", r#"{"path":"a"}"#, Path::new("")))));
         transcript.finish_tool(finished("1", "read", ToolStatus::Completed));
         let stream = |transcript: &mut Transcript| {
             transcript.reasoning("Hm");
@@ -970,7 +975,7 @@ mod tests {
     fn finished_calls_become_one_line_when_something_follows() {
         let mut transcript = Transcript::default();
         let call = |transcript: &mut Transcript, id: &str, name: &str, arguments: &str, status| {
-            transcript.push(Cell::Tool(Box::new(Tool::new(id, name, arguments))));
+            transcript.push(Cell::Tool(Box::new(Tool::new(id, name, arguments, Path::new("")))));
             transcript.finish_tool(finished(id, name, status));
         };
         call(&mut transcript, "1", "read", r#"{"path":"a"}"#, ToolStatus::Completed);
