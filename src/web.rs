@@ -8,7 +8,7 @@ use chrono::{Local, NaiveDate};
 use encoding_rs::Encoding;
 use htmd::HtmlToMarkdown;
 use htmd::node::Node;
-use htmd::options::{BulletListMarker, Options};
+use htmd::options::{BulletListMarker, NestingDepthLimit, Options};
 use regex::{Regex, RegexBuilder};
 use reqwest::Url;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::llm::describe;
-use crate::mcp::Connection;
+use crate::mcp::{Connection, INTERRUPTED};
 use crate::text::{head_str, plain, single_line};
 use crate::tools::{Output, lenient, parse, tool};
 
@@ -33,6 +33,8 @@ const MAX_CHARS: u64 = 24_000;
 const MAX_PASSAGES: usize = 10;
 /// An article that holds less of the page than this is probably a cookie notice or a teaser.
 const MIN_ARTICLE_SHARE: usize = 4;
+/// The conversion calls itself for each level, so a page with thousands of them would overflow the stack.
+const MAX_NESTING: usize = 300;
 
 pub fn search_definition() -> Value {
     let domains = |text: &str| json!({ "type": "array", "items": { "type": "string" }, "description": text });
@@ -132,7 +134,7 @@ impl Web {
             params["endPublishedDate"] = json!(format!("{}T23:59:59.999Z", date("published_before", day)?));
         }
 
-        let connection = self.exa().await.map_err(rate_limit)?;
+        let connection = cancel.run_until_cancelled(self.exa()).await.context(INTERRUPTED)?.map_err(rate_limit)?;
         let request = json!({ "name": "web_search_advanced_exa", "arguments": params });
         let response = connection.request("tools/call", request, SEARCH_TIMEOUT, cancel).await.map_err(rate_limit)?;
         if response["_meta"]["ai.exa/rateLimited"] == true {
@@ -164,7 +166,7 @@ impl Web {
         let args: FetchArgs = parse("web_fetch", args)?;
         let page = tokio::select! {
             page = tokio::time::timeout(FETCH_TIMEOUT, self.page(&args.url, args.refresh)) => page.context("The page did not load in time.")??,
-            _ = cancel.cancelled() => bail!("The user interrupted this call."),
+            _ = cancel.cancelled() => bail!(INTERRUPTED),
         };
 
         let total = page.text.chars().count();
@@ -404,6 +406,7 @@ fn to_markdown(html: &str, url: &Url) -> Result<(Option<String>, String)> {
         ul_bullet_spacing: 1,
         ol_number_spacing: 1,
         pad_table_cells: false,
+        nesting_depth_limit: NestingDepthLimit::Error(MAX_NESTING),
         ..Options::default()
     };
     let converter = HtmlToMarkdown::builder().options(options).skip_tags(skipped.to_vec()).build();
@@ -414,7 +417,7 @@ fn to_markdown(html: &str, url: &Url) -> Result<(Option<String>, String)> {
     let title = root.find(named("title")).and_then(|title| title.first_child()?.text().map(|text| single_line(&text)));
     let base = root.find(named("base")).and_then(|base| url.join(&base.attr("href")?).ok()).unwrap_or_else(|| url.clone());
 
-    let body = converter.convert(&root)?;
+    let body = converter.convert(&root).context("The page cannot be converted")?;
     let article = root
         .find(|node| node.tag_name() == Some("main") || node.attr("role").as_deref() == Some("main"))
         .or_else(|| root.find(named("article")));
@@ -484,6 +487,13 @@ mod tests {
         let html = format!("<body><article>We use cookies.</article><div>{}</div></body>", "Release notes. ".repeat(50));
         let (_, text) = to_markdown(&html, &Url::parse("https://example.com/").unwrap()).unwrap();
         assert!(text.contains("Release notes."));
+    }
+
+    #[test]
+    fn a_deeply_nested_page_is_an_error_and_no_crash() {
+        let page = |depth| to_markdown(&"<div>".repeat(depth), &Url::parse("https://example.com/").unwrap());
+        assert!(page(250).is_ok());
+        assert!(page(5000).is_err());
     }
 
     #[test]

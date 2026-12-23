@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{McpServer, sai_dir};
 use crate::exec::Group;
 use crate::llm::client;
-use crate::message::Part;
+use crate::message::{Part, text_of};
 use crate::text::{expand_env, expand_home, head_str, middle_cut};
 use crate::tools::Output;
 
@@ -27,9 +27,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const CALL_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long the first request waits for servers that are still starting.
 const FIRST_WAIT: Duration = Duration::from_secs(10);
+/// How long an interrupted call waits to tell the server, which may be busy.
+const CANCEL_TIMEOUT: Duration = Duration::from_millis(500);
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(1000);
 const MAX_NAME: usize = 64;
 const MAX_RESULT: usize = 20_000;
+pub const INTERRUPTED: &str = "The user interrupted this call.";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
@@ -135,7 +138,7 @@ impl Mcp {
             Some((server, tool))
         });
         let (server, tool) = found.with_context(|| format!("There is no tool named {name}."))?;
-        let connection = server.connected().await?;
+        let connection = cancel.run_until_cancelled(server.connected()).await.context(INTERRUPTED)??;
         let params = json!({ "name": tool.name, "arguments": args });
         Ok(to_output(&connection.request("tools/call", params, CALL_TIMEOUT, cancel).await?))
     }
@@ -245,10 +248,11 @@ fn to_output(result: &Value) -> Output {
     if content.is_empty() && !result["structuredContent"].is_null() {
         content.push(Part::text(result["structuredContent"].to_string()));
     }
-    for part in &mut content {
-        if let Part::Text { text } = part {
-            *text = middle_cut(text, MAX_RESULT);
-        }
+    // One limit for all text together, because a result can have any number of blocks.
+    let text = middle_cut(&text_of(&content), MAX_RESULT);
+    content.retain(|part| matches!(part, Part::Image { .. }));
+    if !text.is_empty() {
+        content.insert(0, Part::Text { text });
     }
     Output { is_error: result["isError"] == true, ..Output::parts(content) }
 }
@@ -357,9 +361,9 @@ impl Connection {
         let reason = tokio::select! {
             result = exchange => return result,
             _ = tokio::time::sleep(limit) => "The MCP server did not answer in time.",
-            _ = cancel.cancelled() => "The user interrupted this call.",
+            _ = cancel.cancelled() => INTERRUPTED,
         };
-        let _ = self.notify("notifications/cancelled", json!({ "requestId": id })).await;
+        let _ = tokio::time::timeout(CANCEL_TIMEOUT, self.notify("notifications/cancelled", json!({ "requestId": id }))).await;
         bail!(reason)
     }
 
@@ -442,16 +446,20 @@ impl Pipes {
 
     async fn write(&self, message: &Value) -> Result<()> {
         let mut stdin = self.stdin.lock().await;
+        if self.closed.is_cancelled() {
+            bail!("The server has ended.");
+        }
+        // Half a line would spoil the next message, so a write that is given up ends the connection.
+        let unfinished = self.closed.clone().drop_guard();
         stdin.write_all(format!("{message}\n").as_bytes()).await?;
-        Ok(stdin.flush().await?)
+        stdin.flush().await?;
+        unfinished.disarm();
+        Ok(())
     }
 
     async fn exchange(&self, id: u64, message: &Value) -> Result<Value> {
         let (sender, reply) = oneshot::channel();
         self.waiting.lock().unwrap().insert(id, sender);
-        if self.closed.is_cancelled() {
-            bail!("The server has ended.");
-        }
         self.write(message).await?;
         reply.await.context("The server ended before it answered.")
     }
