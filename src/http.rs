@@ -20,7 +20,8 @@ pub fn client() -> &'static reqwest::Client {
 }
 
 pub fn header<'a>(response: &'a reqwest::Response, name: &str) -> Option<&'a str> {
-    response.headers().get(name)?.to_str().ok()
+    // Some servers send addresses with letters beyond ASCII.
+    std::str::from_utf8(response.headers().get(name)?.as_bytes()).ok()
 }
 
 /// The error with its causes, because reqwest's own text leaves out why a connection failed.

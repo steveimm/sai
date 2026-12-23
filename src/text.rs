@@ -138,6 +138,11 @@ pub fn read_text(path: &Path) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').replace("\r\n", "\n"))
 }
 
+/// Turns every kind of line end into a line feed. Command output keeps its carriage returns, which redraw a line, see `clean`.
+pub fn unix_lines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// Shortens the home directory to `~` for display.
 pub fn display_path(path: &Path) -> String {
     match path.strip_prefix(home()) {
@@ -211,6 +216,11 @@ mod tests {
         let output = "all:\r\n\t\u{1b}[1mcc\u{1b}[0m\n10%\r20%\r100%\n\u{1b}]0;title\u{7}done";
         assert_eq!(clean(output), "all:\n\tcc\n100%\ndone");
         assert_eq!(plain("\ta"), "    a");
+    }
+
+    #[test]
+    fn a_file_keeps_its_lines_with_every_kind_of_line_end() {
+        assert_eq!(clean(&unix_lines("a\r\nb\rc\r\r\nd\r")), "a\nb\nc\n\nd\n");
     }
 
     #[test]
