@@ -1,3 +1,4 @@
+use std::fs;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::ExitStatusExt;
@@ -30,7 +31,11 @@ pub enum Outcome {
 }
 
 /// Kills the whole process group when dropped.
-pub struct Group(Option<i32>);
+pub struct Group {
+    id: Option<i32>,
+    /// The process that was seen running last. Looking there first saves a search through all processes.
+    seen: i32,
+}
 
 impl Group {
     /// Starts a command in a session of its own, whose ID is also that of the process group.
@@ -38,17 +43,27 @@ impl Group {
     pub fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
         let new_session = || if unsafe { libc::setsid() } == -1 { Err(io::Error::last_os_error()) } else { Ok(()) };
         let child = unsafe { command.pre_exec(new_session) }.spawn()?;
-        let group = Self(child.id().map(|id| id as i32));
+        let group = Self { id: child.id().map(|id| id as i32), seen: 0 };
         Ok((child, group))
     }
 
-    fn is_alive(&self) -> bool {
-        self.0.is_some_and(|pgid| unsafe { libc::killpg(pgid, 0) } == 0)
+    /// Whether a process of the group has not ended yet. In some containers nothing collects ended processes, so they stay in it.
+    fn is_alive(&mut self) -> bool {
+        let Some(group) = self.id.filter(|id| unsafe { libc::killpg(*id, 0) } == 0) else { return false };
+        if is_running(self.seen, group) {
+            return true;
+        }
+        // Without /proc, as on macOS, every member counts.
+        let Ok(processes) = fs::read_dir("/proc") else { return true };
+        let mut ids = processes.flatten().filter_map(|process| process.file_name().to_str()?.parse().ok());
+        let found = ids.find(|id| is_running(*id, group));
+        self.seen = found.unwrap_or(0);
+        found.is_some()
     }
 
     pub fn signal(&self, signal: i32) {
-        if let Some(pgid) = self.0 {
-            unsafe { libc::killpg(pgid, signal) };
+        if let Some(group) = self.id {
+            unsafe { libc::killpg(group, signal) };
         }
     }
 }
@@ -57,6 +72,14 @@ impl Drop for Group {
     fn drop(&mut self) {
         self.signal(libc::SIGKILL);
     }
+}
+
+fn is_running(process: i32, group: i32) -> bool {
+    let stat = fs::read(format!("/proc/{process}/stat")).unwrap_or_default();
+    let stat = String::from_utf8_lossy(&stat);
+    // The name of the program is in parentheses and can contain anything. State, parent and group follow it.
+    let mut fields = stat.rsplit(')').next().unwrap_or_default().split_whitespace();
+    fields.next().is_some_and(|state| state != "Z") && fields.nth(1) == Some(group.to_string().as_str())
 }
 
 /// Runs a shell command in its own session with stdout and stderr merged in order.
@@ -136,6 +159,6 @@ pub async fn run(
         group.signal(libc::SIGKILL);
         let _ = child.wait().await;
     }
-    group.0 = None;
+    group.id = None;
     Ok(outcome)
 }
