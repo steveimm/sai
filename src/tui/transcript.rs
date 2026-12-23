@@ -364,10 +364,11 @@ impl Transcript {
         let block = &self.blocks[index];
         let expanded = block.expanded.unwrap_or(self.expanded);
         let is_current = block.layout.as_ref().is_some_and(|layout| (layout.0, layout.1) == (width, expanded));
-        if !is_current || block.cell.is_running() {
+        if !is_current {
             let mut parts = Vec::new();
             if let Fold::Start { count, .. } = block.fold {
-                parts.push(vec![cell::recap(self.blocks[index..index + count].iter().map(|block| &block.cell), width)]);
+                // While the user reads, groups are not updated, and a response that broke off can have left this one.
+                parts.push(vec![cell::recap(self.blocks[index..].iter().take(count).map(|block| &block.cell), width)]);
             }
             if !matches!(block.fold, Fold::Hidden | Fold::Start { open: false, .. }) {
                 parts.push(self.blocks[index].cell.rows(width, expanded));
@@ -402,7 +403,9 @@ impl Transcript {
         Position::default()
     }
 
-    fn step(&mut self, mut at: Position, rows: isize) -> Position {
+    fn step(&mut self, at: Position, rows: isize) -> Position {
+        // The blocks at the top can be gone since the last frame.
+        let mut at = at.min(Position { block: self.blocks.len(), row: 0 });
         let mut left = rows.unsigned_abs();
         while rows < 0 && left > at.row {
             if at.block == 0 {
@@ -495,6 +498,8 @@ impl Transcript {
 
     pub fn draw(&mut self, buffer: &mut Buffer, area: Rect) {
         self.resize(area);
+        // The time in these cells changes. Once per frame is enough, because their output can be long.
+        self.blocks.iter_mut().filter(|block| block.cell.is_running()).for_each(|block| block.layout = None);
         // What the user reads or selects stays as it is.
         if self.top.is_none() && self.selection.is_none() {
             self.fold();
@@ -673,6 +678,7 @@ impl Transcript {
 
     /// The whole line of the source, also when it was wrapped.
     fn line_at(&mut self, point: Point) -> Option<Selection> {
+        self.row(point.at)?;
         let rows = self.rows(point.at.block);
         let first = (0..=point.at.row).rev().find(|&row| rows[row].join == Join::Newline)?;
         let last = (point.at.row + 1..rows.len()).find(|&row| rows[row].join == Join::Newline).unwrap_or(rows.len()) - 1;
@@ -789,15 +795,56 @@ mod tests {
         transcript.release();
         assert_eq!(draw(&mut transcript, 20)[1], "│ line-0");
     }
+
+    fn finished(id: &str, name: &str, status: ToolStatus) -> ToolResult {
+        let content = vec![Part::text("output")];
+        ToolResult { call_id: id.into(), name: name.into(), content, status, diff: Vec::new(), duration_ms: 1, note: None }
+    }
+
+    #[test]
+    fn a_response_that_breaks_off_while_the_user_reads_leaves_a_valid_transcript() {
+        let mut transcript = Transcript::default();
+        transcript.push(lines(10));
+        transcript.push(Cell::Tool(Box::new(Tool::new("1", "read", r#"{"path":"a"}"#))));
+        transcript.finish_tool(finished("1", "read", ToolStatus::Completed));
+        let stream = |transcript: &mut Transcript| {
+            transcript.reasoning("Hm");
+            transcript.text(&"word\n\n".repeat(20));
+            draw(transcript, 5);
+        };
+
+        // The group that the thought belonged to is laid out again at another width.
+        stream(&mut transcript);
+        transcript.scroll_to_start();
+        transcript.discard_live();
+        transcript.draw(&mut Buffer::empty(Rect::new(0, 0, 30, 20)), Rect::new(0, 0, 30, 20));
+
+        // The row at the top is gone before the next frame.
+        stream(&mut transcript);
+        transcript.scroll(-1);
+        transcript.discard_live();
+        transcript.scroll(-1);
+        assert_eq!(draw(&mut transcript, 5)[4], "╰ 1 line · Took 0.0s");
+    }
+
+    #[test]
+    fn a_running_command_is_laid_out_once_per_frame() {
+        let mut transcript = Transcript::default();
+        transcript.start_shell("id", "seq 3");
+        transcript.set_output("id", "1\n2\n3".into());
+        draw(&mut transcript, 20);
+        let rows = transcript.rows(0).as_ptr();
+        assert_eq!(transcript.rows(0).as_ptr(), rows);
+        transcript.set_output("id", "4".into());
+        assert_eq!(draw(&mut transcript, 20)[1], "│ 4");
+    }
+
     #[test]
     fn finished_calls_become_one_line_when_something_follows() {
         let mut transcript = Transcript::default();
         let call = |transcript: &mut Transcript, id: &str, name: &str, arguments: &str, status| {
             transcript.push(Cell::Tool(Box::new(Tool::new(id, name, arguments))));
-            let content = vec![Part::text("output")];
-            let result =
-                ToolResult { call_id: id.into(), name: name.into(), content, status, diff: Vec::new(), duration_ms: 1, note: None };
-            transcript.finish_tool(result);
+            transcript.finish_tool(finished(id, name, status));
         };
         call(&mut transcript, "1", "read", r#"{"path":"a"}"#, ToolStatus::Completed);
         call(&mut transcript, "2", "read", r#"{"path":"a","offset":9}"#, ToolStatus::Completed);
