@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::{Context, INTERRUPTED, Output, parse, tool};
 use crate::mcp::{Mcp, ServerInfo, Status, Tool};
 use crate::session::Entry;
-use crate::text::head_str;
+use crate::text::clip;
 
 const MAX_MATCHES: usize = 8;
 const MAX_DESCRIPTION: usize = 200;
@@ -131,7 +131,7 @@ fn search(query: &str, servers: &[ServerInfo]) -> Vec<Match> {
             }
             let is_named = [name, &tool.name, &server.name].iter().any(|name| name.eq_ignore_ascii_case(query));
             let rank = Rank { is_named, ..Places::new(server, tool).rank(&wanted) };
-            matches.push(Match { name: name.into(), description: head_str(&tool.summary(), MAX_DESCRIPTION).into(), rank });
+            matches.push(Match { name: name.into(), description: clip(&tool.summary(), MAX_DESCRIPTION), rank });
         }
     }
 

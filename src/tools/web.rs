@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use super::{INTERRUPTED, Output, given, parse, tool};
 use crate::http::{self, describe, header};
 use crate::mcp::Connection;
-use crate::text::{clean, head_str, single_line};
+use crate::text::{clean, clip, head_str, single_line};
 
 const EXA_URL: &str = "https://mcp.exa.ai/mcp?tools=web_search_advanced_exa";
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -140,7 +140,7 @@ impl Web {
         let blocks = response["content"].as_array().into_iter().flatten();
         let text = blocks.filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n");
         if response["isError"] == true {
-            bail!("The search failed: {}", head_str(&text, 500));
+            bail!("The search failed: {}", clip(&text, 500));
         }
         let data: Value = serde_json::from_str(&text).context("The search service sent an unreadable response")?;
         let results = data["results"].as_array().context("The search service sent no result list.")?;
@@ -238,7 +238,7 @@ fn format_results(results: &[Value], count: usize) -> String {
         let title = single_line(item["title"].as_str().unwrap_or(url));
         let date = item["publishedDate"].as_str().map(|date| format!("\nPublished: {}", head_str(date, 10))).unwrap_or_default();
         let number = rows.len() + 1;
-        rows.push(format!("{number}. {}\n{url}{date}\n{}", head_str(&title, 300), head_str(clean(snippet).trim(), 2400)));
+        rows.push(format!("{number}. {}\n{url}{date}\n{}", clip(&title, 300), clip(clean(snippet).trim(), 2400)));
         if rows.len() == count {
             break;
         }

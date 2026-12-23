@@ -23,7 +23,7 @@ use crate::agent::{Agent, Event, Role};
 use crate::config::create_private_dir;
 use crate::diff::DiffLine;
 use crate::llm::message::Part;
-use crate::text::{follow_links, head_str, middle_cut, new_id, plural, resolve, tokens};
+use crate::text::{clip, follow_links, middle_cut, new_id, plural, resolve, tokens};
 
 pub const INTERRUPTED: &str = "The user interrupted this call.";
 pub const MAX_LINES: usize = 2000;
@@ -262,7 +262,7 @@ pub fn parse<T: DeserializeOwned>(name: &str, mut args: Value) -> Result<T> {
     }
     match serde_json::from_value(args) {
         Ok(parsed) => Ok(parsed),
-        Err(error) => bail!("Invalid arguments for {name}: {error}. Received: {}", head_str(&received, 500)),
+        Err(error) => bail!("Invalid arguments for {name}: {error}. Received: {}", clip(&received, 500)),
     }
 }
 
