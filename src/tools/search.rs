@@ -21,7 +21,7 @@ pub fn grep_definition() -> Value {
     tool(
         "grep",
         "Search file contents with a regular expression. Returns file:line:text, sorted by path. \
-         Skips binary files, .git, and files ignored by .gitignore. Shows at most 100 matches.",
+         Skips binary files, .git, and files ignored by .gitignore.",
         json!({
             "pattern": { "type": "string", "description": "Regular expression (Rust syntax, without lookaround)." },
             "path": { "type": "string", "description": "File or folder to search. Defaults to the working directory." },
@@ -37,7 +37,7 @@ pub fn grep_definition() -> Value {
 pub fn find_definition() -> Value {
     tool(
         "find",
-        "Find files by glob pattern. Returns paths relative to the searched folder, sorted. \
+        "Find files by glob pattern. Returns paths relative to the working directory, sorted. \
          Skips .git and files ignored by .gitignore. Shows at most 1000 files.",
         json!({
             "pattern": { "type": "string", "description": "Glob such as *.rs, **/test_*.py, or src/**/*.ts." },
@@ -181,7 +181,7 @@ pub async fn find(args: Value, context: &Context) -> Result<Output> {
                 paths.push("\n[More files were left out. Narrow the pattern or path.]".into());
                 break;
             }
-            paths.push(relative(&path, &root));
+            paths.push(relative(&path, &cwd));
         }
         Ok(Output::text(if paths.is_empty() { "No files found.".into() } else { paths.join("\n") }))
     })

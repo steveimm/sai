@@ -53,7 +53,7 @@ fn command_fields() -> Value {
         "cwd": { "type": "string", "description": "Folder to run in. Defaults to the working directory." },
         "label": { "type": "string", "description": "Short description of the work." },
         "instruction": { "type": "string", "description": "What to do when you are notified. Keep it brief." },
-        "timeout_seconds": { "type": "integer" },
+        "timeout_seconds": { "type": "integer", "description": "Stops the command after this many seconds. No limit by default." },
     })
 }
 

@@ -11,7 +11,8 @@ const MAX_TITLE: usize = 80;
 pub fn definition() -> Value {
     tool(
         "subagent",
-        "Run a task in a subagent with its own context, the same model, and the same tools except subagents and background tasks.\n\
+        "Hand a self-contained task to a subagent, such as a broad search or a review, so that only its answer enters your context. \
+         It has the same model and the same tools except subagents and background tasks.\n\
          Actions:\n\
          - start: needs title and task. Returns an ID at once. The answer arrives by itself in a later message.\n\
          - list: shows your subagents and their status.\n\

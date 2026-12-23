@@ -259,7 +259,9 @@ impl Message {
             Self::Note { text } => text.clone(),
             Self::Interrupted => INTERRUPTED.into(),
             Self::Summary { text } => {
-                format!("The conversation before this point was compacted into this summary:\n\n<summary>\n{text}\n</summary>")
+                format!(
+                    "The conversation before this point was compacted into the summary below. Messages after it are newer and take precedence.\n\n<summary>\n{text}\n</summary>"
+                )
             }
             Self::Assistant(_) | Self::Tool(_) => return None,
         })
