@@ -647,7 +647,7 @@ impl App {
         self.set_pin(Some(index));
         self.agent.push(Entry::Pin { entry: Some(index) });
         if crossterm::terminal::size().is_ok_and(|(width, _)| width < SPLIT_WIDTH) {
-            self.notify(format!("The pinned message shows in windows of at least {SPLIT_WIDTH} columns."));
+            self.notify(format!("The pinned message needs a window of {SPLIT_WIDTH} columns."));
         } else if self.panel.shows_side() {
             self.notify("The pinned message shows when the side chat is closed.");
         }

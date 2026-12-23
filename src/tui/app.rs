@@ -1413,9 +1413,12 @@ impl App {
             Focus::Agents(id) => items.iter().position(|item| item.id == *id),
             _ => None,
         };
-        let rows = usize::from(area.height);
-        let first = selected.map_or(0, |index| (index + 1).saturating_sub(rows));
-        for (y, (index, item)) in (area.y..area.bottom()).zip(items.iter().enumerate().skip(first)) {
+        let height = usize::from(area.height);
+        // The last row says how many are left out.
+        let rows = if items.len() > height { height.saturating_sub(1).max(1) } else { height };
+        let kept = selected.or_else(|| items.iter().position(|item| item.is_shown)).unwrap_or(0);
+        let first = (kept + 1).saturating_sub(rows);
+        for (y, (index, item)) in (area.y..area.bottom()).zip(items.iter().enumerate().skip(first).take(rows)) {
             let mut keys = Line::default();
             if selected == Some(index) {
                 let is_active = self.agent.subagents.active().iter().any(|child| child.id() == item.id);
@@ -1426,15 +1429,23 @@ impl App {
             line.spans.extend(keys.spans);
             frame.buffer_mut().set_line(area.x, y, &line, area.width);
         }
+        if rows < height {
+            let more = Line::styled(format!("  … {} more", items.len() - rows), dim());
+            frame.buffer_mut().set_line(area.x, area.bottom() - 1, &more, area.width);
+        }
     }
 
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
+        let width = usize::from(area.width);
         let mut right = Vec::new();
+        // What has the focus is always shown.
+        let mut kept = 0;
         let tasks = self.task_count();
         if !tasks.is_empty() {
             if self.focus == Focus::Tasks {
                 right.extend([Span::styled(format!("› {tasks}"), accent()), Span::raw(" ")]);
                 right.extend(hints([("enter", "open")]).spans);
+                kept = right.len();
             } else {
                 right.push(Span::styled(tasks, dim()));
             }
@@ -1442,13 +1453,14 @@ impl App {
         }
         let mode = self.shared.state.read().unwrap().permissions;
         right.push(Span::styled(format!("{} mode", mode.name()), dim()));
-        let right = Line::from(right);
-
-        let room = usize::from(area.width).saturating_sub(if right.width() + 20 < area.width.into() { right.width() + 3 } else { 0 });
-        let buffer = frame.buffer_mut();
-        if right.width() + 20 < area.width.into() {
-            buffer.set_line(area.right() - 1 - right.width() as u16, area.y, &right, area.width);
+        if right.iter().map(Span::width).sum::<usize>() + 20 >= width {
+            right.truncate(kept);
         }
+
+        let right = truncate(&Line::from(right), width.saturating_sub(1));
+        let room = if right.spans.is_empty() { width } else { width.saturating_sub(right.width() + 3) };
+        let buffer = frame.buffer_mut();
+        buffer.set_line(area.right().saturating_sub(1 + right.width() as u16), area.y, &right, area.width);
         buffer.set_line(area.x, area.y, &truncate(&self.footer_facts(room), room), area.width);
     }
 
@@ -1461,6 +1473,7 @@ impl App {
             (None, None) => return,
         };
         let Some(y) = input.y.checked_sub(1) else { return };
+        let input = inset(input);
         let room = input.width.saturating_sub(1);
         let notice = truncate(&notice, room.into());
         frame.buffer_mut().set_line(input.x + room - notice.width() as u16, y, &notice, room);
@@ -1491,7 +1504,7 @@ impl App {
             parts.push(limits.iter().map(limit).collect::<Vec<_>>().join(&Span::raw(" ")));
         }
 
-        let taken: usize = parts.iter().flatten().map(|span| span.width() + 3).sum();
+        let taken: usize = parts.iter().map(|part| part.iter().map(Span::width).sum::<usize>() + 3).sum();
         let path = display_path(&self.agent.cwd());
         let shorter = path.match_indices('/').map(|(start, _)| format!("…{}", &path[start..]));
         let folder = std::iter::once(path.clone()).chain(shorter).find(|folder| row::width(folder) + taken <= room);
