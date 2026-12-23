@@ -17,7 +17,8 @@ const NOTE: &str = "\
 Everything above is the main conversation, which goes on elsewhere. From here on, the user asks you side questions about it. \
 Answer them from what you know. You cannot use tools here, so do not call any, and do not continue the main task. \
 The main conversation does not get these questions and answers.";
-const UNFINISHED: &str = "This call has no result yet.";
+/// Results are stored in the order of the calls, so a finished call can wait for an earlier one.
+const UNFINISHED: &str = "The result of this call is not here yet. The call may be waiting, running or already finished.";
 
 /// Messages with their entries, see `Session::context`.
 type Context<'a> = [(usize, Cow<'a, Message>)];
@@ -138,7 +139,7 @@ mod tests {
     use crate::llm::message::Assistant;
 
     #[test]
-    fn a_question_repeats_the_conversation_and_shows_which_calls_still_run() {
+    fn a_question_repeats_the_conversation_and_shows_which_calls_have_no_result() {
         let provider = Provider::default();
         let model = Model::new("p", &provider, ModelConfig::named("m"));
         let user = |text: &str| Message::User { content: vec![Part::text(text)] };
