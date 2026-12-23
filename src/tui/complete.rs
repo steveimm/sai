@@ -281,7 +281,8 @@ impl Popup {
 
         let rows = usize::from(height);
         self.scroll = self.scroll.min(self.items.len() - rows).clamp((self.selected + 1).saturating_sub(rows), self.selected);
-        let width = usize::from(area.width);
+        let text = row::inset(area);
+        let width = usize::from(text.width);
         let described = self.items.iter().any(|item| !item.description.is_empty());
         let longest = self.items.iter().map(|item| row::width(&item.label)).max().unwrap_or(0);
         let column = if described { longest.min(width / 2) } else { width };
@@ -293,7 +294,7 @@ impl Popup {
         }
         for (y, (index, item)) in (area.y..).zip(self.items.iter().enumerate().skip(self.scroll).take(rows)) {
             let line = item.line(index == self.selected, column);
-            buffer.set_line(area.x, y, &row::truncate(&line, width), area.width);
+            buffer.set_line(text.x, y, &row::truncate(&line, width), text.width);
         }
     }
 }

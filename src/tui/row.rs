@@ -1,7 +1,17 @@
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+/// Columns that stay empty at the left, as the one of the scroll bar does at the right.
+pub const MARGIN: u16 = 1;
+
+/// The part of an area that text is drawn in. Colors and lines go to the edge.
+pub fn inset(area: Rect) -> Rect {
+    let margin = MARGIN.min(area.width);
+    Rect { x: area.x + margin, width: area.width - margin, ..area }
+}
 
 /// How a row connects to the one above it, so copied text has no line breaks added by wrapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
