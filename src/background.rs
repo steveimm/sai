@@ -727,10 +727,10 @@ impl Background {
         self.tasks().pending.extract_if(.., |update| update.by_user).collect()
     }
 
+    /// The oldest updates that the agent should react to.
     pub fn take_updates(&self) -> Vec<Update> {
         let mut tasks = self.tasks();
-        let count = tasks.pending.len().min(MAX_NOTICES);
-        let mut updates: Vec<Update> = tasks.pending.drain(..count).collect();
+        let mut updates: Vec<Update> = tasks.pending.extract_if(.., |update| !update.by_user).take(MAX_NOTICES).collect();
         for update in updates.iter_mut().filter(|update| update.active.is_some()) {
             update.active = Some(tasks.watchers.values().any(|watcher| watcher.id == update.id));
         }
@@ -751,5 +751,23 @@ impl Background {
         for job in &jobs {
             job.done.cancelled().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::new_id;
+
+    #[tokio::test]
+    async fn the_end_of_a_command_of_the_user_is_no_work_for_the_agent() {
+        let folder = std::env::temp_dir().join(format!("sai-background-{}", new_id()));
+        let background = Background::new(folder.clone());
+        let spec = CommandSpec { command: "true".into(), cwd: "/".into(), label: None, instruction: None, timeout: None, by_user: true };
+        background.start(spec, true).unwrap().done.cancelled().await;
+
+        assert!(!background.has_updates() && background.take_updates().is_empty());
+        assert_eq!(background.take_user_updates().len(), 1);
+        fs::remove_dir_all(folder).unwrap();
     }
 }
