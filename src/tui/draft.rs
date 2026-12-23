@@ -116,6 +116,12 @@ impl Draft {
         if large { Self::element(self.paste_label(&text), Content::Paste(text)) } else { Self::plain(text) }
     }
 
+    /// The label that ends at `at`, when it stands for this pasted text.
+    pub fn label_before(&self, at: usize, text: &str) -> Option<Range<usize>> {
+        let element = self.elements.iter().find(|element| element.range.end == at)?;
+        matches!(&*element.content, Content::Paste(pasted) if pasted == text).then(|| element.range.clone())
+    }
+
     /// Images belong to the labels in their order, because joined messages repeat numbers.
     /// Images without a label in the text get one at the end.
     pub fn from_prompt(prompt: Prompt) -> Self {
