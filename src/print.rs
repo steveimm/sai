@@ -17,7 +17,7 @@ const INPUT_NOTICE: Duration = Duration::from_secs(2);
 pub async fn run(options: Options) -> Result<ExitCode> {
     let mut prompt = options.prompt.clone();
     if !std::io::stdin().is_terminal() {
-        prompt = format!("{prompt}\n\n{}", read_input()?).trim().to_string();
+        prompt = format!("{prompt}\n\n{}", read_input()?).trim_end().trim_start_matches('\n').to_string();
     }
     if prompt.is_empty() {
         bail!("--print needs a prompt.");
@@ -41,6 +41,10 @@ pub async fn run(options: Options) -> Result<ExitCode> {
 
     for text in prompt::context_files(&session.cwd).1 {
         eprintln!("sai: {text}");
+    }
+    let (skills, _) = prompt::skills(&shared.config, &session.cwd);
+    if let Some(text) = prompt::expand_skill(&prompt, &skills)? {
+        prompt = text;
     }
     let agent = start::agent(&shared, session, Some(choice));
     agent.submit(vec![Part::text(prompt)]);

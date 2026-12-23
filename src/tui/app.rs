@@ -164,11 +164,11 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     if let Some(warning) = warning {
         app.warn(warning);
     }
+    app.composer.set(Prompt { text: options.prompt, images: Vec::new() });
     if options.open == Open::Choose {
-        app.composer.set(Prompt { text: options.prompt, images: Vec::new() });
         app.open_sessions(false);
-    } else if !options.prompt.is_empty() {
-        app.send(Prompt { text: options.prompt, images: Vec::new() });
+    } else {
+        app.submit();
     }
 
     let mut input = EventStream::new();
@@ -832,11 +832,10 @@ impl App {
             if let Some(result) = self.command(name, argument.trim()) {
                 return result.unwrap_or_else(|error| self.give_back(&error));
             }
-            if let Some(skill) = self.skills.iter().find(|skill| skill.name == name) {
-                return match prompt::invoke_skill(skill, argument.trim()) {
-                    Ok(text) => self.send(Prompt { text, images: draft.images }),
-                    Err(error) => self.give_back(&error),
-                };
+            match prompt::expand_skill(text, &self.skills) {
+                Ok(Some(text)) => return self.send(Prompt { text, images: draft.images }),
+                Ok(None) => {}
+                Err(error) => return self.give_back(&error),
             }
             // Absolute paths also start with a slash.
             if !name.contains('/') {
