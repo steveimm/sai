@@ -46,6 +46,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/model`, `/thinking` | Choose the model or the thinking level. |
 | `/permissions` | Choose which tool calls need approval, see [permissions.md](permissions.md). |
 | `/new`, `/resume` | Start or continue a session. `/clear` does the same as `/new`. |
+| `/fork` | Continue in a copy of the session. The original stays as it is, see [sessions.md](sessions.md). |
 | `/rewind` | Go back to an earlier message to change it. Files stay as they are. |
 | `/cd <folder>` | Continue the session in another folder. |
 | `/compact [focus]` | Summarize the conversation to free context. |

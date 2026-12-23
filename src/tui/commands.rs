@@ -43,12 +43,13 @@ enum Argument {
 }
 
 /// Name, description and argument.
-const COMMANDS: [(&str, &str, Argument); 16] = [
+const COMMANDS: [(&str, &str, Argument); 17] = [
     ("agents", "view subagents", Argument::None),
     ("bg", "view and stop background tasks", Argument::None),
     ("cd", "change the working directory", Argument::Required),
     ("compact", "summarize the conversation to free context", Argument::Optional),
     ("copy", "copy the last answer", Argument::None),
+    ("fork", "continue in a copy of this session", Argument::None),
     ("help", "show keys and commands", Argument::None),
     ("mcp", "show MCP servers", Argument::None),
     ("model", "choose the model", Argument::Optional),
@@ -110,6 +111,7 @@ pub fn is_builtin(text: &str) -> bool {
 /// What happens once the user accepts that background work ends.
 pub enum Next {
     New,
+    Fork,
     Open(PathBuf),
     Quit,
 }
@@ -151,6 +153,7 @@ impl App {
             "mcp" => self.open_list(Kind::Servers, "MCP servers", List::new(self.servers(), "No MCP servers are configured.")),
             "model" if argument.is_empty() => self.open_models(),
             "model" => return Some(self.set_model(argument)),
+            "fork" => return Some(self.leave(Next::Fork)),
             "new" => return Some(self.leave(Next::New)),
             "permissions" if argument.is_empty() => self.open_permissions(),
             "permissions" => return Some(Mode::named(argument).map(|mode| self.set_mode(mode))),
@@ -344,6 +347,11 @@ impl App {
     fn proceed(&mut self, next: Next) -> Result<()> {
         match next {
             Next::New => self.switch(Session::new(&self.agent.cwd())),
+            Next::Fork => {
+                let copy = self.agent.session().fork()?;
+                self.switch(start::resume(&copy, &self.agent.cwd())?);
+                self.notify("This is a copy. The original is in /resume.");
+            }
             Next::Open(path) => self.switch(start::resume(&path, &self.agent.cwd())?),
             Next::Quit => self.exit = Some(0),
         }
