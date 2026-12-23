@@ -11,7 +11,7 @@ use crate::message::{Assistant, Message, Part, Stop, SubagentResult, ToolResult,
 use crate::prompt::shorten_skill;
 use crate::session::Entry;
 use crate::subagent::Status;
-use crate::text::{format_duration, format_tokens, single_line};
+use crate::text::{count_tokens, format_duration, single_line};
 use crate::tui::cell::{Cell, Icon, SHELL, Tool};
 use crate::tui::markdown::Stream;
 use crate::tui::row::{self, Join, Row};
@@ -106,7 +106,7 @@ impl Transcript {
             Entry::Compaction { summary, tokens_before, .. } => {
                 let title = vec![
                     Span::styled("Compacted the conversation", bold()),
-                    Span::styled(format!(" · {} tokens before", format_tokens(*tokens_before)), dim()),
+                    Span::styled(format!(" · {} before", count_tokens(*tokens_before)), dim()),
                 ];
                 self.push(Cell::Event { icon: Icon::Done, title: title.into(), details: summary.clone() });
             }

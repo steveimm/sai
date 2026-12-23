@@ -64,6 +64,8 @@ fn pipe(command: &[&str], text: &str) -> Option<Child> {
     Some(child)
 }
 
+pub const IMAGE_TOOLS: &str = if cfg!(target_os = "macos") { "pngpaste" } else { "wl-paste or xclip" };
+
 /// The image on the clipboard, if there is one.
 pub fn image() -> Option<Image> {
     let commands: &[&[&str]] = if cfg!(target_os = "macos") {

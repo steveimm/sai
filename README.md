@@ -120,7 +120,7 @@ sai -m local/other-model   # use another model
 | **↓** | Select a subagent or the background tasks below the input. |
 | **shift+tab** | Change the thinking level. |
 | **ctrl+l** | Choose the model. |
-| **ctrl+o** | Show or hide the details of all tool calls and thoughts. A click does this for one. |
+| **ctrl+o** | Show or hide the details of all tool calls and thoughts. A click on the first or last row of one does this for it alone. |
 | **ctrl+g** | Edit the input in `$EDITOR`. |
 | **ctrl+v** | Paste an image. |
 | **pgup**, **pgdn**, wheel | Scroll. |

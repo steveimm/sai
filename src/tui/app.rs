@@ -22,7 +22,7 @@ use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Shared};
 use crate::message::Part;
 use crate::session::Session;
 use crate::subagent::{Status, Subagent};
-use crate::text::{display_path, format_duration, format_tokens, plural, single_line};
+use crate::text::{count_tokens, display_path, format_duration, format_tokens, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::clipboard;
 use crate::tui::commands::{Dialog, Next};
@@ -447,7 +447,7 @@ impl App {
                 }
             }
             Done::Image(Some(image)) => self.composer.attach(image),
-            Done::Image(None) => self.notify("The clipboard has no image."),
+            Done::Image(None) => self.notify(format!("No image found on the clipboard. Pasting one needs {}.", clipboard::IMAGE_TOOLS)),
         }
     }
 
@@ -1055,7 +1055,7 @@ impl App {
             let agent = child.as_ref().map_or(&self.agent, |child| &child.agent);
             let tokens = agent.generated.load(Ordering::Relaxed).saturating_sub(run.generated);
             if tokens > 0 {
-                parts.insert(0, vec![Span::styled(format!("{} tokens", format_tokens(tokens)), dim())]);
+                parts.insert(0, vec![Span::styled(count_tokens(tokens), dim())]);
             }
             parts.insert(0, vec![Span::styled(format_duration(run.started.elapsed()), dim())]);
         }
