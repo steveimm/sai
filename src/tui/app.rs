@@ -890,7 +890,7 @@ impl App {
             return;
         }
         if again {
-            self.exit = Some(0);
+            self.leave(Next::Quit).unwrap_or_else(|error| self.report(&error));
         } else {
             self.pressed = Some((Twice::Quit, Instant::now()));
         }
