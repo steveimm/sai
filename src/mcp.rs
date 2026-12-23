@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{McpServer, sai_dir};
 use crate::exec::Group;
-use crate::http::{EventLines, client, describe, error_text, event_bytes};
+use crate::http::{EventLines, client, describe, error_text, event_bytes, header};
 use crate::message::{Part, text_of};
 use crate::text::{clean, display_path, expand_env, expand_home, head_str, tail_str};
 use crate::tools::{INTERRUPTED, Output};
@@ -558,7 +558,7 @@ impl Http {
 
     async fn exchange(&self, id: u64, message: &Value) -> Result<Value> {
         let response = self.post(message).await?;
-        let kind = response.headers().get("content-type").and_then(|value| value.to_str().ok()).unwrap_or_default();
+        let kind = header(&response, "content-type").unwrap_or_default();
         if !kind.starts_with("text/event-stream") {
             return response.json().await.context("The server sent an unreadable reply");
         }
