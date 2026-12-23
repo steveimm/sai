@@ -25,7 +25,7 @@ sai update                 # install the latest version
 
 ```bash
 git diff | sai -p "Write a commit message for this diff."
-sai -p "/review src/main.rs" < /dev/null
+sai -p "/skill:review src/main.rs" < /dev/null
 sai -c -p "And now the tests." < /dev/null
 ```
 

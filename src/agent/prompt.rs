@@ -20,6 +20,8 @@ const SUBAGENT: &str = "You are a subagent. Your task was written by the main ag
 /// Files with instructions for agents, in order of preference within one folder.
 const CONTEXT_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 const SKILL_DEPTH: usize = 4;
+/// In front of the name of a skill where it is used as a command, so that it never hides another command.
+pub const SKILL_COMMAND: &str = "skill:";
 /// How YAML files say yes.
 const YES: [&str; 3] = ["true", "yes", "on"];
 
@@ -159,12 +161,12 @@ fn field(header: &str, name: &str) -> Option<String> {
     Some(quoted.map_or_else(|| uncommented(&value), |text| single_line(&text)))
 }
 
-/// The message for `/<skill name> <request>`, or None when the text does not start with a skill.
+/// The message for `/skill:<name> <request>`, or None when the text does not start like this.
 pub fn expand_skill(text: &str, skills: &[Skill]) -> Result<Option<String>> {
-    let Some(line) = text.strip_prefix('/') else { return Ok(None) };
+    let Some(line) = text.strip_prefix('/').and_then(|text| text.strip_prefix(SKILL_COMMAND)) else { return Ok(None) };
     let (name, request) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-    let skill = skills.iter().find(|skill| skill.name == name);
-    skill.map(|skill| invoke_skill(skill, request.trim())).transpose()
+    let skill = skills.iter().find(|skill| skill.name == name).with_context(|| format!("There is no skill named \"{name}\"."))?;
+    invoke_skill(skill, request.trim()).map(Some)
 }
 
 fn invoke_skill(skill: &Skill, request: &str) -> Result<String> {
@@ -181,7 +183,7 @@ pub fn shorten_skill(prompt: &str) -> Cow<'_, str> {
     static SKILL: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"(?s)\AFollow this skill\. .*?<skill name="([^"]+)">\n.*\n</skill>\s*(.*)\z"#).unwrap());
     match SKILL.captures(prompt) {
-        Some(found) => format!("/{} {}", &found[1], &found[2]).trim_end().to_string().into(),
+        Some(found) => format!("/{SKILL_COMMAND}{} {}", &found[1], &found[2]).trim_end().to_string().into(),
         None => prompt.into(),
     }
 }
@@ -238,6 +240,9 @@ mod tests {
     #[test]
     fn a_recalled_prompt_sends_the_same_again() {
         let skill = "Follow this skill. Its paths are relative to /a.\n\n<skill name=\"review\">\nBody\n</skill>\n\nsrc";
-        assert_eq!([as_typed(skill), as_typed("/tmp is full"), as_typed("!important")], ["/review src", " /tmp is full", " !important"]);
+        assert_eq!(
+            [as_typed(skill), as_typed("/tmp is full"), as_typed("!important")],
+            ["/skill:review src", " /tmp is full", " !important"]
+        );
     }
 }
