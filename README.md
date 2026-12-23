@@ -159,7 +159,8 @@ Type `@` to complete a file and `!` to run a command yourself. The model sees th
 
 Rejecting a call stops the run, so you can say what to do instead.
 Text that you type while a question is open goes to the input box. After that, choose with **↑** or **↓** before you press **enter**.
-The mode applies to all sessions and subagents. `sai -p` cannot ask, so it refuses calls that need approval.
+The mode applies to subagents too and to sessions that you start later. Other open windows keep theirs.
+`sai -p` cannot ask, so it refuses calls that need approval.
 
 These modes are not a sandbox. An approved command can do anything that you can do.
 

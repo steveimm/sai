@@ -139,11 +139,11 @@ impl App {
 
     // Model and thinking level.
 
-    fn save(&mut self, change: impl FnOnce(&mut State)) {
-        let state = State::update(change);
-        match state {
-            Ok(state) => *self.shared.state.write().unwrap() = state,
-            Err(error) => self.notify(format!("The choice is not saved. {error:#}")),
+    /// Applies a choice to this process and saves it for later ones.
+    fn save(&mut self, change: impl Fn(&mut State)) {
+        change(&mut self.shared.state.write().unwrap());
+        if let Err(error) = State::update(change) {
+            self.notify(format!("The choice is not saved. {error:#}"));
         }
     }
 
@@ -170,7 +170,7 @@ impl App {
         self.settled.cancel();
         self.notify(format!("Model: {name}"));
         let name = name.to_string();
-        self.save(|state| state.model = Some(name));
+        self.save(|state| state.model = Some(name.clone()));
         Ok(())
     }
 
@@ -189,7 +189,7 @@ impl App {
         self.agent.set_choice(choice);
         self.notify(format!("Thinking: {level}"));
         let level = level.to_string();
-        self.save(|state| drop(state.thinking.insert(name, level)));
+        self.save(|state| drop(state.thinking.insert(name.clone(), level.clone())));
         Ok(())
     }
 
@@ -223,10 +223,8 @@ impl App {
     }
 
     fn set_mode(&mut self, mode: Mode) {
-        self.save(|state| state.permissions = mode);
-        // The choice also counts for this process when it cannot be saved.
-        self.shared.state.write().unwrap().permissions = mode;
         self.notify(format!("Permissions: {}", mode.name()));
+        self.save(|state| state.permissions = mode);
     }
 
     fn open_classifier(&mut self) {
