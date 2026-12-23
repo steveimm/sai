@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result, anyhow, bail};
 use ignore::WalkBuilder;
-use regex::Regex;
+use regex::{Captures, Regex};
 
 use crate::agent::Shared;
 use crate::config::{Config, sai_dir};
@@ -54,10 +54,13 @@ pub struct System {
 
 /// Built at the start and again only by /cd and /reload, because any change makes the server process the whole prompt again.
 pub fn system(shared: &Shared, cwd: &Path, subagent: bool) -> System {
-    let config = &shared.config();
-    let limit = if web::has_key() { "" } else { SEARCH_LIMIT };
-    let work = format!("{}\n{limit}", SYSTEM.trim());
-    let mut sections = vec![work.trim_end().to_string(), STYLE.trim().to_string(), docs::section()];
+    let servers = mcp::on_demand(cwd);
+    System { text: assemble(shared, cwd, subagent, from_files(&shared.config(), cwd, &servers)), servers }
+}
+
+/// The sections with what the user and the project add.
+fn from_files(config: &Config, cwd: &Path, servers: &[String]) -> Vec<String> {
+    let mut sections = Vec::new();
     let (files, _) = context_files(cwd);
     if !files.is_empty() {
         let file = |(path, text): &(PathBuf, String)| format!("<file path={:?}>\n{}\n</file>", path.display().to_string(), text.trim());
@@ -69,10 +72,18 @@ pub fn system(shared: &Shared, cwd: &Path, subagent: bool) -> System {
         let intro = "When a task matches a skill, read its file first and follow it. Paths in a skill are relative to its folder, so use absolute paths in tool calls.";
         sections.push(format!("# Skills\n{intro}\n{list}"));
     }
-    let servers = mcp::on_demand(cwd);
     if !servers.is_empty() {
-        sections.push(format!("# MCP servers\n{}", server_list(&servers)));
+        sections.push(format!("# MCP servers\n{}", server_list(servers)));
     }
+    sections
+}
+
+/// Puts the added sections between those of sai.
+fn assemble(shared: &Shared, cwd: &Path, subagent: bool, added: Vec<String>) -> String {
+    let limit = if web::has_key() { "" } else { SEARCH_LIMIT };
+    let work = format!("{}\n{limit}", SYSTEM.trim());
+    let mut sections = vec![work.trim_end().to_string(), STYLE.trim().to_string(), docs::section()];
+    sections.extend(added);
     if !subagent && shared.interactive {
         sections.push(BACKGROUND.trim().into());
     }
@@ -82,7 +93,7 @@ pub fn system(shared: &Shared, cwd: &Path, subagent: bool) -> System {
     if subagent {
         sections.push(SUBAGENT.into());
     }
-    System { text: sections.join("\n\n"), servers }
+    sections.join("\n\n")
 }
 
 /// Tells the model which servers have tools on demand.
@@ -162,7 +173,10 @@ fn read_skill(path: &Path) -> Result<Skill> {
     let folder = path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
     let Some(description) = field(header, "description").filter(|text| !text.is_empty()) else { bail!("It has no description.") };
     Ok(Skill {
-        name: field(header, "name").filter(|name| !name.is_empty() && !name.contains([' ', '/'])).unwrap_or(folder),
+        // Its command ends at the first space.
+        name: field(header, "name")
+            .filter(|name| !name.is_empty() && !name.contains([' ', '/']))
+            .unwrap_or_else(|| folder.replace(char::is_whitespace, "-")),
         description,
         path: path.into(),
         is_shipped: docs::is_shipped(&text),
@@ -180,22 +194,36 @@ fn split_header(text: &str) -> (&str, &str) {
 
 /// A top-level field of the YAML header as one line. Covers plain, quoted and block text, and comments.
 fn field(header: &str, name: &str) -> Option<String> {
-    static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^\s*(?:'((?:[^']|'')*)'|"((?:[^"\\]|\\.)*)")\s*(?:\s#.*)?$"#).unwrap());
+    static QUOTED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?s)^\s*(?:'((?:[^']|'')*)'|"((?:[^"\\]|\\.)*)")\s*(?:\s#.*)?$"#).unwrap());
     let uncommented = |text: &str| single_line(text.split(" #").next().unwrap_or_default());
 
     let mut lines = header.lines().skip_while(|line| !line.strip_prefix(name).is_some_and(|rest| rest.starts_with(':')));
     let first = &lines.next()?[name.len() + 1..];
-    let rest = lines.take_while(|line| line.starts_with([' ', '\t']) || line.is_empty()).collect::<Vec<_>>().join(" ");
+    let rest = lines.take_while(|line| line.starts_with([' ', '\t']) || line.is_empty()).collect::<Vec<_>>().join("\n");
     if matches!(uncommented(first).as_str(), ">" | ">-" | ">+" | "|" | "|-" | "|+") {
         return Some(single_line(&rest));
     }
 
-    let value = format!("{first} {rest}");
+    let value = format!("{first}\n{rest}");
     let quoted = QUOTED.captures(&value).map(|found| match (found.get(1), found.get(2)) {
         (Some(single), _) => single.as_str().replace("''", "'"),
-        (_, double) => double.map_or("", |text| text.as_str()).replace("\\\"", "\""),
+        (_, double) => unescape(double.map_or("", |text| text.as_str())),
     });
     Some(quoted.map_or_else(|| uncommented(&value), |text| single_line(&text)))
+}
+
+/// Replaces the escapes of double-quoted YAML text. Those for line breaks and tabs become spaces, and unknown ones stay.
+fn unescape(text: &str) -> String {
+    static ESCAPE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"\\(["\\/ nrt]|\n\s*|x[[:xdigit:]]{2}|u[[:xdigit:]]{4}|U[[:xdigit:]]{8})"#).unwrap());
+    let replace = |found: &Captures| match &found[1] {
+        "n" | "r" | "t" => " ".into(),
+        character @ ("\"" | "\\" | "/" | " ") => character.into(),
+        line_break if line_break.starts_with('\n') => String::new(),
+        code => u32::from_str_radix(&code[1..], 16).ok().and_then(char::from_u32).map_or_else(|| found[0].into(), String::from),
+    };
+    ESCAPE.replace_all(text, replace).into_owned()
 }
 
 /// The message for `/skill:<name> <request>`, or None when the text does not start like this.
@@ -240,7 +268,7 @@ mod tests {
     #[test]
     fn only_an_agent_with_background_tasks_hears_of_them() {
         let (shared, cwd) = (Shared::in_memory(), Path::new("/"));
-        let (main, subagent) = (system(&shared, cwd, false).text, system(&shared, cwd, true).text);
+        let (main, subagent) = (assemble(&shared, cwd, false, Vec::new()), assemble(&shared, cwd, true, Vec::new()));
         assert!(main.contains("bg_watch") && !subagent.contains("bg_watch"));
         // The server reuses everything in front of it, and the name of the model follows the environment.
         assert!(subagent.starts_with(main.split_once("# Waiting").unwrap().0));
@@ -262,7 +290,10 @@ mod tests {
             ("|-\n  Keep #1 here", "Keep #1 here"),
             (">+ # comment\n  a\n\n  b", "a b"),
             ("'it''s # not a comment' # comment", "it's # not a comment"),
-            ("\"say \\\"a\\\"\"", "say \"a\""),
+            (r#""say \"a\"""#, r#"say "a""#),
+            (r#""a\nb \\n \d caf\xe9 \u00e9 \U00020BB7""#, r"a b \n \d café é 𠮷"),
+            // How PyYAML breaks a long line.
+            ("\"\\uCF54\\\n  \\uB4DC\\\n  \\ review\n  it\" # comment", "코드 review it"),
             ("'a' and 'b'", "'a' and 'b'"),
         ] {
             assert_eq!(field(&format!("description: {text}\nlicense: MIT"), "description").unwrap(), value);
@@ -271,7 +302,7 @@ mod tests {
 
     #[test]
     fn skill_files_from_other_editors_are_read() {
-        let folder = std::env::temp_dir().join(format!("sai-skill-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("sai skill {}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join("SKILL.md");
         fs::write(&path, b"\xef\xbb\xbf---\r\nname: two words\r\ndescription: caf\xe9\r\ndisable-model-invocation: Yes\r\n---\r\nBody\r\n")
