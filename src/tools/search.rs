@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{MAX_BYTES, Output, head_lines, regular_file, tool};
+use super::{MAX_BYTES, Output, given, head_lines, regular_file, tool};
 use crate::text::{expand_home, head_str, resolve};
 
 const MAX_MATCHES: usize = 100;
@@ -184,7 +184,7 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
     let searcher = searcher.before_context(around).after_context(around).line_terminator(LineTerminator::crlf());
     let searcher = searcher.binary_detection(BinaryDetection::quit(0));
     let mut searcher = searcher.build();
-    let max = args.limit.unwrap_or(MAX_MATCHES as u64).clamp(1, 1000) as usize;
+    let max = given(args.limit).unwrap_or(MAX_MATCHES as u64).min(1000) as usize;
     let mut matches = Matches { file: String::new(), rows: Vec::new(), count: 0, limit: max, more: false };
 
     for path in walk(&root, args.glob.as_deref(), limit)? {

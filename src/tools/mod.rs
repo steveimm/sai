@@ -270,9 +270,14 @@ fn whole(number: &Number) -> Option<Value> {
     (integer as f64 == float).then(|| json!(integer))
 }
 
-/// A time limit in seconds, where models also write 0 for none.
+/// An optional number, where models also write 0 for none.
+fn given(number: Option<u64>) -> Option<u64> {
+    number.filter(|number| *number > 0)
+}
+
+/// A time limit in seconds.
 pub fn time_limit(seconds: Option<u64>) -> Option<Duration> {
-    seconds.filter(|seconds| *seconds > 0).map(Duration::from_secs)
+    given(seconds).map(Duration::from_secs)
 }
 
 /// Refuses folders, pipes and devices. Reading a pipe or device could wait or go on forever.

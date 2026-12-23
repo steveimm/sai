@@ -7,7 +7,7 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{MAX_BYTES, MAX_LINES, Output, regular_file, tool};
+use super::{MAX_BYTES, MAX_LINES, Output, given, regular_file, tool};
 use crate::message::Part;
 use crate::text::resolve;
 
@@ -65,8 +65,8 @@ pub fn run(args: Value, cwd: &Path) -> Result<Output> {
         bail!("{} is a binary file.", args.path);
     }
 
-    let start = args.offset.unwrap_or(1).max(1) as usize - 1;
-    let wanted = args.limit.map_or(MAX_LINES, |limit| (limit.max(1) as usize).min(MAX_LINES));
+    let start = given(args.offset).unwrap_or(1) as usize - 1;
+    let wanted = given(args.limit).map_or(MAX_LINES, |limit| (limit as usize).min(MAX_LINES));
     let mut reader = BufReader::new(Cursor::new(head).chain(file));
     let (mut kept, mut bytes, mut total, mut line): (Vec<String>, usize, usize, Vec<u8>) = Default::default();
     let mut full = false;
@@ -96,7 +96,8 @@ pub fn run(args: Value, cwd: &Path) -> Result<Output> {
     }
     if kept.is_empty() {
         let line = start + 1;
-        bail!("Line {line} of {} is longer than 50 KB. Use bash: sed -n '{line}p' {} | head -c 50000", args.path, args.path);
+        let quoted = path.display().to_string().replace('\'', r"'\''");
+        bail!("Line {line} of {} is longer than 50 KB. Use bash: sed -n '{line}p' '{quoted}' | head -c 50000", args.path);
     }
     let end = start + kept.len();
     let mut out = kept.join("\n");
