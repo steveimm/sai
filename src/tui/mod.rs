@@ -6,6 +6,7 @@ mod complete;
 mod composer;
 mod dialog;
 mod diff;
+mod draft;
 mod highlight;
 mod markdown;
 mod row;
