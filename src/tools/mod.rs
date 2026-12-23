@@ -79,7 +79,11 @@ pub fn definitions(agent: &Agent) -> Vec<Value> {
     ];
     // Nesting is one level, and a background task could wake a subagent after it has answered.
     if agent.parent.is_none() {
-        tools.extend([subagent::definition(), background::process_definition(), background::watch_definition()]);
+        tools.push(subagent::definition());
+        // Print mode ends with its answer and would stop what still runs.
+        if agent.shared.interactive {
+            tools.extend([background::process_definition(), background::watch_definition()]);
+        }
     }
     tools.extend(agent.shared.mcp.definitions());
     tools

@@ -97,6 +97,13 @@ pub fn is_settled(shared: &Shared, asked: Option<&str>, session: &Session) -> bo
     }
 }
 
+/// Says so when the model of a resumed session is gone and another one takes its place.
+pub fn lost_model(session: &Session, model: &Model) -> Option<String> {
+    let (last, _) = session.last_model()?;
+    let name = model.name();
+    (last != name).then(|| format!("The model {last} of this session is not available. Using {name}."))
+}
+
 /// The level last used with this model, or the configured one, as far as the model supports it.
 pub fn default_level(shared: &Shared, state: &State, model: &Model) -> String {
     let wanted = state.thinking.get(&model.name()).or(shared.config.thinking.as_ref());

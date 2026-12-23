@@ -19,6 +19,7 @@ mod update;
 mod web;
 
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
@@ -123,5 +124,8 @@ fn run() -> Result<ExitCode> {
         bail!("--print needs a session ID after --resume.");
     }
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("Cannot start the async runtime")?;
-    runtime.block_on(async { if options.print { print::run(options).await } else { tui::app::run(options).await } })
+    let result = runtime.block_on(async { if options.print { print::run(options).await } else { tui::app::run(options).await } });
+    // Work on a blocking thread, such as a search, cannot be cancelled and must not delay the exit.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    result
 }
