@@ -118,7 +118,7 @@ fn apply(original: &str, edits: &[Edit], path: &str) -> Result<(String, Vec<Diff
     }
     changed += &original[end..];
     if changed == original {
-        bail!("The edit does not change {path}, because it already has new_text.");
+        bail!("The edit does not change {path}. Apart from line endings, which edit keeps, it already has new_text.");
     }
 
     let shown = cut_unchanged(&original[end..]);
