@@ -4,6 +4,7 @@ mod compact;
 mod config;
 mod diff;
 mod exec;
+mod http;
 mod llm;
 mod mcp;
 mod message;
