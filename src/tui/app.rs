@@ -28,10 +28,10 @@ use crate::llm::message::{Part, text_of};
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, format_tokens, new_id, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
-use crate::tui::clipboard::{self, Pasted};
+use crate::tui::clipboard::{self, Copied, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
-use crate::tui::dialog::{Answer, Item, Pager, Question, Reply, item_line};
+use crate::tui::dialog::{Answer, Item, LEAST_ROWS, Pager, Question, Reply, item_line};
 use crate::tui::draft::{Image, Prompt};
 use crate::tui::editor;
 use crate::tui::highlight;
@@ -144,6 +144,8 @@ enum Twice {
 pub struct App {
     pub shared: Arc<Shared>,
     pub agent: Arc<Agent>,
+    /// The model named on the command line, for a session from the list that sai has started with.
+    asked: Option<String>,
     driver: JoinHandle<()>,
     /// Drivers of sessions that were left and are still ending their tasks.
     pub closing: Vec<JoinHandle<()>>,
@@ -208,6 +210,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     }
     app.composer.set(Prompt { text: options.prompt, images: Vec::new() });
     if options.open == Open::Choose {
+        app.asked = options.model;
         app.open_sessions(false);
     } else {
         app.submit();
@@ -316,6 +319,7 @@ impl App {
     fn new(shared: Arc<Shared>, session: Session, done: UnboundedSender<Done>) -> Self {
         let Started { agent, settled, driver, .. } = start_agent(&shared, session, false);
         let mut app = Self {
+            asked: None,
             driver,
             closing: Vec::new(),
             settled,
@@ -492,6 +496,10 @@ impl App {
         self.agent.close();
         self.settled.cancel();
         self.shells.drain(..).for_each(|shell| shell.cancel.cancel());
+        if self.asked.is_some() {
+            // The session behind the list has already used it up.
+            *self.shared.asked.lock().unwrap() = self.asked.take();
+        }
         let Started { agent, settled, driver, warning } = start_agent(&self.shared, session, self.is_listed);
         self.agent = agent;
         self.settled = settled;
@@ -586,13 +594,15 @@ impl App {
 
     fn copy(&mut self, text: &str) {
         match clipboard::copy(text) {
-            Ok(sequence) => {
+            Ok(copied) => {
                 let count = plural(text.chars().count(), "character", "characters");
-                self.notify(match sequence {
-                    Some(_) => format!("Asked the terminal to copy {count}. Some ignore this."),
-                    None => format!("Copied {count}."),
-                });
-                self.requests.extend(sequence.map(Request::Write));
+                match copied {
+                    Copied::ByTool => self.notify(format!("Copied {count}.")),
+                    Copied::ByTerminal(sequence) => {
+                        self.notify(format!("Asked the terminal to copy {count}. Some terminals ignore this."));
+                        self.requests.extend(sequence.map(Request::Write));
+                    }
+                }
             }
             Err(error) => self.notify(error),
         }
@@ -1086,6 +1096,8 @@ impl App {
     // Sending.
 
     fn submit(&mut self) {
+        // A session that is opened after the first list was closed keeps its own model.
+        self.asked = None;
         let draft = self.composer.take();
         self.remember(&draft.text);
         // A space in front of `/` or `!` makes a message of it.
@@ -1289,7 +1301,7 @@ impl App {
                 area
             }
             (None, true) => {
-                let area = take(self.dialog_height(width).min(most).into());
+                let area = take(self.dialog_height(width).min(most.max(LEAST_ROWS)).into());
                 self.draw_dialog(frame, area);
                 area
             }

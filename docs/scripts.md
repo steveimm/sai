@@ -16,7 +16,7 @@ sai update                 # install the latest version
 | `-c`, `--continue` | Continue the latest session of this folder. |
 | `-r`, `--resume [session]` | Choose a session to continue, or continue the one with this ID or name. |
 | `-m`, `--model <name>` | Use this model, as `provider/model` or only its ID or name. |
-| `-p`, `--print <prompt>` | Print the answer and exit, without the interface. |
+| `-p`, `--print` | Print the answer and exit, without the interface. |
 | `--permissions <mode>` | Use this mode for one run: `yolo`, `manual` or `auto`. |
 | `-h`, `--help` | Show the options. |
 | `-V`, `--version` | Show the version. |
@@ -30,6 +30,7 @@ sai -c -p "And now the tests." < /dev/null
 ```
 
 - The final answer goes to standard output when the run is done. Warnings and errors go to standard error. Tool calls are not shown.
+- Put `--` before a prompt that starts with `-`, such as `sai -p -- "- fix the list"`.
 - Standard input is added to the prompt and read to its end. In a script without input, add `< /dev/null`.
 - The exit code is 0 when the model has answered. It is 1 after an error or when the answer was cut by the output limit, and 130 after **ctrl+c**.
 - The run is saved as a session, so `-c` continues it, also in the interface.
