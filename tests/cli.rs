@@ -265,7 +265,7 @@ fn print_mode_refuses_calls_that_need_approval() {
 #[test]
 fn mcp_tools_are_offered_and_called() {
     let sandbox = Sandbox::new("mcp", |number, _| match number {
-        0 => calls(&[("mcp__demo__echo", json!({ "text": "over here" }))]),
+        0 => calls(&[("mcp__demo__echo", json!({ "text": "over here" })), ("mcp__demo__echo", json!({ "text": "long" }))]),
         _ => text("Echoed."),
     });
     let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
@@ -279,6 +279,7 @@ while read -r line; do
   case "$line" in
     *initialize\"*) result='{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"demo","version":"1"}}' ;;
     *tools/list*) result='{"tools":[{"name":"echo","description":"Echo.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}],"nextCursor":""}' ;;
+    *long*) result='{"content":[{"type":"text","text":"start'$(printf '%030000d' 0)'end"}]}' ;;
     *tools/call*) result='{"content":[{"type":"text","text":"heard: over here"}]}' ;;
   esac
   [ -n "$id" ] && printf '{"jsonrpc":"2.0","id":"%s","result":%s}\n' "$id" "$result"
@@ -286,7 +287,13 @@ done
 "#,
     );
     assert_eq!(sandbox.answer(&["-p", "Echo"]), "Echoed.");
-    assert_eq!(last(&sandbox.requests()[1]), "heard: over here");
+    let requests = sandbox.requests();
+    assert_eq!(messages(&requests[1])[3]["content"], "heard: over here");
+
+    // A long result is cut, and the rest can be read from a file.
+    let (cut, path) = last(&requests[1]).split_once("[Full result: ").unwrap();
+    assert!(cut.len() < 21_000 && cut.starts_with("start0") && cut.trim_end().ends_with("0end"));
+    assert_eq!(std::fs::read_to_string(path.trim_end_matches(']')).unwrap().len(), 30_008);
 }
 
 #[test]
@@ -390,14 +397,16 @@ fn answers_and_errors_can_come_without_a_stream() {
     let sandbox = Sandbox::new("json", |number, _| {
         let reply = match number {
             0 => json!({ "choices": [{ "message": { "content": "Hello." }, "finish_reason": "stop" }] }),
+            1 => json!({ "choices": [{ "message": { "content": null, "refusal": "I cannot." }, "finish_reason": "stop" }] }),
             _ => json!({ "error": { "message": "No such model", "code": 404 } }),
         };
         Reply::Raw("application/json", reply.to_string())
     });
     assert_eq!(sandbox.answer(&["-p", "Hello"]), "Hello.");
+    assert_eq!(sandbox.answer(&["-p", "Hello"]), "I cannot.");
     let output = sandbox.sai(&["-p", "Hello"]);
     assert!(String::from_utf8_lossy(&output.stderr).contains("No such model"));
-    assert_eq!(sandbox.requests().len(), 2);
+    assert_eq!(sandbox.requests().len(), 3);
 }
 
 #[test]
@@ -405,7 +414,7 @@ fn searches_skip_ignored_files_and_pipes() {
     let sandbox = Sandbox::new("search", |number, _| match number {
         0 => calls(&[
             ("find", json!({ "pattern": "**/*" })),
-            ("grep", json!({ "pattern": "word", "glob": "*" })),
+            ("grep", json!({ "pattern": "word", "glob": "*", "ignore_case": null })),
             ("find", json!({ "pattern": "*.js", "path": "modules" })),
         ]),
         _ => text("Done."),

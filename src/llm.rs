@@ -271,7 +271,8 @@ impl Incoming {
         if let Some(details) = delta["reasoning_details"].as_array() {
             merge_details(&mut self.message.reasoning_details, details);
         }
-        if let Some(text) = delta["content"].as_str().filter(|text| !text.is_empty()) {
+        let texts = ["content", "refusal"].map(|field| delta[field].as_str().unwrap_or_default());
+        if let Some(text) = texts.into_iter().find(|text| !text.is_empty()) {
             self.message.text.push_str(text);
             on(Delta::Text(text));
         }

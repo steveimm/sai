@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Change, Context, Output, regular_file, tool};
+use super::{Change, regular_file, tool};
 use crate::diff::diff;
 use crate::text::resolve;
 
@@ -63,20 +63,13 @@ fn repair(mut args: Value) -> Value {
     args
 }
 
-pub(super) fn plan(args: Value, cwd: &Path) -> Result<Change> {
+pub fn plan(args: Value, cwd: &Path) -> Result<Change> {
     let args: Args = super::parse("edit", repair(args))?;
     let path = resolve(&args.path, cwd);
     regular_file(&path, &args.path)?;
     let original = fs::read_to_string(&path).with_context(|| format!("Cannot read {}", args.path))?;
     let content = apply(&original, &args.edits, &args.path)?;
     Ok(Change { diff: diff(&original, &content, 3), name: args.path, path, content, is_new: false })
-}
-
-pub fn run(args: Value, context: &Context) -> Result<Output> {
-    let _lock = context.agent.shared.files.lock().unwrap();
-    let change = plan(args, &context.cwd)?;
-    fs::write(&change.path, &change.content).with_context(|| format!("Cannot write {}", change.name))?;
-    Ok(Output { diff: change.diff, ..Output::text(format!("Edited {}.", change.name)) })
 }
 
 /// Replaces the matched ranges and leaves every other byte of the file as it is.

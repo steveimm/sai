@@ -7,7 +7,7 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Context, MAX_BYTES, MAX_LINES, Output, lenient, regular_file, tool};
+use super::{MAX_BYTES, MAX_LINES, Output, lenient, regular_file, tool};
 use crate::message::Part;
 use crate::text::resolve;
 
@@ -50,9 +50,9 @@ pub fn image_mime(data: &[u8]) -> Option<&'static str> {
     }
 }
 
-pub fn run(args: Value, context: &Context) -> Result<Output> {
+pub fn run(args: Value, cwd: &Path) -> Result<Output> {
     let args: Args = super::parse("read", args)?;
-    let path = resolve(&args.path, &context.cwd);
+    let path = resolve(&args.path, cwd);
     if path.is_dir() {
         return list(&path);
     }

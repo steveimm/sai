@@ -21,11 +21,14 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::Agent;
 use crate::diff::DiffLine;
 use crate::message::Part;
-use crate::text::{head_str, tokens};
+use crate::session::create_private_dir;
+use crate::text::{head_str, middle_cut, new_id, plural, tokens};
 
 pub const INTERRUPTED: &str = "The user interrupted this call.";
 pub const MAX_LINES: usize = 2000;
 pub const MAX_BYTES: usize = 50 * 1024;
+/// Results of MCP tools, which can have any size.
+const MAX_RESULT: usize = 20_000;
 
 #[derive(Debug, Default)]
 pub struct Output {
@@ -107,7 +110,7 @@ pub fn is_read_only(name: &str) -> bool {
 pub fn needs_approval(name: &str, arguments: &Map<String, Value>) -> bool {
     let action = arguments.get("action").and_then(Value::as_str).unwrap_or_default();
     match name {
-        "read" | "grep" | "find" | "web_search" | "subagent" => false,
+        "read" | "grep" | "find" | "subagent" => false,
         "bg_process" => action == "start",
         "bg_watch" => action == "create" && arguments.contains_key("command"),
         _ => true,
@@ -125,15 +128,27 @@ struct Change {
     diff: Vec<DiffLine>,
 }
 
-/// What a file change would do, for the question to the user. Empty for other tools and for calls that will fail.
-pub fn preview(name: &str, args: Value, cwd: &Path) -> Vec<DiffLine> {
-    match name {
-        "edit" => edit::plan(args, cwd),
-        "write" => write::plan(args, cwd),
-        _ => return Vec::new(),
+impl Change {
+    fn apply(self) -> Result<Output> {
+        let Self { name, path, content, is_new, diff } = self;
+        if let Some(parent) = path.parent().filter(|_| is_new) {
+            fs::create_dir_all(parent).with_context(|| format!("Cannot create the folder of {name}"))?;
+        }
+        fs::write(&path, &content).with_context(|| format!("Cannot write {name}"))?;
+        let lines = plural(content.lines().count(), "line", "lines");
+        let text = if is_new { format!("Created {name} ({lines}).") } else { format!("Changed {name}. It has {lines} now.") };
+        Ok(Output { diff, ..Output::text(text) })
     }
-    .map(|change| change.diff)
-    .unwrap_or_default()
+}
+
+/// What a file change would do, for the question to the user. Empty for other tools and for calls that will fail.
+pub async fn preview(name: &str, args: Value, cwd: PathBuf, cancel: &CancellationToken) -> Vec<DiffLine> {
+    let plan = match name {
+        "edit" => edit::plan,
+        "write" => write::plan,
+        _ => return Vec::new(),
+    };
+    blocking(cancel, move |_| plan(args, &cwd)).await.map(|change| change.diff).unwrap_or_default()
 }
 
 /// Rough size of all tool definitions in tokens.
@@ -144,20 +159,58 @@ pub fn estimate(agent: &Agent) -> u64 {
 pub use bash::shell;
 
 pub async fn run(name: &str, args: Value, context: &Context) -> Result<Output> {
+    let (cwd, shared) = (context.cwd.clone(), context.agent.shared.clone());
     match name {
-        "read" => read::run(args, context),
+        "read" => blocking(&context.cancel, move |_| read::run(args, &cwd)).await,
         "grep" => search::grep(args, context).await,
         "find" => search::find(args, context).await,
         "bash" => bash::run(args, context).await,
-        "edit" => edit::run(args, context),
-        "write" => write::run(args, context),
+        "edit" | "write" => {
+            let plan = if name == "edit" { edit::plan } else { write::plan };
+            let change = move |_| {
+                let _lock = shared.files.blocking_lock();
+                plan(args, &cwd)?.apply()
+            };
+            blocking(&context.cancel, change).await
+        }
         "web_search" => context.agent.shared.web.search(args, &context.cancel).await,
         "web_fetch" => context.agent.shared.web.fetch(args, &context.cancel).await,
         "subagent" => subagent::run(args, context),
         "bg_process" => background::process(args, context).await,
         "bg_watch" => background::watch(args, context),
-        _ => context.agent.shared.mcp.call(name, args, &context.cancel).await,
+        _ => {
+            let mut output = shared.mcp.call(name, args, &context.cancel).await?;
+            let folder = context.agent.session().folder();
+            for part in &mut output.content {
+                if let Part::Text { text } = part {
+                    *text = shorten(text, &folder);
+                }
+            }
+            Ok(output)
+        }
     }
+}
+
+/// Runs work with files outside the async runtime, because a slow disk would stop everything else.
+/// When it is interrupted, nobody waits for it any longer.
+async fn blocking<T: Send + 'static>(
+    cancel: &CancellationToken,
+    work: impl FnOnce(CancellationToken) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let token = cancel.clone();
+    let work = tokio::task::spawn_blocking(move || work(token));
+    cancel.run_until_cancelled(work).await.context(INTERRUPTED)??
+}
+
+/// Cuts a long text in the middle and keeps all of it in a file, so that the model can read the rest.
+fn shorten(text: &str, folder: &Path) -> String {
+    if text.len() <= MAX_RESULT {
+        return text.into();
+    }
+    let path = folder.join(format!("result-{}.txt", new_id()));
+    let saved = create_private_dir(folder).and_then(|()| fs::write(&path, text));
+    let place = if saved.is_ok() { format!("\n\n[Full result: {}]", path.display()) } else { String::new() };
+    middle_cut(text, MAX_RESULT) + &place
 }
 
 /// A function definition in the Chat Completions format.
@@ -172,8 +225,12 @@ pub fn tool(name: &str, description: &str, properties: Value, required: &[&str])
     })
 }
 
-pub fn parse<T: DeserializeOwned>(name: &str, args: Value) -> Result<T> {
+pub fn parse<T: DeserializeOwned>(name: &str, mut args: Value) -> Result<T> {
     let received = args.to_string();
+    // Many models send null for what they leave out.
+    if let Some(args) = args.as_object_mut() {
+        args.retain(|_, value| !value.is_null());
+    }
     match serde_json::from_value(args) {
         Ok(parsed) => Ok(parsed),
         Err(error) => bail!("Invalid arguments for {name}: {error}. Received: {}", head_str(&received, 500)),

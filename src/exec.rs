@@ -75,7 +75,7 @@ pub async fn run(
         .arg("-c")
         .arg(command)
         .current_dir(cwd)
-        .envs([("PAGER", "cat"), ("GIT_PAGER", "cat"), ("TERM", "dumb"), ("GIT_TERMINAL_PROMPT", "0")])
+        .envs([("PAGER", "cat"), ("GIT_PAGER", "cat"), ("TERM", "dumb"), ("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true")])
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
         .stderr(writer);

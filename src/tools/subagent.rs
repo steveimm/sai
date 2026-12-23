@@ -18,7 +18,8 @@ pub fn definition() -> Value {
          - list: shows your subagents and their status.\n\
          - stop: needs id.\n\
          The subagent does not know this conversation, so the task must contain the goal, the relevant files, and all constraints. \
-         You can finish your reply while it runs. Do not poll or wait for it. Up to 4 run at once and others wait their turn.",
+         You can finish your reply while it runs. Do not poll or wait for it. Up to 4 run at once and others wait their turn. \
+         They share the working directory, so never let two of them change the same files.",
         json!({
             "action": { "type": "string", "enum": ["start", "list", "stop"] },
             "title": { "type": "string", "description": "For start: 3 to 5 words, shown to the user." },

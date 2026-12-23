@@ -6,9 +6,8 @@ use ignore::overrides::OverrideBuilder;
 use regex::RegexBuilder;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio_util::sync::CancellationToken;
 
-use super::{Context, MAX_BYTES, Output, head_lines, lenient, regular_file, tool};
+use super::{Context, MAX_BYTES, Output, blocking, head_lines, lenient, regular_file, tool};
 use crate::text::{head_str, resolve};
 
 const MAX_MATCHES: usize = 100;
@@ -90,12 +89,6 @@ fn walk(root: &Path, glob: Option<&str>) -> Result<impl Iterator<Item = PathBuf>
 fn relative(path: &Path, root: &Path) -> String {
     let shown = path.strip_prefix(root).ok().filter(|rest| !rest.as_os_str().is_empty()).unwrap_or(path);
     shown.display().to_string()
-}
-
-/// Runs a search outside the async runtime, which also keeps it cancellable.
-async fn blocking(cancel: &CancellationToken, search: impl FnOnce(CancellationToken) -> Result<Output> + Send + 'static) -> Result<Output> {
-    let cancel = cancel.clone();
-    tokio::task::spawn_blocking(move || search(cancel)).await?
 }
 
 pub async fn grep(args: Value, context: &Context) -> Result<Output> {
