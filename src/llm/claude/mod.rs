@@ -30,6 +30,8 @@ const REST: Duration = Duration::from_secs(5 * 60);
 const LONG_REST: Duration = Duration::from_secs(60 * 60);
 /// How long it can take until an answer with calls is in the session. Any other answer is there when it arrives.
 const WRITE_TIME: Duration = Duration::from_millis(300);
+/// How long the end of a process waits for its cost. Claude Code first asks its server for the limits of the plan.
+const COST_TIMEOUT: Duration = Duration::from_secs(2);
 /// How many answers it goes back to find one that Claude Code still has.
 const MAX_PLACES: usize = 3;
 const WINDOW: u64 = 1_000_000;
@@ -69,6 +71,8 @@ struct State {
     latest: Option<Place>,
     /// How many earlier thoughts were not accepted in the last request.
     dropped: usize,
+    /// The cost of ended processes in dollars that no request has counted yet.
+    uncounted: f64,
 }
 
 struct Running {
@@ -91,16 +95,18 @@ struct Running {
 }
 
 impl Worker {
-    /// Ends the process. The next request starts another one.
-    pub async fn stop(&self) {
-        self.state.lock().await.stop().await;
+    /// Ends the process. Returns the cost in dollars that no request has counted yet.
+    pub async fn stop(&self) -> f64 {
+        let mut state = self.state.lock().await;
+        state.finish().await;
+        std::mem::take(&mut state.uncounted)
     }
 
     /// Ends a process that has asked the model again by itself, when nobody waits for the answer.
     pub async fn stop_alone(&self) {
         let mut state = self.state.lock().await;
         if state.running.as_ref().is_some_and(Running::is_alone) {
-            state.stop().await;
+            state.finish().await;
         }
     }
 
@@ -109,7 +115,7 @@ impl Worker {
         tokio::spawn(async move {
             tokio::time::sleep(limit).await;
             if let Some(worker) = worker.upgrade().filter(|worker| worker.requests.load(Ordering::Relaxed) == before) {
-                worker.stop().await;
+                worker.state.lock().await.finish().await;
             }
         });
     }
@@ -125,12 +131,12 @@ impl State {
         drop(running);
     }
 
-    /// The same, but first adds the cost of an answer with calls, which otherwise comes with the next request.
-    async fn finish(&mut self, reply: &mut Reply, on: &mut impl FnMut(Delta)) {
+    /// The same, but first asks for the cost of an answer with calls, which otherwise comes with the next request.
+    async fn finish(&mut self) {
         if let Some(running) = self.running.as_mut().filter(|running| running.called.is_some())
-            && let Ok(usage) = running.process.usage().await
+            && let Ok(usage) = within(COST_TIMEOUT, running.process.usage()).await
         {
-            running.add_cost(&usage["session"]["total_cost_usd"], reply, on);
+            self.uncounted += running.new_cost(&usage["session"]["total_cost_usd"]);
         }
         self.stop().await;
     }
@@ -200,6 +206,7 @@ pub(super) async fn stream(request: &Request<'_>, cancel: &CancellationToken, on
         // This ends the response too.
         state.stop().await;
     }
+    reply.add_cost(std::mem::take(&mut state.uncounted), on);
     drop(state);
     match answered {
         None => {
@@ -224,7 +231,7 @@ async fn answer(request: &Request<'_>, state: &mut State, reply: &mut Reply, on:
         None => false,
     };
     if !can_continue {
-        state.finish(reply, on).await;
+        state.finish().await;
     }
     let latest = state.latest.take();
     let running = match &mut state.running {
@@ -247,15 +254,15 @@ async fn answer(request: &Request<'_>, state: &mut State, reply: &mut Reply, on:
         system: conversation.system_hash,
         tools: if tools == conversation.tools { Vec::new() } else { tools.to_vec() },
     };
-    let calls = &reply.message.tool_calls;
-    running.called = (!calls.is_empty()).then(Instant::now);
-    running.accepted = calls.iter().filter(|call| call.refusal.is_none()).map(|call| call.id.clone()).collect();
+    let has_calls = !reply.message.tool_calls.is_empty();
+    running.called = has_calls.then(Instant::now);
+    running.accepted = reply.accepted();
     running.tip = Some(place.clone());
-    if calls.is_empty() {
+    if !has_calls {
         state.latest = Some(place.clone());
     }
     if is_cut || request.worker.is_none() || place.message.is_empty() {
-        state.finish(reply, on).await;
+        state.finish().await;
     }
     if !place.message.is_empty() {
         reply.message.place = Some(Box::new(place));
@@ -337,12 +344,10 @@ impl Running {
         !self.process.has_gone_on().await.unwrap_or(true)
     }
 
-    /// Adds what the session has cost since the last time. Of an answer with calls, that comes with the next request.
-    fn add_cost(&mut self, total: &Value, reply: &mut Reply, on: &mut impl FnMut(Delta)) {
-        let Some(total) = total.as_f64() else { return };
-        reply.total.cost += (total - self.cost.unwrap_or(total)).max(0.0);
-        self.cost = Some(total);
-        on(Delta::Usage(reply.total));
+    /// What the session has cost since the last time. Of an answer with calls, that comes with the next request.
+    fn new_cost(&mut self, total: &Value) -> f64 {
+        let Some(total) = total.as_f64() else { return 0.0 };
+        (total - self.cost.replace(total).unwrap_or(total)).max(0.0)
     }
 
     async fn go_on(&mut self, request: &Request<'_>, conversation: &Conversation<'_>) -> Result<()> {
@@ -408,9 +413,14 @@ impl Running {
         Ok(())
     }
 
-    /// Waits until Claude Code makes the first call or says that it makes none.
+    /// Waits until Claude Code makes the first call or says that it makes none. The answers to refused calls came before.
     async fn hear_of_calls(&mut self, reply: &mut Reply) -> Result<()> {
-        let is_result = |event: &Value| event["type"] == "user" && event["message"]["content"][0]["type"] == "tool_result";
+        let accepted = reply.accepted();
+        if accepted.is_empty() {
+            return Ok(());
+        }
+        let is_accepted = |id: &Value| accepted.iter().any(|accepted| id == accepted);
+        let is_result = |event: &Value| event["type"] == "user" && is_accepted(&event["message"]["content"][0]["tool_use_id"]);
         let is_call = |event: &Value| event["request"]["message"]["method"] == "tools/call";
         let is_sign = |event: &Value| is_result(event) || is_call(event);
         let sign = match self.process.take_early(is_sign) {
@@ -435,11 +445,11 @@ impl Running {
             match event["type"].as_str() {
                 Some("stream_event") => {
                     if reply.take(&event["event"], on) {
+                        // It has read a list of tools that came with the beginning of the answer long before the end.
+                        reply.refuse(&self.process.tools);
                         if reply.is_blocked() {
                             self.hear_of_calls(reply).await.map_err(again)?;
                         }
-                        // It has read a list of tools that came with the beginning of the answer long before the end.
-                        reply.refuse(&self.process.tools);
                         return Ok(());
                     }
                     if event["event"]["type"] == "message_start" {
@@ -449,11 +459,11 @@ impl Running {
                 Some("assistant") => reply.keep(&event),
                 Some("control_response") if event["response"]["request_id"] == USAGE => {
                     let usage = &event["response"]["response"];
-                    self.add_cost(&usage["session"]["total_cost_usd"], reply, on);
+                    reply.add_cost(self.new_cost(&usage["session"]["total_cost_usd"]), on);
                     on(Delta::Limits(Limit::read(usage)));
                 }
                 Some("result") => {
-                    self.add_cost(&event["total_cost_usd"], reply, on);
+                    reply.add_cost(self.new_cost(&event["total_cost_usd"]), on);
                     return reply.end(&event);
                 }
                 Some("rate_limit_event") if event["rate_limit_info"]["isUsingOverage"] == true && !self.has_warned => {

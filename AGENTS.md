@@ -135,8 +135,9 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - A process ends with SIGTERM and in the background, as soon as its `Process` is dropped.
   When it is killed, it leaves files and a socket behind.
 - The cost and the limits of the plan come from `get_usage`, which asks no model. sai asks for them with every request.
-  The cost counts over all processes of a session, so sai adds what is new, see `Running::add_cost`.
-  That of an answer with calls comes with the next request, or when its session ends, see `State::finish`.
+  The cost counts over all processes of a session, so sai adds what is new, see `Running::new_cost`.
+  That of an answer with calls comes with the next request, or when its process ends, see `State::finish`.
+  When the agent ends before another request, it is an entry without tokens in the session file, see `Agent::stop_claude`.
 - sai runs the `claude` that is installed, and never reads or sends its credentials.
   Variables that start with `ANTHROPIC_` are removed. With the address of another service, that would get the login of the user.
   Those of Bedrock, Vertex and similar services stay, because some users have them in place of an account, see `SERVICES`.

@@ -93,7 +93,8 @@ fn by_model(session: &Session) -> Vec<(String, usize, Usage)> {
             models.len() - 1
         });
         let (_, requests, sum) = &mut models[index];
-        *requests += 1;
+        // An entry with only a cost belongs to a request that is already counted.
+        *requests += usize::from(usage.total() > 0 || usage.cost == 0.0);
         *sum += usage;
     }
     models.sort_by_key(|(.., usage)| Reverse(usage.total()));

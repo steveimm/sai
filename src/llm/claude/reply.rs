@@ -123,11 +123,23 @@ impl Reply {
         self.stop == "refusal"
     }
 
-    /// Takes the result that Claude Code gives itself in place of all calls.
+    /// The IDs of the calls that Claude Code did not refuse.
+    pub fn accepted(&self) -> Vec<String> {
+        self.message.tool_calls.iter().filter(|call| call.refusal.is_none()).map(|call| call.id.clone()).collect()
+    }
+
+    /// Takes the result that Claude Code gives itself in place of all calls that it did not refuse before.
     pub fn refuse_all(&mut self, result: &Value) {
         let text = result["content"].as_str().or(result["content"][0]["text"].as_str());
         let text = text.unwrap_or("Claude Code did not make this call.");
-        self.message.tool_calls.iter_mut().for_each(|call| call.refusal = Some(text.into()));
+        for call in &mut self.message.tool_calls {
+            call.refusal.get_or_insert_with(|| text.into());
+        }
+    }
+
+    pub fn add_cost(&mut self, dollars: f64, on: &mut impl FnMut(Delta)) {
+        self.total.cost += dollars;
+        on(Delta::Usage(self.total));
     }
 
     fn lengths(&self) -> (usize, usize, usize) {

@@ -61,6 +61,7 @@ pub enum Entry {
         level: String,
     },
     /// What one request used. Failed requests and those outside the conversation, such as for a summary, count too.
+    /// Claude Code can say later what a request has cost. When no other one follows, that is an entry without tokens.
     Usage {
         model: String,
         #[serde(flatten)]

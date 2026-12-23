@@ -31,19 +31,24 @@ message() {
   say '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":'"$1"'}}'
   say '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":'"$2"'}}'
   say '{"type":"assistant","session_id":"session-'$$'","uuid":"answer-'$$-$count'"}'
+  [ -z "$4" ] || say "$4"
   say '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"'$3'"},"usage":{"output_tokens":3}}}'
   say '{"type":"stream_event","event":{"type":"message_stop"}}'
-  [ $3 = tool_use ] || say '{"type":"result","total_cost_usd":'$(total)'}'
+  [ $3 = tool_use ] || [ -n "$4" ] || say '{"type":"result","total_cost_usd":'$(total)'}'
 }
 hear() { read -r line && say "$line" >> "$log"; }
-# Claude Code answers a call of a tool that it does not have itself, and goes on.
+# Claude Code answers a call of a tool that it does not have itself, before the end of the message, and goes on.
 refuse() {
-  message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__'$1'"}' '{"type":"input_json_delta","partial_json":"{}"}' tool_use
-  error='<tool_use_error>Error: No such tool available: mcp__sai__'$1'</tool_use_error>'
-  say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-'$$'","content":"'"$error"'"}]}}'
+  error='<tool_use_error>Error: No such tool available: mcp__sai__gone</tool_use_error>'
+  result='{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-'$$'","content":"'"$error"'"}]}}'
+  message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__gone"}' '{"type":"input_json_delta","partial_json":"{}"}' $1 "$result"
   message '{"type":"text"}' '{"type":"text_delta","text":"Yes."}' end_turn
 }
 request() { say '{"type":"control_request","request_id":"'$1'","request":{"subtype":"mcp_message","message":{"id":7,"method":'"$2"'}}}'; }
+call() {
+  message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__'$1'"}' '{"type":"input_json_delta","partial_json":"'"$2"'"}' tool_use
+  request call '"tools/call","params":{"name":"'$1'","_meta":{"claudecode/toolUseId":"call-'$$'"}}'
+}
 while hear; do
   id=${line#*'"request_id":"'}
   case "$line" in
@@ -62,12 +67,13 @@ while hear; do
       # sai adds it when the message begins, so it can be called at its end.
       hear; request list '"tools/list"'; hear
       request call '"tools/call","params":{"name":"tool_search","_meta":{"claudecode/toolUseId":"call-'$$'"}}' ;;
-    *'Use a wrong tool'*) refuse gone ;;
+    *'Use a wrong tool'*) refuse tool_use ;;
+    *'Use a blocked tool'*) refuse refusal ;;
+    *'Take your time'*) call bash '{\"command\":\"touch started; sleep 30\"}' ;;
     *'"mcp_response"'*) message '{"type":"text"}' '{"type":"text_delta","text":"It says walrus."}' end_turn ;;
     *'"type":"user"'*'Read a.txt'* | *'Read a.txt'*'"type":"user"'*)
       case "$line" in *'fill the window'*) tokens=990000 ;; esac
-      message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__read"}' '{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\"}"}' tool_use
-      request call '"tools/call","params":{"name":"read","arguments":{"path":"a.txt"},"_meta":{"claudecode/toolUseId":"call-'$$'"}}' ;;
+      call read '{\"path\":\"a.txt\"}' ;;
     *'"type":"user"'*) message '{"type":"text"}' '{"type":"text_delta","text":"Yes."}' end_turn ;;
   esac
 done
@@ -88,6 +94,16 @@ fn command(sandbox: &Sandbox, args: &[&str]) -> Command {
     let mut command = sandbox.command(args);
     command.env("PATH", format!("{}:{}", sandbox.path("bin").display(), std::env::var("PATH").unwrap()));
     command
+}
+
+/// Runs a prompt and ends sai as soon as something has happened.
+fn end_when(sandbox: &Sandbox, prompt: &str, has_happened: impl Fn() -> bool) {
+    let mut child = command(sandbox, &["-p", prompt]).stderr(Stdio::null()).spawn().unwrap();
+    while !has_happened() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
+    child.wait().unwrap();
 }
 
 #[test]
@@ -220,6 +236,9 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     assert_eq!(conversation(&starts.last().unwrap().1), ["user?: Use a wrong tool"]);
     let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
     assert!(session.contains(r#"[{"type":"text","text":"There is no tool named gone."}]"#), "{session}");
+    // The same when a safety check has stopped the answer after the call.
+    let (answer, error, _) = run(&["-c", "-p", "Use a blocked tool"]);
+    assert_eq!((answer.as_str(), error.as_str()), ("Yes.\n", ""));
     assert!(sandbox.requests().is_empty());
 }
 
@@ -234,15 +253,22 @@ fn the_cost_of_a_call_is_counted_when_its_session_ends_with_compaction() {
 }
 
 #[test]
+fn the_cost_of_a_call_is_counted_when_sai_ends_during_it() {
+    let sandbox = sandbox("claude-quit");
+    end_when(&sandbox, "Take your time", || sandbox.path("work/started").exists());
+    assert_eq!(sandbox.costs(), [0.0, 1.0]);
+
+    // The next process of the session starts with this cost, which counts only once.
+    assert!(command(&sandbox, &["-c", "-p", "Sure?"]).output().unwrap().status.success());
+    assert_eq!(sandbox.costs(), [0.0, 1.0, 1.0]);
+}
+
+#[test]
 fn claude_code_is_not_killed_while_it_starts() {
     let sandbox = sandbox("claude-start");
     sandbox.write("home/slow", "");
-    let mut child = command(&sandbox, &["-p", "Hello"]).stderr(Stdio::null()).spawn().unwrap();
-    while !std::fs::read_to_string(sandbox.path("home/claude-0.log")).is_ok_and(|log| log.contains("initialize")) {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
-    child.wait().unwrap();
+    let log = sandbox.path("home/claude-0.log");
+    end_when(&sandbox, "Hello", || std::fs::read_to_string(&log).is_ok_and(|log| log.contains("initialize")));
     let has_ended = (0..300).any(|_| {
         std::thread::sleep(Duration::from_millis(10));
         sandbox.path("home/ended").exists()
