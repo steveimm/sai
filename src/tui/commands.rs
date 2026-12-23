@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Command as Process;
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -23,7 +22,6 @@ use crate::tui::app::{App, Focus, PIN_WIDTH, Request, View, to_prompt};
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::complete::{Command, unquote};
 use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, title};
-use crate::tui::draft::Prompt;
 use crate::tui::history;
 use crate::tui::theme::{ALT, ANSWER_KEYS, bold, dim, hint, hints};
 use crate::tui::transcript::{Transcript, prompt_text, status_icon};
@@ -926,36 +924,6 @@ impl App {
             }
         }
     }
-
-    /// Opens the draft in the user's editor.
-    pub fn edit_draft(&mut self) -> Result<()> {
-        let editor = ["VISUAL", "EDITOR"].iter().find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()));
-        let editor = editor.unwrap_or_else(|| "vi".into());
-        let prompt = self.composer.input();
-        let text = edit(&editor, &prompt.text)?.trim_end().to_string();
-        self.composer.set(Prompt { text, images: prompt.images });
-        self.focus = Focus::Input;
-        Ok(())
-    }
-}
-
-/// Lets a program change a text in a private temporary file.
-fn edit(editor: &str, text: &str) -> Result<String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let path = std::env::temp_dir().join(format!("sai-{}.md", crate::text::new_id()));
-    let mut file =
-        std::fs::File::options().write(true).create_new(true).mode(0o600).open(&path).context("Cannot create a temporary file")?;
-    file.write_all(text.as_bytes())?;
-    drop(file);
-    // The variable can contain arguments, as in `code --wait`.
-    let status = Process::new("sh").args(["-c", &format!("{editor} \"$1\""), "sh"]).arg(&path).status();
-    let edited = std::fs::read_to_string(&path);
-    let _ = std::fs::remove_file(&path);
-    if !status.with_context(|| format!("Cannot start {editor}"))?.success() {
-        bail!("{editor} failed, so the input is unchanged.");
-    }
-    edited.context("Cannot read the edited text")
 }
 
 /// Author and text of messages that can be pinned.

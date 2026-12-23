@@ -30,6 +30,7 @@ use crate::tui::commands::{Dialog, Next, is_builtin};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Answer, Item, Question, Reply, item_line};
 use crate::tui::draft::{Image, Prompt};
+use crate::tui::editor;
 use crate::tui::highlight;
 use crate::tui::history;
 use crate::tui::row::{self, truncate};
@@ -187,27 +188,14 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let mut input = EventStream::new();
     let mut hangup = signal(SignalKind::hangup())?;
     let mut terminate = signal(SignalKind::terminate())?;
+    // While an editor has the terminal and after it was given back, ctrl+c is a signal. It must not end sai before its processes.
+    let _interrupt = signal(SignalKind::interrupt())?;
     let mut drawn: Option<Instant> = None;
     let mut ticked = Instant::now();
     let mut dirty = true;
     while app.exit.is_none() {
         for request in std::mem::take(&mut app.requests) {
-            match request {
-                Request::Write(sequence) => terminal.write(&sequence)?,
-                Request::Title(title) => terminal.set_title(title)?,
-                // The reader thread would take the keys that the other program should get.
-                Request::Edit => {
-                    drop(input);
-                    let edited = terminal.suspended(|| app.edit_draft())?;
-                    edited.unwrap_or_else(|error| app.notify(format!("{error:#}")));
-                    input = EventStream::new();
-                }
-                Request::Suspend => {
-                    drop(input);
-                    terminal.stop()?;
-                    input = EventStream::new();
-                }
-            }
+            input = app.serve(request, &mut terminal, input)?;
         }
         // Counted from the last tick, so that a stream of events cannot hold it back.
         if ticked.elapsed() >= app.idle_time() {
@@ -252,20 +240,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
 
     drop(input);
     drop(terminal);
-    app.remember(&app.composer.input().text);
-    let code = app.exit.unwrap_or_default();
-    if app.agent.session().is_saved() && code != LOST {
-        println!("To resume this session:\nsai --resume {}", app.agent.id);
-    }
-    app.agent.close();
-    app.settled.cancel();
-    app.closing.push(app.driver);
-    let ended = async {
-        futures_util::future::join_all(app.closing).await;
-        app.shared.mcp.close().await;
-    };
-    let _ = tokio::time::timeout(Duration::from_secs(5), ended).await;
-    Ok(ExitCode::from(code))
+    Ok(app.end().await)
 }
 
 struct Started {
@@ -338,6 +313,52 @@ impl App {
             done.send(Done::Servers)
         });
         app
+    }
+
+    /// Does what needs the terminal. The reader thread of `input` would take the keys that another program should get.
+    fn serve(&mut self, request: Request, terminal: &mut Terminal, input: EventStream) -> Result<EventStream> {
+        match request {
+            Request::Write(sequence) => terminal.write(&sequence)?,
+            Request::Title(title) => terminal.set_title(title)?,
+            Request::Edit => {
+                drop(input);
+                let edited = terminal.suspended(|| self.edit_draft())?;
+                edited.unwrap_or_else(|error| self.notify(format!("{error:#}")));
+                return Ok(EventStream::new());
+            }
+            Request::Suspend => {
+                drop(input);
+                terminal.stop()?;
+                return Ok(EventStream::new());
+            }
+        }
+        Ok(input)
+    }
+
+    fn edit_draft(&mut self) -> Result<()> {
+        let prompt = self.composer.input();
+        let text = editor::edit(&prompt.text)?.trim_end().to_string();
+        self.composer.set(Prompt { text, images: prompt.images });
+        self.focus = Focus::Input;
+        Ok(())
+    }
+
+    /// Stops all work once the terminal is free, and returns the exit code.
+    async fn end(mut self) -> ExitCode {
+        self.remember(&self.composer.input().text);
+        let code = self.exit.unwrap_or_default();
+        if self.agent.session().is_saved() && code != LOST {
+            println!("To resume this session:\nsai --resume {}", self.agent.id);
+        }
+        self.agent.close();
+        self.settled.cancel();
+        self.closing.push(self.driver);
+        let ended = async {
+            futures_util::future::join_all(self.closing).await;
+            self.shared.mcp.close().await;
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(5), ended).await;
+        ExitCode::from(code)
     }
 
     /// Asks the servers for their models.
