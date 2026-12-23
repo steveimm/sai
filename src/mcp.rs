@@ -20,7 +20,7 @@ use crate::exec::Group;
 use crate::llm::client;
 use crate::message::{Part, text_of};
 use crate::text::{expand_env, expand_home, head_str, middle_cut};
-use crate::tools::Output;
+use crate::tools::{INTERRUPTED, Output};
 
 const PROTOCOL: &str = "2025-06-18";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -32,7 +32,6 @@ const CANCEL_TIMEOUT: Duration = Duration::from_millis(500);
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(1000);
 const MAX_NAME: usize = 64;
 const MAX_RESULT: usize = 20_000;
-pub const INTERRUPTED: &str = "The user interrupted this call.";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
