@@ -4,16 +4,14 @@ How to give the agent lasting instructions with `AGENTS.md`, and how to write an
 
 ## AGENTS.md
 
-sai puts these files into the system prompt, so the model always knows them.
+sai puts these files into the system prompt.
 It reads `AGENTS.md`, or `CLAUDE.md` where there is none:
 
 1. `~/.sai/AGENTS.md`, your instructions for every project.
 2. The files of every folder from the root of the disk to the working directory. Later files take precedence.
 
-Files in folders below the working directory are not loaded.
-The model is told to read them before it changes files there.
+Files in folders below the working directory are not loaded, but the model reads them before it changes files there.
 A change takes effect in a new session and when you continue one, such as with `sai -c`.
-A session shows at the top which files it has loaded.
 
 Good content is what the model cannot see in the code: commands to build and test, rules, and decisions with their reasons.
 Keep it short, because it is part of every request.
@@ -55,11 +53,8 @@ Skills can be in subfolders of these, up to three folders deep.
 
 ## The skill coding
 
-sai comes with one skill, `coding`, which has rules for code, tests, comments and project setup.
-The model reads it before it writes code, and `/coding` followed by a task makes sure of that.
-sai replaces the file when it changes, so do not edit it.
-To use your own rules, write a skill with the name `coding`, such as `~/.sai/skills/coding/SKILL.md`.
-It is used instead, and with `disable-model-invocation: true` the model gets no such rules at all.
+sai comes with the skill `coding`, which the model reads before it writes code.
+To use your own rules instead, write a skill with this name, such as `~/.sai/skills/coding/SKILL.md`.
 
 ## Use a skill
 

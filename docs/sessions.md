@@ -12,28 +12,24 @@ sai --resume <id>      # a certain one from any folder, the ID is shown when you
 
 The list has the sessions of this folder, and **tab** shows those of all folders.
 `/resume` does the same inside sai, and `/new` starts a new session.
-Every message is saved at once, so a session also continues after a crash.
-Commands that ran in the background may still run then, and the model is told so.
 
 A continued session keeps its folder, model and effort.
 It can be open in only one window at a time.
-Background tasks and subagents end when you leave a session, and `/new`, `/resume` and `/quit` ask first.
+Background tasks and subagents end when you leave a session.
 
 ## Go back and branch
 
 `/tree`, or **esc** twice with an empty input, shows the conversation with all its branches.
-Lines show where it splits, and `●` marks the messages of the current branch.
-Type to filter the messages, and choose one to continue from there:
+Choose a message to continue from there:
 
-- Your own message returns to the input, and the conversation continues before it. Change it and send it again.
-- After anything else, such as an answer, the conversation continues with your next message.
+- Your own message returns to the input, to change it and send it again.
+- After an answer, the conversation continues with your next message.
 
-What came later stays in the session as another branch, and `/tree` brings you back to it.
-To return to its end, choose its last message.
+What came later stays in the session as another branch.
+To return to it, choose its last message.
 The model only sees the current branch.
 
 Files stay as they are, so use git to restore them.
-When commands or tools ran after the chosen message, the model is told to read the files again.
 
 ## Change the folder
 
@@ -43,7 +39,7 @@ From then on, `sai -c` finds the session in the new folder.
 ## Compaction
 
 When the context window is nearly full, sai asks the model for a summary of the older messages and continues with it.
-The recent messages stay as they are, and the whole conversation stays on screen and in the file of the session.
+The recent messages stay as they are.
 `/usage` shows what fills the window, with the largest file of instructions, MCP server and message.
 `/compact` summarizes at any time, and `/compact the API design` tells the model what matters most.
 
