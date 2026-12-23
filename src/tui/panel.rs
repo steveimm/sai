@@ -170,7 +170,7 @@ impl App {
     }
 
     /// Whether keys go to a dialog or a question.
-    fn is_covered(&self) -> bool {
+    pub fn is_covered(&self) -> bool {
         self.dialog.is_some() || !self.questions.is_empty()
     }
 

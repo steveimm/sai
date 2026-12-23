@@ -1303,7 +1303,7 @@ impl App {
     }
 
     fn draw_transcripts(&mut self, frame: &mut Frame, area: Rect) {
-        let movable = self.agent.background.latest_foreground().is_some();
+        let movable = !self.is_covered() && self.agent.background.latest_foreground().is_some();
         self.main().set_movable(movable);
         let is_icon_off = self.started.elapsed().as_millis() / BLINK.as_millis() % 2 == 1;
         let shows_thoughts = self.shared.state.read().unwrap().thoughts;
@@ -1331,7 +1331,7 @@ impl App {
             _ if scrolled => Some("back to the end"),
             _ => (!is_main).then_some("back to the main session"),
         };
-        let has_keys = !is_asked && self.dialog.is_none() && self.focus != Focus::Side;
+        let has_keys = !self.is_covered() && self.focus == Focus::Input;
         let escape = escape.filter(|_| has_keys).map(|action| hint("esc", action).to_vec());
 
         let label = match view.activity() {
@@ -1379,20 +1379,22 @@ impl App {
         }
         let name = if queue.delivery == Delivery::Steer { "steering" } else { "follow-up" };
         let mut lines = waiting_lines(name, &queue.messages);
-        let force = format!("{ALT}+s");
-        let edit = format!("{ALT}+↑");
-        let other = if queue.delivery == Delivery::Steer { "switch to follow-up" } else { "switch to steering" };
-        let mut keys = Vec::new();
-        if is_running && is_empty {
-            keys.push(("tab", other));
+        if !self.is_covered() {
+            let force = format!("{ALT}+s");
+            let edit = format!("{ALT}+↑");
+            let other = if queue.delivery == Delivery::Steer { "switch to follow-up" } else { "switch to steering" };
+            let mut keys = Vec::new();
+            if is_running && is_empty {
+                keys.push(("tab", other));
+            }
+            if is_running {
+                keys.push((force.as_str(), "send now"));
+            }
+            keys.push((edit.as_str(), "edit"));
+            let mut hint = hints(keys);
+            hint.spans.insert(0, Span::raw("  "));
+            lines.push(hint);
         }
-        if is_running {
-            keys.push((force.as_str(), "send now"));
-        }
-        keys.push((edit.as_str(), "edit"));
-        let mut hint = hints(keys);
-        hint.spans.insert(0, Span::raw("  "));
-        lines.push(hint);
         lines.push(Line::default());
         lines
     }
