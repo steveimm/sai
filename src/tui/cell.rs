@@ -48,7 +48,7 @@ pub enum Cell {
         title: Line<'static>,
         details: String,
     },
-    /// What a new session starts with. The first lines stand next to the logo.
+    /// What the main conversation starts with. The first lines stand next to the logo.
     Header(Vec<Line<'static>>),
     Note(String),
     Problem {

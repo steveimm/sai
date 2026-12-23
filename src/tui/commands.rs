@@ -422,13 +422,10 @@ impl App {
         failed.into_iter().for_each(|text| self.warn(text));
     }
 
-    /// Shows what a session starts with, as long as it has no messages.
+    /// Shows the header of the conversation as it is now.
     pub fn show_header(&mut self, files: &[(PathBuf, String)]) {
-        let is_new = !self.agent.session().visible().iter().any(|(_, entry)| matches!(entry, Entry::Message { .. }));
-        if is_new {
-            let header = self.header(files);
-            self.main().set_header(header);
-        }
+        let header = self.header(files);
+        self.main().set_header(header);
     }
 
     /// Finds the skills of the working directory and completes them together with the commands.
@@ -462,7 +459,7 @@ impl App {
         usable.chain(skipped).collect()
     }
 
-    /// What a new session starts with.
+    /// What the conversation starts with.
     fn header(&self, files: &[(PathBuf, String)]) -> Vec<Line<'static>> {
         let cwd = self.agent.cwd();
         let mut facts: Vec<String> = files.iter().map(|(path, _)| display_path(path)).collect();
