@@ -60,7 +60,7 @@ impl Shared {
         let names: Vec<String> = self.models.read().unwrap().iter().map(|model| model.name()).collect();
         let listed = names[..names.len().min(MAX_NAMES)].join(", ");
         match names.len().saturating_sub(MAX_NAMES) {
-            _ if names.is_empty() => format!("There is no model named {name}."),
+            _ if names.is_empty() => format!("The model {name} is not available."),
             0 => format!("There is no model named {name}. Available: {listed}."),
             more => format!("There is no model named {name}. Available: {listed} and {more} more."),
         }
