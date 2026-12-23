@@ -257,18 +257,21 @@ pub async fn find_models(addresses: Vec<String>, api_key: &str, config: &Config)
 async fn models_at(address: &str, provider: &Provider) -> Result<Vec<Model>> {
     let response = ask_models(provider).await?;
     match redirected(address, response.url()) {
-        // A wrong path is no better at the other address.
-        Some(other) if response.status() != StatusCode::NOT_FOUND => bail!("The server redirects to {other}. Use that address."),
-        _ => read_models("", provider, response).await,
+        // find_models takes an address with this status last, because its path can be wrong.
+        Some(other) if response.status() == StatusCode::NOT_FOUND => {
+            bail!("The server redirects to {other}, which lists no models (HTTP 404). Use that address.")
+        }
+        Some(other) => bail!("The server redirects to {other}. Use that address."),
+        None => read_models("", provider, response).await,
     }
 }
 
 /// The address to which a server has redirected the question for its models. An added slash is no other address.
 fn redirected(address: &str, answered: &Url) -> Option<String> {
-    let place = |url: &Url| (url.origin(), url.path().trim_end_matches('/').to_string());
-    let asked = Url::parse(&format!("{address}/models")).ok()?;
-    let other = answered.as_str().trim_end_matches('/').strip_suffix("/models")?;
-    (place(&asked) != place(answered)).then(|| other.into())
+    let place = |url: &Url| url.origin().ascii_serialization() + url.path().trim_end_matches('/');
+    let (asked, answered) = (place(&Url::parse(&format!("{address}/models")).ok()?), place(answered));
+    let other = answered.strip_suffix("/models")?;
+    (asked != answered).then(|| other.into())
 }
 
 #[cfg(test)]
@@ -381,6 +384,7 @@ mod tests {
                 let request = String::from_utf8_lossy(&request[..length]).to_lowercase();
                 let (status, body) = match request.starts_with("get /models ") {
                     false if request.starts_with("get /old/") => ("301 Moved Permanently\r\nlocation: /models", ""),
+                    false if request.starts_with("get /moved/") => ("301 Moved Permanently\r\nlocation: /new/models?from=moved", ""),
                     false if request.starts_with("get /slash/models ") => ("307 Temporary Redirect\r\nlocation: /slash/models/", ""),
                     false if request.starts_with("get /slash/models/ ") => ("200 OK", r#"{ "data": [] }"#),
                     false => ("404 Not Found", ""),
@@ -405,6 +409,9 @@ mod tests {
             let error = ask(&format!("{root}/old/v1"), key, String::new()).await.1.unwrap_err();
             assert_eq!(error.to_string(), format!("The server redirects to {root}. Use that address."));
         }
+        // A server without a list redirects its prompts too.
+        let error = ask(&format!("{root}/moved"), "", String::new()).await.1.unwrap_err();
+        assert_eq!(error.to_string(), format!("The server redirects to {root}/new, which lists no models (HTTP 404). Use that address."));
         assert!(ask(&format!("{root}/slash"), "", String::new()).await.1.is_ok());
         // The key comes from the entry that the model would be added to.
         let provider = |name: &str, more: &str| format!("[providers.{name}]\nbase_url = \"{root}\"\n{more}\n");
