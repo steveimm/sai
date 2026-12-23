@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -77,8 +77,8 @@ struct Server {
     deadline: Instant,
     /// Cancelled when the server is no longer needed.
     stopped: CancellationToken,
-    /// Whether the user knows of its problems.
-    reported: AtomicBool,
+    /// The problems that the user knows of.
+    reported: Mutex<Vec<String>>,
 }
 
 pub struct ServerInfo {
@@ -97,16 +97,17 @@ pub struct Mcp {
 
 impl Mcp {
     /// Reads the `mcp.json` files for a folder. Servers with the same entry keep running, others stop and new ones start.
-    pub fn load(&self, cwd: &Path) {
-        self.replace(files::read(cwd), cwd);
+    /// With `retry`, those that have failed start again too.
+    pub fn load(&self, cwd: &Path, retry: bool) {
+        self.replace(files::read(cwd), cwd, retry);
     }
 
-    fn replace(&self, definitions: Vec<Definition>, cwd: &Path) {
+    fn replace(&self, definitions: Vec<Definition>, cwd: &Path, retry: bool) {
         let mut servers = self.servers.lock().unwrap();
         let mut old = std::mem::take(&mut *servers);
         let mut new = Vec::new();
         for definition in definitions {
-            if let Some(index) = old.iter().position(|server| server.definition == definition) {
+            if let Some(index) = old.iter().position(|server| server.definition == definition && !(retry && server.has_failed())) {
                 servers.push(old.swap_remove(index));
             } else {
                 let server = Arc::new(Server::new(definition, cwd));
@@ -147,9 +148,22 @@ impl Mcp {
 
     /// What the user should know about servers that are not as their files want them. Names each server once.
     pub fn problems(&self) -> Vec<String> {
-        let is_due = |server: &Arc<Server>| server.settled.is_cancelled() || server.deadline <= Instant::now();
-        let new = self.list().into_iter().filter(|server| is_due(server) && !server.reported.swap(true, Ordering::Relaxed));
-        new.flat_map(|server| server.problems()).collect()
+        // One that is connected again is asked when the attempt has ended.
+        let is_due = |server: &Arc<Server>| match server.settled.is_cancelled() {
+            true => server.status() != Status::Connecting,
+            false => server.deadline <= Instant::now(),
+        };
+        let new = |server: Arc<Server>| {
+            let problems = server.problems();
+            let last = std::mem::replace(&mut *server.reported.lock().unwrap(), problems.clone());
+            if last == problems { Vec::new() } else { problems }
+        };
+        self.list().into_iter().filter(is_due).flat_map(new).collect()
+    }
+
+    /// Waits until every server has connected or failed.
+    pub async fn settled(&self) {
+        join_all(self.list().iter().map(|server| server.settled.cancelled())).await;
     }
 
     /// Ends all servers.
@@ -206,7 +220,7 @@ impl Server {
             settled: CancellationToken::new(),
             deadline: Instant::now() + FIRST_WAIT,
             stopped: CancellationToken::new(),
-            reported: AtomicBool::new(false),
+            reported: Mutex::default(),
         }
     }
 
@@ -231,6 +245,10 @@ impl Server {
 
     fn tools(&self) -> Vec<Arc<Tool>> {
         self.tools.lock().unwrap().clone()
+    }
+
+    fn has_failed(&self) -> bool {
+        matches!(self.status(), Status::Failed(_))
     }
 
     fn status(&self) -> Status {
@@ -671,15 +689,19 @@ mod tests {
     #[tokio::test]
     async fn only_servers_with_another_entry_are_replaced() {
         let mcp = Mcp::default();
-        mcp.replace(vec![definition("kept", "http://127.0.0.1:1"), definition("changed", "http://127.0.0.1:1")], Path::new("/a"));
+        mcp.replace(vec![definition("kept", "http://127.0.0.1:1"), definition("changed", "http://127.0.0.1:1")], Path::new("/a"), false);
         let before = mcp.list();
-        mcp.replace(vec![definition("changed", "http://127.0.0.1:2"), definition("kept", "http://127.0.0.1:1")], Path::new("/b"));
+        mcp.replace(vec![definition("changed", "http://127.0.0.1:2"), definition("kept", "http://127.0.0.1:1")], Path::new("/b"), false);
         let after = mcp.list();
         mcp.ready(&CancellationToken::new()).await;
 
         assert!(Arc::ptr_eq(&before[0], &after[1]) && !Arc::ptr_eq(&before[1], &after[0]));
         assert!(before[1].stopped.is_cancelled() && !before[0].stopped.is_cancelled());
         assert_eq!((mcp.problems().len(), mcp.problems().len()), (2, 0));
+
+        // Another session gives a failed server another try.
+        mcp.replace(vec![definition("kept", "http://127.0.0.1:1")], Path::new("/b"), true);
+        assert!(!Arc::ptr_eq(&before[0], &mcp.list()[0]));
     }
 
     #[tokio::test]
@@ -687,7 +709,7 @@ mod tests {
         // Accepts connections and never answers.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mcp = Mcp::default();
-        mcp.replace(vec![definition("silent", &format!("http://{}", listener.local_addr().unwrap()))], Path::new("/"));
+        mcp.replace(vec![definition("silent", &format!("http://{}", listener.local_addr().unwrap()))], Path::new("/"), false);
 
         let interrupted = CancellationToken::new();
         interrupted.cancel();

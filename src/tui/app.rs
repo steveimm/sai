@@ -399,11 +399,24 @@ impl App {
     }
 
     /// Starts and stops MCP servers as the files for the working directory say. Problems are shown once they are known.
-    pub fn load_servers(&mut self) {
-        self.shared.mcp.load(&self.agent.cwd());
+    pub fn load_servers(&mut self, retry: bool) {
+        self.shared.mcp.load(&self.agent.cwd(), retry);
         let (shared, done) = (self.shared.clone(), self.done.clone());
         tokio::spawn(async move {
             shared.mcp.ready(&CancellationToken::new()).await;
+            let _ = done.send(Done::Servers);
+            // A slow server can still fail.
+            shared.mcp.settled().await;
+            done.send(Done::Servers)
+        });
+    }
+
+    /// Starts a failed server again.
+    pub fn reconnect_server(&self, name: String) {
+        // Without the agent itself, which would keep its session open.
+        let (shared, done) = (self.shared.clone(), self.done.clone());
+        tokio::spawn(async move {
+            shared.mcp.reconnect(&name).await;
             done.send(Done::Servers)
         });
     }
@@ -411,8 +424,8 @@ impl App {
     /// Leaves the current session and continues with another one.
     pub fn switch(&mut self, mut session: Session) {
         // A new session continues with the current model.
-        if let Some(Choice { model, level }) = self.agent.choice().filter(|_| session.last_model().is_none()) {
-            let _ = session.push(Entry::Model { model: model.name(), level });
+        if let Some(choice) = self.agent.choice().filter(|_| session.last_model().is_none()) {
+            let _ = session.push(Entry::Model { model: choice.model.name(), level: choice.saved_level().into() });
         }
         self.end_side();
         self.agent.close();
@@ -440,7 +453,7 @@ impl App {
         let draft = self.composer.input();
         self.composer = Composer::new();
         self.composer.set(draft);
-        self.enter_folder();
+        self.enter_folder(true);
     }
 
     /// Shows the session as it is now. The views of subagents stay.
@@ -563,6 +576,8 @@ impl App {
                 self.list_problem = text;
             }
             Done::Servers => {
+                // Now it is known how many of them work.
+                self.show_header(&prompt::context_files(&self.agent.cwd()).0);
                 for problem in self.shared.mcp.problems() {
                     self.warn(problem);
                 }
@@ -918,8 +933,11 @@ impl App {
     }
 
     fn focus_below(&mut self) {
-        if !self.listed().is_empty() {
-            self.focus = Focus::Agents(self.viewing.clone());
+        let items = self.listed();
+        // The session itself is above them and already in view.
+        let shown = if self.is_main() { items.get(1) } else { items.iter().find(|item| item.id == self.viewing) };
+        if let Some(item) = shown {
+            self.focus = Focus::Agents(item.id.clone());
         } else if !self.task_count().is_empty() {
             self.focus = Focus::Tasks;
         }
@@ -973,7 +991,7 @@ impl App {
             return;
         }
         let Some(child) = self.child(id) else { return };
-        let mut transcript = Transcript::default();
+        let mut transcript = Transcript::in_folder(&child.agent.cwd());
         if let Some(task) = child.agent.queue().messages.front() {
             transcript.push_live(Cell::Prompt(prompt_text(task)));
         }

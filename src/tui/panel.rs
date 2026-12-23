@@ -185,7 +185,7 @@ impl App {
             let agent = self.agent.side_chat();
             let mut composer = Composer::new();
             composer.set_cwd(self.agent.cwd());
-            self.views.insert(agent.id.clone(), View::new(Transcript::default()));
+            self.views.insert(agent.id.clone(), View::new(Transcript::in_folder(&self.agent.cwd())));
             let driver = drive(agent.clone(), self.settled.clone());
             self.panel.side = Some(Side { agent, composer, driver });
         }

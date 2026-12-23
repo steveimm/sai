@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -10,7 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::agent::subagent::Status;
 use crate::diff::{DiffLine, counts};
 use crate::llm::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
-use crate::text::{count_tokens, format_seconds, head_str, plain, plural, single_line, tokens};
+use crate::text::{count_tokens, display_path, format_seconds, head_str, plain, plural, single_line, tokens};
 use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};
 use crate::tui::row::{Join, Row, truncate, wrap};
@@ -94,6 +95,8 @@ pub struct Tool {
     pub name: String,
     /// The arguments as JSON, incomplete while they are being received.
     pub arguments: String,
+    /// The working directory, which paths in it leave out.
+    cwd: PathBuf,
     pub started: Option<Instant>,
     pub result: Option<ToolResult>,
     pub output: String,
@@ -103,11 +106,12 @@ pub struct Tool {
 }
 
 impl Tool {
-    pub fn new(id: &str, name: &str, arguments: &str) -> Self {
+    pub fn new(id: &str, name: &str, arguments: &str, cwd: &Path) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
             arguments: arguments.into(),
+            cwd: cwd.into(),
             started: None,
             result: None,
             output: String::new(),
@@ -171,7 +175,7 @@ impl Tool {
     }
 
     fn header(&self, width: usize, expanded: bool) -> Vec<Row> {
-        let summary = summary(&self.name, &self.arguments, expanded);
+        let summary = summary(&self.name, &self.arguments, &self.cwd, expanded);
         // What a command is for comes first, and the command itself below it.
         let purpose = argument(&self.arguments, "description").filter(|text| self.is_command() && !text.trim().is_empty());
         let style = if purpose.is_some() { dim() } else { Style::new() };
@@ -276,9 +280,19 @@ fn argument(arguments: &str, name: &str) -> Option<String> {
     Some(serde_json::from_str(&quoted).unwrap_or_else(|_| found[2].to_string()))
 }
 
+/// A path as the user knows it: from the working directory, or else with `~` for the home folder.
+fn short_path(path: &str, cwd: &Path) -> String {
+    match Path::new(path).strip_prefix(cwd) {
+        Ok(rest) if rest.as_os_str().is_empty() => ".".into(),
+        Ok(rest) => rest.display().to_string(),
+        Err(_) => display_path(Path::new(path)),
+    }
+}
+
 /// What a call does, in the words of its main argument.
-pub fn summary(name: &str, arguments: &str, expanded: bool) -> String {
+pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> String {
     let get = |name: &str| argument(arguments, name);
+    let path = || get("path").map(|path| short_path(&path, cwd));
     let parsed: Map<String, Value> = serde_json::from_str(arguments).unwrap_or_default();
     let number = |name: &str| parsed.get(name).and_then(Value::as_u64);
     match name {
@@ -293,11 +307,11 @@ pub fn summary(name: &str, arguments: &str, expanded: bool) -> String {
                 None if start > 1 => format!(":{start}"),
                 None => String::new(),
             };
-            format!("{}{range}", get("path").unwrap_or_default())
+            format!("{}{range}", path().unwrap_or_default())
         }
-        "edit" | "write" => get("path").unwrap_or_default(),
+        "edit" | "write" => path().unwrap_or_default(),
         "grep" | "find" => {
-            let place = get("path").map(|path| format!(" in {path}")).unwrap_or_default();
+            let place = path().map(|path| format!(" in {path}")).unwrap_or_default();
             let glob = get("glob").map(|glob| format!(" ({glob})")).unwrap_or_default();
             format!("{}{place}{glob}", get("pattern").unwrap_or_default())
         }
@@ -436,6 +450,13 @@ fn header_rows(lines: &[Line<'static>], width: usize) -> Vec<Row> {
     beside.chain(below).collect()
 }
 
+/// Whether a row of markdown is the first of a list item.
+fn is_item(row: &str) -> bool {
+    let is_numbered =
+        row.split_once(". ").is_some_and(|(number, _)| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
+    is_numbered || row.starts_with(['•', '☐', '☑'])
+}
+
 fn indented(rows: Vec<Row>, first: Span<'static>) -> Vec<Row> {
     let mut first = Some(first);
     rows.into_iter().map(|row| row.prefixed(first.take().unwrap_or(Span::raw("  ")))).collect()
@@ -501,7 +522,9 @@ impl Cell {
                     Some(stream) => stream.rows(inner).to_vec(),
                     None => markdown::render(source, inner),
                 };
-                indented(rows, Span::styled("• ", dim()))
+                // The first item of a list has a marker of its own.
+                let is_list = rows.first().is_some_and(|row| is_item(&row.line.to_string()));
+                indented(rows, if is_list { Span::raw("  ") } else { Span::styled("• ", dim()) })
             }
             Self::Tool(tool) => tool.rows(width, expanded),
             Self::Event { icon, title, details } => {
@@ -546,4 +569,23 @@ fn prompt_rows(text: &str, width: usize) -> Vec<Row> {
         row.line.style = background;
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_are_shown_as_the_user_knows_them() {
+        let shown = |path: &str| short_path(path, Path::new("/work/app"));
+        assert_eq!([shown("/work/app/src/a.rs"), shown("/work/app"), shown("src/a.rs")], ["src/a.rs", ".", "src/a.rs"]);
+        assert_eq!([shown("/work/app2/a.rs"), shown("../b")], ["/work/app2/a.rs", "../b"]);
+    }
+
+    #[test]
+    fn an_answer_that_starts_with_a_list_has_one_marker() {
+        let first = |source: &str| Cell::answer(source).rows(40, false)[0].line.to_string();
+        assert_eq!([first("- one\n- two"), first("1. one"), first("- [ ] one")], ["  • one", "  1. one", "  ☐ one"]);
+        assert_eq!([first("One. Two"), first("2 of 3")], ["• One. Two", "• 2 of 3"]);
+    }
 }

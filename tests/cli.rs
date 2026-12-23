@@ -261,6 +261,18 @@ fn a_model_is_found_by_its_id_when_only_one_provider_has_it() {
 }
 
 #[test]
+fn effort_that_was_never_chosen_does_not_stick_to_a_session() {
+    let sandbox = Sandbox::new("effort", |_, _| text("Hello."));
+    sandbox.answer(&["-p", "Hello"]);
+    // The user describes the model afterwards, as the guide says.
+    sandbox.configure("effort = [\"off\", \"low\", \"high\"]");
+    sandbox.answer(&["-c", "-p", "Hello again"]);
+
+    let efforts: Vec<Value> = sandbox.requests().iter().map(|request| request["reasoning_effort"].clone()).collect();
+    assert_eq!(efforts, [Value::Null, json!("high")]);
+}
+
+#[test]
 fn a_full_context_is_compacted_and_the_request_sent_again() {
     let sandbox = Sandbox::new("compact", |number, request| {
         let compacting = request["tool_choice"] == "none";
