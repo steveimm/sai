@@ -80,7 +80,8 @@ When you describe one model of a provider, sai offers only the described ones.
 
 When a server does not report its context window, sai assumes 128000 tokens.
 Set `context_window` when it is smaller.
-Ollama uses a small window by default. Start it with a larger `OLLAMA_CONTEXT_LENGTH` and set the same number here.
+Ollama uses a small window by default.
+Start it with a larger `OLLAMA_CONTEXT_LENGTH` and set the same number here.
 The server must parse tool calls and reasoning itself.
 For vLLM these are `--enable-auto-tool-choice`, `--tool-call-parser` and `--reasoning-parser`.
 
