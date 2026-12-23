@@ -16,12 +16,14 @@ pub use stream::Stream;
 
 /// Decoration is left out when it would leave less room than this for the text.
 const MIN_ROOM: usize = 4;
+/// Deeper quotes and lists are drawn as part of the one they are in, because each level needs room on the stack.
+const MAX_NESTING: usize = 50;
 
 /// Renders GitHub flavored markdown.
 pub fn render(source: &str, max_width: usize) -> Vec<Row> {
     let mut document = Document::new(source);
     let mut rows = Vec::new();
-    while document.position().is_some() {
+    while document.peek().is_some() {
         append(&mut rows, document.block(max_width), true);
     }
     rows
@@ -80,16 +82,25 @@ impl<'a> Document<'a> {
         let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
         let parser = Parser::new_ext(source, options);
         let has_definitions = parser.reference_definitions().iter().next().is_some();
-        Self { events: parser.into_offset_iter().collect(), next: 0, has_definitions }
+
+        let mut depth = 0;
+        let is_kept = |(event, _): &(Event, Range<usize>)| match event {
+            Event::Start(Tag::BlockQuote(_) | Tag::List(_)) => {
+                depth += 1;
+                depth <= MAX_NESTING
+            }
+            Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_)) => {
+                depth -= 1;
+                depth < MAX_NESTING
+            }
+            Event::Start(Tag::Item) | Event::End(TagEnd::Item) => depth <= MAX_NESTING,
+            _ => true,
+        };
+        Self { events: parser.into_offset_iter().filter(is_kept).collect(), next: 0, has_definitions }
     }
 
     fn peek(&self) -> Option<&Event<'a>> {
         self.events.get(self.next).map(|(event, _)| event)
-    }
-
-    /// Where the next element starts in the source.
-    fn position(&self) -> Option<usize> {
-        self.events.get(self.next).map(|(_, range)| range.start)
     }
 
     fn block(&mut self, max_width: usize) -> Vec<Row> {

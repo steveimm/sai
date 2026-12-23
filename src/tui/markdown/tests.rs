@@ -93,6 +93,18 @@ fn table_columns_are_as_wide_as_their_text() {
 }
 
 #[test]
+fn endless_nesting_is_drawn() {
+    for marker in [">", "- ", "1. "] {
+        let source = format!("{}text", marker.repeat(20_000));
+        let mut stream = Stream::new();
+        stream.push(&source);
+        for rows in [&render(&source, 80), stream.rows(80)] {
+            assert!(text(rows).concat().ends_with("text"), "{marker:?}");
+        }
+    }
+}
+
+#[test]
 fn headings_are_shown_without_number_signs() {
     let rows = render("# One `two`\n#\n### [three](http://a.b) four five\n- #\n", 16);
     assert_eq!(text(&rows), ["One two", "", "three", "(http://a.b)", "four five", "", "•"]);
