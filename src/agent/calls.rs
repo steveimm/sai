@@ -147,7 +147,13 @@ impl Agent {
             Err(error) => tools::Output::error(format!("{error:#}")),
         };
         output.content.extend(reminder);
-        let status = if output.is_error { ToolStatus::Failed } else { ToolStatus::Completed };
+        let status = if output.is_error && cancel.is_cancelled() {
+            ToolStatus::Stopped
+        } else if output.is_error {
+            ToolStatus::Failed
+        } else {
+            ToolStatus::Completed
+        };
         let result = ToolResult { diff: output.diff, duration_ms: millis(started.elapsed()), ..result(status, output.content, note) };
         // The session gets the results in the order of the calls, but the user sees each one at once.
         self.emit(Event::ToolFinished(result.clone()));

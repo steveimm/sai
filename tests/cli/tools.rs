@@ -85,6 +85,19 @@ fn background_children_end_with_their_command() {
     assert!(result.starts_with("started") && result.ends_with("were stopped when it ended.]"), "{result}");
 }
 
+#[test]
+fn an_interrupted_call_is_stored_as_stopped() {
+    let sandbox = Sandbox::new("interrupted", |_, _| calls(&[("bash", json!({ "command": "touch started; sleep 60" }))]));
+    let mut child = sandbox.command(&["-p", "Wait"]).stderr(Stdio::null()).spawn().unwrap();
+    while !sandbox.path("work/started").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
+    child.wait().unwrap();
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    assert!(session.contains("\"status\":\"stopped\""), "{session}");
+}
+
 /// In a container, sai or a program that never collects can be the parent of ended processes.
 #[test]
 #[cfg(target_os = "linux")]
