@@ -1007,11 +1007,12 @@ impl App {
         self.dialog = Some(dialog);
     }
 
-    /// Whether the dialog shows something that changes without an event, such as the time that a task has taken.
+    /// Whether the dialog shows something that changes without an event, such as the time that a running task has taken.
     pub fn is_dialog_live(&self) -> bool {
         match &self.dialog {
-            Some(Dialog::List { kind, .. }) => matches!(kind, Kind::Agents | Kind::Tasks | Kind::Servers),
-            Some(Dialog::Text { task, .. }) => task.is_some(),
+            // The items are those of the last frame, so the end of the last active one is still drawn.
+            Some(Dialog::List { kind: Kind::Agents | Kind::Tasks | Kind::Servers, list, .. }) => list.has_active(),
+            Some(Dialog::Text { task: Some(task), .. }) => self.agent.background.is_active(task),
             _ => false,
         }
     }
@@ -1039,7 +1040,7 @@ impl App {
                 let selected = list.selected();
                 let id = selected.map(|item| item.id.as_str());
                 let is_failed = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Failed)));
-                let is_active = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Running | Icon::Waiting)));
+                let is_active = selected.is_some_and(Item::is_active);
                 let mut keys = Vec::new();
                 if list.count() > 0 {
                     keys.push(("↑/↓", "select"));
