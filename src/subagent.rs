@@ -23,7 +23,7 @@ pub enum Status {
     Queued,
     Running,
     Completed,
-    /// The last response was cut by the output limit.
+    /// The last response was cut by the output limit or has no text.
     Incomplete,
     /// The user rejected one of its calls.
     Rejected,
@@ -194,8 +194,8 @@ fn finish(parent: &Arc<Agent>, child: &Arc<Subagent>, outcome: Outcome) {
         let mut state = child.state.lock().unwrap();
         state.status = match &outcome {
             _ if state.stopped => Status::Stopped,
-            Outcome::Done => Status::Completed,
-            Outcome::Cut => Status::Incomplete,
+            Outcome::Done if child.agent.final_answer().is_some() => Status::Completed,
+            Outcome::Done | Outcome::Cut => Status::Incomplete,
             Outcome::Rejected => Status::Rejected,
             Outcome::Interrupted => Status::Stopped,
             Outcome::Failed(_) => Status::Failed,
@@ -225,7 +225,8 @@ fn answer(agent: &Agent, status: Status, outcome: &Outcome) -> String {
     }
     let reason = match (status, outcome) {
         (Status::Completed, _) => return text,
-        (Status::Incomplete, _) => "Its last response was cut by the output limit.".to_string(),
+        (Status::Incomplete, Outcome::Cut) => "Its last response was cut by the output limit.".to_string(),
+        (Status::Incomplete, _) => "It ended without a final answer.".to_string(),
         (Status::Rejected, _) => format!("The user rejected {}.", rejected_call(agent)),
         (_, Outcome::Failed(error)) => error.clone(),
         _ => "It was stopped before it finished.".to_string(),

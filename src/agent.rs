@@ -167,6 +167,7 @@ struct Place {
 #[derive(Clone, Copy, PartialEq)]
 enum Moment {
     Start,
+    /// The model also continues without a new message.
     AfterTools,
     AtStop,
 }
@@ -339,6 +340,7 @@ impl Agent {
         // The agent takes messages under the same lock, so a message is either sent or still in the queue.
         let mut queue = self.queue();
         queue.hold = true;
+        queue.compact = None;
         self.cancel();
     }
 
@@ -418,7 +420,10 @@ impl Agent {
         let lost = self.task_labels();
         self.subagents.close().await;
         self.background.shutdown().await;
-        self.push_all(self.take_notices());
+        // Notices come in batches.
+        while self.background.has_updates() || self.subagents.has_results() {
+            self.push_all(self.take_notices());
+        }
         if !lost.is_empty() {
             let text = format!("sai was closed. These background tasks ended with it:\n- {}", lost.join("\n- "));
             self.push(Entry::Message { message: Message::Note { text } });
@@ -474,14 +479,23 @@ impl Agent {
 
     pub async fn run(self: &Arc<Self>) -> Outcome {
         let started = Instant::now();
+        let start = self.session().entries().len();
         let cancel = self.begin();
+        // An interruption just before had no run to cancel yet.
+        if self.queue().hold {
+            cancel.cancel();
+        }
         let outcome = self.steps(&cancel).await;
         let interrupted = matches!(outcome, Outcome::Interrupted | Outcome::Rejected);
         if !matches!(outcome, Outcome::Done | Outcome::Cut) {
             let mut queue = self.queue();
             queue.hold |= !queue.force;
         }
+        let was_sent = self.session().entries()[start..].iter().any(|entry| matches!(entry, Entry::Message { .. }));
         self.push(Entry::Timing { duration_ms: millis(started.elapsed()), finished: Local::now(), interrupted });
+        if outcome == Outcome::Interrupted && was_sent {
+            self.push(Entry::Message { message: Message::Note { text: INTERRUPTION.into() } });
+        }
         self.end();
         self.emit(Event::RunEnded { outcome: outcome.clone() });
         outcome
@@ -494,6 +508,8 @@ impl Agent {
         };
         let mut moment = Moment::Start;
         let mut recovered = false;
+        let mut ended = Outcome::Done;
+        let mut cut_calls = 0;
         loop {
             // Queued messages stay in the queue while compaction runs, so the user can still take them back.
             if self.needs_compaction()
@@ -502,9 +518,15 @@ impl Agent {
             {
                 self.emit(Event::Warning(error));
             }
-            self.push_all(self.take_inputs(moment, cancel));
+            let inputs = self.take_inputs(moment, cancel);
+            let is_new = inputs.iter().any(|input| !matches!(input, Message::Note { .. } | Message::Shell { .. }));
+            self.push_all(inputs);
             if cancel.is_cancelled() {
                 return Outcome::Interrupted;
+            }
+            // The user took the message back while the conversation was compacted.
+            if moment != Moment::AfterTools && !is_new {
+                return ended;
             }
             choice = self.choice().unwrap_or(choice);
 
@@ -512,7 +534,9 @@ impl Agent {
                 // The window is full, so the response was cut before its own limit. It is shown but not sent again.
                 Ok(message) if !recovered && message.stop == Stop::Length && self.fills_window(&message) => {
                     recovered = true;
-                    let cut = Assistant { stop: Stop::Aborted, tool_calls: Vec::new(), ..message };
+                    moment = Moment::AfterTools;
+                    let error = Some("The context window was full before this response was complete.".into());
+                    let cut = Assistant { stop: Stop::Error, error, tool_calls: Vec::new(), ..message };
                     self.push(Entry::Message { message: Message::Assistant(cut) });
                     match self.compact(None, cancel).await {
                         Ok(_) => continue,
@@ -535,6 +559,7 @@ impl Agent {
                         return self.fail(format!("{message}\nThe conversation does not fit even after compaction."));
                     }
                     recovered = true;
+                    moment = Moment::AfterTools;
                     match self.compact(None, cancel).await {
                         Ok(true) => continue,
                         Ok(false) => return self.fail(message),
@@ -548,8 +573,9 @@ impl Agent {
             self.push(Entry::Message { message: Message::Assistant(message.clone()) });
 
             if message.tool_calls.is_empty() {
+                ended = if message.stop == Stop::Length { Outcome::Cut } else { Outcome::Done };
                 if self.queue().messages.is_empty() {
-                    return if message.stop == Stop::Length { Outcome::Cut } else { Outcome::Done };
+                    return ended;
                 }
                 moment = Moment::AtStop;
                 continue;
@@ -557,6 +583,10 @@ impl Agent {
             let rejected = self.execute(&message, cancel).await;
             if rejected {
                 return Outcome::Rejected;
+            }
+            cut_calls = if message.stop == Stop::Length { cut_calls + 1 } else { 0 };
+            if cut_calls == MAX_CUT_CALLS {
+                return Outcome::Cut;
             }
             moment = Moment::AfterTools;
         }
@@ -801,7 +831,7 @@ impl Agent {
         // The last response's usage covers everything up to it. It is void when compaction came later.
         let measured = context.iter().enumerate().rev().find_map(|(position, (entry, message))| match message {
             Message::Assistant(Assistant { usage: Some(usage), stop, .. })
-                if *entry > compacted && *stop != Stop::Aborted && usage.total() > 0 =>
+                if *entry > compacted && !matches!(stop, Stop::Aborted | Stop::Error) && usage.total() > 0 =>
             {
                 Some((position + 1, usage.total()))
             }
@@ -834,18 +864,29 @@ impl Agent {
         !matches!(newest, Some(Entry::Compaction { .. }))
     }
 
-    /// The text of the last response, for subagent answers and /copy.
+    /// The last text of the model, for /copy and for subagents that did not finish.
     pub fn last_answer(&self) -> Option<String> {
-        self.session().entries().iter().rev().find_map(|entry| match entry {
-            Entry::Message { message: Message::Assistant(message) } if !message.text.trim().is_empty() => {
-                Some(message.text.trim().to_string())
-            }
-            _ => None,
-        })
+        self.session().entries().iter().rev().filter_map(response_text).find(|text| !text.is_empty()).map(String::from)
+    }
+
+    /// The text of the last response. None when that response has only reasoning or calls.
+    pub fn final_answer(&self) -> Option<String> {
+        self.session().entries().iter().rev().find_map(response_text).filter(|text| !text.is_empty()).map(String::from)
     }
 }
 
+fn response_text(entry: &Entry) -> Option<&str> {
+    match entry {
+        Entry::Message { message: Message::Assistant(message) } => Some(message.text.trim()),
+        _ => None,
+    }
+}
+
+/// A model that runs into the output limit in every call would never end.
+const MAX_CUT_CALLS: u32 = 3;
 const INTERRUPTED: &str = "Not run: the user interrupted.";
+/// Without it, the model continues the work that the user has stopped.
+const INTERRUPTION: &str = "The user interrupted the work here. Commands that were running were stopped and may have been partly done.";
 
 /// What happens to one tool call.
 enum Plan {

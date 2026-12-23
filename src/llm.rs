@@ -564,7 +564,7 @@ pub fn replay_reasoning(message: &Assistant, model: &Model, wire: &mut Map<Strin
     if replay == Replay::Never {
         return;
     }
-    if message.model == model.name() {
+    if message.model == model.name() && message.replays_reasoning() {
         if !message.reasoning_details.is_empty() {
             wire.insert("reasoning_details".into(), json!(message.reasoning_details));
             return;

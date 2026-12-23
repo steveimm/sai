@@ -145,9 +145,14 @@ impl Assistant {
         self.text.trim().is_empty() && self.tool_calls.is_empty()
     }
 
-    /// Interrupted and failed responses stay in the transcript but are not sent to the model again.
+    /// Failed responses stay in the transcript but are not sent to the model again. Of interrupted ones only the text is sent.
     pub fn is_replayed(&self) -> bool {
-        !matches!(self.stop, Stop::Aborted | Stop::Error) && !self.is_empty()
+        self.stop != Stop::Error && !self.is_empty()
+    }
+
+    /// The reasoning of an interrupted response ends in the middle, so it stays out.
+    pub fn replays_reasoning(&self) -> bool {
+        self.stop != Stop::Aborted
     }
 }
 
@@ -268,9 +273,11 @@ impl Message {
         let size = match self {
             Self::User { content } => parts(content),
             Self::Tool(result) => parts(&result.content),
+            Self::Assistant(message) if !message.is_replayed() => return 0,
             Self::Assistant(message) => {
                 let calls: usize = message.tool_calls.iter().map(|call| call.name.len() + call.arguments.len()).sum();
-                tokens(message.text.len() + message.reasoning.as_ref().map_or(0, |reasoning| reasoning.text.len()) + calls)
+                let reasoning = message.reasoning.as_ref().filter(|_| message.replays_reasoning());
+                tokens(message.text.len() + reasoning.map_or(0, |reasoning| reasoning.text.len()) + calls)
             }
             other => tokens(other.user_text().unwrap_or_default().len()),
         };
@@ -388,4 +395,27 @@ fn assistant_wire(message: &Assistant, model: &Model) -> Value {
 
 pub fn millis(duration: Duration) -> u64 {
     duration.as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ModelConfig, Provider};
+
+    #[test]
+    fn of_an_interrupted_answer_only_the_text_is_sent() {
+        let provider =
+            Provider { base_url: String::new(), api_key: None, api_key_env: None, headers: Default::default(), models: Vec::new() };
+        let model = Model::new("p", &provider, ModelConfig::named("m"));
+        let answer = |text: &str, stop| {
+            let reasoning = Some(Reasoning { field: "reasoning".into(), text: "Hm.".into() });
+            Message::Assistant(Assistant { text: text.into(), reasoning, model: model.name(), stop, ..Assistant::default() })
+        };
+        let messages = [answer("Whole.", Stop::End), answer("Half", Stop::Aborted), answer("", Stop::Aborted), answer("Cut", Stop::Error)];
+        let wire = to_wire("", &messages, &model);
+        assert_eq!(
+            wire[1..],
+            [json!({ "role": "assistant", "reasoning": "Hm.", "content": "Whole." }), json!({ "role": "assistant", "content": "Half" })]
+        );
+    }
 }

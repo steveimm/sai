@@ -1,7 +1,8 @@
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use tokio::signal::unix::{SignalKind, signal};
 
 use crate::Options;
 use crate::agent::{Event, Outcome};
@@ -30,10 +31,18 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let choice = start::choose(&shared, asked, &session).filter(|choice| asked.is_none_or(|name| choice.model.name() == name));
     let Some(choice) = choice else { return Err(start::no_model(&shared, asked, &failed)) };
 
+    if asked.is_none()
+        && let Some(lost) = start::lost_model(&session, &choice.model)
+    {
+        eprintln!("sai: {lost}");
+    }
+
     let agent = start::agent(&shared, session, Some(choice));
     agent.submit(vec![Part::text(prompt)]);
     let driver = tokio::spawn(agent.clone().drive());
     let mut outcome = Outcome::Done;
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut terminate = signal(SignalKind::terminate())?;
     loop {
         tokio::select! {
             event = events.recv() => match event {
@@ -41,28 +50,29 @@ pub async fn run(options: Options) -> Result<ExitCode> {
                 Some((_, Event::Retry { attempt, error, .. })) => eprintln!("sai: {error} Retry {attempt}."),
                 Some((id, Event::RunEnded { outcome: ended })) if id == agent.id => {
                     outcome = ended;
-                    // The answers of subagents start another run.
-                    if agent.subagents.active().is_empty() && !agent.subagents.has_results() {
+                    // The answers of subagents start another run, unless this one failed.
+                    let is_done = matches!(outcome, Outcome::Done | Outcome::Cut);
+                    if !is_done || (agent.subagents.active().is_empty() && !agent.subagents.has_results()) {
                         break;
                     }
                 }
                 Some(_) => {}
                 None => break,
             },
-            _ = tokio::signal::ctrl_c() => {
+            _ = async { tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = hangup.recv() => {}, _ = terminate.recv() => {} } } => {
                 outcome = Outcome::Interrupted;
                 break;
             }
         }
     }
-    let answer = agent.last_answer();
+    let answer = agent.final_answer();
     agent.close();
     driver.await?;
     shared.mcp.close().await;
 
     match outcome {
         Outcome::Done => {
-            println!("{}", answer.unwrap_or_default());
+            println!("{}", answer.context("The model gave no answer.")?);
             Ok(ExitCode::SUCCESS)
         }
         Outcome::Cut => {
