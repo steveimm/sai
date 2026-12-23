@@ -402,7 +402,7 @@ impl App {
         self.shared.mcp.load(&self.agent.cwd(), retry);
         let (shared, done) = (self.shared.clone(), self.done.clone());
         tokio::spawn(async move {
-            shared.mcp.ready(&CancellationToken::new()).await;
+            shared.mcp.started().await;
             let _ = done.send(Done::Servers);
             // A slow server can still fail.
             shared.mcp.settled().await;

@@ -86,6 +86,11 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Past reasoning goes back in the field it arrived in, byte for byte. See `Reasoning` and `to_wire`.
 - Never change or reorder earlier messages. Changing facts, such as finished tasks or a new folder, are new messages.
 - The system prompt changes only with the folder or the model. It has the date and no time.
+- The list of tools stands in front of the conversation, so each change of it makes the server process everything again.
+  Only `tool_search` and a change of the servers in `mcp.json` may change it. Loaded tools go to its end. See `tools::definitions`.
+- The system prompt names the servers with tools on demand, and never whether they work.
+  When they change, the model gets a message, see `Agent::changed_servers`.
+- A request waits only for the servers of tools that it declares, see `Mcp::ready`. `tool_search` gives all others the same time, and waits longer only when nothing fits.
 - Reads, searches, commands and read-only MCP tools of one response run together. All other calls run alone and in order.
   See `tools::can_overlap`.
 - Every tool call gets exactly one result, also when it was rejected, interrupted or invalid. Results keep the order of the calls.
@@ -107,7 +112,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - `session.jsonl` only grows. Entries refer to each other by index, so a line is never removed and never half written.
 - The conversation is a tree. A new message follows the one where the conversation is, and a `Branch` entry moves that place to any other entry.
   Nothing stores the parents, see `Session::tree`. Code that needs the conversation uses `Session::visible`, which has only the current branch.
-- Messages, compactions, recaps and timings belong to a branch. All other entries are facts, such as the model or the folder, and count on every branch.
+- Messages, compactions, recaps, timings and loaded tools belong to a branch.
+  All other entries are facts, such as the model or the folder, and count on every branch.
 - What is said first after a `Branch` comes after messages that tell the model what has changed, see `Agent::changes`. So going back and forth in `/tree` adds none.
   Results of background tasks that arrived in another branch are repeated only for a branch that knows the task.
 - `Rewind` is how 1.0.0 went back. It is still read and never written.
@@ -222,6 +228,9 @@ Write it for a user, such as `fix: keep the draft when a prompt fails`, and not 
 These were considered and decided. Ask before you change one.
 
 - No code mode, in which the model calls tools from a script. The owner does not want it.
+- MCP tools are on demand by default and found with `tool_search`, as in pi. The definitions of a large server fill much of the window.
+  Each load makes the server process the prompt once more, which costs less than all definitions in every request.
+  Built-in tools are always declared.
 - Rules for code are not part of the system prompt. They are the skill `coding` in `docs/skills`, which the model reads when it writes code.
 - Search uses the library crates of ripgrep, so there is no separate program to ship or to download.
 - MCP servers are set up only in `mcp.json`, in the format of other programs. A folder with one starts its servers without a question.

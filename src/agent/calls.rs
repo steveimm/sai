@@ -64,6 +64,9 @@ impl Agent {
         }
         let tools = tools::definitions(self);
         let Some(tool) = tools.iter().find(|tool| tools::name_of(tool) == call.name) else {
+            if self.shared.mcp.is_on_demand(&call.name) {
+                return refuse(format!("Not run: {} is not loaded. Load it with tool_search first, then call it.", call.name));
+            }
             let names: Vec<&str> = tools.iter().map(tools::name_of).collect();
             return refuse(format!("There is no tool named {}. The tools are: {}.", call.name, names.join(", ")));
         };

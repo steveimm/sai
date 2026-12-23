@@ -4,6 +4,7 @@ mod edit;
 pub mod read;
 mod search;
 mod subagent;
+mod tool_search;
 pub mod web;
 mod write;
 
@@ -82,6 +83,10 @@ pub fn definitions(agent: &Agent) -> Vec<Value> {
         web::search_definition(),
         web::fetch_definition(),
     ];
+    // Also before a server has started, so that the list does not change when it does.
+    if !agent.shared.mcp.on_demand().is_empty() {
+        tools.push(tool_search::definition());
+    }
     // Nesting is one level, and a background task could wake a subagent after it has answered.
     if matches!(agent.role, Role::Main) {
         tools.push(subagent::definition());
@@ -90,8 +95,17 @@ pub fn definitions(agent: &Agent) -> Vec<Value> {
             tools.extend([background::process_definition(), background::watch_definition()]);
         }
     }
-    tools.extend(agent.shared.mcp.definitions());
+    tools.extend(agent.shared.mcp.direct());
+    // At the end, so that the server can reuse what it has processed up to them.
+    let loaded = agent.session().loaded_tools(0);
+    tools.extend(agent.shared.mcp.loaded(&loaded));
     tools
+}
+
+/// Gives the servers of the declared tools a short time to start.
+pub async fn ready(agent: &Agent, cancel: &CancellationToken) {
+    let loaded = agent.session().loaded_tools(0);
+    agent.shared.mcp.ready(&loaded, cancel).await;
 }
 
 pub fn name_of(definition: &Value) -> &str {
@@ -116,7 +130,7 @@ pub fn starts_tasks(name: &str) -> bool {
 pub fn needs_approval(name: &str, arguments: &Map<String, Value>) -> bool {
     let action = arguments.get("action").and_then(Value::as_str).unwrap_or_default();
     match name {
-        "read" | "grep" | "find" | "subagent" => false,
+        "read" | "grep" | "find" | "tool_search" | "subagent" => false,
         "bg_process" => action == "start",
         "bg_watch" => action == "create" && arguments.contains_key("command"),
         _ => true,
@@ -157,9 +171,9 @@ pub async fn preview(name: &str, args: Value, cwd: PathBuf, cancel: &Cancellatio
     blocking(cancel, move |_| plan(args, &cwd)).await.map(|change| change.diff).unwrap_or_default()
 }
 
-/// Rough size of all tool definitions in tokens.
-pub fn estimate(agent: &Agent) -> u64 {
-    definitions(agent).iter().map(|tool| tokens(tool.to_string().len())).sum()
+/// Rough size of tool definitions in tokens.
+pub fn estimate<'a>(definitions: impl IntoIterator<Item = &'a Value>) -> u64 {
+    definitions.into_iter().map(|tool| tokens(tool.to_string().len())).sum()
 }
 
 pub use bash::shell;
@@ -181,6 +195,7 @@ pub async fn run(name: &str, args: Value, context: &Context) -> Result<Output> {
         }
         "web_search" => context.agent.shared.web.search(args, &context.cancel).await,
         "web_fetch" => context.agent.shared.web.fetch(args, &context.cancel).await,
+        "tool_search" => tool_search::run(args, context).await,
         "subagent" => subagent::run(args, context),
         "bg_process" => background::process(args, context).await,
         "bg_watch" => background::watch(args, context),

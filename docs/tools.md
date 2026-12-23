@@ -10,6 +10,7 @@ What the model can do, with its limits: files, search, commands, web, subagents 
 | `bash` | Runs a command and waits for it. |
 | `edit`, `write` | Change a part of a file, or create or replace a whole one. |
 | `web_search`, `web_fetch` | Search the web and read a page. |
+| `tool_search` | Finds and loads tools of MCP servers, see [mcp.md](mcp.md). |
 | `subagent` | Gives a task to a subagent. |
 | `bg_process`, `bg_watch` | Run a command in the background, or repeat a check. |
 

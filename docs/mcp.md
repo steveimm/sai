@@ -23,7 +23,7 @@ Create the file when there is none, and add to `mcpServers` when there is one:
     "github": {
       "url": "https://api.githubcopilot.com/mcp/",
       "headers": { "Authorization": "Bearer ${GITHUB_TOKEN}" },
-      "tools": ["search_code", "get_file_contents"]
+      "description": "Issues, pull requests and code on GitHub."
     }
   }
 }
@@ -44,10 +44,12 @@ Opening a folder with an `mcp.json` starts its programs without a question, so l
 | `cwd` | Folder to start in. Left out, it is the project folder, which contains `.sai`. For your own servers it is the working directory in which they start. |
 | `url` | Address of a server that uses Streamable HTTP. |
 | `headers` | HTTP headers, such as the key. |
-| `tools` | Only these tools, with the names that the server uses. Left out, the model gets all of them. |
+| `description` | What the server offers, in a sentence. It helps the model to find the tools. |
+| `exposure` | `"direct"` puts all tools into every request, for a server with a few tools that you need all the time. Left out or `"deferred"`, the model loads the tools that it needs. |
+| `tools` | Only these tools can be used, with the names that the server uses. Left out, all of them can. |
 | `disabled` | `true` keeps the entry and does not start the server. |
 
-`${NAME}` is replaced by the environment variable in all of these except `tools`.
+`${NAME}` is replaced by the environment variable in `command`, `args`, `env`, `cwd`, `url` and `headers`.
 When it is not set, the server does not start.
 The variable must be exported in the shell that starts sai.
 Use it for keys, above all in a project whose files others can read.
@@ -76,7 +78,7 @@ The others stop and new ones start.
 ## Tools
 
 The tools of a server are named `mcp__<server>__<tool>`.
-The definition of every tool is part of every request, so list the `tools` you need when a server has many.
+The model finds and loads those that it needs with `tool_search`, and they stay loaded in the session.
 A result longer than 20 KB is cut in the middle, and the whole text is saved in the folder of the session.
 A call ends with an error after 10 minutes.
 
@@ -86,9 +88,9 @@ In the permission modes manual and auto, every call of an MCP tool needs approva
 
 - `/mcp` shows the state of each server and the file that it comes from. **enter** shows its tools or the whole error, and **r** reads the files again and connects a failed one.
   A file that is not valid JSON or a wrong entry is a failed row there, and all other servers still start.
-  Dim tools are not given to the model, because `tools` leaves them out or a parameter has a name that model servers do not accept.
-- `sai -p "List your MCP tools." < /dev/null` works without the interface and uses the servers of the working directory.
-  It prints which servers do not work and which tools of the list in `tools` are left out, each with the reason. The model names the tools it has.
+  The model cannot use dim tools, because `tools` leaves them out or a parameter has a name that model servers do not accept.
+- `sai -p "Say hello." < /dev/null` works without the interface and uses the servers of the working directory.
+  It prints which servers do not work and which tools of the list in `tools` are left out, each with the reason.
 - `~/.sai/logs/mcp-<name>.log` has what the server wrote to standard error since its last start.
 - A server gets up to 60 seconds to start, for example to download a package.
-  Requests wait for it only in the first 10 seconds. After that, sai says that it is still starting and adds its tools when it is ready.
+  After 10 seconds, sai says that it is still starting. Requests wait no longer than that for a server with `"exposure": "direct"`.

@@ -324,7 +324,7 @@ pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> Strin
             let glob = get("glob").map(|glob| format!(" ({glob})")).unwrap_or_default();
             format!("{}{place}{glob}", get("pattern").unwrap_or_default())
         }
-        "web_search" => get("query").unwrap_or_default(),
+        "web_search" | "tool_search" => get("query").unwrap_or_default(),
         "web_fetch" => {
             let find = get("find").map(|find| format!(" ({find})")).unwrap_or_default();
             format!("{}{find}", get("url").unwrap_or_default())
@@ -353,6 +353,7 @@ fn counted(name: &str) -> Option<[&'static str; 3]> {
         "bash" => ["ran", "command", "commands"],
         "web_search" => ["ran", "web search", "web searches"],
         "web_fetch" => ["read", "web page", "web pages"],
+        "tool_search" => ["ran", "tool search", "tool searches"],
         name if name.starts_with("mcp__") => ["made", "MCP call", "MCP calls"],
         _ => return None,
     })
