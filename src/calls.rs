@@ -14,7 +14,7 @@ use crate::session::Entry;
 use crate::text::{head_str, millis};
 use crate::tools;
 
-const INTERRUPTED: &str = "Not run: the user interrupted.";
+const NOT_RUN: &str = "Not run: the user interrupted.";
 
 /// What happens to one tool call.
 enum Plan {
@@ -25,7 +25,7 @@ enum Plan {
 }
 
 impl Agent {
-    /// Decides about all calls of a response, then runs them. Neighbours run together unless they change files.
+    /// Decides about all calls of a response, then runs them. Neighbours run together when `can_overlap` allows it.
     /// Returns whether the user rejected a call, in which case none of them runs.
     pub async fn execute(self: &Arc<Self>, message: &Assistant, cancel: &CancellationToken) -> bool {
         let calls = &message.tool_calls;
@@ -95,7 +95,7 @@ impl Agent {
                     Plan::Refuse(ToolStatus::Rejected, message, Some(note))
                 }
                 Decision::Blocked { note, message } => Plan::Refuse(ToolStatus::Rejected, message, Some(note)),
-                Decision::Cancelled => Plan::Refuse(ToolStatus::NotRun, INTERRUPTED.into(), None),
+                Decision::Cancelled => Plan::Refuse(ToolStatus::NotRun, NOT_RUN.into(), None),
             };
         }
         if rejected {
@@ -118,7 +118,7 @@ impl Agent {
         };
         let (arguments, note) = match plan {
             Plan::Refuse(status, text, note) => return result(status, vec![Part::text(text)], note),
-            Plan::Run(..) if cancel.is_cancelled() => return result(ToolStatus::NotRun, vec![Part::text(INTERRUPTED)], None),
+            Plan::Run(..) if cancel.is_cancelled() => return result(ToolStatus::NotRun, vec![Part::text(NOT_RUN)], None),
             Plan::Run(arguments, note) => (arguments, note),
         };
 

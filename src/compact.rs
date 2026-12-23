@@ -79,7 +79,7 @@ impl Agent {
             return Err("Compaction failed. The model gave no complete summary.".into());
         }
         let first_kept = first_kept.unwrap_or_else(|| self.session().entries().len());
-        let summary = format!("{summary}{}", self.running_tasks());
+        let summary = format!("{summary}{}", self.appendix());
         self.push(Entry::Compaction { summary, first_kept, tokens_before });
         self.update_context();
         self.emit(Event::Changed);
@@ -97,8 +97,8 @@ impl Agent {
         .await
     }
 
-    /// IDs that the agent needs to manage its background work, which a summary may leave out.
-    fn running_tasks(&self) -> String {
+    /// What a summary may leave out: the IDs of background work, which the agent needs to manage it, and the path of the transcript.
+    fn appendix(&self) -> String {
         let tasks = self.task_labels();
         let transcript = self.session().path.display().to_string();
         let running =
