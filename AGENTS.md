@@ -90,7 +90,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   Only `tool_search` and a change of the servers in `mcp.json` may change it. Loaded tools go to its end. See `tools::definitions`.
 - The system prompt names the servers with tools on demand, and never whether they work.
   When they change, the model gets a message, see `Agent::changed_servers`.
-- A request waits only for the servers of tools that it declares, see `Mcp::ready`. `tool_search` waits for all that it searches.
+- A request waits only for the servers of tools that it declares, see `Mcp::ready`. `tool_search` gives all others the same time, and waits longer only when nothing fits.
 - Reads, searches, commands and read-only MCP tools of one response run together. All other calls run alone and in order.
   See `tools::can_overlap`.
 - Every tool call gets exactly one result, also when it was rejected, interrupted or invalid. Results keep the order of the calls.

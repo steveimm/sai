@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Context, INTERRUPTED, Output, parse, tool};
-use crate::mcp::{ServerInfo, Status, Tool};
+use crate::mcp::{Mcp, ServerInfo, Status, Tool};
 use crate::session::Entry;
 use crate::text::head_str;
 
@@ -42,16 +42,30 @@ struct Args {
 pub async fn run(args: Value, context: &Context) -> Result<Output> {
     let Args { query } = parse("tool_search", args)?;
     let agent = &context.agent;
-    let servers = context.cancel.run_until_cancelled(agent.shared.mcp.searchable()).await.context(INTERRUPTED)?;
+    let (servers, found) = context.cancel.run_until_cancelled(find(&query, &agent.shared.mcp)).await.context(INTERRUPTED)?;
 
     let before = agent.session().loaded_tools(0);
-    let (known, mut new): (Vec<Match>, Vec<Match>) = search(&query, &servers).into_iter().partition(|found| before.contains(&found.name));
+    let (known, mut new): (Vec<Match>, Vec<Match>) = found.into_iter().partition(|found| before.contains(&found.name));
     let left_out = new.len().saturating_sub(MAX_MATCHES);
     new.truncate(MAX_MATCHES);
     if !new.is_empty() {
         agent.push(Entry::Loaded { tools: new.iter().map(|found| found.name.clone()).collect() });
     }
     Ok(Output::text(answer(&new, left_out, &known, &servers)))
+}
+
+/// A server that is slow or hangs holds up a search only when no other one has a tool that fits.
+async fn find(query: &str, mcp: &Mcp) -> (Vec<ServerInfo>, Vec<Match>) {
+    mcp.started().await;
+    let servers = mcp.searchable();
+    let found = search(query, &servers);
+    if !found.is_empty() {
+        return (servers, found);
+    }
+    mcp.settled().await;
+    let servers = mcp.searchable();
+    let found = search(query, &servers);
+    (servers, found)
 }
 
 fn answer(new: &[Match], left_out: usize, known: &[Match], servers: &[ServerInfo]) -> String {
@@ -72,9 +86,14 @@ fn answer(new: &[Match], left_out: usize, known: &[Match], servers: &[ServerInfo
         parts.push("No tool matches. Try other words, or the name of a server.".into());
     }
     // Also with matches, because the wanted tool may be on such a server.
-    let failed: Vec<&str> = servers.iter().filter(|server| server.status != Status::Connected).map(|server| server.name.as_str()).collect();
-    if !failed.is_empty() {
-        parts.push(format!("These MCP servers are not available: {}.", failed.join(", ")));
+    let (starting, others): (Vec<&ServerInfo>, Vec<&ServerInfo>) =
+        servers.iter().filter(|server| server.status != Status::Connected).partition(|server| server.status == Status::Connecting);
+    let names = |servers: &[&ServerInfo]| servers.iter().map(|server| server.name.as_str()).collect::<Vec<_>>().join(", ");
+    if !starting.is_empty() {
+        parts.push(format!("These MCP servers are still starting: {}. Search again later for their tools.", names(&starting)));
+    }
+    if !others.is_empty() {
+        parts.push(format!("These MCP servers are not available: {}.", names(&others)));
     }
     parts.join("\n\n")
 }
@@ -332,12 +351,14 @@ mod tests {
     fn an_answer_tells_what_is_missing() {
         let failed = ServerInfo { status: Status::Failed("No token.".into()), ..server("linear", "", &[]) };
         let [_, github, _] = servers();
-        let servers = [github, failed];
+        let slow = ServerInfo { status: Status::Connecting, ..server("chrome", "", &[]) };
+        let servers = [github, failed, slow];
         let new = search("mcp__github__get_issue", &servers);
         assert_eq!(
             answer(&new, 52, &[], &servers),
             "Loaded. You can call these tools from your next response on:\n- mcp__github__get_issue: Get one issue.\n\n\
              Matches that were not loaded: 52. Search with more words to find others.\n\n\
+             These MCP servers are still starting: chrome. Search again later for their tools.\n\n\
              These MCP servers are not available: linear."
         );
     }

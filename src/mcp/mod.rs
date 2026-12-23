@@ -149,7 +149,7 @@ impl Mcp {
         let _ = cancel.run_until_cancelled(started(needed)).await;
     }
 
-    /// Waits until `problems` knows of every server, which includes those that are slow.
+    /// Gives every server the same short time as `ready`. Then `problems` also knows of those that are slow.
     pub async fn started(&self) {
         started(self.list()).await;
     }
@@ -217,12 +217,9 @@ impl Mcp {
         self.list().iter().any(|server| server.definition.is_on_demand() && server.may_have(name))
     }
 
-    /// The servers with tools on demand, once each of them has connected or failed.
-    pub async fn searchable(&self) -> Vec<ServerInfo> {
-        let mut servers = self.list();
-        servers.retain(|server| server.definition.is_on_demand());
-        join_all(servers.iter().map(|server| server.settled.cancelled())).await;
-        servers.iter().map(|server| server.info()).collect()
+    /// The servers whose tools tool_search can load.
+    pub fn searchable(&self) -> Vec<ServerInfo> {
+        self.list().iter().filter(|server| server.definition.is_on_demand()).map(|server| server.info()).collect()
     }
 
     pub fn servers(&self) -> Vec<ServerInfo> {
