@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -21,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{create_private_dir, sai_dir};
 use crate::http::{EventLines, client, describe, error_text, event_bytes, header};
-use crate::llm::message::{Part, text_of};
+use crate::llm::message::{MAX_IMAGE_BYTES, Part, image_mime, text_of};
 use crate::mcp::files::{Definition, Settings};
 use crate::process::exec::Group;
 use crate::text::{NO_HASH, clean, display_path, expand_env, expand_home, hash, head_str, resolve, single_line, tail_str};
@@ -455,7 +457,8 @@ fn to_output(result: &Value) -> Output {
         content.push(match (block["type"].as_str(), block["data"].as_str()) {
             (Some("text"), _) => Part::text(block["text"].as_str().unwrap_or_default()),
             (Some("image"), Some(data)) => {
-                Part::Image { mime: block["mimeType"].as_str().unwrap_or("image/png").into(), data: data.into() }
+                let mime = block["mimeType"].as_str().unwrap_or("unknown");
+                image(data).unwrap_or_else(|| Part::text(format!("({mime} image left out)")))
             }
             (Some("resource"), _) => {
                 let resource = &block["resource"];
@@ -476,6 +479,13 @@ fn to_output(result: &Value) -> Output {
         content.insert(0, Part::Text { text });
     }
     Output { is_error: result["isError"] == true, ..Output::parts(content) }
+}
+
+/// None for an image that model servers do not accept. It would make them refuse every later request.
+fn image(data: &str) -> Option<Part> {
+    let data: String = data.split_whitespace().collect();
+    let bytes = BASE64_STANDARD.decode(&data).ok().filter(|bytes| bytes.len() as u64 <= MAX_IMAGE_BYTES)?;
+    Some(Part::Image { mime: image_mime(&bytes)?.into(), data })
 }
 
 /// A session with one server.
@@ -906,5 +916,24 @@ mod tests {
         assert!(mcp.list()[0].has_failed());
         sessions.is_down.store(false, Ordering::Relaxed);
         assert_eq!(call().await.unwrap(), added);
+    }
+
+    #[test]
+    fn only_images_that_model_servers_accept_are_kept() {
+        let png = b"\x89PNG and more";
+        let encoded = BASE64_STANDARD.encode(png);
+        let image = |mime: &str, data: &str| json!({ "type": "image", "mimeType": mime, "data": data });
+        let blocks = [
+            image("image/jpg", &format!("{}\n{}", &encoded[..8], &encoded[8..])),
+            image("image/svg+xml", "PHN2Zz4="),
+            image("image/png", "?"),
+        ];
+        assert_eq!(
+            to_output(&json!({ "content": blocks })).content,
+            [
+                Part::text("(image/svg+xml image left out)\n(image/png image left out)"),
+                Part::Image { mime: "image/png".into(), data: encoded },
+            ]
+        );
     }
 }
