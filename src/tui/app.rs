@@ -1467,8 +1467,8 @@ impl App {
     /// The row above the input box is always empty, so nothing moves when a message appears there.
     fn draw_notice(&self, frame: &mut Frame, input: Rect) {
         let notice = match (&self.pressed, &self.notice) {
-            (Some((Twice::Quit, _)), _) => hints([("ctrl+c", "again to quit")]),
-            (Some((Twice::Back, _)), _) => hints([("esc", "again to go back or to another branch")]),
+            (Some((Twice::Quit, _)), _) => hints([("ctrl+c again", "quit")]),
+            (Some((Twice::Back, _)), _) => hints([("esc again", "go back")]),
             (None, Some((notice, _))) => Line::styled(notice.clone(), dim()),
             (None, None) => return,
         };

@@ -1046,13 +1046,12 @@ impl App {
                 }
                 match kind {
                     _ if id.is_none() => {}
-                    Kind::Help if !selected.is_some_and(is_command) => keys.push(("enter", "details")),
-                    Kind::Skills if is_failed => keys.push(("enter", "details")),
+                    Kind::Help if !selected.is_some_and(is_command) => keys.push(("enter", "view")),
+                    Kind::Skills if is_failed => keys.push(("enter", "view")),
                     Kind::Skills | Kind::Help => keys.push(("enter", "use")),
                     Kind::Pins if id == pinned.as_deref() => keys.push(("x", "unpin")),
                     Kind::Pins => keys.push(("enter", "pin")),
-                    Kind::Agents => keys.push(("enter", "view")),
-                    Kind::Tasks | Kind::Servers => keys.push(("enter", "details")),
+                    Kind::Agents | Kind::Tasks | Kind::Servers => keys.push(("enter", "view")),
                     Kind::Sessions { .. } => keys.push(("enter", "resume")),
                     Kind::Tree => keys.push(("enter", "continue")),
                     _ => keys.push(("enter", "choose")),
@@ -1064,7 +1063,7 @@ impl App {
                     keys.push(("r", "reconnect"));
                 }
                 if let Kind::Sessions { all } = kind {
-                    keys.push(("tab", if *all { "this folder" } else { "all folders" }));
+                    keys.push(("tab", if *all { "show fewer" } else { "show all" }));
                 }
                 keys.push(("esc", if *kind == Kind::Classifier { "back" } else { "close" }));
                 let mut heading = title(name);
