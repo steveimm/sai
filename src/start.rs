@@ -50,7 +50,7 @@ pub fn open_session(open: &Open, cwd: &Path) -> Result<Session> {
             Some(info) => resume(&info.path, cwd),
             None => bail!("There is no session in this folder yet."),
         },
-        Open::Id(id) => resume(&session::find(id)?.path, cwd),
+        Open::Given(session) => resume(&session::find(session)?.path, cwd),
     }
 }
 

@@ -28,7 +28,7 @@ Usage: sai [options] [prompt]
        sai update             install the latest version
 
   -c, --continue         continue the latest session of this folder
-  -r, --resume [id]      choose a session to continue, or continue the given one
+  -r, --resume [session] choose a session to continue, or give its ID or name
   -m, --model <name>     use this model, as provider/model or only its ID
   -p, --print <prompt>   print the answer without opening the interface
   --permissions <mode>   use this mode for one run: yolo, manual or auto
@@ -44,7 +44,8 @@ pub enum Open {
     New,
     Latest,
     Choose,
-    Id(String),
+    /// The start of an ID, or a name.
+    Given(String),
 }
 
 #[derive(Debug, Default)]
@@ -73,8 +74,8 @@ fn parse_args() -> Result<Command> {
         match arg {
             Short('c') | Long("continue") => options.open = Open::Latest,
             Short('r') | Long("resume") => {
-                options.open =
-                    parser.optional_value().or_else(|| next_id(&mut parser)).map_or(Ok(Open::Choose), |id| id.string().map(Open::Id))?;
+                let given = parser.optional_value().or_else(|| next_session(&mut parser));
+                options.open = given.map_or(Ok(Open::Choose), |session| session.string().map(Open::Given))?;
             }
             Short('m') | Long("model") => options.model = Some(parser.value()?.string()?),
             Long("permissions") => options.permissions = Some(Mode::named(&parser.value()?.string()?)?),
@@ -92,11 +93,12 @@ fn parse_args() -> Result<Command> {
     Ok(Command::Run(options))
 }
 
-/// The value after `--resume`, when it looks like a session ID and not like a prompt.
-fn next_id(parser: &mut lexopt::Parser) -> Option<std::ffi::OsString> {
+/// The value after `--resume`, when it looks like a session ID or is the name of a session. Everything else is a prompt.
+fn next_session(parser: &mut lexopt::Parser) -> Option<std::ffi::OsString> {
     let mut rest = parser.try_raw_args()?;
-    let is_id = rest.peek()?.to_str().is_some_and(|word| word.len() >= 4 && word.chars().all(|c| c.is_ascii_hexdigit()));
-    if is_id { rest.next() } else { None }
+    let is_id = |word: &str| word.len() >= 4 && word.chars().all(|c| c.is_ascii_hexdigit());
+    let is_name = |word: &str| session::list(None).iter().any(|session| session.is_named(word));
+    if rest.peek()?.to_str().is_some_and(|word| is_id(word) || is_name(word)) { rest.next() } else { None }
 }
 
 fn main() -> ExitCode {
@@ -123,7 +125,7 @@ fn run() -> Result<ExitCode> {
         Command::Update => return update::run(),
     };
     if options.print && options.open == Open::Choose {
-        bail!("--print needs a session ID after --resume.");
+        bail!("--print needs the ID or the name of a session after --resume.");
     }
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("Cannot start the async runtime")?;
     let result = runtime.block_on(async { if options.print { print::run(options).await } else { tui::app::run(options).await } });

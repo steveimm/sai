@@ -78,6 +78,10 @@ pub enum Entry {
     Cwd {
         cwd: PathBuf,
     },
+    /// The user named the session.
+    Name {
+        name: String,
+    },
     /// No background work from before this can still report. Added when the session is left, or opened again after a crash.
     Closed,
     /// Keeps the position of a line that could not be read.
@@ -123,7 +127,11 @@ pub struct Session {
 struct Meta {
     id: String,
     cwd: PathBuf,
+    /// The first prompt.
     title: String,
+    /// What the user called the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
 /// What the session list shows.
@@ -133,7 +141,14 @@ pub struct Info {
     pub path: PathBuf,
     pub cwd: PathBuf,
     pub title: String,
+    pub name: Option<String>,
     pub modified: SystemTime,
+}
+
+impl Info {
+    pub fn is_named(&self, name: &str) -> bool {
+        self.name.as_ref().is_some_and(|own| own.to_lowercase() == single_line(name).to_lowercase())
+    }
 }
 
 fn sessions_dir() -> PathBuf {
@@ -239,9 +254,13 @@ impl Session {
             self.file = Some(self.create_file()?);
         }
         self.write_entries()?;
-        // The first prompt is the title, and a session can start with something else.
-        let is_prompt = matches!(self.entries[index], Entry::Message { message: Message::User { .. } });
-        if self.is_saved() && (is_first || (is_prompt && self.prompts().len() == 1)) {
+        let changes_meta = match &self.entries[index] {
+            // The first prompt is the title, and a session can start with something else.
+            Entry::Message { message: Message::User { .. } } => self.prompts().len() == 1,
+            Entry::Cwd { .. } | Entry::Name { .. } => true,
+            _ => false,
+        };
+        if self.is_saved() && (is_first || changes_meta) {
             self.write_meta()?;
         }
         Ok(index)
@@ -280,7 +299,7 @@ impl Session {
             return Ok(());
         }
         let title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| single_line(head_str(prompt, 300)));
-        let meta = Meta { id: self.id.clone(), cwd: self.cwd.clone(), title };
+        let meta = Meta { id: self.id.clone(), cwd: self.cwd.clone(), title, name: self.name().map(String::from) };
         let temporary = self.folder().join(format!("{META}.tmp"));
         fs::write(&temporary, serde_json::to_vec(&meta)?)?;
         Ok(fs::rename(&temporary, self.folder().join(META))?)
@@ -297,8 +316,7 @@ impl Session {
     /// Continues the session in another directory. Its files stay where they are.
     pub fn set_cwd(&mut self, cwd: &Path) -> Result<()> {
         self.cwd = cwd.into();
-        self.push(Entry::Cwd { cwd: cwd.into() })?;
-        if self.is_saved() { self.write_meta() } else { Ok(()) }
+        self.push(Entry::Cwd { cwd: cwd.into() }).map(drop)
     }
 
     /// The entry that each one follows, and the one where the conversation is now. Entry 0 is the start.
@@ -398,6 +416,14 @@ impl Session {
         })
     }
 
+    /// What the user called the session last.
+    pub fn name(&self) -> Option<&str> {
+        self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Name { name } => Some(name.as_str()),
+            _ => None,
+        })
+    }
+
     /// The entry of the message that was last pinned on this branch, if it still is.
     pub fn pinned(&self) -> Option<usize> {
         let visible = self.visible();
@@ -422,8 +448,8 @@ impl Session {
 fn info(folder: &Path) -> Option<Info> {
     let path = folder.join(FILE);
     let modified = fs::metadata(&path).ok()?.modified().ok()?;
-    let Meta { id, cwd, title } = serde_json::from_slice(&fs::read(folder.join(META)).ok()?).ok()?;
-    Some(Info { id, path, cwd, title, modified })
+    let Meta { id, cwd, title, name } = serde_json::from_slice(&fs::read(folder.join(META)).ok()?).ok()?;
+    Some(Info { id, path, cwd, title, name, modified })
 }
 
 /// Saved sessions, newest first, of one project or of all.
@@ -455,13 +481,22 @@ fn is_side(path: &Path) -> bool {
     path.file_name().unwrap_or_default().to_string_lossy().starts_with(SIDE)
 }
 
-pub fn find(id: &str) -> Result<Info> {
-    let mut matches = list(None).into_iter().filter(|session| session.id.starts_with(id));
-    let found = matches.next().with_context(|| format!("There is no session {id}."))?;
-    if matches.next().is_some() {
-        bail!("Several sessions start with {id}. Use the full ID.");
+/// The session with this ID or name, or else the one whose ID starts with this.
+pub fn find(wanted: &str) -> Result<Info> {
+    pick(&list(None), wanted)
+}
+
+fn pick(sessions: &[Info], wanted: &str) -> Result<Info> {
+    // A short name can be the start of another session's ID, so the more exact way wins.
+    let ways: [&dyn Fn(&Info) -> bool; 3] =
+        [&|session| session.id == wanted, &|session| session.is_named(wanted), &|session| session.id.starts_with(wanted)];
+    let mut matches = ways.iter().map(|way| sessions.iter().filter(|session| way(session)).collect::<Vec<_>>());
+
+    match matches.find(|found| !found.is_empty()).as_deref() {
+        None => bail!("There is no session \"{wanted}\"."),
+        Some([session]) => Ok((*session).clone()),
+        Some(_) => bail!("Several sessions match \"{wanted}\". Choose one in the list, or use the full ID."),
     }
-    Ok(found)
 }
 
 #[cfg(test)]
@@ -590,5 +625,63 @@ mod tests {
         assert!(matches!(&missed[..], [Message::Subagents { results }] if results[..] == [result("ab-1")]), "{missed:?}");
         session.entries.push(Entry::Branch { after: 1 });
         assert!(session.missed_results(&later).is_empty());
+    }
+
+    #[test]
+    fn a_name_is_saved_before_and_after_the_first_message_and_with_a_new_folder() {
+        let folder = std::env::temp_dir().join(format!("sai-names-{}", std::process::id()));
+        let mut session = Session::create("ab12".into(), Path::new("/"), folder.join(FILE), Local::now(), None);
+        let name = |name: &str| Entry::Name { name: name.into() };
+        let listed = || info(&folder).map(|info| (info.name.unwrap_or_default(), info.title, info.cwd));
+        let expected = |name: &str, cwd: &str| Some((name.to_string(), "a".to_string(), PathBuf::from(cwd)));
+
+        session.push(name("early")).unwrap();
+        assert_eq!(listed(), None);
+        session.push(prompt("a")).unwrap();
+        assert_eq!(listed(), expected("early", "/"));
+        session.push(name("late")).unwrap();
+        assert_eq!(listed(), expected("late", "/"));
+        session.set_cwd(Path::new("/tmp")).unwrap();
+        assert_eq!(listed(), expected("late", "/tmp"));
+
+        // Another branch keeps the name, and the model does not see it.
+        session.push(Entry::Branch { after: 0 }).unwrap();
+        let session = Session::read(&folder.join(FILE)).unwrap();
+        assert_eq!((session.name(), texts(&session).len()), (Some("late"), 0));
+
+        fs::write(folder.join(META), r#"{"id":"ab12","cwd":"/","title":"a"}"#).unwrap();
+        assert_eq!(listed(), expected("", "/"));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_session_is_found_by_its_id_or_its_full_name() {
+        let session = |id: &str, name: Option<&str>| Info {
+            id: id.into(),
+            path: PathBuf::new(),
+            cwd: PathBuf::new(),
+            title: "Hello".into(),
+            name: name.map(String::from),
+            modified: SystemTime::UNIX_EPOCH,
+        };
+        let sessions = [
+            session("ab12", Some("Über login")),
+            session("ab34", Some("Twice")),
+            session("cd56", Some("twice")),
+            session("ef78", Some("c")),
+            session("ef90", Some("ab12")),
+        ];
+        let find = |wanted: &str| pick(&sessions, wanted).map(|session| session.id).map_err(|error| error.to_string());
+
+        assert_eq!(find("ab1").unwrap(), "ab12");
+        assert_eq!(find("über  LOGIN").unwrap(), "ab12");
+        assert_eq!(find("c").unwrap(), "ef78", "a name wins over the start of an ID");
+        assert_eq!(find("ab12").unwrap(), "ab12", "a full ID wins over a name");
+        for unknown in ["login", "Hello"] {
+            assert_eq!(find(unknown).unwrap_err(), format!("There is no session \"{unknown}\"."));
+        }
+        for several in ["ab", "Twice"] {
+            assert!(find(several).unwrap_err().starts_with("Several sessions match"), "{several}");
+        }
     }
 }

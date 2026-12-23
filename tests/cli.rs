@@ -261,6 +261,23 @@ fn a_model_is_found_by_its_id_when_only_one_provider_has_it() {
 }
 
 #[test]
+fn a_session_continues_by_its_name_and_other_words_are_a_prompt() {
+    let sandbox = Sandbox::new("name", |_, _| text("Hello."));
+    sandbox.answer(&["-p", "first"]);
+
+    // Writes the name where /rename writes it for the list of sessions.
+    let file = std::fs::read_dir(sandbox.path("home/sessions")).unwrap().next().unwrap().unwrap().path().join("meta.json");
+    let mut meta: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    meta["name"] = json!("Login page");
+    std::fs::write(&file, meta.to_string()).unwrap();
+
+    sandbox.answer(&["--resume", "login page", "-p", "second"]);
+    assert_eq!(messages(&sandbox.requests()[1]).iter().filter(|message| message["role"] == "user").count(), 2);
+    let output = sandbox.sai(&["--resume", "login", "-p", "third"]);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("needs the ID or the name of a session"));
+}
+
+#[test]
 fn effort_that_was_never_chosen_does_not_stick_to_a_session() {
     let sandbox = Sandbox::new("effort", |_, _| text("Hello."));
     sandbox.answer(&["-p", "Hello"]);
