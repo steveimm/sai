@@ -2,6 +2,8 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use regex::Regex;
+use reqwest::RequestBuilder;
+use reqwest::header::CONTENT_TYPE;
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 use tokio_util::sync::CancellationToken;
@@ -91,11 +93,12 @@ impl Attempt {
 }
 
 /// Sends the request and reads the stream, retrying temporary failures.
-pub async fn complete(request: &Request<'_>, cancel: &CancellationToken, mut on: impl FnMut(Delta)) -> Result<Assistant, Failure> {
-    let body = request.body();
+pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut on: impl FnMut(Delta)) -> Result<Assistant, Failure> {
+    // Only the bytes stay in memory while the answer arrives.
+    let post = post(request.model, "/chat/completions").header(CONTENT_TYPE, "application/json").body(request.body().to_string());
     let mut attempt = 0;
     loop {
-        let (error, after) = match stream(request, &body, cancel, &mut on).await {
+        let (error, after) = match stream(&request, &post, cancel, &mut on).await {
             Ok(message) if message.is_empty() && message.stop != Stop::Length && attempt < 2 => {
                 ("The model returned an empty response.".to_string(), None)
             }
@@ -125,11 +128,12 @@ impl Request<'_> {
         Assistant { model: self.model.name(), stop: Stop::Aborted, ..Assistant::default() }
     }
 
-    fn body(&self) -> Value {
+    /// Takes the messages out of the request, because a copy of a long conversation needs much memory.
+    fn body(&mut self) -> Value {
         let config = &self.model.config;
         let mut body = Map::new();
         body.insert("model".into(), json!(config.id));
-        body.insert("messages".into(), json!(self.messages));
+        body.insert("messages".into(), Value::Array(std::mem::take(&mut self.messages)));
         body.insert("stream".into(), json!(true));
         body.insert("stream_options".into(), json!({ "include_usage": true }));
         if !self.tools.is_empty() {
@@ -346,11 +350,16 @@ fn parse_usage(usage: &Value) -> Usage {
     }
 }
 
-async fn stream(request: &Request<'_>, body: &Value, cancel: &CancellationToken, on: &mut impl FnMut(Delta)) -> Result<Assistant, Attempt> {
+async fn stream(
+    request: &Request<'_>,
+    post: &RequestBuilder,
+    cancel: &CancellationToken,
+    on: &mut impl FnMut(Delta),
+) -> Result<Assistant, Attempt> {
     let mut incoming = Incoming { message: request.empty_message(), calls: Calls::default(), finish: None };
     let aborted = |incoming: Incoming| Attempt::Final(Failure::Aborted(Box::new(incoming.message)));
 
-    let sent = post(request.model, "/chat/completions").json(body).send();
+    let sent = post.try_clone().expect("the body is in memory").send();
     let response = tokio::select! {
         sent = tokio::time::timeout(IDLE_TIMEOUT, sent) => match sent {
             Ok(Ok(response)) => response,
@@ -407,15 +416,11 @@ async fn stream(request: &Request<'_>, body: &Value, cancel: &CancellationToken,
     incoming.finish(done)
 }
 
-fn post(model: &Model, path: &str) -> reqwest::RequestBuilder {
+fn post(model: &Model, path: &str) -> RequestBuilder {
     with_headers(client().post(format!("{}{path}", model.base_url)), model.api_key.as_deref(), &model.headers)
 }
 
-fn with_headers(
-    mut builder: reqwest::RequestBuilder,
-    key: Option<&str>,
-    headers: &std::collections::BTreeMap<String, String>,
-) -> reqwest::RequestBuilder {
+fn with_headers(mut builder: RequestBuilder, key: Option<&str>, headers: &std::collections::BTreeMap<String, String>) -> RequestBuilder {
     if let Some(key) = key {
         builder = builder.bearer_auth(key);
     }

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -127,6 +128,10 @@ impl Session {
     /// Reads a session without the intent to continue it.
     pub fn read(path: &Path) -> Result<Self> {
         let data = fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
+        Self::parse(path, &data)
+    }
+
+    fn parse(path: &Path, data: &[u8]) -> Result<Self> {
         let lines = data.split(|&byte| byte == b'\n').filter(|line| !line.is_empty());
         let entries: Vec<Entry> = lines.map(|line| serde_json::from_slice(line).unwrap_or(Entry::Unknown)).collect();
         let Some(Entry::Session { version, id, cwd, .. }) = entries.first() else {
@@ -154,7 +159,7 @@ impl Session {
         if complete < data.len() {
             file.set_len(complete as u64)?;
         }
-        let mut session = Self::read(path)?;
+        let mut session = Self::parse(path, &data[..complete])?;
         session.file = Some(file);
         Ok(session)
     }
@@ -258,16 +263,16 @@ impl Session {
     }
 
     /// The messages the model should see, with the entry each one came from.
-    pub fn context(&self) -> Vec<(usize, Message)> {
+    pub fn context(&self) -> Vec<(usize, Cow<'_, Message>)> {
         let visible = self.visible();
         let compaction = visible.iter().rev().find_map(|(index, entry)| match entry {
             Entry::Compaction { summary, first_kept, .. } => Some((*index, summary, *first_kept)),
             _ => None,
         });
         let start = compaction.as_ref().map_or(0, |(_, _, first_kept)| *first_kept);
-        let summary = compaction.map(|(index, summary, _)| (index, Message::Summary { text: summary.clone() }));
+        let summary = compaction.map(|(index, summary, _)| (index, Cow::Owned(Message::Summary { text: summary.clone() })));
         let messages = visible.iter().filter(|(index, _)| *index >= start).filter_map(|(index, entry)| match entry {
-            Entry::Message { message } => Some((*index, message.clone())),
+            Entry::Message { message } => Some((*index, Cow::Borrowed(message))),
             _ => None,
         });
         summary.into_iter().chain(messages).collect()
@@ -355,9 +360,9 @@ mod tests {
         add(Entry::Model { model: "p/m".into(), level: "low".into() });
 
         let texts = |session: &Session| -> Vec<String> {
-            let text = |(_, message)| match message {
-                Message::User { content } => text_of(&content),
-                Message::Summary { text } => text,
+            let text = |(_, message): (usize, Cow<Message>)| match message.as_ref() {
+                Message::User { content } => text_of(content),
+                Message::Summary { text } => text.clone(),
                 _ => String::new(),
             };
             session.context().into_iter().map(text).collect()

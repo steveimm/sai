@@ -680,25 +680,29 @@ impl Agent {
 
     async fn request(&self, choice: &Choice, cancel: &CancellationToken) -> Result<Assistant, Failure> {
         self.shared.mcp.ready(cancel).await;
-        let messages: Vec<Message> = self.session().context().into_iter().map(|(_, message)| message).collect();
+        let system = self.system();
+        let messages = {
+            let session = self.session();
+            to_wire(&system, session.context().iter().map(|(_, message)| message.as_ref()), &choice.model)
+        };
         let tools = tools::definitions(self);
         let request = Request {
             model: &choice.model,
             level: &choice.level,
-            messages: to_wire(&self.system(), &messages, &choice.model),
+            messages,
             tools: &tools,
             response_format: None,
             allow_tools: true,
             prompt_tokens: self.update_context(),
             window: self.window(),
         };
-        let mut message = self.stream(&request, cancel).await?;
+        let mut message = self.stream(request, cancel).await?;
         self.make_ids_unique(&mut message);
         Ok(message)
     }
 
     /// Sends a request and shows the response while it arrives.
-    pub async fn stream(&self, request: &Request<'_>, cancel: &CancellationToken) -> Result<Assistant, Failure> {
+    async fn stream(&self, request: Request<'_>, cancel: &CancellationToken) -> Result<Assistant, Failure> {
         let before = self.generated.load(Ordering::Relaxed);
         let mut bytes = 0;
         let mut drafts: Vec<usize> = Vec::new();
@@ -759,10 +763,9 @@ impl Agent {
         let compacted =
             session.visible().iter().rfind(|(_, entry)| matches!(entry, Entry::Compaction { .. })).map_or(0, |(index, _)| *index);
         let context = session.context();
-        drop(session);
 
         // The last response's usage covers everything up to it. It is void when compaction came later.
-        let measured = context.iter().enumerate().rev().find_map(|(position, (entry, message))| match message {
+        let measured = context.iter().enumerate().rev().find_map(|(position, (entry, message))| match message.as_ref() {
             Message::Assistant(Assistant { usage: Some(usage), stop, .. })
                 if *entry > compacted && !matches!(stop, Stop::Aborted | Stop::Error) && usage.total() > 0 =>
             {
