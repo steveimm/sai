@@ -97,6 +97,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Use `row::wrap`, `row::truncate` and `row::width`. Never count characters or bytes for columns.
 - Text from outside goes through `text::plain` before it is drawn. In approvals, hidden characters are shown with `reveal`.
 - Colors come from `theme.rs`. A list, dialog or hint is never drawn by hand.
+- crossterm needs its feature `use-dev-tty`. Its other reader can loop forever when the terminal closes, and sai would never end.
 - Restore the terminal on every way out. `Terminal` does this when it is dropped and on panic.
 
 ## Style
