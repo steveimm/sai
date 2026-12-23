@@ -333,9 +333,9 @@ impl App {
         let cwd = self.agent.cwd();
         let folder = cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
         self.requests.push(Request::Write(format!("\x1b]0;sai · {}\x07", folder.replace(char::is_control, " "))));
+        let (files, failed) = prompt::context_files(&cwd);
         self.composer.set_cwd(cwd);
 
-        let (files, failed) = prompt::context_files(&self.agent.cwd());
         let is_new = self.agent.session().prompts().is_empty();
         if is_new {
             let header = self.header(&files);
