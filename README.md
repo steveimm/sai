@@ -148,6 +148,7 @@ Type `@` to complete a file and `!` to run a command yourself. The model sees th
 | `/copy` | Copy the last answer. |
 | `/mcp` | Show MCP servers and their state. |
 | `/help`, `/quit` | Show keys and commands, or quit. |
+| `/skills` | Show the skills and why one was not loaded. |
 | `/<skill>` | Use a skill. |
 
 ## Permissions
@@ -172,7 +173,18 @@ sai reads `AGENTS.md`, or `CLAUDE.md` where there is none, from `~/.sai` and fro
 Skills are folders with a `SKILL.md`.
 sai looks in `.sai/skills` and `.agents/skills` of the working directory and every folder above it, then in `~/.sai/skills` and `~/.agents/skills`, then in the folders of `skills` in the config.
 When two have the same name, the first one is used.
+
+```markdown
+---
+name: review
+description: Reviews changed code. Use it before a commit.
+---
+Read the diff of the working tree and list bugs first, then style.
+```
+
 The model reads a skill when it needs it, and `/<skill>` uses one directly.
+With `disable-model-invocation: true` only you can use it, so it works as a saved prompt.
+A skill that you add while sai runs works with `/<skill>` at once. The model learns of it in the next session.
 
 ## MCP servers
 

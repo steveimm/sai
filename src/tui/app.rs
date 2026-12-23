@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -124,6 +125,8 @@ pub struct App {
 
     pub composer: Composer,
     pub skills: Vec<prompt::Skill>,
+    /// Skills that cannot be used, with the reason.
+    pub skipped: Vec<(PathBuf, String)>,
     pub dialog: Option<Dialog>,
     questions: VecDeque<Question>,
     pub focus: Focus,
@@ -289,6 +292,7 @@ impl App {
             pin: None,
             composer: Composer::new(Vec::new()),
             skills: Vec::new(),
+            skipped: Vec::new(),
             dialog: None,
             questions: VecDeque::new(),
             focus: Focus::Input,
@@ -601,6 +605,10 @@ impl App {
         if self.shortcut(key) || (!self.composer.completing() && self.scroll_key(key)) {
             return;
         }
+        // The agent or another program may have written a skill since the session started.
+        if key.code == KeyCode::Char('/') && self.composer.is_empty() {
+            self.load_skills();
+        }
         match self.composer.key(key) {
             Key::Submit => self.submit(),
             Key::Ignored if key.code == KeyCode::Down => self.focus_below(),
@@ -819,6 +827,7 @@ impl App {
             return self.run_shell(command.into());
         }
         if let Some(line) = text.strip_prefix('/') {
+            self.load_skills();
             let (name, argument) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
             if let Some(result) = self.command(name, argument.trim()) {
                 return result.unwrap_or_else(|error| self.give_back(&error));

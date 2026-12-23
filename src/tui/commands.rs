@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 use std::time::SystemTime;
 
@@ -35,7 +35,7 @@ const MAX_TASKS: usize = 8;
 const SESSION_MODEL: &str = "";
 
 /// Name, description and whether an argument is required.
-const COMMANDS: [(&str, &str, bool); 14] = [
+const COMMANDS: [(&str, &str, bool); 15] = [
     ("agents", "view subagents", false),
     ("bg", "view and stop background tasks", false),
     ("cd", "change the working directory", true),
@@ -49,6 +49,7 @@ const COMMANDS: [(&str, &str, bool); 14] = [
     ("pin", "keep a message in view", false),
     ("quit", "quit sai", false),
     ("resume", "continue another session", false),
+    ("skills", "show skills", false),
     ("thinking", "choose the thinking level", false),
 ];
 
@@ -67,6 +68,7 @@ pub enum Kind {
     Pins,
     Servers,
     Sessions { all: bool },
+    Skills,
     Tasks,
     Thinking,
 }
@@ -118,6 +120,10 @@ impl App {
             "pin" => self.open_pins(),
             "quit" => return Some(self.leave(Next::Quit)),
             "resume" => return Some(self.check_idle().map(|()| self.open_sessions(false))),
+            "skills" => {
+                let list = List::new(self.skill_items(), "There are no skills.").filterable();
+                self.open_list(Kind::Skills, "Skills", list);
+            }
             "thinking" if argument.is_empty() => {
                 let Some(Choice { model, level }) = self.agent.choice() else { return Some(Err(anyhow!("No model is selected."))) };
                 if model.config.thinking.levels().is_empty() {
@@ -301,20 +307,8 @@ impl App {
 
     /// Loads what depends on the working directory.
     pub fn enter_folder(&mut self) {
+        self.load_skills();
         let cwd = self.agent.cwd();
-        self.skills = prompt::skills(&self.shared.config, &cwd);
-        let builtin = COMMANDS.map(|(name, description, takes_argument)| Command {
-            name: name.into(),
-            description: description.into(),
-            takes_argument,
-        });
-        let is_free = |skill: &&prompt::Skill| COMMANDS.iter().all(|(name, ..)| *name != skill.name);
-        let skills = self.skills.iter().filter(is_free).map(|skill| Command {
-            name: skill.name.clone(),
-            description: skill.description.clone(),
-            takes_argument: false,
-        });
-        self.composer.set_commands(builtin.into_iter().chain(skills).collect());
         let folder = cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
         self.requests.push(Request::Write(format!("\x1b]0;sai · {}\x07", folder.replace(char::is_control, " "))));
         self.composer.set_cwd(cwd);
@@ -328,12 +322,47 @@ impl App {
         failed.into_iter().for_each(|text| self.warn(text));
     }
 
+    /// Finds the skills of the working directory and completes them together with the commands.
+    pub fn load_skills(&mut self) {
+        let is_command = |skill: &prompt::Skill| COMMANDS.iter().any(|(name, ..)| *name == skill.name);
+        let (skills, skipped) = prompt::skills(&self.shared.config, &self.agent.cwd());
+        let (taken, skills): (Vec<_>, Vec<_>) = skills.into_iter().partition(is_command);
+        self.skipped = skipped;
+        self.skipped.extend(taken.into_iter().map(|skill| (skill.path, "Its name belongs to a command.".into())));
+        self.skills = skills;
+
+        let builtin = COMMANDS.map(|(name, description, takes_argument)| Command {
+            name: name.into(),
+            description: description.into(),
+            takes_argument,
+        });
+        let skills = self.skills.iter().map(|skill| Command {
+            name: skill.name.clone(),
+            description: skill.description.clone(),
+            takes_argument: false,
+        });
+        self.composer.set_commands(builtin.into_iter().chain(skills).collect());
+    }
+
+    fn skill_items(&self) -> Vec<Item> {
+        let folder = |path: &Path| display_path(path.parent().unwrap_or(path));
+        let usable = self.skills.iter().map(|skill| {
+            let hidden = if skill.hidden { "only you · " } else { "" };
+            Item::new(&skill.name, &skill.name, format!("{hidden}{}", folder(&skill.path)))
+        });
+        let skipped = self.skipped.iter().map(|(path, reason)| Item::new(folder(path), folder(path), reason).icon(Icon::Failed));
+        usable.chain(skipped).collect()
+    }
+
     /// What a new session starts with.
     fn header(&self, files: &[(PathBuf, String)]) -> Vec<Line<'static>> {
         let cwd = self.agent.cwd();
         let mut facts: Vec<String> = files.iter().map(|(path, _)| display_path(path)).collect();
         if !self.skills.is_empty() {
             facts.push(plural(self.skills.len(), "skill", "skills"));
+        }
+        if !self.skipped.is_empty() {
+            facts.push(format!("{} not loaded · /skills", plural(self.skipped.len(), "skill", "skills")));
         }
         let servers = self.shared.config.mcp.values().filter(|server| !server.disabled).count();
         if servers > 0 {
@@ -644,7 +673,11 @@ impl App {
                     self.pin(index);
                 }
             }
-            Kind::Servers => {
+            Kind::Skills if item.icon.is_none() => {
+                self.focus = Focus::Input;
+                self.composer.paste(&format!("/{} ", item.id));
+            }
+            Kind::Servers | Kind::Skills => {
                 let lines = vec![Line::raw(plain(&item.detail))];
                 self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), task: None });
             }
@@ -681,7 +714,7 @@ impl App {
                 Kind::Pins => list.set_items(self.pins()),
                 Kind::Servers => list.set_items(self.servers()),
                 Kind::Tasks => list.set_items(self.tasks()),
-                Kind::Classifier | Kind::Permissions | Kind::Sessions { .. } | Kind::Thinking => {}
+                Kind::Classifier | Kind::Permissions | Kind::Sessions { .. } | Kind::Skills | Kind::Thinking => {}
             },
             Dialog::Text { pager, task: Some(task), .. } => {
                 // The details stay when the task is gone.
@@ -715,6 +748,7 @@ impl App {
                 let selected = list.selected();
                 let id = selected.map(|item| item.id.as_str());
                 let is_active = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Running | Icon::Waiting)));
+                let is_failed = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Failed)));
                 let mut keys = Vec::new();
                 if list.len() > 0 {
                     keys.push(("↑/↓", "select"));
@@ -726,6 +760,8 @@ impl App {
                     Kind::Agents => keys.push(("enter", "view")),
                     Kind::Tasks | Kind::Servers => keys.push(("enter", "details")),
                     Kind::Sessions { .. } => keys.push(("enter", "resume")),
+                    Kind::Skills if is_failed => keys.push(("enter", "details")),
+                    Kind::Skills => keys.push(("enter", "use")),
                     _ => keys.push(("enter", "choose")),
                 }
                 if matches!(kind, Kind::Tasks | Kind::Agents) && is_active {
