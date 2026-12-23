@@ -1,12 +1,13 @@
 use std::time::Duration;
 
-use futures_util::{Stream, StreamExt, stream};
+use futures_util::StreamExt;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{Model, ModelConfig, Provider, Replay};
+use crate::config::{Model, ModelConfig, Provider};
+use crate::http::{EventLines, client, describe, event_bytes};
 use crate::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
 use crate::text::{head_str, new_id};
 
@@ -22,18 +23,6 @@ const MIN_MARGIN: u64 = 4096;
 const MIN_OUTPUT: u64 = 1024;
 /// A server that asks for a longer wait has run out of quota rather than being busy.
 const MAX_SERVER_DELAY: Duration = Duration::from_secs(60);
-
-static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .user_agent(concat!("sai/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(10))
-        .build()
-        .expect("the TLS backend is compiled in")
-});
-
-pub fn client() -> &'static reqwest::Client {
-    &CLIENT
-}
 
 pub struct Request<'a> {
     pub model: &'a Model,
@@ -251,27 +240,6 @@ impl Calls {
     }
 }
 
-/// Splits a stream of server-sent events into the content of their data lines.
-#[derive(Default)]
-pub struct EventLines(Vec<u8>);
-
-impl EventLines {
-    pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
-        let start = self.0.len();
-        self.0.extend_from_slice(bytes);
-        // A line can end with LF, CRLF or CR. The empty lines that CRLF leaves are skipped.
-        let Some(end) = bytes.iter().rposition(|byte| b"\n\r".contains(byte)) else { return Vec::new() };
-        let complete: Vec<u8> = self.0.drain(..=start + end).collect();
-        let text = String::from_utf8_lossy(&complete);
-        text.split(['\n', '\r']).filter_map(|line| line.strip_prefix("data:")).map(|data| data.trim().to_string()).collect()
-    }
-}
-
-/// The body of a response, followed by a line end, because the last line may come without one.
-pub fn event_bytes(response: reqwest::Response) -> impl Stream<Item = reqwest::Result<impl AsRef<[u8]>>> + Unpin {
-    response.bytes_stream().chain(stream::iter([Ok("\n".into())]))
-}
-
 /// The message being received.
 struct Incoming {
     message: Assistant,
@@ -453,20 +421,6 @@ fn with_headers(
     headers.iter().fold(builder, |builder, (name, value)| builder.header(name, value))
 }
 
-/// The error with its causes, because reqwest's own text leaves out why a connection failed.
-pub fn describe(error: &reqwest::Error) -> String {
-    let mut text = error.to_string();
-    let mut source = std::error::Error::source(error);
-    while let Some(cause) = source {
-        let cause_text = cause.to_string();
-        if !text.contains(&cause_text) {
-            text = format!("{text}: {cause_text}");
-        }
-        source = cause.source();
-    }
-    text
-}
-
 fn retry_after(response: &reqwest::Response) -> Option<Duration> {
     let header = |name: &str| response.headers().get(name).and_then(|value| value.to_str().ok());
     if let Some(millis) = header("retry-after-ms").and_then(|value| value.trim().parse().ok()) {
@@ -556,25 +510,4 @@ pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>, 
         Some(Model::new(name, provider, config))
     };
     Ok(models.iter().filter_map(config).collect())
-}
-
-/// The reasoning fields of a past assistant message, as the server expects them back.
-pub fn replay_reasoning(message: &Assistant, model: &Model, wire: &mut Map<String, Value>) {
-    let replay = model.config.reasoning;
-    if replay == Replay::Never {
-        return;
-    }
-    if message.model == model.name() && message.replays_reasoning() {
-        if !message.reasoning_details.is_empty() {
-            wire.insert("reasoning_details".into(), json!(message.reasoning_details));
-            return;
-        }
-        if let Some(reasoning) = &message.reasoning {
-            wire.insert(reasoning.field.clone(), json!(reasoning.text));
-            return;
-        }
-    }
-    if replay == Replay::Always {
-        wire.insert("reasoning_content".into(), json!(""));
-    }
 }

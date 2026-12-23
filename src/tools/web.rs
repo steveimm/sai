@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::{INTERRUPTED, Output, lenient, parse, tool};
-use crate::llm::describe;
+use crate::http::describe;
 use crate::mcp::Connection;
 use crate::text::{head_str, plain, single_line};
 

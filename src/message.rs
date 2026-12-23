@@ -6,9 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::background::Update;
-use crate::config::Model;
+use crate::config::{Model, Replay};
 use crate::diff::DiffLine;
-use crate::llm::replay_reasoning;
 use crate::subagent::Status;
 use crate::text::tokens;
 
@@ -396,6 +395,27 @@ fn assistant_wire(message: &Assistant, model: &Model) -> Value {
         wire.insert("tool_calls".into(), message.tool_calls.iter().map(call).collect());
     }
     Value::Object(wire)
+}
+
+/// The reasoning fields of a past assistant message, as the server expects them back.
+fn replay_reasoning(message: &Assistant, model: &Model, wire: &mut Map<String, Value>) {
+    let replay = model.config.reasoning;
+    if replay == Replay::Never {
+        return;
+    }
+    if message.model == model.name() && message.replays_reasoning() {
+        if !message.reasoning_details.is_empty() {
+            wire.insert("reasoning_details".into(), json!(message.reasoning_details));
+            return;
+        }
+        if let Some(reasoning) = &message.reasoning {
+            wire.insert(reasoning.field.clone(), json!(reasoning.text));
+            return;
+        }
+    }
+    if replay == Replay::Always {
+        wire.insert("reasoning_content".into(), json!(""));
+    }
 }
 
 pub fn millis(duration: Duration) -> u64 {

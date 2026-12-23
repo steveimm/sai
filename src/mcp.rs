@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{McpServer, sai_dir};
 use crate::exec::Group;
-use crate::llm::client;
+use crate::http::{EventLines, client, describe, event_bytes};
 use crate::message::{Part, text_of};
 use crate::text::{expand_env, expand_home, head_str, middle_cut};
 use crate::tools::{INTERRUPTED, Output};
@@ -485,7 +485,7 @@ impl Http {
             .headers(session)
             .header("accept", "application/json, text/event-stream")
             .json(message);
-        let response = request.send().await.map_err(|error| anyhow!(crate::llm::describe(&error)))?;
+        let response = request.send().await.map_err(|error| anyhow!(describe(&error)))?;
         let status = response.status().as_u16();
         if status == 404 && has_session {
             self.session.lock().unwrap().clear();
@@ -508,8 +508,8 @@ impl Http {
             return response.json().await.context("The server sent an unreadable reply");
         }
 
-        let mut lines = crate::llm::EventLines::default();
-        let mut bytes = crate::llm::event_bytes(response);
+        let mut lines = EventLines::default();
+        let mut bytes = event_bytes(response);
         while let Some(data) = bytes.next().await {
             for data in lines.push(data?.as_ref()) {
                 let Ok(event) = serde_json::from_str::<Value>(&data) else { continue };
