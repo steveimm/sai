@@ -23,6 +23,7 @@ use crate::tui::cell::{Cell, Icon};
 use crate::tui::complete::{Command, unquote};
 use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, title};
 use crate::tui::draft::Prompt;
+use crate::tui::history;
 use crate::tui::theme::{ALT, ANSWER_KEYS, bold, dim, hint, hints};
 use crate::tui::transcript::{Transcript, prompt_text, status_icon};
 use crate::{prompt, start};
@@ -68,6 +69,12 @@ pub enum Kind {
     Sessions { all: bool },
     Tasks,
     Thinking,
+}
+
+/// Whether a line in the input is a built-in command.
+pub fn is_builtin(text: &str) -> bool {
+    let name = text.trim().strip_prefix('/').and_then(|line| line.split(char::is_whitespace).next());
+    COMMANDS.iter().any(|(command, ..)| Some(*command) == name)
 }
 
 /// What happens once the user accepts that background work ends.
@@ -318,9 +325,12 @@ impl App {
         self.composer.set_commands(builtin.into_iter().chain(skills).collect());
         let folder = cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
         self.requests.push(Request::Title(format!("sai · {}", folder.replace(char::is_control, " "))));
-        self.composer.set_cwd(cwd);
 
-        let is_new = self.agent.session().prompts().is_empty();
+        let mut prompts = self.agent.session().prompts();
+        let is_new = prompts.is_empty();
+        prompts.extend(history::load(&cwd));
+        self.composer.set_history(prompts);
+        self.composer.set_cwd(cwd);
         if is_new {
             let header = self.header();
             self.main().set_header(header);

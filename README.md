@@ -111,7 +111,7 @@ sai -m local/other-model   # use another model
 | --- | --- |
 | **enter** | Send. While the agent works, the message is queued. |
 | **ctrl+j**, **alt+enter**, **shift+enter** | Add a line. A `\` before **enter** does the same. |
-| **↑** | Earlier prompts, when the input is empty. |
+| **↑**, **↓** | Go through earlier prompts of this folder, starting from an empty input. |
 | **ctrl+p**, **ctrl+n** | Same as **↑** and **↓** in the input and in lists. |
 | **ctrl+w**, **ctrl+u**, **ctrl+k** | Delete a word or to the start or end of the line. **ctrl+y** inserts it again. |
 | **ctrl+_** | Undo. |
@@ -212,6 +212,7 @@ Set `EXA_API_KEY` to use your account.
 | --- | --- |
 | `~/.sai/config.toml` | Your config. sai never changes it. |
 | `~/.sai/state.json` | Choices made in the interface: model, thinking levels, permissions. |
+| `~/.sai/history.jsonl` | What you typed, for **↑**. Delete it to forget. |
 | `~/.sai/sessions` | One folder for each session, with its subagents and command logs. |
 | `~/.sai/logs` | Output of MCP servers. |
 

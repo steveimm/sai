@@ -25,11 +25,12 @@ use crate::subagent::{Status, Subagent};
 use crate::text::{count_tokens, display_path, format_duration, format_tokens, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::clipboard::{self, Pasted};
-use crate::tui::commands::{Dialog, Next};
+use crate::tui::commands::{Dialog, Next, is_builtin};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Answer, Item, Question, Reply, item_line};
 use crate::tui::draft::{Image, Prompt};
 use crate::tui::highlight;
+use crate::tui::history;
 use crate::tui::row::truncate;
 use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, accent, bold, dim, hint, hints, warning};
@@ -205,7 +206,11 @@ pub async fn run(options: Options) -> Result<ExitCode> {
             dirty = true;
         }
         if dirty && drawn.is_none_or(|drawn| drawn.elapsed() >= FRAME) {
-            terminal.draw(|frame| app.draw(frame))?;
+            // The signal for a closed terminal can come after the first failed frame.
+            if terminal.draw(|frame| app.draw(frame)).is_err() {
+                app.exit = Some(LOST);
+                break;
+            }
             drawn = Some(Instant::now());
             dirty = false;
         }
@@ -237,6 +242,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
 
     drop(input);
     drop(terminal);
+    app.remember(&app.composer.input().text);
     let code = app.exit.unwrap_or_default();
     if app.agent.session().is_saved() && code != LOST {
         println!("To resume this session:\nsai --resume {}", app.agent.id);
@@ -293,7 +299,7 @@ impl App {
             earlier: Vec::new(),
             hidden: HashSet::new(),
             pin: None,
-            composer: Composer::new(Vec::new()),
+            composer: Composer::new(),
             skills: Vec::new(),
             dialog: None,
             questions: VecDeque::new(),
@@ -345,9 +351,9 @@ impl App {
 
     /// Resets everything that belongs to one session.
     fn show_session(&mut self) {
-        let (transcript, prompts, pinned) = {
+        let (transcript, pinned) = {
             let session = self.agent.session();
-            (Transcript::load(session.entries()), session.prompts(), session.pinned())
+            (Transcript::load(session.entries()), session.pinned())
         };
         self.views = HashMap::from([(self.agent.id.clone(), View::new(transcript))]);
         self.viewing = self.agent.id.clone();
@@ -358,7 +364,7 @@ impl App {
         self.set_pin(pinned);
 
         let draft = self.composer.input();
-        self.composer = Composer::new(prompts);
+        self.composer = Composer::new();
         self.composer.set(draft);
         self.enter_folder();
     }
@@ -645,12 +651,25 @@ impl App {
             if question.is_ready() {
                 self.answer(Answer::Reject);
             }
-        } else if self.dialog.take().is_some() || self.composer.clear() || self.interrupt() {
+        } else if self.dialog.take().is_some() || self.clear_input() || self.interrupt() {
             self.quit_pressed = None;
         } else if self.quit_pressed.is_some_and(|pressed| pressed.elapsed() < QUIT) {
             self.exit = Some(0);
         } else {
             self.quit_pressed = Some(Instant::now());
+        }
+    }
+
+    fn clear_input(&mut self) -> bool {
+        let draft = self.composer.take().text;
+        self.remember(&draft);
+        !draft.is_empty()
+    }
+
+    /// Keeps what was typed for later sessions. Built-in commands would only be in the way there.
+    fn remember(&self, text: &str) {
+        if !is_builtin(text) {
+            history::add(&self.agent.cwd(), text);
         }
     }
 
@@ -834,6 +853,7 @@ impl App {
 
     fn submit(&mut self) {
         let draft = self.composer.take();
+        self.remember(&draft.text);
         let text = draft.text.trim();
         if let Some(command) = text.strip_prefix('!').map(str::trim).filter(|command| !command.is_empty()) {
             return self.run_shell(command.into());
