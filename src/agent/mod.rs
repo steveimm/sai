@@ -270,14 +270,15 @@ impl Agent {
             &mut *self.place.write().unwrap(),
             Place { cwd: cwd.into(), system: prompt::system(&self.shared.config, cwd, false) },
         );
-        let (saved, result) = {
+        let (needs_note, result) = {
             let mut session = self.session();
-            (session.is_saved(), session.set_cwd(cwd))
+            // After going back, the next message comes with the folder.
+            (session.is_saved() && session.moved().is_none(), session.set_cwd(cwd))
         };
         if let Err(error) = result {
             self.emit(Event::Warning(format!("The session is not being saved: {error:#}")));
         }
-        if saved {
+        if needs_note {
             self.note(Message::folder_changed(&old.cwd, cwd));
         }
         self.emit(Event::Changed);
@@ -321,38 +322,57 @@ impl Agent {
         configured.min(self.window.load(Ordering::Relaxed))
     }
 
-    /// Continues before an earlier entry. Tells the model what is no longer as it was at that point.
-    pub fn rewind(&self, start: usize) {
-        let (changed, folder) = {
-            let session = self.session();
-            let changed = session.entries()[start..].iter().any(Entry::is_work);
-            let folder = session.entries()[..start].iter().rev().find_map(|entry| match entry {
-                Entry::Session { cwd, .. } | Entry::Cwd { cwd } => Some(cwd.clone()),
-                _ => None,
-            });
-            (changed, folder.filter(|folder| *folder != session.cwd))
-        };
-        self.push(Entry::Rewind { entry: start });
-
-        if let Some(folder) = folder {
-            self.push(Entry::Message { message: Message::folder_changed(&folder, &self.cwd()) });
-        }
-        let mut notes = Vec::new();
-        if changed {
-            notes.push("The user went back to this point. Files that were changed later stay as they are, so read them again.".to_string());
-        }
-        let tasks = self.task_labels();
-        if !tasks.is_empty() {
-            notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
-        }
-        if !notes.is_empty() {
-            self.push(Entry::Message { message: Message::Note { text: notes.join("\n") } });
-        }
+    /// Continues after another entry, which can be in any branch.
+    pub fn go_to(&self, after: usize) {
+        self.push(Entry::Branch { after });
         self.update_context();
     }
 
-    /// Stores an entry and shows it.
+    /// What is no longer as it was at the point from which the user continued. Empty once something was said there.
+    fn changes(&self) -> Vec<Message> {
+        let (folder, has_work, results, was_closed) = {
+            let session = self.session();
+            let Some((after, moved)) = session.moved() else { return Vec::new() };
+            let folder = session.entries()[..=after].iter().rev().find_map(|entry| match entry {
+                Entry::Session { cwd, .. } | Entry::Cwd { cwd } => Some(cwd.clone()),
+                _ => None,
+            });
+            let later = &session.entries()[after + 1..moved];
+            let has_work = later.iter().any(Entry::is_work);
+            let was_closed = later.iter().any(|entry| matches!(entry, Entry::Closed))
+                && session.visible().iter().any(
+                    |(_, entry)| matches!(entry, Entry::Message { message: Message::Tool(result) } if tools::starts_tasks(&result.name)),
+                );
+            (folder.filter(|folder| *folder != session.cwd), has_work, session.missed_results(later), was_closed)
+        };
+
+        let mut notes = Vec::new();
+        if has_work {
+            let text = "The user continued from an earlier point. Files that were changed after it stay as they are, so read them again.";
+            notes.push(text.to_string());
+            let tasks = self.task_labels();
+            if !tasks.is_empty() {
+                notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
+            }
+        }
+        if was_closed {
+            notes.push("sai was closed since then, which ended the background tasks from before.".into());
+        }
+        let folder = folder.map(|folder| Message::folder_changed(&folder, &self.cwd()));
+        let note = (!notes.is_empty()).then(|| Message::Note { text: notes.join("\n") });
+        folder.into_iter().chain(note).chain(results).collect()
+    }
+
+    /// Stores an entry and shows it. The first thing that is said in another place comes after what has changed.
     pub fn push(&self, entry: Entry) -> usize {
+        let changes = if entry.is_said() { self.changes() } else { Vec::new() };
+        for message in changes {
+            self.store(Entry::Message { message });
+        }
+        self.store(entry)
+    }
+
+    fn store(&self, entry: Entry) -> usize {
         let index = {
             let mut session = self.session();
             match session.push(entry.clone()) {
@@ -539,8 +559,8 @@ impl Agent {
         labels
     }
 
-    /// Adds everything that waits for the next message, before the session is left or copied.
-    pub fn push_waiting(&self) {
+    /// Adds everything that waits for the next message, before the session is left.
+    fn push_waiting(&self) {
         self.push_notes();
         // Notices come in batches.
         while self.background.has_updates() || self.subagents.has_results() {

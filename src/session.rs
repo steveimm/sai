@@ -31,8 +31,6 @@ pub enum Entry {
         /// Set for subagents and side chats.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        is_fork: bool,
     },
     Message {
         #[serde(flatten)]
@@ -64,7 +62,11 @@ pub enum Entry {
         #[serde(flatten)]
         usage: Usage,
     },
-    /// The user went back. The conversation continues before `entry`.
+    /// The conversation continues after another entry, which can be in any branch. Entry 0 is the start.
+    Branch {
+        after: usize,
+    },
+    /// What sai 1.0.0 wrote in place of `Branch`. The conversation continues before `entry`.
     Rewind {
         entry: usize,
     },
@@ -83,6 +85,21 @@ impl Entry {
     /// A call of the model or a command of the user.
     pub fn is_work(&self) -> bool {
         matches!(self, Self::Message { message: Message::Tool(_) | Message::Shell { .. } })
+    }
+
+    /// Whether a call or a command of the user has started this background task or used it, because then its output has the ID.
+    fn names_task(&self, id: &str) -> bool {
+        let names = |output: &str| output.split(|c: char| !c.is_alphanumeric() && c != '-').any(|word| word == id);
+        match self {
+            Self::Message { message: Message::Tool(result) } => names(&text_of(&result.content)),
+            Self::Message { message: Message::Shell { output, .. } } => names(output),
+            _ => false,
+        }
+    }
+
+    /// Part of the conversation, and so of one branch. All other entries are facts that count on every branch.
+    pub fn is_said(&self) -> bool {
+        matches!(self, Self::Message { .. } | Self::Compaction { .. } | Self::Timing { .. })
     }
 }
 
@@ -142,7 +159,7 @@ impl Session {
     }
 
     fn create(id: String, cwd: &Path, path: PathBuf, created: DateTime<Local>, title: Option<String>) -> Self {
-        let header = Entry::Session { version: VERSION, id: id.clone(), cwd: cwd.into(), created, title, is_fork: false };
+        let header = Entry::Session { version: VERSION, id: id.clone(), cwd: cwd.into(), created, title };
         Self { id, cwd: cwd.into(), path, entries: vec![header], file: None, saved: 0 }
     }
 
@@ -166,32 +183,6 @@ impl Session {
             _ => None,
         });
         Ok(Self { id: id.clone(), cwd: last_cwd.unwrap_or(cwd).clone(), path: path.into(), saved: entries.len(), entries, file: None })
-    }
-
-    /// Saves a copy that can continue on its own, and returns its path. Every entry keeps its index.
-    /// `lost` are the running tasks, which end with the original.
-    pub fn fork(&self, lost: &[String]) -> Result<PathBuf> {
-        if !self.is_saved() {
-            bail!("There is no conversation to copy yet.");
-        }
-        let mut copy = Self::new(&self.cwd);
-        copy.path = self.folder().with_file_name(copy.folder().file_name().unwrap_or_default()).join(FILE);
-        if let Entry::Session { is_fork, .. } = &mut copy.entries[0] {
-            *is_fork = true;
-        }
-        copy.entries.extend_from_slice(&self.entries[1..]);
-        if !lost.is_empty() {
-            let text = format!("This is a copy of the session. These background tasks ended with the original:\n- {}", lost.join("\n- "));
-            copy.entries.push(Entry::Message { message: Message::Note { text } });
-        }
-        copy.entries.push(Entry::Closed);
-        copy.file = Some(copy.create_file()?);
-        copy.write_entries()?;
-        copy.write_meta()?;
-        for path in children(&self.folder()) {
-            fs::copy(&path, copy.folder().join(path.file_name().unwrap_or_default())).context("Cannot copy a transcript")?;
-        }
-        Ok(copy.path)
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -284,10 +275,7 @@ impl Session {
         if self.title().is_some() {
             return Ok(());
         }
-        let mut title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| single_line(head_str(prompt, 300)));
-        if matches!(self.entries[0], Entry::Session { is_fork: true, .. }) {
-            title.insert_str(0, "Fork: ");
-        }
+        let title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| single_line(head_str(prompt, 300)));
         let meta = Meta { id: self.id.clone(), cwd: self.cwd.clone(), title };
         let temporary = self.folder().join(format!("{META}.tmp"));
         fs::write(&temporary, serde_json::to_vec(&meta)?)?;
@@ -309,18 +297,73 @@ impl Session {
         if self.is_saved() { self.write_meta() } else { Ok(()) }
     }
 
-    /// The entries that are still part of the conversation, each with its index.
-    /// Going back leaves out what was said since then. Facts such as the model or the folder stay.
-    pub fn visible(&self) -> Vec<(usize, &Entry)> {
-        let is_said = |entry: &Entry| matches!(entry, Entry::Message { .. } | Entry::Compaction { .. } | Entry::Timing { .. });
-        let mut visible: Vec<(usize, &Entry)> = Vec::new();
+    /// The entry that each one follows, and the one where the conversation is now. Entry 0 is the start.
+    /// Nothing stores this, because a new entry always follows the one where the conversation is.
+    pub fn tree(&self) -> (Vec<usize>, usize) {
+        let mut parents = Vec::with_capacity(self.entries.len());
+        let mut end = 0;
         for (index, entry) in self.entries.iter().enumerate() {
+            parents.push(end);
             match entry {
-                Entry::Rewind { entry: start } => visible.retain(|(index, entry)| index < start || !is_said(entry)),
-                _ => visible.push((index, entry)),
+                Entry::Branch { after } if *after < index => end = *after,
+                Entry::Rewind { entry } => {
+                    while end > 0 && end >= *entry {
+                        end = parents[end];
+                    }
+                }
+                entry if entry.is_said() => end = index,
+                _ => {}
             }
         }
-        visible
+        (parents, end)
+    }
+
+    /// The entry where the conversation is now.
+    pub fn end(&self) -> usize {
+        self.tree().1
+    }
+
+    /// The entries of the current branch and all facts, each with its index.
+    pub fn visible(&self) -> Vec<(usize, &Entry)> {
+        let (parents, mut end) = self.tree();
+        let mut is_current = vec![false; self.entries.len()];
+        while end > 0 {
+            is_current[end] = true;
+            end = parents[end];
+        }
+
+        let is_visible = |(index, entry): &(usize, &Entry)| match entry {
+            Entry::Branch { .. } | Entry::Rewind { .. } => false,
+            entry => is_current[*index] || !entry.is_said(),
+        };
+        self.entries.iter().enumerate().filter(is_visible).collect()
+    }
+
+    /// The entry after which the user continued and that of the change, until something is said there.
+    pub fn moved(&self) -> Option<(usize, usize)> {
+        let latest = self.entries.iter().enumerate().rfind(|(_, entry)| matches!(entry, Entry::Branch { .. }) || entry.is_said());
+        match latest? {
+            (index, Entry::Branch { after }) if *after < index => Some((*after, index)),
+            _ => None,
+        }
+    }
+
+    /// The results among entries of other branches that belong to background tasks of the current one.
+    pub fn missed_results(&self, others: &[Entry]) -> Vec<Message> {
+        let visible = self.visible();
+        let is_known = |id: &str| visible.iter().any(|(_, entry)| entry.names_task(id));
+        let missed = others.iter().filter_map(|entry| match entry {
+            Entry::Message { message: Message::Updates { updates } } => {
+                let updates: Vec<_> = updates.iter().filter(|update| is_known(&update.id)).cloned().collect();
+                (!updates.is_empty()).then_some(Message::Updates { updates })
+            }
+            Entry::Message { message: Message::Subagents { results } } => {
+                let results: Vec<_> = results.iter().filter(|result| is_known(&result.id)).cloned().collect();
+                (!results.is_empty()).then_some(Message::Subagents { results })
+            }
+            _ => None,
+        });
+        missed.collect()
     }
 
     /// The messages the model should see, with the entry each one came from.
@@ -351,14 +394,15 @@ impl Session {
         })
     }
 
-    /// The entry of the pinned message, if one is pinned.
+    /// The entry of the message that was last pinned on this branch, if it still is.
     pub fn pinned(&self) -> Option<usize> {
         let visible = self.visible();
-        let pinned = visible.iter().rev().find_map(|(_, entry)| match entry {
+        let is_visible = |pinned: &usize| visible.binary_search_by_key(pinned, |(index, _)| *index).is_ok();
+        let pins = visible.iter().rev().filter_map(|(_, entry)| match entry {
             Entry::Pin { entry } => Some(*entry),
             _ => None,
-        })?;
-        pinned.filter(|pinned| visible.iter().any(|(index, _)| index == pinned))
+        });
+        pins.into_iter().find(|pin| pin.as_ref().is_none_or(is_visible)).flatten()
     }
 
     /// Everything the user typed, oldest first.
@@ -417,73 +461,130 @@ pub fn find(id: &str) -> Result<Info> {
 }
 
 #[cfg(test)]
+impl Session {
+    /// A session in memory with these entries after its header.
+    pub fn of(entries: impl IntoIterator<Item = Entry>) -> Self {
+        let mut session = Self::new(Path::new("/"));
+        session.entries.extend(entries);
+        session
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llm::message::Part;
+    use crate::agent::subagent::Status;
+    use crate::llm::message::{Assistant, Part, SubagentResult, shell_result};
 
-    #[test]
-    fn going_back_leaves_out_what_came_later() {
-        let mut session = Session::new(Path::new("/"));
-        // Stays in memory, because only a first message creates the file.
-        let mut add = |entry| {
-            session.entries.push(entry);
-            session.entries.len() - 1
-        };
-        let prompt = |text: &str| Entry::Message { message: Message::User { content: vec![crate::llm::message::Part::text(text)] } };
-        let first = add(prompt("first"));
-        let second = add(prompt("second"));
-        add(Entry::Compaction { summary: "Both.".into(), first_kept: second + 1, tokens_before: 9 });
-        let third = add(prompt("third"));
-        add(Entry::Pin { entry: Some(third) });
-        add(Entry::Model { model: "p/m".into(), level: "low".into() });
-
-        let texts = |session: &Session| -> Vec<String> {
-            let text = |(_, message): (usize, Cow<Message>)| match message.as_ref() {
-                Message::User { content } => text_of(content),
-                Message::Summary { text } => text.clone(),
-                _ => String::new(),
-            };
-            session.context().into_iter().map(text).collect()
-        };
-        assert_eq!(texts(&session), ["Both.", "third"]);
-        assert_eq!(session.pinned(), Some(third));
-
-        // The summary was made later, so the messages that it replaced are back.
-        session.entries.push(Entry::Rewind { entry: second });
-        session.entries.push(prompt("other"));
-        assert_eq!(texts(&session), ["first", "other"]);
-        assert_eq!(session.pinned(), None);
-        assert_eq!(session.last_model(), Some(("p/m", "low")));
-
-        session.entries.push(Entry::Rewind { entry: first });
-        assert!(texts(&session).is_empty());
-        assert_eq!(session.prompts().len(), 4);
+    fn prompt(text: &str) -> Entry {
+        Entry::Message { message: Message::User { content: vec![Part::text(text)] } }
     }
+
+    fn answer(text: &str) -> Entry {
+        Entry::Message { message: Message::Assistant(Assistant { text: text.into(), ..Assistant::default() }) }
+    }
+
+    fn compaction(summary: &str, first_kept: usize) -> Entry {
+        Entry::Compaction { summary: summary.into(), first_kept, tokens_before: 9 }
+    }
+
+    /// What the model sees.
+    fn texts(session: &Session) -> Vec<String> {
+        let text = |(_, message): (usize, Cow<Message>)| match message.as_ref() {
+            Message::User { content } => text_of(content),
+            Message::Assistant(message) => message.text.clone(),
+            Message::Summary { text } => text.clone(),
+            other => panic!("{other:?}"),
+        };
+        session.context().into_iter().map(text).collect()
+    }
+
     #[test]
-    fn a_fork_goes_on_without_the_original() {
-        let root = std::env::temp_dir().join(format!("sai-fork-{}", std::process::id()));
-        let prompt = |text: &str| Entry::Message { message: Message::User { content: vec![Part::text(text)] } };
-        let mut original = Session::new(Path::new("/tmp"));
-        assert!(original.fork(&[]).is_err());
-        original.path = root.join("original").join(FILE);
-        original.push(prompt("first")).unwrap();
-        let mut child = Session::child(Path::new("/tmp"), &original.folder(), "look");
-        child.push(prompt("task")).unwrap();
+    fn a_conversation_goes_on_after_any_entry_of_any_branch() {
+        let mut session = Session::of([prompt("a"), answer("b"), prompt("c"), answer("d")]);
+        let mut then = |entries: &[Entry]| {
+            session.entries.extend_from_slice(entries);
+            texts(&session).concat()
+        };
+        assert_eq!(then(&[]), "abcd");
+        assert_eq!(then(&[Entry::Branch { after: 2 }]), "ab");
+        assert_eq!(then(&[prompt("e"), answer("f")]), "abef");
+        // A branch of the branch, then the end of the first one.
+        assert_eq!(then(&[Entry::Branch { after: 6 }, prompt("g")]), "abeg");
+        assert_eq!(then(&[Entry::Branch { after: 4 }]), "abcd");
+        assert_eq!(then(&[prompt("h")]), "abcdh");
+        assert_eq!(then(&[Entry::Branch { after: 9 }, answer("i")]), "abegi");
+        assert_eq!(then(&[Entry::Branch { after: 0 }, prompt("j")]), "j");
+        // A damaged file.
+        assert_eq!(then(&[Entry::Branch { after: 99 }, answer("k")]), "jk");
+        assert_eq!(session.prompts().concat(), "aceghj");
+    }
 
-        let mut copy = Session::open(&original.fork(&[]).unwrap()).unwrap();
-        copy.push(prompt("second")).unwrap();
-        original.push(prompt("other")).unwrap();
-        assert_eq!((copy.prompts(), original.prompts()), (vec!["first".into(), "second".into()], vec!["first".into(), "other".into()]));
-        assert_ne!(copy.id, original.id);
-        assert_eq!(subagents(&copy.folder()).len(), 1);
-        assert!(fs::read_to_string(copy.folder().join(META)).unwrap().contains("Fork: first"));
+    #[test]
+    fn a_summary_and_a_pin_count_on_their_branch_and_facts_on_all() {
+        let mut session = Session::of([prompt("a"), answer("b"), prompt("c"), compaction("[ab]", 3), answer("d")]);
+        session.entries.push(Entry::Pin { entry: Some(3) });
+        assert_eq!((texts(&session).concat().as_str(), session.pinned()), ("[ab]cd", Some(3)));
 
-        // Tasks that end with the original are named once, without the text for a crash.
-        let lost = Session::read(&original.fork(&["process-1 (3s): server".into()]).unwrap()).unwrap();
-        assert!(
-            matches!(&lost.entries[..], [.., Entry::Message { message: Message::Note { text } }, Entry::Closed] if text.contains("process-1"))
-        );
-        assert!(!lost.may_have_tasks());
-        fs::remove_dir_all(root).unwrap();
+        session.entries.extend([Entry::Branch { after: 2 }, Entry::Model { model: "p/m".into(), level: "low".into() }, prompt("e")]);
+        assert_eq!((texts(&session).concat().as_str(), session.pinned()), ("abe", None));
+
+        // A pin on one branch leaves that of the other alone.
+        session.entries.extend([Entry::Pin { entry: Some(9) }]);
+        assert_eq!(session.pinned(), Some(9));
+        session.entries.push(Entry::Branch { after: 5 });
+        assert_eq!((texts(&session).concat().as_str(), session.pinned()), ("[ab]cd", Some(3)));
+        assert_eq!(session.last_model(), Some(("p/m", "low")));
+    }
+
+    #[test]
+    fn sessions_of_1_0_0_open_as_they_were_left() {
+        let lines = [
+            r#"{"type":"session","version":1,"id":"x","cwd":"/","created":"2026-12-23T10:00:00+01:00","is_fork":true}"#,
+            r#"{"type":"message","role":"user","content":[{"type":"text","text":"a"}]}"#,
+            r#"{"type":"message","role":"user","content":[{"type":"text","text":"b"}]}"#,
+            r#"{"type":"compaction","summary":"[ab]","first_kept":3,"tokens_before":9}"#,
+            r#"{"type":"message","role":"user","content":[{"type":"text","text":"c"}]}"#,
+            r#"{"type":"rewind","entry":2}"#,
+            r#"{"type":"message","role":"user","content":[{"type":"text","text":"d"}]}"#,
+            r#"{"type":"message","role":"user","content":[{"type":"text","text":"e"}]}"#,
+            r#"{"type":"rewind","entry":7}"#,
+        ];
+        let mut session = Session::parse(Path::new("x"), lines.join("\n").as_bytes()).unwrap();
+        assert_eq!(texts(&session).concat(), "ad");
+        // What was hidden for good can be reached again.
+        session.entries.push(Entry::Branch { after: 4 });
+        assert_eq!(texts(&session).concat(), "[ab]c");
+        session.entries.push(Entry::Rewind { entry: 1 });
+        assert!(texts(&session).is_empty());
+    }
+
+    #[test]
+    fn a_change_of_place_is_known_until_something_is_said_there() {
+        let mut session = Session::of([prompt("a"), answer("b")]);
+        assert_eq!(session.moved(), None);
+        session.entries.extend([Entry::Branch { after: 0 }, Entry::Closed]);
+        assert_eq!(session.moved(), Some((0, 3)));
+        session.entries.push(Entry::Message { message: Message::Note { text: "n".into() } });
+        assert_eq!(session.moved(), None);
+    }
+
+    #[test]
+    fn results_are_repeated_for_a_branch_that_knows_their_task() {
+        let started = |output: &str| Entry::Message { message: Message::Tool(shell_result("a", output, Some(0), 1)) };
+        let result = |id: &str| SubagentResult {
+            id: id.into(),
+            title: "Look".into(),
+            status: Status::Completed,
+            duration_ms: 1,
+            answer: "Found.".into(),
+        };
+        let mut session = Session::of([prompt("a"), started("Started subagent \"Look\" with ID ab-1. Its answer will arrive.")]);
+        let results = vec![result("ab-1"), result("ab-12")];
+        let later = [started("Started ab-12."), Entry::Message { message: Message::Subagents { results } }];
+        let missed = session.missed_results(&later);
+        assert!(matches!(&missed[..], [Message::Subagents { results }] if results[..] == [result("ab-1")]), "{missed:?}");
+        session.entries.push(Entry::Branch { after: 1 });
+        assert!(session.missed_results(&later).is_empty());
     }
 }

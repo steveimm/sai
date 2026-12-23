@@ -30,11 +30,11 @@ impl Agent {
 
     /// Answers the questions that wait with one request to the model of the main agent.
     pub async fn answer_aside(&self, main: &Agent, cancel: &CancellationToken) -> Outcome {
-        let start = self.session().entries().len();
+        let before = self.session().end();
         let outcome = self.ask_model(main, cancel).await;
         if matches!(outcome, Outcome::Failed(_)) {
             // A question that the server refuses would make all later ones fail too.
-            self.push(Entry::Rewind { entry: start });
+            self.push(Entry::Branch { after: before });
         }
         outcome
     }

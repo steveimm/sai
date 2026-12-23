@@ -19,6 +19,8 @@ use crate::tui::scrollbar::ScrollBar;
 use crate::tui::theme::{accent, bold, dim, hints, theme, warning};
 
 pub const LIST_ROWS: usize = 10;
+/// Columns of one part of `Item::branches`.
+const BRANCH_WIDTH: usize = 3;
 /// Keys typed for something else must not answer a question.
 const SETTLE: Duration = Duration::from_millis(500);
 /// Rows of a dialog above its first section: the border, the title and a divider.
@@ -71,6 +73,8 @@ pub fn title(text: &str) -> Line<'static> {
 #[derive(Debug, Clone, Default)]
 pub struct Item {
     pub id: String,
+    /// Dim lines in front of the icon that join the items to a tree, one part for each level.
+    pub branches: Vec<&'static str>,
     pub icon: Option<Icon>,
     pub label: String,
     /// Dim text after the label.
@@ -81,7 +85,7 @@ pub struct Item {
 
 impl Item {
     pub fn new(id: impl Into<String>, label: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self { id: id.into(), icon: None, label: label.into(), detail: detail.into(), is_shown: false }
+        Self { id: id.into(), label: label.into(), detail: detail.into(), ..Self::default() }
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -240,8 +244,15 @@ impl List {
         let has_icons = shown.iter().any(|item| item.icon.is_some());
         let lowest = shown.len().saturating_sub(height);
         let scroll = selected.map_or(self.scroll, |index| self.scroll.clamp((index + 1).saturating_sub(height), index)).min(lowest);
+        // The lines of a tree take a third of the width at most in front of the selected item, whose text has to stay readable.
+        // A filter leaves out rows that the lines would join.
+        let depth = selected.map_or(0, |index| shown[index].branches.len());
+        let hidden = if self.filter().is_empty() { depth.saturating_sub(width / 3 / BRANCH_WIDTH) } else { usize::MAX };
         let visible = shown.iter().enumerate().skip(scroll).take(height);
-        lines.extend(visible.map(|(index, item)| item_line(item, selected == Some(index), has_icons, width)));
+        lines.extend(visible.map(|(index, item)| {
+            let item = Item { branches: item.branches.iter().skip(hidden).copied().collect(), ..Item::clone(item) };
+            item_line(&item, selected == Some(index), has_icons, width)
+        }));
         self.scroll = scroll;
         lines
     }
@@ -250,7 +261,7 @@ impl List {
 /// `›` marks the cursor in every list. A long label is cut first, because the detail tells similar items apart.
 /// With `has_icons`, an item without an icon keeps the room for it, so that all labels line up.
 pub fn item_line(item: &Item, selected: bool, has_icons: bool, width: usize) -> Line<'static> {
-    let mut spans = vec![Span::styled(if selected { "› " } else { "  " }, accent())];
+    let mut spans = vec![Span::styled(if selected { "› " } else { "  " }, accent()), Span::styled(item.branches.concat(), dim())];
     if has_icons {
         spans.extend([item.icon.map_or(Span::raw(" "), Icon::span), Span::raw(" ")]);
     }
@@ -573,6 +584,22 @@ mod tests {
         assert_eq!(row("fix the failing test", "2h ago"), "  ● fix the fa… · 2h ago");
         assert_eq!(row("日本語テキスト", "2h ago"), "  ● 日本語テキ… · 2h ago");
         assert_eq!(row("fix the failing test", "2h ago · ~/Git/project"), "  ● fix the… · 2h ago ·…");
+    }
+
+    #[test]
+    fn a_deep_tree_moves_to_the_left_and_a_filter_leaves_its_lines_out() {
+        let item = |depth: usize| Item {
+            branches: vec!["│  "; depth],
+            ..Item::new(depth.to_string(), format!("item {depth}"), "").current(true)
+        };
+        let mut list = List::new((0..6).map(item).collect(), "").filterable();
+        let rows = |list: &mut List| list.lines(30, 11).iter().skip(1).map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(rows(&mut list)[..2], ["› ● item 0", "  │  ● item 1"]);
+        press(&mut list, KeyCode::End);
+        assert_eq!(rows(&mut list)[..4], ["  ● item 0", "  ● item 1", "  ● item 2", "  │  ● item 3"]);
+        assert_eq!(rows(&mut list)[5], "› │  │  │  ● item 5");
+        list.type_filter("5");
+        assert_eq!(rows(&mut list), ["› ● item 5"]);
     }
 
     fn question(lines: usize) -> Question {

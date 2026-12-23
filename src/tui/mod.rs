@@ -17,4 +17,5 @@ mod scrollbar;
 mod terminal;
 mod theme;
 mod transcript;
+mod tree;
 mod usage;
