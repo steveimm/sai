@@ -154,14 +154,14 @@ This applies to the interface, prompts, documentation, comments and commit messa
 - Add every change that a user notices to `Unreleased` in `CHANGELOG.md`, in the same commit.
 - Versions follow Semantic Versioning. Before 1.0, a minor version may change the config or the session format in a way that needs action.
 
-A push to `main` runs the `ci` workflow on Linux. Run it by hand to test macOS too, which can wait long for a free machine.
+A push to `main` runs the `ci` workflow on Linux and macOS.
 
 To release, write under `Unreleased` in `CHANGELOG.md` what changed and push it.
 Then start the `release` workflow on GitHub with the new version, or run `gh workflow run release -f version=x.y.z`.
 It tests and builds on Linux and macOS.
 After that it sets the version, closes the changelog, commits, tags and publishes the release with the notes from the changelog.
 When something fails before, the repository does not change. A run from another branch only tests the build.
-When GitHub has no free macOS machine, the job fails after 15 minutes. Repeat it with `gh run rerun <id> --failed`.
+Repeat a job that failed because GitHub had no free machine with `gh run rerun <id> --failed`.
 `install.sh` and `sai update` download the latest release from there.
 
 ## Decisions
