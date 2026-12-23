@@ -99,7 +99,7 @@ The agent goes on with its work, and nothing of the side chat enters the main co
 The model of the session answers from what it knows and uses no tools.
 It sees the main conversation as it is when you ask, and what was said before in the side chat.
 A question that fails stays on screen, but later ones are sent without it.
-What you type in the panel is always a question, also when it starts with `/` or `!`.
+What you type in the panel is a question, also when it starts with `!`. Only commands of sai, such as `/quit`, do the same as in the main input.
 
 These keys work while the cursor is in the panel. A click on an input moves the cursor there.
 

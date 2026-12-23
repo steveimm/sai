@@ -105,9 +105,16 @@ pub enum Kind {
     Tasks,
 }
 
+/// The name and the argument of a line that starts with a slash.
+pub fn split_command(text: &str) -> Option<(&str, &str)> {
+    let line = text.strip_prefix('/')?;
+    let (name, argument) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    Some((name, argument.trim()))
+}
+
 /// Whether a line in the input is a built-in command.
 pub fn is_builtin(text: &str) -> bool {
-    let name = text.strip_prefix('/').and_then(|line| line.split(char::is_whitespace).next());
+    let name = split_command(text).map(|(name, _)| name);
     let names = COMMANDS.iter().map(|(name, ..)| *name).chain(ALIASES.iter().map(|(alias, _)| *alias));
     names.into_iter().any(|command| Some(command) == name)
 }
