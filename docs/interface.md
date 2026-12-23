@@ -84,10 +84,10 @@ Their results wait for your next message.
 ## What the screen shows
 
 - The line below the input shows the model, its effort, the folder, the tokens in the context window and its size, running background tasks, and the permission mode. The tokens are yellow from 85 percent.
-- The conversation starts with the version of sai, the folder, the files with instructions and the number of skills and MCP servers. They are those of the current folder, also in a continued session. **ctrl+home** goes there.
 - Short messages, such as "Copied 12 characters.", appear for a few seconds on the right above the input.
-- The `●` in front of a tool call blinks while the call runs. `○` marks a call that waits.
-- Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls, and a click on the first or last row of a call or thought shows its details.
+- `●` marks a tool call that runs, and `○` one that waits.
+- Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls.
+- A click on the first or last row of a call or thought shows its details, and a click anywhere in them closes them. **ctrl+o** shows or hides the details of all.
 - Changes of files and rejected calls always stay in view.
 - A conversation or a long text in a dialog that does not fit has a scroll bar on the right. Drag it, or click above or below it to jump there.
 

@@ -609,7 +609,7 @@ impl App {
     }
 
     fn view_agent(&mut self, id: &str) -> Result<()> {
-        if self.earlier.iter().any(|item| item.id == id) {
+        if self.earlier.iter().any(|item| item.id == id) && !self.views.contains_key(id) {
             let session = Session::read(&self.agent.session().folder().join(format!("{id}.jsonl")))?;
             self.views.insert(id.into(), View::new(Transcript::load(&session)));
         }
