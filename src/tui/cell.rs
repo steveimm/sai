@@ -12,7 +12,7 @@ use crate::agent::subagent::Status;
 use crate::diff::{DiffLine, counts};
 use crate::llm::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
 use crate::text::{count_tokens, display_path, format_seconds, head_str, plain, plural, single_line, tokens};
-use crate::tools::given;
+use crate::tools::{MAX_LINES, given};
 use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};
 use crate::tui::row::{Join, Row, wrap};
@@ -316,7 +316,7 @@ pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> Strin
         "read" => {
             let start = number("offset").unwrap_or(1);
             let range = match number("limit") {
-                Some(limit) => format!(":{start}-{}", start.saturating_add(limit - 1)),
+                Some(limit) => format!(":{start}-{}", start.saturating_add(limit.min(MAX_LINES as u64) - 1)),
                 None if start > 1 => format!(":{start}"),
                 None => String::new(),
             };
@@ -674,7 +674,7 @@ mod tests {
         assert_eq!(read(0, 9), ["✓ read Cargo.toml:1-9", "╰ 9 lines · Took 0.0s"]);
         assert_eq!(read(3, 2), ["✓ read Cargo.toml:3-4", "╰ 2 lines · Took 0.0s"]);
         assert_eq!(read(0, 0)[0], "✓ read Cargo.toml");
-        assert_eq!(read(2, u64::MAX)[0], format!("✓ read Cargo.toml:2-{}", u64::MAX));
+        assert_eq!(read(2, u64::MAX)[0], "✓ read Cargo.toml:2-2001");
 
         let bash = json!({ "command": "ls", "timeout": 0 }).to_string();
         assert_eq!(summary("bash", &bash, Path::new(""), true), "ls");
