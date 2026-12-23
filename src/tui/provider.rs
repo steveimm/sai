@@ -297,12 +297,11 @@ impl Setup {
         let is_low = area.height < frame_rows(2) + 2;
         let height = area.height.saturating_sub(frame_rows(if is_low { 1 } else { 2 }));
         let ([fields, note], cursor) = self.form.lines(width, height.into());
-        let sections = if is_low { vec![[fields, note].concat()] } else { vec![fields, note] };
         let options = self.form.is_on_options().then_some([("←/→", "select"), ("space", "on or off")]);
         let is_choosing = self.form.focus() == ID && self.form.text(ID).is_empty();
         let keys =
             options.into_iter().flatten().chain([("tab", "next"), ("enter", if is_choosing { "choose" } else { "add" }), ("esc", "close")]);
-        draw_frame(frame, area, title("Add a provider"), sections, hints(keys));
+        draw_frame(frame, area, title("Add a provider"), vec![fields, note], hints(keys));
         if let Some((x, y)) = cursor {
             frame.set_cursor_position((area.x + SIDE_COLUMNS + x, area.y + TOP_ROWS + y));
         }

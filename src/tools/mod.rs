@@ -2,13 +2,13 @@ mod background;
 mod bash;
 mod edit;
 pub mod read;
-mod search;
+pub mod search;
 mod subagent;
 mod tool_search;
 pub mod web;
 mod write;
 
-use std::fs::{self, Metadata};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,7 +23,7 @@ use crate::agent::{Agent, Event, Role};
 use crate::config::create_private_dir;
 use crate::diff::DiffLine;
 use crate::llm::message::Part;
-use crate::text::{head_str, middle_cut, new_id, plural, tokens};
+use crate::text::{clip, follow_links, middle_cut, new_id, plural, resolve, tokens};
 
 pub const INTERRUPTED: &str = "The user interrupted this call.";
 pub const MAX_LINES: usize = 2000;
@@ -128,11 +128,12 @@ pub fn starts_tasks(name: &str) -> bool {
 
 /// Whether manual and auto mode check a call. Each call of a subagent is checked on its own.
 pub fn needs_approval(name: &str, arguments: &Map<String, Value>) -> bool {
-    let action = arguments.get("action").and_then(Value::as_str).unwrap_or_default();
+    let text = |name: &str| arguments.get(name).and_then(Value::as_str).unwrap_or_default();
     match name {
         "read" | "grep" | "find" | "tool_search" | "subagent" => false,
-        "bg_process" => action == "start",
-        "bg_watch" => action == "create" && arguments.contains_key("command"),
+        "bg_process" => text("action") == "start",
+        // A reminder never runs its command.
+        "bg_watch" => text("action") == "create" && text("mode") != "interval" && !text("command").trim().is_empty(),
         _ => true,
     }
 }
@@ -169,6 +170,13 @@ pub async fn preview(name: &str, args: Value, cwd: PathBuf, cancel: &Cancellatio
         _ => return Vec::new(),
     };
     blocking(cancel, move |_| plan(args, &cwd)).await.map(|change| change.diff).unwrap_or_default()
+}
+
+/// The file that a call of edit or write changes, when links in its path lead somewhere else.
+pub async fn real_path(name: &str, arguments: &Map<String, Value>, cwd: &Path, cancel: &CancellationToken) -> Option<PathBuf> {
+    let path = arguments.get("path").and_then(Value::as_str).filter(|_| matches!(name, "edit" | "write"))?;
+    let path = resolve(path, cwd);
+    blocking(cancel, move |_| Ok(follow_links(&path))).await.ok()?
 }
 
 /// Rough size of tool definitions in tokens.
@@ -254,7 +262,7 @@ pub fn parse<T: DeserializeOwned>(name: &str, mut args: Value) -> Result<T> {
     }
     match serde_json::from_value(args) {
         Ok(parsed) => Ok(parsed),
-        Err(error) => bail!("Invalid arguments for {name}: {error}. Received: {}", head_str(&received, 500)),
+        Err(error) => bail!("Invalid arguments for {name}: {error}. Received: {}", clip(&received, 500)),
     }
 }
 
@@ -308,36 +316,36 @@ pub fn time_limit(seconds: Option<u64>) -> Option<Duration> {
 }
 
 /// Refuses folders, pipes and devices. Reading a pipe or device could wait or go on forever.
-pub fn regular_file(path: &Path, name: &str) -> Result<Metadata> {
-    let metadata = fs::metadata(path).with_context(|| format!("Cannot read {name}"))?;
-    if !metadata.is_file() {
+pub fn regular_file(path: &Path, name: &str) -> Result<()> {
+    if !fs::metadata(path).with_context(|| format!("Cannot read {name}"))?.is_file() {
         bail!("{name} is not a regular file.");
     }
-    Ok(metadata)
-}
-
-/// How many lines from the start fit both limits.
-pub fn head_lines(lines: &[&str], max_lines: usize, max_bytes: usize) -> usize {
-    fitting(lines.iter(), max_lines, max_bytes)
+    Ok(())
 }
 
 /// How many lines from the end fit both limits. At least one.
 pub fn tail_lines(lines: &[&str], max_lines: usize, max_bytes: usize) -> usize {
-    fitting(lines.iter().rev(), max_lines, max_bytes).max(lines.len().min(1))
-}
-
-fn fitting<'a>(lines: impl Iterator<Item = &'a &'a str>, max_lines: usize, max_bytes: usize) -> usize {
     let mut bytes = 0;
     let fits = |line: &&&str| {
         bytes += line.len() + 1;
         bytes <= max_bytes
     };
-    lines.take(max_lines).take_while(fits).count()
+    lines.iter().rev().take(max_lines).take_while(fits).count().max(lines.len().min(1))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reminder_needs_no_approval() {
+        let asks = |mode: &str, command: Value| {
+            let arguments = json!({ "action": "create", "mode": mode, "command": command });
+            needs_approval("bg_watch", arguments.as_object().unwrap())
+        };
+        assert!(asks("until_success", json!("curl localhost")));
+        assert_eq!([json!(null), json!(""), json!("ls")].map(|command| asks("interval", command)), [false; 3]);
+    }
 
     #[test]
     fn values_get_the_type_of_the_definition() {

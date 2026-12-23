@@ -1080,13 +1080,31 @@ mod tests {
         assert_eq!(complete("@mydoc", "tab"), ("@\"my docs/\"".into(), true));
         assert_eq!(complete("@mydoc", "tab a tab"), ("\"my docs/a.md\" ".into(), false));
         assert_eq!(complete("!cat @-o", "tab"), ("!cat ./-o ".into(), false));
+
+        // Ignored files are left out without a repository too. The Korean name is stored in parts, as Finder does.
+        let korean = "\u{1112}\u{1161}\u{11ab}";
+        fs::remove_dir_all(root.join(".git")).unwrap();
+        fs::create_dir(root.join(korean)).unwrap();
+        fs::write(root.join(korean).join("a.md"), "").unwrap();
+        composer.set_cwd(root.clone());
+        let mut complete = |text: &str| {
+            composer.take();
+            write(&mut composer, text);
+            wait(&mut composer);
+            press(&mut composer, "tab");
+            composer.text()
+        };
+        assert_eq!(complete("@target"), "@target");
+        assert_eq!(complete("@\u{d55c}"), format!("@{korean}/"));
+        assert_eq!(complete("@\u{d55c}/"), format!("{korean}/a.md "));
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn completes_folders_after_cd() {
         let root = folder("cd");
-        for name in ["src/inner", "src-old", "space dir/nested"] {
+        // A Korean name in parts, as Finder stores it.
+        for name in ["src/inner", "src-old", "space dir/nested", "\u{1112}\u{1161}\u{11ab}"] {
             fs::create_dir_all(root.join(name)).unwrap();
         }
         fs::write(root.join("srcfile"), "").unwrap();
@@ -1109,6 +1127,7 @@ mod tests {
         assert_eq!(complete("/cd li", &["tab", "tab"]), ("/cd link/inner/".into(), false));
         assert_eq!(complete("/cd sp", &["tab", "tab"]), ("/cd \"space dir/nested/\"".into(), false));
         assert_eq!(complete("/cd 'sp", &["tab"]), ("/cd 'space dir/'".into(), false));
+        assert_eq!(complete("/cd \u{d55c}", &["tab"]).0, "/cd \u{1112}\u{1161}\u{11ab}/");
         assert_eq!(complete("/cd nothing", &["tab"]), ("/cd nothing".into(), false));
         let absolute = format!("/cd {}/src-", root.display());
         assert_eq!(complete(&absolute, &["tab"]).0, format!("{absolute}old/"));
