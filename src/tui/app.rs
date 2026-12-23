@@ -33,6 +33,7 @@ use crate::tui::draft::{Image, Prompt};
 use crate::tui::editor;
 use crate::tui::highlight;
 use crate::tui::history;
+use crate::tui::panel::Panel;
 use crate::tui::row::{self, truncate};
 use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, accent, bold, dim, hint, hints, warning};
@@ -50,8 +51,6 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 const WHEEL_ROWS: isize = 3;
 const QUEUE_ROWS: usize = 3;
 const AGENT_ROWS: usize = 6;
-/// Narrower windows hide the pinned message.
-pub const PIN_WIDTH: u16 = 90;
 /// Ends the process with the code of a lost terminal.
 const LOST: u8 = 129;
 
@@ -134,7 +133,7 @@ pub struct App {
     pub earlier: Vec<Item>,
     /// Finished subagents that left the list below the input box.
     hidden: HashSet<String>,
-    pub pin: Option<(usize, Transcript)>,
+    pub panel: Panel,
 
     pub composer: Composer,
     pub skills: Vec<prompt::Skill>,
@@ -153,8 +152,7 @@ pub struct App {
     terminal_focused: Option<bool>,
     last_input: Instant,
     dragging: Option<(u16, u16)>,
-    drag_on_pin: bool,
-    pin_close: Rect,
+    drag_on_panel: bool,
     pub requests: Vec<Request>,
     pub exit: Option<u8>,
 }
@@ -219,7 +217,12 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         };
         tokio::select! {
             event = input.next() => match event {
-                Some(Ok(Input::Mouse(mouse))) if mouse.kind == MouseEventKind::Moved => continue,
+                Some(Ok(Input::Mouse(mouse))) if mouse.kind == MouseEventKind::Moved => {
+                    // Most of the screen looks the same under the pointer, so nothing is drawn.
+                    if !app.panel.point((mouse.column, mouse.row)) {
+                        continue;
+                    }
+                }
                 Some(Ok(event)) => app.input(event),
                 _ => app.exit = Some(LOST),
             },
@@ -283,7 +286,7 @@ impl App {
             viewing: agent.id.clone(),
             earlier: Vec::new(),
             hidden: HashSet::new(),
-            pin: None,
+            panel: Panel::default(),
             composer: Composer::new(),
             skills: Vec::new(),
             skipped: Vec::new(),
@@ -297,8 +300,7 @@ impl App {
             terminal_focused: None,
             last_input: Instant::now(),
             dragging: None,
-            drag_on_pin: false,
-            pin_close: Rect::default(),
+            drag_on_panel: false,
             requests: Vec::new(),
             exit: None,
             shared,
@@ -968,12 +970,9 @@ impl App {
 
     /// The transcript under the pointer, or the one that a drag started in.
     fn pane(&mut self, pointer: Option<(u16, u16)>) -> &mut Transcript {
-        let on_pin = match (&self.pin, pointer) {
-            (Some((_, pin)), Some((x, y))) => pin.contains(x, y),
-            (Some(_), None) => self.drag_on_pin,
-            (None, _) => false,
-        };
-        if on_pin { &mut self.pin.as_mut().expect("a message is pinned").1 } else { self.current() }
+        let on_panel = pointer.map_or(self.drag_on_panel, |at| self.panel.contains(at));
+        let on_panel = on_panel && self.panel_transcript().is_some();
+        if on_panel { self.panel_transcript().expect("the panel shows one") } else { self.current() }
     }
 
     fn wheel(&mut self, at: (u16, u16), direction: isize) {
@@ -992,16 +991,19 @@ impl App {
 
     fn mouse(&mut self, mouse: MouseEvent) {
         let at = (mouse.column, mouse.row);
+        self.panel.point(at);
         match mouse.kind {
             MouseEventKind::ScrollUp => self.wheel(at, -1),
             MouseEventKind::ScrollDown => self.wheel(at, 1),
-            MouseEventKind::Down(MouseButton::Left) if self.pin_close.contains(at.into()) => self.unpin(),
+            MouseEventKind::Down(MouseButton::Left) if self.press_panel(at) => {}
+            MouseEventKind::Drag(MouseButton::Left) if self.drag_panel(at.0) => {}
+            MouseEventKind::Up(MouseButton::Left) if self.release_panel() => {}
             MouseEventKind::Down(MouseButton::Left) => {
                 self.current().clear_selection();
-                if let Some((_, pin)) = &mut self.pin {
-                    pin.clear_selection();
-                    self.drag_on_pin = pin.contains(at.0, at.1);
+                if let Some(transcript) = self.panel_transcript() {
+                    transcript.clear_selection();
                 }
+                self.drag_on_panel = self.panel.contains(at);
                 let pane = self.pane(Some(at));
                 if pane.contains(at.0, at.1) {
                     pane.press(at.0, at.1);
@@ -1094,24 +1096,8 @@ impl App {
     fn draw_transcripts(&mut self, frame: &mut Frame, area: Rect) {
         let movable = self.agent.background.latest_foreground().is_some();
         self.main().set_movable(movable);
-        self.pin_close = Rect::default();
-        let mut chat = area;
-        if let Some((_, pin)) = self.pin.as_mut().filter(|_| area.width >= PIN_WIDTH && area.height > 2) {
-            let side = area.width / 3;
-            chat.width = area.width - side;
-            let x = chat.right();
-            let buffer = frame.buffer_mut();
-            for y in area.y..area.bottom() {
-                buffer.set_string(x, y, "│", dim());
-            }
-            let inner = Rect { x: x + 2, y: area.y, width: side - 2, height: area.height };
-            buffer.set_line(inner.x, inner.y, &Line::styled("Pinned", accent().patch(bold())), inner.width);
-            buffer.set_line(inner.right() - 1, inner.y, &Line::styled("x", bold()), 1);
-            self.pin_close = Rect { x: inner.right() - 2, y: inner.y, width: 2, height: 1 };
-            pin.draw(buffer, Rect { y: inner.y + 2, height: inner.height - 2, ..inner });
-            chat.width -= 1;
-        }
-        self.current().draw(frame.buffer_mut(), chat);
+        let conversation = self.draw_panel(frame, area);
+        self.current().draw(frame.buffer_mut(), conversation);
     }
 
     fn status_line(&mut self, width: usize) -> Option<Line<'static>> {
