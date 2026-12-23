@@ -31,7 +31,7 @@ use crate::tui::cell::{Cell, Icon};
 use crate::tui::clipboard::{self, Copied, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
-use crate::tui::dialog::{Answer, Item, Pager, Question, Reply, item_line};
+use crate::tui::dialog::{Answer, Item, LEAST_ROWS, Pager, Question, Reply, item_line};
 use crate::tui::draft::{Image, Prompt};
 use crate::tui::editor;
 use crate::tui::highlight;
@@ -1281,7 +1281,7 @@ impl App {
                 area
             }
             (None, true) => {
-                let area = take(self.dialog_height(width).min(most).into());
+                let area = take(self.dialog_height(width).min(most.max(LEAST_ROWS)).into());
                 self.draw_dialog(frame, area);
                 area
             }

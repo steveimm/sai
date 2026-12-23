@@ -167,7 +167,8 @@ fn name_of(message: &Message, messages: &[&Message], cwd: &Path) -> String {
             });
             let call = calls.flatten().find(|call| call.id == *call_id);
             let what = call.map(|call| summary(name, &call.arguments, cwd, false)).unwrap_or_default();
-            format!("the result of {name} {}", quoted(&what))
+            let quoted = if what.is_empty() { String::new() } else { format!(" {}", quoted(&what)) };
+            format!("the result of {name}{quoted}")
         }
         Message::Assistant(_) => "a response of the model".into(),
         Message::Updates { .. } => "updates of background tasks".into(),

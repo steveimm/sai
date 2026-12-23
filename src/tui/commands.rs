@@ -84,7 +84,7 @@ const COMMANDS: [(&str, &str, Argument); 21] = [
     ("resume", "continue another session", Argument::Optional("[id or name]")),
     ("skills", "show skills", Argument::None),
     ("tree", "go back to a message or another branch", Argument::None),
-    ("usage", "show the context and the tokens used", Argument::None),
+    ("usage", "show the context, tokens, cost and limits", Argument::None),
 ];
 
 /// Other names of commands, which are not shown.
@@ -212,7 +212,8 @@ impl App {
             "usage" => {
                 let pager = Pager::new(usage::lines(&self.agent));
                 self.dialog = Some(Dialog::Text { title: USAGE.into(), pager, list: None, source: None });
-                if self.agent.uses_claude_code() || self.agent.has_used_claude_code() {
+                let has_limits = !self.shared.limits().is_empty();
+                if has_limits || self.agent.uses_claude_code() || self.agent.has_used_claude_code() {
                     self.ask_limits();
                 }
             }
@@ -222,6 +223,7 @@ impl App {
     }
 
     fn summarize(&mut self, summary: Summary, notice: &str) {
+        self.view(&self.agent.id.clone());
         if self.agent.is_running() {
             self.notify(notice);
         }
@@ -247,14 +249,22 @@ impl App {
         self.save(|state| state.thoughts = shown);
     }
 
-    pub fn open_models(&mut self) {
-        // A server may have started since the last time.
+    /// Asks the servers again, because one may have started since the last time.
+    fn update_models(&mut self) {
         if self.is_listed {
             self.list_models();
         }
-        let current = self.agent.choice().map(|choice| choice.model.name()).unwrap_or_default();
+    }
+
+    pub fn open_models(&mut self) {
+        self.update_models();
+        let current = self.current_model();
         let list = List::new(self.models(&current), "").filterable().select(&current);
         self.open_list(Kind::Models, "Model", list);
+    }
+
+    fn current_model(&self) -> String {
+        self.agent.choice().map(|choice| choice.model.name()).unwrap_or_default()
     }
 
     fn models(&self, current: &str) -> Vec<Item> {
@@ -353,10 +363,20 @@ impl App {
     }
 
     fn open_classifier(&mut self) {
-        let current = self.shared.state.read().unwrap().classifier.clone().unwrap_or_default();
-        let mut items = self.models(&current);
-        items.insert(0, Item::new(SESSION_MODEL, "session model", "").current(current.is_empty()));
-        self.open_list(Kind::Classifier, "Auto mode classifier", List::new(items, "").filterable().select(&current));
+        self.update_models();
+        let current = self.current_classifier();
+        let list = List::new(self.classifiers(&current), "").filterable().select(&current);
+        self.open_list(Kind::Classifier, "Auto mode classifier", list);
+    }
+
+    fn current_classifier(&self) -> String {
+        self.shared.state.read().unwrap().classifier.clone().unwrap_or_else(|| SESSION_MODEL.into())
+    }
+
+    fn classifiers(&self, current: &str) -> Vec<Item> {
+        let mut items = self.models(current);
+        items.insert(0, Item::new(SESSION_MODEL, "session model", "").current(current == SESSION_MODEL));
+        items
     }
 
     // Sessions and folders.
@@ -463,7 +483,7 @@ impl App {
         self.use_config(Config::load()?);
         self.agent.enter(&self.agent.cwd());
         self.enter_folder(true);
-        self.notify("Reloaded the config, skills and MCP servers.");
+        self.notify("Reloaded the config, AGENTS.md, skills and MCP servers.");
         Ok(())
     }
 
@@ -592,9 +612,6 @@ impl App {
             (after, after == session.end(), prompt)
         };
 
-        if is_here && prompt.is_none() {
-            return Ok(());
-        }
         if !is_here {
             self.agent.go_to(after);
             self.load_transcript();
@@ -889,9 +906,9 @@ impl App {
                     }
                 }
                 KeyCode::Char('r') if *kind == Kind::Servers => {
+                    // The files may have changed while the list is open.
+                    self.load_servers(false);
                     if let Some(item) = list.selected() {
-                        // The entry may have been corrected while the list is open.
-                        self.load_servers(false);
                         self.reconnect_server(item.id.clone());
                     }
                 }
@@ -992,15 +1009,21 @@ impl App {
             Dialog::List { kind, list, .. } => match kind {
                 Kind::Agents => list.set_items(self.agents()),
                 Kind::Models => {
-                    let current = self.agent.choice().map(|choice| choice.model.name()).unwrap_or_default();
+                    let current = self.current_model();
                     list.set_items(self.models(&current));
+                    list.follow(&current);
                     list.empty = if self.is_listed { "No model is available." } else { "Asking the servers for their models." };
+                }
+                Kind::Classifier => {
+                    let current = self.current_classifier();
+                    list.set_items(self.classifiers(&current));
+                    list.follow(&current);
                 }
                 Kind::Servers => list.set_items(self.servers()),
                 Kind::Tasks => list.set_items(self.tasks()),
                 // Updated with every new entry, because all messages of the session are in it.
                 Kind::Pins => {}
-                Kind::Classifier | Kind::Effort | Kind::Help | Kind::Permissions | Kind::Providers => {}
+                Kind::Effort | Kind::Help | Kind::Permissions | Kind::Providers => {}
                 Kind::Sessions { .. } | Kind::Skills | Kind::Tree => {}
             },
             Dialog::Text { pager, source: Some(source), .. } => {
@@ -1038,6 +1061,7 @@ impl App {
         let width = usize::from(area.width.saturating_sub(4));
         match dialog {
             Dialog::List { kind, title: name, list } => {
+                let lines = list.lines(width, height);
                 let selected = list.selected();
                 let id = selected.map(|item| item.id.as_str());
                 let is_failed = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Failed)));
@@ -1073,7 +1097,7 @@ impl App {
                 if list.is_scrollable() {
                     heading.push_span(Span::styled(format!(" · {}", list.count()), dim()));
                 }
-                draw_frame(frame, area, heading, vec![list.lines(width, height)], hints(keys));
+                draw_frame(frame, area, heading, vec![lines], hints(keys));
             }
             Dialog::Text { title: name, pager, list, source } => {
                 let body = pager.view(width, height);

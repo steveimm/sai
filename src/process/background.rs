@@ -49,11 +49,12 @@ pub enum WatchMode {
 }
 
 impl WatchMode {
+    /// How it is shown, such as "on change every 5s".
     pub fn name(self) -> &'static str {
         match self {
-            WatchMode::UntilSuccess => "until_success",
-            WatchMode::OnChange => "on_change",
-            WatchMode::Interval => "interval",
+            WatchMode::UntilSuccess => "until success",
+            WatchMode::OnChange => "on change",
+            WatchMode::Interval => "reminder",
         }
     }
 }
