@@ -149,6 +149,9 @@ fn unfinished_markers_are_never_shown() {
         ("**5*3 = 15", "5*3 = 15"),
         ("(a+b)*c = 15", "(a+b)*c = 15"),
         ("π*r² = 15", "π*r² = 15"),
+        ("`rows`*`cols` and 20%*150 = 30", "rows*cols and 20%*150 = 30"),
+        ("so |a|*|b| = 15", "so |a|*|b| = 15"),
+        ("stop—*now", "stop—now"),
         ("$\\mathbf{x}_i$, |x|_2 or /_app", "$\\mathbf{x}_i$, |x|_2 or /_app"),
         ("C**sharp**—not Java", "Csharp—not Java"),
         ("这是**重要", "这是重要"),
@@ -166,8 +169,14 @@ fn unfinished_markers_are_never_shown() {
         assert_eq!(shown(source), expected, "{source:?}");
     }
 
-    let paragraph = "|x| is the size of x and its distance from zero on the number line, and |y|";
-    for more in ["", "\n|"] {
-        assert_eq!(shown(&format!("{paragraph}{more}")), paragraph);
+    for paragraph in [
+        "|x| is the size of x and its distance from zero on the number line, and |y|",
+        "|a| is the absolute value of a, |b| is the absolute value of b, and |a + b| is that of the sum, so |a + b| ≤ |a| + |b|",
+    ] {
+        for more in ["", "\n|"] {
+            assert_eq!(shown(&format!("{paragraph}{more}")).replace('\n', " "), paragraph);
+        }
     }
+    let padding = " ".repeat(50);
+    assert_eq!(shown(&format!("| name {padding}| text {padding}|")), "");
 }

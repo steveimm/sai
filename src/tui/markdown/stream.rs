@@ -8,7 +8,9 @@ use crate::tui::row::{Row, width};
 
 /// Longest label of an unfinished link. After that a `[` is taken as text.
 const MAX_OPEN_LABEL: usize = 80;
-/// Widest cell of a header whose table has not begun. After that the line is taken as text, such as `|x| is the size of x`.
+/// Most columns of text in a header whose table has not begun, and in each of its cells.
+/// After that the line is taken as text, such as a paragraph that starts with `|x|`.
+const MAX_HEADER: usize = 80;
 const MAX_HEADER_CELL: usize = 40;
 
 /// A message that is still arriving. Finished blocks are kept and only the last one is rendered again.
@@ -222,7 +224,8 @@ fn hide_partial_table(source: &str) -> Option<&str> {
     let rows: Vec<&str> = source.split_inclusive('\n').rev().take_while(|line| unquoted(line).starts_with('|')).collect();
     let (last, header) = (rows.first()?, rows.last()?);
 
-    let is_long = header.split('|').any(|cell| width(cell.trim()) > MAX_HEADER_CELL);
+    let widths: Vec<usize> = header.split('|').map(|cell| width(cell.trim())).collect();
+    let is_long = widths.iter().sum::<usize>() > MAX_HEADER || widths.iter().any(|&width| width > MAX_HEADER_CELL);
     let is_text = rows.iter().rev().nth(1).map_or(is_long, |below| !is_delimiter(below));
     if is_text {
         return None;
@@ -349,8 +352,8 @@ fn toggle(open: &mut Vec<Marker>, mut run: Marker, before: Option<char>, after: 
             run.is_text = before.is_some_and(|c| !c.is_whitespace() && !"([*~".contains(c));
         }
         '*' => {
-            // Such as `5*3` or `(a+b)*c`. Scripts without spaces, whose characters are mostly wide, do have emphasis inside words.
-            let ends_factor = |c: char| ")]}".contains(c) || c.is_alphanumeric() && c.width() == Some(1);
+            // Such as `5*3`, `(a+b)*c` or `20%*150`. Scripts without spaces, whose characters are mostly wide, have emphasis inside words.
+            let ends_factor = |c: char| ")]}|`%!$€".contains(c) || c.is_alphanumeric() && c.width() == Some(1);
             run.is_text = before.is_some_and(ends_factor) && after.is_some_and(|c| c.is_ascii());
         }
         _ => {}
