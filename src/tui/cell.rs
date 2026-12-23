@@ -383,7 +383,10 @@ impl Cell {
                 rows
             }
             Self::Lines(lines) => lines.iter().flat_map(|line| wrap(line, width, &[Span::raw("  ")], &[Span::raw("  ")])).collect(),
-            Self::Note(text) => wrap(&Line::styled(plain(text), dim()), width, &[Span::raw("  ")], &[Span::raw("  ")]),
+            Self::Note(text) => {
+                let rows = plain(text).lines().flat_map(|line| text_rows(line, inner, dim())).collect();
+                indented(rows, Span::raw("  "))
+            }
             Self::Problem { text, severe } => {
                 let style = if *severe { error() } else { warning() };
                 let text = plain(text);
