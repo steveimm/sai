@@ -10,7 +10,7 @@ It works with any OpenAI-compatible endpoint, such as vLLM, SGLang, llama.cpp, L
 
 ## Install
 
-Linux and macOS, x86_64 and arm64:
+Linux on x86_64 and arm64, and macOS on Apple Silicon:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/steveimm/sai/main/install.sh | bash

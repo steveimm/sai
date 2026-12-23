@@ -48,29 +48,27 @@ jobs:
       matrix:
         include:
           # An older system, so that the program also runs with older versions of glibc.
-          - { os: ubuntu-22.04, targets: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-22.04-arm, targets: aarch64-unknown-linux-gnu }
-          # One job for both, because free macOS machines are rare.
-          - { os: macos-latest, targets: x86_64-apple-darwin aarch64-apple-darwin }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: files
-      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.targets }}
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo test --locked
       - name: Build and pack
         run: |
-          for target in ${{ matrix.targets }}; do
-            cargo build --release --locked --target "$target"
-            cp "target/$target/release/sai" .
-            tar -czf "sai-$target.tar.gz" sai README.md CHANGELOG.md LICENSE
-            shasum -a 256 "sai-$target.tar.gz" > "sai-$target.tar.gz.sha256"
-          done
+          cargo build --release --locked
+          cp target/release/sai .
+          archive="sai-${{ matrix.target }}.tar.gz"
+          tar -czf "$archive" sai README.md CHANGELOG.md LICENSE
+          shasum -a 256 "$archive" > "$archive.sha256"
       - uses: actions/upload-artifact@v7
         with:
-          name: sai-${{ matrix.os }}
+          name: sai-${{ matrix.target }}
           path: sai-*
 
   publish:
