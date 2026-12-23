@@ -162,7 +162,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         bail!("The interface needs a terminal. Use --print to answer one prompt.");
     }
     let cwd = start::current_dir()?;
-    let (shared, mut events, warning) = start::shared(&options)?;
+    let (shared, events, warning) = start::shared(&options)?;
     if shared.config.providers.is_empty() {
         return Err(start::no_model(&shared, &[]));
     }
@@ -193,7 +193,10 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let mut dirty = true;
     while app.exit.is_none() {
         for request in std::mem::take(&mut app.requests) {
-            input = app.serve(request, &mut terminal, input)?;
+            input = app.serve(request, &mut terminal, input);
+        }
+        if app.exit.is_some() {
+            break;
         }
         // Counted from the last tick, so that a stream of events cannot hold it back.
         if ticked.elapsed() >= app.idle_time() {
@@ -221,10 +224,10 @@ pub async fn run(options: Options) -> Result<ExitCode> {
                 Some(Ok(event)) => app.input(event),
                 _ => app.exit = Some(LOST),
             },
-            Some((id, event)) = events.recv() => {
+            (id, event) = events.recv() => {
                 app.agent_event(&id, event);
                 // Streaming can deliver many small pieces between two frames.
-                while let Ok((id, event)) = events.try_recv() {
+                while let Some((id, event)) = events.try_recv() {
                     app.agent_event(&id, event);
                 }
             }
@@ -313,23 +316,27 @@ impl App {
     }
 
     /// Does what needs the terminal. The reader thread of `input` would take the keys that another program should get.
-    fn serve(&mut self, request: Request, terminal: &mut Terminal, input: EventStream) -> Result<EventStream> {
-        match request {
-            Request::Write(sequence) => terminal.write(&sequence)?,
-            Request::Title(title) => terminal.set_title(title)?,
+    fn serve(&mut self, request: Request, terminal: &mut Terminal, mut input: EventStream) -> EventStream {
+        let served = match request {
+            Request::Write(sequence) => terminal.write(&sequence).map_err(Into::into),
+            Request::Title(title) => terminal.set_title(title).map_err(Into::into),
             Request::Edit => {
                 drop(input);
-                let edited = terminal.suspended(|| self.edit_draft())?;
-                edited.unwrap_or_else(|error| self.notify(format!("{error:#}")));
-                return Ok(EventStream::new());
+                let edited = terminal.suspended(|| self.edit_draft());
+                input = EventStream::new();
+                edited.map(|edited| edited.unwrap_or_else(|error| self.notify(format!("{error:#}"))))
             }
             Request::Suspend => {
                 drop(input);
-                terminal.stop()?;
-                return Ok(EventStream::new());
+                let stopped = terminal.stop();
+                input = EventStream::new();
+                stopped
             }
+        };
+        if served.is_err() {
+            self.exit = Some(LOST);
         }
-        Ok(input)
+        input
     }
 
     fn edit_draft(&mut self) -> Result<()> {
@@ -344,17 +351,19 @@ impl App {
     async fn end(mut self) -> ExitCode {
         self.remember(&self.composer.input().text);
         let code = self.exit.unwrap_or_default();
-        if self.agent.session().is_saved() && code != LOST {
-            println!("To resume this session:\nsai --resume {}", self.agent.id);
-        }
         self.agent.close();
         self.settled.cancel();
+        self.shells.iter().for_each(|shell| shell.cancel.cancel());
         self.closing.push(self.driver);
         let ended = async {
             futures_util::future::join_all(self.closing).await;
             self.shared.mcp.close().await;
         };
         let _ = tokio::time::timeout(Duration::from_secs(5), ended).await;
+        // The last command of the user can be the first entry that is saved.
+        if self.agent.session().is_saved() && code != LOST {
+            println!("To resume this session:\nsai --resume {}", self.agent.id);
+        }
         ExitCode::from(code)
     }
 
@@ -952,7 +961,7 @@ impl App {
         self.view(&self.agent.id.clone());
         self.main().start_shell(&id, &command);
         self.shells.push(Shell { id: id.clone(), command: command.clone(), cancel: cancel.clone() });
-        tokio::spawn(self.agent.clone().shell(command, id, cancel));
+        self.agent.shell(command, id, cancel);
     }
 
     // Mouse.

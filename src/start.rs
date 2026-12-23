@@ -3,11 +3,11 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
-use tokio::sync::mpsc;
 
-use crate::agent::{Agent, Choice, Event, Shared};
+use crate::agent::{Agent, Choice, Shared};
 use crate::config::{Config, Model, State, sai_dir};
 use crate::docs;
+use crate::events::Events;
 use crate::llm::list_models;
 use crate::mcp::Mcp;
 use crate::message::Message;
@@ -15,8 +15,6 @@ use crate::prompt;
 use crate::session::{self, Entry, Session};
 use crate::tools::web::Web;
 use crate::{Open, Options};
-
-pub type Events = mpsc::UnboundedReceiver<(String, Event)>;
 
 /// Everything that lives as long as the process.
 pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)> {
@@ -29,7 +27,7 @@ pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)
     // Without them sai still works, and the model says so when it cannot read one.
     let _ = docs::install();
     let warning = error.map(|error| format!("{error:#}. Permissions are set to {}.", state.permissions.name()));
-    let (events, receiver) = mpsc::unbounded_channel();
+    let events = Events::default();
     let shared = Shared {
         models: RwLock::new(config.models().into_iter().map(Arc::new).collect()),
         asked: Mutex::new(options.model.clone()),
@@ -39,10 +37,10 @@ pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)
         without_schema: Mutex::default(),
         web: Web::default(),
         files: Default::default(),
-        events,
+        events: events.clone(),
         interactive: !options.print,
     };
-    Ok((Arc::new(shared), receiver, warning))
+    Ok((Arc::new(shared), events, warning))
 }
 
 pub fn open_session(open: &Open, cwd: &Path) -> Result<Session> {
@@ -56,6 +54,10 @@ pub fn open_session(open: &Open, cwd: &Path) -> Result<Session> {
     }
 }
 
+/// What the model hears when nothing recorded which tasks were lost. A crash leaves their processes running.
+const REOPENED: &str = "The session was opened again. Background tasks and subagents without a result until here will not report one, \
+                        but their processes may still run.";
+
 /// Opens a saved session. It continues in `cwd` when its own folder no longer exists.
 pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {
     let mut session = Session::open(path)?;
@@ -63,6 +65,11 @@ pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {
         let message = Message::folder_changed(&session.cwd, cwd);
         session.set_cwd(cwd)?;
         session.push(Entry::Message { message })?;
+    }
+    if session.may_have_tasks() {
+        // With a full disk, the session can still be read. The next entry writes them or shows the error.
+        let _ = session.push(Entry::Message { message: Message::Note { text: REOPENED.into() } });
+        let _ = session.push(Entry::Closed);
     }
     Ok(session)
 }
