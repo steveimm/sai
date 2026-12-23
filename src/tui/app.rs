@@ -153,7 +153,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let session = start::open_session(&options.open, &cwd)?;
     let (done, mut finished) = unbounded_channel();
 
-    let mut terminal = Terminal::new(&title(&session))?;
+    let mut terminal = Terminal::new()?;
     // Uses the colors that the terminal has just reported.
     highlight::warm();
     let mut app = App::new(shared, session, done, options.model.clone());
@@ -243,11 +243,6 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     };
     let _ = tokio::time::timeout(Duration::from_secs(5), ended).await;
     Ok(ExitCode::from(code))
-}
-
-fn title(session: &Session) -> String {
-    let folder = session.cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
-    format!("sai · {folder}")
 }
 
 /// Starts the agent of a session. It has no model and waits while a server that is still to answer may have the wanted one.
@@ -349,15 +344,10 @@ impl App {
         self.focus = Focus::Input;
         self.set_pin(pinned);
 
-        let draft = self.composer.take();
-        let is_new = prompts.is_empty();
+        let draft = self.composer.input();
         self.composer = Composer::new(prompts);
         self.composer.set(draft);
         self.enter_folder();
-        if is_new {
-            let header = self.header();
-            self.main().push(Cell::Lines(header));
-        }
     }
 
     fn is_main(&self) -> bool {
@@ -655,7 +645,11 @@ impl App {
 
     fn escape(&mut self) {
         let is_main = self.is_main();
-        if self.composer.close_popup() || self.current().clear_selection() || (is_main && self.interrupt()) {
+        if self.composer.close_popup() {
+            return;
+        }
+        let deselected = self.current().clear_selection();
+        if (is_main && self.interrupt()) || deselected {
             return;
         }
         if !self.current().is_following() {
@@ -942,6 +936,15 @@ impl App {
         let has_question = self.question().is_some();
         let has_dialog = has_question || self.dialog.is_some();
         let listed = if has_dialog { Vec::new() } else { self.listed() };
+        // Keys go back to the input box when the focused list is gone.
+        let is_gone = match self.focus {
+            Focus::Input => false,
+            Focus::Agents(_) => listed.is_empty(),
+            Focus::Tasks => self.task_count().is_empty(),
+        };
+        if is_gone {
+            self.focus = Focus::Input;
+        }
         let agents = take(listed.len().min(AGENT_ROWS));
         self.draw_agents(frame, agents, &listed);
 

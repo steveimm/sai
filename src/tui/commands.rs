@@ -302,11 +302,19 @@ impl App {
             takes_argument: false,
         });
         self.composer.set_commands(builtin.into_iter().chain(skills).collect());
+        let folder = cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
+        self.requests.push(Request::Write(format!("\x1b]0;sai · {}\x07", folder.replace(char::is_control, " "))));
         self.composer.set_cwd(cwd);
+
+        let is_new = self.agent.session().prompts().is_empty();
+        if is_new {
+            let header = self.header();
+            self.main().set_header(header);
+        }
     }
 
     /// What a new session starts with.
-    pub fn header(&self) -> Vec<Line<'static>> {
+    fn header(&self) -> Vec<Line<'static>> {
         let cwd = self.agent.cwd();
         let mut facts: Vec<String> = prompt::context_files(&cwd).iter().map(|(path, _)| display_path(path)).collect();
         if !self.skills.is_empty() {

@@ -9,7 +9,7 @@ use crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{
-    BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode, enable_raw_mode,
+    BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use crossterm::{cursor, execute, queue};
 use ratatui::Frame;
@@ -81,7 +81,7 @@ fn wait_for_input(millis: i32) -> bool {
 }
 
 impl Terminal {
-    pub fn new(title: &str) -> Result<Self> {
+    pub fn new() -> Result<Self> {
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             restore();
@@ -93,7 +93,6 @@ impl Terminal {
             && !std::env::var("TERM").is_ok_and(|term| term.starts_with("screen"));
         Theme::new(background_color(), truecolor).install();
         enter()?;
-        execute!(io::stdout(), SetTitle(title.replace(char::is_control, " ")))?;
         Ok(Self { inner: blank()? })
     }
 
