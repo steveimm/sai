@@ -142,6 +142,9 @@ Copying uses `wl-copy`, `xclip` or `xsel` on Linux. Without one, sai asks the te
 Hold **shift** while you drag to select with the terminal itself.
 Steering messages reach the model after its current tool calls, follow-ups once it is done.
 
+sai notifies you through the terminal when it needs an answer or is done and you are elsewhere.
+In tmux, `set -g focus-events on` lets sai know whether you are looking.
+
 Type `@` to complete a file and `!` to run a command yourself. The model sees the command and its output with your next message.
 
 ### Commands
