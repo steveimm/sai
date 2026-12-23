@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{INTERRUPTED, Output, lenient, parse, tool};
+use super::{INTERRUPTED, Output, parse, tool};
 use crate::http::describe;
 use crate::mcp::Connection;
 use crate::text::{clean, head_str, single_line};
@@ -72,7 +72,6 @@ pub fn fetch_definition() -> Value {
 #[derive(Deserialize)]
 struct SearchArgs {
     query: String,
-    #[serde(default, deserialize_with = "lenient")]
     count: Option<u64>,
     #[serde(default)]
     include_domains: Vec<String>,
@@ -85,9 +84,7 @@ struct SearchArgs {
 #[derive(Deserialize)]
 struct FetchArgs {
     url: String,
-    #[serde(default, deserialize_with = "lenient")]
     offset: Option<u64>,
-    #[serde(default, deserialize_with = "lenient")]
     max_chars: Option<u64>,
     find: Option<String>,
     #[serde(default)]

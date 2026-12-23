@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Context, MAX_BYTES, MAX_LINES, Output, exists, lenient, tail_lines, time_limit, tool};
+use super::{Context, MAX_BYTES, MAX_LINES, Output, exists, tail_lines, time_limit, tool};
 use crate::background::{CommandSpec, Job, JobView, Status};
 use crate::text::tail_str;
 
@@ -14,7 +14,6 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 struct Args {
     command: String,
     description: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
     timeout: Option<u64>,
 }
 
