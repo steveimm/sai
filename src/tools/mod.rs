@@ -8,7 +8,7 @@ mod tool_search;
 pub mod web;
 mod write;
 
-use std::fs::{self, Metadata};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,7 +23,7 @@ use crate::agent::{Agent, Event, Role};
 use crate::config::create_private_dir;
 use crate::diff::DiffLine;
 use crate::llm::message::Part;
-use crate::text::{head_str, middle_cut, new_id, plural, tokens};
+use crate::text::{self, head_str, middle_cut, new_id, plural, tokens};
 
 pub const INTERRUPTED: &str = "The user interrupted this call.";
 pub const MAX_LINES: usize = 2000;
@@ -307,13 +307,9 @@ pub fn time_limit(seconds: Option<u64>) -> Option<Duration> {
     given(seconds).map(Duration::from_secs)
 }
 
-/// Refuses folders, pipes and devices. Reading a pipe or device could wait or go on forever.
-pub fn regular_file(path: &Path, name: &str) -> Result<Metadata> {
-    let metadata = fs::metadata(path).with_context(|| format!("Cannot read {name}"))?;
-    if !metadata.is_file() {
-        bail!("{name} is not a regular file.");
-    }
-    Ok(metadata)
+/// Refuses what is not a regular file, with the name that the model gave.
+pub fn regular_file(path: &Path, name: &str) -> Result<()> {
+    text::regular_file(path).with_context(|| format!("Cannot read {name}"))
 }
 
 /// How many lines from the start fit both limits.

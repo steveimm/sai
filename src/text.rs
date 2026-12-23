@@ -136,13 +136,18 @@ pub fn resolve(path: &str, cwd: &Path) -> PathBuf {
     cwd.join(expand_home(path)).components().collect()
 }
 
+/// Refuses folders, pipes and devices. Reading a pipe or device could wait or go on forever, and a repository can have a link to one.
+pub fn regular_file(path: &Path) -> std::io::Result<()> {
+    match std::fs::metadata(path)?.is_file() {
+        true => Ok(()),
+        false => Err(std::io::Error::other("it is not a regular file")),
+    }
+}
+
 /// Reads a file from any editor, without a byte order mark and Windows line ends. Invalid UTF-8 is replaced.
 pub fn read_text(path: &Path) -> std::io::Result<String> {
-    // A pipe or device could go on forever, and a repository can have a link to one.
+    regular_file(path)?;
     // Files of /proc count as regular and empty, but can be larger than the memory.
-    if !std::fs::metadata(path)?.is_file() {
-        return Err(std::io::Error::other("it is not a regular file"));
-    }
     let mut bytes = Vec::new();
     if File::open(path)?.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes)? as u64 > MAX_TEXT_BYTES {
         return Err(std::io::Error::other("it is larger than 10 MB"));
