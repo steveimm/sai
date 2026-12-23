@@ -3,6 +3,7 @@ mod bash;
 mod edit;
 pub mod read;
 mod search;
+mod subagent;
 pub mod web;
 mod write;
 
@@ -20,7 +21,6 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::Agent;
 use crate::diff::DiffLine;
 use crate::message::Part;
-use crate::subagent;
 use crate::text::{head_str, tokens};
 
 pub const INTERRUPTED: &str = "The user interrupted this call.";

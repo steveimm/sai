@@ -2,9 +2,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Event, Outcome};
@@ -12,10 +11,9 @@ use crate::message::{Message, Part, SubagentResult, ToolStatus, millis};
 use crate::prompt;
 use crate::session::{Entry, Session};
 use crate::text::head_str;
-use crate::tools::{self, MAX_BYTES, Output, tool};
+use crate::tools::MAX_BYTES;
 
 const MAX_RUNNING: usize = 4;
-const MAX_TITLE: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,12 +70,6 @@ impl Subagent {
     pub fn progress(&self) -> Progress {
         *self.state.lock().unwrap()
     }
-
-    fn info(&self) -> Value {
-        let Progress { status, started, duration, .. } = self.progress();
-        let elapsed = duration.or(started.map(|started| started.elapsed())).unwrap_or_default();
-        json!({ "id": self.id(), "title": self.title, "status": status, "elapsed_seconds": elapsed.as_secs() })
-    }
 }
 
 impl Progress {
@@ -126,7 +118,7 @@ impl Subagents {
         }
     }
 
-    fn find(&self, id: &str) -> Result<Arc<Subagent>> {
+    pub fn find(&self, id: &str) -> Result<Arc<Subagent>> {
         self.list().into_iter().find(|child| child.id() == id).with_context(|| format!("Unknown subagent: {id}"))
     }
 }
@@ -146,7 +138,7 @@ impl Subagent {
     }
 }
 
-fn start(parent: &Arc<Agent>, title: String, task: String) -> Result<Arc<Subagent>> {
+pub fn start(parent: &Arc<Agent>, title: String, task: String) -> Result<Arc<Subagent>> {
     let choice = parent.choice().context("Choose a model before starting a subagent.")?;
     let cwd = parent.cwd();
     let session = Session::child(&cwd, &parent.session().folder(), &title);
@@ -241,64 +233,4 @@ fn rejected_call(agent: &Agent) -> String {
         _ => None,
     });
     name.map_or_else(|| "one of its calls".into(), |name| format!("its {name} call"))
-}
-
-pub fn definition() -> Value {
-    tool(
-        "subagent",
-        "Run a task in a subagent with its own context, the same model, and the same tools except subagents and background tasks.\n\
-         Actions:\n\
-         - start: needs title and task. Returns an ID at once. The answer arrives by itself in a later message.\n\
-         - list: shows your subagents and their status.\n\
-         - stop: needs id.\n\
-         The subagent does not know this conversation, so the task must contain the goal, the relevant files, and all constraints. \
-         You can finish your reply while it runs. Do not poll or wait for it. Up to 4 run at once and others wait their turn.",
-        json!({
-            "action": { "type": "string", "enum": ["start", "list", "stop"] },
-            "title": { "type": "string", "description": "For start: 3 to 5 words, shown to the user." },
-            "task": { "type": "string", "description": "For start: the complete task." },
-            "id": { "type": "string", "description": "For stop: the ID returned by start." },
-        }),
-        &["action"],
-    )
-}
-
-#[derive(Deserialize)]
-struct Args {
-    action: String,
-    title: Option<String>,
-    task: Option<String>,
-    id: Option<String>,
-}
-
-pub fn run(args: Value, context: &tools::Context) -> Result<Output> {
-    let args: Args = tools::parse("subagent", args)?;
-    let parent = &context.agent;
-    match args.action.as_str() {
-        "start" => {
-            let filled = |text: Option<String>| text.map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
-            let task = filled(args.task).context("Provide a task.")?;
-            let title = filled(args.title).unwrap_or_else(|| task.lines().next().unwrap_or_default().into());
-            let child = start(parent, head_str(&title, MAX_TITLE).into(), task)?;
-            Ok(Output::text(format!(
-                "Started subagent \"{}\" with ID {}. Its answer will arrive in a later message.",
-                child.title,
-                child.id()
-            )))
-        }
-        "list" => Ok(Output::json(&parent.subagents.list().iter().map(|child| child.info()).collect())),
-        "stop" => {
-            let child = parent.subagents.find(&args.id.context("Provide the subagent ID.")?)?;
-            let status = child.progress().status;
-            if status.is_active() {
-                child.stop(parent);
-                return Ok(Output::text(format!(
-                    "Stopping subagent \"{}\". What it has so far will arrive in a later message.",
-                    child.title
-                )));
-            }
-            Ok(Output::text(format!("Subagent \"{}\" had already ended: {}.", child.title, status.name())))
-        }
-        other => bail!("Unknown action: {other}. Use start, list, or stop."),
-    }
 }
