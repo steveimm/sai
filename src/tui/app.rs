@@ -24,7 +24,7 @@ use crate::session::Session;
 use crate::subagent::{Status, Subagent};
 use crate::text::{count_tokens, display_path, format_duration, format_tokens, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
-use crate::tui::clipboard;
+use crate::tui::clipboard::{self, Pasted};
 use crate::tui::commands::{Dialog, Next};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Answer, Item, Question, Reply, item_line};
@@ -90,7 +90,7 @@ pub struct Shell {
 pub enum Done {
     Models(Vec<String>),
     Servers,
-    Image(Option<Image>),
+    Pasted(Result<Pasted, &'static str>),
 }
 
 /// Work that needs the terminal.
@@ -389,8 +389,12 @@ impl App {
     pub fn copy(&mut self, text: &str) {
         match clipboard::copy(text) {
             Ok(sequence) => {
+                let count = plural(text.chars().count(), "character", "characters");
+                self.notify(match sequence {
+                    Some(_) => format!("Asked the terminal to copy {count}. Some ignore this."),
+                    None => format!("Copied {count}."),
+                });
                 self.requests.extend(sequence.map(Request::Write));
-                self.notify(format!("Copied {}.", plural(text.chars().count(), "character", "characters")));
             }
             Err(error) => self.notify(error),
         }
@@ -448,8 +452,9 @@ impl App {
                     }
                 }
             }
-            Done::Image(Some(image)) => self.composer.attach(image),
-            Done::Image(None) => self.notify(format!("No image found on the clipboard. Pasting one needs {}.", clipboard::IMAGE_TOOLS)),
+            Done::Pasted(Ok(Pasted::Image(image))) => self.composer.attach(image),
+            Done::Pasted(Ok(Pasted::Text(text))) => self.paste(&text),
+            Done::Pasted(Err(error)) => self.notify(error),
         }
     }
 
@@ -545,21 +550,25 @@ impl App {
     fn input(&mut self, event: Input) {
         match event {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
-            Input::Paste(text) => match &mut self.dialog {
-                Some(Dialog::List { list, .. }) => list.type_filter(&single_line(&text)),
-                Some(_) => {}
-                None => {
-                    self.focus = Focus::Input;
-                    self.composer.paste(&text);
-                    if let Some(question) = self.question() {
-                        question.typed();
-                    }
-                }
-            },
+            Input::Paste(text) => self.paste(&text),
             Input::Mouse(mouse) => self.mouse(mouse),
             Input::FocusGained => self.terminal_focused = true,
             Input::FocusLost => self.terminal_focused = false,
             _ => {}
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        match &mut self.dialog {
+            Some(Dialog::List { list, .. }) => list.type_filter(&single_line(text)),
+            Some(_) => {}
+            None => {
+                self.focus = Focus::Input;
+                self.composer.paste(text);
+                if let Some(question) = self.question() {
+                    question.typed();
+                }
+            }
         }
     }
 
@@ -707,7 +716,7 @@ impl App {
             KeyCode::Char('g') if ctrl => self.requests.push(Request::Edit),
             KeyCode::Char('v') if ctrl => {
                 let done = self.done.clone();
-                tokio::task::spawn_blocking(move || done.send(Done::Image(clipboard::image())));
+                tokio::task::spawn_blocking(move || done.send(Done::Pasted(clipboard::paste())));
             }
             _ => return false,
         }

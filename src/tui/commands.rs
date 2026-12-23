@@ -546,7 +546,7 @@ impl App {
             ("ctrl+l", "choose the model"),
             ("ctrl+o", "show or hide details"),
             ("ctrl+g", "edit the input in $EDITOR"),
-            ("ctrl+v", "paste an image"),
+            ("ctrl+v", "paste an image or text"),
             ("pgup/pgdn", "scroll"),
             (ANSWER_KEYS, "previous or next answer"),
             ("@", "complete a file"),

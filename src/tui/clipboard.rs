@@ -15,9 +15,13 @@ fn has(variable: &str) -> bool {
     std::env::var_os(variable).is_some_and(|value| !value.is_empty())
 }
 
+/// Over SSH, the tools would use the clipboard of the wrong computer.
+fn is_remote() -> bool {
+    has("SSH_CONNECTION") || has("SSH_TTY")
+}
+
 /// Copies text with the system's own tool. Returns the sequence to send to the terminal when that is needed as well.
 pub fn copy(text: &str) -> Result<Option<String>, &'static str> {
-    let remote = has("SSH_CONNECTION") || has("SSH_TTY");
     let commands: &[&[&str]] = if cfg!(target_os = "macos") {
         &[&["pbcopy"]]
     } else if has("WAYLAND_DISPLAY") {
@@ -27,7 +31,7 @@ pub fn copy(text: &str) -> Result<Option<String>, &'static str> {
     } else {
         &[]
     };
-    for command in commands.iter().filter(|_| !remote) {
+    for command in commands.iter().filter(|_| !is_remote()) {
         if let Some(mut child) = pipe(command, text) {
             // The tools stay alive to serve the clipboard.
             std::thread::spawn(move || child.wait());
@@ -64,18 +68,40 @@ fn pipe(command: &[&str], text: &str) -> Option<Child> {
     Some(child)
 }
 
-pub const IMAGE_TOOLS: &str = if cfg!(target_os = "macos") { "pngpaste" } else { "wl-paste or xclip" };
+pub enum Pasted {
+    Image(Image),
+    Text(String),
+}
 
-/// The image on the clipboard, if there is one.
-pub fn image() -> Option<Image> {
-    let commands: &[&[&str]] = if cfg!(target_os = "macos") {
-        &[&["pngpaste", "-"]]
+/// The image or the text on the clipboard. The error says why there is none.
+pub fn paste() -> Result<Pasted, &'static str> {
+    let (images, texts): (&[&[&str]], &[&[&str]]) = if cfg!(target_os = "macos") {
+        (&[&["pngpaste", "-"]], &[&["pbpaste"]])
     } else {
-        &[&["wl-paste", "-n", "-t", "image/png"], &["xclip", "-selection", "clipboard", "-t", "image/png", "-o"]]
+        (
+            &[&["wl-paste", "-n", "-t", "image/png"], &["xclip", "-selection", "clipboard", "-t", "image/png", "-o"]],
+            &[&["wl-paste", "-n"], &["xclip", "-selection", "clipboard", "-o"]],
+        )
     };
-    commands.iter().find_map(|command| {
+    let mut has_tool = false;
+    let mut read = |command: &&[&str]| {
         let output = Command::new(command[0]).args(&command[1..]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-        let mime = image_mime(&output.stdout)?;
-        Some(Image { mime: mime.into(), data: BASE64_STANDARD.encode(&output.stdout) })
+        has_tool = true;
+        Some(output.stdout)
+    };
+
+    for data in images.iter().filter_map(&mut read) {
+        if let Some(mime) = image_mime(&data) {
+            return Ok(Pasted::Image(Image { mime: mime.into(), data: BASE64_STANDARD.encode(&data) }));
+        }
+    }
+    let texts = texts.iter().filter(|_| !is_remote()).filter_map(&mut read);
+    if let Some(text) = texts.filter_map(|data| String::from_utf8(data).ok()).find(|text| !text.is_empty()) {
+        return Ok(Pasted::Text(text));
+    }
+    Err(match has_tool {
+        _ if cfg!(target_os = "macos") => "No text found on the clipboard. Pasting an image needs pngpaste.",
+        true => "No image or text found on the clipboard.",
+        false => "Install wl-clipboard or xclip to paste with ctrl+v.",
     })
 }
