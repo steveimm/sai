@@ -5,8 +5,8 @@ use pulldown_cmark::{CodeBlockKind, Event, Tag};
 use super::{Code, Document, append, render};
 use crate::tui::row::Row;
 
-/// Longest label of an unfinished link. After that a `[` is taken as text.
-const MAX_OPEN_LABEL: usize = 80;
+/// Longest label of an unfinished link, and longest unfinished cell of a table header. After that a `[` or `|` is taken as text.
+const MAX_OPEN_TEXT: usize = 80;
 
 /// A message that is still arriving. Finished blocks are kept and only the last one is rendered again.
 /// Unfinished markers at the end are closed or hidden, so use `render` for the message once it is complete.
@@ -188,8 +188,7 @@ fn live_end(source: &str) -> Cow<'_, str> {
     let Some(start) = Document::new(source).open_text(source) else {
         return Cow::Borrowed(source);
     };
-    let shown = hide_partial_table(source);
-    if shown.len() < source.len() || is_table_row(source.lines().next_back().unwrap_or_default()) {
+    if let Some(shown) = hide_partial_table(source) {
         return Cow::Borrowed(shown);
     }
     let (end, closing) = close_inline(&source[start..]);
@@ -200,25 +199,28 @@ fn live_end(source: &str) -> Cow<'_, str> {
 /// After a line of text it would be read as part of that text or as a heading underline.
 fn hide_partial_marker(source: &str) -> &str {
     let start = source.rfind('\n').map_or(0, |end| end + 1);
-    let line = source[start..].trim();
+    let line = unquoted(&source[start..]).trim_end();
     let is_symbol = line.len() < 3 && line.chars().all(|c| "-=*+_#>".contains(c)) || line.chars().all(|c| c == '`' || c == '~');
     let digits = line.trim_end_matches(['.', ')']);
     let is_number = !digits.is_empty() && digits.len() < 4 && digits.bytes().all(|byte| byte.is_ascii_digit());
-    let after_text = source[..start].lines().next_back().is_some_and(|line| !line.trim().is_empty());
+    let after_text = source[..start].lines().next_back().is_some_and(|line| !unquoted(line).is_empty());
     if is_symbol || is_number && after_text { &source[..start] } else { source }
 }
 
-fn is_table_row(line: &str) -> bool {
-    line.trim_start_matches([' ', '>']).starts_with('|')
+/// A line without its indentation and the markers of the quotes it is in.
+fn unquoted(line: &str) -> &str {
+    line.trim_start_matches(|c: char| c == '>' || c.is_whitespace())
 }
 
-/// Hides an unfinished last row, and a header until the line below it is there.
-fn hide_partial_table(source: &str) -> &str {
+/// Hides an unfinished last row, and a header until the line below it is there. None when the source does not end in a table.
+fn hide_partial_table(source: &str) -> Option<&str> {
     let bars = |line: &str| line.matches('|').count() - line.matches("\\|").count();
-    let rows: Vec<&str> = source.split_inclusive('\n').rev().take_while(|line| is_table_row(line)).collect();
-    let (Some(last), Some(header)) = (rows.first(), rows.last()) else {
-        return source;
-    };
+    let rows: Vec<&str> = source.split_inclusive('\n').rev().take_while(|line| unquoted(line).starts_with('|')).collect();
+    let (last, header) = (rows.first()?, rows.last()?);
+    if header.rsplit('|').next().is_some_and(|cell| cell.len() > MAX_OPEN_TEXT) {
+        return None;
+    }
+
     let is_complete = last.ends_with('\n') || last.trim_end().ends_with('|') && bars(last) >= bars(header);
     let hidden = match (rows.len(), is_complete) {
         (1, _) => last.len(),
@@ -226,7 +228,7 @@ fn hide_partial_table(source: &str) -> &str {
         (_, false) => last.len(),
         _ => 0,
     };
-    &source[..source.len() - hidden]
+    Some(&source[..source.len() - hidden])
 }
 
 struct Marker {
@@ -266,7 +268,7 @@ fn close_inline(text: &str) -> (usize, String) {
                     break;
                 }
             },
-            '*' | '~' => {
+            '*' | '_' | '~' => {
                 toggle(&mut open, Marker { symbol, count, at }, before, text[next..].chars().next());
                 at = next;
             }
@@ -309,25 +311,40 @@ fn close_inline(text: &str) -> (usize, String) {
             end = text[..at].trim_end().len();
         } else if symbol != '[' {
             closing.extend(std::iter::repeat_n(symbol, count));
-        } else if content.len() <= MAX_OPEN_LABEL {
+        } else if content.len() <= MAX_OPEN_TEXT {
             closing.push_str("]()");
         }
     }
     (end, closing)
 }
 
-/// Closes open markers with a run of `*` or `~`, or opens a new one, by the rules of CommonMark.
+/// Closes open markers with a run of `*`, `_` or `~`, or opens a new one, by the rules of CommonMark.
 fn toggle(open: &mut Vec<Marker>, mut run: Marker, before: Option<char>, after: Option<char>) {
     if run.symbol == '~' && run.count != 2 && (run.count > 2 || after.is_some()) {
         return;
     }
     let is_space = |c: Option<char>| c.is_none_or(char::is_whitespace);
     let is_punctuation = |c: Option<char>| c.is_some_and(|c| c.is_ascii_punctuation());
-    let can_close = !is_space(before) && (!is_punctuation(before) || is_space(after) || is_punctuation(after));
-    let can_open = after.is_none() || !is_space(after) && (!is_punctuation(after) || is_space(before) || is_punctuation(before));
+    let is_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let is_ascii_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+
+    let mut can_close = !is_space(before) && (!is_punctuation(before) || is_space(after) || is_punctuation(after));
+    let mut can_open = after.is_none() || !is_space(after) && (!is_punctuation(after) || is_space(before) || is_punctuation(before));
+    // Such as the `*` in `**5*3**`, which does not close the `**`.
+    let is_inside = can_close && can_open && after.is_some();
+    match run.symbol {
+        '_' => {
+            can_close &= !is_word(after);
+            can_open &= !is_word(before);
+        }
+        // `5*3` is more likely a product than emphasis. Scripts without spaces do have emphasis inside words.
+        '*' => can_open &= !(is_ascii_word(before) && is_ascii_word(after)),
+        _ => {}
+    }
 
     while can_close && run.count > 0 {
-        let Some(index) = open.iter().rposition(|marker| marker.symbol == run.symbol) else {
+        let closes = |marker: &Marker| marker.symbol == run.symbol && !(is_inside && marker.count + run.count == 3);
+        let Some(index) = open.iter().rposition(closes) else {
             break;
         };
         open.truncate(index + 1);

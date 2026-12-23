@@ -107,8 +107,16 @@ fn unfinished_markers_are_never_shown() {
         ("see [the lab", "see the lab"),
         ("see [the **lab](http://exa", "see the **lab"),
         ("see [the docs](http://exa", "see the docs"),
+        ("an _ital", "an ital"),
+        ("a __bold_", "a bold"),
+        ("_one_ and two", "one and two"),
+        ("a_name and b_", "a_name and b_"),
         ("2 * 3 and items[0", "2 * 3 and items[0"),
+        ("5*3 = 15 and 2**8", "5*3 = 15 and 2**8"),
+        ("**5*3 = 15", "5*3 = 15"),
         ("text\n-", "text"),
+        ("> text\n> 1", "│ text"),
+        ("> ```\n> code\n> ``", "│   code"),
         ("text\n\n| a | b |\n|--", "text"),
         ("| a | b |\n|---|---|\n| 1 | 2 |\n| 3 ", "a  b\n────\n1  2"),
         ("- one\n- [ ", "• one\n•"),
@@ -117,4 +125,7 @@ fn unfinished_markers_are_never_shown() {
     ] {
         assert_eq!(shown(source), expected, "{source:?}");
     }
+
+    let sentence = "is the size of x, and with a sentence as long as this one the line cannot be the header of a table";
+    assert_eq!(shown(&format!("|x| {sentence}")).replace('\n', " "), format!("|x| {sentence}"));
 }
