@@ -564,6 +564,20 @@ impl Composer {
             return Key::Handled;
         }
 
+        if matches!(popup.source, Source::Files) {
+            if !enter && item.label.ends_with('/') {
+                let inside = usize::from(insert.ends_with('"'));
+                self.replace(range, Draft::plain(format!("@{insert}")), Change::Other);
+                self.cursor -= inside;
+                self.refresh_popup();
+                return Key::Handled;
+            }
+            // A command would take the path for an option.
+            if self.draft.text.trim_start().starts_with('!') && item.label.starts_with('-') {
+                insert = complete::quote(&format!("./{}", item.label));
+            }
+        }
+
         let after = &self.draft.text[range.end..];
         if enter && matches!(popup.source, Source::Commands) && after.trim().is_empty() {
             // A command typed in full is also submitted without its argument.
@@ -957,7 +971,7 @@ mod tests {
         for name in [".git", "src/tui", "my docs", "target"] {
             fs::create_dir_all(root.join(name)).unwrap();
         }
-        for name in [".git/config", ".gitignore", "src/tui/composer.rs", "my docs/a.md", "target/composer.rs"] {
+        for name in [".git/config", ".gitignore", "src/tui/composer.rs", "my docs/a.md", "target/composer.rs", "-o"] {
             fs::write(root.join(name), "target\n").unwrap();
         }
         let mut composer = Composer::new(Vec::new());
@@ -966,12 +980,22 @@ mod tests {
         write(&mut composer, "read @compo");
         wait(&mut composer);
         press(&mut composer, "enter");
-        assert_eq!(composer.text(), "read @src/tui/composer.rs ");
-        write(&mut composer, "and @mydoc");
-        press(&mut composer, "tab");
-        assert_eq!(composer.text(), "read @src/tui/composer.rs and @\"my docs/\" ");
+        assert_eq!(composer.text(), "read src/tui/composer.rs ");
         write(&mut composer, "me@src @conf");
         assert!(!composer.completing());
+
+        let mut complete = |text: &str, keys: &str| {
+            composer.take();
+            write(&mut composer, text);
+            press(&mut composer, keys);
+            (composer.text(), composer.completing())
+        };
+        assert_eq!(complete("@src", "enter"), ("src/ ".into(), false));
+        assert_eq!(complete("@src", "tab"), ("@src/".into(), true));
+        assert_eq!(complete("@src", "tab tab tab"), ("src/tui/composer.rs ".into(), false));
+        assert_eq!(complete("@mydoc", "tab"), ("@\"my docs/\"".into(), true));
+        assert_eq!(complete("@mydoc", "tab a tab"), ("\"my docs/a.md\" ".into(), false));
+        assert_eq!(complete("!cat @-o", "tab"), ("!cat ./-o ".into(), false));
         fs::remove_dir_all(root).unwrap();
     }
 
