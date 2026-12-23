@@ -4,6 +4,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use similar::{ChangeTag, TextDiff};
 
+use crate::text::middle_cut;
+
+/// Longer unchanged lines are cut, so that they do not hide the change next to them.
+const MAX_CONTEXT_LINE: usize = 500;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -38,7 +43,8 @@ pub fn diff(old: &str, new: &str, context: usize) -> Vec<DiffLine> {
                 ChangeTag::Insert => (Kind::Added, change.new_index(), note(line, &old_lines)),
                 ChangeTag::Equal => (Kind::Context, change.new_index(), ""),
             };
-            let text = line.trim_end_matches(['\r', '\n']).to_string() + note;
+            let text = line.trim_end_matches(['\r', '\n']);
+            let text = if kind == Kind::Context { middle_cut(text, MAX_CONTEXT_LINE) } else { text.to_string() + note };
             lines.push(DiffLine { kind, number: index.map_or(0, |index| index + 1), text });
         }
     }

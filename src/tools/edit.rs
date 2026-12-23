@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{Change, regular_file, tool};
 use crate::text::resolve;
 
-/// With longer lines, old_text and new_text show better than a diff what changes, because one line can hold a whole file.
+/// When a longer line changes, old_text and new_text show it better than a diff, because one line can hold a whole file.
 const MAX_DIFF_LINE: usize = 4000;
 
 #[derive(Deserialize)]
@@ -238,16 +238,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_very_long_line_leaves_the_diff_out() {
+    fn only_a_change_of_a_very_long_line_leaves_the_diff_out() {
         let path = std::env::temp_dir().join(format!("sai-edit-{}", std::process::id()));
-        let rows = |old: String| {
+        let changed = |old: String| {
             fs::write(&path, old).unwrap();
-            plan(json!({ "path": path, "old_text": "one", "new_text": "two" }), Path::new("/")).unwrap().diff.len()
+            plan(json!({ "path": path, "old_text": "one", "new_text": "two" }), Path::new("/")).unwrap().diff
         };
-        let long = [rows("one".to_string() + &" word".repeat(1000)), rows("one\n".to_string() + &" word".repeat(1000))];
-        let normal = rows("one ".to_string() + &"word\n".repeat(50_000));
+        let long = changed("one".to_string() + &" word".repeat(1000));
+        let beside = changed("one\n".to_string() + &" word".repeat(1000));
+        let normal = changed("one ".to_string() + &"word\n".repeat(50_000));
         fs::remove_file(&path).unwrap();
-        assert_eq!((long, normal), ([0, 0], 5));
+        assert_eq!([long.len(), beside.len(), normal.len()], [0, 3, 5]);
+        assert!(beside[2].text.len() < 600);
 
         let written = Change::new("f".into(), "/f".into(), Some("a line\n".repeat(20_000).into()), "short\n".into());
         assert_eq!(written.diff.len(), 20_001);

@@ -184,7 +184,9 @@ impl Tool {
     }
 
     fn header(&self, width: usize, expanded: bool) -> Vec<Row> {
-        let summary = summary(&self.name, &self.arguments, &self.cwd, expanded);
+        // A diff already shows what is in the call.
+        let has_diff = self.result.as_ref().is_some_and(|result| !result.diff.is_empty());
+        let summary = summary(&self.name, &self.arguments, &self.cwd, expanded && !has_diff);
         // What a command is for comes first, and the command itself below it.
         let purpose = argument(&self.arguments, "description").filter(|text| self.is_command() && !text.trim().is_empty());
         let style = if purpose.is_some() { dim() } else { Style::new() };
@@ -319,7 +321,10 @@ pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> Strin
             };
             format!("{}{range}", path().unwrap_or_default())
         }
-        "edit" | "write" => path().unwrap_or_default(),
+        "edit" | "write" => {
+            let edits = parsed.get("edits").filter(|_| expanded).map(|edits| format!("\nedits: {edits:#}")).unwrap_or_default();
+            format!("{}{edits}", path().unwrap_or_default())
+        }
         "grep" | "find" => {
             let place = path().map(|path| format!(" in {path}")).unwrap_or_default();
             let glob = get("glob").map(|glob| format!(" ({glob})")).unwrap_or_default();
@@ -618,6 +623,7 @@ fn prompt_rows(text: &str, width: usize) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::message::shell_result;
 
     #[test]
     fn paths_are_shown_as_the_user_knows_them() {
@@ -635,6 +641,18 @@ mod tests {
         };
         assert_eq!(shown(&"a\n".repeat(41)), (41, "… 1 more line · ctrl+o expand".into()));
         assert_eq!(shown(&"word ".repeat(1000)), (41, "… rest of the line · ctrl+o expand".into()));
+    }
+
+    #[test]
+    fn an_edit_without_a_diff_shows_its_texts_on_demand() {
+        let arguments = json!({ "path": "a.js", "edits": [{ "old_text": "one", "new_text": "two" }] }).to_string();
+        let mut tool = Tool::new("", "edit", &arguments, Path::new("/"));
+        let mut shown = |new: &str, expanded: bool| {
+            let diff = crate::diff::diff("", new, 3);
+            tool.result = Some(ToolResult { diff, ..shell_result("", "Changed a.js.", Some(0), 0) });
+            tool.rows(80, expanded).iter().any(|row| row.line.to_string().contains("\"new_text\": \"two\""))
+        };
+        assert_eq!([shown("", true), shown("", false), shown("two", true)], [true, false, false]);
     }
 
     #[test]

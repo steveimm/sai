@@ -149,7 +149,7 @@ struct Change {
     /// Nothing for a new file.
     old: Option<Vec<u8>>,
     content: String,
-    /// Empty when it is longer than `MAX_DIFF`, or when edit changes a file with very long lines.
+    /// Empty when it is longer than `MAX_DIFF`, or when edit changes a very long line.
     diff: Vec<DiffLine>,
 }
 
