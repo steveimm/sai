@@ -60,7 +60,7 @@ const COMMANDS: [(&str, &str, Argument); 16] = [
     ("rewind", "go back to an earlier message", Argument::None),
     ("skills", "show skills", Argument::None),
     ("thinking", "choose the thinking level", Argument::Optional),
-    ("usage", "show what fills the context, and the tokens of this session", Argument::None),
+    ("usage", "show the context and the tokens used", Argument::None),
 ];
 
 /// Other names of commands, which are not shown.
