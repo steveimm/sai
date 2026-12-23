@@ -72,20 +72,26 @@ pub fn open_session(open: &Open, cwd: &Path) -> Result<Session> {
 }
 
 /// What the model hears when nothing recorded which tasks were lost. A crash leaves their processes running.
-const REOPENED: &str = "The session was opened again. Background tasks and subagents without a result until here will not report one, \
-                        but their processes may still run.";
+pub const REOPENED: &str = "The session was opened again. Background tasks and subagents that had no result by then will not report one, \
+                            but their processes may still run.";
 
 /// Opens a saved session. It continues in `cwd` when its own folder no longer exists.
 pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {
     let mut session = Session::open(path)?;
+    // After going back, the next message comes with these notes, see `Agent::changes`.
+    let needs_notes = session.moved().is_none();
     if !session.cwd.is_dir() {
         let message = Message::folder_changed(&session.cwd, cwd);
         session.set_cwd(cwd)?;
-        session.push(Entry::Message { message })?;
+        if needs_notes {
+            session.push(Entry::Message { message })?;
+        }
     }
     if session.may_have_tasks() {
         // With a full disk, the session can still be read. The next entry writes them or shows the error.
-        let _ = session.push(Entry::Message { message: Message::Note { text: REOPENED.into() } });
+        if needs_notes {
+            let _ = session.push(Entry::Message { message: Message::Note { text: REOPENED.into() } });
+        }
         let _ = session.push(Entry::Closed);
     }
     Ok(session)

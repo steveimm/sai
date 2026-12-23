@@ -9,6 +9,8 @@ use crate::process::background::{CommandSpec, Job, JobView, Status};
 use crate::text::tail_str;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+/// In front of the ID of a command that the user has moved, see `tools::starts_task`.
+pub const MOVED: &str = "to the background as";
 
 #[derive(Deserialize)]
 struct Args {
@@ -51,7 +53,7 @@ pub async fn run(args: Value, context: &Context) -> Result<Output> {
     if watch(&job, context).await == Ending::Moved {
         let view = job.view();
         return Ok(Output::text(format!(
-            "The user moved this command to the background as {}. You will be notified when it ends. Do not wait for it or poll it.\n\
+            "The user moved this command {MOVED} {}. You will be notified when it ends. Do not wait for it or poll it.\n\
              Log: {}\nOutput so far:\n{}",
             job.id,
             view.log_path.display(),
@@ -136,7 +138,7 @@ pub async fn shell(command: &str, context: &Context) -> Result<(String, Option<i
         CommandSpec { command: command.into(), cwd: context.cwd.clone(), label: None, instruction: None, timeout: None, by_user: true };
     let job = context.agent.background.start(spec, false)?;
     if watch(&job, context).await == Ending::Moved {
-        return Ok((format!("Moved to the background as {}.", job.id), Some(0)));
+        return Ok((format!("Moved {MOVED} {}.", job.id), Some(0)));
     }
     let view = job.view();
     let (text, truncated) = last_output(&view);

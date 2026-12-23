@@ -407,7 +407,7 @@ impl Agent {
 
     /// What is no longer as it was at the point from which the user continued. Empty once something was said there.
     fn changes(&self) -> Vec<Message> {
-        let (folder, has_work, results, was_closed) = {
+        let (folder, has_work, may_have_ended, was_closed, results) = {
             let session = self.session();
             let Some((after, moved)) = session.moved() else { return Vec::new() };
             let folder = session.entries()[..=after].iter().rev().find_map(|entry| match entry {
@@ -416,24 +416,34 @@ impl Agent {
             });
             let later = &session.entries()[after + 1..moved];
             let has_work = later.iter().any(Entry::is_work);
-            let was_closed = later.iter().any(|entry| matches!(entry, Entry::Closed))
-                && session.visible().iter().any(
-                    |(_, entry)| matches!(entry, Entry::Message { message: Message::Tool(result) } if tools::starts_tasks(&result.name)),
-                );
-            (folder.filter(|folder| *folder != session.cwd), has_work, session.missed_results(later), was_closed)
+            let is_closed = |entry: &Entry| matches!(entry, Entry::Closed);
+            let starts_task = |entry: &Entry| matches!(entry, Entry::Message { message } if tools::starts_task(message));
+            // This branch knows that the tasks from before the session was last closed have ended.
+            let visible = session.visible().into_iter().rev().skip_while(|(index, _)| *index > after).map(|(_, entry)| entry);
+            let has_tasks = visible.take_while(|entry| !is_closed(entry)).any(starts_task);
+            // The session can also have been closed after going back.
+            let was_closed = has_tasks && session.entries()[after + 1..].iter().any(is_closed);
+            // A stopped task has no result. A call has stopped it, or a note says that the user did.
+            let has_note = later.iter().any(|entry| matches!(entry, Entry::Message { message: Message::Note { .. } }));
+            let may_have_ended = has_tasks && (has_work || has_note);
+
+            let folder = folder.filter(|folder| *folder != session.cwd);
+            (folder, has_work, may_have_ended, was_closed, session.missed_results(later))
         };
 
         let mut notes = Vec::new();
         if has_work {
             let text = "The user continued from an earlier point. Files that were changed after it stay as they are, so read them again.";
             notes.push(text.to_string());
-            let tasks = self.task_labels();
-            if !tasks.is_empty() {
-                notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
-            }
         }
         if was_closed {
-            notes.push("sai was closed since then, which ended the background tasks from before.".into());
+            notes.push(start::REOPENED.into());
+        }
+        let tasks = self.task_labels();
+        if !tasks.is_empty() && (has_work || may_have_ended) {
+            notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
+        } else if may_have_ended && !was_closed {
+            notes.push("No background task is running any longer.".into());
         }
         let folder = folder.map(|folder| Message::folder_changed(&folder, &self.cwd()));
         let note = (!notes.is_empty()).then(|| Message::Note { text: notes.join("\n") });
@@ -652,7 +662,7 @@ impl Agent {
         while shells.join_next().await.is_some() {}
         self.push_waiting();
         if !lost.is_empty() {
-            let text = format!("sai was closed. These background tasks ended with it:\n- {}", lost.join("\n- "));
+            let text = format!("The session was closed. These background tasks ended with it:\n- {}", lost.join("\n- "));
             self.push(Entry::Message { message: Message::Note { text } });
         }
         if self.session().may_have_tasks() {
@@ -1211,6 +1221,28 @@ mod tests {
     fn shell(output: &str) -> Message {
         let (id, command) = ("a".into(), "b".into());
         Message::Shell { id, command, cwd: "/".into(), output: output.into(), exit_code: Some(0), duration_ms: 1 }
+    }
+
+    #[test]
+    fn a_branch_with_background_tasks_hears_what_became_of_them() {
+        let said = |message| Entry::Message { message };
+        let told = |entries: &[Entry]| {
+            let session = Session::of(entries.iter().cloned());
+            let agent = Agent::new(Shared::in_memory(), session, System::default(), None, Role::Main);
+            agent.changes().iter().filter_map(Message::user_text).collect::<String>()
+        };
+        let moved = said(shell("Moved to the background as process-1."));
+        let stopped = said(Message::Note { text: "The user stopped the background task process-1: b".into() });
+        let back = Entry::Branch { after: 1 };
+
+        assert_eq!(told(&[moved.clone(), stopped.clone(), back.clone()]), "No background task is running any longer.");
+        assert_eq!(told(&[moved.clone(), stopped.clone(), Entry::Closed, back.clone()]), start::REOPENED);
+        assert_eq!(told(&[moved.clone(), stopped.clone(), back.clone(), Entry::Closed]), start::REOPENED);
+        // Nothing has changed, this branch has no tasks, or it knows that they have ended.
+        let answer = said(Message::Assistant(Assistant::default()));
+        assert_eq!(told(&[moved.clone(), answer.clone(), back.clone()]), "");
+        assert_eq!(told(&[said(shell("Hello.")), stopped.clone(), Entry::Closed, back]), "");
+        assert_eq!(told(&[moved, Entry::Closed, answer, stopped, Entry::Closed, Entry::Branch { after: 3 }]), "");
     }
 
     #[test]

@@ -88,6 +88,28 @@ fn only_after_a_crash_the_model_hears_that_tasks_were_lost() {
 }
 
 #[test]
+fn after_going_back_a_crash_and_a_missing_folder_hide_nothing_that_has_changed() {
+    let sandbox = Sandbox::new("back", |_, request| match last(request) {
+        "second" => calls(&[("bash", json!({ "command": "echo ran" }))]),
+        _ => text("Yes."),
+    });
+    sandbox.answer(&["-p", "first"]);
+    let place = std::fs::read_to_string(sandbox.session_file()).unwrap().lines().count() - 1;
+    sandbox.answer(&["-c", "-p", "second"]);
+
+    // As if the user had gone to another folder, which is gone now, and the computer went down after /tree.
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    let session = session.replace("{\"type\":\"closed\"}\n", "{\"type\":\"cwd\",\"cwd\":\"/no/folder\"}\n");
+    std::fs::write(sandbox.session_file(), session).unwrap();
+    sandbox.go_to(place);
+    sandbox.answer(&["-c", "-p", "other"]);
+
+    let expected =
+        "The user continued from an earlier point. Files that were changed after it stay as they are, so read them again.\n\nother";
+    assert_eq!(last(sandbox.requests().last().unwrap()), expected);
+}
+
+#[test]
 fn a_session_that_cannot_be_saved_is_reported_once_with_its_folder() {
     let sandbox = Sandbox::new("unsaved", |number, _| match number {
         0 => calls(&[("bash", json!({ "command": "echo ran" }))]),

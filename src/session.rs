@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::prompt::as_typed;
 use crate::config::{create_private_dir, sai_dir};
-use crate::llm::message::{Message, Usage, text_of};
+use crate::llm::message::{Message, SubagentResult, Usage, text_of};
+use crate::process::background::Update;
 use crate::text::{head_str, new_id, single_line};
 
 const VERSION: u32 = 1;
@@ -380,22 +381,18 @@ impl Session {
         }
     }
 
-    /// The results among entries of other branches that belong to background tasks of the current one.
+    /// The results among entries of other branches that belong to background tasks of the current one, unless it has them already.
     pub fn missed_results(&self, others: &[Entry]) -> Vec<Message> {
         let visible = self.visible();
         let is_known = |id: &str| visible.iter().any(|(_, entry)| entry.names_task(id));
-        let missed = others.iter().filter_map(|entry| match entry {
-            Entry::Message { message: Message::Updates { updates } } => {
-                let updates: Vec<_> = updates.iter().filter(|update| is_known(&update.id)).cloned().collect();
-                (!updates.is_empty()).then_some(Message::Updates { updates })
-            }
-            Entry::Message { message: Message::Subagents { results } } => {
-                let results: Vec<_> = results.iter().filter(|result| is_known(&result.id)).cloned().collect();
-                (!results.is_empty()).then_some(Message::Subagents { results })
-            }
-            _ => None,
-        });
-        missed.collect()
+        let (known_updates, known_results) = task_results(visible.iter().map(|(_, entry)| *entry));
+        let (mut updates, mut results) = task_results(others);
+
+        updates.retain(|update| is_known(&update.id) && !known_updates.contains(update));
+        results.retain(|result| is_known(&result.id) && !known_results.contains(result));
+        let updates = (!updates.is_empty()).then(|| Message::Updates { updates: updates.into_iter().cloned().collect() });
+        let results = (!results.is_empty()).then(|| Message::Subagents { results: results.into_iter().cloned().collect() });
+        updates.into_iter().chain(results).collect()
     }
 
     /// The messages the model should see, with the entry each one came from.
@@ -463,6 +460,31 @@ impl Session {
         };
         self.entries.iter().filter_map(prompt).filter(|text| !text.trim().is_empty()).collect()
     }
+}
+
+/// The latest updates of background tasks and the results of subagents in these entries. Several branches can have the same one.
+fn task_results<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> (Vec<&'a Update>, Vec<&'a SubagentResult>) {
+    let mut updates: Vec<&Update> = Vec::new();
+    let mut results: Vec<&SubagentResult> = Vec::new();
+    for entry in entries {
+        match entry {
+            Entry::Message { message: Message::Updates { updates: new } } => {
+                for update in new {
+                    updates.retain(|old| !update.replaces(old));
+                    updates.push(update);
+                }
+            }
+            Entry::Message { message: Message::Subagents { results: new } } => {
+                for result in new {
+                    if !results.contains(&result) {
+                        results.push(result);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (updates, results)
 }
 
 fn info(folder: &Path) -> Option<Info> {
@@ -552,7 +574,7 @@ impl Session {
 mod tests {
     use super::*;
     use crate::agent::subagent::Status;
-    use crate::llm::message::{Assistant, Part, SubagentResult, shell_result};
+    use crate::llm::message::{Assistant, Part, shell_result};
 
     fn prompt(text: &str) -> Entry {
         Entry::Message { message: Message::User { content: vec![Part::text(text)] } }
@@ -682,6 +704,43 @@ mod tests {
         assert!(matches!(&missed[..], [Message::Subagents { results }] if results[..] == [result("ab-1")]), "{missed:?}");
         session.entries.push(Entry::Branch { after: 1 });
         assert!(session.missed_results(&later).is_empty());
+    }
+
+    #[test]
+    fn a_branch_gets_each_result_once_and_of_a_watcher_the_last_state() {
+        let update = |event: &str, output: &str| Update {
+            id: "watch-1".into(),
+            kind: "watcher".into(),
+            event: event.into(),
+            mode: None,
+            active: Some(true),
+            command: None,
+            cwd: "/".into(),
+            label: None,
+            instruction: None,
+            exit_code: None,
+            error: None,
+            output: output.into(),
+            output_truncated: false,
+            log_path: "/log".into(),
+            by_user: false,
+        };
+        let said = |update: &Update| Entry::Message { message: Message::Updates { updates: vec![update.clone()] } };
+        let (up, down, broken) = (update("changed", "up"), update("changed", "down"), update("check_failed", "broken"));
+        let started = Entry::Message { message: Message::Tool(shell_result("a", "Created watch-1.", Some(0), 1)) };
+        let session = Session::of([started, said(&up)]);
+        let missed = |others: &[&Update]| {
+            let others: Vec<Entry> = others.iter().map(|update| said(update)).collect();
+            match &session.missed_results(&others)[..] {
+                [] => String::new(),
+                [Message::Updates { updates }] => updates.iter().map(|update| format!("{} ", update.output)).collect(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(missed(&[&up, &up]), "");
+        assert_eq!(missed(&[&down, &down]), "down ");
+        assert_eq!(missed(&[&down, &up]), "");
+        assert_eq!(missed(&[&up, &down, &broken]), "down broken ");
     }
 
     #[test]

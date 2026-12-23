@@ -108,8 +108,10 @@ pub struct Update {
 }
 
 impl Update {
-    fn is_failed_check(&self) -> bool {
-        self.event == "check_failed"
+    /// Whether this is a later update of the same task. A failed check does not replace a change.
+    pub fn replaces(&self, old: &Self) -> bool {
+        let is_failed_check = |update: &Self| update.event == "check_failed";
+        self.id == old.id && is_failed_check(self) == is_failed_check(old)
     }
 }
 
@@ -708,10 +710,10 @@ impl Background {
         Ok(())
     }
 
-    /// Keeps the latest update of each task. A failed check does not replace a change that was not delivered yet.
+    /// Keeps the latest update of each task.
     fn queue(&self, update: Update) {
         let mut tasks = self.tasks();
-        tasks.pending.retain(|other| other.id != update.id || other.is_failed_check() != update.is_failed_check());
+        tasks.pending.retain(|old| !update.replaces(old));
         tasks.pending.push(update);
         drop(tasks);
         self.changed.send_replace(());
