@@ -339,7 +339,7 @@ impl App {
         }
 
         let keys = match self.focus {
-            _ if is_covered => Line::default(),
+            _ if is_covered || side.composer.completing() => Line::default(),
             Focus::Side => {
                 let escape = if is_busy { "interrupt" } else { "back" };
                 hints([("enter", "ask"), ("esc", escape), close_key.unwrap_or(("ctrl+c", "clear"))])

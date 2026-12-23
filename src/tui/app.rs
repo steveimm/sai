@@ -1383,7 +1383,7 @@ impl App {
             _ if scrolled => Some("back to the end"),
             _ => (!is_main).then_some("back to the main session"),
         };
-        let has_keys = !self.is_covered() && self.focus == Focus::Input;
+        let has_keys = !self.is_covered() && self.focus == Focus::Input && !self.composer.completing();
         let escape = escape.filter(|_| has_keys).map(|action| hint("esc", action).to_vec());
 
         let label = match view.activity() {
