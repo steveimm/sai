@@ -1,0 +1,141 @@
+use std::cmp::Reverse;
+
+use ratatui::text::{Line, Span};
+
+use crate::agent::Agent;
+use crate::mcp::ServerInfo;
+use crate::message::{Message, ToolResult, Usage, text_of};
+use crate::session::{self, Entry, Session};
+use crate::text::{count_tokens, format_tokens, head_str, plural, single_line, tokens};
+use crate::tui::cell::summary;
+use crate::tui::theme::{bold, dim};
+use crate::{prompt, tools};
+
+/// How much of a message or call is enough to recognize it.
+const MAX_NAME: usize = 40;
+
+/// A part of what a request consists of, with a rough size.
+struct Part {
+    name: &'static str,
+    tokens: u64,
+    /// The largest thing in it that the user can change.
+    largest: Option<(String, u64)>,
+}
+
+/// What fills the context window and what the session has used so far.
+pub fn lines(agent: &Agent) -> Vec<Line<'static>> {
+    let mut lines = context_lines(agent);
+    lines.push(Line::default());
+    lines.push(Line::styled("Tokens of this session", bold()));
+    let models = by_model(&agent.session());
+    if models.is_empty() {
+        lines.push(Line::styled("No requests were counted yet.", dim()));
+    }
+    for (model, requests, usage) in models {
+        let count = format!(" · {}", plural(requests, "request", "requests"));
+        let [input, cached, output] = [usage.input, usage.cached, usage.output].map(format_tokens);
+        let used = match usage.total() {
+            0 => "  The server reported no tokens.".into(),
+            _ => format!("  {input} input, {cached} of it cached · {output} output"),
+        };
+        lines.push(vec![Span::raw(model), Span::styled(count, dim())].into());
+        lines.push(Line::styled(used, dim()));
+    }
+    lines
+}
+
+/// The requests and tokens of the session and its subagents for each model, the largest first.
+fn by_model(session: &Session) -> Vec<(String, usize, Usage)> {
+    let children: Vec<Session> = session::subagents(&session.folder()).iter().filter_map(|path| Session::read(path).ok()).collect();
+    let mut models: Vec<(String, usize, Usage)> = Vec::new();
+    for entry in std::iter::once(session).chain(&children).flat_map(Session::entries) {
+        let Entry::Usage { model, usage } = entry else { continue };
+        let index = models.iter().position(|(name, ..)| name == model).unwrap_or_else(|| {
+            models.push((model.clone(), 0, Usage::default()));
+            models.len() - 1
+        });
+        let (_, requests, sum) = &mut models[index];
+        *requests += 1;
+        sum.input += usage.input;
+        sum.cached += usage.cached;
+        sum.output += usage.output;
+    }
+    models.sort_by_key(|(.., usage)| Reverse(usage.total()));
+    models
+}
+
+fn context_lines(agent: &Agent) -> Vec<Line<'static>> {
+    let total = agent.update_context();
+    let used = if agent.count_context().1 == 0 { format_tokens(total) } else { format!("about {}", format_tokens(total)) };
+    let title = match agent.context().1 {
+        0 => format!(" · {used} tokens"),
+        window => format!(" · {used} of {}", count_tokens(window)),
+    };
+
+    let parts = parts(agent);
+    // The server counts only the whole, so the estimates of the parts are scaled to it.
+    let sum = parts.iter().map(|part| part.tokens).sum::<u64>().max(1);
+    let about = |size: u64| format!("about {}", format_tokens(size * total / sum));
+    let mut lines = vec![Line::from(vec![Span::styled("Context", bold()), Span::styled(title, dim())])];
+    for Part { name, tokens, largest } in parts.into_iter().filter(|part| part.tokens > 0) {
+        lines.push(format!("{name:<16}{}", about(tokens)).into());
+        lines.extend(largest.map(|(what, size)| Line::styled(format!("  largest: {what}, {}", about(size)), dim())));
+    }
+    lines
+}
+
+fn parts(agent: &Agent) -> Vec<Part> {
+    let largest = |sizes: Vec<(String, u64)>| sizes.into_iter().max_by_key(|(_, size)| *size).filter(|(_, size)| *size > 0);
+    let additions = prompt::additions(&agent.shared.config, &agent.cwd());
+    let additions = additions.into_iter().map(|(name, bytes)| (name, tokens(bytes))).collect();
+
+    let server = |server: ServerInfo| {
+        let definitions = server.tools.iter().filter_map(|tool| tool.definition.as_ref());
+        (server.name, definitions.map(|definition| tokens(definition.to_string().len())).sum())
+    };
+    let servers: Vec<(String, u64)> = agent.shared.mcp.servers().into_iter().map(server).collect();
+    let of_servers: u64 = servers.iter().map(|(_, size)| size).sum();
+
+    let session = agent.session();
+    let context = session.context();
+    let messages: Vec<&Message> = context.iter().map(|(_, message)| message.as_ref()).collect();
+    let heaviest = messages.iter().max_by_key(|message| message.estimate());
+    let conversation = messages.iter().map(|message| message.estimate()).sum();
+    vec![
+        Part { name: "Instructions", tokens: tokens(agent.system().len()), largest: largest(additions) },
+        Part { name: "Built-in tools", tokens: tools::estimate(agent).saturating_sub(of_servers), largest: None },
+        Part { name: "MCP tools", tokens: of_servers, largest: largest(servers) },
+        Part {
+            name: "Conversation",
+            tokens: conversation,
+            largest: heaviest.map(|message| (name_of(message, &messages), message.estimate())),
+        },
+    ]
+}
+
+/// How the user recognizes a message.
+fn name_of(message: &Message, messages: &[&Message]) -> String {
+    let quoted = |text: &str| {
+        let text = single_line(text);
+        let head = head_str(&text, MAX_NAME);
+        format!("\"{head}{}\"", if head.len() < text.len() { "…" } else { "" })
+    };
+    match message {
+        Message::User { content } => format!("your message {}", quoted(&prompt::shorten_skill(&text_of(content)))),
+        Message::Shell { command, .. } => format!("the output of {}", quoted(command)),
+        Message::Tool(ToolResult { call_id, name, .. }) => {
+            let calls = messages.iter().filter_map(|message| match message {
+                Message::Assistant(message) => Some(&message.tool_calls),
+                _ => None,
+            });
+            let call = calls.flatten().find(|call| call.id == *call_id);
+            let what = call.map(|call| summary(name, &call.arguments, false)).unwrap_or_default();
+            format!("the result of {name} {}", quoted(&what))
+        }
+        Message::Assistant(_) => "a response of the model".into(),
+        Message::Updates { .. } => "updates of background tasks".into(),
+        Message::Subagents { .. } => "answers of subagents".into(),
+        Message::Summary { .. } => "the summary of earlier messages".into(),
+        Message::Note { .. } | Message::Interrupted => "a note of sai".into(),
+    }
+}

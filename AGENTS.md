@@ -43,6 +43,7 @@ src/text.rs          small text helpers, always look here first
 
 src/tui/app.rs         state of the interface, event loop, keys, mouse, layout
 src/tui/commands.rs    slash commands and the content of all dialogs
+src/tui/usage.rs       content of /usage
 src/tui/transcript.rs  list of cells with scrolling, selection and the live response
 src/tui/cell.rs        how each kind of cell looks
 src/tui/dialog.rs      dialog frame, list, pager, approval question

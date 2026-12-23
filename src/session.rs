@@ -10,7 +10,7 @@ use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{create_private_dir, sai_dir};
-use crate::message::{Message, text_of};
+use crate::message::{Message, Usage, text_of};
 use crate::prompt::as_typed;
 use crate::text::{head_str, new_id, single_line};
 
@@ -53,6 +53,12 @@ pub enum Entry {
     Model {
         model: String,
         level: String,
+    },
+    /// What one request used. Failed requests and those outside the conversation, such as for a summary, count too.
+    Usage {
+        model: String,
+        #[serde(flatten)]
+        usage: Usage,
     },
     /// The user went back. The conversation continues before `entry`.
     Rewind {

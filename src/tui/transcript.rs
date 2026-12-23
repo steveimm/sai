@@ -142,8 +142,13 @@ impl Transcript {
                 let duration = format_duration(Duration::from_millis(*duration_ms));
                 self.push(Cell::Timing(format!("{word} {duration} · {}", finished.format("%-I:%M %p"))));
             }
-            Entry::Session { .. } | Entry::Pin { .. } | Entry::Model { .. } | Entry::Rewind { .. } | Entry::Cwd { .. } | Entry::Unknown => {
-            }
+            Entry::Session { .. }
+            | Entry::Pin { .. }
+            | Entry::Model { .. }
+            | Entry::Usage { .. }
+            | Entry::Rewind { .. }
+            | Entry::Cwd { .. }
+            | Entry::Unknown => {}
         }
     }
 

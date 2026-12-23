@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Approval, Event};
 use crate::config::{Mode, Model};
-use crate::llm::{self, Failure, Request};
+use crate::llm::{Failure, Request};
 use crate::message::{Message, ToolCall, text_of};
 use crate::session::Entry;
 use crate::text::{head_str, home, middle_cut, single_line, tokens};
@@ -178,11 +178,11 @@ async fn ask_model(agent: &Agent, model: &Arc<Model>, question: &str, cancel: &C
         prompt_tokens: tokens(CLASSIFIER.len() + question.len()),
         window: model.config.window(),
     };
-    let mut reply = llm::complete(request(supported.then_some(format)), cancel, |_| {}).await;
+    let mut reply = agent.complete(request(supported.then_some(format)), cancel, |_| {}).await;
     if let Err(Failure::Fatal { status: Some(400 | 422), .. }) = &reply
         && supported
     {
-        reply = llm::complete(request(None), cancel, |_| {}).await;
+        reply = agent.complete(request(None), cancel, |_| {}).await;
         if reply.is_ok() {
             agent.shared.without_schema.lock().unwrap().insert(name);
         }
