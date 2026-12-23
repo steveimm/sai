@@ -1,29 +1,33 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use icu_normalizer::ComposingNormalizerBorrowed;
 use regex::Regex;
 
 /// The hash of nothing.
 pub const NO_HASH: u64 = 0xcbf2_9ce4_8422_2325;
 /// The most names that `first_names` shows.
 const MAX_NAMES: usize = 10;
+/// Links that `follow_links` follows, as many as Linux. More are a circle.
+const MAX_LINKS: usize = 40;
 
 /// The longest prefix of at most `limit` bytes that ends on a character boundary.
 pub fn head_str(text: &str, limit: usize) -> &str {
     &text[..text.floor_char_boundary(limit)]
 }
 
-/// The start of a text that is longer than the limit, with the mark for cut text.
-pub fn clip(text: &str, limit: usize) -> String {
-    let head = head_str(text, limit);
-    if head.len() < text.len() { format!("{head}…") } else { text.into() }
-}
-
 /// The longest suffix of at most `limit` bytes that starts on a character boundary.
 pub fn tail_str(text: &str, limit: usize) -> &str {
     &text[text.ceil_char_boundary(text.len().saturating_sub(limit))..]
+}
+
+/// The start of a long text, with `…` for what is missing.
+pub fn clip(text: &str, limit: usize) -> String {
+    let head = head_str(text, limit);
+    if head.len() < text.len() { format!("{head}…") } else { text.into() }
 }
 
 /// Keeps the start and the end of a long text and says how much is missing between them.
@@ -138,6 +142,34 @@ pub fn resolve(path: &str, cwd: &Path) -> PathBuf {
     cwd.join(expand_home(path)).components().collect()
 }
 
+/// Where the links in a path lead, also when nothing is there yet. None for a path without links.
+pub fn follow_links(path: &Path) -> Option<PathBuf> {
+    let parts = |path: &Path| path.components().rev().map(|part| part.as_os_str().to_owned()).collect::<Vec<_>>();
+    let mut rest = parts(path);
+    let mut real = PathBuf::new();
+    let mut links = 0;
+    while let Some(part) = rest.pop() {
+        if part == ".." {
+            real.pop();
+            continue;
+        }
+        real.push(part);
+        if links < MAX_LINKS
+            && let Ok(target) = std::fs::read_link(&real)
+        {
+            real.pop();
+            rest.extend(parts(&target));
+            links += 1;
+        }
+    }
+    (links > 0).then(|| real.components().collect())
+}
+
+/// The form to compare file names in. On macOS, é and Korean letters can be stored in parts, while keyboards and models write them as one.
+pub fn composed(name: &str) -> Cow<'_, str> {
+    ComposingNormalizerBorrowed::new_nfc().normalize(name)
+}
+
 /// Reads a file from any editor, without a byte order mark and Windows line ends. Invalid UTF-8 is replaced.
 pub fn read_text(path: &Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
@@ -217,6 +249,24 @@ mod tests {
         let output = "all:\r\n\t\u{1b}[1mcc\u{1b}[0m\n10%\r20%\r100%\n\u{1b}]0;title\u{7}done";
         assert_eq!(clean(output), "all:\n\tcc\n100%\ndone");
         assert_eq!(plain("\ta"), "    a");
+    }
+
+    #[test]
+    fn links_are_followed_to_what_is_not_there_yet() {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("sai-links-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("work/src")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        for (link, target) in [("file", "../other/new"), ("folder", "./../other"), ("chain", "folder/file"), ("circle", "circle")] {
+            std::os::unix::fs::symlink(target, root.join("work").join(link)).unwrap();
+        }
+        let followed =
+            ["file", "folder/a/b", "chain", "src/../file", "src/../src/main.rs"].map(|path| follow_links(&root.join("work").join(path)));
+        let circle = follow_links(&root.join("work/circle"));
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let expected = [Some("other/new"), Some("other/a/b"), Some("other/file"), Some("other/new"), None];
+        assert_eq!(followed, expected.map(|path| path.map(|path| root.join(path))));
+        assert_eq!(circle, Some(root.join("work/circle")));
     }
 
     #[test]

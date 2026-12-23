@@ -49,11 +49,12 @@ pub enum WatchMode {
 }
 
 impl WatchMode {
+    /// How it is shown, such as "on change every 5s".
     pub fn name(self) -> &'static str {
         match self {
-            WatchMode::UntilSuccess => "until_success",
-            WatchMode::OnChange => "on_change",
-            WatchMode::Interval => "interval",
+            WatchMode::UntilSuccess => "until success",
+            WatchMode::OnChange => "on change",
+            WatchMode::Interval => "reminder",
         }
     }
 }
@@ -90,7 +91,8 @@ pub struct Update {
     pub active: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    pub cwd: PathBuf,
+    /// This and `log_path` are text, because JSON takes no path that is not UTF-8.
+    pub cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,7 +104,7 @@ pub struct Update {
     pub output: String,
     /// Whether `output` is only the end of what was printed.
     pub output_truncated: bool,
-    pub log_path: PathBuf,
+    pub log_path: String,
     #[serde(skip)]
     pub by_user: bool,
 }
@@ -157,10 +159,6 @@ impl Log {
         let cut = self.tail.len() < self.received || tail.len() < text.len();
         (tail.to_string(), cut)
     }
-}
-
-fn listed(command: &str) -> String {
-    clip(command, LISTED_COMMAND)
 }
 
 struct JobState {
@@ -226,7 +224,7 @@ impl Job {
 
     /// What the user sees in lists.
     pub fn label(&self) -> String {
-        listed(self.spec.label.as_deref().unwrap_or(&self.spec.command))
+        clip(self.spec.label.as_deref().unwrap_or(&self.spec.command), LISTED_COMMAND)
     }
 
     /// Bytes the command has printed so far.
@@ -245,10 +243,10 @@ impl Job {
     pub fn info(&self) -> Value {
         let state = self.state();
         json!({
-            "id": self.id, "status": state.status, "command": listed(&self.spec.command), "cwd": self.spec.cwd, "label": self.spec.label,
-            "exit_code": state.exit_code, "error": state.error,
+            "id": self.id, "status": state.status, "command": clip(&self.spec.command, LISTED_COMMAND),
+            "cwd": self.spec.cwd.display().to_string(), "label": self.spec.label, "exit_code": state.exit_code, "error": state.error,
             "started_at": self.started.to_rfc3339(), "finished_at": state.finished.map(|time| time.to_rfc3339()),
-            "log_path": state.log.path, "log_truncated": state.log.truncated(),
+            "log_path": state.log.path.display().to_string(), "log_truncated": state.log.truncated(),
         })
     }
 }
@@ -300,7 +298,7 @@ impl Watcher {
     /// What the user sees in lists.
     pub fn label(&self) -> String {
         let text = self.spec.label.as_deref().or(self.command()).or(self.spec.instruction.as_deref());
-        listed(text.unwrap_or_default())
+        clip(text.unwrap_or_default(), LISTED_COMMAND)
     }
 
     /// Interval reminders run no command.
@@ -322,10 +320,11 @@ impl Watcher {
     pub fn info(&self) -> Value {
         let state = self.state();
         json!({
-            "id": self.id, "mode": self.mode, "interval_seconds": self.interval.as_secs(), "command": self.command().map(listed), "cwd": self.spec.cwd,
-            "label": self.spec.label, "instruction": self.spec.instruction,
+            "id": self.id, "mode": self.mode, "interval_seconds": self.interval.as_secs(),
+            "command": self.command().map(|command| clip(command, LISTED_COMMAND)),
+            "cwd": self.spec.cwd.display().to_string(), "label": self.spec.label, "instruction": self.spec.instruction,
             "last_check": state.last_check.map(|time| time.to_rfc3339()), "last_exit_code": state.exit_code, "last_error": state.error,
-            "output": tail_str(&state.output, NOTICE_BYTES), "log_path": state.log.path,
+            "output": tail_str(&state.output, NOTICE_BYTES), "log_path": state.log.path.display().to_string(),
         })
     }
 }
@@ -454,15 +453,15 @@ impl Background {
                 event: state.status.name().into(),
                 mode: None,
                 active: None,
-                command: Some(listed(&job.spec.command)),
-                cwd: job.spec.cwd.clone(),
+                command: Some(clip(&job.spec.command, LISTED_COMMAND)),
+                cwd: job.spec.cwd.display().to_string(),
                 label: job.spec.label.clone(),
                 instruction: job.spec.instruction.clone(),
                 exit_code: state.exit_code,
                 error: state.error.clone(),
                 output,
                 output_truncated,
-                log_path: state.log.path.clone(),
+                log_path: state.log.path.display().to_string(),
                 by_user: job.spec.by_user,
             })
         };
@@ -676,15 +675,15 @@ impl Background {
             event: event.into(),
             mode: Some(watcher.mode),
             active: Some(true),
-            command: watcher.command().map(listed),
-            cwd: watcher.spec.cwd.clone(),
+            command: watcher.command().map(|command| clip(command, LISTED_COMMAND)),
+            cwd: watcher.spec.cwd.display().to_string(),
             label: watcher.spec.label.clone(),
             instruction: watcher.spec.instruction.clone(),
             exit_code: state.exit_code,
             error: state.error.clone(),
             output: tail_str(&state.output, NOTICE_BYTES).to_string(),
             output_truncated: state.output.len() > NOTICE_BYTES,
-            log_path: state.log.path.clone(),
+            log_path: state.log.path.display().to_string(),
             by_user: false,
         }
     }
@@ -755,6 +754,9 @@ impl Background {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
     use super::*;
     use crate::text::new_id;
 
@@ -768,5 +770,21 @@ mod tests {
         assert!(!background.has_updates() && background.take_updates().is_empty());
         assert_eq!(background.take_user_updates().len(), 1);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_folders_of_a_task_can_have_any_name() {
+        let folder = std::env::temp_dir().join(OsString::from_vec([b"sai-\xe9-", new_id().as_bytes()].concat()));
+        let background = Background::new(folder.clone());
+        let spec =
+            CommandSpec { command: "true".into(), cwd: folder.clone(), label: None, instruction: None, timeout: None, by_user: false };
+        let job = background.start(spec.clone(), true).unwrap();
+        job.done.cancelled().await;
+
+        for value in [job.info(), json!(background.take_updates()), background.watch(WatchMode::OnChange, Duration::from_secs(60), spec)] {
+            assert!(value.to_string().matches("sai-\u{fffd}-").count() >= 2, "{value}");
+        }
+        // macOS does not create such a folder, and the error names it too.
+        let _ = fs::remove_dir_all(folder);
     }
 }

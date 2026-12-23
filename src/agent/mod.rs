@@ -89,10 +89,10 @@ impl Shared {
         self.limits.lock().unwrap().iter().filter(|limit| limit.is_current()).cloned().collect()
     }
 
-    /// Finds a model by its full name, or by its ID alone when only one provider has it.
+    /// Finds a model by its full name, or by its ID or label when only one model has it.
     pub fn find_model(&self, name: &str) -> Option<Arc<Model>> {
         let models = self.models.read().unwrap();
-        let mut similar = models.iter().filter(|model| model.config.id == name || model.label() == name);
+        let mut similar = models.iter().filter(|model| model.is_named(name));
         let only = similar.next().filter(|_| similar.next().is_none());
         models.iter().find(|model| model.name() == name).or(only).cloned()
     }
@@ -103,12 +103,17 @@ impl Shared {
         name.is_none_or(|name| self.find_model(&name).is_some())
     }
 
-    /// Says that there is no such model and which ones there are.
+    /// Says why `find_model` finds nothing, and which models there are.
     pub fn unknown_model(&self, name: &str) -> String {
-        let names: Vec<String> = self.models.read().unwrap().iter().map(|model| model.name()).collect();
-        if names.is_empty() {
+        let models = self.models.read().unwrap();
+        if models.is_empty() {
             return format!("The model {name} is not available.");
         }
+        let similar: Vec<String> = models.iter().filter(|model| model.is_named(name)).map(|model| model.name()).collect();
+        if !similar.is_empty() {
+            return format!("Several models are named {name}: {}.", first_names(&similar));
+        }
+        let names: Vec<String> = models.iter().map(|model| model.name()).collect();
         format!("There is no model named {name}. Available: {}.", first_names(&names))
     }
 }
@@ -163,6 +168,8 @@ pub struct Approval {
     pub subagent: Option<String>,
     pub tool: String,
     pub arguments: Map<String, Value>,
+    /// The file that is changed, when the path in the arguments leads to it through a link.
+    pub real_path: Option<PathBuf>,
     /// What a file change would do.
     pub preview: Vec<DiffLine>,
     pub reason: Option<String>,

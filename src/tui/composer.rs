@@ -695,10 +695,9 @@ impl Composer {
         }
     }
 
-    pub fn draw_popup(&mut self, frame: &mut Frame, above: Rect) {
-        if let Some(popup) = &mut self.popup {
-            popup.draw(frame, above);
-        }
+    /// Draws the list above the input box and returns where it is.
+    pub fn draw_popup(&mut self, frame: &mut Frame, above: Rect) -> Rect {
+        self.popup.as_mut().map(|popup| popup.draw(frame, above)).unwrap_or_default()
     }
 }
 
@@ -1030,7 +1029,9 @@ mod tests {
     fn popup_sits_above_the_box_in_aligned_columns() {
         let mut composer = with_commands("/");
         let mut terminal = Terminal::new(TestBackend::new(25, 4)).unwrap();
-        terminal.draw(|frame| composer.draw_popup(frame, Rect::new(0, 0, 25, 3))).unwrap();
+        let mut area = Rect::default();
+        terminal.draw(|frame| area = composer.draw_popup(frame, Rect::new(0, 0, 25, 3))).unwrap();
+        assert_eq!(area, Rect::new(0, 0, 25, 3));
         terminal.backend().assert_buffer_lines([
             Line::from(vec![
                 Span::raw(" "),
@@ -1076,13 +1077,31 @@ mod tests {
         assert_eq!(complete("@mydoc", "tab"), ("@\"my docs/\"".into(), true));
         assert_eq!(complete("@mydoc", "tab a tab"), ("\"my docs/a.md\" ".into(), false));
         assert_eq!(complete("!cat @-o", "tab"), ("!cat ./-o ".into(), false));
+
+        // Ignored files are left out without a repository too. The Korean name is stored in parts, as Finder does.
+        let korean = "\u{1112}\u{1161}\u{11ab}";
+        fs::remove_dir_all(root.join(".git")).unwrap();
+        fs::create_dir(root.join(korean)).unwrap();
+        fs::write(root.join(korean).join("a.md"), "").unwrap();
+        composer.set_cwd(root.clone());
+        let mut complete = |text: &str| {
+            composer.take();
+            write(&mut composer, text);
+            wait(&mut composer);
+            press(&mut composer, "tab");
+            composer.text()
+        };
+        assert_eq!(complete("@target"), "@target");
+        assert_eq!(complete("@\u{d55c}"), format!("@{korean}/"));
+        assert_eq!(complete("@\u{d55c}/"), format!("{korean}/a.md "));
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn completes_folders_after_cd() {
         let root = folder("cd");
-        for name in ["src/inner", "src-old", "space dir/nested"] {
+        // A Korean name in parts, as Finder stores it.
+        for name in ["src/inner", "src-old", "space dir/nested", "\u{1112}\u{1161}\u{11ab}"] {
             fs::create_dir_all(root.join(name)).unwrap();
         }
         fs::write(root.join("srcfile"), "").unwrap();
@@ -1105,6 +1124,7 @@ mod tests {
         assert_eq!(complete("/cd li", &["tab", "tab"]), ("/cd link/inner/".into(), false));
         assert_eq!(complete("/cd sp", &["tab", "tab"]), ("/cd \"space dir/nested/\"".into(), false));
         assert_eq!(complete("/cd 'sp", &["tab"]), ("/cd 'space dir/'".into(), false));
+        assert_eq!(complete("/cd \u{d55c}", &["tab"]).0, "/cd \u{1112}\u{1161}\u{11ab}/");
         assert_eq!(complete("/cd nothing", &["tab"]), ("/cd nothing".into(), false));
         let absolute = format!("/cd {}/src-", root.display());
         assert_eq!(complete(&absolute, &["tab"]).0, format!("{absolute}old/"));
@@ -1125,7 +1145,8 @@ mod tests {
         let mut composer = with_commands("/");
         for (width, height) in [(1, 1), (3, 2), (5, 9), (40, 1)] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            terminal.draw(|frame| composer.draw_popup(frame, Rect::new(0, 0, width + 5, height + 5))).unwrap();
+            let above = Rect::new(0, 0, width + 5, height + 5);
+            terminal.draw(|frame| _ = composer.draw_popup(frame, above)).unwrap();
         }
     }
 }

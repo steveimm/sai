@@ -1,7 +1,8 @@
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use regex::Regex;
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
 use tokio::sync::oneshot;
@@ -77,12 +78,14 @@ pub async fn decide(
         };
     }
 
+    let real_path = tools::real_path(&call.name, arguments, &agent.cwd(), cancel).await;
     let preview = tools::preview(&call.name, Value::Object(arguments.clone()), agent.cwd(), cancel).await;
     let (reply, answer) = oneshot::channel();
     agent.emit(Event::Approval(Box::new(Approval {
         subagent: agent.session().title().map(String::from),
         tool: call.name.clone(),
         arguments: arguments.clone(),
+        real_path,
         preview,
         reason,
         reply,
@@ -119,11 +122,15 @@ async fn classify(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, V
     }
 
     let ask = async {
+        let mut pending_call = json!({ "tool": call.name, "arguments": pending });
+        if let Some(path) = tools::real_path(&call.name, arguments, &agent.cwd(), cancel).await {
+            pending_call["real_path"] = path.display().to_string().into();
+        }
         // Built by the serializer, so text in the transcript cannot pose as another entry.
         let input = json!({
             "environment": environment(&agent.cwd()).await,
             "transcript": transcript(agent, call),
-            "pending_call": { "tool": call.name, "arguments": pending },
+            "pending_call": pending_call,
         });
         let question = format!("{}\n\nDecide about pending_call.", serde_json::to_string_pretty(&input).unwrap_or_default());
         ask_model(agent, &model, &question, cancel).await
@@ -192,8 +199,7 @@ async fn ask_model(agent: &Agent, model: &Arc<Model>, question: &str, cancel: &C
 
 /// One short line without markup, since the reason comes from a model that read untrusted text.
 fn short_reason(reason: &str) -> String {
-    let text = single_line(reason).replace(['<', '>'], "");
-    clip(&text, 300)
+    clip(&single_line(reason).replace(['<', '>'], ""), 300)
 }
 
 async fn environment(cwd: &Path) -> Value {
@@ -201,13 +207,20 @@ async fn environment(cwd: &Path) -> Value {
         let output = Command::new("git").arg("-C").arg(cwd).args(args).kill_on_drop(true).output().await.ok()?;
         output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
     };
-    let remotes = git(&["remote", "-v"]).await.unwrap_or_default();
+    let remotes = without_logins(&git(&["remote", "-v"]).await.unwrap_or_default());
     json!({
-        "cwd": cwd,
-        "home": home(),
+        // As text, because JSON takes no path that is not UTF-8.
+        "cwd": cwd.display().to_string(),
+        "home": home().display().to_string(),
         "git_root": git(&["rev-parse", "--show-toplevel"]).await,
         "git_remotes": remotes.lines().filter(|line| line.ends_with("(push)")).collect::<Vec<_>>(),
     })
+}
+
+/// Removes user names, passwords and tokens from the addresses in a text.
+fn without_logins(text: &str) -> String {
+    static LOGIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"://[^/\s]*@").unwrap());
+    LOGIN.replace_all(text, "://").into_owned()
 }
 
 /// The user's messages and the agent's calls. Model text and tool results are left out, as they can carry injected instructions.
@@ -264,4 +277,30 @@ fn entries_of(agent: &Agent, source: &str, next: &ToolCall) -> Vec<Value> {
     }
     entries.reverse();
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    use super::*;
+
+    #[test]
+    fn the_classifier_gets_no_login_of_a_remote() {
+        for (address, shown) in [
+            ("https://me:token@example.org/a.git", "https://example.org/a.git"),
+            ("https://me:p@ss@example.org/a@2.git", "https://example.org/a@2.git"),
+            ("https://token@example.org:8443/a.git", "https://example.org:8443/a.git"),
+            ("git@example.org:a/b.git", "git@example.org:a/b.git"),
+        ] {
+            assert_eq!(without_logins(&format!("origin\t{address} (push)")), format!("origin\t{shown} (push)"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_can_have_any_name() {
+        let environment = environment(Path::new(OsStr::from_bytes(b"/caf\xe9"))).await;
+        assert_eq!(environment["cwd"], "/caf\u{fffd}");
+    }
 }

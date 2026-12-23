@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{Kind, Model, ModelConfig, Provider};
 use crate::http::{EventLines, client, describe, error_text, event_bytes, header};
 use crate::llm::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
-use crate::text::{expand_env, head_str, new_id};
+use crate::text::{clip, expand_env, new_id};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a finished response waits for its usage and the end of the stream.
@@ -452,7 +452,7 @@ async fn stream(
                 break;
             }
             let chunk: Value = serde_json::from_str(data)
-                .map_err(|_| Attempt::again(format!("The server sent an unreadable chunk: {}", head_str(data, 200))))?;
+                .map_err(|_| Attempt::again(format!("The server sent an unreadable chunk: {}", clip(data, 200))))?;
             incoming.chunk(&chunk, on)?;
         }
         if done {

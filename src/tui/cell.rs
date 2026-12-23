@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::agent::subagent::Status;
 use crate::diff::{DiffLine, counts};
 use crate::llm::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
-use crate::text::{clip, count_tokens, display_path, format_seconds, head_str, plain, plural, single_line, tokens};
+use crate::text::{clip, count_tokens, display_path, format_seconds, plain, plural, single_line, tokens};
 use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};
 use crate::tui::row::{Join, Row, truncate, wrap};
@@ -195,7 +195,7 @@ impl Tool {
         let gutter = [self.icon().span(), Span::raw(" ")];
         let mut rows = Vec::new();
         for (index, (line, style)) in lines.iter().enumerate().take(if expanded { usize::MAX } else { COMMAND_ROWS }) {
-            let line = Span::styled(plain(head_str(line, MAX_LINE)), *style);
+            let line = Span::styled(plain(&clip(line, MAX_LINE)), *style);
             let (line, first) = match index {
                 0 => (Line::from(vec![Span::styled(self.name.clone(), bold()), Span::raw(" "), line]), gutter.as_slice()),
                 _ => (Line::from(line), &[Span::raw("  ")][..]),
@@ -407,7 +407,7 @@ fn estimate(length: usize, width: usize) -> usize {
 }
 
 fn text_rows(line: &str, width: usize, style: Style) -> Vec<Row> {
-    wrap(&Line::styled(head_str(line, MAX_LINE).to_string(), style), width, &[], &[])
+    wrap(&Line::styled(clip(line, MAX_LINE), style), width, &[], &[])
 }
 
 /// The first rows of an output.
@@ -442,6 +442,10 @@ fn tail_rows(text: &str, width: usize, limit: usize, style: Style) -> Vec<Row> {
     }
     let cut = rows.len() > limit;
     rows.truncate(limit);
+    // Also when the start of its line is cut off, so that copied text does not go on from the title.
+    if let Some(first) = rows.last_mut() {
+        first.join = Join::Newline;
+    }
     if cut || left > 0 {
         let what = if left > 0 { plural(left, "earlier line", "earlier lines") } else { "start of the line".into() };
         rows.push(more("", &what));

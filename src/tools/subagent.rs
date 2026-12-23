@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::{Context, Output, parse, tool};
 use crate::agent::subagent::{self, Subagent};
-use crate::text::clip;
+use crate::text::{clip, single_line};
 
 const MAX_TITLE: usize = 80;
 
@@ -46,7 +46,7 @@ pub fn run(args: Value, context: &Context) -> Result<Output> {
             let filled = |text: Option<String>| text.map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
             let task = filled(args.task).context("Provide a task.")?;
             let title = filled(args.title).unwrap_or_else(|| task.lines().next().unwrap_or_default().into());
-            let child = subagent::start(parent, clip(&title, MAX_TITLE), task)?;
+            let child = subagent::start(parent, clip(&single_line(&title), MAX_TITLE), task)?;
             Ok(Output::text(format!(
                 "Started subagent \"{}\" with ID {}. Its answer will arrive in a later message.",
                 child.title,
