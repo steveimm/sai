@@ -64,11 +64,13 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// The last entry that belongs to a row: the results of its calls, its timing and the mark of an interruption.
+    /// The last entry that belongs to a row: the results of its calls, its timing, recaps and the mark of an interruption.
     fn end_of(&self, row: usize) -> usize {
         let entries = self.session.entries();
-        let belongs =
-            |entry: &Entry| matches!(entry, Entry::Timing { .. } | Entry::Message { message: Message::Tool(_) | Message::Interrupted });
+        let belongs = |entry: &Entry| match entry {
+            Entry::Message { message } => matches!(message, Message::Tool(_) | Message::Interrupted),
+            entry => matches!(entry, Entry::Timing { .. } | Entry::Recap { .. }),
+        };
         (row..entries.len()).fold(row, |end, index| if self.parents[index] == end && belongs(&entries[index]) { index } else { end })
     }
 
@@ -237,6 +239,14 @@ mod tests {
         assert_eq!(drawn(&Session::of(entries.clone())), "● You: 1\n● You: 9\n");
         entries.extend([Entry::Branch { after: 0 }, prompt("13")]);
         assert_eq!(drawn(&Session::of(entries)), "├─ ● You: 13\n└─ ○ You: 1\n   ○ You: 9\n");
+    }
+
+    #[test]
+    fn a_recap_goes_along_without_a_row_of_its_own() {
+        let recap = Entry::Recap { text: "4".into() };
+        let session = Session::of([prompt("1"), answer("2"), timing(), recap, prompt("5")]);
+        assert_eq!(drawn(&session), "● You: 1\n● Assistant: 2\n● You: 5\n");
+        assert_eq!([2, 5].map(|row| Tree::new(&session).place(row)), [4, 4]);
     }
 
     #[test]

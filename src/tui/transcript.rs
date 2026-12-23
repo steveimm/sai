@@ -207,6 +207,7 @@ impl Transcript {
                 ];
                 self.push(Cell::Event { icon: Icon::Done, title: title.into(), details: summary.clone() });
             }
+            Entry::Recap { text } => self.push(Cell::Note(format!("Recap: {}", single_line(text)))),
             Entry::Timing { duration_ms, finished, interrupted } => {
                 let word = if *interrupted { "Interrupted after" } else { "Worked for" };
                 let duration = format_duration(Duration::from_millis(*duration_ms));
@@ -459,7 +460,7 @@ impl Transcript {
             let mut parts = Vec::new();
             if let Fold::Start { count, .. } = block.fold {
                 // While the user reads, groups are not updated, and a response that broke off can have left this one.
-                parts.push(vec![cell::recap(self.blocks[index..].iter().take(count).map(|block| &block.cell), width)]);
+                parts.push(vec![cell::fold_row(self.blocks[index..].iter().take(count).map(|block| &block.cell), width)]);
             }
             if !matches!(block.fold, Fold::Hidden | Fold::Start { open: false, .. }) {
                 let mut rows = self.blocks[index].cell.rows(width, expanded);
