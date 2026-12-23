@@ -1238,6 +1238,9 @@ impl App {
     // Drawing.
 
     fn draw(&mut self, frame: &mut Frame) {
+        if frame.area().is_empty() {
+            return;
+        }
         let mut rest = frame.area();
         let mut take = |height: usize| take_rows(&mut rest, height);
         let width = frame.area().width;
