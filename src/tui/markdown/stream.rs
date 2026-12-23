@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 
 use pulldown_cmark::{CodeBlockKind, Event, Tag};
-use unicode_width::UnicodeWidthChar;
 
 use super::{Code, Document, append, render};
 use crate::tui::row::{Row, width};
@@ -185,6 +184,11 @@ impl Document<'_> {
         }
         if verbatim(event) { None } else { Some(range.start) }
     }
+
+    /// Whether the line after the source can be a row of a table.
+    fn ends_in_table(&self, source: &str) -> bool {
+        self.events.iter().any(|(event, range)| matches!(event, Event::Start(Tag::Table(_))) && range.end == source.len())
+    }
 }
 
 /// Closes or hides what is unfinished at the end of a message, so it does not switch between raw and styled text.
@@ -220,25 +224,25 @@ fn unquoted(line: &str) -> &str {
 /// Hides an unfinished last row, and a header until the line below it is there. None when the source does not end in a table.
 fn hide_partial_table(source: &str) -> Option<&str> {
     let bars = |line: &str| line.matches('|').count() - line.matches("\\|").count();
-    let is_delimiter = |line: &str| unquoted(line).chars().all(|c| "|-:".contains(c) || c.is_whitespace());
     let rows: Vec<&str> = source.split_inclusive('\n').rev().take_while(|line| unquoted(line).starts_with('|')).collect();
     let (last, header) = (rows.first()?, rows.last()?);
 
-    let widths: Vec<usize> = header.split('|').map(|cell| width(cell.trim())).collect();
-    let is_long = widths.iter().sum::<usize>() > MAX_HEADER || widths.iter().any(|&width| width > MAX_HEADER_CELL);
-    let is_text = rows.iter().rev().nth(1).map_or(is_long, |below| !is_delimiter(below));
-    if is_text {
-        return None;
+    let above = &source[..source.len() - last.len()];
+    let is_complete = last.ends_with('\n') || rows.len() > 1 && last.trim_end().ends_with('|') && bars(last) >= bars(header);
+    if Document::new(above).ends_in_table(above) {
+        return Some(if is_complete { source } else { above });
     }
 
-    let is_complete = last.ends_with('\n') || last.trim_end().ends_with('|') && bars(last) >= bars(header);
-    let hidden = match (rows.len(), is_complete) {
-        (1, _) => last.len(),
-        (2, false) if !is_long => last.len() + header.len(),
-        (_, false) => last.len(),
-        _ => 0,
-    };
-    Some(&source[..source.len() - hidden])
+    let widths: Vec<usize> = header.split('|').map(|cell| width(cell.trim())).collect();
+    let is_long = widths.iter().sum::<usize>() > MAX_HEADER || widths.iter().any(|&width| width > MAX_HEADER_CELL);
+    let is_delimiter = unquoted(last).chars().all(|c| "|-:".contains(c) || c.is_whitespace());
+    match rows.len() {
+        1 if !is_long => Some(above),
+        2 if is_delimiter && is_complete => Some(source),
+        2 if is_delimiter && is_long => Some(above),
+        2 if is_delimiter => Some(&above[..above.len() - header.len()]),
+        _ => None,
+    }
 }
 
 #[derive(Default)]
@@ -352,9 +356,11 @@ fn toggle(open: &mut Vec<Marker>, mut run: Marker, before: Option<char>, after: 
             run.is_text = before.is_some_and(|c| !c.is_whitespace() && !"([*~".contains(c));
         }
         '*' => {
-            // Such as `5*3`, `(a+b)*c` or `20%*150`. Scripts without spaces, whose characters are mostly wide, have emphasis inside words.
-            let ends_factor = |c: char| ")]}|`%!$€".contains(c) || c.is_alphanumeric() && c.width() == Some(1);
-            run.is_text = before.is_some_and(ends_factor) && after.is_some_and(|c| c.is_ascii());
+            // Such as `5*3`, `(a+b)*c`, `x₁*w`, `$x^*$` or `COUNT(*)`.
+            // From Hebrew on in Unicode, most scripts have emphasis inside words, as in `ภาษา**Python**`.
+            let ends_factor = |c: char| ")]}|`^%!$€".contains(c) || c.is_alphanumeric() && matches!(c, ..'\u{590}' | '⁰'..='₉');
+            let is_product = before.is_some_and(ends_factor) && after.is_some_and(|c| c.is_ascii());
+            run.is_text = is_product || after.is_some_and(|c| ")]}".contains(c));
         }
         _ => {}
     }
