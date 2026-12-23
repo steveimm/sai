@@ -345,6 +345,10 @@ impl Composer {
         if range.is_empty() {
             return Key::Ignored;
         }
+        if range.start < self.start() {
+            self.leave_shell();
+            return Key::Handled;
+        }
         self.replace(range, Draft::default(), Change::Other);
         self.refresh_popup();
         Key::Handled
@@ -353,8 +357,11 @@ impl Composer {
     /// Deletes up to `to` and keeps the text for ctrl+y. Consecutive kills are joined.
     fn kill(&mut self, to: usize) -> Key {
         let at = self.cursor;
-        // The `!` of a shell command is only deleted from right behind it.
-        let to = if at > self.start() { to.max(self.start()) } else { to };
+        // Right behind the `!` of a shell command, this leaves shell mode. From further on, the `!` stays.
+        if to < at && at == self.start() {
+            return self.delete(to..at);
+        }
+        let to = to.max(self.start());
         if to == at {
             return Key::Ignored;
         }
@@ -619,7 +626,7 @@ impl Composer {
                 return Key::Handled;
             }
             // A command would take the path for an option.
-            if self.draft.text.trim_start().starts_with('!') && item.label.starts_with('-') {
+            if self.is_shell() && item.label.starts_with('-') {
                 insert = complete::quote(&format!("./{}", item.label));
             }
         }
@@ -1094,6 +1101,16 @@ mod tests {
         assert!(composer.leave_shell());
         assert_eq!(shown(&mut composer), (" ›  !".into(), 4));
         assert_eq!(shown(&mut typed("!ls")).0, " › !ls");
+
+        // Each key that deletes backwards leaves the mode, also when the command has a `!` of its own.
+        for key in ["backspace", "alt+backspace", "ctrl+w", "ctrl+u"] {
+            let mut composer = with_commands("!! a b");
+            press(&mut composer, "ctrl+w home");
+            press(&mut composer, key);
+            assert_eq!(shown(&mut composer), (" ›  ! a".into(), 4), "{key}");
+            press(&mut composer, "end ctrl+y");
+            assert_eq!(composer.text(), " ! a b", "{key}");
+        }
     }
 
     #[test]
@@ -1147,6 +1164,7 @@ mod tests {
         assert_eq!(complete("@mydoc", "tab a tab"), ("\"my docs/a.md\" ".into(), false));
         assert_eq!(complete("!cat @-o", "tab"), ("!cat ./-o ".into(), false));
         assert_eq!(complete("!@-o", "tab"), ("!./-o ".into(), false));
+        assert_eq!(complete(" !cat @-o", "tab"), (" !cat -o ".into(), false));
         fs::remove_dir_all(root).unwrap();
     }
 
