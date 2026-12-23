@@ -8,6 +8,7 @@ use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture,
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
+use crossterm::style::Print;
 use crossterm::terminal::{
     BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -21,6 +22,9 @@ const QUERY_TIMEOUT: Duration = Duration::from_millis(200);
 /// How long input must be quiet before the shell gets the terminal back.
 const DRAIN_QUIET: i32 = 30;
 
+const SAVE_TITLE: &str = "\x1b[22;0t";
+const RESTORE_TITLE: &str = "\x1b[23;0t";
+
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 type Inner = ratatui::Terminal<CrosstermBackend<BufWriter<Stdout>>>;
@@ -33,6 +37,7 @@ fn blank() -> io::Result<Inner> {
 /// The full-screen terminal. The shell's screen comes back when it is dropped, also after a panic.
 pub struct Terminal {
     inner: Inner,
+    title: String,
 }
 
 fn enter() -> io::Result<()> {
@@ -40,6 +45,7 @@ fn enter() -> io::Result<()> {
     ACTIVE.store(true, Ordering::SeqCst);
     execute!(
         io::stdout(),
+        Print(SAVE_TITLE),
         EnterAlternateScreen,
         EnableBracketedPaste,
         EnableFocusChange,
@@ -62,7 +68,8 @@ pub fn restore() {
         EndSynchronizedUpdate,
         cursor::SetCursorStyle::DefaultUserShape,
         cursor::Show,
-        LeaveAlternateScreen
+        LeaveAlternateScreen,
+        Print(RESTORE_TITLE)
     );
     // Reports that are still on their way must not end up in the shell's prompt.
     let mut buffer = [0; 1024];
@@ -93,7 +100,7 @@ impl Terminal {
             && !std::env::var("TERM").is_ok_and(|term| term.starts_with("screen"));
         Theme::new(background_color(), truecolor).install();
         enter()?;
-        Ok(Self { inner: blank()? })
+        Ok(Self { inner: blank()?, title: String::new() })
     }
 
     /// Draws one frame. The terminal shows it at once, so no half-drawn state is visible.
@@ -110,12 +117,22 @@ impl Terminal {
         let result = work();
         enter()?;
         self.inner = blank()?;
+        self.show_title()?;
         Ok(result)
     }
 
     /// Stops sai like ctrl+z does in the shell, until it is continued.
     pub fn stop(&mut self) -> Result<()> {
         self.suspended(|| unsafe { libc::kill(0, libc::SIGTSTP) }).map(drop)
+    }
+
+    pub fn set_title(&mut self, title: String) -> io::Result<()> {
+        self.title = title;
+        self.show_title()
+    }
+
+    fn show_title(&mut self) -> io::Result<()> {
+        self.write(&format!("\x1b]0;{}\x07", self.title))
     }
 
     pub fn write(&mut self, sequence: &str) -> io::Result<()> {

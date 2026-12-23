@@ -96,6 +96,7 @@ pub enum Done {
 /// Work that needs the terminal.
 pub enum Request {
     Write(String),
+    Title(String),
     Edit,
     Suspend,
 }
@@ -178,6 +179,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         for request in std::mem::take(&mut app.requests) {
             match request {
                 Request::Write(sequence) => terminal.write(&sequence)?,
+                Request::Title(title) => terminal.set_title(title)?,
                 // The reader thread would take the keys that the other program should get.
                 Request::Edit => {
                     drop(input);
