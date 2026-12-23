@@ -27,7 +27,7 @@ All keys and commands, the input box, the message queue and the status line.
 | **↓** | Select a subagent or the background tasks below the input. |
 | **shift+tab** | Change the thinking level. |
 | **ctrl+l** | Choose the model. |
-| **ctrl+o** | Show or hide the details of all tool calls and thoughts. |
+| **ctrl+o** | Show or hide the details of all tool calls and thoughts, also while sai asks for approval. |
 | **ctrl+g** | Edit the input in `$VISUAL`, `$EDITOR` or `vi`. |
 | **ctrl+v** | Paste an image or text. |
 | **pgup**, **pgdn**, wheel | Scroll. |
@@ -64,8 +64,8 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 
 - `@` completes the path of a file or a folder. **tab** opens a folder. Files that `.gitignore` ignores are not listed, but you can type their path.
 - **tab** after `/cd ` completes folders.
-- `!` runs a command yourself, such as `!git status`. The model sees the command and its output with your next message, or after its current tool calls when it is working.
-- Put a space first to send a message that starts with `/` or `!`.
+- `!` runs a command yourself, such as `!git status`. The input then starts with a colored `!` in place of `›`. The model sees the command and its output with your next message, or after its current tool calls when it is working.
+- Put a space first to send a message that starts with `/` or `!`. sai does it for pasted text that starts with `!`.
 - A long paste is shown as a label such as `[Pasted 120 lines]` and sent in full.
 - To attach an image, paste it with **ctrl+v**, or paste its path or drop the file into the terminal. The model needs `images = true`, see [models.md](models.md).
 

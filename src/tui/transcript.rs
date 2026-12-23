@@ -10,7 +10,6 @@ use crate::background::Update;
 use crate::message::{Assistant, Message, NO_RESULT, Part, SHELL, Stop, SubagentResult, ToolResult, ToolStatus, shell_result, text_of};
 use crate::prompt::shorten_skill;
 use crate::session::{Entry, Session};
-use crate::subagent::Status;
 use crate::text::{count_tokens, format_duration, single_line};
 use crate::tui::cell::{self, Cell, Icon, Tool};
 use crate::tui::markdown::Stream;
@@ -721,17 +720,7 @@ fn update_cell(update: &Update) -> Cell {
 fn subagent_cell(result: &SubagentResult) -> Cell {
     let mut title = event_title(format!("subagent {}", result.status.name()), &result.title);
     title.push_span(Span::styled(format!(" · {}", format_duration(Duration::from_millis(result.duration_ms))), dim()));
-    Cell::Event { icon: status_icon(result.status), title, details: result.answer.clone() }
-}
-
-pub fn status_icon(status: Status) -> Icon {
-    match status {
-        Status::Queued => Icon::Waiting,
-        Status::Running => Icon::Running,
-        Status::Completed => Icon::Done,
-        Status::Rejected | Status::Failed => Icon::Failed,
-        Status::Incomplete | Status::Stopped => Icon::Stopped,
-    }
+    Cell::Event { icon: cell::status_icon(result.status), title, details: result.answer.clone() }
 }
 
 #[cfg(test)]
