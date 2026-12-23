@@ -78,39 +78,42 @@ pub async fn discover_models(shared: &Shared) -> Vec<String> {
                 known.retain(|model| model.provider != *name);
                 known.extend(models.into_iter().map(Arc::new));
             }
-            Err(error) => failed.push(format!("Cannot list the models of {name}. {error}")),
+            Err(error) => failed.push(format!("Cannot list the models of {name}. {error:#}")),
         }
     }
     failed
 }
 
 /// The model to start with: the one asked for, that of the session, the last one used, the configured one, or the first.
-pub fn choose(shared: &Shared, asked: Option<&str>, session: &Session) -> Option<Choice> {
+/// Comes with a warning when the most wanted one is not available.
+pub fn choose(shared: &Shared, asked: Option<&str>, session: &Session) -> Option<(Choice, Option<String>)> {
     let last = session.last_model();
     let state = shared.state.read().unwrap();
     let names = [asked, last.map(|(model, _)| model), state.model.as_deref(), shared.config.model.as_deref()];
+    let names = || names.into_iter().flatten();
     let first = || shared.models.read().unwrap().first().cloned();
-    let model = names.into_iter().flatten().find_map(|name| shared.find_model(name)).or_else(first)?;
+    let model = names().find_map(|name| shared.find_model(name)).or_else(first)?;
     let level = last.filter(|(name, _)| *name == model.name()).map(|(_, level)| level.to_string());
     let level = level.unwrap_or_else(|| default_level(shared, &state, &model));
-    Some(Choice { model, level })
+
+    let missing = names().next().filter(|name| shared.find_model(name).is_none());
+    let warning = missing.map(|name| match asked {
+        Some(_) => shared.unknown_model(name),
+        None => format!("The model {name} is not available. Using {}.", model.name()),
+    });
+    Some((Choice { model, level }, warning))
 }
 
 /// Whether `choose` finds the model that is wanted most, also before the servers have listed theirs.
 pub fn is_settled(shared: &Shared, asked: Option<&str>, session: &Session) -> bool {
     let last = session.last_model().map(|(model, _)| model);
     let state = shared.state.read().unwrap();
+    let models = shared.models.read().unwrap();
     match asked.or(last).or(state.model.as_deref()).or(shared.config.model.as_deref()) {
-        Some(name) => shared.find_model(name).is_some(),
-        None => !shared.models.read().unwrap().is_empty(),
+        // Another server may have a model with the same ID, so an ID alone is not certain yet.
+        Some(name) => models.iter().any(|model| model.name() == name),
+        None => !models.is_empty(),
     }
-}
-
-/// Says so when the model of a resumed session is gone and another one takes its place.
-pub fn lost_model(session: &Session, model: &Model) -> Option<String> {
-    let (last, _) = session.last_model()?;
-    let name = model.name();
-    (last != name).then(|| format!("The model {last} of this session is not available. Using {name}."))
 }
 
 /// The level last used with this model, or the configured one, as far as the model supports it.
@@ -130,11 +133,17 @@ pub fn agent(shared: &Arc<Shared>, mut session: Session, choice: Option<Choice>)
     Agent::new(shared.clone(), session, system, choice, None)
 }
 
+/// What a config needs at least.
+const EXAMPLE: &str = "\
+[providers.local]
+base_url = \"http://localhost:8000/v1\"
+# api_key_env = \"MY_KEY\"";
+
 pub fn no_model(shared: &Shared, asked: Option<&str>, failed: &[String]) -> anyhow::Error {
     let path = Config::path();
     let text = match asked {
-        _ if shared.config.providers.is_empty() => format!("Add a provider to {} first. The README shows how.", path.display()),
-        Some(name) => format!("There is no model named {name}."),
+        _ if shared.config.providers.is_empty() => format!("Add a provider to {}, for example:\n\n{EXAMPLE}", path.display()),
+        Some(name) => shared.unknown_model(name),
         None => "No model is available.".into(),
     };
     anyhow::anyhow!("{}", [&[text], failed].concat().join("\n"))

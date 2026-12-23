@@ -1,21 +1,23 @@
 use std::time::Duration;
 
+use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use regex::Regex;
-use reqwest::RequestBuilder;
 use reqwest::header::CONTENT_TYPE;
+use reqwest::{Method, RequestBuilder};
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{Model, ModelConfig, Provider};
-use crate::http::{EventLines, client, describe, event_bytes};
+use crate::http::{EventLines, client, describe, error_text, event_bytes};
 use crate::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
-use crate::text::{head_str, new_id};
+use crate::text::{expand_env, head_str, new_id};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a finished response waits for its usage and the end of the stream.
 const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RETRIES: u32 = 5;
 const MAX_DELAY: Duration = Duration::from_secs(30);
 const ERROR_BYTES: usize = 2000;
@@ -95,7 +97,10 @@ impl Attempt {
 /// Sends the request and reads the stream, retrying temporary failures.
 pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut on: impl FnMut(Delta)) -> Result<Assistant, Failure> {
     // Only the bytes stay in memory while the answer arrives.
-    let post = post(request.model, "/chat/completions").header(CONTENT_TYPE, "application/json").body(request.body().to_string());
+    let post = open(&request.model.server, Method::POST, "/chat/completions")
+        .map_err(|error| Failure::Fatal { status: None, message: error.to_string() })?
+        .header(CONTENT_TYPE, "application/json")
+        .body(request.body().to_string());
     let mut attempt = 0;
     loop {
         let (error, after) = match stream(&request, &post, cancel, &mut on).await {
@@ -416,15 +421,16 @@ async fn stream(
     incoming.finish(done)
 }
 
-fn post(model: &Model, path: &str) -> RequestBuilder {
-    with_headers(client().post(format!("{}{path}", model.base_url)), model.api_key.as_deref(), &model.headers)
-}
-
-fn with_headers(mut builder: RequestBuilder, key: Option<&str>, headers: &std::collections::BTreeMap<String, String>) -> RequestBuilder {
-    if let Some(key) = key {
+/// A request to a provider, with its key and headers.
+fn open(provider: &Provider, method: Method, path: &str) -> Result<RequestBuilder> {
+    let mut builder = client().request(method, format!("{}{path}", provider.base_url.trim_end_matches('/')));
+    if let Some(key) = provider.key()? {
         builder = builder.bearer_auth(key);
     }
-    headers.iter().fold(builder, |builder, (name, value)| builder.header(name, value))
+    for (name, value) in &provider.headers {
+        builder = builder.header(name, expand_env(value)?);
+    }
+    Ok(builder)
 }
 
 fn retry_after(response: &reqwest::Response) -> Option<Duration> {
@@ -465,21 +471,7 @@ static PERMANENT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt {
-    let parsed: Option<Value> = serde_json::from_str(body).ok();
-    let inner = parsed.as_ref().and_then(|value| {
-        value["error"]["message"]
-            .as_str()
-            .or_else(|| value["message"].as_str())
-            .or_else(|| value["error"].as_str())
-            .or_else(|| value["detail"].as_str())
-    });
-    let text = head_str(inner.unwrap_or(body).trim(), ERROR_BYTES);
-    let message = match status {
-        Some(status) if text.is_empty() => format!("HTTP {status}"),
-        Some(status) => format!("HTTP {status}: {text}"),
-        None => text.to_string(),
-    };
-
+    let message = error_text(status, body, ERROR_BYTES);
     if (OVERFLOW.is_match(body) || status == Some(413)) && !NOT_OVERFLOW.is_match(body) {
         let limit = LIMIT.captures(body).and_then(|found| found[1].replace(',', "").parse().ok());
         return Attempt::Final(Failure::Overflow { message, limit });
@@ -492,18 +484,17 @@ fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt
 }
 
 /// Asks the server which models it has. Used for providers without configured models.
-pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>, String> {
-    let url = format!("{}/models", provider.base_url.trim_end_matches('/'));
-    let sent = with_headers(client().get(url), provider.key().as_deref(), &provider.headers).timeout(Duration::from_secs(10)).send();
-    let response = sent.await.map_err(|error| describe(&error))?;
-    let status = response.status();
-    let text = response.text().await.map_err(|error| describe(&error))?;
+pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> {
+    let sent = open(provider, Method::GET, "/models")?.timeout(LIST_TIMEOUT).send();
+    let response = sent.await.map_err(|error| anyhow!(describe(&error)))?;
+    let (status, url) = (response.status(), response.url().clone());
+    let text = response.text().await.map_err(|error| anyhow!(describe(&error)))?;
     if !status.is_success() {
-        return Err(format!("HTTP {}: {}", status.as_u16(), head_str(text.trim(), 300)));
+        bail!("{url}: {}", error_text(Some(status.as_u16()), &text, 300));
     }
 
-    let list: Value = serde_json::from_str(&text).map_err(|_| "The model list is not valid JSON.".to_string())?;
-    let models = list["data"].as_array().ok_or("The server returned no model list.")?;
+    let list: Value = serde_json::from_str(&text).ok().with_context(|| format!("{url}: The model list is not valid JSON."))?;
+    let models = list["data"].as_array().with_context(|| format!("{url}: The server returned no model list."))?;
     let window = |model: &Value| {
         ["max_model_len", "context_length", "context_window"]
             .iter()
@@ -512,7 +503,7 @@ pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>, 
     };
     let config = |model: &Value| {
         let mut config = ModelConfig::named(model["id"].as_str()?);
-        config.context_window = window(model).unwrap_or(config.context_window);
+        config.context_window = window(model);
         Some(Model::new(name, provider, config))
     };
     Ok(models.iter().filter_map(config).collect())

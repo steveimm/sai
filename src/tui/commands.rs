@@ -9,7 +9,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use crate::agent::Choice;
+use crate::agent::{Choice, Event};
 use crate::background::{Status, WatchMode};
 use crate::config::{Config, Mode, State};
 use crate::mcp;
@@ -182,8 +182,12 @@ impl App {
     }
 
     pub fn open_models(&mut self) {
+        // A server may have started since the last time.
+        if self.is_listed {
+            self.list_models();
+        }
         let current = self.agent.choice().map(|choice| choice.model.name()).unwrap_or_default();
-        let list = List::new(self.models(&current), "No model is available.").filterable().select(&current);
+        let list = List::new(self.models(&current), "").filterable().select(&current);
         self.open_list(Kind::Models, "Model", list);
     }
 
@@ -191,19 +195,20 @@ impl App {
         let models = self.shared.models.read().unwrap();
         let item = |model: &std::sync::Arc<crate::config::Model>| {
             let name = model.name();
-            let window = format!("{} context", format_tokens(model.config.context_window));
+            let assumed = if model.config.context_window.is_none() { " assumed" } else { "" };
+            let window = format!("{} context{assumed}", format_tokens(model.config.window()));
             Item::new(&name, &name, window).current(name == current)
         };
         models.iter().map(item).collect()
     }
 
     fn set_model(&mut self, name: &str) -> Result<()> {
-        let model = self.shared.find_model(name).with_context(|| format!("There is no model named {name}."))?;
+        let model = self.shared.find_model(name).with_context(|| self.shared.unknown_model(name))?;
+        let name = model.name();
         let level = start::default_level(&self.shared, &self.shared.state.read().unwrap(), &model);
         self.agent.set_choice(Choice { model, level });
         self.settled.cancel();
         self.notify(format!("Model: {name}"));
-        let name = name.to_string();
         self.save(|state| state.model = Some(name.clone()));
         Ok(())
     }
@@ -623,13 +628,38 @@ impl App {
         let item = |server: mcp::ServerInfo| {
             let (icon, detail) = match server.status {
                 mcp::Status::Connecting => (Icon::Waiting, "connecting".into()),
-                mcp::Status::Connected => (Icon::Done, plural(server.tools, "tool", "tools")),
+                mcp::Status::Connected => {
+                    let count = server.tools.iter().filter(|tool| tool.definition.is_some()).count();
+                    (Icon::Done, plural(count, "tool", "tools"))
+                }
                 mcp::Status::Failed(error) => (Icon::Failed, error),
                 mcp::Status::Disabled => (Icon::Stopped, "disabled".into()),
             };
             Item::new(&server.name, &server.name, detail).icon(icon)
         };
         self.shared.mcp.servers().into_iter().map(item).collect()
+    }
+
+    /// The error of a failed server, or its tools. Those that the model does not get are dim.
+    fn server_details(&self, name: &str) -> Vec<Line<'static>> {
+        let Some(server) = self.shared.mcp.servers().into_iter().find(|server| server.name == name) else { return Vec::new() };
+        if let mcp::Status::Failed(error) = server.status {
+            return plain(&error).lines().map(|line| Line::raw(line.to_string())).collect();
+        }
+        let tool = |tool: &std::sync::Arc<mcp::Tool>| {
+            let style = if tool.definition.is_some() { bold() } else { dim() };
+            let description = single_line(tool.description.trim().lines().next().unwrap_or_default());
+            Line::from(vec![Span::styled(single_line(&tool.name), style), Span::styled(format!(" {description}"), dim())])
+        };
+        server.tools.iter().map(tool).collect()
+    }
+
+    fn reconnect_server(&self, name: String) {
+        let agent = self.agent.clone();
+        tokio::spawn(async move {
+            agent.shared.mcp.reconnect(&name).await;
+            agent.emit(Event::Changed);
+        });
     }
 
     fn open_help(&mut self) {
@@ -698,6 +728,11 @@ impl App {
                         self.pin(index);
                     }
                 }
+                KeyCode::Char('r') if *kind == Kind::Servers => {
+                    if let Some(item) = list.selected() {
+                        self.reconnect_server(item.id.clone());
+                    }
+                }
                 _ if is_x && matches!(kind, Kind::Pins | Kind::Tasks | Kind::Agents) => {
                     if let Some(item) = list.selected() {
                         self.remove(*kind, &item.id.clone());
@@ -758,8 +793,15 @@ impl App {
                 self.focus = Focus::Input;
                 self.composer.paste(&format!("/{} ", item.id));
             }
-            Kind::Servers | Kind::Skills => {
+            Kind::Skills => {
                 let lines = vec![Line::raw(plain(&item.detail))];
+                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), task: None });
+            }
+            Kind::Servers => {
+                let mut lines = self.server_details(&item.id);
+                if lines.is_empty() {
+                    lines.push(Line::raw(item.detail));
+                }
                 self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), task: None });
             }
             Kind::Sessions { .. } => self.leave(Next::Open(item.id.into()))?,
@@ -791,6 +833,7 @@ impl App {
                 Kind::Models => {
                     let current = self.agent.choice().map(|choice| choice.model.name()).unwrap_or_default();
                     list.set_items(self.models(&current));
+                    list.empty = if self.is_listed { "No model is available." } else { "Asking the servers for their models." };
                 }
                 Kind::Pins => list.set_items(self.pins()),
                 Kind::Servers => list.set_items(self.servers()),
@@ -829,8 +872,8 @@ impl App {
             Dialog::List { kind, title: name, list } => {
                 let selected = list.selected();
                 let id = selected.map(|item| item.id.as_str());
-                let is_active = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Running | Icon::Waiting)));
                 let is_failed = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Failed)));
+                let is_active = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Running | Icon::Waiting)));
                 let mut keys = Vec::new();
                 if list.len() > 0 {
                     keys.push(("↑/↓", "select"));
@@ -849,6 +892,9 @@ impl App {
                 }
                 if matches!(kind, Kind::Tasks | Kind::Agents) && is_active {
                     keys.push(("x", "stop"));
+                }
+                if *kind == Kind::Servers && is_failed {
+                    keys.push(("r", "reconnect"));
                 }
                 if let Kind::Sessions { all } = kind {
                     keys.push(("tab", if *all { "this folder" } else { "all folders" }));

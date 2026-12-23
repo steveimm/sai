@@ -36,7 +36,7 @@ Usage: sai [options] [prompt]
 
   -c, --continue         continue the latest session of this folder
   -r, --resume [id]      choose a session to continue, or continue the given one
-  -m, --model <name>     use this model, written as provider/model
+  -m, --model <name>     use this model, as provider/model or only its ID
   -p, --print <prompt>   print the answer without opening the interface
   --permissions <mode>   use this mode for one run: yolo, manual or auto
   -h, --help             show this help

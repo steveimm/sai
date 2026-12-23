@@ -69,7 +69,7 @@ tools = ["read_text_file"]
 # env = { API_TOKEN = "${API_TOKEN}" }
 disabled = true
 
-# An MCP server over HTTP. ${NAME} is replaced by the environment variable.
+# An MCP server over HTTP. ${NAME} is replaced by the environment variable, in MCP settings and in the keys and headers of providers.
 [mcp.github]
 url = "https://api.githubcopilot.com/mcp/"
 headers = { Authorization = "Bearer ${GITHUB_TOKEN}" }

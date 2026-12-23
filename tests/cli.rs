@@ -209,6 +209,20 @@ fn busy_servers_are_retried_and_other_errors_end_the_run() {
 }
 
 #[test]
+fn a_model_is_found_by_its_id_when_only_one_provider_has_it() {
+    let sandbox = Sandbox::new("models", |_, _| text("Hello."));
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    let other = config.replace("mock", "other").replace("{ id = \"m\" }", "{ id = \"m\" }, { id = \"n\" }");
+    sandbox.write("home/config.toml", &format!("model = \"mock/typo\"\n{config}{other}"));
+
+    sandbox.answer(&["-m", "n", "-p", "Hello"]);
+    assert_eq!(sandbox.requests()[0]["model"], "n");
+    let error = |args: &[&str]| String::from_utf8(sandbox.sai(args).stderr).unwrap();
+    assert_eq!(error(&["-m", "m", "-p", "Hello"]), "sai: There is no model named m. Available: mock/m, other/m, other/n.\n");
+    assert_eq!(error(&["-p", "Hello"]), "sai: The model mock/typo is not available. Using mock/m.\n");
+}
+
+#[test]
 fn a_full_context_is_compacted_and_the_request_sent_again() {
     let sandbox = Sandbox::new("compact", |number, request| {
         let compacting = request["tool_choice"] == "none";
@@ -334,6 +348,38 @@ done
     let (cut, path) = last(&requests[1]).split_once("[Full result: ").unwrap();
     assert!(cut.len() < 21_000 && cut.starts_with("start0") && cut.trim_end().ends_with("0end"));
     assert_eq!(std::fs::read_to_string(path.trim_end_matches(']')).unwrap().len(), 30_008);
+}
+
+#[test]
+fn a_failed_mcp_server_is_named_with_its_last_words() {
+    let sandbox = Sandbox::new("mcp-failed", |_, _| text("Hello."));
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    let server = "[mcp.demo]\ncommand = \"sh\"\nargs = [\"-c\", \"echo No token. >&2; exit 3\"]\n";
+    sandbox.write("home/config.toml", &format!("{config}\n{server}"));
+    let output = sandbox.sai(&["-p", "Hello"]);
+    assert_eq!((output.status.code(), output.stdout.as_slice()), (Some(0), b"Hello.\n".as_slice()));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.starts_with("sai: The MCP server demo is not available. It ended at start.\nNo token.\nLog: "), "{error}");
+}
+
+#[test]
+fn a_closed_pipe_and_a_signal_end_print_mode_quietly() {
+    let sandbox = Sandbox::new("pipes", |_, request| {
+        std::thread::sleep(std::time::Duration::from_secs(if last(request) == "Wait" { 60 } else { 0 }));
+        text("Hello.")
+    });
+    let mut closed = sandbox.command(&["-p", "Hello"]);
+    let mut child = closed.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert_eq!((output.status.code(), String::from_utf8(output.stderr).unwrap()), (Some(0), String::new()));
+
+    let mut child = sandbox.command(&["-p", "Wait"]).stderr(Stdio::null()).spawn().unwrap();
+    while sandbox.requests().len() < 2 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
+    assert_eq!(child.wait().unwrap().code(), Some(143));
 }
 
 #[test]
