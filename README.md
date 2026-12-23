@@ -110,9 +110,14 @@ sai -m local/other-model   # use another model
 | Key | Action |
 | --- | --- |
 | **enter** | Send. While the agent works, the message is queued. |
-| **shift+enter**, **ctrl+j** | Add a line. |
+| **ctrl+j**, **alt+enter**, **shift+enter** | Add a line. A `\` before **enter** does the same. |
+| **↑** | Earlier prompts, when the input is empty. |
+| **ctrl+w**, **ctrl+u**, **ctrl+k** | Delete a word or to the start or end of the line. **ctrl+y** inserts it again. |
+| **ctrl+_** | Undo. |
 | **esc** | Interrupt, close or go back. Queued messages return to the input. |
 | **ctrl+c** | Clear the input or interrupt. Twice to quit. |
+| **ctrl+d** | Quit when the input is empty. |
+| **ctrl+z** | Suspend sai. `fg` brings it back. |
 | **tab** | Switch queued messages between steering and follow-up. |
 | **alt+s** | Interrupt and send the queued messages now. |
 | **alt+↑** | Edit the queued messages. |
@@ -124,9 +129,12 @@ sai -m local/other-model   # use another model
 | **ctrl+g** | Edit the input in `$EDITOR`. |
 | **ctrl+v** | Paste an image. |
 | **pgup**, **pgdn**, wheel | Scroll. |
-| **ctrl+alt+↑**, **ctrl+alt+↓** | Go to the previous or next answer. |
+| **ctrl+home**, **ctrl+end** | Go to the start or the end of the conversation. |
+| **ctrl+↑**, **ctrl+↓** | Go to the previous or next answer. On macOS **ctrl+option+↑** and **ctrl+option+↓**. |
 
+Some terminals, such as GNOME Terminal and macOS Terminal, send the same code for **enter** and **shift+enter**. Use **ctrl+j** there.
 On macOS, **alt** is **option**.
+It works as a key only when the terminal sends it as Meta, such as with "Use Option as Meta key" in Terminal.
 Pasting an image needs `wl-paste` or `xclip` on Linux and `pngpaste` on macOS.
 Selected text is copied when the mouse button is released. A double click selects a word and a triple click a line.
 Steering messages reach the model after its current tool calls, follow-ups once it is done.

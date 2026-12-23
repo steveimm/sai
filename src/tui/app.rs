@@ -668,14 +668,13 @@ impl App {
     }
 
     fn scroll_key(&mut self, key: KeyEvent) -> bool {
-        let both = key.modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::ALT);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let transcript = self.current();
         match key.code {
             KeyCode::PageUp => transcript.scroll(-transcript.page()),
             KeyCode::PageDown => transcript.scroll(transcript.page()),
-            KeyCode::Up if both => transcript.jump(false),
-            KeyCode::Down if both => transcript.jump(true),
+            KeyCode::Up if ctrl => transcript.jump(false),
+            KeyCode::Down if ctrl => transcript.jump(true),
             KeyCode::Home if ctrl => transcript.scroll_to_start(),
             KeyCode::End if ctrl => transcript.follow(),
             _ => return false,
