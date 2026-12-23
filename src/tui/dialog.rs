@@ -18,7 +18,7 @@ use crate::tui::row::{self, truncate, wrap};
 use crate::tui::scrollbar::ScrollBar;
 use crate::tui::theme::{accent, bold, dim, hints, theme, warning};
 
-pub const LIST_ROWS: usize = 10;
+const LIST_ROWS: usize = 10;
 /// Columns of one part of `Item::branches`.
 const BRANCH_WIDTH: usize = 3;
 /// Columns that `Item::more` needs at least. With fewer it would only look like a cut detail.
@@ -118,6 +118,8 @@ pub struct List {
     /// Whether the cursor starts at the last item, as in a list in the order of the conversation.
     from_end: bool,
     scroll: usize,
+    /// The most rows of items on screen.
+    height: usize,
     /// Shown when there are no items.
     pub empty: &'static str,
 }
@@ -125,7 +127,7 @@ pub struct List {
 impl List {
     pub fn new(items: Vec<Item>, empty: &'static str) -> Self {
         let selected = items.first().map(|item| item.id.clone());
-        Self { items, selected, empty, ..Self::default() }
+        Self { items, selected, empty, height: LIST_ROWS, ..Self::default() }
     }
 
     pub fn filterable(mut self) -> Self {
@@ -136,6 +138,11 @@ impl List {
     pub fn at_end(mut self) -> Self {
         self.from_end = true;
         self.restart();
+        self
+    }
+
+    pub fn rows_at_most(mut self, rows: usize) -> Self {
+        self.height = rows;
         self
     }
 
@@ -191,8 +198,8 @@ impl List {
         let target = match key.code {
             KeyCode::Up => current.map_or(0, |index| if index == 0 { last } else { index - 1 }),
             KeyCode::Down => current.map_or(0, |index| if index == last { 0 } else { index + 1 }),
-            KeyCode::PageUp => return self.step(-(LIST_ROWS as isize)),
-            KeyCode::PageDown => return self.step(LIST_ROWS as isize),
+            KeyCode::PageUp => return self.step(-(self.height as isize)),
+            KeyCode::PageDown => return self.step(self.height as isize),
             KeyCode::Home => 0,
             KeyCode::End => last,
             KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => return self.type_filter(c.encode_utf8(&mut [0; 4])),
@@ -231,8 +238,12 @@ impl List {
         }
     }
 
+    pub fn is_scrollable(&self) -> bool {
+        self.count() > self.height
+    }
+
     pub fn rows(&self) -> u16 {
-        self.count().clamp(1, LIST_ROWS) as u16 + u16::from(self.filter.is_some())
+        self.count().clamp(1, self.height) as u16 + u16::from(self.filter.is_some())
     }
 
     /// The visible part of the list, with the filter above it.
@@ -242,7 +253,7 @@ impl List {
             let typed = if filter.is_empty() { Span::styled("type to filter", dim()) } else { Span::raw(filter.clone()) };
             lines.push(Line::from(vec![Span::styled("/ ", dim()), typed]));
         }
-        let height = height.saturating_sub(lines.len()).clamp(1, LIST_ROWS);
+        let height = height.saturating_sub(lines.len()).clamp(1, self.height);
         let shown = self.shown();
         if shown.is_empty() {
             let text = if self.items.is_empty() { self.empty } else { "No match." };

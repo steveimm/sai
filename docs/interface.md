@@ -58,7 +58,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/mcp` | Read the `mcp.json` files again and show the MCP servers with their state, see [mcp.md](mcp.md). |
 | `/skills` | Show the skills and why one was not loaded. |
 | `/skill:<name>` | Use a skill, see [skills.md](skills.md). |
-| `/help` | Show keys and commands. |
+| `/help` | Show and search keys and commands. |
 | `/quit` | Quit. Also `/exit`. |
 
 `/model`, `/effort`, `/permissions` and `/resume` also take the choice directly, such as `/effort high`.
