@@ -157,22 +157,52 @@ This applies to the interface, prompts, documentation, comments and commit messa
 - Check changes of the interface in a real terminal, for example with tmux, at a normal and a narrow size, on a dark and a light background.
 - Tests must not touch `~/.sai`, so set `SAI_HOME`. Unset `DISPLAY` and `WAYLAND_DISPLAY`, or a test replaces the user's clipboard.
 
-## Commits and releases
+## Changes and releases
 
-- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org), such as `fix: keep the draft when a prompt fails`.
-  Put related files into one commit.
-- Add every change that a user notices to `Unreleased` in `CHANGELOG.md`, in the same commit.
-- Versions follow Semantic Versioning. Before 1.0, a minor version may change the config or the session format in a way that needs action.
+### Every change goes through a pull request
 
-A push to `main` runs the `ci` workflow on Linux and macOS.
+1. Never commit to `main`. Create a branch from it, named after the change, such as `feat/side-chat` or `fix/resize-crash`.
+2. Commit there. Put related files into one commit. The commits of a branch do not reach `main`, so only their readers matter.
+3. Open a pull request with `gh pr create`. The `ci` workflow tests it on Linux and macOS, and the `title` workflow checks its title.
+4. When both are green, merge it with `gh pr merge --squash`. The repository allows only squash merges and deletes the branch.
 
-To release, write under `Unreleased` in `CHANGELOG.md` what changed and push it.
-Then start the `release` workflow on GitHub with the new version, or run `gh workflow run release -f version=x.y.z`.
-It tests and builds on Linux and macOS.
-After that it sets the version, closes the changelog, commits, tags and publishes the release with the notes from the changelog.
-When something fails before, the repository does not change. A run from another branch only tests the build.
-Repeat a job that failed because GitHub had no free machine with `gh run rerun <id> --failed`.
-`install.sh` and `sai update` download the latest release from there.
+The title of the pull request becomes the commit on `main`, and [release-please](https://github.com/googleapis/release-please) reads it.
+So the title decides about the next version and is the line that users read in the changelog.
+
+### Titles
+
+A title follows [Conventional Commits](https://www.conventionalcommits.org): `type: what changed`, or `type(scope): what changed`.
+Write it for a user, such as `fix: keep the draft when a prompt fails`, and not for a developer.
+
+| Title | Version | Changelog |
+| --- | --- | --- |
+| `feat: ...` | 1.0.0 to 1.1.0 | Features |
+| `fix: ...` | 1.0.0 to 1.0.1 | Bug Fixes |
+| `feat!: ...`, `fix!: ...` | 1.0.0 to 2.0.0 | Also at the top, as a breaking change |
+| `docs`, `refactor`, `test`, `build`, `ci`, `chore` | No release | Not listed |
+
+- Use `!` when a user has to act, for example because the config or the session format changed.
+  Add a paragraph `BREAKING CHANGE: what to do` at the end of the description.
+- One pull request has one purpose. When it still has several changes for users, add a paragraph for each at the end of the description,
+  such as `fix: show the age of a session`. Each one gets its own line in the changelog.
+- To choose a version yourself, add a last paragraph `Release-As: 2.0.0`.
+- To correct a line before it is released, edit the description of the merged pull request.
+  Put the right titles between `BEGIN_COMMIT_OVERRIDE` and `END_COMMIT_OVERRIDE`.
+
+### Releases
+
+1. After each merge, release-please opens or updates one pull request named `chore(main): release x.y.z`.
+   It holds the new version in `Cargo.toml` and `Cargo.lock` and the new part of `CHANGELOG.md`.
+   Never change these by hand.
+2. To release, merge that pull request. Only the owner does this or asks for it.
+3. release-please then creates the tag and a draft release. The `release` workflow tests and builds on Linux and macOS,
+   adds the binaries to the draft and publishes it. `install.sh` and `sai update` see a release only after that.
+
+- When a job fails, the draft stays hidden. Repeat it with `gh run rerun <id> --failed`.
+  When the code has to change, delete the draft with `gh release delete vx.y.z` and merge a fix, which leads to the next version.
+- `gh workflow run release --ref <branch>` builds a branch without publishing anything.
+- The pull request of release-please has no `ci` run, because GitHub does not start workflows for what a workflow has created.
+  Its content was tested on `main`.
 
 ## Decisions
 

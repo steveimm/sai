@@ -1,0 +1,34 @@
+name: release-please
+
+# Keeps a pull request open with the next version and its changelog. Merging it creates the release.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency: release-please
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+
+  # Called from here, because a release that a workflow creates does not start another workflow.
+  release:
+    needs: release-please
+    if: needs.release-please.outputs.tag
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag }}

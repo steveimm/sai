@@ -1,0 +1,20 @@
+name: title
+
+# The title of a pull request becomes the commit on main, and release-please reads it.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          types="feat|fix|perf|revert|docs|refactor|test|build|ci|chore"
+          [[ "$TITLE" =~ ^($types)(\([a-z0-9-]+\))?!?:\ [^\ ] ]] && exit
+          echo "::error::Start the title with a type, such as \"feat: add /btw\". See \"Changes and releases\" in AGENTS.md."
+          exit 1

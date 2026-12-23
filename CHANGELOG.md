@@ -1,11 +1,11 @@
 # Changelog
 
-All notable changes to sai are listed here.
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
+Changes that a user notices, the newest version first.
+Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## 1.0.0 (2026-12-23)
 
-### Added
+### Features
 
 - Agent for any OpenAI-compatible Chat Completions endpoint, with past reasoning sent back in the field it arrived in.
 - Status line with the model, effort, folder and tokens in the context window.
