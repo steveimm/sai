@@ -46,7 +46,9 @@ impl ScrollBar {
         if hidden == 0 {
             return;
         }
-        self.start = above.min(hidden) * (self.height() - self.thumb()) / hidden;
+        // Only the very start and end put the thumb at an edge, so that it can always be moved there.
+        let free = self.height() - self.thumb();
+        self.start = if above == 0 { 0 } else { (above.min(hidden) * free / hidden).max(free.min(1)) };
 
         let style = if self.held.is_some() { Style::new().remove_modifier(Modifier::DIM) } else { dim() };
         for y in (column.y..column.bottom()).skip(self.start).take(self.thumb()) {
@@ -104,6 +106,7 @@ mod tests {
         assert!(thumb(&mut bar, 0, 10).is_empty());
         assert!(!bar.press(3, 2));
         assert_eq!(thumb(&mut bar, 0, 20), [2, 3, 4, 5, 6]);
+        assert_eq!(thumb(&mut bar, 1, 20), [3, 4, 5, 6, 7]);
         assert_eq!(thumb(&mut bar, 9, 20), [6, 7, 8, 9, 10]);
         assert_eq!(thumb(&mut bar, 10, 20), [7, 8, 9, 10, 11]);
         assert_eq!(thumb(&mut bar, 99_990, 100_000), [10, 11]);
