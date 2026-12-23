@@ -18,8 +18,7 @@ Where sai keeps its files, how `config.toml` works, and how to check a change.
 
 Set `SAI_HOME` to use another folder than `~/.sai`.
 
-There is no config file for one project.
-A project has its own `AGENTS.md`, skills and `mcp.json` instead.
+A project can have its own `AGENTS.md`, skills and `mcp.json`, but no `config.toml`.
 
 ## config.toml
 
@@ -44,8 +43,8 @@ The variable must be exported in the shell that starts sai.
 ## What takes effect when
 
 - sai reads `config.toml` when it starts. After a change, quit and run `sai -c` to continue the same session.
-- sai reads `mcp.json` when it opens a session, after `/cd` and whenever `/mcp` opens. No restart is needed.
-- Choices made in the interface apply at once and to sessions that you start later. Other open windows keep theirs.
+- sai reads `mcp.json` when it opens a session, after `/cd` and whenever `/mcp` opens.
+- Choices made in the interface apply at once and to sessions that you start later.
 - A model or an effort chosen in the interface is used instead of the one in `config.toml`, also after a change of that file. Use `/model` and `/effort` to change them.
 
 ## Check a change
