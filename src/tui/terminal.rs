@@ -9,7 +9,7 @@ use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture,
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
-use crossterm::style::Print;
+use crossterm::style::{Colored, Print};
 use crossterm::terminal::{
     BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -17,6 +17,7 @@ use crossterm::{cursor, execute, queue};
 use ratatui::Frame;
 use ratatui::backend::CrosstermBackend;
 use ratatui::buffer::{Buffer, CellDiffOption, CellWidth};
+use ratatui::style::Color;
 
 use crate::tui::draft::clean_paste;
 use crate::tui::theme::Theme;
@@ -103,7 +104,8 @@ impl Terminal {
 
         enable_raw_mode()?;
         let truecolor = std::env::var("COLORTERM").is_ok_and(|value| value == "truecolor" || value == "24bit")
-            && !std::env::var("TERM").is_ok_and(|term| term.starts_with("screen"));
+            && !std::env::var("TERM").is_ok_and(|term| term.starts_with("screen"))
+            && !Colored::ansi_color_disabled_memoized();
         let input = ask_for_color();
         Theme::new(parse_color(&input), truecolor).install();
         enter()?;
@@ -120,6 +122,9 @@ impl Terminal {
         self.inner.draw(|frame| {
             render(frame);
             mark_covered_cells(frame.buffer_mut());
+            if Colored::ansi_color_disabled_memoized() {
+                remove_colors(frame.buffer_mut());
+            }
         })?;
         queue!(self.inner.backend_mut(), EndSynchronizedUpdate)?;
         io::Write::flush(self.inner.backend_mut())
@@ -175,6 +180,13 @@ fn mark_covered_cells(buffer: &mut Buffer) {
                 }
             }
         }
+    }
+}
+
+/// With NO_COLOR, crossterm writes a change of color as a reset, which would also end bold, dim and reversed text.
+fn remove_colors(buffer: &mut Buffer) {
+    for cell in &mut buffer.content {
+        (cell.fg, cell.bg) = (Color::Reset, Color::Reset);
     }
 }
 

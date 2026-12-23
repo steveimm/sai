@@ -105,3 +105,14 @@ fn a_draft_is_kept_when_the_terminal_closes_while_a_dialog_is_open() {
     assert_eq!(terminal.close(), Some(129));
     assert!(std::fs::read_to_string(sandbox.path("home/history.jsonl")).unwrap().contains("unfinished"));
 }
+
+#[test]
+fn text_is_still_bold_without_colors() {
+    let sandbox = Sandbox::new("colors", |_, _| text("Hello."));
+    let mut command = sandbox.command(&[]);
+    command.env("NO_COLOR", "1");
+    let mut terminal = Terminal::start(command, "");
+    terminal.write("\x0c");
+    terminal.read_until("\x1b[1mModel");
+    terminal.close();
+}
