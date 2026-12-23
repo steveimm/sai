@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/steveimm/sai/main/install.sh | bash
 
 This needs no Rust.
 It downloads the latest release, checks its checksum and puts `sai` into `~/.local/bin`.
-Set `SAI_INSTALL_DIR` for another folder or `SAI_VERSION` for another version.
+For another folder or version, end the command with `| SAI_INSTALL_DIR=~/bin bash` or `| SAI_VERSION=0.1.0 bash`.
 The Linux builds need glibc 2.34 or later, which Ubuntu 22.04, Debian 12 and RHEL 9 have.
 
 To build it yourself with [Rust](https://rustup.rs) 1.91 or later and a C compiler:
