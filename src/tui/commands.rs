@@ -712,6 +712,7 @@ impl App {
         let pinned = self.pin.as_ref().map(|(index, _)| index.to_string());
         let Some(dialog) = &mut self.dialog else { return };
         let height = usize::from(area.height.saturating_sub(frame_rows(1)));
+        let width = usize::from(area.width.saturating_sub(4));
         match dialog {
             Dialog::List { kind, title: name, list } => {
                 let selected = list.selected();
@@ -741,10 +742,10 @@ impl App {
                 if list.len() > usize::from(list.rows()) {
                     heading.push_span(Span::styled(format!(" · {}", list.len()), dim()));
                 }
-                draw_frame(frame, area, heading, vec![list.lines(height)], hints(keys));
+                draw_frame(frame, area, heading, vec![list.lines(width, height)], hints(keys));
             }
             Dialog::Text { title: name, pager, task } => {
-                let body = pager.view(area.width.saturating_sub(4).into(), height);
+                let body = pager.view(width, height);
                 let mut keys = Vec::new();
                 if pager.is_scrollable() {
                     keys.push(("↑/↓", "scroll"));

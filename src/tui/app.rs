@@ -1107,16 +1107,15 @@ impl App {
         let rows = usize::from(area.height);
         let first = selected.map_or(0, |index| (index + 1).saturating_sub(rows));
         for (y, (index, item)) in (area.y..area.bottom()).zip(items.iter().enumerate().skip(first)) {
-            let mut line = item_line(item, selected == Some(index));
+            let mut keys = Line::default();
             if selected == Some(index) {
-                let mut keys = vec![("enter", "view")];
-                if self.agent.subagents.active().iter().any(|child| child.id() == item.id) {
-                    keys.push(("x", "stop"));
-                }
-                line.push_span(Span::raw("  "));
-                line.spans.extend(hints(keys).spans);
+                let is_active = self.agent.subagents.active().iter().any(|child| child.id() == item.id);
+                keys = hints([("enter", "view")].into_iter().chain(is_active.then_some(("x", "stop"))));
+                keys.spans.insert(0, Span::raw("  "));
             }
-            frame.buffer_mut().set_line(area.x, y, &truncate(&line, area.width.into()), area.width);
+            let mut line = item_line(item, selected == Some(index), usize::from(area.width).saturating_sub(keys.width()));
+            line.spans.extend(keys.spans);
+            frame.buffer_mut().set_line(area.x, y, &line, area.width);
         }
     }
 
