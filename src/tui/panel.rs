@@ -133,8 +133,8 @@ impl App {
         let body = Rect { y: inner.y + 2, height: inner.height - 2, ..inner };
         if panel.is_side_open {
             self.draw_side(frame, body);
-        } else if let Some((_, pin)) = &mut panel.pin {
-            pin.draw(buffer, body);
+        } else {
+            self.draw_pin(frame, body);
         }
         // One column stays empty in front of the line.
         Rect { width: (area.width - width).saturating_sub(1), ..area }
@@ -145,14 +145,32 @@ impl App {
         // Replaces a drag whose end was never reported.
         self.panel.resizing = self.panel.line.contains(at.into()).then(|| at.0 - self.panel.line.x);
         if self.panel.close.contains(at.into()) {
-            if self.panel.shows_side() {
-                self.close_side()
-            } else {
-                self.unpin()
-            }
-            return true;
+            return self.close_panel();
         }
         self.panel.resizing.is_some()
+    }
+
+    /// Closes what the panel shows on screen. Returns whether there was something.
+    pub fn close_panel(&mut self) -> bool {
+        let is_on_screen = !self.panel.area.is_empty();
+        if self.focus == Focus::Side || (is_on_screen && self.panel.is_side_open) {
+            self.close_side();
+        } else if is_on_screen && self.panel.pin.is_some() {
+            self.unpin();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// The key that closes the panel, as long as it does that.
+    fn close_key(&mut self) -> Option<(&'static str, &'static str)> {
+        (!self.is_covered() && self.typing().is_empty()).then_some(("ctrl+d", "close"))
+    }
+
+    /// Whether keys go to a dialog or a question.
+    fn is_covered(&self) -> bool {
+        self.dialog.is_some() || !self.questions.is_empty()
     }
 
     /// Moves the line to the pointer. Returns false when the drag began somewhere else.
@@ -174,6 +192,19 @@ impl App {
             self.save(|state| state.panel = share);
         }
         was_resizing
+    }
+
+    fn draw_pin(&mut self, frame: &mut Frame, body: Rect) {
+        // These rows stay while the key does something else, so that the text does not move.
+        let mut rest = body;
+        let keys = take_rows(&mut rest, usize::from(body.height > 4));
+        take_rows(&mut rest, keys.height.into());
+        if !keys.is_empty() {
+            frame.buffer_mut().set_line(keys.x, keys.y, &hints(self.close_key()), keys.width);
+        }
+        if let Some((_, pin)) = &mut self.panel.pin {
+            pin.draw(frame.buffer_mut(), rest);
+        }
     }
 
     // Side chat.
@@ -286,7 +317,8 @@ impl App {
     }
 
     fn draw_side(&mut self, frame: &mut Frame, body: Rect) {
-        let is_covered = self.dialog.is_some() || !self.questions.is_empty();
+        let close_key = self.close_key();
+        let is_covered = self.is_covered();
         let has_keys = self.focus == Focus::Side && !is_covered;
         let Some(side) = &self.panel.side else { return };
         let Some(view) = self.views.get(&side.agent.id) else { return };
@@ -304,10 +336,9 @@ impl App {
             _ if is_covered => Line::default(),
             Focus::Side => {
                 let escape = if is_busy { "interrupt" } else { "back" };
-                let last = if side.composer.is_empty() { ("ctrl+d", "close") } else { ("ctrl+c", "clear") };
-                hints([("enter", "ask"), ("esc", escape), last])
+                hints([("enter", "ask"), ("esc", escape), close_key.unwrap_or(("ctrl+c", "clear"))])
             }
-            _ => hints([("/btw", "type here")]),
+            _ => hints([("/btw", "ask")].into_iter().chain(close_key)),
         };
 
         let Some(side) = &mut self.panel.side else { return };
