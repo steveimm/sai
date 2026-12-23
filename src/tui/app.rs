@@ -161,6 +161,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let mut hangup = signal(SignalKind::hangup())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut drawn: Option<Instant> = None;
+    let mut ticked = Instant::now();
     let mut dirty = true;
     while app.exit.is_none() {
         for request in std::mem::take(&mut app.requests) {
@@ -180,15 +181,25 @@ pub async fn run(options: Options) -> Result<ExitCode> {
                 }
             }
         }
+        // Counted from the last tick, so that a stream of events cannot hold it back.
+        if ticked.elapsed() >= app.idle_time() {
+            app.tick();
+            ticked = Instant::now();
+            dirty = true;
+        }
         if dirty && drawn.is_none_or(|drawn| drawn.elapsed() >= FRAME) {
             terminal.draw(|frame| app.draw(frame))?;
             drawn = Some(Instant::now());
             dirty = false;
         }
 
-        let wait = if dirty { FRAME.saturating_sub(drawn.map_or(FRAME, |drawn| drawn.elapsed())) } else { app.idle_time() };
+        let wait = match drawn {
+            Some(drawn) if dirty => FRAME.saturating_sub(drawn.elapsed()),
+            _ => app.idle_time().saturating_sub(ticked.elapsed()),
+        };
         tokio::select! {
             event = input.next() => match event {
+                Some(Ok(Input::Mouse(mouse))) if mouse.kind == MouseEventKind::Moved => continue,
                 Some(Ok(event)) => app.input(event),
                 _ => app.exit = Some(LOST),
             },
@@ -202,7 +213,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
             Some(done) = finished.recv() => app.work_done(done),
             _ = hangup.recv() => app.exit = Some(LOST),
             _ = terminate.recv() => app.exit = Some(143),
-            _ = tokio::time::sleep(wait) => app.tick(),
+            _ = tokio::time::sleep(wait) => continue,
         }
         dirty = true;
     }
