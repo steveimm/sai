@@ -439,11 +439,11 @@ impl App {
         if servers > 0 {
             facts.push(plural(servers, "MCP server", "MCP servers"));
         }
-        let name = vec![Span::styled("sai", bold()), Span::styled(format!(" {}", env!("CARGO_PKG_VERSION")), dim())];
-        let mut lines = vec![name.into(), Line::styled(display_path(&cwd), dim())];
+        let version = Line::styled(concat!("v", env!("CARGO_PKG_VERSION")), bold());
+        let mut lines =
+            vec![version, Line::styled(display_path(&cwd), dim()), hints([("/help", "show keys and commands")]), Line::default()];
         lines.extend(facts.into_iter().map(|fact| Line::styled(fact, dim())));
-        lines.push(Line::default());
-        lines.extend([("/help", "show keys and commands"), ("ctrl+o", "show or hide the details of tool calls")].map(|hint| hints([hint])));
+        lines.push(hints([("ctrl+o", "show or hide the details of tool calls")]));
         lines
     }
 
