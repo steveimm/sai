@@ -594,7 +594,7 @@ impl Composer {
         if enter && matches!(popup.source, Source::Commands) && after.trim().is_empty() {
             // A command typed in full is also submitted without its argument.
             let typed = self.draft.text[range.clone()] == insert;
-            if typed || self.commands.iter().any(|command| command.name == insert[1..] && !command.takes_argument) {
+            if typed || self.commands.iter().any(|command| command.name == insert[1..] && !command.needs_argument) {
                 self.replace(range, Draft::plain(insert), Change::Other);
                 return Key::Submit;
             }
@@ -614,6 +614,13 @@ impl Composer {
             self.room = room;
             self.rows = self.draft.rows(room);
         }
+    }
+
+    /// What can follow a command that was typed without anything after it.
+    fn argument_hint(&self) -> Option<&'static str> {
+        let typed = self.draft.text.strip_prefix('/')?;
+        let name = typed.strip_suffix(' ').unwrap_or(typed);
+        self.commands.iter().find(|command| command.name == name).map(|command| command.argument)
     }
 
     pub fn height(&mut self, width: u16, max: u16) -> u16 {
@@ -661,6 +668,11 @@ impl Composer {
                 span.content = span.content.replace('\t', TAB).into();
             }
             buffer.set_line(left, y, &Line::from(spans), room);
+        }
+        if let Some(hint) = self.argument_hint().filter(|_| self.rows.len() == 1) {
+            let typed = row::width(self.draft.text.trim_end()) as u16 + 1;
+            let left_room = room.saturating_sub(typed);
+            buffer.set_line(left + typed, body.y, &row::truncate(&Line::styled(hint, dim()), left_room.into()), left_room);
         }
 
         if area.width > GUTTER + MARGIN {
@@ -967,7 +979,10 @@ mod tests {
     }
 
     fn with_commands(text: &str) -> Composer {
-        let command = |name: &str, takes_argument| Command { name: name.into(), description: format!("About {name}"), takes_argument };
+        let command = |name: &str, needs_argument| {
+            let argument = if needs_argument { "<name>" } else { "" };
+            Command { name: name.into(), description: format!("About {name}"), argument, needs_argument }
+        };
         let mut composer = Composer::new();
         composer.set_commands(vec![command("model", true), command("compact", true), command("resume", false), command("mcp", false)]);
         write(&mut composer, text);
@@ -993,6 +1008,20 @@ mod tests {
         write(&mut composer, "o");
         assert!(!composer.completing());
         assert_eq!(press(&mut with_commands("text /m"), "tab"), Key::Ignored);
+    }
+
+    #[test]
+    fn a_command_shows_what_can_follow_it() {
+        let shown = |text: &str, width: u16| {
+            let mut composer = with_commands(text);
+            let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+            terminal.draw(|frame| composer.draw(frame, Rect::new(0, 0, width, 1), true, "")).unwrap();
+            terminal.backend().to_string().trim_matches(['"', '\n']).trim_end().to_string()
+        };
+        assert_eq!([shown("/model", 24), shown("/model ", 24)], ["› /model <name>"; 2]);
+        assert_eq!([shown("/model a", 24), shown("/mode", 24), shown("/mcp ", 24)], ["› /model a", "› /mode", "› /mcp"]);
+        assert_eq!(shown("/model", 14), "› /model <n…");
+        assert!(!shown("/model", 8).contains('<'));
     }
 
     #[test]
