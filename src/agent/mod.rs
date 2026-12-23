@@ -484,7 +484,7 @@ impl Agent {
     }
 
     /// Warns when an entry could not be saved, once for each reason.
-    fn check_saved<T>(&self, session: &Session, result: anyhow::Result<T>) {
+    fn check_saved(&self, session: &Session, result: anyhow::Result<()>) {
         let mut reported = self.save_error.lock().unwrap();
         match result {
             Err(error) => {
@@ -495,8 +495,8 @@ impl Agent {
                 }
             }
             // Without a file, nothing was written.
-            Ok(_) if session.is_saved() => reported.clear(),
-            Ok(_) => {}
+            Ok(()) if session.is_saved() => reported.clear(),
+            Ok(()) => {}
         }
     }
 

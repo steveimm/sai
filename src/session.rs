@@ -254,8 +254,8 @@ impl Session {
         self.path.parent().unwrap_or(Path::new(".")).into()
     }
 
-    /// Stores an entry and returns its index.
-    pub fn push(&mut self, entry: Entry) -> Result<usize> {
+    /// Stores an entry.
+    pub fn push(&mut self, entry: Entry) -> Result<()> {
         self.entries.push(entry);
         let index = self.entries.len() - 1;
         let is_first = self.file.is_none();
@@ -272,7 +272,7 @@ impl Session {
         if self.is_saved() && (is_first || changes_meta) {
             self.write_meta()?;
         }
-        Ok(index)
+        Ok(())
     }
 
     fn write_entries(&mut self) -> Result<()> {
@@ -327,7 +327,7 @@ impl Session {
     /// Continues the session in another directory. Its files stay where they are.
     pub fn set_cwd(&mut self, cwd: &Path) -> Result<()> {
         self.cwd = cwd.into();
-        self.push(Entry::Cwd { cwd: cwd.into() }).map(drop)
+        self.push(Entry::Cwd { cwd: cwd.into() })
     }
 
     /// The entry that each one follows, and the one where the conversation is now. Entry 0 is the start.
