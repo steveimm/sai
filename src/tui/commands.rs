@@ -43,12 +43,11 @@ enum Argument {
 }
 
 /// Name, description and argument.
-const COMMANDS: [(&str, &str, Argument); 16] = [
+const COMMANDS: [(&str, &str, Argument); 15] = [
     ("agents", "view subagents", Argument::None),
     ("bg", "view and stop background tasks", Argument::None),
     ("cd", "change the working directory", Argument::Required),
     ("compact", "summarize the conversation to free context", Argument::Optional),
-    ("copy", "copy the last answer", Argument::None),
     ("help", "show keys and commands", Argument::None),
     ("mcp", "show MCP servers", Argument::None),
     ("model", "choose the model", Argument::Optional),
@@ -143,10 +142,6 @@ impl App {
                 }
                 self.agent.request_compaction(argument.into());
             }
-            "copy" => match self.agent.last_answer() {
-                Some(answer) => self.copy(&answer),
-                None => self.notify("There is no answer to copy yet."),
-            },
             "help" => self.open_help(),
             "mcp" => self.open_list(Kind::Servers, "MCP servers", List::new(self.servers(), "No MCP servers are configured.")),
             "model" if argument.is_empty() => self.open_models(),

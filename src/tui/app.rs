@@ -442,7 +442,7 @@ impl App {
         self.warn(format!("{error:#}"));
     }
 
-    pub fn copy(&mut self, text: &str) {
+    fn copy(&mut self, text: &str) {
         match clipboard::copy(text) {
             Ok(sequence) => {
                 let count = plural(text.chars().count(), "character", "characters");

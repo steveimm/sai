@@ -855,7 +855,7 @@ impl Agent {
         !matches!(newest, Some((_, Entry::Compaction { .. })))
     }
 
-    /// The last text of the model, for /copy and for subagents that did not finish.
+    /// The last text of the model, for subagents that did not finish.
     pub fn last_answer(&self) -> Option<String> {
         self.session().visible().into_iter().rev().filter_map(response_text).find(|text| !text.is_empty()).map(String::from)
     }
