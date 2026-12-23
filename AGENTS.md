@@ -15,33 +15,34 @@ This file holds the rules and the reasons behind the structure. Read it before y
 ## Structure
 
 ```text
-src/main.rs          command line, chooses between interface, print mode and update
-src/start.rs         what both modes need to start: shared state, session, model
-src/print.rs         sai -p
-src/update.rs        sai update, runs the embedded install.sh
+src/main.rs            command line, chooses between interface, print mode and update
+src/start.rs           what both modes need to start: shared state, session, model
+src/print.rs           sai -p
+src/update.rs          sai update, runs the embedded install.sh
 
-src/agent.rs         the agent loop, message queue, interruption, events
-src/events.rs        the queue of events from the agents to the interface
-src/calls.rs         approves and runs the tool calls of a response
-src/compact.rs       compaction
-src/permissions.rs   permission modes and the classifier
-src/subagent.rs      runs subagents and delivers their answers
-src/side.rs          answers the side questions of /btw
-src/llm.rs           request body, streaming, retries, error classes
-src/http.rs          HTTP client and event streams, for models, MCP servers and web pages
-src/message.rs       conversation types and their conversion to Chat Completions messages
-src/session.rs       session files
-src/config.rs        config.toml (written by the user) and state.json (written by sai)
-src/prompt.rs        system prompt, AGENTS.md files, skills
-src/docs.rs          puts the guides of docs/ into ~/.sai/docs for the agent
-src/prompts/*.md     texts for the model
+src/config.rs          config.toml (written by the user) and state.json (written by sai)
+src/session.rs         session files
+src/docs.rs            puts the guides of docs/ into ~/.sai/docs for the agent
+src/http.rs            HTTP client and event streams, for models, MCP servers and web pages
+src/diff.rs            compares two texts by line
+src/text.rs            small text helpers, always look here first
 
-src/tools/           one file per tool, or per group of similar tools
-src/exec.rs          runs shell commands in their own session
-src/background.rs    background processes and watchers
-src/mcp.rs           MCP client for stdio and HTTP, with mcp/files.rs for the mcp.json files
-src/diff.rs          compares two texts by line
-src/text.rs          small text helpers, always look here first
+src/agent/mod.rs       the agent loop, message queue, interruption
+src/agent/calls.rs     approves and runs the tool calls of a response
+src/agent/compact.rs   compaction
+src/agent/permissions.rs  permission modes and the classifier
+src/agent/subagent.rs  runs subagents and delivers their answers
+src/agent/side.rs      answers the side questions of /btw
+src/agent/events.rs    the queue of events from the agents to the interface
+src/agent/prompt.rs    system prompt, AGENTS.md files, skills
+src/agent/prompts/*.md texts for the model
+
+src/llm/mod.rs         request body, streaming, retries, error classes
+src/llm/message.rs     conversation types and their conversion to Chat Completions messages
+src/process/exec.rs    runs shell commands in their own session
+src/process/background.rs  background processes and watchers
+src/mcp/mod.rs         MCP client for stdio and HTTP, with files.rs for the mcp.json files
+src/tools/             one file per tool, or per group of similar tools
 
 src/tui/app.rs         state of the interface, event loop, keys, mouse, layout
 src/tui/commands.rs    slash commands and the content of all dialogs
@@ -54,12 +55,13 @@ src/tui/scrollbar.rs   scroll bar of the transcript and the pager
 src/tui/composer.rs    input box, draft.rs has its text and images, complete.rs its popup
 src/tui/history.rs     what the user typed, for later sessions
 src/tui/editor.rs      edits a text in $EDITOR
-src/tui/markdown.rs    markdown, with markdown/stream.rs for unfinished text
+src/tui/markdown/      markdown, with stream.rs for unfinished text
 src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 ```
 
 ### Where code belongs
 
+- `src` has the ways to start sai, the files on disk and helpers that several folders use. Everything else is in the folder of its topic, whose main file is `mod.rs`.
 - A file is named after its one job. Code goes where a reader looks for that job, not where it was first needed.
 - Every tool of the model has its definition, arguments and `run` in `src/tools`. What also works without the tool, such as background processes, is a module of the engine.
 - The engine never uses `crate::tui`. Print mode runs without the interface.

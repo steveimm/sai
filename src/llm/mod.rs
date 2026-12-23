@@ -1,3 +1,5 @@
+pub mod message;
+
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -11,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{Model, ModelConfig, Provider};
 use crate::http::{EventLines, client, describe, error_text, event_bytes, header};
-use crate::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
+use crate::llm::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
 use crate::text::{expand_env, head_str, new_id};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);

@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{MAX_BYTES, MAX_LINES, Output, given, regular_file, tool};
-use crate::message::{MAX_IMAGE_BYTES, Part, image_mime};
+use crate::llm::message::{MAX_IMAGE_BYTES, Part, image_mime};
 use crate::text::resolve;
 
 const MAX_ENTRIES: usize = 500;

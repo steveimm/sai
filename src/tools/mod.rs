@@ -21,7 +21,7 @@ use self::search::Limit;
 use crate::agent::{Agent, Event, Role};
 use crate::config::create_private_dir;
 use crate::diff::DiffLine;
-use crate::message::Part;
+use crate::llm::message::Part;
 use crate::text::{head_str, middle_cut, new_id, plural, tokens};
 
 pub const INTERRUPTED: &str = "The user interrupted this call.";

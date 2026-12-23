@@ -8,13 +8,15 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
+use crate::agent::prompt;
+use crate::agent::subagent::Subagent;
 use crate::agent::{Choice, Event};
-use crate::background::{Status, WatchMode};
 use crate::config::{Config, Mode, State};
+use crate::llm::message::Message;
 use crate::mcp;
-use crate::message::Message;
+use crate::process::background::{Status, WatchMode};
 use crate::session::{self, Entry, Session};
-use crate::subagent::Subagent;
+use crate::start;
 use crate::text::{
     count_tokens, display_path, format_duration, format_interval, format_tokens, head_str, plain, plural, resolve, single_line,
 };
@@ -28,7 +30,6 @@ use crate::tui::panel::SPLIT_WIDTH;
 use crate::tui::theme::{ALT, ANSWER_KEYS, bold, dim, hint, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::tui::usage;
-use crate::{prompt, start};
 
 const PAGER_ROWS: u16 = 24;
 /// Running tasks that are named before a session is left.

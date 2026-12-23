@@ -19,10 +19,11 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::prompt;
+use crate::agent::subagent::{Status, Subagent};
 use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Shared};
-use crate::message::{Part, text_of};
+use crate::llm::message::{Part, text_of};
 use crate::session::{Entry, Session};
-use crate::subagent::{Status, Subagent};
 use crate::text::{count_tokens, display_path, format_duration, format_tokens, new_id, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::clipboard::{self, Pasted};
@@ -38,7 +39,7 @@ use crate::tui::row::{self, truncate};
 use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, accent, bold, dim, hint, hints, warning};
 use crate::tui::transcript::{Transcript, prompt_text};
-use crate::{Open, Options, prompt, start};
+use crate::{Open, Options, start};
 
 const FRAME: Duration = Duration::from_millis(16);
 const ANIMATION: Duration = Duration::from_millis(100);

@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::background::Update;
+use crate::agent::subagent::Status;
 use crate::config::{Model, Replay};
 use crate::diff::DiffLine;
-use crate::subagent::Status;
+use crate::process::background::Update;
 use crate::text::{new_id, tokens};
 
 /// Rough size of an image in tokens, since servers do not report it.

@@ -7,9 +7,9 @@ use ratatui::text::{Line, Span};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use crate::agent::subagent::Status;
 use crate::diff::{DiffLine, counts};
-use crate::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
-use crate::subagent::Status;
+use crate::llm::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
 use crate::text::{count_tokens, format_seconds, head_str, plain, plural, single_line, tokens};
 use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};

@@ -3,13 +3,14 @@ use std::cmp::Reverse;
 use ratatui::text::{Line, Span};
 
 use crate::agent::Agent;
+use crate::agent::prompt;
+use crate::llm::message::{Message, ToolResult, Usage, text_of};
 use crate::mcp::ServerInfo;
-use crate::message::{Message, ToolResult, Usage, text_of};
 use crate::session::{self, Entry, Session};
 use crate::text::{count_tokens, format_tokens, head_str, plural, single_line, tokens};
+use crate::tools;
 use crate::tui::cell::summary;
 use crate::tui::theme::{bold, dim};
-use crate::{prompt, tools};
 
 /// How much of a message or call is enough to recognize it.
 const MAX_NAME: usize = 40;

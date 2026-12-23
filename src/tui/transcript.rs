@@ -6,9 +6,11 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::background::Update;
-use crate::message::{Assistant, Message, NO_RESULT, Part, SHELL, Stop, SubagentResult, ToolResult, ToolStatus, shell_result, text_of};
-use crate::prompt::shorten_skill;
+use crate::agent::prompt::shorten_skill;
+use crate::llm::message::{
+    Assistant, Message, NO_RESULT, Part, SHELL, Stop, SubagentResult, ToolResult, ToolStatus, shell_result, text_of,
+};
+use crate::process::background::Update;
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, format_duration, single_line};
 use crate::tui::cell::{self, Cell, Icon, Tool};

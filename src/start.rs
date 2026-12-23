@@ -4,14 +4,14 @@ use std::sync::{Arc, Mutex, RwLock};
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 
+use crate::agent::events::Events;
+use crate::agent::prompt;
 use crate::agent::{Agent, Choice, Role, Shared};
 use crate::config::{Config, Model, State, sai_dir};
 use crate::docs;
-use crate::events::Events;
 use crate::llm::list_models;
+use crate::llm::message::Message;
 use crate::mcp::Mcp;
-use crate::message::Message;
-use crate::prompt;
 use crate::session::{self, Entry, Session};
 use crate::tools::web::Web;
 use crate::{Open, Options};
