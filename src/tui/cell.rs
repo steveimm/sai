@@ -8,7 +8,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::diff::{DiffLine, counts};
-use crate::message::{SHELL, ToolResult, ToolStatus, text_of};
+use crate::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
 use crate::subagent::Status;
 use crate::text::{count_tokens, format_seconds, head_str, plain, plural, single_line, tokens};
 use crate::tui::diff;
@@ -24,6 +24,8 @@ const THINKING_ROWS: usize = 4;
 const LOGO: [&str; 3] = ["▄█▀▀▀▀ ▄█▀▀█▄ ██", "▀█▄▄▄  ██▄▄██ ██", "▄▄▄▄█▀ ██  ██ ██"];
 /// The logo with its margins.
 const LOGO_WIDTH: usize = 21;
+/// How many columns of a row the lines of a text fill on average, because many are short.
+const FILLED: usize = 50;
 /// Longer lines are cut before wrapping, because one line can hold a whole file.
 const MAX_LINE: usize = 4000;
 
@@ -152,6 +154,20 @@ impl Tool {
             row.prefixed(Span::styled(bar, dim()))
         }));
         rows
+    }
+
+    /// One row for the call, one for its status, and the output between them.
+    fn estimate(&self, width: usize, expanded: bool) -> usize {
+        let Some(result) = &self.result else { return 2 };
+        let length = |part: &Part| match part {
+            Part::Text { text } => text.len(),
+            Part::Image { .. } => 0,
+        };
+        let (rows, limit) = match result.diff.len() {
+            0 => (estimate(result.content.iter().map(length).sum(), width), PREVIEW_ROWS),
+            lines => (lines, DIFF_ROWS),
+        };
+        2 + if expanded { rows } else { rows.min(limit) }
     }
 
     fn header(&self, width: usize, expanded: bool) -> Vec<Row> {
@@ -361,6 +377,11 @@ fn more(indent: &str, what: &str) -> Row {
     Row::decoration(spans).toggling()
 }
 
+/// About how many rows a text of this length needs.
+fn estimate(length: usize, width: usize) -> usize {
+    length.div_ceil(width.clamp(1, FILLED))
+}
+
 fn text_rows(line: &str, width: usize, style: Style) -> Vec<Row> {
     wrap(&Line::styled(head_str(line, MAX_LINE).to_string(), style), width, &[], &[])
 }
@@ -442,6 +463,20 @@ impl Cell {
     /// Whether the cell changes while time passes.
     pub fn is_running(&self) -> bool {
         matches!(self, Self::Tool(tool) if tool.is_running())
+    }
+
+    /// About how many rows the cell has, only from the length of its text.
+    pub fn estimate(&self, width: usize, expanded: bool) -> usize {
+        match self {
+            Self::Prompt(text) => 2 + estimate(text.len(), width),
+            Self::Answer { source, .. } => estimate(source.len(), width),
+            Self::Note(text) | Self::Problem { text, .. } => estimate(text.len(), width),
+            Self::Thinking { text, .. } if expanded => 1 + estimate(text.len(), width),
+            Self::Event { details, .. } if expanded => 1 + estimate(details.len(), width),
+            Self::Thinking { .. } | Self::Event { .. } | Self::Timing(_) => 1,
+            Self::Tool(tool) => tool.estimate(width, expanded),
+            Self::Header(lines) => lines.len(),
+        }
     }
 
     pub fn rows(&mut self, width: usize, expanded: bool) -> Vec<Row> {

@@ -10,7 +10,7 @@ use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{create_private_dir, sai_dir};
-use crate::message::{Message, text_of};
+use crate::message::{Message, Usage, text_of};
 use crate::prompt::as_typed;
 use crate::text::{head_str, new_id, single_line};
 
@@ -57,6 +57,12 @@ pub enum Entry {
     Model {
         model: String,
         level: String,
+    },
+    /// What one request used. Failed requests and those outside the conversation, such as for a summary, count too.
+    Usage {
+        model: String,
+        #[serde(flatten)]
+        usage: Usage,
     },
     /// The user went back. The conversation continues before `entry`.
     Rewind {
@@ -368,15 +374,19 @@ pub fn list(cwd: Option<&Path>) -> Vec<Info> {
     sessions
 }
 
+/// The transcripts of a session's subagents and side chats, oldest first.
+pub fn children(folder: &Path) -> Vec<PathBuf> {
+    let files = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    let mut files: Vec<PathBuf> =
+        files.filter(|path| path.extension().is_some_and(|end| end == "jsonl") && !path.ends_with(FILE)).collect();
+    files.sort_by_key(|path| fs::metadata(path).and_then(|meta| meta.created().or_else(|_| meta.modified())).ok());
+    files
+}
+
 /// The transcripts of a session's subagents, oldest first.
 pub fn subagents(folder: &Path) -> Vec<PathBuf> {
-    let files = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
-    let is_subagent = |path: &PathBuf| {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        name.ends_with(".jsonl") && name != FILE && !name.starts_with(SIDE)
-    };
-    let mut files: Vec<PathBuf> = files.filter(is_subagent).collect();
-    files.sort_by_key(|path| fs::metadata(path).and_then(|meta| meta.created().or_else(|_| meta.modified())).ok());
+    let mut files = children(folder);
+    files.retain(|path| !path.file_name().unwrap_or_default().to_string_lossy().starts_with(SIDE));
     files
 }
 

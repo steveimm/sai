@@ -13,6 +13,8 @@ mod history;
 mod markdown;
 mod panel;
 mod row;
+mod scrollbar;
 mod terminal;
 mod theme;
 mod transcript;
+mod usage;

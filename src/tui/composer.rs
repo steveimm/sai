@@ -184,16 +184,22 @@ impl Composer {
         }
     }
 
+    /// Pasting the same text again replaces its label by the text itself.
     pub fn paste(&mut self, text: &str) {
-        let mut text = clean_paste(text);
-        // Pasted text is a message. Only a typed `!` runs a command.
-        if self.cursor == 0 && text.starts_with('!') {
-            text.insert(0, ' ');
+        let text = clean_paste(text);
+        if let Some(label) = self.draft.label_before(self.cursor, &text) {
+            self.replace(label, Draft::plain(text), Change::Other);
+            return self.refresh_popup();
         }
         if let Some(image) = pasted_image(&text, self.files.cwd()) {
             return self.attach(image);
         }
-        let pasted = self.draft.pasted(text);
+        // Pasted text is a message. Only a typed `!` runs a command.
+        let is_message = self.cursor == 0 && text.starts_with('!');
+        let mut pasted = self.draft.pasted(text);
+        if is_message {
+            pasted.insert(0, Draft::plain(" "));
+        }
         self.insert(pasted, Change::Other);
         self.refresh_popup();
     }
@@ -840,7 +846,7 @@ mod tests {
         let long = "line\r\n".repeat(12);
         let expanded = "line\n".repeat(12);
         let mut composer = typed("see ");
-        composer.paste(&long);
+        composer.paste(&"item\r\n".repeat(12));
         composer.paste(&long);
         assert_eq!(composer.draft.text, "see [Pasted 12 lines][Pasted 12 lines #2]");
         press(&mut composer, "left backspace");
@@ -854,6 +860,23 @@ mod tests {
         composer.paste(&format!("!{long}"));
         composer.paste("!");
         assert_eq!(composer.text(), format!(" !{expanded}!"));
+    }
+
+    #[test]
+    fn pasting_the_same_text_again_shows_it() {
+        let long = format!("!{}", "line\n".repeat(12));
+        let mut composer = Composer::new();
+        composer.paste(&long);
+        composer.paste(&long.replace('\n', "\r"));
+        assert_eq!(composer.draft, Draft::plain(format!(" {long}")));
+        press(&mut composer, "ctrl+_");
+        assert_eq!(composer.draft.text, " [Pasted 12 lines]");
+
+        // Only the label right before the cursor counts.
+        write(&mut composer, " ");
+        composer.paste(&long);
+        assert_eq!(composer.draft.text, " [Pasted 12 lines] [Pasted 12 lines #2]");
+        assert_eq!(composer.text(), format!(" {long} {long}"));
     }
 
     #[test]
