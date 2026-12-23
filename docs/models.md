@@ -1,10 +1,29 @@
 # Models
 
-How to add a server or a model, and how effort levels and request options work.
+How to add a model and its server, and how effort levels and request options work.
 
 sai works with every server that has an OpenAI-compatible Chat Completions endpoint.
 
-## Add a server
+## Add a model
+
+`/provider openai-chat-completions` opens a form and saves what you enter at the end of `config.toml`.
+sai continues with the new model.
+
+| Field | Meaning |
+| --- | --- |
+| Address | Address of the server, such as `localhost:8000`. |
+| API key | The key itself, or `${NAME}` for an environment variable. Left empty, the one in `config.toml` for the same server is used. |
+| Model ID | sai asks the server for its models when you come to this field. |
+| Name | What sai shows instead of the ID. |
+| Effort | The levels that the model supports. |
+| Template kwargs | `chat_template_kwargs` as JSON, such as `{"enable_thinking": "$thinking"}` to turn reasoning off and on with the effort. |
+| Context window | In tokens. Left empty, it is what the server says. |
+| Images | Whether the model can read images. |
+
+The level `off` is sent as `none`, unless the template kwargs have `$thinking`.
+To change or remove a model, edit the file.
+
+## Add a server to config.toml
 
 ```toml
 [providers.local]
@@ -44,6 +63,7 @@ extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_
 | Option | Meaning |
 | --- | --- |
 | `id` | Name of the model, exactly as `<base_url>/models` lists it. The only required option. |
+| `name` | What sai shows instead of the ID. |
 | `context_window` | Size in tokens. Compaction depends on it. |
 | `max_tokens` | Limit for one response. Left out, the server decides. |
 | `images` | Whether the model accepts images. `false` by default. |
@@ -108,6 +128,6 @@ Use `reasoning = "never"` for a server that rejects the reasoning field.
 ## Which model is used
 
 The first of these that is available: `-m`, the last model of a continued session, the last choice with `/model`, `model` in the config, the first model of the list.
-`-m` takes `provider/model`, or only the ID when one provider has it.
+`-m` takes `provider/model`, or only the ID or the name when one model has it.
 It counts for one run and does not change the last choice.
 When the wanted model is missing, sai says which one it uses instead, and `sai -p -m` stops with an error.

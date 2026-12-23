@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -213,6 +213,9 @@ impl App {
 
     /// Opens the side chat and asks, or lets the user type when there is no question.
     pub fn ask_aside(&mut self, question: Prompt) -> Result<()> {
+        if !self.has_provider() {
+            bail!("Add a provider first, with /provider.");
+        }
         self.check_images(&question)?;
         if self.panel.side.is_none() {
             let agent = self.agent.side_chat();

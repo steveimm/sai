@@ -20,7 +20,8 @@ src/start.rs           what both modes need to start: shared state, session, mod
 src/print.rs           sai -p
 src/update.rs          sai update, runs the embedded install.sh
 
-src/config.rs          config.toml (written by the user) and state.json (written by sai)
+src/config.rs          config.toml (written by the user and /provider) and state.json (written by sai)
+src/setup.rs           what /provider does: finds the server and adds the model to config.toml
 src/session.rs         session files
 src/docs.rs            puts the guides of docs/ into ~/.sai/docs and the skills of skills/ into ~/.sai/skills
 src/http.rs            HTTP client and event streams, for models, MCP servers and web pages
@@ -53,6 +54,8 @@ src/tui/transcript.rs  list of cells with scrolling, selection and the live resp
 src/tui/cell.rs        how each kind of cell looks
 src/tui/panel.rs       the column on the right with the side chat or the pinned message
 src/tui/dialog.rs      dialog frame, list, pager, approval question
+src/tui/form.rs        fields to fill in
+src/tui/provider.rs    the form of /provider
 src/tui/scrollbar.rs   scroll bar of the transcript and the pager
 src/tui/composer.rs    input box, draft.rs has its text and images, complete.rs its popup
 src/tui/history.rs     what the user typed, for later sessions
@@ -238,6 +241,9 @@ These were considered and decided. Ask before you change one.
 - The skills that come with sai are in `~/.sai/skills` with those of the user, and not in a folder of their own.
   `state.json` has a hash of what sai wrote, so an update never overwrites what the user has changed.
 - Search uses the library crates of ripgrep, so there is no separate program to ship or to download.
+- `/provider` only adds text to the end of `config.toml`, so the rest stays as the user wrote it, with its comments.
+  It does not edit or remove models, and has no list of known services, because such a list goes out of date.
+- sai opens without a provider and names `/provider`. Print mode stops with an error.
 - MCP servers are set up only in `mcp.json`, in the format of other programs. A folder with one starts its servers without a question.
 - No `rmcp`: the client that sai needs is one file, and the crate would add many dependencies.
 - Alternate screen instead of terminal scrollback: only an application-owned transcript can fold cells, pin messages and redraw on resize.

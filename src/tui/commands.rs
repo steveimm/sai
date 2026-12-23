@@ -27,6 +27,7 @@ use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, title};
 use crate::tui::draft::{Image, Prompt};
 use crate::tui::history;
 use crate::tui::panel::SPLIT_WIDTH;
+use crate::tui::provider::Setup;
 use crate::tui::theme::{ALT, ANSWER_KEYS, accent, bold, dim, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::tui::tree::Tree;
@@ -62,7 +63,7 @@ impl Argument {
 }
 
 /// Name, description and argument.
-const COMMANDS: [(&str, &str, Argument); 20] = [
+const COMMANDS: [(&str, &str, Argument); 21] = [
     ("agents", "view subagents", Argument::None),
     ("bg", "view and stop background tasks", Argument::None),
     ("btw", "ask a side question, also while the agent works", Argument::Optional("[question]")),
@@ -75,6 +76,7 @@ const COMMANDS: [(&str, &str, Argument); 20] = [
     ("new", "start a new session", Argument::None),
     ("permissions", "choose which tool calls need approval", Argument::Optional("[mode]")),
     ("pin", "keep a message in view", Argument::None),
+    ("provider", "add a model and its server", Argument::Optional("[openai-chat-completions]")),
     ("quit", "quit sai", Argument::None),
     ("recap", "show a short summary of the session", Argument::None),
     ("reload", "load the configuration again", Argument::None),
@@ -106,6 +108,7 @@ pub enum Dialog {
         lines: Vec<Line<'static>>,
         then: Next,
     },
+    Setup(Box<Setup>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -117,6 +120,7 @@ pub enum Kind {
     Models,
     Permissions,
     Pins,
+    Providers,
     Servers,
     Sessions { all: bool },
     Skills,
@@ -184,6 +188,7 @@ impl App {
             "permissions" if argument.is_empty() => self.open_permissions(),
             "permissions" => return Some(Mode::named(argument).map(|mode| self.set_mode(mode))),
             "pin" => self.open_pins(),
+            "provider" => return Some(self.add_provider(argument)),
             "quit" => return Some(self.leave(Next::Quit)),
             "recap" => self.summarize(Summary::Recap, "The recap comes when the agent is done."),
             "reload" => return Some(self.reload()),
@@ -211,7 +216,7 @@ impl App {
         self.agent.request_summary(summary);
     }
 
-    fn open_list(&mut self, kind: Kind, title: &'static str, list: List) {
+    pub fn open_list(&mut self, kind: Kind, title: &'static str, list: List) {
         self.dialog = Some(Dialog::List { kind, title, list });
     }
 
@@ -246,12 +251,16 @@ impl App {
             let name = model.name();
             let assumed = if model.config.context_window.is_none() { " assumed" } else { "" };
             let window = format!("{} context{assumed}", format_tokens(model.config.window()));
-            Item::new(&name, &name, window).current(name == current)
+            let item = match &model.config.name {
+                Some(label) => Item::new(&name, label, format!("{name} · {window}")),
+                None => Item::new(&name, &name, window),
+            };
+            item.current(name == current)
         };
         models.iter().map(item).collect()
     }
 
-    fn set_model(&mut self, name: &str) -> Result<()> {
+    pub fn set_model(&mut self, name: &str) -> Result<()> {
         let model = self.shared.find_model(name).with_context(|| self.shared.unknown_model(name))?;
         let name = model.name();
         let level = start::default_level(&self.shared, &self.shared.state.read().unwrap(), &model);
@@ -377,7 +386,7 @@ impl App {
         self.leave(Next::Open(session.path))
     }
 
-    fn check_idle(&self) -> Result<()> {
+    pub fn check_idle(&self) -> Result<()> {
         if self.agent.is_running() || !self.agent.queue().messages.is_empty() {
             bail!("The agent is working. Press esc to interrupt it first.");
         }
@@ -438,7 +447,7 @@ impl App {
     /// Reads all files that configure sai again. An error in the config changes nothing.
     fn reload(&mut self) -> Result<()> {
         self.check_unused()?;
-        self.use_config(start::load_config()?);
+        self.use_config(Config::load()?);
         self.agent.enter(&self.agent.cwd());
         self.enter_folder(true);
         self.notify("Reloaded the config, skills and MCP servers.");
@@ -837,6 +846,9 @@ impl App {
 
     pub fn dialog_key(&mut self, key: KeyEvent) {
         let Some(mut dialog) = self.dialog.take() else { return };
+        if let Dialog::Setup(setup) = dialog {
+            return self.setup_key(setup, key);
+        }
         let is_x = key.code == KeyCode::Char('x') && key.modifiers.is_empty();
         match &mut dialog {
             Dialog::List { kind, list, .. } => match key.code {
@@ -847,9 +859,7 @@ impl App {
                     return;
                 }
                 KeyCode::Enter => {
-                    // The keys in the help are only to read.
-                    let item = list.selected().filter(|item| *kind != Kind::Help || is_command(item));
-                    let Some(item) = item.cloned() else { return self.dialog = Some(dialog) };
+                    let Some(item) = list.selected().cloned() else { return self.dialog = Some(dialog) };
                     self.choose(*kind, item).unwrap_or_else(|error| self.report(&error));
                     if let Some(Dialog::Text { list, .. }) = &mut self.dialog {
                         *list = Some(Box::new(dialog));
@@ -898,6 +908,7 @@ impl App {
                 KeyCode::Esc => return,
                 _ => {}
             },
+            Dialog::Setup(_) => {}
         }
         self.dialog = Some(dialog);
     }
@@ -912,7 +923,12 @@ impl App {
                 self.open_permissions();
             }
             Kind::Effort => self.set_level(&item.id)?,
-            Kind::Help => self.type_command(&item.id[1..]),
+            // A command means the same in the side chat, where the help can be opened too.
+            Kind::Help if is_command(&item) => self.typing().paste(&format!("{} ", item.id)),
+            Kind::Help => {
+                let pager = Pager::new(text_lines(&item.detail));
+                self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, task: None });
+            }
             Kind::Permissions if item.id == "classifier" => self.open_classifier(),
             Kind::Permissions => drop(self.command("permissions", &item.id, &[])),
             Kind::Pins => {
@@ -920,8 +936,11 @@ impl App {
                     self.pin(index);
                 }
             }
+            Kind::Providers => self.add_provider(&item.id)?,
             Kind::Skills if item.icon.is_none() => {
-                self.type_command(&format!("{SKILL_COMMAND}{}", item.id));
+                self.focus = Focus::Input;
+                // In front of a draft, which becomes the request.
+                self.composer.prepend(Prompt { text: format!("/{SKILL_COMMAND}{} ", item.id), images: Vec::new() });
             }
             Kind::Skills => {
                 let pager = Pager::new(text_lines(&item.detail));
@@ -939,12 +958,6 @@ impl App {
             Kind::Tree => self.continue_from(item.id.parse()?)?,
         }
         Ok(())
-    }
-
-    /// Puts a command into the input box, where its argument can follow.
-    fn type_command(&mut self, name: &str) {
-        self.focus = Focus::Input;
-        self.composer.paste(&format!("/{name} "));
     }
 
     /// `x` on an item of a list.
@@ -972,7 +985,8 @@ impl App {
                 Kind::Tasks => list.set_items(self.tasks()),
                 // Updated with every new entry, because all messages of the session are in it.
                 Kind::Pins => {}
-                Kind::Classifier | Kind::Effort | Kind::Help | Kind::Permissions | Kind::Sessions { .. } | Kind::Skills | Kind::Tree => {}
+                Kind::Classifier | Kind::Effort | Kind::Help | Kind::Permissions | Kind::Providers => {}
+                Kind::Sessions { .. } | Kind::Skills | Kind::Tree => {}
             },
             Dialog::Text { pager, task: Some(task), .. } => {
                 // The details stay when the task is gone.
@@ -980,7 +994,7 @@ impl App {
                     pager.set_lines(lines);
                 }
             }
-            Dialog::Text { .. } | Dialog::Confirm { .. } => {}
+            Dialog::Text { .. } | Dialog::Confirm { .. } | Dialog::Setup(_) => {}
         }
         self.dialog = Some(dialog);
     }
@@ -993,6 +1007,7 @@ impl App {
                 u16::try_from(rows).unwrap_or(u16::MAX).min(PAGER_ROWS) + frame_rows(1)
             }
             Some(Dialog::Confirm { lines, .. }) => lines.len() as u16 + frame_rows(1),
+            Some(Dialog::Setup(setup)) => setup.height(width),
             None => 0,
         }
     }
@@ -1014,7 +1029,7 @@ impl App {
                 }
                 match kind {
                     _ if id.is_none() => {}
-                    Kind::Help if !selected.is_some_and(is_command) => {}
+                    Kind::Help if !selected.is_some_and(is_command) => keys.push(("enter", "details")),
                     Kind::Skills if is_failed => keys.push(("enter", "details")),
                     Kind::Skills | Kind::Help => keys.push(("enter", "use")),
                     Kind::Pins if id == pinned.as_deref() => keys.push(("x", "unpin")),
@@ -1057,6 +1072,7 @@ impl App {
             Dialog::Confirm { title: name, lines, .. } => {
                 draw_frame(frame, area, title(name), vec![lines.clone()], hints([("enter", "continue"), ("esc", "cancel")]));
             }
+            Dialog::Setup(setup) => setup.draw(frame, area),
         }
     }
 }
