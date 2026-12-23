@@ -166,6 +166,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 ### Interface
 
 - Full screen only. All drawing goes through `Terminal::draw`, which makes one synchronized frame.
+- Terminals disagree about the width of symbols with several characters, such as emoji and letters with vowel signs.
+  So a row with one is cleared and printed as a whole when it changes, see `take_uncertain_rows`.
 - Finished calls fold into one line once something else follows them, see `Transcript::fold`. Changes of files and rejected calls stay in view.
 - What the user opened or closed stays like that until ctrl+o. A block that takes the place of another one keeps its state,
   see `Transcript::finish_response`.

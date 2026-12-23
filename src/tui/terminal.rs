@@ -11,12 +11,14 @@ use crossterm::event::{
 };
 use crossterm::style::{Colored, Print};
 use crossterm::terminal::{
-    BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    BeginSynchronizedUpdate, Clear, ClearType, DisableLineWrap, EnableLineWrap, EndSynchronizedUpdate, EnterAlternateScreen,
+    LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use crossterm::{cursor, execute, queue};
 use ratatui::Frame;
-use ratatui::backend::CrosstermBackend;
-use ratatui::buffer::{Buffer, CellDiffOption, CellWidth};
+use ratatui::backend::{Backend, CrosstermBackend};
+use ratatui::buffer::{Buffer, Cell, CellDiffOption};
+use ratatui::layout::Rect;
 use ratatui::style::Color;
 
 use crate::text::skip_escape;
@@ -43,6 +45,8 @@ fn blank() -> io::Result<Inner> {
 pub struct Terminal {
     /// Not dropped at the end, because ratatui then shows the cursor and panics when the terminal is gone.
     inner: ManuallyDrop<Inner>,
+    /// The last frame.
+    shown: Buffer,
     title: String,
 }
 
@@ -53,6 +57,8 @@ fn enter() -> io::Result<()> {
         io::stdout(),
         Print(SAVE_TITLE),
         EnterAlternateScreen,
+        // A row that the terminal draws wider than expected must not go on in the next one.
+        DisableLineWrap,
         EnableBracketedPaste,
         EnableFocusChange,
         EnableMouseCapture,
@@ -74,6 +80,7 @@ pub fn restore() {
         EndSynchronizedUpdate,
         cursor::SetCursorStyle::DefaultUserShape,
         cursor::Show,
+        EnableLineWrap,
         LeaveAlternateScreen,
         Print(RESTORE_TITLE)
     );
@@ -109,7 +116,7 @@ impl Terminal {
         let input = ask_for_color();
         Theme::new(parse_color(&input), truecolor).install();
         enter()?;
-        Ok((Self { inner: ManuallyDrop::new(blank()?), title: String::new() }, typed_keys(&input)))
+        Ok((Self { inner: ManuallyDrop::new(blank()?), shown: Buffer::default(), title: String::new() }, typed_keys(&input)))
     }
 
     /// Draws one frame. The terminal shows it at once, so no half-drawn state is visible.
@@ -119,15 +126,27 @@ impl Terminal {
             return Ok(());
         }
         queue!(self.inner.backend_mut(), BeginSynchronizedUpdate)?;
+        let mut rows = Vec::new();
         self.inner.draw(|frame| {
             render(frame);
-            mark_covered_cells(frame.buffer_mut());
             if Colored::ansi_color_disabled_memoized() {
                 remove_colors(frame.buffer_mut());
             }
+            rows = take_uncertain_rows(&mut self.shown, frame.buffer_mut());
         })?;
-        queue!(self.inner.backend_mut(), EndSynchronizedUpdate)?;
-        io::Write::flush(self.inner.backend_mut())
+
+        let backend = self.inner.backend_mut();
+        for row in &rows {
+            let mut blank = row.clone();
+            blank.content.iter_mut().for_each(|cell| _ = cell.set_symbol(" "));
+            queue!(backend, cursor::SavePosition, cursor::MoveTo(0, row.area.y), Clear(ClearType::CurrentLine))?;
+            // The background comes first, or a blank would cover the end of a word that is wider than expected.
+            backend.draw(Buffer::empty(row.area).diff_iter(&blank))?;
+            backend.draw(blank.diff_iter(row))?;
+            queue!(backend, cursor::RestorePosition)?;
+        }
+        queue!(backend, EndSynchronizedUpdate)?;
+        io::Write::flush(backend)
     }
 
     /// Gives the terminal to another program and takes it back afterwards.
@@ -136,6 +155,7 @@ impl Terminal {
         let result = work();
         enter()?;
         *self.inner = blank()?;
+        self.shown = Buffer::default();
         self.show_title()?;
         Ok(result)
     }
@@ -167,20 +187,31 @@ impl Drop for Terminal {
     }
 }
 
-/// Marks the cells that a wide symbol covers, so that ratatui clears them once the symbol is gone.
-/// Otherwise vowel signs stay on the screen in terminals that keep them in a cell of their own, such as tmux.
-fn mark_covered_cells(buffer: &mut Buffer) {
-    for row in buffer.content.chunks_mut(usize::from(buffer.area.width).max(1)) {
-        for x in 0..row.len() {
-            let width = usize::from(row[x].cell_width());
-            // Some terminals draw a symbol with U+FE0F in one cell, so ratatui prints the next one too.
-            if width > 1 && !row[x].symbol().contains('\u{fe0f}') {
-                for cell in row.iter_mut().skip(x + 1).take(width - 1) {
-                    cell.set_diff_option(CellDiffOption::Skip);
-                }
-            }
+/// Takes the changed rows with symbols of several characters, such as emoji and letters with vowel signs, out of the frame.
+/// Terminals disagree about their width, so ratatui cannot know what is left of them. Such a row is cleared and printed as a whole.
+fn take_uncertain_rows(before: &mut Buffer, now: &mut Buffer) -> Vec<Buffer> {
+    let area = now.area;
+    // ratatui has cleared the screen.
+    if before.area != area {
+        *before = Buffer::empty(area);
+    }
+    let before = std::mem::replace(before, now.clone());
+    let is_uncertain = |cell: &Cell| cell.symbol().chars().nth(1).is_some();
+
+    let width = usize::from(area.width).max(1);
+    let mut rows = Vec::new();
+    for (y, (before, now)) in (area.y..).zip(before.content.chunks(width).zip(now.content.chunks_mut(width))) {
+        if !before.iter().chain(&*now).any(is_uncertain) {
+            continue;
+        }
+        if before != now {
+            rows.push(Buffer { area: Rect { y, height: 1, ..area }, content: now.to_vec() });
+        }
+        for cell in now {
+            cell.set_diff_option(CellDiffOption::Skip);
         }
     }
+    rows
 }
 
 /// With NO_COLOR, crossterm writes a change of color as a reset, which would also end bold, dim and reversed text.
@@ -271,19 +302,21 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_symbol_is_cleared_with_all_its_cells() {
-        let frame = |text| {
-            let mut buffer = Buffer::with_lines([text]);
-            mark_covered_cells(&mut buffer);
-            buffer
+    fn a_row_is_printed_as_a_whole_when_the_width_of_a_symbol_is_uncertain() {
+        let mut shown = Buffer::default();
+        let mut draw = |lines: [&str; 2]| {
+            let mut now = Buffer::empty(Rect::new(0, 0, 9, 2));
+            lines.iter().zip(0..).for_each(|(line, y)| now.set_string(0, y, line, Color::Reset));
+            let rows = take_uncertain_rows(&mut shown, &mut now);
+            // ratatui must print these rows neither now nor in part.
+            assert!(rows.iter().all(|row| Buffer::empty(now.area).diff_iter(&now).all(|(_, y, _)| y != row.area.y)));
+            let text = |row: &Buffer| row.content.iter().map(Cell::symbol).collect::<String>().trim_end().to_string();
+            rows.iter().map(|row| (row.area.y, text(row))).collect::<Vec<_>>()
         };
-        let printed = |before: &Buffer, after: &Buffer| {
-            before.diff(after).iter().map(|(x, _, cell)| (*x, cell.symbol().to_string())).collect::<Vec<_>>()
-        };
-        let letter = frame("हि a");
-        assert_eq!(printed(&letter, &letter), []);
-        assert_eq!(printed(&letter, &frame("   a")), [(0, " ".into()), (1, " ".into())]);
-        assert_eq!(printed(&frame("   a"), &letter), [(0, "हि".into())]);
-        assert_eq!(printed(&frame("a a"), &frame("⌨️ ")), [(0, "⌨️".into()), (2, " ".into())]);
+        assert_eq!(draw(["நான் ab", "한한한"]), [(0, "நான் ab".into())]);
+        assert_eq!(draw(["நான் ab", "한 한"]), []);
+        assert_eq!(draw(["நான் ac", "⚠️ 한"]), [(0, "நான் ac".into()), (1, "⚠️  한".into())]);
+        assert_eq!(draw(["     ac", "⚠️ 한"]), [(0, "     ac".into())]);
+        assert_eq!(draw(["     ad", "⚠️ 한"]), []);
     }
 }
