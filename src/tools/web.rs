@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use super::{INTERRUPTED, Output, lenient, parse, tool};
 use crate::http::describe;
 use crate::mcp::Connection;
-use crate::text::{head_str, plain, single_line};
+use crate::text::{clean, head_str, single_line};
 
 const EXA_URL: &str = "https://mcp.exa.ai/mcp?tools=web_search_advanced_exa";
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -229,7 +229,7 @@ fn format_results(results: &[Value], count: usize) -> String {
         let title = single_line(item["title"].as_str().unwrap_or(url));
         let date = item["publishedDate"].as_str().map(|date| format!("\nPublished: {}", head_str(date, 10))).unwrap_or_default();
         let number = rows.len() + 1;
-        rows.push(format!("{number}. {}\n{url}{date}\n{}", head_str(&title, 300), head_str(plain(snippet).trim(), 2400)));
+        rows.push(format!("{number}. {}\n{url}{date}\n{}", head_str(&title, 300), head_str(clean(snippet).trim(), 2400)));
         if rows.len() == count {
             break;
         }
@@ -372,7 +372,7 @@ async fn download(mut url: Url) -> Result<Page> {
         // Converting a large page takes a while, so it runs outside the async threads.
         return tokio::task::spawn_blocking(move || {
             let (title, text) = if kind.contains("html") { to_markdown(&text, &url)? } else { (None, text) };
-            let text = plain(&text).trim().to_string();
+            let text = clean(&text).trim().to_string();
             if text.is_empty() {
                 bail!("The page has no readable text. It may need JavaScript.");
             }

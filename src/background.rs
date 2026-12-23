@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::exec::{self, Outcome};
 use crate::session::create_private_dir;
-use crate::text::{head_str, plain, tail_str};
+use crate::text::{clean, head_str, tail_str};
 
 const MAX_LOG_BYTES: usize = 50 * 1024 * 1024;
 /// Large enough for the bash tool's own output limit.
@@ -143,7 +143,7 @@ impl Log {
 
     /// The last output without escape sequences and progress bar redraws, and whether anything was cut.
     fn tail(&self, limit: usize) -> (String, bool) {
-        let text = plain(&String::from_utf8_lossy(&self.tail));
+        let text = clean(&String::from_utf8_lossy(&self.tail));
         let tail = tail_str(&text, limit);
         let cut = self.tail.len() < self.received || tail.len() < text.len();
         (tail.to_string(), cut)
@@ -654,7 +654,7 @@ impl Background {
         state.last_check = Some(Local::now());
         state.exit_code = checked.as_ref().ok().copied();
         state.error = checked.as_ref().err().map(ToString::to_string);
-        state.output = tail_str(&plain(&String::from_utf8_lossy(&output)), READ_BYTES).to_string();
+        state.output = tail_str(&clean(&String::from_utf8_lossy(&output)), READ_BYTES).to_string();
         checked.map(|code| (code, output))
     }
 

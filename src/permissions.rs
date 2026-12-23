@@ -164,8 +164,8 @@ async fn ask_model(agent: &Agent, model: &Arc<Model>, question: &str, cancel: &C
     let supported = !agent.shared.without_schema.lock().unwrap().contains(&name);
     let mut request = Request {
         model,
-        // Low thinking keeps the check quick.
-        level: model.config.thinking.nearest("low").unwrap_or("off"),
+        // Little or no thinking keeps the check quick.
+        level: model.config.thinking.nearest("minimal").unwrap_or("off"),
         messages: vec![json!({ "role": "system", "content": CLASSIFIER }), json!({ "role": "user", "content": question })],
         tools: &[],
         response_format: supported.then_some(format),

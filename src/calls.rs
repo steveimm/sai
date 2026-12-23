@@ -50,7 +50,9 @@ impl Agent {
             );
         }
         if !tools::exists(self, &call.name) {
-            return refuse(format!("There is no tool named {}.", call.name));
+            let tools = tools::definitions(self);
+            let names: Vec<&str> = tools.iter().map(tools::name_of).collect();
+            return refuse(format!("There is no tool named {}. The tools are: {}.", call.name, names.join(", ")));
         }
         match call.parsed() {
             Ok(arguments) => Plan::Run(arguments, None),

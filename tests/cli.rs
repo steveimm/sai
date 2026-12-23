@@ -175,7 +175,10 @@ fn a_tool_run_replays_reasoning_and_keeps_the_prefix() {
         run[3..].iter().map(|message| (message["tool_call_id"].as_str().unwrap(), message["content"].as_str().unwrap())).collect();
     let ids: Vec<&str> = run[2]["tool_calls"].as_array().unwrap().iter().map(|call| call["id"].as_str().unwrap()).collect();
     assert_eq!(results.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ids);
-    assert_eq!(results[2].1, "There is no tool named nope.");
+    assert_eq!(
+        results[2].1,
+        "There is no tool named nope. The tools are: read, grep, find, bash, edit, write, web_search, web_fetch, subagent."
+    );
     assert!(results[3].1.starts_with("The arguments are not valid JSON"));
     assert!(results[4].1.contains("one") && results[4].1.ends_with("Exit code: 3"));
 
@@ -420,5 +423,5 @@ fn searches_skip_ignored_files_and_pipes() {
 
     let requests = sandbox.requests();
     let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
-    assert_eq!(results, [".gitignore\na.js\npipe", "a.js:1:word", "b.js"]);
+    assert_eq!(results, [".gitignore\na.js\npipe", "a.js:1:word", "modules/b.js"]);
 }

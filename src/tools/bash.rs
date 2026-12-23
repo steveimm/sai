@@ -20,8 +20,9 @@ struct Args {
 pub fn definition() -> Value {
     tool(
         "bash",
-        "Run a bash command in the working directory. Returns stdout and stderr together, cut to the last 2000 lines or 50 KB. \
-         It has no terminal input. The user can move a running command to the background, in which case its result arrives later by itself.",
+        "Run a bash command in the working directory and wait for it to end. Every call starts a new shell, so cd and variables do not carry over. \
+         Returns stdout and stderr together, cut to the last 2000 lines or 50 KB. It has no terminal input. \
+         Processes left running with & are stopped when it ends. Set a timeout for a command that may not end. The user can move a running command to the background, in which case its result arrives later by itself.",
         json!({
             "command": { "type": "string", "description": "Command to run." },
             "timeout": { "type": "integer", "description": "Timeout in seconds. No limit by default." },

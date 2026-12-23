@@ -14,8 +14,9 @@ use crate::text::{display_path, single_line};
 const SYSTEM: &str = include_str!("prompts/system.md");
 /// Condensed from the general and coding skills of no-slop-101.
 const STYLE: &str = include_str!("prompts/style.md");
-const SUBAGENT: &str = "You are a subagent. Your messages are written by the main agent, not by the user. \
-    Only your last message is returned to it, so that message must contain all findings and name the files you changed.";
+const SUBAGENT: &str = "You are a subagent. Your task was written by the main agent, not by the user. \
+    Nobody can answer questions, so decide yourself and say what you assumed. \
+    Only your last message is returned, so it must contain all findings and name the files you changed.";
 /// Files with instructions for agents, in order of preference within one folder.
 const CONTEXT_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 const SKILL_DEPTH: usize = 4;
@@ -32,10 +33,6 @@ pub struct Skill {
 /// Built once per session and directory, because any change makes the server process the whole prompt again.
 pub fn system(config: &Config, cwd: &Path, subagent: bool) -> String {
     let mut sections = vec![SYSTEM.trim().to_string(), STYLE.trim().to_string()];
-    if subagent {
-        sections.push(SUBAGENT.into());
-    }
-
     let files = context_files(cwd);
     if !files.is_empty() {
         let file = |(path, text): &(PathBuf, String)| format!("<file path={:?}>\n{}\n</file>", path.display().to_string(), text.trim());
@@ -51,6 +48,10 @@ pub fn system(config: &Config, cwd: &Path, subagent: bool) -> String {
     }
     let date = chrono::Local::now().format("%Y-%m-%d");
     sections.push(format!("# Environment\nWorking directory: {}\nPlatform: {}\nDate: {date}", cwd.display(), std::env::consts::OS));
+    // At the end, so that the server can reuse what it has processed for the main agent.
+    if subagent {
+        sections.push(SUBAGENT.into());
+    }
     sections.join("\n\n")
 }
 
