@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::llm::message::Usage;
 use crate::text::{env_var, expand_env, home, resolve};
 
 pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -100,6 +101,24 @@ impl Provider {
     }
 }
 
+/// What a model costs, in dollars per million tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Price {
+    pub input: f64,
+    pub output: f64,
+    pub cached_input: f64,
+    pub cache_write: f64,
+}
+
+impl Price {
+    pub fn of(&self, usage: &Usage) -> f64 {
+        let new = usage.input.saturating_sub(usage.cached + usage.written);
+        let parts = [(new, self.input), (usage.output, self.output), (usage.cached, self.cached_input), (usage.written, self.cache_write)];
+        parts.iter().map(|(tokens, price)| *tokens as f64 * price).sum::<f64>() / 1_000_000.0
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelConfig {
@@ -115,6 +134,8 @@ pub struct ModelConfig {
     /// Whether past reasoning is sent back to the server.
     #[serde(default)]
     pub reasoning: Replay,
+    #[serde(default)]
+    pub price: Price,
     /// Merged into the request body. `$thinking` becomes true or false, `$effort` the value of the current level.
     #[serde(default)]
     pub extra_body: serde_json::Map<String, Value>,
@@ -131,6 +152,7 @@ impl ModelConfig {
             images: false,
             effort: Effort::default(),
             reasoning: Replay::default(),
+            price: Price::default(),
             extra_body: serde_json::Map::new(),
         }
     }
@@ -273,6 +295,10 @@ impl Config {
                 if let Some(level) = bad {
                     bail!("Unknown effort level `{level}` for {name}/{}. Use one of {}.", model.id, LEVELS.join(", "));
                 }
+                let Price { input, output, cached_input, cache_write } = model.price;
+                if [input, output, cached_input, cache_write].iter().any(|price| !price.is_finite() || *price < 0.0) {
+                    bail!("The prices of {name}/{} must be 0 or more.", model.id);
+                }
             }
         }
         if let Some(level) = self.effort.as_deref().filter(|level| !known(level)) {
@@ -408,6 +434,21 @@ mod tests {
     fn a_server_address_needs_its_scheme() {
         let config: Config = toml::from_str("[providers.local]\nbase_url = \"localhost:8000/v1\"").unwrap();
         assert_eq!(config.validate().unwrap_err().to_string(), "The base_url of local must start with http:// or https://.");
+    }
+
+    #[test]
+    fn a_price_counts_each_token_once() {
+        let config = |price: &str| {
+            Config::parse(&format!("[providers.a]\nbase_url = \"http://a\"\nmodels = [{{ id = \"m\", price = {{ {price} }} }}]"))
+        };
+        let price = |text: &str| config(text).unwrap().providers["a"].models[0].price;
+        // 100 new tokens, 1000 from the cache, 10 written to it.
+        let usage = Usage { input: 1110, output: 50, cached: 1000, written: 10, cost: 0.0 };
+        let all = price("input = 3, output = 15, cached_input = 0.3, cache_write = 3.75");
+        assert_eq!(format!("{:.7}", all.of(&usage)), "0.0013875");
+        // What has no price costs nothing.
+        assert_eq!(format!("{:.7}", price("input = 3").of(&usage)), "0.0003000");
+        assert_eq!(config("output = -1").unwrap_err().root_cause().to_string(), "The prices of a/m must be 0 or more.");
     }
 
     #[test]

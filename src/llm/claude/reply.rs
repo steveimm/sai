@@ -21,6 +21,8 @@ pub struct Reply {
     pub before_calls: String,
     /// How many earlier thoughts the server did not accept.
     pub dropped: usize,
+    /// Of all messages. Claude Code goes on by itself after one that was too long.
+    pub total: Usage,
     /// sai's names of the tools by those of Claude Code.
     names: HashMap<String, String>,
     /// The call that each block of the current message belongs to.
@@ -30,8 +32,6 @@ pub struct Reply {
     /// Lengths of the text, the reasoning and the calls that Claude Code keeps. It asks for everything else again.
     kept: (usize, usize, usize),
     usage: Usage,
-    /// Of all messages. Claude Code goes on by itself after one that was too long.
-    total: Usage,
     stop: String,
     /// Whether the message goes on in the middle of the one before.
     goes_on: bool,
@@ -74,9 +74,7 @@ impl Reply {
                 // Without a reason, the connection broke.
                 if !self.stop.is_empty() {
                     self.message.usage = Some(self.usage);
-                    self.total.input += self.usage.input;
-                    self.total.cached += self.usage.cached;
-                    self.total.output += self.usage.output;
+                    self.total += self.usage;
                     on(Delta::Usage(self.total));
                 }
                 // Claude Code makes the calls that are complete, also when something has ended the message after them.
@@ -223,7 +221,8 @@ impl Reply {
         let tokens = |key: &str| usage[key].as_u64();
         if let Some(new) = tokens("input_tokens") {
             self.usage.cached = tokens("cache_read_input_tokens").unwrap_or(0);
-            self.usage.input = new + tokens("cache_creation_input_tokens").unwrap_or(0) + self.usage.cached;
+            self.usage.written = tokens("cache_creation_input_tokens").unwrap_or(0);
+            self.usage.input = new + self.usage.written + self.usage.cached;
         }
         self.usage.output = tokens("output_tokens").unwrap_or(self.usage.output);
     }

@@ -131,6 +131,10 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
             Some(post) => stream(&request, post, cancel, &mut forward).await,
             None => claude::stream(&request, cancel, &mut forward).await,
         };
+        // Claude Code says itself what it cost.
+        if post.is_some() {
+            usage.cost = request.model.config.price.of(&usage);
+        }
         on(Delta::Usage(usage));
         let (error, after) = match reply {
             Ok(message) if message.is_empty() && message.stop != Stop::Length && attempt < 2 => {
@@ -377,13 +381,16 @@ fn merge_details(stored: &mut Vec<Value>, details: &[Value]) {
 
 fn parse_usage(usage: &Value) -> Usage {
     let count = |value: &Value| value.as_u64();
+    let details = &usage["prompt_tokens_details"];
     Usage {
         input: count(&usage["prompt_tokens"]).unwrap_or(0),
         output: count(&usage["completion_tokens"]).unwrap_or(0),
-        cached: count(&usage["prompt_tokens_details"]["cached_tokens"])
+        cached: count(&details["cached_tokens"])
             .or_else(|| count(&usage["prompt_cache_hit_tokens"]))
             .or_else(|| count(&usage["cached_tokens"]))
             .unwrap_or(0),
+        written: count(&details["cache_write_tokens"]).or_else(|| count(&usage["cache_creation_input_tokens"])).unwrap_or(0),
+        cost: 0.0,
     }
 }
 

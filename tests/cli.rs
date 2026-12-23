@@ -118,12 +118,20 @@ impl Sandbox {
 
     /// Input and output tokens of each request, as the session and its subagents have stored them.
     fn usage(&self) -> Vec<(u64, u64)> {
+        self.usage_entries().iter().map(|entry| (entry["input"].as_u64().unwrap(), entry["output"].as_u64().unwrap())).collect()
+    }
+
+    /// What each request has cost.
+    fn costs(&self) -> Vec<f64> {
+        self.usage_entries().iter().map(|entry| entry["cost"].as_f64().unwrap_or(0.0)).collect()
+    }
+
+    fn usage_entries(&self) -> Vec<Value> {
         let list = |folder: PathBuf| std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
         let files = list(self.path("home/sessions")).flat_map(list).filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"));
         let text: String = files.map(|path| std::fs::read_to_string(path).unwrap()).collect();
         let entries = text.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
-        let is_usage = |entry: &Value| entry["type"] == "usage" && entry["model"] == "mock/m";
-        entries.filter(is_usage).map(|entry| (entry["input"].as_u64().unwrap(), entry["output"].as_u64().unwrap())).collect()
+        entries.filter(|entry| entry["type"] == "usage").collect()
     }
 }
 
@@ -693,6 +701,20 @@ fn a_response_that_breaks_off_is_requested_again() {
 }
 
 #[test]
+fn what_a_request_costs_is_stored() {
+    let sandbox = Sandbox::new("cost", |_, _| {
+        let details = json!({ "cached_tokens": 5, "cache_write_tokens": 2 });
+        let usage = json!({ "prompt_tokens": 10, "completion_tokens": 2, "prompt_tokens_details": details });
+        let reply = json!({ "choices": [{ "delta": { "content": "Done." }, "finish_reason": "stop" }], "usage": usage });
+        Reply::Raw("text/event-stream", format!("data: {reply}\n\n"))
+    });
+    sandbox.answer(&["-p", "Hello"]);
+    sandbox.configure("price = { input = 1e6, output = 1e7, cached_input = 1e8, cache_write = 1e9 }");
+    sandbox.answer(&["-c", "-p", "Hello"]);
+    assert_eq!(sandbox.costs(), [0.0, 2523.0]);
+}
+
+#[test]
 fn answers_and_errors_can_come_without_a_stream() {
     let sandbox = Sandbox::new("json", |number, _| {
         let reply = match number {
@@ -877,15 +899,18 @@ case "$*" in *--resume*) [ -e "$HOME/gone" ] && { echo "No conversation found wi
 while [ $# -gt 0 ]; do [ "$1" = --system-prompt-file ] && cat "$2" > "$HOME/system.md"; shift; done
 say() { printf '%s\n' "$1"; }
 count=0
+# Each message costs a dollar.
+total() { echo $(($(wc -l < "$HOME/spent" 2>/dev/null || echo 0))); }
 message() {
   count=$((count + 1))
+  echo >> "$HOME/spent"
   say '{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":5}}}}'
   say '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":'"$1"'}}'
   say '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":'"$2"'}}'
   say '{"type":"assistant","session_id":"session-'$$'","uuid":"answer-'$$-$count'"}'
   say '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"'$3'"},"usage":{"output_tokens":3}}}'
   say '{"type":"stream_event","event":{"type":"message_stop"}}'
-  [ $3 = tool_use ] || say '{"type":"result"}'
+  [ $3 = tool_use ] || say '{"type":"result","total_cost_usd":'$(total)'}'
 }
 hear() { read -r line && say "$line" >> "$log"; }
 # Claude Code answers a call of a tool that it does not have itself, and goes on.
@@ -903,6 +928,8 @@ while hear; do
       request list '"tools/list"'
       say '{"type":"control_response","response":{"request_id":"'${id%%'"'*}'","response":{"models":[{"value":"default"},{"value":"haiku"}]}}}' ;;
     *'"request_id":"list"'*) ;;
+    *'"subtype":"get_usage"'*)
+      say '{"type":"control_response","response":{"request_id":"usage","response":{"session":{"total_cost_usd":'$(total)'}}}}' ;;
     *tools/list_changed*) request list '"tools/list"' ;;
     *'"shouldQuery":false'*) say '{"type":"result"}' ;;
     *'Use a new tool'*)
@@ -1014,6 +1041,9 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     assert_eq!(conversation(lines), ["user?: Read a.txt again"]);
     assert!(answers(lines, "list") == [tools[2].clone()], "The session has other tools than before.");
     assert_eq!(tools[2]["tools"].as_array().unwrap().last().unwrap()["name"], "demo__echo");
+
+    // Claude Code counts the cost over all processes of a session, and says it at the end of an answer.
+    assert_eq!(sandbox.costs(), [0.0, 2.0, 1.0, 0.0, 2.0, 0.0, 2.0]);
 
     // It no longer has it.
     sandbox.write("home/gone", "");

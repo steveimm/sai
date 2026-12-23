@@ -50,6 +50,8 @@ pub struct Shared {
     pub web: Web,
     /// Held while a file is changed, because subagents work at the same time.
     pub files: tokio::sync::Mutex<()>,
+    /// What the session has cost so far in dollars, with its subagents and side chats.
+    pub cost: Mutex<f64>,
     pub events: Events,
     /// False in print mode, where nobody can answer an approval.
     pub interactive: bool,
@@ -912,6 +914,7 @@ impl Agent {
         let model = request.model.name();
         let store = |delta: Delta| {
             if let Delta::Usage(usage) = delta {
+                *self.shared.cost.lock().unwrap() += usage.cost;
                 self.push(Entry::Usage { model: model.clone(), usage });
             }
             on(delta);
@@ -1074,6 +1077,7 @@ impl Shared {
             mcp: Mcp::default(),
             web: Web::default(),
             files: Default::default(),
+            cost: Mutex::default(),
             events: Events::default(),
             interactive: true,
         })

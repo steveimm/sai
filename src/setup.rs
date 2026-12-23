@@ -10,7 +10,7 @@ use futures_util::future::join_all;
 use reqwest::Url;
 use serde_json::{Map, Value, json};
 
-use crate::config::{Config, Kind, Model, Provider, create_private_dir, sai_dir};
+use crate::config::{Config, Kind, Model, Price, Provider, create_private_dir, sai_dir};
 use crate::llm::list_models;
 use crate::text::display_path;
 
@@ -30,6 +30,7 @@ pub struct Entry {
     pub template_kwargs: Map<String, Value>,
     pub context_window: Option<u64>,
     pub images: bool,
+    pub price: Price,
 }
 
 /// Whether the template kwargs have a placeholder, such as `$thinking`.
@@ -98,6 +99,13 @@ impl Entry {
         }
         if self.images {
             lines.push_str("images = true\n");
+        }
+        let Price { input, output, cached_input, cache_write } = self.price;
+        let prices = [("input", input), ("output", output), ("cached_input", cached_input), ("cache_write", cache_write)];
+        let prices: Vec<String> =
+            prices.iter().filter(|(_, price)| *price > 0.0).map(|(name, price)| format!("{name} = {price}")).collect();
+        if !prices.is_empty() {
+            lines.push_str(&format!("price = {{ {} }}\n", prices.join(", ")));
         }
 
         // Nothing is sent for a listed `off`, so the server has to be told, unless `$thinking` does that.
@@ -271,6 +279,7 @@ mod tests {
             template_kwargs: kwargs.as_object().unwrap().clone(),
             context_window: Some(1000),
             images: true,
+            price: Price { input: 3.0, cached_input: 0.028, ..Price::default() },
             ..at("https://api.example.com/v1")
         };
         let (config, name, lines) = add(&entry, "");
@@ -279,6 +288,7 @@ mod tests {
         let model = &provider.models[0];
         assert_eq!((provider.base_url.as_str(), provider.api_key.as_deref()), ("https://api.example.com/v1", Some("${KEY}")));
         assert_eq!((model.name.as_deref(), model.context_window, model.images), (Some("My \"model\""), Some(1000), true));
+        assert_eq!((model.price, lines.contains("\nprice = { input = 3, cached_input = 0.028 }\n")), (entry.price, true));
         assert_eq!(model.extra_body["chat_template_kwargs"], kwargs);
         assert_eq!((model.effort.levels(), model.effort.value("off")), (vec!["off", "high"], None));
 

@@ -33,6 +33,8 @@ const SETTINGS: &str = r#"{"crossSessionInbound":"refuse"}"#;
 const SERVICES: [&str; 4] = ["ANTHROPIC_VERTEX_", "ANTHROPIC_FOUNDRY_", "ANTHROPIC_BEDROCK_", "ANTHROPIC_AWS_"];
 /// The most that a result can have, see also `convert::tools`.
 const MAX_RESULT_TOKENS: &str = "200000";
+/// The ID of the requests for the usage, whose answers come as events.
+pub const USAGE: &str = "usage";
 /// The level at which the model does not think. Claude Code has a flag of its own for it.
 pub const OFF: &str = "off";
 
@@ -186,6 +188,12 @@ impl Process {
             Some(error) => bail!("Claude Code: {error}"),
             None => Ok(answer["response"].clone()),
         }
+    }
+
+    /// Asks for what the session has cost. No model is asked for that, and the answer comes between the other events.
+    pub async fn ask_usage(&mut self) -> Result<()> {
+        let request = json!({ "subtype": "get_usage", "skip_behaviors": true });
+        self.write(&json!({ "type": "control_request", "request_id": USAGE, "request": request })).await
     }
 
     /// Adds the tools that it does not have yet to the end of the conversation, so everything before them stays valid.
