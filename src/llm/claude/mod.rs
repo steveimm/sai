@@ -12,7 +12,7 @@ use super::message::Assistant;
 use super::{Attempt, Delta, Failure, IDLE_TIMEOUT, Request};
 use crate::config::{Effort, Model, ModelConfig, Provider};
 use crate::text::{NO_HASH, hash};
-use convert::{blocks, changed_system, frames, instructions, mcp_blocks, tools, user_message};
+use convert::{blocks, changed_system, frames, instructions, mcp_blocks, new_tools, tools, user_message};
 use process::{Launch, OFF, Process, REPLY_TIMEOUT, Resume};
 use reply::Reply;
 
@@ -346,10 +346,14 @@ impl Running {
         if frames.last().is_none_or(|(role, _)| *role != "user") {
             frames.push(("user", Vec::new()));
         }
-        if let (Some(system), Some((_, content))) = (known.and_then(|known| conversation.new_system(&known.place)), frames.last_mut()) {
-            // Results have to come first.
+        if let Some((_, content)) = frames.last_mut() {
+            let system = known.and_then(|known| conversation.new_system(&known.place)).map(changed_system);
+            let is_new = |tool: &&Value| self.process.tools.iter().all(|known| known["name"] != tool["name"]);
+            let names: Vec<&str> = self.new_tools.iter().filter(is_new).filter_map(|tool| tool["name"].as_str()).collect();
+            let tools = (!names.is_empty()).then(|| new_tools(&names));
+            // Results have to come first, and what the user said stays at the end.
             let results = content.iter().take_while(|block| block["type"] == "tool_result").count();
-            content.insert(results, changed_system(system));
+            content.splice(results..results, system.into_iter().chain(tools));
         }
 
         let last = frames.len() - 1;

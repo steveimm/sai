@@ -120,7 +120,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - The results of open calls go back with the ID of the call. Given as text, they are lost at the next restart, and all later reasoning with them.
 - The instructions and tools at the start of a session never change. Other instructions come as a message.
   A process starts with exactly the tools that its session had, which `Place` keeps. New ones are added when its first answer begins,
-  so the model has them from the next request on. None is removed or changed.
+  so the model has them from the next request on, and a note tells it so. None is removed or changed.
   Without this, a session that goes from print mode to the interface loses its reasoning, because they have different tools.
 - An answer with calls is in the session a moment after it has arrived, so nothing kills a process right then, see `State::stop`.
 - All tools are those of sai, which Claude Code calls over its input and output. Its own tools, settings, hooks, memory and compaction are off.

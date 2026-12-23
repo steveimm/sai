@@ -24,6 +24,16 @@ pub fn changed_system(system: &str) -> Value {
     json!({ "type": "text", "text": format!("Your instructions have changed. These replace all earlier ones:\n\n{system}") })
 }
 
+/// Tells the model of tools whose definitions come after its first answer.
+pub fn new_tools(tools: &[&str]) -> Value {
+    let names: Vec<String> = tools.iter().map(|name| format!("{PREFIX}{name}")).collect();
+    let text = format!(
+        "These tools are new. You can call them from your next response on: {}. If you need one now, make a small call of another tool first.",
+        names.join(", ")
+    );
+    json!({ "type": "text", "text": text })
+}
+
 /// A message of the user. It is sent as it is, or Claude Code would run a `/` at its start as a command.
 pub fn user_message(mut content: Vec<Value>, is_question: bool) -> Value {
     if content.is_empty() {

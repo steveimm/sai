@@ -970,6 +970,7 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     let (_, lines) = starts.last().unwrap();
     let told = conversation(lines).concat();
     assert!(told.starts_with("user?: Your instructions have changed.") && told.ends_with(" | Use a new tool"), "{told}");
+    assert!(told.contains(" | These tools are new. You can call them from your next response on: mcp__sai__tool_search. "), "{told}");
     let tools = answers(lines, "list");
     assert!(tools.len() == 3 && tools[0] == first_tools, "The session has other tools at its start.");
     let (known, new) = tools[1]["tools"].as_array().unwrap().split_at(first_tools["tools"].as_array().unwrap().len());
