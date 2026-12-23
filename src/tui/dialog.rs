@@ -99,6 +99,8 @@ pub struct List {
     /// What the user typed to narrow the list down.
     filter: Option<String>,
     selected: Option<String>,
+    /// Whether the cursor starts at the last item, as in a list in the order of the conversation.
+    from_end: bool,
     scroll: usize,
     /// Shown when there are no items.
     pub empty: &'static str,
@@ -115,10 +117,17 @@ impl List {
         self
     }
 
-    /// Starts at the last item instead of the first one.
     pub fn at_end(mut self) -> Self {
-        self.selected = self.items.last().map(|item| item.id.clone());
+        self.from_end = true;
+        self.restart();
         self
+    }
+
+    /// Puts the cursor where the list starts.
+    fn restart(&mut self) {
+        let shown = self.shown();
+        let item = if self.from_end { shown.last() } else { shown.first() };
+        self.selected = item.map(|item| item.id.clone());
     }
 
     pub fn select(mut self, id: &str) -> Self {
@@ -133,7 +142,7 @@ impl List {
         let was_empty = self.items.is_empty();
         self.items = items;
         if was_empty {
-            self.selected = self.items.first().map(|item| item.id.clone());
+            self.restart();
         }
     }
 
@@ -202,7 +211,7 @@ impl List {
         let Some(filter) = &mut self.filter else { return };
         edit(filter);
         if self.selected().is_none() {
-            self.selected = self.shown().first().map(|item| item.id.clone());
+            self.restart();
         }
     }
 
@@ -516,6 +525,15 @@ mod tests {
         assert_eq!((list.count(), list.rows()), (12, 11));
         list.type_filter("ITEM 1");
         assert_eq!((list.count(), list.rows()), (3, 4));
+    }
+
+    #[test]
+    fn a_list_that_ends_with_the_newest_item_starts_at_the_newest_match() {
+        let items = ["fix a", "fix b", "test"].map(|id| Item::new(id, id, "")).to_vec();
+        let mut list = List::new(items, "").at_end().filterable();
+        assert_eq!(list.selected().unwrap().id, "test");
+        list.type_filter("fix");
+        assert_eq!(list.selected().unwrap().id, "fix b");
     }
 
     #[test]
