@@ -110,4 +110,4 @@ cargo clippy --all-targets
 
 ## License
 
-MIT. Parts are adapted from other projects, see [NOTICE](NOTICE).
+[MIT](LICENSE)
