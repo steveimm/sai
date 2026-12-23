@@ -22,6 +22,8 @@ use crate::tui::transcript::Transcript;
 pub const SPLIT_WIDTH: u16 = 90;
 /// What the panel and the conversation keep at least.
 const MIN_WIDTHS: (u16, u16) = (30, 40);
+/// The rows that the panel needs for its title, an empty row and an input.
+pub const MIN_PANEL_ROWS: usize = 3;
 /// The part of the window that the panel takes until the user drags its line.
 const SHARE: f32 = 0.42;
 
@@ -106,7 +108,7 @@ impl App {
         (self.panel.area, self.panel.line, self.panel.close) = Default::default();
         let is_split = area.width >= SPLIT_WIDTH;
         let is_shown = if is_split { self.panel.is_side_open || self.panel.pin.is_some() } else { self.reads_side() };
-        if !is_shown || area.height <= 2 {
+        if !is_shown || usize::from(area.height) < MIN_PANEL_ROWS {
             return area;
         }
         let width = if is_split { width_at(self.shared.state.read().unwrap().panel.unwrap_or(SHARE), area.width) } else { area.width };

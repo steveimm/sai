@@ -36,7 +36,7 @@ use crate::tui::draft::{Image, Prompt};
 use crate::tui::editor;
 use crate::tui::highlight;
 use crate::tui::history;
-use crate::tui::panel::Panel;
+use crate::tui::panel::{MIN_PANEL_ROWS, Panel};
 use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
@@ -1259,6 +1259,10 @@ impl App {
         let agents = take(listed.len().min(AGENT_ROWS));
         self.draw_agents(frame, inset(agents), &listed);
 
+        let queue = self.queue_lines();
+        let status = self.status_line(text.width.into());
+        let status_rows = if status.is_some() { 3 } else { 1 };
+
         let most = height.saturating_sub(4);
         self.input_area = Rect::default();
         let input = match (self.question(), has_dialog) {
@@ -1275,6 +1279,11 @@ impl App {
             }
             (None, false) => {
                 let area = take(self.composer.height(width, (height / 2).max(3)).into());
+                // Otherwise the user would type into a side chat that is not on screen.
+                if self.focus == Focus::Side && usize::from(area.y) < MIN_PANEL_ROWS + queue.len() + status_rows {
+                    self.focus = Focus::Input;
+                    self.notify("The window is too low for the side chat.");
+                }
                 let placeholder = if self.agent.is_running() { "Add to the queue" } else { "Ask anything" };
                 self.composer.draw(frame, area, self.focus == Focus::Input, placeholder);
                 self.input_area = area;
@@ -1282,13 +1291,11 @@ impl App {
             }
         };
 
-        let queue = self.queue_lines();
         let queue_area = take(queue.len());
         for (y, line) in (queue_area.y..queue_area.bottom()).zip(queue) {
             frame.buffer_mut().set_line(text.x, y, &truncate(&line, text.width.into()), text.width);
         }
-        let status = self.status_line(text.width.into());
-        let status_area = take(if status.is_some() { 3 } else { 1 });
+        let status_area = take(status_rows);
         if let Some(line) = status
             && status_area.height == 3
         {
