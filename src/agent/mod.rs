@@ -159,6 +159,8 @@ pub struct Approval {
     pub subagent: Option<String>,
     pub tool: String,
     pub arguments: Map<String, Value>,
+    /// The file that is changed, when the path in the arguments leads to it through a link.
+    pub real_path: Option<PathBuf>,
     /// What a file change would do.
     pub preview: Vec<DiffLine>,
     pub reason: Option<String>,

@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::net::TcpListener;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -51,6 +52,23 @@ fn print_mode_refuses_calls_that_need_approval() {
     assert!(Path::new(&sandbox.path("work/made")).exists());
     let output = sandbox.sai(&["-p", "Make a file", "--permissions", "none"]);
     assert!(!output.status.success() && String::from_utf8_lossy(&output.stderr).contains("yolo, manual and auto"));
+}
+
+#[test]
+fn the_classifier_learns_where_a_link_leads() {
+    let sandbox = Sandbox::new("link", |number, _| match number {
+        0 => calls(&[("write", json!({ "path": "notes.md", "content": "a" }))]),
+        1 => text(r#"{ "allow": false, "reason": "It is outside." }"#),
+        _ => text("Finished."),
+    });
+    symlink("../outside", sandbox.path("work/notes.md")).unwrap();
+    sandbox.answer(&["-p", "Write notes", "--permissions", "auto"]);
+
+    let question = last(&sandbox.requests()[1]).to_string();
+    let input: serde_json::Value = serde_json::from_str(question.rsplit_once("\n\n").unwrap().0).unwrap();
+    let target = sandbox.root.canonicalize().unwrap().join("outside");
+    assert_eq!(input["pending_call"]["real_path"], target.display().to_string());
+    assert!(!target.exists());
 }
 
 #[test]

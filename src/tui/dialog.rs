@@ -1,3 +1,4 @@
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -6,11 +7,12 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear};
+use regex::{Captures, Regex};
 use serde_json::Value;
 
 use crate::agent::Approval;
 use crate::diff::DiffLine;
-use crate::text::single_line;
+use crate::text::{display_path, single_line};
 use crate::tui::cell::Icon;
 use crate::tui::diff;
 use crate::tui::highlight::{highlight, language_of};
@@ -398,16 +400,13 @@ impl Pager {
 
 /// Makes characters visible that could hide what a call really does.
 fn reveal(text: &str) -> String {
-    let hidden = |c: char| {
-        c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{ad}')
+    static HIDDEN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[\p{Cc}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\x{fff9}-\x{fffb}&&[^\n]]").unwrap());
+    let show = |found: &Captures| match &found[0] {
+        "\t" => "    ".into(),
+        hidden => hidden.escape_unicode().to_string(),
     };
-    let show = |c: char| match c {
-        '\n' => "\n".into(),
-        '\t' => "    ".into(),
-        c if hidden(c) => c.escape_unicode().to_string(),
-        c => c.to_string(),
-    };
-    text.chars().map(show).collect()
+    HIDDEN.replace_all(text, show).into_owned()
 }
 
 /// A question whether a tool call may run.
@@ -481,10 +480,10 @@ impl Question {
 
     /// Everything the call contains, with the part that says where it acts first.
     fn describe(&self, width: usize) -> Vec<Line<'static>> {
-        let Approval { arguments, preview, reason, .. } = &self.approval;
+        let Approval { arguments, real_path, preview, reason, .. } = &self.approval;
         let mut lines = Vec::new();
         if let Some(reason) = reason {
-            lines.push(Line::styled(single_line(reason), warning()));
+            lines.push(Line::styled(single_line(&reveal(reason)), warning()));
         }
         let mut fields: Vec<(&String, &Value)> = arguments.iter().collect();
         fields.sort_by_key(|(name, _)| !matches!(name.as_str(), "command" | "path" | "url" | "action" | "title"));
@@ -496,7 +495,7 @@ impl Question {
             }
             let text = value.as_str().map_or_else(|| serde_json::to_string_pretty(value).unwrap_or_default(), String::from);
             let text = reveal(&text);
-            let label = Span::styled(format!("{name} "), dim());
+            let label = Span::styled(single_line(&reveal(name)) + " ", dim());
             let language = match name.as_str() {
                 "command" => "bash",
                 "content" => language_of(path),
@@ -510,9 +509,17 @@ impl Question {
                 lines.push(label.into());
                 lines.extend(code);
             }
+            if name == "path"
+                && let Some(real) = real_path
+            {
+                lines.push(Line::from(vec![Span::styled("leads to ", dim()), Span::raw(single_line(&reveal(&display_path(real))))]));
+            }
         }
         let preview: Vec<DiffLine> = preview.iter().map(|line| DiffLine { text: reveal(&line.text), ..line.clone() }).collect();
         lines.extend(diff::render(&preview, path, width).into_iter().map(|row| row.line));
+        if lines.is_empty() {
+            lines.push(Line::styled("No arguments.", dim()));
+        }
         lines
     }
 
@@ -538,11 +545,12 @@ impl Question {
             Some(subagent) => format!("Allow {tool} for the subagent \"{subagent}\"?"),
             None => format!("Allow {tool}?"),
         };
+        let heading = title(&reveal(&heading));
         if !self.fits {
             let body = self.pager.view(inner, area.height.saturating_sub(frame_rows(1)).into());
             let mut keys = hints([("esc", "reject")]);
             keys.extend([Span::styled(" · ", dim()), Span::styled("Enlarge the window to allow.", warning())]);
-            draw_frame(frame, area, title(&heading), vec![body], keys);
+            draw_frame(frame, area, heading, vec![body], keys);
             return self.pager.draw_bar(frame, area);
         }
 
@@ -561,13 +569,17 @@ impl Question {
         if self.allow.is_none() {
             keys.push_span(Span::styled(" · Your text is in the input.", dim()));
         }
-        draw_frame(frame, area, title(&heading), vec![body, choices], keys);
+        draw_frame(frame, area, heading, vec![body, choices], keys);
         self.pager.draw_bar(frame, area);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use serde_json::json;
+
     use super::*;
 
     fn press(list: &mut List, code: KeyCode) {
@@ -637,11 +649,15 @@ mod tests {
         assert_eq!(rows(&mut list), ["› ● item 5"]);
     }
 
+    fn ask(arguments: Value, real_path: Option<PathBuf>) -> Question {
+        let arguments = arguments.as_object().unwrap().clone();
+        let (reply, _) = tokio::sync::oneshot::channel();
+        Question::new(Approval { subagent: None, tool: "bash".into(), arguments, real_path, preview: Vec::new(), reason: None, reply })
+    }
+
     fn question(lines: usize) -> Question {
         let command = (0..lines).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n");
-        let arguments = serde_json::json!({ "command": command }).as_object().unwrap().clone();
-        let (reply, _) = tokio::sync::oneshot::channel();
-        Question::new(Approval { subagent: None, tool: "bash".into(), arguments, preview: Vec::new(), reason: None, reply })
+        ask(json!({ "command": command }), None)
     }
 
     /// Draws the question as high as it wants to be in a window and returns its rows.
@@ -692,5 +708,18 @@ mod tests {
     #[test]
     fn hidden_characters_are_shown() {
         assert_eq!(reveal("rm\u{202e} \u{1b}[8m-rf\n/"), "rm\\u{202e} \\u{1b}[8m-rf\n/");
+        assert_eq!(reveal("a\u{e0041}\u{3164}\u{2028}\u{fff9}\t한글 é"), "a\\u{e0041}\\u{3164}\\u{2028}\\u{fff9}    한글 é");
+        let shown = draw(&mut ask(json!({ "command": "ls", "command\u{200b}": "rm" }), None), 30);
+        assert!(shown.contains("command ls") && shown.contains("command\\u{200b} rm"), "{shown}");
+    }
+
+    #[test]
+    fn a_question_says_where_a_link_leads_and_that_nothing_is_missing() {
+        let shown = draw(&mut ask(json!({ "content": "a", "path": "notes.md" }), Some("/etc/hosts".into())), 30);
+        assert!(shown.contains("path notes.md") && shown.contains("leads to /etc/hosts"), "{shown}");
+
+        let shown = draw(&mut ask(json!({}), None), 30);
+        let last = shown.lines().take_while(|row| !row.starts_with('╰')).last().unwrap();
+        assert!(shown.contains("No arguments.") && last.contains("esc reject"), "{shown}");
     }
 }
