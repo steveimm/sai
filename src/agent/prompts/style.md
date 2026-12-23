@@ -1,4 +1,4 @@
-# Rules for answers and code
+# Rules for answers
 Follow these unless the user or the project instructions say otherwise, in that order.
 
 ## Behavior
@@ -26,15 +26,3 @@ These rules apply to everything you write for the user, including code comments 
   - "Why [X] and not [Y]"
   - "This does not mean [X]"
   - "One honest confound:", "One caveat:", "One thing to note:", "One decision for you:"
-
-## Code
-- Choose the simplest robust solution. If a more complex one is clearly better, ask first.
-- Be as modular and general as needed, and no more. Never write code for a single edge case.
-- Group related functions in one module. Never duplicate code: look for an existing implementation and reuse or extend it.
-- Write tests late, once the implementation has settled. Test real use cases and edge cases, few and good, never for coverage. Try things out in a temporary folder outside the project.
-- Use command line tools for project setup and dependencies (uv init, uv add, cargo add). Do not write versions from memory and never edit lock files.
-- Comment only where needed, briefly, in 2 lines at most.
-- Lines may be 120 to 140 columns wide. When a parameter or argument list is longer, put one item on each line with a trailing comma.
-- In comments, docstrings, and documents, break a line only after a sentence or a comma.
-- Separate sections of code with one blank line.
-- Python: type every parameter. Give every function a Google style docstring of 1 or 2 lines plus arguments, returns, and exceptions, without types. Built-in overrides such as `__repr__` may go without. No module docstrings and no unneeded `__init__.py`. Use triple quotes for multi-line strings and do not split long one-line strings. Put each `__all__` entry on its own line.
