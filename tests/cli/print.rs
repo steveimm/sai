@@ -60,11 +60,12 @@ fn a_closed_pipe_and_a_signal_end_print_mode_quietly() {
         std::thread::sleep(std::time::Duration::from_secs(if last(request) == "Wait" { 60 } else { 0 }));
         text("Hello.")
     });
-    let mut closed = sandbox.command(&["-p", "Hello"]);
-    let mut child = closed.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    drop(child.stdout.take());
-    let output = child.wait_with_output().unwrap();
-    assert_eq!((output.status.code(), String::from_utf8(output.stderr).unwrap()), (Some(0), String::new()));
+    for args in [&["-p", "Hello"][..], &["--help"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = sandbox.command(args).stdout(writer).output().unwrap();
+        assert_eq!((output.status.code(), String::from_utf8(output.stderr).unwrap()), (Some(0), String::new()));
+    }
 
     let mut child = sandbox.command(&["-p", "Wait"]).stderr(Stdio::null()).spawn().unwrap();
     while sandbox.requests().len() < 2 {
@@ -74,7 +75,6 @@ fn a_closed_pipe_and_a_signal_end_print_mode_quietly() {
     assert_eq!(child.wait().unwrap().code(), Some(143));
 }
 
-#[test]
 #[test]
 fn a_signal_that_was_ignored_at_the_start_does_not_end_print_mode() {
     let sandbox = Sandbox::new("nohup", |_, _| {
@@ -97,6 +97,7 @@ fn a_signal_that_was_ignored_at_the_start_does_not_end_print_mode() {
     assert_eq!(child.wait_with_output().unwrap().stdout, b"Hello.\n");
 }
 
+#[test]
 fn an_empty_answer_is_not_replaced_by_an_earlier_one() {
     let sandbox = Sandbox::new("empty", |_, request| {
         let empty = Reply::Stream(vec![json!({ "reasoning_content": "Hm." })], "length");

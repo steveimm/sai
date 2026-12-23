@@ -115,14 +115,8 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode> {
     let options = match parse_args()? {
         Command::Run(options) => options,
-        Command::Help => {
-            println!("{HELP}");
-            return Ok(ExitCode::SUCCESS);
-        }
-        Command::Version => {
-            println!("sai {}", env!("CARGO_PKG_VERSION"));
-            return Ok(ExitCode::SUCCESS);
-        }
+        Command::Help => return print::show(HELP).map(|()| ExitCode::SUCCESS),
+        Command::Version => return print::show(concat!("sai ", env!("CARGO_PKG_VERSION"))).map(|()| ExitCode::SUCCESS),
         Command::Update => return update::run(),
     };
     if options.print && options.open == Open::Choose {

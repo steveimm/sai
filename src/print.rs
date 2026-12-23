@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::Display;
 use std::io::{ErrorKind, IsTerminal, Read, Write};
 use std::pin::pin;
@@ -15,6 +16,7 @@ use crate::agent::prompt;
 use crate::agent::{Event, Outcome, Shared};
 use crate::llm::message::Part;
 use crate::start;
+use crate::text::clean;
 
 const INPUT_NOTICE: Duration = Duration::from_secs(2);
 
@@ -102,8 +104,8 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     driver.await?;
 
     let result = match outcome {
-        Outcome::Done => answer.context("The model gave no answer.").and_then(|answer| print_answer(&answer)),
-        Outcome::Cut => print_answer(&answer.unwrap_or_default()).and(Err(anyhow!("The answer was cut by the output limit."))),
+        Outcome::Done => answer.context("The model gave no answer.").and_then(|answer| show(&answer)),
+        Outcome::Cut => show(&answer.unwrap_or_default()).and(Err(anyhow!("The answer was cut by the output limit."))),
         Outcome::Failed(error) => Err(anyhow!(error)),
         Outcome::Interrupted | Outcome::Rejected => return Ok(interrupted(code)),
     };
@@ -147,15 +149,22 @@ fn is_ignored(kind: SignalKind) -> bool {
 
 /// Writes to standard error. It can be closed, which is no reason to stop.
 pub fn warn(text: impl Display) {
-    let _ = writeln!(std::io::stderr(), "sai: {text}");
+    let mut errors = std::io::stderr();
+    let _ = writeln!(errors, "sai: {}", harmless(&text.to_string(), &errors));
 }
 
-/// A reader that has closed the pipe wants no more, which is not an error.
-fn print_answer(answer: &str) -> Result<()> {
-    match writeln!(std::io::stdout().lock(), "{answer}") {
-        Err(error) if error.kind() != ErrorKind::BrokenPipe => Err(error).context("Cannot write the answer"),
+/// Writes to standard output. A reader that has closed the pipe wants no more, which is not an error.
+pub fn show(text: &str) -> Result<()> {
+    let mut output = std::io::stdout().lock();
+    match writeln!(output, "{}", harmless(text, &output)) {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => Err(error).context("Cannot write to standard output"),
         _ => Ok(()),
     }
+}
+
+/// Text of a model or a server cannot control a terminal. Files and other programs get it as it is.
+fn harmless<'a>(text: &'a str, stream: &impl IsTerminal) -> Cow<'a, str> {
+    if stream.is_terminal() { clean(text).into() } else { text.into() }
 }
 
 /// Reads standard input to its end. Says so when that takes long, because a script may have left it open by mistake.
