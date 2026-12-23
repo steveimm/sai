@@ -442,6 +442,10 @@ fn tail_rows(text: &str, width: usize, limit: usize, style: Style) -> Vec<Row> {
     }
     let cut = rows.len() > limit;
     rows.truncate(limit);
+    // Also when the start of its line is cut off, so that copied text does not go on from the title.
+    if let Some(first) = rows.last_mut() {
+        first.join = Join::Newline;
+    }
     if cut || left > 0 {
         let what = if left > 0 { plural(left, "earlier line", "earlier lines") } else { "start of the line".into() };
         rows.push(more("", &what));
