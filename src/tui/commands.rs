@@ -8,7 +8,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use crate::agent::prompt;
+use crate::agent::prompt::{self, SKILL_COMMAND};
 use crate::agent::subagent::Subagent;
 use crate::agent::{Choice, Summary};
 use crate::config::{Config, Mode, State};
@@ -440,11 +440,7 @@ impl App {
 
     /// Finds the skills of the working directory and completes them together with the commands.
     pub fn load_skills(&mut self) {
-        let (skills, skipped) = prompt::skills(&self.shared.config, &self.agent.cwd());
-        let (taken, skills): (Vec<_>, Vec<_>) = skills.into_iter().partition(|skill| is_builtin(&format!("/{}", skill.name)));
-        self.skipped = skipped;
-        self.skipped.extend(taken.into_iter().map(|skill| (skill.path, "Only the model can use it. A command has the same name.".into())));
-        self.skills = skills;
+        (self.skills, self.skipped) = prompt::skills(&self.shared.config, &self.agent.cwd());
 
         let builtin = COMMANDS.map(|(name, description, argument)| Command {
             name: name.into(),
@@ -453,7 +449,7 @@ impl App {
             needs_argument: matches!(argument, Argument::Required(_)),
         });
         let skills = self.skills.iter().map(|skill| Command {
-            name: skill.name.clone(),
+            name: format!("{SKILL_COMMAND}{}", skill.name),
             description: skill.description.clone(),
             argument: "[request]",
             needs_argument: false,
@@ -870,7 +866,7 @@ impl App {
             }
             Kind::Skills if item.icon.is_none() => {
                 self.focus = Focus::Input;
-                self.composer.paste(&format!("/{} ", item.id));
+                self.composer.paste(&format!("/{SKILL_COMMAND}{} ", item.id));
             }
             Kind::Skills => {
                 let pager = Pager::new(text_lines(&item.detail));

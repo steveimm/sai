@@ -55,7 +55,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/pin` | Keep a message in view in the same panel. **x** in the same list removes it. |
 | `/mcp` | Read the `mcp.json` files again and show the MCP servers with their state, see [mcp.md](mcp.md). |
 | `/skills` | Show the skills and why one was not loaded. |
-| `/<skill>` | Use a skill, see [skills.md](skills.md). |
+| `/skill:<name>` | Use a skill, see [skills.md](skills.md). |
 | `/help` | Show keys and commands. |
 | `/quit` | Quit. Also `/exit`. |
 
