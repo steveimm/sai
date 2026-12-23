@@ -153,7 +153,7 @@ This applies to the interface, prompts, documentation, comments and commit messa
 - Add every change that a user notices to `Unreleased` in `CHANGELOG.md`, in the same commit.
 - Versions follow Semantic Versioning. Before 1.0, a minor version may change the config or the session format in a way that needs action.
 
-A push to `main` runs the `ci` workflow on Linux. Run it by hand to test macOS too, which costs more minutes.
+A push to `main` runs the `ci` workflow on Linux. Run it by hand to test macOS too, which can wait long for a free machine.
 
 To release, write under `Unreleased` in `CHANGELOG.md` what changed and push it.
 Then start the `release` workflow on GitHub with the new version, or run `gh workflow run release -f version=x.y.z`.
