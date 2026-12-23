@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::event::{
-    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, KeyCode,
+    KeyEvent, KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::style::{Colored, Print};
 use crossterm::terminal::{
@@ -19,7 +19,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::buffer::{Buffer, CellDiffOption, CellWidth};
 use ratatui::style::Color;
 
-use crate::tui::draft::clean_paste;
+use crate::text::skip_escape;
 use crate::tui::theme::Theme;
 
 /// A later answer would be read as keys. Over a slow connection, it can take a second.
@@ -94,8 +94,8 @@ fn wait_for_input(millis: i32) -> bool {
 }
 
 impl Terminal {
-    /// Also returns what the user has typed so far.
-    pub fn new() -> Result<(Self, String)> {
+    /// Also returns the keys that the user has pressed so far.
+    pub fn new() -> Result<(Self, Vec<KeyEvent>)> {
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             restore();
@@ -109,7 +109,7 @@ impl Terminal {
         let input = ask_for_color();
         Theme::new(parse_color(&input), truecolor).install();
         enter()?;
-        Ok((Self { inner: ManuallyDrop::new(blank()?), title: String::new() }, typed(&input)))
+        Ok((Self { inner: ManuallyDrop::new(blank()?), title: String::new() }, typed_keys(&input)))
     }
 
     /// Draws one frame. The terminal shows it at once, so no half-drawn state is visible.
@@ -212,9 +212,25 @@ fn ask_for_color() -> String {
     String::from_utf8_lossy(&reply).into_owned()
 }
 
-/// The text that the user has typed, without the answers and other keys. Enter does not send it.
-fn typed(input: &str) -> String {
-    clean_paste(input).trim_matches('\n').into()
+/// The keys that the user has pressed, without the answers and keys that send a sequence. Enter becomes a line break, so it sends nothing.
+fn typed_keys(input: &str) -> Vec<KeyEvent> {
+    let mut text = String::new();
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => skip_escape(&mut chars),
+            '\r' => text.push('\n'),
+            c => text.push(c),
+        }
+    }
+
+    let key = |c| match c {
+        '\t' => Some(KeyCode::Tab.into()),
+        '\x7f' => Some(KeyCode::Backspace.into()),
+        '\x01'..='\x1a' => Some(KeyEvent::new(KeyCode::Char((c as u8 + b'`').into()), KeyModifiers::CONTROL)),
+        c => (!c.is_control()).then(|| KeyCode::Char(c).into()),
+    };
+    text.trim_matches('\n').chars().filter_map(key).collect()
 }
 
 /// Reads `rgb:RRRR/GGGG/BBBB` with 1 to 4 digits per channel.
@@ -240,9 +256,18 @@ mod tests {
     }
 
     #[test]
-    fn text_typed_around_the_answers_is_kept() {
-        assert_eq!(typed("fix\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\ thé\x1b[?62;22c b\x1b[Dug\r"), "fix thé bug");
-        assert_eq!(typed("\x1b]11;rgb:f/0/8\x07\x1b[?62;c\r\r"), "");
+    fn keys_pressed_around_the_answers_are_kept() {
+        let keys = |input| {
+            let name = |key: &KeyEvent| match key.code {
+                KeyCode::Char(c) if key.modifiers.is_empty() => c.to_string(),
+                code => format!("<{}{code}>", key.modifiers),
+            };
+            typed_keys(input).iter().map(name).collect::<String>()
+        };
+        assert_eq!(keys("fix\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\ thé\x1b[?62;22c b\x1b[Dug\r"), "fix thé bug");
+        assert_eq!(keys("\x1b]11;rgb:f/0/8\x07\x1b[?62;c\r\r"), "");
+        assert_eq!(keys("esc\x1b\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b\x1b[?62;22c"), "esc");
+        assert_eq!(keys("fixx\x7f\x15a\rb"), "fixx<Backspace><Controlu>a<Controlj>b");
     }
 
     #[test]

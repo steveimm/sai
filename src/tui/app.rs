@@ -212,7 +212,9 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     } else {
         app.submit();
     }
-    app.composer.type_text(&typed);
+    for key in typed {
+        app.key(key);
+    }
 
     let mut input = EventStream::new();
     let mut hangup = signal(SignalKind::hangup())?;

@@ -170,8 +170,9 @@ pub fn clean(text: &str) -> String {
     out
 }
 
-fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) {
-    match chars.next() {
+/// Skips the rest of an escape sequence. Another escape character starts the next one.
+pub fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) {
+    match chars.next_if(|&c| c != '\u{1b}') {
         Some('[') => while chars.next().is_some_and(|c| !('\u{40}'..='\u{7e}').contains(&c)) {},
         Some(']' | 'P' | '_' | '^') => {
             while let Some(c) = chars.next() {

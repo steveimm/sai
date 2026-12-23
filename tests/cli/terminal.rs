@@ -87,12 +87,24 @@ impl Terminal {
 #[test]
 fn text_typed_during_the_start_is_in_the_input_box() {
     let sandbox = Sandbox::new("typed", |_, _| text("Understood."));
-    let mut terminal = Terminal::start(sandbox.command(&[]), "early");
+    // The last key before the answer is esc, which also starts the answer.
+    let mut terminal = Terminal::start(sandbox.command(&[]), "earlt\x7fy\x1b");
     terminal.read_until("early");
     terminal.write(" and late\r");
     terminal.read_until("Understood.");
     assert_eq!(last(&sandbox.requests()[0]), "early and late");
     assert_eq!(terminal.close(), Some(129));
+}
+
+#[test]
+fn text_typed_before_a_list_opens_is_its_filter() {
+    let sandbox = Sandbox::new("filter", |_, _| text("Understood."));
+    let mut terminal = Terminal::start(sandbox.command(&["--resume"]), "login");
+    terminal.read_until("login");
+    terminal.write("\x03hello\r");
+    terminal.read_until("Understood.");
+    assert_eq!(last(&sandbox.requests()[0]), "hello");
+    terminal.close();
 }
 
 #[test]
