@@ -344,8 +344,7 @@ impl App {
 
     fn change_dir(&mut self, argument: &str) -> Result<()> {
         if argument.is_empty() {
-            self.notify(display_path(&self.agent.cwd()));
-            return Ok(());
+            bail!("Name a folder, such as /cd src.");
         }
         self.check_idle()?;
         let (_, path) = unquote(argument);
