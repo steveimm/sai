@@ -45,7 +45,6 @@ pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)
         without_schema: Mutex::default(),
         web: Web::default(),
         files: Default::default(),
-        cost: Mutex::default(),
         limits: Mutex::default(),
         events: events.clone(),
         interactive: !options.print,
@@ -168,7 +167,6 @@ pub fn agent(shared: &Arc<Shared>, mut session: Session, choice: Option<Choice>)
         // Kept for resuming. Nothing is written before the first message, so this cannot fail for a new session.
         let _ = session.push(Entry::Model { model: choice.model.name(), level: choice.saved_level().into() });
     }
-    *shared.cost.lock().unwrap() = session::usages(&session).iter().map(|(_, usage)| usage.cost).sum();
     let system = prompt::system(shared, &session.cwd, false);
     Agent::new(shared.clone(), session, system, choice, Role::Main)
 }

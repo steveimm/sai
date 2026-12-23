@@ -31,7 +31,7 @@ use crate::llm::message::{Assistant, Message, Part, Stop, ToolResult, shell_resu
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
 use crate::process::background::Background;
-use crate::session::{Entry, Session};
+use crate::session::{self, Entry, Session};
 use crate::start;
 use crate::text::{first_names, format_duration, millis, new_id, tokens};
 use crate::tools;
@@ -50,8 +50,6 @@ pub struct Shared {
     pub web: Web,
     /// Held while a file is changed, because subagents work at the same time.
     pub files: tokio::sync::Mutex<()>,
-    /// What the session has cost so far in dollars, with its subagents and side chats.
-    pub cost: Mutex<f64>,
     /// Those of the plan of Claude Code, as last reported.
     pub limits: Mutex<Vec<Limit>>,
     pub events: Events,
@@ -236,6 +234,8 @@ pub struct Agent {
     /// The window reported by the server in an overflow error, when it is smaller than configured.
     window: AtomicU64,
     context_tokens: AtomicU64,
+    /// What the session has cost so far in dollars. Its subagents and side chats have the same one.
+    pub cost: Arc<Mutex<f64>>,
     /// Tokens the model has generated in this session, including an estimate for the current response.
     pub generated: AtomicU64,
     closed: AtomicBool,
@@ -269,6 +269,10 @@ pub enum Moment {
 impl Agent {
     pub fn new(shared: Arc<Shared>, session: Session, system: System, choice: Option<Choice>, role: Role) -> Arc<Self> {
         let background = Background::new(session.folder());
+        let cost = match &role {
+            Role::Main => Arc::new(Mutex::new(session::usages(&session).iter().map(|(_, usage)| usage.cost).sum())),
+            Role::Subagent(main) | Role::Side(main) => main.upgrade().map(|main| main.cost.clone()).unwrap_or_default(),
+        };
         let agent = Self {
             id: session.id.clone(),
             shared,
@@ -284,6 +288,7 @@ impl Agent {
             run: Mutex::default(),
             window: AtomicU64::new(u64::MAX),
             context_tokens: AtomicU64::new(0),
+            cost,
             generated: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             repeats: Mutex::default(),
@@ -944,7 +949,7 @@ impl Agent {
         let store = |delta: Delta| {
             match &delta {
                 Delta::Usage(usage) => {
-                    *self.shared.cost.lock().unwrap() += usage.cost;
+                    *self.cost.lock().unwrap() += usage.cost;
                     self.push(Entry::Usage { model: model.clone(), usage: *usage });
                 }
                 Delta::Limits(limits) => self.shared.set_limits(limits.clone()),
@@ -1110,7 +1115,6 @@ impl Shared {
             mcp: Mcp::default(),
             web: Web::default(),
             files: Default::default(),
-            cost: Mutex::default(),
             limits: Mutex::default(),
             events: Events::default(),
             interactive: true,
