@@ -16,7 +16,7 @@ use crate::config::{Config, Model, State};
 use crate::diff::DiffLine;
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
-use crate::message::{Assistant, Message, Part, Stop, ToolResult, millis, to_wire};
+use crate::message::{Assistant, Message, Part, Stop, ToolResult, millis, shell_result, to_wire};
 use crate::prompt;
 use crate::session::{Entry, Session};
 use crate::start;
@@ -101,7 +101,7 @@ pub enum Event {
         id: String,
         note: String,
     },
-    /// A call has ended. Its entry follows once the calls before it have ended too.
+    /// A call or a command of the user has ended. Its entry follows when the conversation can take it.
     ToolFinished(ToolResult),
     Compacting(bool),
     Approval(Box<Approval>),
@@ -424,7 +424,9 @@ impl Agent {
         let context = self.tool_context(&id, cancel);
         let outcome = tools::shell(&command, &context).await;
         let (output, exit_code) = outcome.unwrap_or_else(|error| (format!("{error:#}"), Some(1)));
-        self.note(Message::Shell { command, cwd, output, exit_code, duration_ms: millis(started.elapsed()) });
+        let duration_ms = millis(started.elapsed());
+        self.emit(Event::ToolFinished(shell_result(&id, &output, exit_code, duration_ms)));
+        self.note(Message::Shell { id, command, cwd, output, exit_code, duration_ms });
     }
 
     pub fn tool_context(self: &Arc<Self>, id: &str, cancel: CancellationToken) -> tools::Context {
@@ -448,7 +450,7 @@ impl Agent {
     pub async fn drive(self: Arc<Self>) {
         let mut background = self.background.subscribe();
         while !self.closed.load(Ordering::Relaxed) {
-            self.push_all(std::mem::take(&mut self.queue().notes));
+            self.push_notes();
             if let Some(focus) = self.take_compaction() {
                 let cancel = self.begin();
                 match self.compact(Some(&focus), &cancel).await {
@@ -480,6 +482,7 @@ impl Agent {
         let lost = self.task_labels();
         self.subagents.close().await;
         self.background.shutdown().await;
+        self.push_notes();
         // Notices come in batches.
         while self.background.has_updates() || self.subagents.has_results() {
             self.push_all(self.take_notices());
@@ -504,6 +507,16 @@ impl Agent {
             labels.push(format!("subagent {}: {}", child.id(), child.title));
         }
         labels
+    }
+
+    /// Adds what the model gets with the next message of the user.
+    fn push_notes(&self) {
+        let notes = std::mem::take(&mut self.queue().notes);
+        self.push_all(notes);
+        let updates = self.background.take_user_updates();
+        if !updates.is_empty() {
+            self.push(Entry::Message { message: Message::Updates { updates } });
+        }
     }
 
     fn push_all(&self, messages: Vec<Message>) {

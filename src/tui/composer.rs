@@ -12,7 +12,7 @@ use unicode_segmentation::GraphemeCursor;
 use crate::tui::complete::{self, Command, FileIndex, Folders, Popup, Source};
 use crate::tui::draft::{Draft, Image, Prompt, TAB, TextRow, clean, pasted_image};
 use crate::tui::row;
-use crate::tui::theme::{bold, dim, theme};
+use crate::tui::theme::{accent, bold, dim, theme};
 
 pub const HISTORY_LIMIT: usize = 100;
 const UNDO_LIMIT: usize = 100;
@@ -184,7 +184,11 @@ impl Composer {
     }
 
     pub fn paste(&mut self, text: &str) {
-        let text = clean(text);
+        let mut text = clean(text);
+        // Pasted text is a message. Only a typed `!` runs a command.
+        if self.cursor == 0 && text.starts_with('!') {
+            text.insert(0, ' ');
+        }
         if let Some(image) = pasted_image(&text, self.files.cwd()) {
             return self.attach(image);
         }
@@ -634,7 +638,8 @@ impl Composer {
             None => {}
         }
 
-        buffer.set_stringn(area.x, body.y, "› ", area.width.into(), if focused { bold() } else { dim() });
+        let (marker, style) = if self.draft.text.starts_with('!') { ("! ", accent().patch(bold())) } else { ("› ", bold()) };
+        buffer.set_stringn(area.x, body.y, marker, area.width.into(), if focused { style } else { dim() });
         let left = area.x + GUTTER.min(area.width - 1);
         let room = (area.right() - left).min(self.room as u16);
         if self.is_empty() {
@@ -680,7 +685,6 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     use super::*;
-    use crate::tui::theme::accent;
 
     fn press(composer: &mut Composer, keys: &str) -> Key {
         let mut result = Key::Ignored;
@@ -839,6 +843,10 @@ mod tests {
 
         composer.paste("\u{1b}[31mred\u{1b}[0m\ta\rb\u{7}");
         assert_eq!(composer.text(), "red\ta\nb");
+        composer.take();
+        composer.paste(&format!("!{long}"));
+        composer.paste("!");
+        assert_eq!(composer.text(), format!(" !{expanded}!"));
     }
 
     #[test]

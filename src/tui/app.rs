@@ -23,7 +23,7 @@ use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Shared};
 use crate::message::{Part, text_of};
 use crate::session::{Entry, Session};
 use crate::subagent::{Status, Subagent};
-use crate::text::{count_tokens, display_path, format_duration, format_tokens, plural, single_line};
+use crate::text::{count_tokens, display_path, format_duration, format_tokens, new_id, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::clipboard::{self, Pasted};
 use crate::tui::commands::{Dialog, Next, is_builtin};
@@ -143,7 +143,6 @@ pub struct App {
     questions: VecDeque<Question>,
     pub focus: Focus,
     pub shells: Vec<Shell>,
-    shell_count: u32,
 
     started: Instant,
     notice: Option<(Line<'static>, Instant)>,
@@ -317,7 +316,6 @@ impl App {
             questions: VecDeque::new(),
             focus: Focus::Input,
             shells: Vec::new(),
-            shell_count: 0,
             started: Instant::now(),
             notice: None,
             pressed: None,
@@ -514,12 +512,7 @@ impl App {
                     self.run_ended(&outcome);
                 }
             }
-            Event::Entry(index, entry) => {
-                view.transcript.add(index, &entry);
-                if is_main {
-                    self.shells.retain(|shell| self.views[&self.agent.id].transcript.has_running(&shell.id));
-                }
-            }
+            Event::Entry(index, entry) => view.transcript.add(index, &entry),
             Event::Text(_) | Event::Reasoning(_) | Event::Draft { .. } if compacting => {}
             Event::Text(text) => view.transcript.text(&text),
             Event::Reasoning(text) => view.transcript.reasoning(&text),
@@ -531,7 +524,10 @@ impl App {
                 }
             }
             Event::ToolStarted { id } => view.transcript.start_tool(&id),
-            Event::ToolFinished(result) => view.transcript.finish_tool(result),
+            Event::ToolFinished(result) => {
+                self.shells.retain(|shell| shell.id != result.call_id);
+                view.transcript.finish_tool(result);
+            }
             Event::ToolProgress { id, output } => view.transcript.set_output(&id, output),
             Event::ToolNote { id, note } => view.transcript.set_note(&id, note),
             Event::Compacting(compacting) => {
@@ -939,8 +935,7 @@ impl App {
     }
 
     fn run_shell(&mut self, command: String) {
-        self.shell_count += 1;
-        let id = format!("shell-{}", self.shell_count);
+        let id = new_id();
         let cancel = CancellationToken::new();
         self.view(&self.agent.id.clone());
         self.main().start_shell(&id, &command);

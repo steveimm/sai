@@ -37,6 +37,7 @@ impl Args {
             label: self.label.clone(),
             instruction: self.instruction.clone(),
             timeout: time_limit(self.timeout_seconds),
+            by_user: false,
         })
     }
 
@@ -146,6 +147,7 @@ fn create(args: &Args, context: &Context) -> Result<Value> {
                 label: args.label.clone(),
                 instruction: args.instruction.clone(),
                 timeout: None,
+                by_user: false,
             };
             (WatchMode::Interval, spec, interval)
         }

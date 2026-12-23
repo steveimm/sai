@@ -7,12 +7,12 @@ use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::background::Update;
-use crate::message::{Assistant, Message, NO_RESULT, Part, Stop, SubagentResult, ToolResult, ToolStatus, text_of};
+use crate::message::{Assistant, Message, NO_RESULT, Part, SHELL, Stop, SubagentResult, ToolResult, ToolStatus, shell_result, text_of};
 use crate::prompt::shorten_skill;
 use crate::session::{Entry, Session};
 use crate::subagent::Status;
 use crate::text::{count_tokens, format_duration, single_line};
-use crate::tui::cell::{self, Cell, Icon, SHELL, Tool};
+use crate::tui::cell::{self, Cell, Icon, Tool};
 use crate::tui::markdown::Stream;
 use crate::tui::row::{self, Join, Row};
 use crate::tui::theme::{bold, dim, theme};
@@ -150,27 +150,29 @@ impl Transcript {
             Message::Tool(result) => self.finish_tool(result.clone()),
             Message::Updates { updates } => updates.iter().for_each(|update| self.push(update_cell(update))),
             Message::Subagents { results } => results.iter().for_each(|result| self.push(subagent_cell(result))),
-            Message::Shell { command, output, exit_code, duration_ms, .. } => {
-                let arguments = Tool::shell_arguments(command);
-                let running = |tool: &Tool| tool.name == SHELL && tool.arguments == arguments;
-                let id = self.tools().find(|tool| tool.result.is_none() && running(tool)).map(|tool| tool.id.clone());
-                let id = id.unwrap_or_else(|| {
-                    self.push(Cell::Tool(Box::new(Tool::new("", SHELL, &arguments))));
-                    String::new()
-                });
-                self.finish_tool(ToolResult {
-                    call_id: id,
-                    name: SHELL.into(),
-                    content: vec![Part::text(output)],
-                    status: if *exit_code == Some(0) { ToolStatus::Completed } else { ToolStatus::Failed },
-                    diff: Vec::new(),
-                    duration_ms: *duration_ms,
-                    note: exit_code.filter(|&code| code != 0).map(|code| format!("exit code {code}")),
-                });
+            Message::Shell { id, command, output, exit_code, duration_ms, .. } => {
+                match self.blocks.iter().rposition(|block| matches!(&block.cell, Cell::Tool(tool) if tool.id == *id)) {
+                    Some(index) => self.move_to_end(index),
+                    None => self.push(Cell::Tool(Box::new(Tool::new(id, SHELL, &Tool::shell_arguments(command))))),
+                }
+                self.finish_tool(shell_result(id, output, *exit_code, *duration_ms));
             }
             Message::Note { text } => self.push(Cell::Note(text.clone())),
             // The line with the duration says it.
             Message::Interrupted | Message::Summary { .. } => {}
+        }
+    }
+
+    /// A command of the user stands where it was typed until the model sees it, which is where a loaded session shows it.
+    fn move_to_end(&mut self, index: usize) {
+        if index + 1 == self.blocks.len() {
+            return;
+        }
+        let block = self.blocks.remove(index);
+        self.blocks.push(block);
+        self.selection = None;
+        if let Some(top) = self.top.as_mut().filter(|top| top.block > index) {
+            top.block -= 1;
         }
     }
 
@@ -314,10 +316,6 @@ impl Transcript {
         if let Some(tool) = self.tool(id) {
             tool.note = Some(note);
         }
-    }
-
-    pub fn has_running(&self, id: &str) -> bool {
-        self.blocks.iter().rev().any(|block| matches!(&block.cell, Cell::Tool(tool) if tool.id == id && tool.is_running()))
     }
 
     /// Marks the running command that alt+b would move to the background.
@@ -837,6 +835,30 @@ mod tests {
         assert_eq!(transcript.rows(0).as_ptr(), rows);
         transcript.set_output("id", "4".into());
         assert_eq!(draw(&mut transcript, 20)[1], "│ 4");
+    }
+
+    #[test]
+    fn commands_of_the_user_end_at_once_and_stand_where_a_loaded_session_shows_them() {
+        let mut transcript = Transcript::default();
+        transcript.start_shell("a", "make");
+        transcript.start_shell("b", "make");
+        transcript.finish_tool(shell_result("a", "built", Some(0), 0));
+        assert_eq!(draw(&mut transcript, 20)[..5], ["✓ ! make", "│ built", "╰ Took 0.0s", "", "● ! make"]);
+        transcript.push(Cell::answer("Done."));
+
+        let entry = |id: &str, output: &str, exit_code| {
+            let (id, command, output) = (id.into(), "make".into(), output.into());
+            Entry::Message { message: Message::Shell { id, command, cwd: "/".into(), output, exit_code, duration_ms: 0 } }
+        };
+        let mut loaded = Transcript::default();
+        loaded.push(Cell::answer("Done."));
+        for (index, entry) in [entry("a", "built", Some(0)), entry("b", "", None)].iter().enumerate() {
+            transcript.add(index, entry);
+            loaded.add(index, entry);
+        }
+        let shown = draw(&mut transcript, 20);
+        assert_eq!(shown, draw(&mut loaded, 20));
+        assert_eq!(shown[..8], ["• Done.", "", "✓ ! make", "│ built", "╰ Took 0.0s", "", "■ ! make", "╰ Took 0.0s · stopped"]);
     }
 
     #[test]
