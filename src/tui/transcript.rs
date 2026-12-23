@@ -63,13 +63,32 @@ struct Block {
     open: Option<bool>,
     /// Rows for a width and expansion.
     layout: Option<(usize, bool, Vec<Row>)>,
-    /// How many rows the last layout had, for the same width and expansion.
+    /// How many rows the last layout had, or an estimate before that, for a width and expansion.
     height: Option<(usize, bool, usize)>,
 }
 
 impl Block {
     fn new(cell: Cell, live: bool) -> Self {
         Self { cell, live, expanded: None, fold: Fold::None, open: None, layout: None, height: None }
+    }
+
+    /// The number of rows, which is an estimate until the block was laid out.
+    fn height(&mut self, width: usize, expanded: bool) -> usize {
+        let expanded = self.expanded.unwrap_or(expanded);
+        if let Some((of_width, of_expanded, rows)) = self.height
+            && of_width == width
+            && of_expanded == expanded
+        {
+            return rows;
+        }
+        let rows = match self.fold {
+            Fold::Hidden => 0,
+            Fold::Start { open: false, .. } => 2,
+            Fold::Start { .. } => 3 + self.cell.estimate(width, expanded),
+            Fold::None => 1 + self.cell.estimate(width, expanded),
+        };
+        self.height = Some((width, expanded, rows));
+        rows
     }
 }
 
@@ -343,7 +362,8 @@ impl Transcript {
     /// Folds finished calls and the thoughts between them into one line, once something else follows them.
     fn fold(&mut self) {
         let mut start = 0;
-        while start < self.blocks.len() {
+        while let Some(others) = self.blocks[start..].iter().position(|block| block.cell.is_step()) {
+            start += others;
             let rest = &self.blocks[start..];
             let count = rest.iter().take_while(|block| block.cell.is_step()).count();
             let is_done = count < rest.len() && rest[..count].iter().all(|block| !block.cell.is_unfinished());
@@ -362,7 +382,7 @@ impl Transcript {
                     (block.layout, block.height) = (None, None);
                 }
             }
-            start += count.max(1);
+            start += count;
         }
     }
 
@@ -392,22 +412,6 @@ impl Transcript {
             self.blocks[index].layout = Some((width, expanded, rows));
         }
         &self.blocks[index].layout.as_ref().unwrap().2
-    }
-
-    /// The number of rows of a block, which is an estimate until it was laid out.
-    fn height(&self, block: &Block) -> usize {
-        let width = usize::from(self.area.width);
-        let expanded = block.expanded.unwrap_or(self.expanded);
-        match block.height {
-            Some((of_width, of_expanded, rows)) if of_width == width && of_expanded == expanded => return rows,
-            _ => {}
-        }
-        match block.fold {
-            Fold::Hidden => 0,
-            Fold::Start { open: false, .. } => 2,
-            Fold::Start { .. } => 3 + block.cell.estimate(width, expanded),
-            Fold::None => 1 + block.cell.estimate(width, expanded),
-        }
     }
 
     fn row(&mut self, at: Position) -> Option<&Row> {
@@ -467,8 +471,9 @@ impl Transcript {
     /// Scrolls until about this many rows are above the screen.
     fn scroll_below(&mut self, rows: usize) {
         let mut at = Position { block: 0, row: rows };
-        for block in &self.blocks {
-            let height = self.height(block);
+        let width = self.area.width.into();
+        for block in &mut self.blocks {
+            let height = block.height(width, self.expanded);
             if at.row < height {
                 break;
             }
@@ -578,16 +583,18 @@ impl Transcript {
 
     fn draw_bar(&mut self, buffer: &mut Buffer, column: Rect) {
         let first = self.visible.first().copied().unwrap_or_default();
-        let mut above = 0;
-        let mut total = 0;
-        // Goes through all blocks in every frame, so it only adds numbers.
-        for (index, block) in self.blocks.iter().enumerate() {
-            if index == first.block {
-                above = total + first.row;
+        let (width, expanded) = (self.area.width.into(), self.expanded);
+        // This goes through all blocks in every frame, so it only adds numbers.
+        let sum = |blocks: &mut [Block]| {
+            let mut rows = 0;
+            for block in blocks {
+                rows += block.height(width, expanded);
             }
-            total += self.height(block);
-        }
-        self.bar.draw(buffer, column, above, total);
+            rows
+        };
+        let above = sum(&mut self.blocks[..first.block]);
+        let rest = sum(&mut self.blocks[first.block..]);
+        self.bar.draw(buffer, column, above + first.row, above + rest);
     }
 
     /// Shows the prompt that the text at the top belongs to, when it is scrolled out of view.
