@@ -302,6 +302,8 @@ pub struct State {
     pub panel: Option<f32>,
     /// Whether the text of all thoughts is shown.
     pub thoughts: bool,
+    /// A hash of each skill that sai has installed, see `docs::install_skills`.
+    pub skills: BTreeMap<String, String>,
 }
 
 impl State {
