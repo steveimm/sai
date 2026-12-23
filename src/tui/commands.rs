@@ -41,30 +41,40 @@ pub const ASSISTANT: &str = "Assistant";
 /// The classifier entry that means the model of the session.
 const SESSION_MODEL: &str = "";
 
+/// What can follow a command, as the input box shows it.
 #[derive(Clone, Copy, PartialEq)]
 enum Argument {
     None,
-    Optional,
-    Required,
+    Optional(&'static str),
+    Required(&'static str),
+}
+
+impl Argument {
+    fn hint(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Optional(hint) | Self::Required(hint) => hint,
+        }
+    }
 }
 
 /// Name, description and argument.
 const COMMANDS: [(&str, &str, Argument); 18] = [
     ("agents", "view subagents", Argument::None),
     ("bg", "view and stop background tasks", Argument::None),
-    ("btw", "ask a side question, also while the agent works", Argument::Optional),
-    ("cd", "change the working directory", Argument::Required),
-    ("compact", "summarize the conversation to free context", Argument::Optional),
-    ("effort", "choose the effort", Argument::Optional),
+    ("btw", "ask a side question, also while the agent works", Argument::Optional("[question]")),
+    ("cd", "change the working directory", Argument::Required("<folder>")),
+    ("compact", "summarize the conversation to free context", Argument::Optional("[focus]")),
+    ("effort", "choose the effort", Argument::Optional("[level]")),
     ("help", "show keys and commands", Argument::None),
     ("mcp", "show MCP servers", Argument::None),
-    ("model", "choose the model", Argument::Optional),
+    ("model", "choose the model", Argument::Optional("[name]")),
     ("new", "start a new session", Argument::None),
-    ("permissions", "choose which tool calls need approval", Argument::Optional),
+    ("permissions", "choose which tool calls need approval", Argument::Optional("[mode]")),
     ("pin", "keep a message in view", Argument::None),
     ("quit", "quit sai", Argument::None),
     ("recap", "show a short summary of the session", Argument::None),
-    ("resume", "continue another session", Argument::Optional),
+    ("resume", "continue another session", Argument::Optional("[id]")),
     ("skills", "show skills", Argument::None),
     ("tree", "go back to a message or another branch", Argument::None),
     ("usage", "show the context and the tokens used", Argument::None),
@@ -439,12 +449,14 @@ impl App {
         let builtin = COMMANDS.map(|(name, description, argument)| Command {
             name: name.into(),
             description: description.into(),
-            takes_argument: argument == Argument::Required,
+            argument: argument.hint(),
+            needs_argument: matches!(argument, Argument::Required(_)),
         });
         let skills = self.skills.iter().map(|skill| Command {
             name: skill.name.clone(),
             description: skill.description.clone(),
-            takes_argument: false,
+            argument: "[request]",
+            needs_argument: false,
         });
         self.composer.set_commands(builtin.into_iter().chain(skills).collect());
     }
