@@ -1184,11 +1184,7 @@ impl App {
 
 /// Puts messages back into the form that the input box edits.
 fn to_prompt(content: Vec<Part>) -> Prompt {
-    let mut prompt = Prompt { text: prompt_text(&content), images: Vec::new() };
-    // It was sent as text, and without the space it would run.
-    if text_of(&content).starts_with(['/', '!']) {
-        prompt.text.insert(0, ' ');
-    }
+    let mut prompt = Prompt { text: prompt::as_typed(&text_of(&content)), images: Vec::new() };
     for part in content {
         if let Part::Image { mime, data } = part {
             prompt.images.push(Image { mime, data });

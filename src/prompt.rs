@@ -183,6 +183,12 @@ pub fn shorten_skill(prompt: &str) -> Cow<'_, str> {
     }
 }
 
+/// A sent prompt as the line that sends it again. Text that starts with `/` or `!` gets a space in front, or it would run.
+pub fn as_typed(prompt: &str) -> String {
+    let space = if prompt.starts_with(['/', '!']) { " " } else { "" };
+    format!("{space}{}", shorten_skill(prompt))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,5 +228,11 @@ mod tests {
 
         assert!(skill.name.starts_with("sai-skill-") && skill.description == "caf\u{fffd}" && skill.hidden);
         assert!(message.contains("\nBody\n</skill>"));
+    }
+
+    #[test]
+    fn a_recalled_prompt_sends_the_same_again() {
+        let skill = "Follow this skill. Its paths are relative to /a.\n\n<skill name=\"review\">\nBody\n</skill>\n\nsrc";
+        assert_eq!([as_typed(skill), as_typed("/tmp is full"), as_typed("!important")], ["/review src", " /tmp is full", " !important"]);
     }
 }
