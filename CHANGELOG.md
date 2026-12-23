@@ -5,26 +5,26 @@
 
 ### Features
 
-* blink the icon of a running tool call ([#4](https://github.com/steveimm/sai/issues/4)) ([931928a](https://github.com/steveimm/sai/commit/931928acef3a5804cd43d79faa2c40815e69ed74))
-* close open details with a click anywhere in them ([c396029](https://github.com/steveimm/sai/commit/c3960295e3905a4677268c1874ee47d24daddb2d))
-* close the pinned message with ctrl+d ([#5](https://github.com/steveimm/sai/issues/5)) ([924b195](https://github.com/steveimm/sai/commit/924b195bf28540779ace2d08725139a46f817c4f))
-* go back and branch with /tree, which replaces /fork and /rewind ([#8](https://github.com/steveimm/sai/issues/8)) ([50bb146](https://github.com/steveimm/sai/commit/50bb146bc6211ba3b8f436af7ad291261435718f))
-* load a changed configuration with /reload ([#20](https://github.com/steveimm/sai/issues/20)) ([4379be8](https://github.com/steveimm/sai/commit/4379be88a880ee98f4ad286df2c8737e4e61c8f7))
-* load MCP tools on demand with tool_search ([#18](https://github.com/steveimm/sai/issues/18)) ([8116ba9](https://github.com/steveimm/sai/commit/8116ba990e58fda1a704cc44fdc783b463649c02))
-* name a session with /rename ([#17](https://github.com/steveimm/sai/issues/17)) ([94a8b3a](https://github.com/steveimm/sai/commit/94a8b3a5f8e12332bf62f6d46586ee3b69f3f2f3))
-* ship the coding rules as the skill coding instead of in every prompt ([#9](https://github.com/steveimm/sai/issues/9)) ([18567c6](https://github.com/steveimm/sai/commit/18567c695607c07754cc1d7008edbbe6c6a9670a))
-* show a larger logo in shades of blue ([#19](https://github.com/steveimm/sai/issues/19)) ([26e025a](https://github.com/steveimm/sai/commit/26e025a779e14a841d2ce3624b638627b708348d))
-* show in the input box what can follow a command ([#15](https://github.com/steveimm/sai/issues/15)) ([8fc434d](https://github.com/steveimm/sai/commit/8fc434d7db358b212b57ec01e41a2fa7f50cdfdd))
-* show or hide thinking with ctrl+t ([#12](https://github.com/steveimm/sai/issues/12)) ([458d68c](https://github.com/steveimm/sai/commit/458d68c64a0198974d74cf1d6c6925e130aaf97d))
-* summarize the session with /recap ([#13](https://github.com/steveimm/sai/issues/13)) ([b4726c1](https://github.com/steveimm/sai/commit/b4726c131b84c1739bbe9a9168d87758ea4e7ef6))
-* use skills with /skill:&lt;name&gt; ([#16](https://github.com/steveimm/sai/issues/16)) ([abcd7d5](https://github.com/steveimm/sai/commit/abcd7d55c9ce099ebc9fdae1f8e7cea9cce5767a))
+* blink the icon of a running tool call ([#4](https://github.com/steveimm/sai/issues/4)) ([e14cd6e](https://github.com/steveimm/sai/commit/e14cd6ef7ed7c04d3d2bb2bdebeb7535b404445c))
+* close open details with a click anywhere in them ([f684eb3](https://github.com/steveimm/sai/commit/f684eb3beb55b46009699325f5a2d4c05bb76ac6))
+* close the pinned message with ctrl+d ([#5](https://github.com/steveimm/sai/issues/5)) ([5ab61f6](https://github.com/steveimm/sai/commit/5ab61f6fe744718024c7e6485554c681971f0a64))
+* go back and branch with /tree, which replaces /fork and /rewind ([#8](https://github.com/steveimm/sai/issues/8)) ([1629b9e](https://github.com/steveimm/sai/commit/1629b9e740c155c30303ed214226785523e1b974))
+* load a changed configuration with /reload ([#20](https://github.com/steveimm/sai/issues/20)) ([abcc982](https://github.com/steveimm/sai/commit/abcc9820e22acc10ba09477940ac672cd26443f6))
+* load MCP tools on demand with tool_search ([#18](https://github.com/steveimm/sai/issues/18)) ([2fc17ab](https://github.com/steveimm/sai/commit/2fc17ab1dd9cda44fc491e6f7bc14b66eceef70b))
+* name a session with /rename ([#17](https://github.com/steveimm/sai/issues/17)) ([74e7eda](https://github.com/steveimm/sai/commit/74e7edafe1d1923079b8c93ab6ee6a91c06408d8))
+* ship the coding rules as the skill coding instead of in every prompt ([#9](https://github.com/steveimm/sai/issues/9)) ([68d6bc5](https://github.com/steveimm/sai/commit/68d6bc550927f73a40b7d89166dc4ba0efe57d5f))
+* show a larger logo in shades of blue ([#19](https://github.com/steveimm/sai/issues/19)) ([a719db2](https://github.com/steveimm/sai/commit/a719db28bd527404f5ee11c0b6303610981faa19))
+* show in the input box what can follow a command ([#15](https://github.com/steveimm/sai/issues/15)) ([1b88d6e](https://github.com/steveimm/sai/commit/1b88d6e583e675c6319284a3f481c8c9a463ad28))
+* show or hide thinking with ctrl+t ([#12](https://github.com/steveimm/sai/issues/12)) ([712150d](https://github.com/steveimm/sai/commit/712150d94028fb29bdc2ae1023d65ecb07f257e5))
+* summarize the session with /recap ([#13](https://github.com/steveimm/sai/issues/13)) ([cbe464d](https://github.com/steveimm/sai/commit/cbe464da668873571cd3a444816c74bc60762419))
+* use skills with /skill:&lt;name&gt; ([#16](https://github.com/steveimm/sai/issues/16)) ([bff6e21](https://github.com/steveimm/sai/commit/bff6e21caa7cd68a799b2c57d54e6e057607bd57))
 
 
 ### Bug Fixes
 
-* keep details open that you opened while the agent works ([#7](https://github.com/steveimm/sai/issues/7)) ([c396029](https://github.com/steveimm/sai/commit/c3960295e3905a4677268c1874ee47d24daddb2d))
-* keep the header at the top of continued sessions ([#6](https://github.com/steveimm/sai/issues/6)) ([aad177e](https://github.com/steveimm/sai/commit/aad177e853533481de3e4de08116b8a9363cec71))
-* show headings without their number signs ([#3](https://github.com/steveimm/sai/issues/3)) ([b9385a7](https://github.com/steveimm/sai/commit/b9385a79a670a13a880ae6fbf12b2112e0daeab0))
+* keep details open that you opened while the agent works ([#7](https://github.com/steveimm/sai/issues/7)) ([f684eb3](https://github.com/steveimm/sai/commit/f684eb3beb55b46009699325f5a2d4c05bb76ac6))
+* keep the header at the top of continued sessions ([#6](https://github.com/steveimm/sai/issues/6)) ([854ef54](https://github.com/steveimm/sai/commit/854ef54045f32a078c9980695d6e9573800067cd))
+* show headings without their number signs ([#3](https://github.com/steveimm/sai/issues/3)) ([cf77ff8](https://github.com/steveimm/sai/commit/cf77ff87fad3682421a84bf240b5d7d1859153cf))
 
 ## 1.0.0 (2026-12-23)
 
