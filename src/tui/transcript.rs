@@ -980,7 +980,7 @@ mod tests {
         assert_eq!(transcript.release().as_deref(), Some("line 19\nline 2"));
 
         transcript.scroll_to_start();
-        assert_eq!(draw(&mut transcript, 8)[3..6], ["  fact 3", "", "  line 0"]);
+        assert_eq!(draw(&mut transcript, 13)[10..], ["  fact 3", "", "  line 0"]);
     }
 
     #[test]
