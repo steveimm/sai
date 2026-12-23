@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 
 use crate::Open;
 use crate::agent::{Agent, Choice, Event, Shared};
-use crate::config::{Config, Model, State};
+use crate::config::{Config, Mode, Model, State};
 use crate::llm::list_models;
 use crate::mcp::Mcp;
 use crate::prompt;
@@ -17,12 +17,14 @@ use crate::tools::web::Web;
 pub type Events = mpsc::UnboundedReceiver<(String, Event)>;
 
 /// Everything that lives as long as the process.
-pub fn shared(interactive: bool) -> Result<(Arc<Shared>, Events, Option<String>)> {
+pub fn shared(interactive: bool, permissions: Option<Mode>) -> Result<(Arc<Shared>, Events, Option<String>)> {
     let config = Config::load()?;
-    let (state, warning) = match State::load() {
+    let (mut state, error) = match State::load() {
         Ok(state) => (state, None),
-        Err(error) => (State::cautious(), Some(format!("{error:#}. Permissions are set to manual."))),
+        Err(error) => (State::cautious(), Some(error)),
     };
+    state.permissions = permissions.unwrap_or(state.permissions);
+    let warning = error.map(|error| format!("{error:#}. Permissions are set to {}.", state.permissions.name()));
     let (events, receiver) = mpsc::unbounded_channel();
     let shared = Shared {
         models: RwLock::new(config.models().into_iter().map(Arc::new).collect()),

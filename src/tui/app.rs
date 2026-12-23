@@ -146,7 +146,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         bail!("The interface needs a terminal. Use --print to answer one prompt.");
     }
     let cwd = start::current_dir()?;
-    let (shared, mut events, warning) = start::shared(true)?;
+    let (shared, mut events, warning) = start::shared(true, options.permissions)?;
     let asked = options.model.as_deref();
     if shared.config.providers.is_empty() {
         return Err(start::no_model(&shared, asked, &[]));

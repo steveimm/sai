@@ -251,15 +251,20 @@ fn subagents_answer_to_the_main_agent() {
 #[test]
 fn print_mode_refuses_calls_that_need_approval() {
     let sandbox = Sandbox::new("permissions", |number, _| match number {
-        0 => calls(&[("bash", json!({ "command": "touch made" })), ("find", json!({ "pattern": "*" }))]),
-        _ => text("Could not."),
+        0 | 2 => calls(&[("bash", json!({ "command": "touch made" })), ("find", json!({ "pattern": "*" }))]),
+        _ => text("Finished."),
     });
     sandbox.write("home/state.json", "{ \"permissions\": \"manual\" }");
-    assert_eq!(sandbox.answer(&["-p", "Make a file"]), "Could not.");
+    assert_eq!(sandbox.answer(&["-p", "Make a file"]), "Finished.");
     assert!(!Path::new(&sandbox.path("work/made")).exists());
     let requests = sandbox.requests();
     assert!(messages(&requests[1])[3]["content"].as_str().unwrap().contains("needs approval"));
     assert!(!last(&requests[1]).contains("needs approval"));
+
+    sandbox.answer(&["-p", "Make a file", "--permissions", "yolo"]);
+    assert!(Path::new(&sandbox.path("work/made")).exists());
+    let output = sandbox.sai(&["-p", "Make a file", "--permissions", "none"]);
+    assert!(!output.status.success() && String::from_utf8_lossy(&output.stderr).contains("yolo, manual and auto"));
 }
 
 #[test]

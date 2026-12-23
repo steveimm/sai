@@ -278,6 +278,11 @@ pub enum Mode {
 impl Mode {
     pub const ALL: [Self; 3] = [Self::Yolo, Self::Manual, Self::Auto];
 
+    pub fn named(name: &str) -> Result<Self> {
+        let mode = Self::ALL.into_iter().find(|mode| mode.name() == name);
+        mode.with_context(|| format!("There is no permission mode {name}. The modes are yolo, manual and auto."))
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Yolo => "yolo",

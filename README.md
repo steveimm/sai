@@ -101,6 +101,7 @@ sai -c                     # continue the latest session of this folder
 sai --resume               # choose a session
 sai -p "explain main.rs"   # print the answer and exit, also reads standard input
 sai -m local/other-model   # use another model
+sai --permissions manual   # use another permission mode for this run
 ```
 
 `sai -p` reads standard input to its end. In a script without input, add `< /dev/null`.
@@ -160,6 +161,7 @@ Type `@` to complete a file and `!` to run a command yourself. The model sees th
 Rejecting a call stops the run, so you can say what to do instead.
 Text that you type while a question is open goes to the input box. After that, choose with **↑** or **↓** before you press **enter**.
 The mode applies to subagents too and to sessions that you start later. Other open windows keep theirs.
+`--permissions <mode>` sets the mode for one run and does not save it.
 `sai -p` cannot ask, so it refuses calls that need approval.
 
 These modes are not a sandbox. An approved command can do anything that you can do.
