@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::text::{expand_home, home};
+use crate::text::{home, resolve};
 
 pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -259,9 +259,11 @@ impl Config {
         self.providers.iter().flat_map(listed).collect()
     }
 
+    /// Folders with skills, those of the project first and the nearest before its parents.
     pub fn skill_dirs(&self, cwd: &Path) -> Vec<PathBuf> {
-        let mut dirs = vec![sai_dir().join("skills"), home().join(".agents/skills"), cwd.join(".sai/skills"), cwd.join(".agents/skills")];
-        dirs.extend(self.skills.iter().map(|dir| expand_home(dir)));
+        let mut dirs: Vec<PathBuf> = cwd.ancestors().flat_map(|dir| [dir.join(".sai/skills"), dir.join(".agents/skills")]).collect();
+        dirs.extend([sai_dir().join("skills"), home().join(".agents/skills")]);
+        dirs.extend(self.skills.iter().map(|dir| resolve(dir, cwd)));
         dirs
     }
 }
@@ -277,6 +279,11 @@ pub enum Mode {
 
 impl Mode {
     pub const ALL: [Self; 3] = [Self::Yolo, Self::Manual, Self::Auto];
+
+    pub fn named(name: &str) -> Result<Self> {
+        let mode = Self::ALL.into_iter().find(|mode| mode.name() == name);
+        mode.with_context(|| format!("There is no permission mode {name}. The modes are yolo, manual and auto."))
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -314,10 +321,13 @@ impl State {
 
     pub fn load() -> Result<Self> {
         let path = Self::path();
-        match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).with_context(|| format!("{} is damaged", path.display())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error).with_context(|| format!("Cannot read {}", path.display())),
+        serde_json::from_slice(&Self::read(&path)?).with_context(|| format!("{} is damaged", path.display()))
+    }
+
+    fn read(path: &Path) -> Result<Vec<u8>> {
+        match fs::read(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok("{}".into()),
+            result => result.with_context(|| format!("Cannot read {}", path.display())),
         }
     }
 
@@ -326,15 +336,19 @@ impl State {
         Self { permissions: Mode::Manual, ..Self::default() }
     }
 
-    /// Applies one change on top of what other running sai processes saved.
-    pub fn update(change: impl FnOnce(&mut Self)) -> Result<Self> {
-        let mut state = Self::load()?;
-        change(&mut state);
+    /// Saves one change on top of what other running sai processes saved. Their choices do not apply to this process.
+    pub fn update(change: impl FnOnce(&mut Self)) -> Result<()> {
         fs::create_dir_all(sai_dir())?;
-        let temporary = Self::path().with_extension(format!("tmp-{}", std::process::id()));
+        Self::update_file(&Self::path(), change)
+    }
+
+    /// Replaces a damaged file by a valid one.
+    fn update_file(path: &Path, change: impl FnOnce(&mut Self)) -> Result<()> {
+        let mut state = serde_json::from_slice(&Self::read(path)?).unwrap_or_else(|_| Self::cautious());
+        change(&mut state);
+        let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
         fs::write(&temporary, serde_json::to_string_pretty(&state)?)?;
-        fs::rename(&temporary, Self::path())?;
-        Ok(state)
+        Ok(fs::rename(&temporary, path)?)
     }
 }
 
@@ -355,5 +369,16 @@ mod tests {
         let two = Thinking::Names(vec!["off".into(), "high".into()]);
         assert_eq!((two.nearest("medium"), two.nearest("minimal"), two.nearest("max")), (Some("high"), Some("off"), Some("high")));
         assert_eq!((two.value("off"), two.value("high")), (None, Some("high".into())));
+    }
+
+    #[test]
+    fn a_damaged_state_is_replaced_by_a_cautious_one() {
+        let path = std::env::temp_dir().join(format!("sai-state-{}.json", std::process::id()));
+        fs::write(&path, b"{bad\xff").unwrap();
+        State::update_file(&path, |state| state.model = Some("a/b".into())).unwrap();
+        State::update_file(&path, |state| drop(state.thinking.insert("a/b".into(), "low".into()))).unwrap();
+        let state: State = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!((state.permissions, state.model.as_deref(), state.thinking["a/b"].as_str()), (Mode::Manual, Some("a/b"), "low"));
     }
 }

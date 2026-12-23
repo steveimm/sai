@@ -9,7 +9,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::Options;
 use crate::agent::{Event, Outcome};
 use crate::message::Part;
-use crate::start;
+use crate::{prompt, start};
 
 const INPUT_NOTICE: Duration = Duration::from_secs(2);
 
@@ -17,13 +17,14 @@ const INPUT_NOTICE: Duration = Duration::from_secs(2);
 pub async fn run(options: Options) -> Result<ExitCode> {
     let mut prompt = options.prompt.clone();
     if !std::io::stdin().is_terminal() {
-        prompt = format!("{prompt}\n\n{}", read_input()?).trim().to_string();
+        // A space in front stays, because it makes text of a line that starts with `/`.
+        prompt = format!("{prompt}\n\n{}", read_input()?).trim_end().trim_start_matches('\n').to_string();
     }
-    if prompt.is_empty() {
+    if prompt.trim().is_empty() {
         bail!("--print needs a prompt.");
     }
 
-    let (shared, mut events, warning) = start::shared(false)?;
+    let (shared, mut events, warning) = start::shared(false, options.permissions)?;
     if let Some(warning) = warning {
         eprintln!("sai: {warning}");
     }
@@ -39,6 +40,11 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         eprintln!("sai: {lost}");
     }
 
+    for text in prompt::context_files(&session.cwd).1 {
+        eprintln!("sai: {text}");
+    }
+    let (skills, _) = prompt::skills(&shared.config, &session.cwd);
+    let prompt = prompt::expand_skill(&prompt, &skills)?.unwrap_or_else(|| prompt.trim().into());
     let agent = start::agent(&shared, session, Some(choice));
     agent.submit(vec![Part::text(prompt)]);
     let driver = tokio::spawn(agent.clone().drive());

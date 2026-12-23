@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 use std::time::SystemTime;
 
@@ -35,24 +36,35 @@ const USER: &str = "You";
 /// The classifier entry that means the model of the session.
 const SESSION_MODEL: &str = "";
 
-/// Name, description and whether an argument is required.
-const COMMANDS: [(&str, &str, bool); 15] = [
-    ("agents", "view subagents", false),
-    ("bg", "view and stop background tasks", false),
-    ("cd", "change the working directory", true),
-    ("compact", "summarize the conversation to free context", false),
-    ("copy", "copy the last answer", false),
-    ("help", "show keys and commands", false),
-    ("mcp", "show MCP servers", false),
-    ("model", "choose the model", false),
-    ("new", "start a new session", false),
-    ("permissions", "choose which tool calls need approval", false),
-    ("pin", "keep a message in view", false),
-    ("quit", "quit sai", false),
-    ("resume", "continue another session", false),
-    ("rewind", "go back to an earlier message", false),
-    ("thinking", "choose the thinking level", false),
+#[derive(Clone, Copy, PartialEq)]
+enum Argument {
+    None,
+    Optional,
+    Required,
+}
+
+/// Name, description and argument.
+const COMMANDS: [(&str, &str, Argument); 16] = [
+    ("agents", "view subagents", Argument::None),
+    ("bg", "view and stop background tasks", Argument::None),
+    ("cd", "change the working directory", Argument::Required),
+    ("compact", "summarize the conversation to free context", Argument::Optional),
+    ("copy", "copy the last answer", Argument::None),
+    ("help", "show keys and commands", Argument::None),
+    ("mcp", "show MCP servers", Argument::None),
+    ("model", "choose the model", Argument::Optional),
+    ("new", "start a new session", Argument::None),
+    ("permissions", "choose which tool calls need approval", Argument::Optional),
+    ("pin", "keep a message in view", Argument::None),
+    ("quit", "quit sai", Argument::None),
+    ("resume", "continue another session", Argument::Optional),
+    ("rewind", "go back to an earlier message", Argument::None),
+    ("skills", "show skills", Argument::None),
+    ("thinking", "choose the thinking level", Argument::Optional),
 ];
+
+/// Other names of commands, which are not shown.
+const ALIASES: [(&str, &str); 2] = [("clear", "new"), ("exit", "quit")];
 
 pub enum Dialog {
     List { kind: Kind, title: &'static str, list: List },
@@ -70,6 +82,7 @@ pub enum Kind {
     Rewind,
     Servers,
     Sessions { all: bool },
+    Skills,
     Tasks,
     Thinking,
 }
@@ -77,7 +90,7 @@ pub enum Kind {
 /// What happens once the user accepts that background work ends.
 pub enum Next {
     New,
-    Open(std::path::PathBuf),
+    Open(PathBuf),
     Quit,
 }
 
@@ -94,7 +107,12 @@ fn ago(time: SystemTime) -> String {
 
 impl App {
     /// Runs a built-in command, if there is one with this name.
-    pub fn command(&mut self, name: &str, argument: &str) -> Option<Result<()>> {
+    pub fn command(&mut self, typed: &str, argument: &str) -> Option<Result<()>> {
+        let name = ALIASES.iter().find(|(alias, _)| *alias == typed).map_or(typed, |(_, name)| name);
+        let (.., accepted) = COMMANDS.iter().find(|(command, ..)| *command == name)?;
+        if *accepted == Argument::None && !argument.is_empty() {
+            return Some(Err(anyhow!("/{typed} takes no argument.")));
+        }
         match name {
             "agents" => self.open_agents(),
             "bg" => self.open_tasks(),
@@ -114,14 +132,17 @@ impl App {
             "model" if argument.is_empty() => self.open_models(),
             "model" => return Some(self.set_model(argument)),
             "new" => return Some(self.leave(Next::New)),
-            "permissions" => match Mode::ALL.into_iter().find(|mode| mode.name() == argument) {
-                Some(mode) => self.set_mode(mode),
-                None => self.open_permissions(),
-            },
+            "permissions" if argument.is_empty() => self.open_permissions(),
+            "permissions" => return Some(Mode::named(argument).map(|mode| self.set_mode(mode))),
             "pin" => self.open_pins(),
             "quit" => return Some(self.leave(Next::Quit)),
+            "resume" if !argument.is_empty() => return Some(self.resume(argument)),
             "resume" => return Some(self.check_idle().map(|()| self.open_sessions(false))),
             "rewind" => return Some(self.open_rewind()),
+            "skills" => {
+                let list = List::new(self.skill_items(), "There are no skills.").filterable();
+                self.open_list(Kind::Skills, "Skills", list);
+            }
             "thinking" if argument.is_empty() => {
                 let Some(Choice { model, level }) = self.agent.choice() else { return Some(Err(anyhow!("No model is selected."))) };
                 if model.config.thinking.levels().is_empty() {
@@ -144,11 +165,11 @@ impl App {
 
     // Model and thinking level.
 
-    fn save(&mut self, change: impl FnOnce(&mut State)) {
-        let state = State::update(change);
-        match state {
-            Ok(state) => *self.shared.state.write().unwrap() = state,
-            Err(error) => self.notify(format!("The choice is not saved. {error:#}")),
+    /// Applies a choice to this process and saves it for later ones.
+    fn save(&mut self, change: impl Fn(&mut State)) {
+        change(&mut self.shared.state.write().unwrap());
+        if let Err(error) = State::update(change) {
+            self.notify(format!("The choice is not saved. {error:#}"));
         }
     }
 
@@ -175,7 +196,7 @@ impl App {
         self.settled.cancel();
         self.notify(format!("Model: {name}"));
         let name = name.to_string();
-        self.save(|state| state.model = Some(name));
+        self.save(|state| state.model = Some(name.clone()));
         Ok(())
     }
 
@@ -194,7 +215,7 @@ impl App {
         self.agent.set_choice(choice);
         self.notify(format!("Thinking: {level}"));
         let level = level.to_string();
-        self.save(|state| drop(state.thinking.insert(name, level)));
+        self.save(|state| drop(state.thinking.insert(name.clone(), level.clone())));
         Ok(())
     }
 
@@ -228,10 +249,8 @@ impl App {
     }
 
     fn set_mode(&mut self, mode: Mode) {
-        self.save(|state| state.permissions = mode);
-        // The choice also counts for this process when it cannot be saved.
-        self.shared.state.write().unwrap().permissions = mode;
         self.notify(format!("Permissions: {}", mode.name()));
+        self.save(|state| state.permissions = mode);
     }
 
     fn open_classifier(&mut self) {
@@ -252,6 +271,14 @@ impl App {
         };
         let empty = if all { "There are no other sessions." } else { "There are no other sessions in this folder." };
         self.open_list(Kind::Sessions { all }, "Resume a session", List::new(sessions.map(item).collect(), empty).filterable());
+    }
+
+    fn resume(&mut self, id: &str) -> Result<()> {
+        let session = session::find(id)?;
+        if session.id == self.agent.id {
+            bail!("The session {id} is already open.");
+        }
+        self.leave(Next::Open(session.path))
     }
 
     fn check_idle(&self) -> Result<()> {
@@ -307,37 +334,63 @@ impl App {
 
     /// Loads what depends on the working directory.
     pub fn enter_folder(&mut self) {
+        self.load_skills();
         let cwd = self.agent.cwd();
-        self.skills = prompt::skills(&self.shared.config, &cwd);
-        let builtin = COMMANDS.map(|(name, description, takes_argument)| Command {
+        let folder = cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
+        self.requests.push(Request::Write(format!("\x1b]0;sai · {}\x07", folder.replace(char::is_control, " "))));
+        let (files, failed) = prompt::context_files(&cwd);
+        self.composer.set_cwd(cwd);
+
+        let is_new = !self.agent.session().visible().iter().any(|(_, entry)| matches!(entry, Entry::Message { .. }));
+        if is_new {
+            let header = self.header(&files);
+            self.main().set_header(header);
+        }
+        failed.into_iter().for_each(|text| self.warn(text));
+    }
+
+    /// Finds the skills of the working directory and completes them together with the commands.
+    pub fn load_skills(&mut self) {
+        let names: Vec<&str> = COMMANDS.iter().map(|(name, ..)| *name).chain(ALIASES.map(|(alias, _)| alias)).collect();
+        let is_command = |skill: &prompt::Skill| names.contains(&skill.name.as_str());
+        let (skills, skipped) = prompt::skills(&self.shared.config, &self.agent.cwd());
+        let (taken, skills): (Vec<_>, Vec<_>) = skills.into_iter().partition(is_command);
+        self.skipped = skipped;
+        self.skipped.extend(taken.into_iter().map(|skill| (skill.path, "Its name belongs to a command.".into())));
+        self.skills = skills;
+
+        let builtin = COMMANDS.map(|(name, description, argument)| Command {
             name: name.into(),
             description: description.into(),
-            takes_argument,
+            takes_argument: argument == Argument::Required,
         });
-        let is_free = |skill: &&prompt::Skill| COMMANDS.iter().all(|(name, ..)| *name != skill.name);
-        let skills = self.skills.iter().filter(is_free).map(|skill| Command {
+        let skills = self.skills.iter().map(|skill| Command {
             name: skill.name.clone(),
             description: skill.description.clone(),
             takes_argument: false,
         });
         self.composer.set_commands(builtin.into_iter().chain(skills).collect());
-        let folder = cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
-        self.requests.push(Request::Write(format!("\x1b]0;sai · {}\x07", folder.replace(char::is_control, " "))));
-        self.composer.set_cwd(cwd);
+    }
 
-        let is_new = !self.agent.session().visible().iter().any(|(_, entry)| matches!(entry, Entry::Message { .. }));
-        if is_new {
-            let header = self.header();
-            self.main().set_header(header);
-        }
+    fn skill_items(&self) -> Vec<Item> {
+        let folder = |path: &Path| display_path(path.parent().unwrap_or(path));
+        let usable = self.skills.iter().map(|skill| {
+            let hidden = if skill.hidden { "only you · " } else { "" };
+            Item::new(&skill.name, &skill.name, format!("{hidden}{}", folder(&skill.path)))
+        });
+        let skipped = self.skipped.iter().map(|(path, reason)| Item::new(folder(path), folder(path), reason).icon(Icon::Failed));
+        usable.chain(skipped).collect()
     }
 
     /// What a new session starts with.
-    fn header(&self) -> Vec<Line<'static>> {
+    fn header(&self, files: &[(PathBuf, String)]) -> Vec<Line<'static>> {
         let cwd = self.agent.cwd();
-        let mut facts: Vec<String> = prompt::context_files(&cwd).iter().map(|(path, _)| display_path(path)).collect();
+        let mut facts: Vec<String> = files.iter().map(|(path, _)| display_path(path)).collect();
         if !self.skills.is_empty() {
             facts.push(plural(self.skills.len(), "skill", "skills"));
+        }
+        if !self.skipped.is_empty() {
+            facts.push(format!("{} not loaded · /skills", plural(self.skipped.len(), "skill", "skills")));
         }
         let servers = self.shared.config.mcp.values().filter(|server| !server.disabled).count();
         if servers > 0 {
@@ -452,7 +505,7 @@ impl App {
     fn open_agents(&mut self) {
         let live = self.agent.subagents.list();
         let folder = self.agent.session().folder();
-        let id = |path: &std::path::PathBuf| path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let id = |path: &PathBuf| path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let saved = session::subagents(&folder).into_iter().filter(|path| !live.iter().any(|child| child.id() == id(path)));
         let saved = saved.filter_map(|path| {
             let session = Session::read(&path).ok()?;
@@ -686,7 +739,11 @@ impl App {
                 }
             }
             Kind::Rewind => self.go_back(item.id.parse()?)?,
-            Kind::Servers => {
+            Kind::Skills if item.icon.is_none() => {
+                self.focus = Focus::Input;
+                self.composer.paste(&format!("/{} ", item.id));
+            }
+            Kind::Servers | Kind::Skills => {
                 let lines = vec![Line::raw(plain(&item.detail))];
                 self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), task: None });
             }
@@ -723,7 +780,7 @@ impl App {
                 Kind::Pins => list.set_items(self.pins()),
                 Kind::Servers => list.set_items(self.servers()),
                 Kind::Tasks => list.set_items(self.tasks()),
-                Kind::Classifier | Kind::Permissions | Kind::Rewind | Kind::Sessions { .. } | Kind::Thinking => {}
+                Kind::Classifier | Kind::Permissions | Kind::Rewind | Kind::Sessions { .. } | Kind::Skills | Kind::Thinking => {}
             },
             Dialog::Text { pager, task: Some(task), .. } => {
                 // The details stay when the task is gone.
@@ -757,6 +814,7 @@ impl App {
                 let selected = list.selected();
                 let id = selected.map(|item| item.id.as_str());
                 let is_active = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Running | Icon::Waiting)));
+                let is_failed = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Failed)));
                 let mut keys = Vec::new();
                 if list.len() > 0 {
                     keys.push(("↑/↓", "select"));
@@ -769,6 +827,8 @@ impl App {
                     Kind::Tasks | Kind::Servers => keys.push(("enter", "details")),
                     Kind::Rewind => keys.push(("enter", "go back")),
                     Kind::Sessions { .. } => keys.push(("enter", "resume")),
+                    Kind::Skills if is_failed => keys.push(("enter", "details")),
+                    Kind::Skills => keys.push(("enter", "use")),
                     _ => keys.push(("enter", "choose")),
                 }
                 if matches!(kind, Kind::Tasks | Kind::Agents) && is_active {

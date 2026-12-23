@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::sai_dir;
 use crate::message::{Message, text_of};
-use crate::prompt::shorten_skill;
+use crate::prompt::as_typed;
 use crate::text::{head_str, new_id, single_line};
 
 const VERSION: u32 = 1;
@@ -293,7 +293,7 @@ impl Session {
     /// Everything the user typed, oldest first.
     pub fn prompts(&self) -> Vec<String> {
         let prompt = |entry: &Entry| match entry {
-            Entry::Message { message: Message::User { content } } => Some(shorten_skill(&text_of(content)).into_owned()),
+            Entry::Message { message: Message::User { content } } => Some(as_typed(&text_of(content))),
             _ => None,
         };
         self.entries.iter().filter_map(prompt).filter(|text| !text.trim().is_empty()).collect()
@@ -327,7 +327,7 @@ pub fn subagents(folder: &Path) -> Vec<PathBuf> {
 
 pub fn find(id: &str) -> Result<Info> {
     let mut matches = list(None).into_iter().filter(|session| session.id.starts_with(id));
-    let found = matches.next().with_context(|| format!("No session with ID {id}."))?;
+    let found = matches.next().with_context(|| format!("There is no session {id}."))?;
     if matches.next().is_some() {
         bail!("Several sessions start with {id}. Use the full ID.");
     }

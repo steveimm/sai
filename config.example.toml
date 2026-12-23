@@ -4,8 +4,8 @@
 model = "local/Qwen/Qwen3.6-27B"
 # Thinking level to start with: off, minimal, low, medium, high, xhigh or max.
 thinking = "high"
-# More folders with skills, besides ~/.sai/skills, ~/.agents/skills, .sai/skills and .agents/skills.
-skills = ["~/Git/my-skills"]
+# More folders with skills. Relative paths start at the working directory.
+skills = ["~/.claude/skills", ".claude/skills"]
 
 [compaction]
 auto = true

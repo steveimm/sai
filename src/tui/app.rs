@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -19,7 +20,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Shared};
-use crate::message::Part;
+use crate::message::{Part, text_of};
 use crate::session::Session;
 use crate::subagent::{Status, Subagent};
 use crate::text::{count_tokens, display_path, format_duration, format_tokens, plural, single_line};
@@ -131,6 +132,8 @@ pub struct App {
 
     pub composer: Composer,
     pub skills: Vec<prompt::Skill>,
+    /// Skills that cannot be used, with the reason.
+    pub skipped: Vec<(PathBuf, String)>,
     pub dialog: Option<Dialog>,
     questions: VecDeque<Question>,
     pub focus: Focus,
@@ -154,7 +157,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         bail!("The interface needs a terminal. Use --print to answer one prompt.");
     }
     let cwd = start::current_dir()?;
-    let (shared, mut events, warning) = start::shared(true)?;
+    let (shared, mut events, warning) = start::shared(true, options.permissions)?;
     let asked = options.model.as_deref();
     if shared.config.providers.is_empty() {
         return Err(start::no_model(&shared, asked, &[]));
@@ -169,11 +172,11 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     if let Some(warning) = warning {
         app.warn(warning);
     }
+    app.composer.set(Prompt { text: options.prompt, images: Vec::new() });
     if options.open == Open::Choose {
-        app.composer.set(Prompt { text: options.prompt, images: Vec::new() });
         app.open_sessions(false);
-    } else if !options.prompt.is_empty() {
-        app.send(Prompt { text: options.prompt, images: Vec::new() });
+    } else {
+        app.submit();
     }
 
     let mut input = EventStream::new();
@@ -297,6 +300,7 @@ impl App {
             pin: None,
             composer: Composer::new(Vec::new()),
             skills: Vec::new(),
+            skipped: Vec::new(),
             dialog: None,
             questions: VecDeque::new(),
             focus: Focus::Input,
@@ -390,7 +394,7 @@ impl App {
         self.notice = Some((text.into(), Instant::now()));
     }
 
-    fn warn(&mut self, text: String) {
+    pub fn warn(&mut self, text: String) {
         self.main().push(Cell::Problem { text, severe: false });
     }
 
@@ -625,6 +629,10 @@ impl App {
         if self.shortcut(key) || (!self.composer.completing() && self.scroll_key(key)) {
             return;
         }
+        // The agent or another program may have written a skill since the session started.
+        if key.code == KeyCode::Char('/') && self.composer.is_empty() {
+            self.load_skills();
+        }
         match self.composer.key(key) {
             Key::Submit => self.submit(),
             Key::Ignored if key.code == KeyCode::Down => self.focus_below(),
@@ -844,24 +852,25 @@ impl App {
 
     fn submit(&mut self) {
         let draft = self.composer.take();
-        let text = draft.text.trim();
+        // A space in front of `/` or `!` makes a message of it.
+        let text = draft.text.trim_end();
         if let Some(command) = text.strip_prefix('!').map(str::trim).filter(|command| !command.is_empty()) {
             return self.run_shell(command.into());
         }
         if let Some(line) = text.strip_prefix('/') {
+            self.load_skills();
             let (name, argument) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
             if let Some(result) = self.command(name, argument.trim()) {
                 return result.unwrap_or_else(|error| self.give_back(&error));
             }
-            if let Some(skill) = self.skills.iter().find(|skill| skill.name == name) {
-                return match prompt::invoke_skill(skill, argument.trim()) {
-                    Ok(text) => self.send(Prompt { text, images: draft.images }),
-                    Err(error) => self.give_back(&error),
-                };
+            match prompt::expand_skill(text, &self.skills) {
+                Ok(Some(text)) => return self.send(Prompt { text, images: draft.images }),
+                Ok(None) => {}
+                Err(error) => return self.give_back(&error),
             }
             // Absolute paths also start with a slash.
             if !name.contains('/') {
-                return self.give_back(&anyhow!("There is no command named /{name}."));
+                return self.give_back(&anyhow!("There is no command named /{name}. Put a space before the / to send it as text."));
             }
         }
         if !text.is_empty() || !draft.images.is_empty() {
@@ -1210,7 +1219,7 @@ impl App {
 
 /// Puts messages back into the form that the input box edits.
 pub fn to_prompt(content: Vec<Part>) -> Prompt {
-    let mut prompt = Prompt { text: prompt_text(&content), images: Vec::new() };
+    let mut prompt = Prompt { text: prompt::as_typed(&text_of(&content)), images: Vec::new() };
     for part in content {
         if let Part::Image { mime, data } = part {
             prompt.images.push(Image { mime, data });
