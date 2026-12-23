@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.2.0](https://github.com/steveimm/sai/compare/v1.1.0...v1.2.0) (2026-12-23)
+
+
+### Features
+
+* a model can have a name that is shown instead of its ID ([ade9273](https://github.com/steveimm/sai/commit/ade92732509bf16e083c45946dd77771a0ce8a83))
+* add a model and its server with /provider ([#29](https://github.com/steveimm/sai/issues/29)) ([ade9273](https://github.com/steveimm/sai/commit/ade92732509bf16e083c45946dd77771a0ce8a83))
+* keep the skills that come with sai in ~/.sai/skills ([#24](https://github.com/steveimm/sai/issues/24)) ([d0a4d4a](https://github.com/steveimm/sai/commit/d0a4d4a7bbfa21ffd58313155f73326cb8033e5d))
+* leave a margin on the left, as wide as the one on the right ([#25](https://github.com/steveimm/sai/issues/25)) ([ad4b600](https://github.com/steveimm/sai/commit/ad4b6004f76041cb4fe7ab71f797b534d9381c20))
+* name the skills and MCP servers in the header ([#26](https://github.com/steveimm/sai/issues/26)) ([32c0e0e](https://github.com/steveimm/sai/commit/32c0e0e1a0604eac45d4bf9bf1a37138a289e6e4))
+* search in /help ([#28](https://github.com/steveimm/sai/issues/28)) ([46785ac](https://github.com/steveimm/sai/commit/46785ac18e310057976845af8a1ebb90b655b72b))
+* show the limits of the Claude plan ([#37](https://github.com/steveimm/sai/issues/37)) ([15d5409](https://github.com/steveimm/sai/commit/15d540976a1385c3cf0b07722a4cb3ac02e84a87))
+* show what a session has cost ([#36](https://github.com/steveimm/sai/issues/36)) ([81ec9ca](https://github.com/steveimm/sai/commit/81ec9cae56517cae722631967df6905d08eb3394))
+* use the models of Claude Code with /provider claude-code ([#33](https://github.com/steveimm/sai/issues/33)) ([dafc012](https://github.com/steveimm/sai/commit/dafc0120ddeb9ff63f840221a353605caf021795))
+* wait with background tasks instead of sleep ([#23](https://github.com/steveimm/sai/issues/23)) ([0b00f17](https://github.com/steveimm/sai/commit/0b00f1708ef5c94fd2dfaeae502bef7e9025dc4b))
+
+
+### Bug Fixes
+
+* start sai -p without waiting for servers that it does not use ([#34](https://github.com/steveimm/sai/issues/34)) ([6b48a37](https://github.com/steveimm/sai/commit/6b48a379cc74bda90f84f04cd45bce9445ff4fa6))
+
 ## [1.1.0](https://github.com/steveimm/sai/compare/v1.0.0...v1.1.0) (2026-12-23)
 
 
