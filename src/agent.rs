@@ -38,7 +38,7 @@ pub struct Shared {
     pub asked: Mutex<Option<String>>,
     /// Models whose server does not support `response_format`.
     pub without_schema: Mutex<HashSet<String>>,
-    pub mcp: Arc<Mcp>,
+    pub mcp: Mcp,
     pub web: Web,
     /// Held while a file is changed, because subagents work at the same time.
     pub files: tokio::sync::Mutex<()>,
@@ -910,7 +910,7 @@ mod tests {
             models: RwLock::default(),
             asked: Mutex::default(),
             without_schema: Mutex::default(),
-            mcp: Mcp::start(&Default::default()),
+            mcp: Mcp::default(),
             web: Web::default(),
             files: Default::default(),
             events: events.clone(),

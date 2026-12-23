@@ -114,6 +114,12 @@ pub fn resolve(path: &str, cwd: &Path) -> PathBuf {
     cwd.join(expand_home(path)).components().collect()
 }
 
+/// Reads a file from any editor, without a byte order mark and Windows line ends. Invalid UTF-8 is replaced.
+pub fn read_text(path: &Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    Ok(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').replace("\r\n", "\n"))
+}
+
 /// Shortens the home directory to `~` for display.
 pub fn display_path(path: &Path) -> String {
     match path.strip_prefix(home()) {

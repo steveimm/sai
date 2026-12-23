@@ -156,7 +156,7 @@ impl Request<'_> {
             body.insert("response_format".into(), format.clone());
         }
 
-        let effort = config.thinking.value(self.level);
+        let effort = config.effort.value(self.level);
         let mut placed = false;
         for (key, value) in &config.extra_body {
             if let Some(value) = fill(value, self.level, effort.as_ref(), &mut placed) {

@@ -350,9 +350,12 @@ fn mcp_tools_are_offered_and_called() {
         0 => calls(&[("mcp__demo__echo", json!({ "text": "over here" })), ("mcp__demo__echo", json!({ "text": "long" }))]),
         _ => text("Echoed."),
     });
-    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
-    let server = "[mcp.demo]\ncommand = \"sh\"\nargs = [\"server.sh\"]\ntools = [\"echo\", \"nope\", \"odd\"]\n";
-    sandbox.write("home/config.toml", &format!("{config}\n{server}"));
+    // The server of the project is used and not the one of the user with the same name.
+    std::fs::create_dir_all(sandbox.path("work/.sai")).unwrap();
+    std::fs::create_dir_all(sandbox.path("work/src")).unwrap();
+    let server = json!({ "command": "sh", "args": ["server.sh"], "tools": ["echo", "nope", "odd"] });
+    sandbox.write("work/.sai/mcp.json", &json!({ "mcpServers": { "demo": server } }).to_string());
+    sandbox.write("home/mcp.json", r#"{ "mcpServers": { "demo": { "command": "false" }, "web": {} } }"#);
     // Answers with string IDs and prints other text, as some servers do.
     sandbox.write(
         "work/server.sh",
@@ -369,9 +372,11 @@ while read -r line; do
 done
 "#,
     );
-    let output = sandbox.sai(&["-p", "Echo"]);
+    // The server starts in the folder of its project.
+    let output = sandbox.command(&["-p", "Echo"]).current_dir(sandbox.path("work/src")).output().unwrap();
     assert_eq!(output.stdout, b"Echoed.\n");
     let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("The MCP server web in ~/mcp.json is not available. Its entry needs either command or url.\n"), "{error}");
     assert!(error.contains("The MCP server demo has no tool named nope.\n"), "{error}");
     assert!(error.contains("The tool odd of the MCP server demo is left out, because "), "{error}");
     let requests = sandbox.requests();
@@ -386,13 +391,11 @@ done
 #[test]
 fn a_failed_mcp_server_is_named_with_its_last_words() {
     let sandbox = Sandbox::new("mcp-failed", |_, _| text("Hello."));
-    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
-    let server = "[mcp.demo]\ncommand = \"sh\"\nargs = [\"-c\", \"echo No token. >&2; exit 3\"]\n";
-    sandbox.write("home/config.toml", &format!("{config}\n{server}"));
+    sandbox.write("home/mcp.json", r#"{ "mcpServers": { "demo": { "command": "sh", "args": ["-c", "echo No token. >&2; exit 3"] } } }"#);
     let output = sandbox.sai(&["-p", "Hello"]);
     assert_eq!((output.status.code(), output.stdout.as_slice()), (Some(0), b"Hello.\n".as_slice()));
     let error = String::from_utf8(output.stderr).unwrap();
-    assert!(error.starts_with("sai: The MCP server demo is not available. It ended at start.\nNo token.\nLog: "), "{error}");
+    assert!(error.starts_with("sai: The MCP server demo in ~/mcp.json is not available. It ended at start.\nNo token.\nLog: "), "{error}");
 }
 
 #[test]

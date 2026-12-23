@@ -12,7 +12,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Options;
 use crate::agent::{Event, Outcome, Shared};
-use crate::config::Config;
 use crate::events::Events;
 use crate::message::Part;
 use crate::prompt;
@@ -23,8 +22,8 @@ const INPUT_NOTICE: Duration = Duration::from_secs(2);
 /// Answers one prompt on standard output. Warnings go to standard error.
 pub async fn run(options: Options) -> Result<ExitCode> {
     // A mistake in the config shows before the input has ended.
-    // MCP servers start after the input, because a signal while it is read would leave them behind.
-    Config::load()?;
+    let (shared, events, warning) = start::shared(&options)?;
+    warning.into_iter().for_each(warn);
     let mut prompt = options.prompt.clone();
     if !std::io::stdin().is_terminal() {
         // A space in front stays, because it makes text of a line that starts with `/`.
@@ -34,8 +33,6 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         bail!("--print needs a prompt.");
     }
 
-    let (shared, events, warning) = start::shared(&options)?;
-    warning.into_iter().for_each(warn);
     let result = answer(&options, &prompt, &shared, events).await;
     shared.mcp.close().await;
     result
@@ -48,6 +45,7 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
         code = &mut stopped => return Ok(interrupted(code)),
     };
     let session = start::open_session(&options.open, &start::current_dir()?)?;
+    shared.mcp.load(&session.cwd);
     let Some((choice, warning)) = start::choose(shared, &session) else { return Err(start::no_model(shared, &failed)) };
     if let Some(warning) = warning {
         // Nobody would notice that another model answers than the one asked for.

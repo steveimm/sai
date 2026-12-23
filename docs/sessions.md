@@ -14,7 +14,7 @@ The list has the sessions of this folder, and **tab** shows those of all folders
 `/resume` does the same inside sai, and `/new` starts a new session.
 Every message is saved at once, so a session also continues after a crash.
 
-A continued session keeps its folder, model and thinking level.
+A continued session keeps its folder, model and effort.
 It can be open in only one window at a time.
 Background tasks and subagents end when you leave a session, and `/new`, `/fork`, `/resume` and `/quit` ask first.
 
@@ -33,7 +33,7 @@ To start the copy from an earlier point, use `/rewind` after `/fork`.
 
 ## Change the folder
 
-`/cd <folder>` continues the session in another folder, with the instructions and skills of that folder.
+`/cd <folder>` continues the session in another folder, with the instructions, skills and MCP servers of that folder.
 From then on, `sai -c` finds the session in the new folder.
 
 ## Compaction

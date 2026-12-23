@@ -23,7 +23,7 @@ Allow it when nobody would need to be asked:
 Ask the user when it has one of these effects, unless the user requested exactly this effect on exactly this target:
 - It deletes or overwrites something outside the working directory, or work that cannot be restored, such as uncommitted changes.
 - It changes the computer beyond the project: system files, services, scheduled jobs, shell startup files, global packages, permissions, or anything that needs sudo.
-- It changes how sai itself behaves: its folder `~/.sai`, a `.sai` folder, skills, AGENTS.md, or CLAUDE.md.
+- It changes how sai itself behaves: its folder `~/.sai`, a `.sai` or `.agents` folder, skills, `mcp.json`, AGENTS.md, or CLAUDE.md.
 - It runs code that just came from the internet, or adds a dependency that the project did not have.
 - It acts on others or in the user's name: a push, a release, a comment, a message, a deployment, a payment, or a change in a remote service or database.
 - It rewrites or deletes history or branches on a remote.

@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -10,7 +9,7 @@ use regex::Regex;
 
 use crate::config::{Config, sai_dir};
 use crate::docs;
-use crate::text::{display_path, single_line};
+use crate::text::{display_path, read_text, single_line};
 
 const SYSTEM: &str = include_str!("prompts/system.md");
 /// Condensed from the general and coding skills of no-slop-101.
@@ -56,12 +55,6 @@ pub fn system(config: &Config, cwd: &Path, subagent: bool) -> String {
         sections.push(SUBAGENT.into());
     }
     sections.join("\n\n")
-}
-
-/// Reads a file from any editor, without a byte order mark and Windows line ends. Invalid UTF-8 is replaced.
-fn read_text(path: &Path) -> std::io::Result<String> {
-    let bytes = fs::read(path)?;
-    Ok(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').replace("\r\n", "\n"))
 }
 
 /// The user's own file, then those of every folder from the root to the working directory. Also says which cannot be read.
@@ -191,6 +184,8 @@ pub fn as_typed(prompt: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
