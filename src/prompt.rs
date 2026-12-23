@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use ignore::WalkBuilder;
 use regex::Regex;
 
@@ -29,7 +29,7 @@ pub struct Skill {
     pub description: String,
     pub path: PathBuf,
     /// Hidden skills are only started by the user.
-    hidden: bool,
+    pub hidden: bool,
 }
 
 /// Built once per session and directory, because any change makes the server process the whole prompt again.
@@ -41,7 +41,7 @@ pub fn system(config: &Config, cwd: &Path, subagent: bool) -> String {
         let files = files.iter().map(file).collect::<Vec<_>>().join("\n\n");
         sections.push(format!("# Project instructions\nLater files take precedence.\n\n{files}"));
     }
-    let skills: Vec<Skill> = skills(config, cwd).into_iter().filter(|skill| !skill.hidden).collect();
+    let skills: Vec<Skill> = skills(config, cwd).0.into_iter().filter(|skill| !skill.hidden).collect();
     if !skills.is_empty() {
         let line = |skill: &Skill| format!("- {} ({}): {}", skill.name, skill.path.display(), skill.description);
         let list = skills.iter().map(line).collect::<Vec<_>>().join("\n");
@@ -87,30 +87,42 @@ pub fn context_files(cwd: &Path) -> (Vec<(PathBuf, String)>, Vec<String>) {
     (files, failed)
 }
 
-/// All skills, sorted by name. The first folder that has a name wins.
-pub fn skills(config: &Config, cwd: &Path) -> Vec<Skill> {
+/// All usable skills, sorted by name, and the skipped files with the reason. The first folder that has a name wins.
+pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)>) {
     let mut skills: Vec<Skill> = Vec::new();
+    let mut skipped = Vec::new();
+    // Folders can be links to each other, and the home folder can be a parent of the project.
+    let mut seen = HashSet::new();
     for folder in config.skill_dirs(cwd).into_iter().filter(|folder| folder.is_dir()) {
         let files = WalkBuilder::new(folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();
         let mut paths: Vec<PathBuf> = files.flatten().map(|entry| entry.into_path()).filter(|path| path.ends_with("SKILL.md")).collect();
         paths.sort();
-        for skill in paths.iter().filter_map(|path| read_skill(path)) {
-            if !skills.iter().any(|other| other.name == skill.name) {
-                skills.push(skill);
+        for path in paths.into_iter().filter(|path| seen.insert(path.canonicalize().ok())) {
+            let skill = match read_skill(&path) {
+                Ok(skill) => skill,
+                Err(error) => {
+                    skipped.push((path, error.to_string()));
+                    continue;
+                }
+            };
+            match skills.iter().find(|other| other.name == skill.name) {
+                Some(used) => skipped.push((path, format!("{} has the same name and is used instead.", display_path(&used.path)))),
+                None => skills.push(skill),
             }
         }
     }
     skills.sort_by(|a, b| a.name.cmp(&b.name));
-    skills
+    (skills, skipped)
 }
 
-fn read_skill(path: &Path) -> Option<Skill> {
-    let text = read_text(path).ok()?;
+fn read_skill(path: &Path) -> Result<Skill> {
+    let text = read_text(path).map_err(|error| anyhow!("It cannot be read: {error}."))?;
     let (header, _) = split_header(&text);
-    let folder = path.parent()?.file_name()?.to_string_lossy().into_owned();
-    Some(Skill {
+    let folder = path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+    let Some(description) = field(header, "description").filter(|text| !text.is_empty()) else { bail!("It has no description.") };
+    Ok(Skill {
         name: field(header, "name").filter(|name| !name.is_empty() && !name.contains([' ', '/'])).unwrap_or(folder),
-        description: field(header, "description")?,
+        description,
         path: path.into(),
         hidden: field(header, "disable-model-invocation").is_some_and(|value| YES.contains(&value.to_lowercase().as_str())),
     })

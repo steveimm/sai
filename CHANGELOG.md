@@ -17,6 +17,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Automatic compaction with an optional custom prompt, and `/compact` with a focus.
 - Sessions that can be continued with `sai -c` and `sai --resume`, and `/cd` to continue in another folder.
 - Message queue with steering, follow-up and force send.
-- Skills and `AGENTS.md` files.
+- Skills and `AGENTS.md` files, and `/skills` to see which skills were found.
 - `sai -p` to answer one prompt without the interface.
 - `sai update` and an install script.
