@@ -625,6 +625,7 @@ impl Agent {
             response_format: None,
             allow_tools: true,
             prompt_tokens: self.update_context(),
+            window: self.window(),
         };
         let mut message = self.stream(&request, cancel).await?;
         self.make_ids_unique(&mut message);

@@ -1,19 +1,20 @@
 use std::sync::atomic::Ordering;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Event};
 use crate::llm::{self, Delta, Failure, Request};
-use crate::message::{Message, Stop, to_wire};
+use crate::message::{Message, Stop, push_user, to_wire};
 use crate::session::Entry;
-use crate::text::{head_str, tokens};
+use crate::text::{middle_cut, tokens};
 use crate::tools;
 
 const PROMPT: &str = include_str!("prompts/compact.md");
 const ONLY_TEXT: &str = "\n\nOutput only the summary as plain text and do not call any tool.";
-/// Tool results are cut to this size when the summary request itself does not fit.
-const SHORT_RESULT: usize = 2000;
+const MAX_ATTEMPTS: u32 = 3;
+/// How long one text may be when the summary request itself does not fit, tried in this order.
+const SHORT_TEXTS: [usize; 3] = [16_000, 4_000, 1_000];
 
 impl Agent {
     /// Replaces older messages by a summary. Returns false when there is nothing to replace.
@@ -33,26 +34,39 @@ impl Agent {
         }
         instruction.push_str(ONLY_TEXT);
         // The request repeats the start of the last one, so the server can reuse its prompt cache.
-        let mut messages: Vec<Message> = context[..cut].iter().map(|(_, message)| message.clone()).collect();
-        messages.push(Message::user(instruction));
-        let tools = tools::definitions(self);
+        let old: Vec<Message> = context[..cut].iter().map(|(_, message)| message.clone()).collect();
         let system = self.system();
-        let mut request = Request {
-            model: &choice.model,
-            level: &choice.level,
-            messages: to_wire(&system, &messages, &choice.model),
-            tools: &tools,
-            response_format: None,
-            allow_tools: false,
-            prompt_tokens: tokens_before,
-        };
+        let mut history = to_wire(&system, &old, &choice.model);
+        let fixed = tokens(system.len() + instruction.len()) + tools::estimate(self);
+        let mut size = fixed + old.iter().map(Message::estimate).sum::<u64>();
+        let mut room = window - self.shared.config.compaction.reserve(window);
 
         self.emit(Event::Compacting(true));
-        let mut reply = self.summarize(&request, cancel).await;
-        if let Err(Failure::Overflow { .. }) = &reply {
-            request.messages.iter_mut().for_each(shorten);
-            reply = self.summarize(&request, cancel).await;
-        }
+        let mut attempt = 1;
+        let reply = loop {
+            if size > room {
+                size = fixed + shorten(&mut history, room.saturating_sub(fixed));
+            }
+            let mut messages = history.clone();
+            push_user(&mut messages, json!(instruction));
+            let request = Request {
+                model: &choice.model,
+                level: &choice.level,
+                messages,
+                tools: &tools::definitions(self),
+                response_format: None,
+                allow_tools: false,
+                prompt_tokens: size,
+                window,
+            };
+            match self.summarize(&request, cancel).await {
+                Err(Failure::Overflow { limit, .. }) if attempt < MAX_ATTEMPTS => {
+                    room = room.min(size).min(limit.unwrap_or(u64::MAX)) / 2;
+                    attempt += 1;
+                }
+                reply => break reply,
+            }
+        };
         self.emit(Event::Compacting(false));
 
         let message = reply.map_err(|failure| format!("Compaction failed. {}", failure.message()))?;
@@ -106,10 +120,50 @@ fn cut_point(context: &[(usize, Message)], keep: u64, most: u64) -> usize {
     cut
 }
 
-fn shorten(message: &mut Value) {
-    if message["role"] == "tool"
-        && let Some(text) = message["content"].as_str().filter(|text| text.len() > SHORT_RESULT)
-    {
-        message["content"] = format!("{}\n[cut]", head_str(text, SHORT_RESULT)).into();
+/// Cuts long texts, then leaves out the oldest steps, until the messages after the system prompt fit. Returns their size.
+fn shorten(history: &mut Vec<Value>, room: u64) -> u64 {
+    let size = |messages: &[Value]| messages.iter().map(|message| tokens(message.to_string().len())).sum::<u64>();
+    let original = std::mem::take(history);
+    for limit in SHORT_TEXTS {
+        *history = original.iter().take(1).cloned().chain(original.iter().skip(1).map(|message| cut(message, limit))).collect();
+        if size(&history[1..]) <= room {
+            break;
+        }
     }
+
+    // The first message holds the task or the previous summary. The next one stays an answer of the model.
+    let mut total = size(&history[1..]);
+    while total > room && history.len() > 2 {
+        let end = (3..history.len()).find(|&at| history[at]["role"] == "assistant").unwrap_or(history.len());
+        total -= size(&history[2..end]);
+        history.drain(2..end);
+    }
+    total
+}
+
+/// The message without images and reasoning, and with every text cut to the limit.
+fn cut(message: &Value, limit: usize) -> Value {
+    let mut message = message.clone();
+    for (key, value) in message.as_object_mut().into_iter().flatten() {
+        match (key.as_str(), &mut *value) {
+            ("role" | "tool_call_id", _) | ("content", Value::Null) => {}
+            ("content", Value::Array(parts)) => {
+                let texts: Vec<&str> = parts.iter().filter_map(|part| part["text"].as_str()).collect();
+                *value = json!(middle_cut(&texts.join("\n"), limit));
+            }
+            ("content", text) => *value = json!(middle_cut(text.as_str().unwrap_or_default(), limit)),
+            ("tool_calls", Value::Array(calls)) => {
+                for arguments in calls.iter_mut().map(|call| &mut call["function"]["arguments"]) {
+                    let text = arguments.as_str().unwrap_or_default();
+                    if text.len() > limit {
+                        *arguments = json!(json!({ "cut": middle_cut(text, limit) }).to_string());
+                    }
+                }
+            }
+            // Some servers want the reasoning field to be there, also when it is empty.
+            (_, Value::String(reasoning)) => reasoning.clear(),
+            (_, other) => *other = json!([]),
+        }
+    }
+    message
 }

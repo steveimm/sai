@@ -219,10 +219,6 @@ pub enum Message {
 }
 
 impl Message {
-    pub fn user(text: impl Into<String>) -> Self {
-        Self::User { content: vec![Part::text(text)] }
-    }
-
     /// The text the model sees for messages that are sent in the user role.
     fn user_text(&self) -> Option<String> {
         Some(match self {
@@ -347,7 +343,7 @@ pub fn to_wire(system: &str, messages: &[Message], model: &Model) -> Vec<Value> 
 }
 
 /// Joins neighbouring user messages, because some chat templates require the roles to alternate.
-fn push_user(wire: &mut Vec<Value>, content: Value) {
+pub fn push_user(wire: &mut Vec<Value>, content: Value) {
     let Some(last) = wire.last_mut().filter(|last| last["role"] == "user") else {
         wire.push(json!({ "role": "user", "content": content }));
         return;
