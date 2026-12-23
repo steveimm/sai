@@ -5,6 +5,7 @@ mod compact;
 mod config;
 mod diff;
 mod docs;
+mod events;
 mod exec;
 mod http;
 mod llm;

@@ -13,9 +13,10 @@ use tokio_util::sync::CancellationToken;
 use crate::Options;
 use crate::agent::{Event, Outcome, Shared};
 use crate::config::Config;
+use crate::events::Events;
 use crate::message::Part;
 use crate::prompt;
-use crate::start::{self, Events};
+use crate::start;
 
 const INPUT_NOTICE: Duration = Duration::from_secs(2);
 
@@ -40,7 +41,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     result
 }
 
-async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, mut events: Events) -> Result<ExitCode> {
+async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: Events) -> Result<ExitCode> {
     let mut stopped = pin!(stopped());
     let failed = tokio::select! {
         failed = start::discover_models(shared) => failed,
@@ -68,20 +69,19 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, mut event
         let mut outcome = None;
         loop {
             match events.recv().await {
-                Some((_, Event::Warning(text))) => warn(text),
-                Some((_, Event::Retry { attempt, error, .. })) => warn(format!("{error} Retry {attempt}.")),
-                Some((id, Event::RunEnded { outcome: ended })) if id == agent.id => match ended {
+                (_, Event::Warning(text)) => warn(text),
+                (_, Event::Retry { attempt, error, .. }) => warn(format!("{error} Retry {attempt}.")),
+                (id, Event::RunEnded { outcome: ended }) if id == agent.id => match ended {
                     // The answers of subagents start another run.
                     Outcome::Done | Outcome::Cut => outcome = Some(ended),
                     _ => return ended,
                 },
-                Some((_, Event::Idle)) => {
+                (_, Event::Idle) => {
                     if let Some(outcome) = outcome.take() {
                         return outcome;
                     }
                 }
-                Some(_) => {}
-                None => return Outcome::Interrupted,
+                _ => {}
             }
         }
     };

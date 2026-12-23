@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use chrono::Local;
 use serde_json::{Map, Value};
-use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -14,6 +13,7 @@ use crate::background::Background;
 use crate::calls::Repeats;
 use crate::config::{Config, Model, State};
 use crate::diff::DiffLine;
+use crate::events::Events;
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
 use crate::message::{Assistant, Message, Part, Stop, ToolResult, shell_result, to_wire};
@@ -43,7 +43,7 @@ pub struct Shared {
     pub web: Web,
     /// Held while a file is changed, because subagents work at the same time.
     pub files: tokio::sync::Mutex<()>,
-    pub events: UnboundedSender<(String, Event)>,
+    pub events: Events,
     /// False in print mode, where nobody can answer an approval.
     pub interactive: bool,
 }
@@ -281,7 +281,7 @@ impl Agent {
     }
 
     pub fn emit(&self, event: Event) {
-        let _ = self.shared.events.send((self.id.clone(), event));
+        self.shared.events.send(&self.id, event);
     }
 
     pub fn is_running(&self) -> bool {

@@ -164,7 +164,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         bail!("The interface needs a terminal. Use --print to answer one prompt.");
     }
     let cwd = start::current_dir()?;
-    let (shared, mut events, warning) = start::shared(&options)?;
+    let (shared, events, warning) = start::shared(&options)?;
     if shared.config.providers.is_empty() {
         return Err(start::no_model(&shared, &[]));
     }
@@ -223,10 +223,10 @@ pub async fn run(options: Options) -> Result<ExitCode> {
                 Some(Ok(event)) => app.input(event),
                 _ => app.exit = Some(LOST),
             },
-            Some((id, event)) = events.recv() => {
+            (id, event) = events.recv() => {
                 app.agent_event(&id, event);
                 // Streaming can deliver many small pieces between two frames.
-                while let Ok((id, event)) = events.try_recv() {
+                while let Some((id, event)) = events.try_recv() {
                     app.agent_event(&id, event);
                 }
             }
