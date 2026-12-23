@@ -2,15 +2,13 @@
 
 All keys and commands, the input box, the message queue and the status line.
 
-`/help` shows the most important keys and all commands.
-
 ## Keys
 
 | Key | Action |
 | --- | --- |
 | **enter** | Send. While the agent works, the message is queued. |
 | **ctrl+j**, **alt+enter**, **shift+enter** | Add a line. A `\` before **enter** does the same. |
-| **↑**, **↓** | Go through what you typed before in this folder, starting from an empty input. Cleared drafts are there too. |
+| **↑**, **↓** | Go through what you typed before in this folder, starting from an empty input. |
 | **ctrl+p**, **ctrl+n** | Same as **↑** and **↓** in the input and in lists. |
 | **ctrl+a**, **ctrl+e** | Go to the start or end of the line. **ctrl+←** and **ctrl+→** go by word. |
 | **ctrl+w**, **ctrl+u**, **ctrl+k** | Delete a word or to the start or end of the line. **ctrl+y** inserts it again. |
@@ -66,8 +64,8 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 
 - `@` completes the path of a file or a folder. **tab** opens a folder. Files that `.gitignore` ignores are not listed, but you can type their path.
 - **tab** after `/cd ` completes folders.
-- `!` runs a command yourself, such as `!git status`. The input then starts with a colored `!` in place of `›`. The model sees the command and its output with your next message, or after its current tool calls when it is working.
-- Put a space first to send a message that starts with `/` or `!`. sai does it for pasted text that starts with `!`.
+- `!` runs a command yourself, such as `!git status`. The model sees the command and its output with your next message, or after its current tool calls when it is working.
+- Put a space first to send a message that starts with `/` or `!`.
 - A long paste is shown as a label such as `[Pasted 120 lines]` and sent in full. Paste the same text again right after the label to see the text itself.
 - To attach an image, paste it with **ctrl+v**, or paste its path or drop the file into the terminal. The model needs `images = true`, see [models.md](models.md).
 
@@ -83,27 +81,19 @@ Their results wait for your next message.
 
 ## What the screen shows
 
-- The line below the input shows the model, its effort, the folder, the tokens in the context window and its size, running background tasks, and the permission mode. The tokens are yellow from 85 percent.
-- Short messages, such as "Copied 12 characters.", appear for a few seconds on the right above the input.
+- The line below the input shows the model, its effort, the folder, the tokens in the context window with its size, and the permission mode.
 - `●` marks a tool call that runs, and `○` one that waits.
 - Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls.
 - A click on the first or last row of a call or thought shows its details, and a click anywhere in them closes them. **ctrl+o** shows or hides the details of all.
-- Changes of files and rejected calls always stay in view.
-- A conversation or a long text in a dialog that does not fit has a scroll bar on the right. Drag it, or click above or below it to jump there.
 
 ## The panel on the right
 
-The panel shows the side chat of `/btw` or the message that you chose with `/pin`.
-When there are both, the side chat is in front.
-Drag the line on the left of the panel to change its width, which sai keeps for the next time.
+The panel shows the side chat of `/btw`, or else the message that you chose with `/pin`.
+Drag the line on its left to change the width.
 **ctrl+d** with an empty input, or a click on the **x** in its corner, closes the side chat or removes the pinned message.
 
-`/btw why this file?` asks a question about the conversation, and `/btw` alone opens the panel to type one or to go back to it.
-The agent goes on with its work, and nothing of the side chat enters the main conversation.
-The model of the session answers from what it knows and uses no tools.
-It sees the main conversation as it is when you ask, and what was said before in the side chat.
-A question that fails stays on screen, but later ones are sent without it.
-What you type in the panel is a question, also when it starts with `!` or the name of a skill. Only commands of sai, such as `/quit`, do the same as in the main input.
+`/btw why this file?` asks a question about the conversation, and `/btw` alone opens the panel or goes back to it.
+The model answers from the conversation so far, without tools, and the main conversation stays as it is.
 
 These keys work while the cursor is in the panel. A click on an input moves the cursor there.
 
@@ -124,8 +114,7 @@ A double click selects a word and a triple click a line.
 Hold **shift** while you drag to select with the terminal itself, or **option** in iTerm2 and **fn** in macOS Terminal.
 
 Copying uses `wl-copy`, `xclip` or `xsel` on Linux.
-Over SSH, or without one of them, sai asks tmux or the terminal, and not every terminal does it.
-GNOME Terminal does not.
+Over SSH, or without one of them, it depends on the terminal. GNOME Terminal does not support it.
 Pasting with **ctrl+v** needs `wl-paste` or `xclip` on Linux.
 On macOS, images need `pngpaste`.
 Over SSH, **ctrl+v** cannot read the clipboard of your computer, so paste text with the key of the terminal, such as **ctrl+shift+v**.
@@ -137,4 +126,3 @@ In tmux, `set -g focus-events on` lets sai know whether you are looking.
 Detach and attach again after you set it.
 
 There are no themes and no options for keys.
-sai follows the background color of the terminal.
