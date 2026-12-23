@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use super::{Change, regular_file, tool};
 use crate::text::resolve;
 
+/// With longer lines, old_text and new_text show better than a diff what changes, because one line can hold a whole file.
+const MAX_DIFF_LINE: usize = 4000;
+
 #[derive(Deserialize)]
 struct Args {
     path: String,
@@ -65,7 +68,11 @@ pub fn plan(args: Value, cwd: &Path) -> Result<Change> {
     regular_file(&path, &args.path)?;
     let original = fs::read_to_string(&path).with_context(|| format!("Cannot read {}", args.path))?;
     let content = apply(&original, &args.edits, &args.path)?;
-    Ok(Change::new(args.path, path, Some(original.into()), content))
+    let mut change = Change::new(args.path, path, Some(original.into()), content);
+    if change.diff.iter().any(|line| line.text.len() > MAX_DIFF_LINE) {
+        change.diff.clear();
+    }
+    Ok(change)
 }
 
 /// Replaces the matched ranges and leaves every other byte of the file as it is.
@@ -228,6 +235,22 @@ mod tests {
         assert_eq!(apply(say, &[edit("say(\"hi\");\n    ", "bye();\n    ")], "f").unwrap(), "    bye();\n    done();\n");
         assert_eq!(apply("a();\nb();", &[edit("a(); ", "c();")], "f").unwrap(), "c();\nb();");
         assert!(apply("x = 10\n", &[edit("x = 1 ", "x = 2 ")], "f").is_err());
+    }
+
+    #[test]
+    fn only_a_very_long_line_leaves_the_diff_out() {
+        let path = std::env::temp_dir().join(format!("sai-edit-{}", std::process::id()));
+        let rows = |old: String| {
+            fs::write(&path, old).unwrap();
+            plan(json!({ "path": path, "old_text": "one", "new_text": "two" }), Path::new("/")).unwrap().diff.len()
+        };
+        let long = [rows("one".to_string() + &" word".repeat(1000)), rows("one\n".to_string() + &" word".repeat(1000))];
+        let normal = rows("one ".to_string() + &"word\n".repeat(50_000));
+        fs::remove_file(&path).unwrap();
+        assert_eq!((long, normal), ([0, 0], 5));
+
+        let written = Change::new("f".into(), "/f".into(), Some("a line\n".repeat(20_000).into()), "short\n".into());
+        assert_eq!(written.diff.len(), 20_001);
     }
 
     #[test]

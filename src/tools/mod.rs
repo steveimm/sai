@@ -31,8 +31,8 @@ pub const MAX_LINES: usize = 2000;
 pub const MAX_BYTES: usize = 50 * 1024;
 /// Results of MCP tools, which can have any size.
 const MAX_RESULT: usize = 20_000;
-/// Longer diffs are left out, because one line can hold a whole file.
-const MAX_DIFF: usize = 100 * 1024;
+/// Longer diffs are left out.
+const MAX_DIFF: usize = 512 * 1024;
 
 #[derive(Debug, Default)]
 pub struct Output {
@@ -148,7 +148,7 @@ struct Change {
     /// Nothing for a new file.
     old: Option<Vec<u8>>,
     content: String,
-    /// Empty when it is longer than `MAX_DIFF`.
+    /// Empty when it is longer than `MAX_DIFF`, or when edit changes a file with very long lines.
     diff: Vec<DiffLine>,
 }
 
