@@ -53,8 +53,12 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         interrupted: bool,
     },
+    /// The message of this entry stays in view.
     Pin {
-        entry: Option<usize>,
+        entry: usize,
+    },
+    Unpin {
+        entry: usize,
     },
     Model {
         model: String,
@@ -441,11 +445,12 @@ impl Session {
     pub fn pinned(&self) -> Option<usize> {
         let visible = self.visible();
         let is_visible = |pinned: &usize| visible.binary_search_by_key(pinned, |(index, _)| *index).is_ok();
-        let pins = visible.iter().rev().filter_map(|(_, entry)| match entry {
-            Entry::Pin { entry } => Some(*entry),
+        let latest = visible.iter().rev().find_map(|(_, entry)| match entry {
+            Entry::Pin { entry } if is_visible(entry) => Some(Some(*entry)),
+            Entry::Unpin { entry } if is_visible(entry) => Some(None),
             _ => None,
         });
-        pins.into_iter().find(|pin| pin.as_ref().is_none_or(is_visible)).flatten()
+        latest.flatten()
     }
 
     /// Everything the user typed, oldest first.
@@ -594,18 +599,24 @@ mod tests {
     #[test]
     fn a_summary_and_a_pin_count_on_their_branch_and_facts_on_all() {
         let mut session = Session::of([prompt("a"), answer("b"), prompt("c"), compaction("[ab]", 3), answer("d")]);
-        session.entries.push(Entry::Pin { entry: Some(3) });
+        session.entries.push(Entry::Pin { entry: 3 });
         assert_eq!((texts(&session).concat().as_str(), session.pinned()), ("[ab]cd", Some(3)));
 
         session.entries.extend([Entry::Branch { after: 2 }, Entry::Model { model: "p/m".into(), level: "low".into() }, prompt("e")]);
         assert_eq!((texts(&session).concat().as_str(), session.pinned()), ("abe", None));
 
-        // A pin on one branch leaves that of the other alone.
-        session.entries.extend([Entry::Pin { entry: Some(9) }]);
+        // A pin on one branch leaves that of the other alone, also when it is removed.
+        session.entries.push(Entry::Pin { entry: 9 });
         assert_eq!(session.pinned(), Some(9));
+        session.entries.push(Entry::Unpin { entry: 9 });
+        assert_eq!(session.pinned(), None);
         session.entries.push(Entry::Branch { after: 5 });
         assert_eq!((texts(&session).concat().as_str(), session.pinned()), ("[ab]cd", Some(3)));
         assert_eq!(session.last_model(), Some(("p/m", "low")));
+
+        // An older pin does not come back.
+        session.entries.extend([Entry::Pin { entry: 5 }, Entry::Unpin { entry: 5 }]);
+        assert_eq!(session.pinned(), None);
     }
 
     #[test]

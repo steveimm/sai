@@ -639,13 +639,14 @@ impl App {
     }
 
     pub fn unpin(&mut self) {
-        self.set_pin(None);
-        self.agent.push(Entry::Pin { entry: None });
+        if let Some((entry, _)) = self.panel.pin.take() {
+            self.agent.push(Entry::Unpin { entry });
+        }
     }
 
     fn pin(&mut self, index: usize) {
         self.set_pin(Some(index));
-        self.agent.push(Entry::Pin { entry: Some(index) });
+        self.agent.push(Entry::Pin { entry: index });
         if crossterm::terminal::size().is_ok_and(|(width, _)| width < SPLIT_WIDTH) {
             self.notify(format!("The pinned message shows in windows of at least {SPLIT_WIDTH} columns."));
         } else if self.panel.shows_side() {
