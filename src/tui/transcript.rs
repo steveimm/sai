@@ -631,7 +631,7 @@ impl Transcript {
     pub fn draw(&mut self, buffer: &mut Buffer, area: Rect) {
         // The column of the scroll bar is always reserved, so that nothing is laid out again when it appears.
         let column = Rect { x: area.right().saturating_sub(1), width: area.width.min(1), ..area };
-        let text = Rect { width: area.width - column.width, ..area };
+        let text = row::inset(Rect { width: area.width - column.width, ..area });
         self.resize(text);
         // The time in these cells changes. Once per frame is enough, because their output can be long.
         self.blocks.iter_mut().filter(|block| block.cell.is_running()).for_each(|block| block.layout = None);
@@ -705,14 +705,16 @@ impl Transcript {
         if let Some(tint) = theme().prompt_bg {
             buffer.set_style(row, Style::new().bg(tint));
         }
-        buffer.set_line(area.x, area.y, &row::truncate(&line, area.width.saturating_sub(1).into()), area.width);
+        let text = row::inset(Rect { width: area.width.saturating_sub(1), ..row });
+        buffer.set_line(text.x, text.y, &row::truncate(&line, text.width.into()), text.width);
         true
     }
 
     // Mouse.
 
     pub fn contains(&self, x: u16, y: u16) -> bool {
-        Rect { width: self.area.width + 1, ..self.area }.contains((x, y).into())
+        // With the margin and the scroll bar.
+        Rect { x: self.area.x.saturating_sub(row::MARGIN), width: self.area.width + row::MARGIN + 1, ..self.area }.contains((x, y).into())
     }
 
     fn point(&self, x: u16, y: u16) -> Option<Point> {
@@ -941,11 +943,15 @@ mod tests {
     use crate::llm::message::{Reasoning, ToolCall};
 
     fn draw(transcript: &mut Transcript, height: u16) -> Vec<String> {
-        let area = Rect::new(0, 0, 40, height);
+        let area = Rect::new(0, 0, 41, height);
         let mut buffer = Buffer::empty(area);
         transcript.draw(&mut buffer, area);
-        // The last column is that of the scroll bar.
-        buffer.content.chunks(40).map(|row| row[..39].iter().map(|cell| cell.symbol()).collect::<String>().trim_end().to_string()).collect()
+        // The first column is the margin and the last one that of the scroll bar.
+        buffer
+            .content
+            .chunks(41)
+            .map(|row| row[1..40].iter().map(|cell| cell.symbol()).collect::<String>().trim_end().to_string())
+            .collect()
     }
 
     fn lines(count: usize) -> Cell {
@@ -970,8 +976,8 @@ mod tests {
         draw(&mut transcript, 8);
         transcript.scroll(-4);
         let shown = draw(&mut transcript, 8);
-        transcript.press(2, 1);
-        transcript.drag(7, 2);
+        transcript.press(3, 1);
+        transcript.drag(8, 2);
 
         for count in [9, 4] {
             transcript.set_header(header(count));
@@ -988,13 +994,13 @@ mod tests {
         let mut transcript = Transcript::default();
         transcript.push(lines(30));
         assert_eq!(draw(&mut transcript, 5)[0], "  line 25");
-        transcript.press(5, 0);
-        transcript.drag(9, 0);
+        transcript.press(6, 0);
+        transcript.drag(10, 0);
         assert_eq!(draw(&mut transcript, 5)[0], "  line 25");
 
-        transcript.press(5, 3);
+        transcript.press(6, 3);
         for row in ["  line 24", "  line 23"] {
-            transcript.drag(2, 0);
+            transcript.drag(3, 0);
             assert_eq!(draw(&mut transcript, 5)[0], row);
         }
         assert!(transcript.release().unwrap().ends_with("line 27\nline"));
@@ -1007,10 +1013,10 @@ mod tests {
             transcript.push(Cell::answer(format!("Answer {number}\n\n{}", "- item\n".repeat(number % 30))));
         }
         let thumb = |transcript: &mut Transcript| {
-            let area = Rect::new(0, 0, 40, 20);
+            let area = Rect::new(0, 0, 41, 20);
             let mut buffer = Buffer::empty(area);
             transcript.draw(&mut buffer, area);
-            (0..20).filter(|&y| buffer[(39, y)].symbol() != " ").collect::<Vec<u16>>()
+            (0..20).filter(|&y| buffer[(40, y)].symbol() != " ").collect::<Vec<u16>>()
         };
         assert_eq!(thumb(&mut transcript), [18, 19]);
         for _ in 0..50 {
@@ -1019,15 +1025,15 @@ mod tests {
         }
 
         // The thumb stays under the pointer, also where the estimates were wrong.
-        transcript.press(39, 18);
+        transcript.press(40, 18);
         for y in (1..18).rev() {
-            transcript.drag(39, y);
+            transcript.drag(40, y);
             assert_eq!(thumb(&mut transcript), [y, y + 1]);
         }
-        transcript.drag(0, 0);
+        transcript.drag(1, 0);
         assert_eq!(transcript.release(), None);
         assert_eq!(draw(&mut transcript, 20)[0], "• Answer 0");
-        transcript.press(39, 19);
+        transcript.press(40, 19);
         assert!(transcript.is_following());
     }
 
@@ -1040,12 +1046,12 @@ mod tests {
         assert_eq!((shown[1].as_str(), shown[7].as_str()), ("│ … 20 earlier lines · ctrl+o expand", "│ line-25"));
 
         for _ in 0..2 {
-            transcript.press(4, 7);
-            transcript.drag(4, 7);
+            transcript.press(5, 7);
+            transcript.drag(5, 7);
             draw(&mut transcript, 20);
         }
         assert_eq!(transcript.release().as_deref(), Some("line-25"));
-        transcript.press(4, 1);
+        transcript.press(5, 1);
         transcript.release();
         assert_eq!(draw(&mut transcript, 20)[1], "│ line-0");
     }
@@ -1153,10 +1159,10 @@ mod tests {
         assert_eq!(folded[..3], ["  Read 1 file, ran 1 command · 1 failed", "", "• Done."]);
 
         // A click opens the group, and another one closes it.
-        transcript.press(5, 0);
+        transcript.press(6, 0);
         transcript.release();
         assert_eq!(draw(&mut transcript, 20)[..3], ["  Read 1 file, ran 1 command · 1 failed", "", "✓ read a"]);
-        transcript.press(9, 0);
+        transcript.press(10, 0);
         transcript.release();
         assert_eq!(draw(&mut transcript, 20), folded);
 
@@ -1177,7 +1183,7 @@ mod tests {
     /// A click that no other one follows.
     fn click(transcript: &mut Transcript, shown: &[String], text: &str) {
         let y = shown.iter().position(|row| row.contains(text)).unwrap_or_else(|| panic!("{text} is not in {shown:#?}"));
-        transcript.press(4, y as u16);
+        transcript.press(5, y as u16);
         assert_eq!(transcript.release(), None);
         transcript.click = None;
     }
@@ -1323,7 +1329,7 @@ mod tests {
         assert!(open.contains(&"│ a-1".to_string()));
         let title = open.iter().position(|row| row.contains("seq 30")).unwrap() as u16;
         for y in [title - 1, title + 34] {
-            transcript.press(4, y);
+            transcript.press(5, y);
             transcript.release();
             assert_eq!(draw(&mut transcript, 50), open);
         }
@@ -1340,7 +1346,7 @@ mod tests {
         assert_eq!(middle[0], "› Count");
         click(&mut transcript, &middle, "Count");
         assert_eq!(draw(&mut transcript, 10), middle);
-        transcript.press(4, 5);
+        transcript.press(5, 5);
         transcript.release();
         let after = draw(&mut transcript, 10);
         assert_eq!(after[..3], ["› Count", "✓ bash seq 30", "│ … 20 earlier lines · ctrl+o expand"]);
@@ -1360,8 +1366,8 @@ mod tests {
         // The first click leads to the end, where the call would fold.
         let y = open.iter().position(|row| row == "│ a-20").unwrap() as u16;
         for selected in [None, Some("a-20"), Some("a-20")] {
-            transcript.press(3, y);
-            transcript.drag(3, y);
+            transcript.press(4, y);
+            transcript.drag(4, y);
             let shown = draw(&mut transcript, 20);
             assert_eq!(transcript.release().as_deref(), selected);
             assert_eq!(shown, open);

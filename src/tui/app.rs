@@ -36,7 +36,7 @@ use crate::tui::editor;
 use crate::tui::highlight;
 use crate::tui::history;
 use crate::tui::panel::Panel;
-use crate::tui::row::{self, truncate};
+use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, accent, bold, dim, hint, hints, warning};
 use crate::tui::transcript::{Transcript, prompt_text};
@@ -1176,9 +1176,10 @@ impl App {
         let mut take = |height: usize| take_rows(&mut rest, height);
         let width = frame.area().width;
         let height = frame.area().height;
+        let text = inset(frame.area());
 
         let footer = take(1);
-        self.draw_footer(frame, footer);
+        self.draw_footer(frame, inset(footer));
         self.refresh_dialog();
         let has_question = self.question().is_some();
         let has_dialog = has_question || self.dialog.is_some();
@@ -1193,7 +1194,7 @@ impl App {
             self.focus = Focus::Input;
         }
         let agents = take(listed.len().min(AGENT_ROWS));
-        self.draw_agents(frame, agents, &listed);
+        self.draw_agents(frame, inset(agents), &listed);
 
         let most = height.saturating_sub(4);
         self.input_area = Rect::default();
@@ -1221,14 +1222,14 @@ impl App {
         let queue = self.queue_lines();
         let queue_area = take(queue.len());
         for (y, line) in (queue_area.y..queue_area.bottom()).zip(queue) {
-            frame.buffer_mut().set_line(0, y, &truncate(&line, width.into()), width);
+            frame.buffer_mut().set_line(text.x, y, &truncate(&line, text.width.into()), text.width);
         }
-        let status = self.status_line(width.into());
+        let status = self.status_line(text.width.into());
         let status_area = take(if status.is_some() { 3 } else { 1 });
         if let Some(line) = status
             && status_area.height == 3
         {
-            frame.buffer_mut().set_line(0, status_area.y + 1, &truncate(&line, width.into()), width);
+            frame.buffer_mut().set_line(text.x, status_area.y + 1, &truncate(&line, text.width.into()), text.width);
         }
 
         self.draw_transcripts(frame, rest);
