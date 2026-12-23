@@ -1,3 +1,5 @@
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -9,6 +11,8 @@ use regex::Regex;
 pub const NO_HASH: u64 = 0xcbf2_9ce4_8422_2325;
 /// The most names that `first_names` shows.
 const MAX_NAMES: usize = 10;
+/// More than any instructions, skill or mcp.json has.
+const MAX_TEXT_BYTES: u64 = 10_000_000;
 
 /// The longest prefix of at most `limit` bytes that ends on a character boundary.
 pub fn head_str(text: &str, limit: usize) -> &str {
@@ -135,10 +139,14 @@ pub fn resolve(path: &str, cwd: &Path) -> PathBuf {
 /// Reads a file from any editor, without a byte order mark and Windows line ends. Invalid UTF-8 is replaced.
 pub fn read_text(path: &Path) -> std::io::Result<String> {
     // A pipe or device could go on forever, and a repository can have a link to one.
+    // Files of /proc count as regular and empty, but can be larger than the memory.
     if !std::fs::metadata(path)?.is_file() {
         return Err(std::io::Error::other("it is not a regular file"));
     }
-    let bytes = std::fs::read(path)?;
+    let mut bytes = Vec::new();
+    if File::open(path)?.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes)? as u64 > MAX_TEXT_BYTES {
+        return Err(std::io::Error::other("it is larger than 10 MB"));
+    }
     Ok(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').replace("\r\n", "\n"))
 }
 
@@ -228,8 +236,14 @@ mod tests {
     }
 
     #[test]
-    fn only_regular_files_are_read() {
+    fn pipes_devices_and_very_large_files_are_not_read() {
         assert_eq!(read_text(Path::new("/dev/null")).unwrap_err().to_string(), "it is not a regular file");
         assert_eq!(read_text(Path::new("/nowhere")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+
+        let large = std::env::temp_dir().join(format!("sai-large-{}", std::process::id()));
+        File::create(&large).unwrap().set_len(MAX_TEXT_BYTES + 1).unwrap();
+        let error = read_text(&large).map(drop).unwrap_err();
+        std::fs::remove_file(&large).unwrap();
+        assert_eq!(error.to_string(), "it is larger than 10 MB");
     }
 }
