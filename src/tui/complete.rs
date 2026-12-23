@@ -29,7 +29,9 @@ pub struct Command {
     /// Without the slash.
     pub name: String,
     pub description: String,
-    pub takes_argument: bool,
+    /// What can follow the name, such as `<folder>`. Empty when nothing can.
+    pub argument: &'static str,
+    pub needs_argument: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
