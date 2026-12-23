@@ -45,10 +45,12 @@ src/text.rs          small text helpers, always look here first
 
 src/tui/app.rs         state of the interface, event loop, keys, mouse, layout
 src/tui/commands.rs    slash commands and the content of all dialogs
+src/tui/usage.rs       content of /usage
 src/tui/transcript.rs  list of cells with scrolling, selection and the live response
 src/tui/cell.rs        how each kind of cell looks
 src/tui/panel.rs       the column on the right with the side chat or the pinned message
 src/tui/dialog.rs      dialog frame, list, pager, approval question
+src/tui/scrollbar.rs   scroll bar of the transcript and the pager
 src/tui/composer.rs    input box, draft.rs has its text and images, complete.rs its popup
 src/tui/history.rs     what the user typed, for later sessions
 src/tui/editor.rs      edits a text in $EDITOR
@@ -123,7 +125,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Icons: `○` waiting, `●` running or on, `✓` success, `✗` error, `■` stopped or warning. Use `cell::Icon`.
 - `›` marks the cursor of a list and the input. `│` and `╰` frame the output of a tool.
 - Dialogs have a rounded frame, an accent title, dim dividers and a hint line. `esc` closes them or goes back.
-- Full sentences end with a period. Messages that end in a value do not, such as `Permissions: auto`.
+- Full sentences end with a period. Messages that end in a value do not, such as `Config: ~/.sai/config.toml`.
 - Write "approved" and "rejected". Titles in sentences are in double quotes.
 - Cut text ends in `…`.
 

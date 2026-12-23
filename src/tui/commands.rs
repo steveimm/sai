@@ -27,6 +27,7 @@ use crate::tui::history;
 use crate::tui::panel::SPLIT_WIDTH;
 use crate::tui::theme::{ALT, ANSWER_KEYS, bold, dim, hint, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
+use crate::tui::usage;
 use crate::{prompt, start};
 
 const PAGER_ROWS: u16 = 24;
@@ -52,7 +53,6 @@ const COMMANDS: [(&str, &str, Argument); 18] = [
     ("btw", "ask a side question, also while the agent works", Argument::Optional),
     ("cd", "change the working directory", Argument::Required),
     ("compact", "summarize the conversation to free context", Argument::Optional),
-    ("copy", "copy the last answer", Argument::None),
     ("effort", "choose the effort", Argument::Optional),
     ("fork", "continue in a copy of this session", Argument::None),
     ("help", "show keys and commands", Argument::None),
@@ -65,6 +65,7 @@ const COMMANDS: [(&str, &str, Argument); 18] = [
     ("resume", "continue another session", Argument::Optional),
     ("rewind", "go back to an earlier message", Argument::None),
     ("skills", "show skills", Argument::None),
+    ("usage", "show the context and the tokens used", Argument::None),
 ];
 
 /// Other names of commands, which are not shown.
@@ -157,10 +158,6 @@ impl App {
                 }
                 self.agent.request_compaction(argument.into());
             }
-            "copy" => match self.agent.last_answer() {
-                Some(answer) => self.copy(&answer),
-                None => self.notify("There is no answer to copy yet."),
-            },
             "effort" if argument.is_empty() => return Some(self.open_effort()),
             "effort" => return Some(self.set_level(argument)),
             "help" => self.open_help(),
@@ -183,6 +180,10 @@ impl App {
             "skills" => {
                 let list = List::new(self.skill_items(), "There are no skills.").filterable();
                 self.open_list(Kind::Skills, "Skills", list);
+            }
+            "usage" => {
+                let pager = Pager::new(usage::lines(&self.agent));
+                self.dialog = Some(Dialog::Text { title: "Usage".into(), pager, list: None, task: None });
             }
             _ => return None,
         }
@@ -230,7 +231,6 @@ impl App {
         let level = start::default_level(&self.shared, &self.shared.state.read().unwrap(), &model);
         self.agent.set_choice(Choice { model, level });
         self.settled.cancel();
-        self.notify(format!("Model: {name}"));
         self.save(|state| state.model = Some(name.clone()));
         Ok(())
     }
@@ -264,7 +264,7 @@ impl App {
         choice.level = level.into();
         let name = choice.model.name();
         self.agent.set_choice(choice);
-        self.notify(format!("Effort: {level}"));
+
         let level = level.to_string();
         self.save(|state| drop(state.effort.insert(name.clone(), level.clone())));
         Ok(())
@@ -301,7 +301,6 @@ impl App {
     }
 
     fn set_mode(&mut self, mode: Mode) {
-        self.notify(format!("Permissions: {}", mode.name()));
         self.save(|state| state.permissions = mode);
     }
 
@@ -377,8 +376,7 @@ impl App {
 
     fn change_dir(&mut self, argument: &str) -> Result<()> {
         if argument.is_empty() {
-            self.notify(display_path(&self.agent.cwd()));
-            return Ok(());
+            bail!("Name a folder, such as /cd src.");
         }
         self.check_idle()?;
         let (_, path) = unquote(argument);
@@ -386,7 +384,6 @@ impl App {
         std::fs::read_dir(&path).with_context(|| format!("Cannot open {}", display_path(&path)))?;
         self.agent.change_dir(&path);
         self.enter_folder();
-        self.notify(format!("Working directory: {}", display_path(&path)));
         Ok(())
     }
 
@@ -972,6 +969,7 @@ impl App {
                 }
                 keys.push(("esc", if list.is_some() { "back" } else { "close" }));
                 draw_frame(frame, area, title(name), vec![body], hints(keys));
+                pager.draw_bar(frame, area);
             }
             Dialog::Confirm { title: name, lines, .. } => {
                 draw_frame(frame, area, title(name), vec![lines.clone()], hints([("enter", "continue"), ("esc", "cancel")]));

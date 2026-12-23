@@ -12,7 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Timeline of short messages, with finished calls between them folded into one line such as "Read 2 files, ran 1 command".
 - Independent tool calls of one response run at the same time.
 - A run ends when the model makes the same call 12 times in a row.
-- Full-screen interface with markdown, syntax highlighting, diffs, mouse selection and sticky prompts.
+- Full-screen interface with markdown, syntax highlighting, diffs, mouse selection, a scroll bar and sticky prompts.
 - `/btw` to ask side questions about the conversation while the agent works.
 - Panel on the right for the side chat or a pinned message, and a line to drag for its width.
 - Text search with the engine of ripgrep, which is part of the binary.
@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Subagents that run in the background, with their own transcripts.
 - Background commands, watchers and reminders, and `alt+b` to move a running command to the background.
 - Permission modes yolo, manual and auto, where auto asks a classifier model first, and `--permissions` to set the mode for one run.
+- `/usage` to see what fills the context window, and the requests and tokens of the session by model.
 - Automatic compaction with an optional custom prompt, and `/compact` with a focus.
 - `/fork` to continue in a copy of a session.
 - `/rewind` and `esc` twice to go back to an earlier message. Files stay as they are.

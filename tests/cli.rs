@@ -102,6 +102,16 @@ impl Sandbox {
     fn requests(&self) -> Vec<Value> {
         self.requests.lock().unwrap().clone()
     }
+
+    /// Input and output tokens of each request, as the session and its subagents have stored them.
+    fn usage(&self) -> Vec<(u64, u64)> {
+        let list = |folder: PathBuf| std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+        let files = list(self.path("home/sessions")).flat_map(list).filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"));
+        let text: String = files.map(|path| std::fs::read_to_string(path).unwrap()).collect();
+        let entries = text.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let is_usage = |entry: &Value| entry["type"] == "usage" && entry["model"] == "mock/m";
+        entries.filter(is_usage).map(|entry| (entry["input"].as_u64().unwrap(), entry["output"].as_u64().unwrap())).collect()
+    }
 }
 
 impl Drop for Sandbox {
@@ -274,6 +284,8 @@ fn a_full_context_is_compacted_and_the_request_sent_again() {
     assert!(messages(retried)[1..].iter().any(|message| message["content"].as_str().unwrap().contains("Summary of the work.")));
     assert!(messages(retried).len() < messages(&requests[2]).len());
     assert!(last(retried).ends_with("Third"));
+    // The refused request and the summary count too.
+    assert_eq!(sandbox.usage().len(), requests.len());
 }
 
 #[test]
@@ -291,6 +303,7 @@ fn subagents_answer_to_the_main_agent() {
     let requests = sandbox.requests();
     let result = last(requests.last().unwrap());
     assert!(result.contains("status=\"completed\"") && result.matches("</subagent>").count() == 1);
+    assert_eq!(sandbox.usage().len(), requests.len());
     let own = requests.iter().find(|request| last(request) == "Find it").unwrap();
     assert!(own["tools"].as_array().unwrap().iter().all(|tool| tool["function"]["name"] != "subagent"));
 }
@@ -505,13 +518,15 @@ fn an_empty_answer_is_not_replaced_by_an_earlier_one() {
 fn a_response_that_breaks_off_is_requested_again() {
     let sandbox = Sandbox::new("broken", |number, _| match number {
         0 => {
-            Reply::Raw("text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"Half of\"},\"finish_reason\":\"\"}]}\n\n".into())
+            let half = json!({ "choices": [{ "delta": { "content": "Half of" }, "finish_reason": "" }], "usage": { "prompt_tokens": 9, "completion_tokens": 2 } });
+            Reply::Raw("text/event-stream", format!("data: {half}\n\n"))
         }
         // The last line comes without a line end.
         _ => Reply::Raw("text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"All\"},\"finish_reason\":\"stop\"}]}".into()),
     });
     assert_eq!(sandbox.answer(&["-p", "Hello"]), "All");
     assert_eq!(sandbox.requests().len(), 2);
+    assert_eq!(sandbox.usage(), [(9, 2), (0, 0)]);
 }
 
 #[test]

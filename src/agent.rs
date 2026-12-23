@@ -781,38 +781,57 @@ impl Agent {
         Ok(message)
     }
 
+    /// Sends a request and stores what it used. Every request of an agent goes through here.
+    pub async fn complete(
+        &self,
+        request: Request<'_>,
+        cancel: &CancellationToken,
+        mut on: impl FnMut(Delta),
+    ) -> Result<Assistant, Failure> {
+        let model = request.model.name();
+        let store = |delta: Delta| {
+            if let Delta::Usage(usage) = delta {
+                self.push(Entry::Usage { model: model.clone(), usage });
+            }
+            on(delta);
+        };
+        llm::complete(request, cancel, store).await
+    }
+
     /// Sends a request and shows the response while it arrives.
     pub async fn stream(&self, request: Request<'_>, cancel: &CancellationToken) -> Result<Assistant, Failure> {
         let before = self.generated.load(Ordering::Relaxed);
         let mut bytes = 0;
         let mut drafts: Vec<usize> = Vec::new();
-        let result = llm::complete(request, cancel, |delta| {
-            match delta {
-                Delta::Text(text) => {
-                    bytes += text.len();
-                    self.emit(Event::Text(text.into()));
-                }
-                Delta::Reasoning(text) => {
-                    bytes += text.len();
-                    self.emit(Event::Reasoning(text.into()));
-                }
-                Delta::Tool { index, name, arguments } => {
-                    if drafts.len() <= index {
-                        drafts.resize(index + 1, 0);
+        let result = self
+            .complete(request, cancel, |delta| {
+                match delta {
+                    Delta::Text(text) => {
+                        bytes += text.len();
+                        self.emit(Event::Text(text.into()));
                     }
-                    bytes += arguments.len().saturating_sub(drafts[index]);
-                    drafts[index] = arguments.len();
-                    self.emit(Event::Draft { index, name: name.into(), arguments: arguments.into() });
+                    Delta::Reasoning(text) => {
+                        bytes += text.len();
+                        self.emit(Event::Reasoning(text.into()));
+                    }
+                    Delta::Tool { index, name, arguments } => {
+                        if drafts.len() <= index {
+                            drafts.resize(index + 1, 0);
+                        }
+                        bytes += arguments.len().saturating_sub(drafts[index]);
+                        drafts[index] = arguments.len();
+                        self.emit(Event::Draft { index, name: name.into(), arguments: arguments.into() });
+                    }
+                    Delta::Retry { attempt, delay, error } => {
+                        bytes = 0;
+                        drafts.clear();
+                        self.emit(Event::Retry { attempt, delay, error: error.into() });
+                    }
+                    Delta::Usage(_) => {}
                 }
-                Delta::Retry { attempt, delay, error } => {
-                    bytes = 0;
-                    drafts.clear();
-                    self.emit(Event::Retry { attempt, delay, error: error.into() });
-                }
-            }
-            self.generated.store(before + tokens(bytes), Ordering::Relaxed);
-        })
-        .await;
+                self.generated.store(before + tokens(bytes), Ordering::Relaxed);
+            })
+            .await;
         if let Ok(Assistant { usage: Some(usage), .. }) = &result {
             self.generated.store(before + usage.output, Ordering::Relaxed);
         }
@@ -839,6 +858,13 @@ impl Agent {
 
     /// Recounts how much of the window is in use.
     pub fn update_context(&self) -> u64 {
+        let (counted, estimated) = self.count_context();
+        self.context_tokens.store(counted + estimated, Ordering::Relaxed);
+        counted + estimated
+    }
+
+    /// The tokens in use that the server has counted, and an estimate for the rest.
+    pub fn count_context(&self) -> (u64, u64) {
         let session = self.session();
         let compacted =
             session.visible().iter().rfind(|(_, entry)| matches!(entry, Entry::Compaction { .. })).map_or(0, |(index, _)| *index);
@@ -853,10 +879,9 @@ impl Agent {
             }
             _ => None,
         });
-        let (from, known) = measured.unwrap_or_else(|| (0, tokens(self.system().len()) + tools::estimate(self)));
-        let tokens = known + context[from..].iter().map(|(_, message)| message.estimate()).sum::<u64>();
-        self.context_tokens.store(tokens, Ordering::Relaxed);
-        tokens
+        let (from, counted) = measured.unwrap_or_default();
+        let fixed = if measured.is_none() { tokens(self.system().len()) + tools::estimate(self) } else { 0 };
+        (counted, fixed + context[from..].iter().map(|(_, message)| message.estimate()).sum::<u64>())
     }
 
     fn needs_compaction(&self) -> bool {
@@ -877,7 +902,7 @@ impl Agent {
         !matches!(newest, Some((_, Entry::Compaction { .. })))
     }
 
-    /// The last text of the model, for /copy and for subagents that did not finish.
+    /// The last text of the model, for subagents that did not finish.
     pub fn last_answer(&self) -> Option<String> {
         self.session().visible().into_iter().rev().filter_map(response_text).find(|text| !text.is_empty()).map(String::from)
     }

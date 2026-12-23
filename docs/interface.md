@@ -49,11 +49,11 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/fork` | Continue in a copy of the session. The original stays as it is, see [sessions.md](sessions.md). |
 | `/rewind` | Go back to an earlier message to change it. Files stay as they are. |
 | `/cd <folder>` | Continue the session in another folder. |
+| `/usage` | Show what fills the context window, and the requests and tokens of this session by model. |
 | `/compact [focus]` | Summarize the conversation to free context. |
 | `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
 | `/btw [question]` | Ask a side question in the panel on the right, also while the agent works. |
-| `/pin` | Keep a message in view in the same panel. |
-| `/copy` | Copy the last answer. |
+| `/pin` | Keep a message in view in the same panel. **x** in the same list removes it. |
 | `/mcp` | Read the `mcp.json` files again and show the MCP servers with their state, see [mcp.md](mcp.md). |
 | `/skills` | Show the skills and why one was not loaded. |
 | `/<skill>` | Use a skill, see [skills.md](skills.md). |
@@ -68,7 +68,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 - **tab** after `/cd ` completes folders.
 - `!` runs a command yourself, such as `!git status`. The input then starts with a colored `!` in place of `›`. The model sees the command and its output with your next message, or after its current tool calls when it is working.
 - Put a space first to send a message that starts with `/` or `!`. sai does it for pasted text that starts with `!`.
-- A long paste is shown as a label such as `[Pasted 120 lines]` and sent in full.
+- A long paste is shown as a label such as `[Pasted 120 lines]` and sent in full. Paste the same text again right after the label to see the text itself.
 - To attach an image, paste it with **ctrl+v**, or paste its path or drop the file into the terminal. The model needs `images = true`, see [models.md](models.md).
 
 ## Messages while the agent works
@@ -84,8 +84,10 @@ Their results wait for your next message.
 ## What the screen shows
 
 - The line below the input shows the model, its effort, the folder, the tokens in the context window and its size, running background tasks, and the permission mode. The tokens are yellow from 85 percent.
+- Short messages, such as "Copied 12 characters.", appear for a few seconds on the right above the input.
 - Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls, and a click on the first or last row of a call or thought shows its details.
 - Changes of files and rejected calls always stay in view.
+- A conversation or a long text in a dialog that does not fit has a scroll bar on the right. Drag it, or click above or below it to jump there.
 
 ## The panel on the right
 

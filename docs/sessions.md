@@ -30,6 +30,7 @@ Files stay as they are, so use git to restore them.
 The original is in `/resume`, where a copy has "Fork:" in front of its title.
 Both use the same files of your project.
 To start the copy from an earlier point, use `/rewind` after `/fork`.
+In the copy, `/usage` also counts what the original has used until then.
 
 ## Change the folder
 
@@ -40,7 +41,8 @@ From then on, `sai -c` finds the session in the new folder.
 
 When the context window is nearly full, sai asks the model for a summary of the older messages and continues with it.
 The recent messages stay as they are, and the whole conversation stays on screen and in the file of the session.
-`/compact` does this at any time, and `/compact the API design` tells the model what matters most.
+`/usage` shows what fills the window, with the largest file of instructions, MCP server and message.
+`/compact` summarizes at any time, and `/compact the API design` tells the model what matters most.
 
 These are the defaults in `config.toml`:
 
@@ -67,7 +69,7 @@ A session is a folder in `~/.sai/sessions`, named after its start and its ID, wi
 
 | File | Content |
 | --- | --- |
-| `session.jsonl` | The conversation, one JSON object in each line. Compaction and going back add lines and remove none. |
+| `session.jsonl` | The conversation and the tokens of each request, one JSON object in each line. Compaction and going back add lines and remove none. |
 | `meta.json` | ID, folder and title, which is the first message. The list of sessions reads it. |
 | `<id>.jsonl` | The conversation of a subagent. |
 | `side-<id>.jsonl` | The side chat of `/btw`. A continued session starts with an empty one. |
