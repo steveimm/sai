@@ -30,9 +30,8 @@ Create the file when there is none, and add to `mcpServers` when there is one:
 ```
 
 The first one is a program that sai starts itself, and the second one is a server over HTTP.
-Then open `/mcp`, which reads the files again and starts what is new, without a restart.
-The agent cannot open it, so it asks you to after it has added a server.
-A new server also starts with the next session, after `/cd` and in `sai -p`.
+Then run `/reload`, which starts what is new.
+The agent cannot run it, so it asks you to after it has added a server.
 
 Opening a folder with an `mcp.json` starts its programs without a question, so look at the file of a project that you do not trust first.
 
@@ -72,7 +71,7 @@ When two files define a server with the same name, the first one is used.
 So `"github": { "disabled": true }` in a project turns off your own server there.
 
 The servers belong to the folder of the session.
-After `/cd` and `/resume`, and when `/mcp` reads the files again, servers with the same entry in the same file keep running in the folder in which they started.
+After `/cd`, `/resume` and `/reload`, and when `/mcp` opens, servers with the same entry in the same file keep running in the folder in which they started.
 The others stop and new ones start.
 
 ## Tools

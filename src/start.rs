@@ -18,21 +18,21 @@ use crate::{Open, Options};
 
 /// Everything that lives as long as the process.
 pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)> {
-    let config = Config::load()?;
+    // Without them sai still works, and the model says so when it cannot read one.
+    let _ = docs::install();
+    let config = load_config()?;
     let (mut state, error) = match State::load() {
         Ok(state) => (state, None),
         Err(error) => (State::cautious(), Some(error)),
     };
     state.permissions = options.permissions.unwrap_or(state.permissions);
-    // Without them sai still works, and the model says so when it cannot read one.
-    let _ = docs::install();
     let warning = error.map(|error| format!("{error:#}. Permissions are set to {}.", state.permissions.name()));
     let events = Events::default();
     let shared = Shared {
-        models: RwLock::new(config.models().into_iter().map(Arc::new).collect()),
+        config: RwLock::default(),
+        models: RwLock::default(),
         asked: Mutex::new(options.model.clone()),
         mcp: Mcp::default(),
-        config,
         state: RwLock::new(state),
         without_schema: Mutex::default(),
         web: Web::default(),
@@ -40,7 +40,24 @@ pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)
         events: events.clone(),
         interactive: !options.print,
     };
+    shared.set_config(config);
     Ok((Arc::new(shared), events, warning))
+}
+
+/// What a config needs at least.
+const EXAMPLE: &str = "\
+[providers.local]
+base_url = \"http://localhost:8000/v1\"
+# api_key_env = \"MY_KEY\"";
+
+/// Reads the config, which needs a provider.
+pub fn load_config() -> Result<Config> {
+    let config = Config::load()?;
+    if config.providers.is_empty() {
+        let (path, guide) = (Config::path(), sai_dir().join("docs/models.md"));
+        bail!("Add a provider to {}, for example:\n\n{EXAMPLE}\n\nMore is in {}.", path.display(), guide.display());
+    }
+    Ok(config)
 }
 
 pub fn open_session(open: &Open, cwd: &Path) -> Result<Session> {
@@ -76,20 +93,28 @@ pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {
 
 /// Asks the servers of providers without configured models what they offer. Returns what failed.
 pub async fn discover_models(shared: &Shared) -> Vec<String> {
-    let open = shared.config.providers.iter().filter(|(_, provider)| provider.models.is_empty());
-    let lists = join_all(open.map(|(name, provider)| async move { (name, list_models(name, provider).await) })).await;
-    let mut failed = Vec::new();
-    for (name, list) in lists {
-        match list {
-            Ok(models) => {
-                let mut known = shared.models.write().unwrap();
-                known.retain(|model| model.provider != *name);
-                known.extend(models.into_iter().map(Arc::new));
-            }
-            Err(error) => failed.push(format!("Cannot list the models of {name}. {error:#}")),
+    loop {
+        let config = shared.config();
+        let open = config.providers.iter().filter(|(_, provider)| provider.models.is_empty());
+        let lists = join_all(open.map(|(name, provider)| async move { (name, list_models(name, provider).await) })).await;
+
+        let mut known = shared.models.write().unwrap();
+        // The config was loaded again in the meantime, so other servers may have to be asked.
+        if !Arc::ptr_eq(&config, &shared.config()) {
+            continue;
         }
+        let mut failed = Vec::new();
+        for (name, list) in lists {
+            match list {
+                Ok(models) => {
+                    known.retain(|model| model.provider != *name);
+                    known.extend(models.into_iter().map(Arc::new));
+                }
+                Err(error) => failed.push(format!("Cannot list the models of {name}. {error:#}")),
+            }
+        }
+        return failed;
     }
-    failed
 }
 
 /// The models to start with, the most wanted first: the one asked for, that of the session, the last one used and the configured one.
@@ -97,7 +122,7 @@ fn wanted(shared: &Shared, session: &Session) -> Vec<String> {
     let asked = shared.asked.lock().unwrap().clone();
     let last = session.last_model().map(|(model, _)| model.to_string());
     let used = shared.state.read().unwrap().model.clone();
-    [asked, last, used, shared.config.model.clone()].into_iter().flatten().collect()
+    [asked, last, used, shared.config().model.clone()].into_iter().flatten().collect()
 }
 
 /// The first wanted model that is available, or the first of all.
@@ -106,8 +131,9 @@ pub fn choose(shared: &Shared, session: &Session) -> Option<(Choice, Option<Stri
     let names = wanted(shared, session);
     let first = || shared.models.read().unwrap().first().cloned();
     let model = names.iter().find_map(|name| shared.find_model(name)).or_else(first)?;
-    let last = session.last_model().filter(|(name, level)| *name == model.name() && model.config.effort.levels().contains(level));
-    let level = last.map(|(_, level)| level.to_string()).unwrap_or_else(|| default_level(shared, &shared.state.read().unwrap(), &model));
+    let last = session.last_model().filter(|(name, level)| *name == model.name() && !level.is_empty());
+    let level = last.and_then(|(_, level)| model.config.effort.nearest(level)).map(String::from);
+    let level = level.unwrap_or_else(|| default_level(shared, &shared.state.read().unwrap(), &model));
 
     let asked = shared.asked.lock().unwrap().take();
     let missing = names.first().filter(|name| shared.find_model(name).is_none());
@@ -130,7 +156,8 @@ pub fn is_settled(shared: &Shared, session: &Session) -> bool {
 
 /// The level last used with this model, or the configured one, as far as the model supports it.
 pub fn default_level(shared: &Shared, state: &State, model: &Model) -> String {
-    let wanted = state.effort.get(&model.name()).or(shared.config.effort.as_ref());
+    let config = shared.config();
+    let wanted = state.effort.get(&model.name()).or(config.effort.as_ref());
     model.config.effort.nearest(wanted.map_or("medium", String::as_str)).unwrap_or("off").into()
 }
 
@@ -141,23 +168,12 @@ pub fn agent(shared: &Arc<Shared>, mut session: Session, choice: Option<Choice>)
         // Kept for resuming. Nothing is written before the first message, so this cannot fail for a new session.
         let _ = session.push(Entry::Model { model: choice.model.name(), level: choice.saved_level().into() });
     }
-    let system = prompt::system(&shared.config, &session.cwd, false);
+    let system = prompt::system(&shared.config(), &session.cwd, false);
     Agent::new(shared.clone(), session, system, choice, Role::Main)
 }
 
-/// What a config needs at least.
-const EXAMPLE: &str = "\
-[providers.local]
-base_url = \"http://localhost:8000/v1\"
-# api_key_env = \"MY_KEY\"";
-
 pub fn no_model(shared: &Shared, failed: &[String]) -> anyhow::Error {
-    let path = Config::path();
     let text = match shared.asked.lock().unwrap().as_deref() {
-        _ if shared.config.providers.is_empty() => {
-            let guide = sai_dir().join("docs/models.md");
-            format!("Add a provider to {}, for example:\n\n{EXAMPLE}\n\nMore is in {}.", path.display(), guide.display())
-        }
         Some(name) => shared.unknown_model(name),
         None => "No model is available.".into(),
     };
@@ -166,4 +182,52 @@ pub fn no_model(shared: &Shared, failed: &[String]) -> anyhow::Error {
 
 pub fn current_dir() -> Result<std::path::PathBuf> {
     std::env::current_dir().context("The current folder no longer exists")
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    fn config(text: &str) -> Config {
+        toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn a_new_config_keeps_the_model_of_the_session_as_far_as_it_can() {
+        let shared = Shared::in_memory();
+        let mut session = Session::new(Path::new("/"));
+        session.push(Entry::Model { model: "p/m".into(), level: "high".into() }).unwrap();
+        let choose_with = |models: &str| {
+            shared.set_config(config(&format!("effort = \"low\"\n[providers.p]\nbase_url = \"http://a\"\nmodels = [{models}]")));
+            let (Choice { model, level }, warning) = choose(&shared, &session).unwrap();
+            (model.name(), model.config.window(), level, warning)
+        };
+
+        let new = choose_with("{ id = \"m\", context_window = 9, effort = [\"low\", \"medium\"] }");
+        assert_eq!(new, ("p/m".into(), 9, "medium".into(), None));
+        let (name, .., warning) = choose_with("{ id = \"other\" }");
+        assert_eq!((name.as_str(), warning.as_deref()), ("p/other", Some("The model p/m is not available. Using p/other.")));
+    }
+
+    #[tokio::test]
+    async fn a_list_of_models_that_was_asked_for_by_an_old_config_is_dropped() {
+        let shared = Shared::in_memory();
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        shared.set_config(config(&format!("[providers.p]\nbase_url = \"http://{}\"", server.local_addr().unwrap())));
+
+        let reply = async {
+            let (mut stream, _) = server.accept().await.unwrap();
+            stream.read_buf(&mut Vec::new()).await.unwrap();
+            shared.set_config(config("[providers.p]\nbase_url = \"http://a\"\nmodels = [{ id = \"new\" }]"));
+            let body = "{\"data\": [{\"id\": \"old\"}]}";
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len());
+            stream.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
+        };
+        let (failed, ()) = tokio::join!(discover_models(&shared), reply);
+        let names: Vec<String> = shared.models.read().unwrap().iter().map(|model| model.name()).collect();
+        assert_eq!((failed.is_empty(), names), (true, vec!["p/new".to_string()]));
+    }
 }

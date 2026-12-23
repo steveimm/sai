@@ -42,8 +42,10 @@ The variable must be exported in the shell that starts sai.
 
 ## What takes effect when
 
-- sai reads `config.toml` when it starts. After a change, quit and run `sai -c` to continue the same session.
-- sai reads `mcp.json` when it opens a session, after `/cd` and whenever `/mcp` opens.
+- `/reload` applies changes of `config.toml`, `AGENTS.md`, skills and `mcp.json` to the open session.
+  The agent cannot run it, so it asks you to after it has changed one of these files.
+  When `config.toml` has an error, sai shows it and reloads nothing.
+- Without `/reload`, `config.toml` is read when sai starts, and the other files also when you open a session or use `/cd`.
 - Choices made in the interface apply at once and to sessions that you start later.
 - A model or an effort chosen in the interface is used instead of the one in `config.toml`, also after a change of that file. Use `/model` and `/effort` to change them.
 

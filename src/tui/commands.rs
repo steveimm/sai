@@ -61,7 +61,7 @@ impl Argument {
 }
 
 /// Name, description and argument.
-const COMMANDS: [(&str, &str, Argument); 19] = [
+const COMMANDS: [(&str, &str, Argument); 20] = [
     ("agents", "view subagents", Argument::None),
     ("bg", "view and stop background tasks", Argument::None),
     ("btw", "ask a side question, also while the agent works", Argument::Optional("[question]")),
@@ -76,6 +76,7 @@ const COMMANDS: [(&str, &str, Argument); 19] = [
     ("pin", "keep a message in view", Argument::None),
     ("quit", "quit sai", Argument::None),
     ("recap", "show a short summary of the session", Argument::None),
+    ("reload", "load the configuration again", Argument::None),
     ("rename", "name the session", Argument::Required("<name>")),
     ("resume", "continue another session", Argument::Optional("[id or name]")),
     ("skills", "show skills", Argument::None),
@@ -183,6 +184,7 @@ impl App {
             "pin" => self.open_pins(),
             "quit" => return Some(self.leave(Next::Quit)),
             "recap" => self.summarize(Summary::Recap, "The recap comes when the agent is done."),
+            "reload" => return Some(self.reload()),
             "rename" => return Some(self.rename(argument)),
             "resume" if !argument.is_empty() => return Some(self.resume(argument)),
             "resume" => return Some(self.check_idle().map(|()| self.open_sessions(false))),
@@ -422,16 +424,31 @@ impl App {
         if argument.is_empty() {
             bail!("Name a folder, such as /cd src.");
         }
-        self.check_idle()?;
-        // They use the MCP servers of this folder.
-        if !self.agent.subagents.active().is_empty() {
-            bail!("Subagents are running. Wait for them or stop them in /agents.");
-        }
+        self.check_unused()?;
         let (_, path) = unquote(argument);
         let path = resolve(path, &self.agent.cwd()).canonicalize().with_context(|| format!("Cannot open {path}"))?;
         std::fs::read_dir(&path).with_context(|| format!("Cannot open {}", display_path(&path)))?;
         self.agent.change_dir(&path);
         self.enter_folder(true);
+        Ok(())
+    }
+
+    /// Reads all files that configure sai again. An error in the config changes nothing.
+    fn reload(&mut self) -> Result<()> {
+        self.check_unused()?;
+        self.use_config(start::load_config()?);
+        self.agent.enter(&self.agent.cwd());
+        self.enter_folder(true);
+        self.notify("Reloaded the config, skills and MCP servers.");
+        Ok(())
+    }
+
+    /// Fails while an agent uses the system prompt and the MCP servers.
+    fn check_unused(&self) -> Result<()> {
+        self.check_idle()?;
+        if !self.agent.subagents.active().is_empty() {
+            bail!("Subagents are running. Wait for them or stop them in /agents.");
+        }
         Ok(())
     }
 
@@ -470,7 +487,7 @@ impl App {
 
     /// Finds the skills of the working directory and completes them together with the commands.
     pub fn load_skills(&mut self) {
-        (self.skills, self.skipped) = prompt::skills(&self.shared.config, &self.agent.cwd());
+        (self.skills, self.skipped) = prompt::skills(&self.shared.config(), &self.agent.cwd());
 
         let builtin = COMMANDS.map(|(name, description, argument)| Command {
             name: name.into(),

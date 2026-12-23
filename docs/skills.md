@@ -11,7 +11,7 @@ It reads `AGENTS.md`, or `CLAUDE.md` where there is none:
 2. The files of every folder from the root of the disk to the working directory. Later files take precedence.
 
 Files in folders below the working directory are not loaded, but the model reads them before it changes files there.
-A change takes effect in a new session and when you continue one, such as with `sai -c`.
+After a change, run `/reload`.
 
 Good content is what the model cannot see in the code: commands to build and test, rules, and decisions with their reasons.
 Keep it short, because it is part of every request.
@@ -63,4 +63,4 @@ To use your own rules instead, write a skill with this name, such as `~/.sai/ski
 - `/skills` lists all skills and says why one was not loaded.
 
 A skill that you add while sai runs works with `/skill:<name>` at once.
-The model learns of it in a new session or when you continue this one with `sai -c`.
+The model learns of it after `/reload`.
