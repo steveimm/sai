@@ -324,7 +324,7 @@ impl Server {
 
     /// Whether the name looks like that of one of its tools.
     fn may_have(&self, name: &str) -> bool {
-        name.starts_with(head_str(&full_name(&self.definition.label(), ""), MAX_HEAD))
+        name.starts_with(&tool_prefix(&self.definition.label()))
     }
 
     fn has_failed(&self) -> bool {
@@ -433,6 +433,11 @@ impl Server {
 fn full_name(server: &str, tool: &str) -> String {
     let clean = |c: char| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' };
     format!("mcp__{server}__{tool}").chars().map(clean).collect()
+}
+
+/// What the names of all tools of a server start with.
+fn tool_prefix(server: &str) -> String {
+    head_str(&full_name(server, ""), MAX_HEAD).into()
 }
 
 /// The full name, shortened to the length that model servers accept.

@@ -69,6 +69,8 @@ So `"github": { "disabled": true }` in a project turns off your own server there
 ## Tools
 
 The tools of a server are named `mcp__<server>__<tool>`.
+All characters except the letters from a to z, digits, `-` and `_` become `_` there.
+Two servers whose names are then the same cannot run together, so rename one.
 The model finds and loads those that it needs with `tool_search`, and they stay loaded in the session.
 A result longer than 20 KB is cut in the middle, and the whole text is saved in the folder of the session.
 A call ends with an error after 10 minutes.
