@@ -91,9 +91,10 @@ fn parts(agent: &Agent) -> Vec<Part> {
     let additions = prompt::additions(&agent.shared.config, &agent.cwd());
     let additions = additions.into_iter().map(|(name, bytes)| (name, tokens(bytes))).collect();
 
+    let declared = tools::definitions(agent);
     let server = |server: ServerInfo| {
         let definitions = server.tools.iter().filter_map(|tool| tool.definition.as_ref());
-        (server.name, definitions.map(|definition| tokens(definition.to_string().len())).sum())
+        (server.name, tools::estimate(definitions.filter(|definition| declared.contains(definition))))
     };
     let servers: Vec<(String, u64)> = agent.shared.mcp.servers().into_iter().map(server).collect();
     let of_servers: u64 = servers.iter().map(|(_, size)| size).sum();
@@ -105,7 +106,7 @@ fn parts(agent: &Agent) -> Vec<Part> {
     let conversation = messages.iter().map(|message| message.estimate()).sum();
     vec![
         Part { name: "Instructions", tokens: tokens(agent.system().len()), largest: largest(additions) },
-        Part { name: "Built-in tools", tokens: tools::estimate(agent).saturating_sub(of_servers), largest: None },
+        Part { name: "Built-in tools", tokens: tools::estimate(&declared).saturating_sub(of_servers), largest: None },
         Part { name: "MCP tools", tokens: of_servers, largest: largest(servers) },
         Part {
             name: "Conversation",
@@ -138,6 +139,6 @@ fn name_of(message: &Message, messages: &[&Message], cwd: &Path) -> String {
         Message::Updates { .. } => "updates of background tasks".into(),
         Message::Subagents { .. } => "answers of subagents".into(),
         Message::Summary { .. } => "the summary of earlier messages".into(),
-        Message::Note { .. } | Message::Interrupted => "a note of sai".into(),
+        Message::Note { .. } | Message::Servers { .. } | Message::Interrupted => "a note of sai".into(),
     }
 }

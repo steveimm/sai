@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::agent::prompt;
 use crate::agent::subagent::Status;
 use crate::config::{Model, Replay};
 use crate::diff::DiffLine;
@@ -248,6 +249,10 @@ pub enum Message {
     Note {
         text: String,
     },
+    /// The servers with tools for tool_search, after they have changed. One line for each.
+    Servers {
+        servers: Vec<String>,
+    },
     /// Without it, the model continues the work that the user has stopped.
     Interrupted,
     /// Replaces everything before it after compaction.
@@ -264,7 +269,7 @@ impl Message {
 
     /// The text the model sees for messages that are sent in the user role.
     /// Text from commands is serialized, so that it cannot pose as the user.
-    fn user_text(&self) -> Option<String> {
+    pub fn user_text(&self) -> Option<String> {
         Some(match self {
             Self::User { content } => text_of(content),
             Self::Updates { updates } => {
@@ -291,6 +296,10 @@ impl Message {
                 format!("I ran a command myself. {PROCESS_DATA}\n{result}")
             }
             Self::Note { text } => text.clone(),
+            Self::Servers { servers } if servers.is_empty() => {
+                "The MCP servers have changed. None of them has tools for tool_search any longer.".into()
+            }
+            Self::Servers { servers } => format!("The MCP servers have changed. {}", prompt::server_list(servers)),
             Self::Interrupted => INTERRUPTED.into(),
             Self::Summary { text } => {
                 format!(

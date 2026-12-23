@@ -215,7 +215,7 @@ impl Transcript {
             }
             Entry::Session { cwd, .. } | Entry::Cwd { cwd } => self.cwd.clone_from(cwd),
             Entry::Pin { .. } | Entry::Model { .. } | Entry::Usage { .. } | Entry::Closed | Entry::Unknown => {}
-            Entry::Branch { .. } | Entry::Rewind { .. } | Entry::Name { .. } => {}
+            Entry::Branch { .. } | Entry::Rewind { .. } | Entry::Name { .. } | Entry::Loaded { .. } => {}
         }
     }
 
@@ -233,7 +233,7 @@ impl Transcript {
                 }
                 self.finish_tool(shell_result(id, output, *exit_code, *duration_ms));
             }
-            Message::Note { text } => self.push(Cell::Note(text.clone())),
+            Message::Note { .. } | Message::Servers { .. } => self.push(Cell::Note(message.user_text().unwrap_or_default())),
             // The line with the duration says it.
             Message::Interrupted | Message::Summary { .. } => {}
         }

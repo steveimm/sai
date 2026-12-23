@@ -27,7 +27,7 @@ use crate::tui::dialog::{Item, LIST_ROWS, List, Pager, draw_frame, frame_rows, t
 use crate::tui::draft::{Image, Prompt};
 use crate::tui::history;
 use crate::tui::panel::SPLIT_WIDTH;
-use crate::tui::theme::{ALT, ANSWER_KEYS, bold, dim, hint, hints};
+use crate::tui::theme::{ALT, ANSWER_KEYS, accent, bold, dim, hint, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::tui::tree::Tree;
 use crate::tui::usage;
@@ -755,19 +755,22 @@ impl App {
         self.shared.mcp.servers().into_iter().map(item).collect()
     }
 
-    /// Where a server comes from, then its error, its tools or its state. Tools that the model does not get are dim.
+    /// Where a server comes from and its state, then its error or its tools. Tools that the model cannot get are dim.
     fn server_details(&self, name: &str) -> Vec<Line<'static>> {
         let Some(server) = self.shared.mcp.servers().into_iter().find(|server| server.name == name) else { return Vec::new() };
         let mut lines = field("File", &display_path(&server.file));
+        lines.extend(field("State", &server_state(&server).1));
         lines.push(Line::default());
+        let loaded = self.agent.session().loaded_tools(0);
         let tool = |tool: &std::sync::Arc<mcp::Tool>| {
             let style = if tool.definition.is_some() { bold() } else { dim() };
-            let description = single_line(tool.description.trim().lines().next().unwrap_or_default());
-            Line::from(vec![Span::styled(single_line(&tool.name), style), Span::styled(format!(" {description}"), dim())])
+            let is_loaded = server.is_on_demand && tool.exposed().is_some_and(|name| loaded.iter().any(|loaded| loaded == name));
+            let mark = if is_loaded { " ● loaded" } else { "" };
+            let name = Span::styled(single_line(&tool.name), style);
+            Line::from(vec![name, Span::styled(mark, accent()), Span::styled(format!(" {}", tool.summary()), dim())])
         };
         match &server.status {
             mcp::Status::Failed(error) => lines.extend(text_lines(error)),
-            _ if server.tools.is_empty() => lines.push(Line::raw(server_state(&server).1)),
             _ => lines.extend(server.tools.iter().map(tool)),
         }
         lines
@@ -1038,7 +1041,8 @@ fn server_state(server: &mcp::ServerInfo) -> (Icon, String) {
         mcp::Status::Connecting => (Icon::Waiting, "connecting".into()),
         mcp::Status::Connected => {
             let count = server.tools.iter().filter(|tool| tool.definition.is_some()).count();
-            (Icon::Done, plural(count, "tool", "tools"))
+            let access = if server.is_on_demand { "on demand" } else { "always loaded" };
+            (Icon::Done, format!("{} {access}", plural(count, "tool", "tools")))
         }
         mcp::Status::Failed(_) => (Icon::Failed, "failed".into()),
         mcp::Status::Disabled => (Icon::Stopped, "disabled".into()),

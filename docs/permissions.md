@@ -19,7 +19,7 @@ An approved command can do anything that you can do.
 
 ## Which calls need approval
 
-- Never: `read`, `grep`, `find`, `subagent`, reminders, and listing, reading or stopping background tasks.
+- Never: `read`, `grep`, `find`, `tool_search`, `subagent`, reminders, and listing, reading or stopping background tasks.
   `read`, `grep` and `find` also work outside of the working directory. Each call of a subagent is checked on its own.
 - Always: `bash`, `edit`, `write`, `web_search`, `web_fetch`, all MCP tools, and starting a background command or a watcher with a command.
 
