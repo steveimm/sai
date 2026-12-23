@@ -12,7 +12,7 @@ use crate::config::{Mode, Model};
 use crate::llm::message::{Message, ToolCall, text_of};
 use crate::llm::{Failure, Request};
 use crate::session::Entry;
-use crate::text::{head_str, home, middle_cut, single_line, tokens};
+use crate::text::{clip, home, middle_cut, single_line, tokens};
 use crate::tools;
 
 const CLASSIFIER: &str = include_str!("prompts/classifier.md");
@@ -193,7 +193,7 @@ async fn ask_model(agent: &Agent, model: &Arc<Model>, question: &str, cancel: &C
 /// One short line without markup, since the reason comes from a model that read untrusted text.
 fn short_reason(reason: &str) -> String {
     let text = single_line(reason).replace(['<', '>'], "");
-    head_str(&text, 300).to_string()
+    clip(&text, 300)
 }
 
 async fn environment(cwd: &Path) -> Value {

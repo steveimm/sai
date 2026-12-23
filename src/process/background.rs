@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::create_private_dir;
 use crate::process::exec::{self, Outcome};
-use crate::text::{clean, head_str, tail_str};
+use crate::text::{clean, clip, tail_str};
 
 const MAX_LOG_BYTES: usize = 50 * 1024 * 1024;
 /// Large enough for the bash tool's own output limit.
@@ -159,9 +159,8 @@ impl Log {
     }
 }
 
-fn clip(command: &str) -> String {
-    let short = head_str(command, LISTED_COMMAND);
-    if short.len() < command.len() { format!("{short}…") } else { command.into() }
+fn listed(command: &str) -> String {
+    clip(command, LISTED_COMMAND)
 }
 
 struct JobState {
@@ -227,7 +226,7 @@ impl Job {
 
     /// What the user sees in lists.
     pub fn label(&self) -> String {
-        clip(self.spec.label.as_deref().unwrap_or(&self.spec.command))
+        listed(self.spec.label.as_deref().unwrap_or(&self.spec.command))
     }
 
     /// Bytes the command has printed so far.
@@ -246,7 +245,7 @@ impl Job {
     pub fn info(&self) -> Value {
         let state = self.state();
         json!({
-            "id": self.id, "status": state.status, "command": clip(&self.spec.command), "cwd": self.spec.cwd, "label": self.spec.label,
+            "id": self.id, "status": state.status, "command": listed(&self.spec.command), "cwd": self.spec.cwd, "label": self.spec.label,
             "exit_code": state.exit_code, "error": state.error,
             "started_at": self.started.to_rfc3339(), "finished_at": state.finished.map(|time| time.to_rfc3339()),
             "log_path": state.log.path, "log_truncated": state.log.truncated(),
@@ -301,7 +300,7 @@ impl Watcher {
     /// What the user sees in lists.
     pub fn label(&self) -> String {
         let text = self.spec.label.as_deref().or(self.command()).or(self.spec.instruction.as_deref());
-        clip(text.unwrap_or_default())
+        listed(text.unwrap_or_default())
     }
 
     /// Interval reminders run no command.
@@ -323,7 +322,7 @@ impl Watcher {
     pub fn info(&self) -> Value {
         let state = self.state();
         json!({
-            "id": self.id, "mode": self.mode, "interval_seconds": self.interval.as_secs(), "command": self.command().map(clip), "cwd": self.spec.cwd,
+            "id": self.id, "mode": self.mode, "interval_seconds": self.interval.as_secs(), "command": self.command().map(listed), "cwd": self.spec.cwd,
             "label": self.spec.label, "instruction": self.spec.instruction,
             "last_check": state.last_check.map(|time| time.to_rfc3339()), "last_exit_code": state.exit_code, "last_error": state.error,
             "output": tail_str(&state.output, NOTICE_BYTES), "log_path": state.log.path,
@@ -455,7 +454,7 @@ impl Background {
                 event: state.status.name().into(),
                 mode: None,
                 active: None,
-                command: Some(clip(&job.spec.command)),
+                command: Some(listed(&job.spec.command)),
                 cwd: job.spec.cwd.clone(),
                 label: job.spec.label.clone(),
                 instruction: job.spec.instruction.clone(),
@@ -677,7 +676,7 @@ impl Background {
             event: event.into(),
             mode: Some(watcher.mode),
             active: Some(true),
-            command: watcher.command().map(clip),
+            command: watcher.command().map(listed),
             cwd: watcher.spec.cwd.clone(),
             label: watcher.spec.label.clone(),
             instruction: watcher.spec.instruction.clone(),

@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::agent::subagent::Status;
 use crate::diff::{DiffLine, counts};
 use crate::llm::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
-use crate::text::{count_tokens, display_path, format_seconds, head_str, plain, plural, single_line, tokens};
+use crate::text::{clip, count_tokens, display_path, format_seconds, head_str, plain, plural, single_line, tokens};
 use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};
 use crate::tui::row::{Join, Row, truncate, wrap};
@@ -340,7 +340,7 @@ pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> Strin
                 false => format!("{name}={}", single_line(&value(field))),
             });
             let text = pairs.collect::<Vec<_>>().join(if expanded { "" } else { " " });
-            if expanded || text.len() <= 200 { text } else { format!("{}…", head_str(&text, 200)) }
+            if expanded { text } else { clip(&text, 200) }
         }
     }
 }

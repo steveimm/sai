@@ -15,6 +15,12 @@ pub fn head_str(text: &str, limit: usize) -> &str {
     &text[..text.floor_char_boundary(limit)]
 }
 
+/// The start of a text that is longer than the limit, with the mark for cut text.
+pub fn clip(text: &str, limit: usize) -> String {
+    let head = head_str(text, limit);
+    if head.len() < text.len() { format!("{head}…") } else { text.into() }
+}
+
 /// The longest suffix of at most `limit` bytes that starts on a character boundary.
 pub fn tail_str(text: &str, limit: usize) -> &str {
     &text[text.ceil_char_boundary(text.len().saturating_sub(limit))..]
