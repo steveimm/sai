@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::create_private_dir;
 use crate::process::exec::{self, Outcome};
-use crate::text::{clean, head_str, tail_str};
+use crate::text::{clean, head_str, plural, tail_str};
 
 const MAX_LOG_BYTES: usize = 50 * 1024 * 1024;
 /// Large enough for the bash tool's own output limit.
@@ -159,6 +159,10 @@ impl Log {
     }
 }
 
+fn timed_out(seconds: u64) -> String {
+    format!("Timed out after {}.", plural(seconds as usize, "second", "seconds"))
+}
+
 fn clip(command: &str) -> String {
     let short = head_str(command, LISTED_COMMAND);
     if short.len() < command.len() { format!("{short}…") } else { command.into() }
@@ -196,6 +200,8 @@ pub struct JobView {
     pub output_cut: bool,
     /// Whether the log misses some of the output.
     pub log_cut: bool,
+    /// Whether the log could not be written at all.
+    pub log_empty: bool,
     /// Whether children of the command were still running when it ended.
     pub stopped_children: bool,
     pub lines: usize,
@@ -219,6 +225,7 @@ impl Job {
             output,
             output_cut,
             log_cut: state.log.truncated(),
+            log_empty: state.log.written == 0,
             stopped_children: state.stopped_children,
             lines: state.log.count_lines(),
             log_path: state.log.path.clone(),
@@ -262,7 +269,7 @@ enum CheckError {
 impl std::fmt::Display for CheckError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::TimedOut(seconds) => write!(f, "Timed out after {seconds} seconds."),
+            Self::TimedOut(seconds) => f.write_str(&timed_out(*seconds)),
             Self::Broken(reason) => f.write_str(reason),
         }
     }
@@ -434,8 +441,7 @@ impl Background {
                     if code == 0 { Status::Completed } else { Status::Failed }
                 }
                 Ok(Outcome::TimedOut) => {
-                    let limit = job.spec.timeout.unwrap_or_default().as_secs();
-                    state.error = Some(format!("Timed out after {limit} seconds."));
+                    state.error = Some(timed_out(job.spec.timeout.unwrap_or_default().as_secs()));
                     Status::Failed
                 }
                 Ok(Outcome::Cancelled) => Status::Stopped,

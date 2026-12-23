@@ -9,6 +9,9 @@ use crate::process::background::{CommandSpec, Job, JobView, Status};
 use crate::text::tail_str;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+/// How much of its output a command that moves to the background returns at once.
+const MOVED_BYTES: usize = 2000;
+const STOPPED_CHILDREN: &str = "Processes that this command left in the background were stopped when it ended.";
 
 #[derive(Deserialize)]
 struct Args {
@@ -55,7 +58,7 @@ pub async fn run(args: Value, context: &Context) -> Result<Output> {
              Log: {}\nOutput so far:\n{}",
             job.id,
             view.log_path.display(),
-            tail_str(&view.output, 2000)
+            tail_str(&view.output, MOVED_BYTES)
         )));
     }
 
@@ -76,8 +79,8 @@ pub async fn run(args: Value, context: &Context) -> Result<Output> {
         text.push_str(&format!("\n\n{ending}"));
     }
     if view.stopped_children {
-        text.push_str("\n\n[Processes that this command left in the background were stopped when it ended.");
-        text.push_str(if exists(&context.agent, "bg_process") { " Use bg_process to keep a command running.]" } else { "]" });
+        let hint = if exists(&context.agent, "bg_process") { " Use bg_process to keep a command running." } else { "" };
+        text.push_str(&format!("\n\n[{STOPPED_CHILDREN}{hint}]"));
     }
     Ok(Output { is_error, ..Output::text(text) })
 }
@@ -123,26 +126,45 @@ fn last_output(view: &JobView) -> (String, bool) {
     let truncated = kept < all.len() || is_line_cut || view.output_cut;
     text = end.to_string();
     if truncated {
-        let log = if view.log_cut { "Start of the output" } else { "Full output" };
+        let log = match (view.log_empty, view.log_cut) {
+            (true, _) => "The rest was not saved.".into(),
+            (_, true) => format!("Start of the output: {}", view.log_path.display()),
+            _ => format!("Full output: {}", view.log_path.display()),
+        };
         let shown = if is_line_cut { "50 KB".into() } else { format!("{kept} of {} lines", view.lines) };
-        text.push_str(&format!("\n\n[Only the last {shown} are shown. {log}: {}]", view.log_path.display()));
+        text.push_str(&format!("\n\n[Only the last {shown} are shown. {log}]"));
     }
     (text, truncated)
 }
 
+/// How a command that the user typed after `!` ended.
+pub struct ShellEnd {
+    pub output: String,
+    /// It has none when it was stopped or moved.
+    pub exit_code: Option<i32>,
+    /// The background process that it has become.
+    pub moved_to: Option<String>,
+}
+
 /// Runs a command that the user typed after `!`.
-pub async fn shell(command: &str, context: &Context) -> Result<(String, Option<i32>)> {
+pub async fn shell(command: &str, context: &Context) -> Result<ShellEnd> {
     let spec =
         CommandSpec { command: command.into(), cwd: context.cwd.clone(), label: None, instruction: None, timeout: None, by_user: true };
     let job = context.agent.background.start(spec, false)?;
     if watch(&job, context).await == Ending::Moved {
-        return Ok((format!("Moved to the background as {}.", job.id), Some(0)));
+        let output = tail_str(job.view().output.trim_end(), MOVED_BYTES).into();
+        return Ok(ShellEnd { output, exit_code: None, moved_to: Some(job.id.clone()) });
     }
+
     let view = job.view();
-    let (text, truncated) = last_output(&view);
+    let (mut output, truncated) = last_output(&view);
     context.agent.background.forget(&job, truncated);
     if let Some(error) = view.error {
         bail!(error);
     }
-    Ok((text, view.exit_code))
+    if view.stopped_children {
+        let gap = if output.is_empty() { "" } else { "\n\n" };
+        output.push_str(&format!("{gap}[{STOPPED_CHILDREN} To keep a command running, start it without & and move it to the background.]"));
+    }
+    Ok(ShellEnd { output, exit_code: view.exit_code, moved_to: None })
 }

@@ -34,8 +34,8 @@ use crate::process::background::Background;
 use crate::session::{Entry, Session};
 use crate::start;
 use crate::text::{first_names, format_duration, millis, new_id, tokens};
-use crate::tools;
 use crate::tools::web::Web;
+use crate::tools::{self, ShellEnd};
 
 /// What all agents of a running sai share.
 pub struct Shared {
@@ -559,10 +559,11 @@ impl Agent {
         let cwd = self.cwd();
         let context = self.tool_context(&id, cancel);
         let outcome = tools::shell(&command, &context).await;
-        let (output, exit_code) = outcome.unwrap_or_else(|error| (format!("{error:#}"), Some(1)));
+        let failed = |error| ShellEnd { output: format!("{error:#}"), exit_code: Some(1), moved_to: None };
+        let ShellEnd { output, exit_code, moved_to } = outcome.unwrap_or_else(failed);
         let duration_ms = millis(started.elapsed());
-        self.emit(Event::ToolFinished(shell_result(&id, &output, exit_code, duration_ms)));
-        self.note(Message::Shell { id, command, cwd, output, exit_code, duration_ms });
+        self.emit(Event::ToolFinished(shell_result(&id, &output, exit_code, moved_to.as_deref(), duration_ms)));
+        self.note(Message::Shell { id, command, cwd, output, exit_code, moved_to, duration_ms });
     }
 
     pub fn tool_context(self: &Arc<Self>, id: &str, cancel: CancellationToken) -> tools::Context {
@@ -1158,6 +1159,26 @@ mod tests {
         let shell =
             |entry: &Entry| matches!(entry, Entry::Message { message: Message::Shell { output, exit_code: None, .. } } if output == "part");
         assert!(session.entries().iter().any(shell), "{:?}", session.entries());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_model_knows_what_became_of_a_command_of_the_user() {
+        let (agent, events, folder) = agent("shell", System::default());
+        let told = async || {
+            let mut shells = std::mem::take(&mut *agent.shells.lock().unwrap());
+            shells.join_next().await.unwrap().unwrap();
+            agent.queue().notes.pop().unwrap().user_text().unwrap()
+        };
+        agent.shell("echo part; sleep 300".into(), "a".into(), CancellationToken::new());
+        while !matches!(events.recv().await, (_, Event::ToolProgress { .. })) {}
+        agent.background.move_latest();
+        let moved = r#"{"command":"echo part; sleep 300","moved_to_background_as":"process-1","output_so_far":"part"}"#;
+        assert!(told().await.ends_with(moved));
+        agent.shell("sleep 300 &".into(), "b".into(), CancellationToken::new());
+        assert!(told().await.contains("were stopped when it ended."));
+
+        agent.background.shutdown().await;
         std::fs::remove_dir_all(folder).unwrap();
     }
 

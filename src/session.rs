@@ -654,7 +654,7 @@ mod tests {
 
     #[test]
     fn results_are_repeated_for_a_branch_that_knows_their_task() {
-        let started = |output: &str| Entry::Message { message: Message::Tool(shell_result("a", output, Some(0), 1)) };
+        let started = |output: &str| Entry::Message { message: Message::Tool(shell_result("a", output, Some(0), None, 1)) };
         let result = |id: &str| SubagentResult {
             id: id.into(),
             title: "Look".into(),

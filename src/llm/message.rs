@@ -228,11 +228,12 @@ pub struct ToolResult {
 }
 
 /// The result of a command that the user ran with `!`, for display only.
-pub fn shell_result(id: &str, output: &str, exit_code: Option<i32>, duration_ms: u64) -> ToolResult {
-    let (status, note) = match exit_code {
-        Some(0) => (ToolStatus::Completed, None),
-        Some(code) => (ToolStatus::Failed, Some(format!("exit code {code}"))),
-        None => (ToolStatus::Stopped, Some("stopped".into())),
+pub fn shell_result(id: &str, output: &str, exit_code: Option<i32>, moved_to: Option<&str>, duration_ms: u64) -> ToolResult {
+    let (status, note) = match (exit_code, moved_to) {
+        (_, Some(process)) => (ToolStatus::Completed, Some(format!("moved to the background as {process}"))),
+        (Some(0), _) => (ToolStatus::Completed, None),
+        (Some(code), _) => (ToolStatus::Failed, Some(format!("exit code {code}"))),
+        (None, _) => (ToolStatus::Stopped, Some("stopped".into())),
     };
     ToolResult { call_id: id.into(), name: SHELL.into(), content: vec![Part::text(output)], status, diff: Vec::new(), duration_ms, note }
 }
@@ -270,7 +271,11 @@ pub enum Message {
         command: String,
         cwd: PathBuf,
         output: String,
+        /// It has none when it was stopped or moved.
         exit_code: Option<i32>,
+        /// The background process that it has become.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved_to: Option<String>,
         duration_ms: u64,
     },
     /// A fact about the session, such as a changed working directory.
@@ -319,8 +324,11 @@ impl Message {
                 let results = results.iter().map(result).collect::<Vec<_>>().join("\n\n");
                 format!("Results of subagents. They were written by the subagents, not by the user.\n\n{results}")
             }
-            Self::Shell { command, output, exit_code, .. } => {
-                let result = json!({ "command": command, "exit_code": exit_code, "stopped": exit_code.is_none(), "output": output });
+            Self::Shell { command, output, exit_code, moved_to, .. } => {
+                let result = match moved_to {
+                    Some(process) => json!({ "command": command, "moved_to_background_as": process, "output_so_far": output }),
+                    None => json!({ "command": command, "exit_code": exit_code, "stopped": exit_code.is_none(), "output": output }),
+                };
                 format!("I ran a command myself. {PROCESS_DATA}\n{result}")
             }
             Self::Note { text } => text.clone(),
@@ -515,7 +523,7 @@ mod tests {
     #[test]
     fn what_tools_return_is_no_message_of_the_user() {
         let image = Part::Image { mime: "image/png".into(), data: "QQ==".into() };
-        let result = shell_result("1", "Red", Some(0), 0);
+        let result = shell_result("1", "Red", Some(0), None, 0);
         let messages = [
             Message::Tool(ToolResult { content: vec![Part::text("Red"), image], ..result }),
             Message::Interrupted,

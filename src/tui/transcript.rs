@@ -226,12 +226,12 @@ impl Transcript {
             Message::Tool(result) => self.finish_tool(result.clone()),
             Message::Updates { updates } => updates.iter().for_each(|update| self.push(update_cell(update))),
             Message::Subagents { results } => results.iter().for_each(|result| self.push(subagent_cell(result))),
-            Message::Shell { id, command, output, exit_code, duration_ms, .. } => {
+            Message::Shell { id, command, output, exit_code, moved_to, duration_ms, .. } => {
                 match self.blocks.iter().rposition(|block| matches!(&block.cell, Cell::Tool(tool) if tool.id == *id)) {
                     Some(index) => self.move_to_end(index),
                     None => self.push(Cell::Tool(Box::new(Tool::new(id, SHELL, &Tool::shell_arguments(command), &self.cwd)))),
                 }
-                self.finish_tool(shell_result(id, output, *exit_code, *duration_ms));
+                self.finish_tool(shell_result(id, output, *exit_code, moved_to.as_deref(), *duration_ms));
             }
             Message::Note { .. } | Message::Servers { .. } => self.push(Cell::Note(message.user_text().unwrap_or_default())),
             // The line with the duration says it.
@@ -1106,7 +1106,7 @@ mod tests {
             transcript.start_shell(id, "make");
             transcript.set_output(id, "built".into());
         }
-        transcript.finish_tool(shell_result("a", "built", Some(0), 0));
+        transcript.finish_tool(shell_result("a", "built", Some(0), None, 0));
         transcript.push(Cell::Tool(Box::new(Tool::new("c", "bash", r#"{"command":"ls"}"#, Path::new("")))));
 
         let shown = draw(&mut transcript, 20);
@@ -1122,13 +1122,13 @@ mod tests {
         let mut transcript = Transcript::default();
         transcript.start_shell("a", "make");
         transcript.start_shell("b", "make");
-        transcript.finish_tool(shell_result("a", "built", Some(0), 0));
+        transcript.finish_tool(shell_result("a", "built", Some(0), None, 0));
         assert_eq!(draw(&mut transcript, 20)[..5], ["✓ ! make", "│ built", "╰ Took 0.0s", "", "● ! make"]);
         transcript.push(Cell::answer("Done."));
 
         let entry = |id: &str, output: &str, exit_code| {
             let (id, command, output) = (id.into(), "make".into(), output.into());
-            Entry::Message { message: Message::Shell { id, command, cwd: "/".into(), output, exit_code, duration_ms: 0 } }
+            Entry::Message { message: Message::Shell { id, command, cwd: "/".into(), output, exit_code, moved_to: None, duration_ms: 0 } }
         };
         let mut loaded = Transcript::default();
         loaded.push(Cell::answer("Done."));

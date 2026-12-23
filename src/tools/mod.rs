@@ -176,7 +176,7 @@ pub fn estimate<'a>(definitions: impl IntoIterator<Item = &'a Value>) -> u64 {
     definitions.into_iter().map(|tool| tokens(tool.to_string().len())).sum()
 }
 
-pub use bash::shell;
+pub use bash::{ShellEnd, shell};
 
 pub async fn run(name: &str, args: Value, context: &Context) -> Result<Output> {
     let (cwd, shared) = (context.cwd.clone(), context.agent.shared.clone());
