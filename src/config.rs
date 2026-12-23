@@ -57,7 +57,7 @@ impl Default for Compaction {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
     pub base_url: String,
@@ -78,12 +78,20 @@ impl Provider {
             (None, None) => Ok(None),
         }
     }
+
+    /// Whether it is for this server and key. An empty key stands for any.
+    pub fn is_for(&self, address: &str, api_key: &str) -> bool {
+        let has_key = api_key.is_empty() || self.api_key.as_deref() == Some(api_key);
+        has_key && self.base_url.trim_end_matches('/') == address
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelConfig {
     pub id: String,
+    /// Shown instead of the ID.
+    pub name: Option<String>,
     pub context_window: Option<u64>,
     pub max_tokens: Option<u64>,
     #[serde(default)]
@@ -103,6 +111,7 @@ impl ModelConfig {
     pub fn named(id: &str) -> Self {
         Self {
             id: id.into(),
+            name: None,
             context_window: None,
             max_tokens: None,
             images: false,
@@ -195,8 +204,14 @@ impl Model {
         Self { provider: name.into(), server: Provider { models: Vec::new(), ..provider.clone() }, config }
     }
 
+    /// What identifies it, in the interface, the config and the sessions.
     pub fn name(&self) -> String {
         format!("{}/{}", self.provider, self.config.id)
+    }
+
+    /// How the user calls it.
+    pub fn label(&self) -> &str {
+        self.config.name.as_deref().unwrap_or(&self.config.id)
     }
 }
 
@@ -206,14 +221,22 @@ impl Config {
     }
 
     pub fn load() -> Result<Self> {
+        Self::parse(&Self::read()?)
+    }
+
+    /// The text of the file, which is empty when there is none.
+    pub fn read() -> Result<String> {
         let path = Self::path();
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(error).with_context(|| format!("Cannot read {}", path.display())),
-        };
-        let config: Self = toml::from_str(&text).with_context(|| format!("Invalid config in {}", path.display()))?;
-        config.validate().with_context(|| format!("Invalid config in {}", path.display()))?;
+        match fs::read_to_string(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            result => result.with_context(|| format!("Cannot read {}", path.display())),
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        let invalid = || format!("Invalid config in {}", Self::path().display());
+        let config: Self = toml::from_str(text).with_context(invalid)?;
+        config.validate().with_context(invalid)?;
         Ok(config)
     }
 
@@ -237,6 +260,12 @@ impl Config {
             bail!("Unknown effort level `{level}`. Use one of {}.", LEVELS.join(", "));
         }
         Ok(())
+    }
+
+    /// The provider for a server and a key. One that describes its models comes first, because it can take another one.
+    pub fn provider_for(&self, address: &str, api_key: &str) -> Option<(&str, &Provider)> {
+        let fitting = self.providers.iter().filter(|(_, provider)| provider.is_for(address, api_key));
+        fitting.min_by_key(|(_, provider)| provider.models.is_empty()).map(|(name, provider)| (name.as_str(), provider))
     }
 
     pub fn models(&self) -> Vec<Model> {

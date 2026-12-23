@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use futures_util::future::join_all;
 
 use crate::agent::events::Events;
@@ -13,6 +13,7 @@ use crate::llm::list_models;
 use crate::llm::message::Message;
 use crate::mcp::Mcp;
 use crate::session::{self, Entry, Session};
+use crate::text::display_path;
 use crate::tools::web::Web;
 use crate::{Open, Options};
 
@@ -20,7 +21,10 @@ use crate::{Open, Options};
 pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)> {
     // Without them sai still works, and the model says so when it cannot read one.
     let _ = docs::install();
-    let config = load_config()?;
+    let config = Config::load()?;
+    if options.print && config.providers.is_empty() {
+        bail!(no_provider());
+    }
     let (mut state, error) = match State::load() {
         Ok(mut state) => {
             // As with the documentation, sai works without them.
@@ -48,20 +52,10 @@ pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)
     Ok((Arc::new(shared), events, warning))
 }
 
-/// What a config needs at least.
-const EXAMPLE: &str = "\
-[providers.local]
-base_url = \"http://localhost:8000/v1\"
-# api_key_env = \"MY_KEY\"";
-
-/// Reads the config, which needs a provider.
-pub fn load_config() -> Result<Config> {
-    let config = Config::load()?;
-    if config.providers.is_empty() {
-        let (path, guide) = (Config::path(), sai_dir().join("docs/models.md"));
-        bail!("Add a provider to {}, for example:\n\n{EXAMPLE}\n\nMore is in {}.", path.display(), guide.display());
-    }
-    Ok(config)
+/// Says how to add the first provider.
+fn no_provider() -> String {
+    let (path, guide) = (display_path(&Config::path()), display_path(&sai_dir().join("docs/models.md")));
+    format!("No provider is configured. Add one with /provider, or in {path} as {guide} describes.")
 }
 
 pub fn open_session(open: &Open, cwd: &Path) -> Result<Session> {
@@ -177,11 +171,14 @@ pub fn agent(shared: &Arc<Shared>, mut session: Session, choice: Option<Choice>)
 }
 
 pub fn no_model(shared: &Shared, failed: &[String]) -> anyhow::Error {
+    if shared.config().providers.is_empty() {
+        return anyhow!(no_provider());
+    }
     let text = match shared.asked.lock().unwrap().as_deref() {
         Some(name) => shared.unknown_model(name),
         None => "No model is available.".into(),
     };
-    anyhow::anyhow!("{}", [&[text], failed].concat().join("\n"))
+    anyhow!("{}", [&[text], failed].concat().join("\n"))
 }
 
 pub fn current_dir() -> Result<std::path::PathBuf> {

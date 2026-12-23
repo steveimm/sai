@@ -1,0 +1,370 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::text::single_line;
+use crate::tui::cell::Icon;
+use crate::tui::draft::{Draft, clean_paste};
+use crate::tui::row::{self, truncate, wrap};
+use crate::tui::theme::{accent, dim};
+
+/// Columns between the labels and the values.
+const GAP: usize = 2;
+/// Rows of the text below the fields that are always there, so that the form keeps its height.
+const NOTE_ROWS: usize = 2;
+
+pub enum Input {
+    /// One line of text.
+    Text { draft: Draft, cursor: usize, is_secret: bool },
+    /// Options that can each be on or off.
+    Options { names: &'static [&'static str], on: Vec<&'static str>, at: usize },
+}
+
+pub struct Field {
+    label: &'static str,
+    /// What an empty field means.
+    placeholder: &'static str,
+    help: &'static str,
+    input: Input,
+}
+
+impl Field {
+    pub fn text(label: &'static str, placeholder: &'static str, help: &'static str) -> Self {
+        Self { label, placeholder, help, input: Input::Text { draft: Draft::default(), cursor: 0, is_secret: false } }
+    }
+
+    /// The text is not shown, unless it names an environment variable.
+    pub fn secret(label: &'static str, placeholder: &'static str, help: &'static str) -> Self {
+        Self { label, placeholder, help, input: Input::Text { draft: Draft::default(), cursor: 0, is_secret: true } }
+    }
+
+    pub fn options(label: &'static str, names: &'static [&'static str], help: &'static str) -> Self {
+        Self { label, placeholder: "", help, input: Input::Options { names, on: Vec::new(), at: 0 } }
+    }
+
+    /// Returns whether the value has changed.
+    fn key(&mut self, key: KeyEvent) -> bool {
+        match &mut self.input {
+            Input::Text { draft, cursor, .. } => edit(draft, cursor, key),
+            Input::Options { names, on, at } => {
+                match key.code {
+                    KeyCode::Left => *at = at.saturating_sub(1),
+                    KeyCode::Right => *at = (*at + 1).min(names.len() - 1),
+                    KeyCode::Char(' ') => {
+                        let name = names[*at];
+                        let count = on.len();
+                        on.retain(|other| *other != name);
+                        if on.len() == count {
+                            on.push(name);
+                        }
+                        return true;
+                    }
+                    _ => {}
+                }
+                false
+            }
+        }
+    }
+
+    /// The value in one row, and the column of the cursor.
+    fn view(&self, is_focused: bool, width: usize) -> (Line<'static>, Option<usize>) {
+        match &self.input {
+            Input::Text { draft, .. } if draft.text.is_empty() => (Line::styled(self.placeholder, dim()), Some(0)),
+            Input::Text { draft, cursor, is_secret } => {
+                let is_hidden = *is_secret && !draft.text.starts_with("${");
+                let shown = |text: &str| if is_hidden { "•".repeat(text.graphemes(true).count()) } else { text.to_string() };
+                let (before, after) = (shown(&draft.text[..*cursor]), shown(&draft.text[*cursor..]));
+                if !is_focused {
+                    return (truncate(&Line::raw(before + &after), width), None);
+                }
+                // The start gives way, so that the cursor and what was typed last stay in view.
+                let room = width.saturating_sub(1);
+                let mut start = before.as_str();
+                while row::width(start) > room {
+                    let mut letters = start.graphemes(true);
+                    letters.next();
+                    start = letters.as_str();
+                }
+                (Line::raw(format!("{start}{after}")), Some(row::width(start)))
+            }
+            Input::Options { names, on, at } => {
+                let option = |(index, name): (usize, &&'static str)| {
+                    let icon = if on.contains(name) { Icon::Running } else { Icon::Waiting };
+                    let style = if is_focused && index == *at { accent() } else { Style::new() };
+                    vec![icon.span(), Span::styled(format!(" {name}"), style)]
+                };
+                let options: Vec<Vec<Span>> = names.iter().enumerate().map(option).collect();
+                let line = |options: &[Vec<Span<'static>>]| Line::from(options.join(&Span::raw("  ")));
+                // The options in front give way until the one with the cursor fits.
+                let is_cut = |first: &usize| is_focused && first < at && line(&options[*first..=*at]).width() > width;
+                let first = (0..).find(|first| !is_cut(first)).unwrap_or(0);
+                (line(&options[first..]), None)
+            }
+        }
+    }
+}
+
+/// The keys of the input box that make sense in one line. Returns whether the text has changed.
+fn edit(draft: &mut Draft, cursor: &mut usize, key: KeyEvent) -> bool {
+    let at = *cursor;
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let by_word = ctrl || key.modifiers.contains(KeyModifiers::ALT);
+    let end = draft.text.len();
+    let cut = match key.code {
+        KeyCode::Char(c) if !by_word => {
+            draft.insert(at, Draft::plain(c));
+            *cursor += c.len_utf8();
+            return true;
+        }
+        KeyCode::Backspace if by_word => draft.word(at, Draft::previous)..at,
+        KeyCode::Delete if by_word => at..draft.word(at, Draft::next),
+        KeyCode::Backspace => draft.previous(at)..at,
+        KeyCode::Delete => at..draft.next(at),
+        KeyCode::Char('w') if ctrl => draft.word(at, Draft::previous)..at,
+        KeyCode::Char('d') if ctrl => at..draft.next(at),
+        KeyCode::Char('u') if ctrl => 0..at,
+        KeyCode::Char('k') if ctrl => at..end,
+        code => {
+            *cursor = match code {
+                KeyCode::Left if by_word => draft.word(at, Draft::previous),
+                KeyCode::Right if by_word => draft.word(at, Draft::next),
+                KeyCode::Left => draft.previous(at),
+                KeyCode::Right => draft.next(at),
+                KeyCode::Home => 0,
+                KeyCode::End => end,
+                KeyCode::Char('a') if ctrl => 0,
+                KeyCode::Char('e') if ctrl => end,
+                KeyCode::Char('b') if by_word => {
+                    if ctrl {
+                        draft.previous(at)
+                    } else {
+                        draft.word(at, Draft::previous)
+                    }
+                }
+                KeyCode::Char('f') if by_word => {
+                    if ctrl {
+                        draft.next(at)
+                    } else {
+                        draft.word(at, Draft::next)
+                    }
+                }
+                _ => at,
+            };
+            return false;
+        }
+    };
+    *cursor = cut.start;
+    let has_changed = !cut.is_empty();
+    draft.cut(cut);
+    has_changed
+}
+
+/// Fields to fill in, with a text below them.
+pub struct Form {
+    fields: Vec<Field>,
+    focus: usize,
+    /// Replaces the help of the field, such as a problem with what was entered.
+    note: Option<(Icon, String)>,
+}
+
+impl Form {
+    pub fn new(fields: Vec<Field>) -> Self {
+        Self { fields, focus: 0, note: None }
+    }
+
+    pub fn text(&self, field: usize) -> &str {
+        match &self.fields[field].input {
+            Input::Text { draft, .. } => draft.text.trim(),
+            Input::Options { .. } => "",
+        }
+    }
+
+    pub fn set_text(&mut self, field: usize, text: &str) {
+        if let Input::Text { draft, cursor, .. } = &mut self.fields[field].input {
+            *draft = Draft::plain(single_line(text));
+            *cursor = draft.text.len();
+        }
+    }
+
+    /// The options that are on, in the order of the field.
+    pub fn chosen(&self, field: usize) -> Vec<&'static str> {
+        match &self.fields[field].input {
+            Input::Options { names, on, .. } => names.iter().copied().filter(|name| on.contains(name)).collect(),
+            Input::Text { .. } => Vec::new(),
+        }
+    }
+
+    pub fn focus(&self) -> usize {
+        self.focus
+    }
+
+    pub fn go_to(&mut self, field: usize) {
+        self.focus = field;
+        self.note = None;
+    }
+
+    pub fn tell(&mut self, icon: Icon, text: impl Into<String>) {
+        self.note = Some((icon, text.into()));
+    }
+
+    /// What kind of text replaces the help now.
+    pub fn told(&self) -> Option<Icon> {
+        self.note.as_ref().map(|(icon, _)| *icon)
+    }
+
+    /// Whether the keys ←, → and space are for options now.
+    pub fn is_on_options(&self) -> bool {
+        matches!(self.fields[self.focus].input, Input::Options { .. })
+    }
+
+    /// Returns whether a value has changed.
+    pub fn key(&mut self, key: KeyEvent) -> bool {
+        let count = self.fields.len();
+        match key.code {
+            KeyCode::Tab | KeyCode::Down => self.go_to((self.focus + 1) % count),
+            KeyCode::BackTab | KeyCode::Up => self.go_to((self.focus + count - 1) % count),
+            _ if self.fields[self.focus].key(key) => {
+                self.note = None;
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    pub fn paste(&mut self, text: &str) -> bool {
+        let Input::Text { draft, cursor, .. } = &mut self.fields[self.focus].input else { return false };
+        let text = single_line(&clean_paste(text));
+        draft.insert(*cursor, Draft::plain(text.as_str()));
+        *cursor += text.len();
+        self.note = None;
+        !text.is_empty()
+    }
+
+    fn note(&self, width: usize) -> Vec<Line<'static>> {
+        let (icon, text, style) = match &self.note {
+            Some((icon, text)) => (Some(icon.span()), text.as_str(), Style::new()),
+            None => (None, self.fields[self.focus].help, dim()),
+        };
+        let indent = Span::raw(if icon.is_some() { "  " } else { "" });
+        let mut first = icon.map_or(vec![indent.clone()], |icon| vec![icon, Span::raw(" ")]);
+        let mut lines = Vec::new();
+        for line in text.lines() {
+            let line = Line::from(Span::styled(line.to_string(), style));
+            lines.extend(wrap(&line, width.max(1), &first, std::slice::from_ref(&indent)).into_iter().map(|row| row.line));
+            first = vec![indent.clone()];
+        }
+        lines.resize_with(lines.len().max(NOTE_ROWS), Line::default);
+        lines
+    }
+
+    /// The rows of the fields and of the text below them.
+    pub fn rows(&self, width: usize) -> u16 {
+        u16::try_from(self.fields.len() + self.note(width).len()).unwrap_or(u16::MAX)
+    }
+
+    /// The fields and the text below them in at most `height` rows, and the column and the row of the cursor.
+    /// In a low window, the field with the cursor stays in view, and in one row what the user has to know.
+    pub fn lines(&self, width: usize, height: usize) -> ([Vec<Line<'static>>; 2], Option<(u16, u16)>) {
+        let least = usize::from(height > 1 || self.note.is_none());
+        let mut note = self.note(width);
+        note.truncate(height.saturating_sub(least));
+        let shown = (height - note.len()).min(self.fields.len());
+        let first = (self.focus + 1).saturating_sub(shown);
+
+        let labels = self.fields.iter().map(|field| row::width(field.label)).max().unwrap_or(0);
+        let left = 2 + labels + GAP;
+        let mut cursor = None;
+        let mut line = |(index, field): (usize, &Field)| {
+            let is_focused = index == self.focus;
+            let (value, column) = field.view(is_focused, width.saturating_sub(left));
+            if is_focused {
+                cursor = column.map(|column| ((left + column) as u16, (index - first) as u16));
+            }
+            let style = if is_focused { accent() } else { Style::new() };
+            let label = format!("{:<1$}", field.label, labels + GAP);
+            let mut spans = vec![Span::styled(if is_focused { "› " } else { "  " }, accent()), Span::styled(label, style)];
+            // A placeholder has its style on the line.
+            spans.extend(value.spans.into_iter().map(|span| span.patch_style(value.style)));
+            Line::from(spans)
+        };
+        let fields = self.fields.iter().enumerate().skip(first).take(shown).map(&mut line).collect();
+        ([fields, note], cursor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form() -> Form {
+        let text = |label| Field::text(label, "empty", "Help.");
+        Form::new(vec![text("One"), Field::secret("Key", "none", "Help."), Field::options("Levels", &["low", "mid", "high"], "Help.")])
+    }
+
+    fn press(form: &mut Form, code: KeyCode) -> bool {
+        form.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn write(form: &mut Form, text: &str) {
+        for c in text.chars() {
+            press(form, KeyCode::Char(c));
+        }
+    }
+
+    fn shown(form: &Form, width: usize, height: usize) -> (Vec<String>, Option<(u16, u16)>) {
+        let ([fields, note], cursor) = form.lines(width, height);
+        (fields.iter().chain(&note).map(|line| line.to_string().trim_end().to_string()).collect(), cursor)
+    }
+
+    #[test]
+    fn values_are_typed_pasted_and_chosen() {
+        let mut form = form();
+        let empty = ["› One     empty", "  Key     none", "  Levels  ○ low  ○ mid  ○ high", "Help.", ""].map(String::from);
+        assert_eq!(shown(&form, 40, 9), (empty.to_vec(), Some((10, 0))));
+        write(&mut form, "a é");
+        assert!(form.paste("b\r\nc\u{7}") && press(&mut form, KeyCode::Backspace) && !press(&mut form, KeyCode::Left));
+        assert_eq!((form.text(0), shown(&form, 40, 9).1), ("a éb", Some((14, 0))));
+
+        press(&mut form, KeyCode::Tab);
+        write(&mut form, "sk-1");
+        assert_eq!(shown(&form, 40, 9).0[1], "› Key     ••••");
+        form.set_text(1, "${KEY}");
+        assert_eq!(shown(&form, 40, 9).0[1], "› Key     ${KEY}");
+
+        press(&mut form, KeyCode::Down);
+        press(&mut form, KeyCode::Right);
+        assert!(press(&mut form, KeyCode::Char(' ')) && !press(&mut form, KeyCode::Left) && press(&mut form, KeyCode::Char(' ')));
+        assert_eq!(
+            (form.chosen(2), shown(&form, 40, 9)),
+            (vec!["low", "mid"], {
+                let rows = ["  One     a éb", "  Key     ${KEY}", "› Levels  ● low  ● mid  ○ high", "Help.", ""];
+                (rows.map(String::from).to_vec(), None)
+            })
+        );
+        press(&mut form, KeyCode::Char(' '));
+        assert_eq!(form.chosen(2), ["mid"]);
+    }
+
+    #[test]
+    fn the_cursor_stays_in_view() {
+        let mut form = form();
+        write(&mut form, "0123456789");
+        assert_eq!((shown(&form, 16, 9).0[0].as_str(), shown(&form, 16, 9).1), ("› One     56789", Some((15, 0))));
+        press(&mut form, KeyCode::Home);
+        assert_eq!(shown(&form, 16, 9).1, Some((10, 0)));
+
+        // The options in front give way, and so do the fields above.
+        form.go_to(2);
+        press(&mut form, KeyCode::Right);
+        press(&mut form, KeyCode::Right);
+        form.tell(Icon::Failed, "One two three four five\nsix");
+        assert_eq!(shown(&form, 23, 4).0, ["› Levels  ○ mid  ○ high", "✗ One two three four", "  five", "  six"]);
+        assert_eq!(shown(&form, 23, 2).0, ["› Levels  ○ mid  ○ high", "✗ One two three four"]);
+        assert_eq!(shown(&form, 23, 1).0, ["✗ One two three four"]);
+        form.go_to(0);
+        assert_eq!((shown(&form, 23, 1).0.len(), shown(&form, 23, 1).1), (1, Some((10, 0))));
+        assert_eq!(shown(&form, 23, 0), (Vec::new(), None));
+    }
+}

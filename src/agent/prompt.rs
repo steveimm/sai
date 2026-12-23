@@ -73,13 +73,14 @@ pub fn system(shared: &Shared, cwd: &Path, subagent: bool) -> System {
     if !servers.is_empty() {
         sections.push(format!("# MCP servers\n{}", server_list(&servers)));
     }
+    if !subagent && shared.interactive {
+        sections.push(BACKGROUND.trim().into());
+    }
     let date = chrono::Local::now().format("%Y-%m-%d");
     sections.push(format!("# Environment\nWorking directory: {}\nPlatform: {}\nDate: {date}", cwd.display(), std::env::consts::OS));
-    // What differs is at the end, so that the server can reuse for a subagent what it has processed for the main agent.
+    // Near the end like the other differences, so that the server can reuse what it has processed for the main agent.
     if subagent {
         sections.push(SUBAGENT.into());
-    } else if shared.interactive {
-        sections.push(BACKGROUND.trim().into());
     }
     System { text: sections.join("\n\n"), servers }
 }
@@ -241,9 +242,9 @@ mod tests {
         let (shared, cwd) = (Shared::in_memory(), Path::new("/"));
         let (main, subagent) = (system(&shared, cwd, false).text, system(&shared, cwd, true).text);
         assert!(main.contains("bg_watch") && !subagent.contains("bg_watch"));
-        // The server reuses everything up to the end of the environment.
-        let shared = main.split_once("# Waiting").unwrap().0;
-        assert!(subagent.starts_with(shared) && shared.contains("# Environment"));
+        // The server reuses everything in front of it, and the name of the model follows the environment.
+        assert!(subagent.starts_with(main.split_once("# Waiting").unwrap().0));
+        assert!(main.lines().last().unwrap().starts_with("Date: "));
     }
 
     #[test]
