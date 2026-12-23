@@ -15,24 +15,28 @@ const DROPPED: &str = "Claude did not accept its earlier reasoning in this conve
 pub struct Reply {
     pub message: Assistant,
     pub session: String,
-    /// The ID of the last part.
+    /// The ID of the last part that Claude Code keeps.
     pub last_part: String,
+    /// The same for the last part in front of the first call.
+    pub before_calls: String,
     /// How many earlier thoughts the server did not accept.
     pub dropped: usize,
     /// sai's names of the tools by those of Claude Code.
     names: HashMap<String, String>,
     /// The call that each block of the current message belongs to.
     calls: HashMap<u64, usize>,
-    /// Lengths of the text, the reasoning and the calls that Claude Code has confirmed. It asks for everything else again.
-    confirmed: (usize, usize, usize),
-    /// How many calls there were before the current message.
-    earlier_calls: usize,
+    /// The IDs of calls whose arguments Claude Code cannot read.
+    unread: Vec<String>,
+    /// Lengths of the text, the reasoning and the calls that Claude Code keeps. It asks for everything else again.
+    kept: (usize, usize, usize),
     usage: Usage,
     /// Of all messages. Claude Code goes on by itself after one that was too long.
     total: Usage,
     stop: String,
     /// Whether the message goes on in the middle of the one before.
     goes_on: bool,
+    /// Whether Claude Code has asked again itself.
+    has_retried: bool,
 }
 
 impl Reply {
@@ -40,12 +44,13 @@ impl Reply {
         Reply { message, names: names(tools), ..Reply::default() }
     }
 
-    /// Takes an event of Anthropic's API. Returns whether the model waits for results now.
+    /// Takes an event of Anthropic's API. Returns whether the answer is complete, because its calls come next.
     pub fn take(&mut self, event: &Value, on: &mut impl FnMut(Delta)) -> bool {
         match event["type"].as_str() {
             Some("message_start") => {
-                self.forget_unconfirmed(on);
-                self.earlier_calls = self.message.tool_calls.len();
+                if self.lengths() != self.kept {
+                    self.retry(1, Duration::ZERO, "the connection broke", on);
+                }
                 self.calls.clear();
                 self.goes_on = self.stop == "max_tokens";
                 self.stop.clear();
@@ -65,19 +70,18 @@ impl Reply {
                 self.stop = event["delta"]["stop_reason"].as_str().unwrap_or_default().into();
                 self.count(&event["usage"]);
             }
-            // Without a reason, the connection broke.
-            Some("message_stop") if !self.stop.is_empty() => {
-                if self.stop != "tool_use" {
-                    // A call that was cut off is not made.
-                    self.message.tool_calls.truncate(self.earlier_calls);
-                    self.confirmed.2 = self.earlier_calls;
+            Some("message_stop") => {
+                // Without a reason, the connection broke.
+                if !self.stop.is_empty() {
+                    self.message.usage = Some(self.usage);
+                    self.total.input += self.usage.input;
+                    self.total.cached += self.usage.cached;
+                    self.total.output += self.usage.output;
+                    on(Delta::Usage(self.total));
                 }
-                self.message.usage = Some(self.usage);
-                self.total.input += self.usage.input;
-                self.total.cached += self.usage.cached;
-                self.total.output += self.usage.output;
-                on(Delta::Usage(self.total));
-                if self.stop == "tool_use" {
+                // Claude Code makes the calls that it has, whatever has ended the message.
+                if self.kept.2 > 0 {
+                    self.cut();
                     self.message.stop = Stop::Tools;
                     return true;
                 }
@@ -87,18 +91,30 @@ impl Reply {
         false
     }
 
-    /// Whether Claude Code, which has these tools, does nothing by itself now.
-    /// It refuses calls that it does not understand, and goes on without sai.
-    pub fn waits_for_results(&self, tools: &[Value]) -> bool {
-        let is_known = |call: &ToolCall| tools.iter().any(|tool| tool["name"] == short_name(&call.name));
-        self.message.tool_calls.iter().all(|call| is_known(call) && call.parsed().is_ok())
-    }
-
-    /// Takes the event for a finished part of the answer, which Claude Code keeps also when the rest breaks off.
-    pub fn confirm(&mut self, event: &Value) {
+    /// Takes the event for a part that is complete. Claude Code keeps it, also when the rest breaks off.
+    pub fn keep(&mut self, event: &Value) {
+        for call in event["message"]["content"].as_array().into_iter().flatten().filter(|block| block["type"] == "tool_use") {
+            if self.kept.2 == 0 {
+                self.before_calls = self.last_part.clone();
+            }
+            if call["input"]["__unparsedToolInput"].is_object() {
+                self.unread.push(call["id"].as_str().unwrap_or_default().into());
+            }
+        }
         self.session = event["session_id"].as_str().unwrap_or_default().into();
         self.last_part = event["uuid"].as_str().unwrap_or_default().into();
-        self.confirmed = self.lengths();
+        self.kept = self.lengths();
+    }
+
+    /// Marks the calls that Claude Code, which has these tools, does not accept. It answers them itself, so nobody makes them.
+    pub fn refuse(&mut self, tools: &[Value]) {
+        for call in &mut self.message.tool_calls {
+            if tools.iter().all(|tool| tool["name"] != short_name(&call.name)) {
+                call.refusal = Some(format!("There is no tool named {}.", call.name));
+            } else if self.unread.contains(&call.id) {
+                call.refusal = Some("The arguments are not valid JSON.".into());
+            }
+        }
     }
 
     fn lengths(&self) -> (usize, usize, usize) {
@@ -107,26 +123,21 @@ impl Reply {
     }
 
     /// Reports that Claude Code asks again, and repeats what stays of the answer.
-    pub fn retry(&self, attempt: u32, delay: Duration, error: &str, on: &mut impl FnMut(Delta)) {
+    pub fn retry(&mut self, attempt: u32, delay: Duration, error: &str, on: &mut impl FnMut(Delta)) {
+        self.has_retried = true;
+        self.cut();
         on(Delta::Retry { attempt, delay, error: &format!("Claude Code: {error}") });
-        let (text, reasoning, calls) = self.confirmed;
-        if let Some(message) = self.message.reasoning.as_ref().filter(|_| reasoning > 0) {
-            on(Delta::Reasoning(&message.text[..reasoning]));
+        if let Some(reasoning) = &self.message.reasoning {
+            on(Delta::Reasoning(&reasoning.text));
         }
-        if text > 0 {
-            on(Delta::Text(&self.message.text[..text]));
-        }
-        for (index, call) in self.message.tool_calls[..calls].iter().enumerate() {
-            on(Delta::Tool { index, name: &call.name, arguments: &call.arguments });
+        if !self.message.text.is_empty() {
+            on(Delta::Text(&self.message.text));
         }
     }
 
-    fn forget_unconfirmed(&mut self, on: &mut impl FnMut(Delta)) {
-        if self.lengths() == self.confirmed {
-            return;
-        }
-        self.retry(1, Duration::ZERO, "the connection broke", on);
-        let (text, reasoning, calls) = self.confirmed;
+    /// Leaves only what Claude Code keeps.
+    fn cut(&mut self) {
+        let (text, reasoning, calls) = self.kept;
         self.message.text.truncate(text);
         self.message.tool_calls.truncate(calls);
         if let Some(stored) = &mut self.message.reasoning {
@@ -161,6 +172,7 @@ impl Reply {
                     id: block["id"].as_str().unwrap_or_default().into(),
                     name,
                     arguments: String::new(),
+                    refusal: None,
                 });
             }
             _ => {}
@@ -204,7 +216,7 @@ impl Reply {
     /// Ends the answer with the outcome that Claude Code reports.
     pub fn end(&mut self, result: &Value) -> Result<(), Attempt> {
         // When every attempt to go on was too long as well, Claude Code reports an error.
-        if self.stop == "max_tokens" && !self.message.text.is_empty() {
+        if self.stop == "max_tokens" {
             self.message.stop = Stop::Length;
             return Ok(());
         }
@@ -213,14 +225,18 @@ impl Reply {
             return Ok(());
         }
         let status = result["api_error_status"].as_u64().and_then(|status| status.try_into().ok());
-        let text = result["result"].as_str().filter(|text| !text.is_empty()).unwrap_or("Claude Code gave no answer.");
+        let errors: Vec<&str> = result["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let text = [result["result"].as_str().unwrap_or_default(), &errors.join("\n"), "Claude Code gave no answer."];
+        let text = text.into_iter().find(|text| !text.is_empty()).unwrap_or_default();
         if status == Some(401) || text.starts_with("Not logged in") {
             let message = format!("{NOT_SIGNED_IN}\n{text}");
             return Err(Attempt::Final(Failure::Fatal { status, message }));
         }
         Err(match classify(status, text, None) {
-            // Claude Code has tried often enough.
-            Attempt::Again { error, .. } => Attempt::Final(Failure::Fatal { status, message: error }),
+            // Claude Code has tried often enough, or knows that it does not help.
+            Attempt::Again { error, .. } if self.has_retried || status.is_some() => {
+                Attempt::Final(Failure::Fatal { status, message: error })
+            }
             attempt => attempt,
         })
     }
@@ -246,7 +262,7 @@ mod tests {
         let mut waits = false;
         for event in events {
             match event["type"].as_str() {
-                Some("assistant") => reply.confirm(event),
+                Some("assistant") => reply.keep(event),
                 _ => waits = reply.take(event, &mut on),
             }
         }
@@ -283,6 +299,13 @@ mod tests {
         vec![json!({ "type": "assistant", "session_id": "s", "uuid": id })]
     }
 
+    /// The same for a call. Claude Code marks one that it cannot read.
+    fn kept_call(id: &str, is_readable: bool) -> Vec<Value> {
+        let input = if is_readable { json!({ "a": 1 }) } else { json!({ "__unparsedToolInput": { "raw": "{" } }) };
+        let content = json!([{ "type": "tool_use", "id": "t", "input": input }]);
+        vec![json!({ "type": "assistant", "session_id": "s", "uuid": id, "message": { "content": content } })]
+    }
+
     fn reply() -> Reply {
         Reply::new(Assistant::default(), &[json!({ "function": { "name": "mcp__demo__echo" } })])
     }
@@ -294,16 +317,21 @@ mod tests {
         begin["message"]["input_transformations"] = json!([{ "type": "thinking_dropped", "reason": "prefix_binding_mismatch" }]);
         let thought = block(json!({ "type": "thinking" }), &[json!({ "type": "thinking_delta", "thinking": "hm" })]);
         let call = echo(&["{\"a\":", "1}"]);
-        let events = [vec![begin], thought, kept("a"), text("Look."), kept("b"), call, kept("c"), end("tool_use").to_vec()].concat();
+        let events =
+            [vec![begin], thought, kept("a"), text("Look."), kept("b"), call, kept_call("c", true), end("tool_use").to_vec()].concat();
         let seen = "!HMLook.<mcp__demo__echo ><mcp__demo__echo {\"a\":><mcp__demo__echo {\"a\":1}>[7 4 7]";
         assert_eq!(read(&mut reply, &events), (true, seen.into()));
 
         let message = &reply.message;
         let call = message.tool_calls[0].arguments.as_str();
         assert_eq!((message.stop, message.text.as_str(), call, reply.last_part.as_str()), (Stop::Tools, "Look.", "{\"a\":1}", "c"));
-        assert!(reply.waits_for_results(&[json!({ "name": "demo__echo" })]));
-        // As with a tool that is new to the session, before Claude Code hears of it.
-        assert!(!reply.waits_for_results(&[json!({ "name": "read" })]));
+        assert_eq!(reply.before_calls, "b");
+
+        reply.refuse(&[json!({ "name": "demo__echo" })]);
+        assert_eq!(reply.message.tool_calls[0].refusal, None);
+        // A tool that Claude Code does not have, such as one that is new to the session.
+        reply.refuse(&[json!({ "name": "read" })]);
+        assert_eq!(reply.message.tool_calls[0].refusal.as_deref(), Some("There is no tool named mcp__demo__echo."));
     }
 
     #[test]
@@ -320,15 +348,50 @@ mod tests {
     #[test]
     fn a_long_answer_goes_on_where_it_stopped() {
         let mut reply = reply();
-        let cut = [vec![begin()], text("1, 2,"), kept("a"), echo(&["{"]), kept("b"), end("max_tokens").to_vec()].concat();
+        let cut = [vec![begin()], text("1, 2,"), kept("a"), end("max_tokens").to_vec()].concat();
         let rest = [vec![begin()], text(" 3"), kept("c"), end("max_tokens").to_vec()].concat();
         read(&mut reply, &[cut, rest].concat());
         let message = &reply.message;
-        assert_eq!((message.text.as_str(), message.tool_calls.len(), message.usage.unwrap().input), ("1, 2, 3", 0, 7));
+        assert_eq!((message.text.as_str(), message.usage.unwrap().input), ("1, 2, 3", 7));
         assert_eq!(reply.total.input, 14);
 
         // Claude Code gives up at some point.
         assert!(reply.end(&json!({ "is_error": true, "result": "Too long" })).is_ok());
         assert_eq!(reply.message.stop, Stop::Length);
+    }
+    #[test]
+    fn complete_calls_are_made_whatever_ends_the_answer() {
+        let tools = [json!({ "name": "demo__echo" })];
+        let mut reply = reply();
+        let broken = vec![json!({ "type": "message_stop" })];
+        let events = [vec![begin()], text("Look."), kept("a"), echo(&["{}"]), kept_call("b", true), echo(&["{"]), broken].concat();
+        assert!(read(&mut reply, &events).0);
+        reply.refuse(&tools);
+        let calls = &reply.message.tool_calls;
+        assert_eq!((reply.message.stop, calls.len(), &calls[0].refusal, reply.last_part.as_str()), (Stop::Tools, 1, &None, "b"));
+
+        // Claude Code has this one too, and refuses it.
+        let mut reply = self::reply();
+        let events = [vec![begin()], echo(&["{"]), kept_call("a", false), end("max_tokens").to_vec()].concat();
+        assert!(read(&mut reply, &events).0);
+        reply.refuse(&tools);
+        assert_eq!(reply.message.tool_calls[0].refusal.as_deref(), Some("The arguments are not valid JSON."));
+    }
+
+    #[test]
+    fn a_failure_is_tried_again_only_when_claude_code_has_not_done_that() {
+        let is_final = |reply: &mut Reply, result: Value| match reply.end(&result) {
+            Err(Attempt::Final(failure)) => Some(failure.message()),
+            _ => None,
+        };
+        let broken = json!({ "is_error": true, "result": "API Error: Stream ended without receiving any events" });
+        assert_eq!(is_final(&mut reply(), broken.clone()), None);
+        let mut tried = reply();
+        tried.retry(1, Duration::ZERO, "server error", &mut |_| {});
+        assert!(is_final(&mut tried, broken).is_some());
+        let limit = json!({ "is_error": true, "api_error_status": 429, "result": "You've hit your session limit" });
+        assert!(is_final(&mut reply(), limit).unwrap().contains("session limit"));
+        let turns = json!({ "is_error": true, "api_error_status": 400, "errors": ["Too many turns"] });
+        assert!(is_final(&mut reply(), turns).unwrap().contains("Too many turns"));
     }
 }

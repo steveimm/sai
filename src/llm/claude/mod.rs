@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -20,14 +20,14 @@ mod convert;
 mod process;
 mod reply;
 
-pub use process::check_login;
+pub use process::{check_login, within};
 
 /// How long the process of an agent waits for the next request. It needs much memory, and another one starts quickly.
 const REST: Duration = Duration::from_secs(5 * 60);
 /// The same while it waits for the result of a call.
 const LONG_REST: Duration = Duration::from_secs(60 * 60);
 /// How long it can take until an answer with calls is in the session. Any other answer is there when it arrives.
-const WRITE_TIME: Duration = Duration::from_secs(1);
+const WRITE_TIME: Duration = Duration::from_millis(300);
 /// How many answers it goes back to find one that Claude Code still has.
 const MAX_PLACES: usize = 3;
 const WINDOW: u64 = 1_000_000;
@@ -63,7 +63,7 @@ pub struct Worker {
 #[derive(Default)]
 struct State {
     running: Option<Running>,
-    /// The last answer. Nothing that comes after it in its session is needed.
+    /// The last answer, as long as nothing comes after it in its session. A session only finds the messages of its latest branch.
     latest: Option<Place>,
     /// How many earlier thoughts were not accepted in the last request.
     dropped: usize,
@@ -75,6 +75,13 @@ struct Running {
     tip: Option<Place>,
     /// When this answer came, if it has calls.
     called: Option<Instant>,
+    /// The IDs of its calls that Claude Code did not accept. When these are all, it goes on alone.
+    refused: Vec<String>,
+    is_alone: bool,
+    /// How many of its tools the model knows. The others come with the next request.
+    tools: usize,
+    /// Tools that are new to the session. Before the first request, they would change its start.
+    new_tools: Vec<Value>,
     model: String,
     level: String,
     has_warned: bool,
@@ -98,12 +105,13 @@ impl Worker {
 }
 
 impl State {
-    /// An answer with calls is in the session a moment after it has arrived, so the process may have to finish first.
+    /// Ends the process, but not before its last answer is in the session, where the next process needs it.
     async fn stop(&mut self) {
         let Some(running) = self.running.take() else { return };
-        if running.called.is_some_and(|called| called.elapsed() < WRITE_TIME) {
-            running.process.finish().await;
+        if let Some(called) = running.called {
+            tokio::time::sleep_until((called + WRITE_TIME).into()).await;
         }
+        tokio::spawn(running.process.finish());
     }
 }
 
@@ -111,7 +119,8 @@ impl State {
 pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> {
     let cwd = std::env::temp_dir();
     let launch = Launch { model: "default", level: "", system: "", cwd: &cwd, tools: Vec::new(), resume: None, is_saved: false };
-    let (_process, about) = Process::start(launch).await?;
+    let (process, about) = Process::start(launch).await?;
+    tokio::spawn(process.finish());
     let models = about["models"].as_array().ok_or_else(|| anyhow!("Claude Code did not name its models."))?;
     Ok(models.iter().filter_map(|model| Some(Model::new(name, provider, describe(model)?))).collect())
 }
@@ -155,7 +164,8 @@ pub(super) async fn stream(request: &Request<'_>, cancel: &CancellationToken, on
     let mut reply = Reply::new(request.empty_message(), request.tools);
     reply.dropped = state.dropped;
     let answered = cancel.run_until_cancelled(answer(request, &mut state, &mut reply, on)).await;
-    if !matches!(answered, Some(Ok(()))) {
+    state.dropped = reply.dropped;
+    if request.worker.is_none() || !matches!(answered, Some(Ok(()))) {
         // This ends the response too.
         state.stop().await;
     }
@@ -178,41 +188,47 @@ async fn answer(request: &Request<'_>, state: &mut State, reply: &mut Reply, on:
     let (system, messages) = request.messages.split_first().map_or((&Value::Null, &[][..]), |(system, messages)| (system, messages));
     let conversation = Conversation::read(instructions(system["content"].as_str().unwrap_or_default()), messages);
 
-    if !state.running.as_ref().is_some_and(|running| running.can_continue(request, &conversation)) {
+    let can_continue = match &mut state.running {
+        Some(running) => running.can_continue(request, &conversation).await,
+        None => false,
+    };
+    if !can_continue {
         state.stop().await;
     }
+    let latest = state.latest.take();
     let running = match &mut state.running {
         Some(running) => {
             running.go_on(request, &conversation).await.map_err(again)?;
             running
         }
-        none => none.insert(begin(request, &conversation, state.latest.as_ref(), on).await?),
+        none => none.insert(begin(request, &conversation, latest.as_ref(), on).await?),
     };
     running.read(reply, on).await?;
 
-    state.dropped = reply.dropped;
-    if reply.last_part.is_empty() {
-        // Claude Code has nothing of this answer.
-        state.running = None;
-    } else if request.worker.is_some() {
-        let tools = &running.process.tools;
-        let place = Place {
-            session: std::mem::take(&mut reply.session),
-            message: std::mem::take(&mut reply.last_part),
-            history: conversation.hash,
-            system: conversation.system_hash,
-            tools: if tools == conversation.tools { Vec::new() } else { tools.clone() },
-        };
-        reply.message.place = Some(Box::new(place.clone()));
-        running.tip = Some(place.clone());
-        running.called = (reply.message.stop == Stop::Tools).then(Instant::now);
-        state.latest = Some(place);
-        let is_waiting = reply.waits_for_results(&running.process.tools) && (request.allow_tools || reply.message.tool_calls.is_empty());
-        if !is_waiting {
-            // Its session gets other results than sai, or none, so the next process goes on in a copy without them.
-            state.latest = None;
-            state.stop().await;
-        }
+    // Nobody makes these calls, so the conversation goes on in front of them.
+    let is_cut = !request.allow_tools && !reply.message.tool_calls.is_empty();
+    let last_part = if is_cut { &mut reply.before_calls } else { &mut reply.last_part };
+    let tools = &running.process.tools[..running.tools];
+    let place = Place {
+        session: std::mem::take(&mut reply.session),
+        message: std::mem::take(last_part),
+        history: conversation.hash,
+        system: conversation.system_hash,
+        tools: if tools == conversation.tools { Vec::new() } else { tools.to_vec() },
+    };
+    let calls = &reply.message.tool_calls;
+    running.called = (!calls.is_empty()).then(Instant::now);
+    running.refused = calls.iter().filter(|call| call.refusal.is_some()).map(|call| call.id.clone()).collect();
+    running.is_alone = !calls.is_empty() && running.refused.len() == calls.len();
+    running.tip = Some(place.clone());
+    if calls.is_empty() {
+        state.latest = Some(place.clone());
+    }
+    if is_cut || place.message.is_empty() {
+        state.stop().await;
+    }
+    if !place.message.is_empty() {
+        reply.message.place = Some(Box::new(place));
     }
     Ok(())
 }
@@ -268,10 +284,18 @@ impl<'a> Conversation<'a> {
 
 impl Running {
     /// Whether the conversation has only grown by results and messages of the user since the last answer.
-    fn can_continue(&self, request: &Request, conversation: &Conversation) -> bool {
+    async fn can_continue(&mut self, request: &Request<'_>, conversation: &Conversation<'_>) -> bool {
         let Some(known) = conversation.places.last() else { return false };
         let is_same = self.tip.as_ref() == Some(&known.place) && (self.level == OFF) == (request.level == OFF);
-        is_same && !conversation.messages[known.messages..].iter().any(|message| message["role"] == "assistant")
+        let has_new = |role: &str| conversation.messages[known.messages..].iter().any(|message| message["role"] == role);
+        if !is_same || has_new("assistant") {
+            return false;
+        }
+        if self.is_alone {
+            // It has asked for the next answer already, so a message would come too late.
+            return !has_new("user") && conversation.new_system(&known.place).is_none();
+        }
+        !self.process.has_gone_on().await.unwrap_or(true)
     }
 
     async fn go_on(&mut self, request: &Request<'_>, conversation: &Conversation<'_>) -> Result<()> {
@@ -286,11 +310,16 @@ impl Running {
             self.process.control(json!({ "subtype": "apply_flag_settings", "settings": settings }), REPLY_TIMEOUT).await?;
         }
         self.process.add_tools(tools(request.tools, false)).await?;
+        self.tools = self.process.tools.len();
+        if self.is_alone {
+            return Ok(());
+        }
 
         let mut content = Vec::from_iter(conversation.new_system(&known.place).map(changed_system));
         let mut results: Vec<(&str, Vec<Value>)> = Vec::new();
         for message in &conversation.messages[known.messages..] {
             match (message["tool_call_id"].as_str(), results.last_mut()) {
+                (Some(id), _) if self.refused.iter().any(|refused| refused == id) => {}
                 (Some(id), _) => results.push((id, mcp_blocks(&message["content"]))),
                 (None, Some((_, result))) if message["is_data"] == true => result.extend(mcp_blocks(&message["content"])),
                 _ => content.extend(blocks(&message["content"])),
@@ -315,7 +344,9 @@ impl Running {
             frames.push(("user", Vec::new()));
         }
         if let (Some(system), Some((_, content))) = (known.and_then(|known| conversation.new_system(&known.place)), frames.last_mut()) {
-            content.insert(0, changed_system(system));
+            // Results have to come first.
+            let results = content.iter().take_while(|block| block["type"] == "tool_result").count();
+            content.insert(results, changed_system(system));
         }
 
         let last = frames.len() - 1;
@@ -326,22 +357,31 @@ impl Running {
             }
             self.process.write(&user_message(content, index == last)).await?;
             // It confirms each message that asks for nothing.
-            while index < last && self.confirmation().await?["type"] != "result" {}
+            while index < last && within(REPLY_TIMEOUT, self.process.next()).await?["type"] != "result" {}
         }
         Ok(())
     }
 
-    async fn confirmation(&mut self) -> Result<Value> {
-        tokio::time::timeout(REPLY_TIMEOUT, self.process.next()).await.context("Claude Code does not respond")?
-    }
-
     async fn read(&mut self, reply: &mut Reply, on: &mut impl FnMut(Delta)) -> Result<(), Attempt> {
+        let mut deadline = Instant::now() + IDLE_TIMEOUT;
         loop {
-            let event = tokio::time::timeout(IDLE_TIMEOUT, self.process.next()).await;
+            let event = tokio::time::timeout_at(deadline.into(), self.process.next()).await;
             let event = event.map_err(|_| Attempt::again("Claude Code did not answer in time."))?.map_err(again)?;
+            // While it waits for something, it only says that every now and then.
+            if event["type"] != "tool_progress" {
+                deadline = Instant::now() + IDLE_TIMEOUT;
+            }
             match event["type"].as_str() {
-                Some("stream_event") if reply.take(&event["event"], on) => return Ok(()),
-                Some("assistant") => reply.confirm(&event),
+                Some("stream_event") => {
+                    if reply.take(&event["event"], on) {
+                        reply.refuse(&self.process.tools[..self.tools]);
+                        return Ok(());
+                    }
+                    if event["event"]["type"] == "message_start" {
+                        self.process.add_tools(std::mem::take(&mut self.new_tools)).await.map_err(again)?;
+                    }
+                }
+                Some("assistant") => reply.keep(&event),
                 Some("result") => return reply.end(&event),
                 Some("rate_limit_event") if event["rate_limit_info"]["isUsingOverage"] == true && !self.has_warned => {
                     self.has_warned = true;
@@ -373,7 +413,6 @@ async fn begin(
     let start = async |known: Option<&Known<'_>>| {
         let resume =
             known.map(|Known { place, .. }| Resume { session: &place.session, message: &place.message, is_copied: latest != Some(place) });
-        // Tools that are new to the session come with the next request. Before the first one, they would change its start.
         let tools = known.map_or_else(|| tools(request.tools, true), |known| known.tools.to_vec());
         let (model, level) = (request.model.config.id.as_str(), request.level);
         let has_levels = !request.model.config.effort.levels().is_empty();
@@ -404,7 +443,19 @@ async fn begin(
     };
 
     let (model, level) = (request.model.config.id.clone(), request.level.to_string());
-    let mut running = Running { process, tip: None, called: None, model, level, has_warned: false };
+    let (tools, new_tools) = (process.tools.len(), tools(request.tools, false));
+    let mut running = Running {
+        process,
+        tip: None,
+        called: None,
+        refused: Vec::new(),
+        is_alone: false,
+        tools,
+        new_tools,
+        model,
+        level,
+        has_warned: false,
+    };
     running.catch_up(conversation, known).await.map_err(again)?;
     Ok(running)
 }

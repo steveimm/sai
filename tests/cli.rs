@@ -844,7 +844,8 @@ fn an_ended_process_that_nobody_collects_does_not_count_as_running() {
 
 /// Talks like Claude Code and writes down what it gets.
 const CLAUDE: &str = r#"#!/bin/sh
-printf '===== %s key=%s%s limit=%s\n' "$*" "$ANTHROPIC_API_KEY" "$ANTHROPIC_BASE_URL" "$MCP_TOOL_TIMEOUT" >> "$HOME/claude.log"
+log="$HOME/claude-$(ls "$HOME" | grep -c '^claude-').log"
+printf '%s key=%s%s limit=%s\n' "$*" "$ANTHROPIC_API_KEY" "$ANTHROPIC_BASE_URL" "$MCP_TOOL_TIMEOUT" > "$log"
 case "$*" in *--resume*) [ -e "$HOME/gone" ] && { echo "No conversation found with session ID" >&2; exit 1; } ;; esac
 while [ $# -gt 0 ]; do [ "$1" = --system-prompt-file ] && cat "$2" > "$HOME/system.md"; shift; done
 say() { printf '%s\n' "$1"; }
@@ -859,9 +860,17 @@ message() {
   say '{"type":"stream_event","event":{"type":"message_stop"}}'
   [ $3 = tool_use ] || say '{"type":"result"}'
 }
+hear() { read -r line && say "$line" >> "$log"; }
+# Claude Code answers a call of a tool that it does not have itself, and goes on. sai may add tools as soon as the message begins.
+refuse() {
+  message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__'$1'"}' '{"type":"input_json_delta","partial_json":"{}"}' tool_use
+  [ "$2" = added ] && { hear; request list '"tools/list"'; hear; }
+  error='<tool_use_error>Error: No such tool available: mcp__sai__'$1'</tool_use_error>'
+  say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-'$$'","content":"'"$error"'"}]}}'
+  message '{"type":"text"}' '{"type":"text_delta","text":"Yes."}' end_turn
+}
 request() { say '{"type":"control_request","request_id":"'$1'","request":{"subtype":"mcp_message","message":{"id":7,"method":'"$2"'}}}'; }
-while read -r line; do
-  say "$line" >> "$HOME/claude.log"
+while hear; do
   case "$line" in
     *'"subtype":"initialize"'*)
       id=${line#*'"request_id":"'}
@@ -870,8 +879,8 @@ while read -r line; do
     *'"request_id":"list"'*) ;;
     *tools/list_changed*) request list '"tools/list"' ;;
     *'"shouldQuery":false'*) say '{"type":"result"}' ;;
-    *'Use a new tool'*) message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__tool_search"}' '{"type":"input_json_delta","partial_json":"{\"query\":\"echo\"}"}' tool_use ;;
-    *'Use a wrong tool'*) message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__gone"}' '{"type":"input_json_delta","partial_json":"{}"}' tool_use ;;
+    *'Use a new tool'*) refuse tool_search added ;;
+    *'Use a wrong tool'*) refuse gone ;;
     *'"mcp_response"'*) message '{"type":"text"}' '{"type":"text_delta","text":"It says walrus."}' end_turn ;;
     *'"type":"user"'*'Read a.txt'* | *'Read a.txt'*'"type":"user"'*)
       message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__read"}' '{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\"}"}' tool_use
@@ -896,13 +905,14 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
         let mut command = sandbox.command(args);
         command.env("PATH", path).env("ANTHROPIC_API_KEY", "other").env("ANTHROPIC_BASE_URL", "http://other").env("MCP_TOOL_TIMEOUT", "1");
         let output = command.output().unwrap();
-        let log = std::fs::read_to_string(sandbox.path("home/claude.log")).unwrap();
-        std::fs::remove_file(sandbox.path("home/claude.log")).unwrap();
-        let start = |text: &str| {
+        let logs = (0..).map(|number| sandbox.path(&format!("home/claude-{number}.log"))).take_while(|path| path.exists());
+        let start = |path: PathBuf| {
+            let text = std::fs::read_to_string(&path).unwrap();
             let (arguments, lines) = text.split_once('\n').unwrap();
             (arguments.to_string(), lines.lines().map(|line| serde_json::from_str(line).unwrap()).collect::<Vec<Value>>())
         };
-        let starts: Vec<(String, Vec<Value>)> = log.split("===== ").skip(1).map(start).collect();
+        let starts: Vec<(String, Vec<Value>)> = logs.map(start).collect();
+        (0..starts.len()).for_each(|number| std::fs::remove_file(sandbox.path(&format!("home/claude-{number}.log"))).unwrap());
         (String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap(), starts)
     };
     // The role of each message and what it holds, with a mark when it asks for an answer.
@@ -925,6 +935,7 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     assert_eq!(answer, "It says walrus.\n");
     let (arguments, lines) = starts.last().unwrap();
     assert!(arguments.contains(" --model haiku ") && arguments.contains(" --tools  --setting-sources  "), "{arguments}");
+    assert!(arguments.contains(r#" --settings {"crossSessionInbound":"refuse"} "#), "{arguments}");
     assert!(!arguments.contains("--resume") && arguments.ends_with(" key= limit="), "{arguments}");
     let system = std::fs::read_to_string(sandbox.path("home/system.md")).unwrap();
     assert!(system.starts_with("You are sai") && !system.contains("Working directory: "), "{system}");
@@ -951,27 +962,26 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     let server = json!({ "command": "sh", "args": [sandbox.path("home/server.sh")] });
     sandbox.write("home/mcp.json", &json!({ "mcpServers": { "demo": server } }).to_string());
     sandbox.write("home/server.sh", MCP_SERVER);
-    // Claude Code refuses a new tool until then and goes on alone. sai does what was called, and tells the result to another process.
     let (answer, error, starts) = run(&["-c", "-p", "Use a new tool"]);
     assert_eq!((answer.as_str(), error.as_str()), ("Yes.\n", ""));
-    let (arguments, lines) = starts.last().unwrap();
-    assert!(arguments.contains(" --resume session-") && arguments.contains(" --fork-session "), "{arguments}");
+    let (_, lines) = starts.last().unwrap();
     let told = conversation(lines).concat();
-    assert!(told.starts_with("user?: The calls above") && told.contains("- mcp__demo__echo: Echo."), "{told}");
+    assert!(told.starts_with("user?: Your instructions have changed.") && told.ends_with(" | Use a new tool"), "{told}");
+    let tools = answers(lines, "list");
+    assert!(tools.len() == 2 && tools[0] == first_tools, "The session has other tools at its start.");
+    let (known, new) = tools[1]["tools"].as_array().unwrap().split_at(first_tools["tools"].as_array().unwrap().len());
+    assert!(json!(known) == first_tools["tools"], "The tools of the session have changed.");
+    assert_eq!((&new[0]["name"], new.len()), (&json!("tool_search"), 1));
+    // Only those at the start of a session are always loaded.
+    assert_eq!(known[0]["_meta"], json!({ "anthropic/maxResultSizeChars": 500000, "anthropic/alwaysLoad": true }));
+    assert_eq!(new[0]["_meta"], json!({ "anthropic/maxResultSizeChars": 500000 }));
 
+    // From now on, the session has it from the start.
     let (answer, error, starts) = run(&["-c", "-p", "Read a.txt again"]);
     assert_eq!((answer.as_str(), error.as_str()), ("It says walrus.\n", ""));
     let (_, lines) = starts.last().unwrap();
     assert_eq!(conversation(lines), ["user?: Read a.txt again"]);
-    let tools = answers(lines, "list");
-    assert_eq!((tools.len(), &tools[0]), (2, &first_tools));
-    let (known, new) = tools[1]["tools"].as_array().unwrap().split_at(first_tools["tools"].as_array().unwrap().len());
-    assert!(json!(known) == first_tools["tools"], "The tools of the session have changed.");
-    assert_eq!([&new[0]["name"], &new[1]["name"]], ["tool_search", "demo__echo"]);
-    // Only those at the start of a session are always loaded.
-    let limit = json!({ "anthropic/maxResultSizeChars": 500000 });
-    assert_eq!(known[0]["_meta"], json!({ "anthropic/maxResultSizeChars": 500000, "anthropic/alwaysLoad": true }));
-    assert_eq!(new[0]["_meta"], limit);
+    assert!(answers(lines, "list") == [tools[1].clone()], "The session has other tools than before.");
 
     // It no longer has it.
     sandbox.write("home/gone", "");
@@ -990,8 +1000,8 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
             "user: Sure?",
             "assistant: Yes.",
             "user: Use a new tool",
-            "assistant: mcp__sai__tool_search {\"query\":\"echo\"}",
-            "user: result Loaded. You can call these tools from your next response on:\n- mcp__demo__echo: Echo.",
+            "assistant: mcp__sai__tool_search {}",
+            "user: result There is no tool named tool_search.",
             "assistant: Yes.",
             "user: Read a.txt again",
             "assistant: mcp__sai__read {\"path\":\"a.txt\"}",
@@ -1001,13 +1011,12 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
         ]
     );
 
-    // It refuses an unknown tool itself and goes on, so its session is left as it was before that.
+    // What it refuses is not run, and the model has heard why.
     std::fs::remove_file(sandbox.path("home/gone")).unwrap();
     let (answer, error, starts) = run(&["-c", "-p", "Use a wrong tool"]);
     assert_eq!((answer.as_str(), error.as_str()), ("Yes.\n", ""));
-    let (arguments, lines) = starts.last().unwrap();
-    assert!(arguments.contains(" --resume session-") && arguments.contains(" --fork-session "), "{arguments}");
-    let told = conversation(lines).concat();
-    assert!(told.starts_with("user?: The calls above") && told.contains("There is no tool named gone."), "{told}");
+    assert_eq!(conversation(&starts.last().unwrap().1), ["user?: Use a wrong tool"]);
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    assert!(session.contains(r#"[{"type":"text","text":"There is no tool named gone."}]"#), "{session}");
     assert!(sandbox.requests().is_empty());
 }

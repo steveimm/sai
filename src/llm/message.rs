@@ -67,6 +67,9 @@ pub struct ToolCall {
     pub name: String,
     /// The model's own JSON text. Sending it back unchanged keeps the server's prompt cache valid.
     pub arguments: String,
+    /// Why Claude Code did not accept the call. It has told the model already, and nobody makes the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
 }
 
 impl ToolCall {

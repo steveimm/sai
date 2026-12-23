@@ -116,14 +116,20 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - `Place` says where in its sessions an answer is. It counts only while the conversation before the answer has the same hash.
   So after compaction, a new session starts.
 - A running process gets only what is new. A new one goes on after the last answer whose place counts, and gets what came later as messages.
-  It works in a copy, unless this answer is the last one that the running sai got. A session only finds the messages of its latest branch.
+  It works in a copy, unless nothing came after this answer in its session. A session only finds the messages of its latest branch.
+- The results of open calls go back with the ID of the call. Given as text, they are lost at the next restart, and all later reasoning with them.
 - The instructions and tools at the start of a session never change. Other instructions come as a message.
-  A process starts with exactly the tools that its session had, which `Place` keeps. New ones come after its first answer, and none is removed or changed.
+  A process starts with exactly the tools that its session had, which `Place` keeps. New ones are added when its first answer begins,
+  so the model has them from the next request on. None is removed or changed.
   Without this, a session that goes from print mode to the interface loses its reasoning, because they have different tools.
 - An answer with calls is in the session a moment after it has arrived, so nothing kills a process right then, see `State::stop`.
 - All tools are those of sai, which Claude Code calls over its input and output. Its own tools, settings, hooks, memory and compaction are off.
-  It refuses calls of unknown tools itself, see `Reply::waits_for_results`.
+  It makes every call that is complete, also when the answer breaks off after it.
+  A call of a tool that it does not have, or whose arguments it cannot read, it refuses itself and goes on. So sai does not make it either,
+  see `ToolCall::refusal`.
 - During a call, Claude Code presents each message as one of the user. So what tasks and subagents report goes into the last result, see `is_data`.
+- Other sessions of Claude Code on the same computer can write to each other. `SETTINGS` turns that off, or their messages get into the conversation.
+- A process ends with SIGTERM and in the background, see `Process::finish`. When it is killed, it leaves files and a socket behind.
 - sai runs the `claude` that is installed, and never reads or sends its credentials.
   Variables that start with `ANTHROPIC_` are removed. With the address of another service, that would get the login of the user.
 - To see its requests, start sai with `CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOGS_EXPORTER=otlp OTEL_EXPORTER_OTLP_PROTOCOL=http/json
@@ -135,7 +141,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 - Every command runs in its own session, so it cannot use sai's terminal. Its children end with it, unless it was moved to the background.
 - Time limits and interruption also apply while children still write after the shell has ended. They get at most two seconds.
-- Nothing started by sai survives it, except clipboard tools.
+- Nothing started by sai survives it, except clipboard tools, and Claude Code for the second that it needs to end.
 
 ### Sessions
 

@@ -1,6 +1,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
+use std::future::Future;
 use std::io::Write;
+use std::mem::ManuallyDrop;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -12,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::task::JoinHandle;
 
 use crate::process::exec::Group;
 use crate::text::{new_id, tail_str};
@@ -24,6 +27,10 @@ pub const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How much of its standard error is kept for the message when it ends.
 const MAX_ERROR: usize = 1000;
+/// Without this, other sessions of Claude Code can put messages into the conversation.
+const SETTINGS: &str = r#"{"crossSessionInbound":"refuse"}"#;
+/// What the variables of other services start with, which some users have in place of an account.
+const SERVICES: [&str; 4] = ["ANTHROPIC_VERTEX_", "ANTHROPIC_FOUNDRY_", "ANTHROPIC_BEDROCK_", "ANTHROPIC_AWS_"];
 /// The most that a result can have, see also `convert::tools`.
 const MAX_RESULT_TOKENS: &str = "200000";
 /// The level at which the model does not think. Claude Code has a flag of its own for it.
@@ -51,7 +58,7 @@ pub struct Resume<'a> {
 }
 
 /// A running Claude Code that only talks to the model. All tools are those of sai, which runs them itself.
-/// It is killed when this is dropped.
+/// It is killed when this is dropped, and then leaves files behind. `finish` is better where there is time.
 pub struct Process {
     child: Child,
     group: Group,
@@ -60,6 +67,8 @@ pub struct Process {
     /// Events that came while something else was awaited.
     early: VecDeque<Value>,
     errors: Arc<Mutex<String>>,
+    /// Ends when all of its standard error has been read.
+    read_errors: JoinHandle<()>,
     pub tools: Vec<Value>,
     /// Calls that wait for a result, by the ID of the call. Claude Code makes the calls of one response one after the other.
     calls: HashMap<String, Call>,
@@ -101,7 +110,7 @@ impl Process {
         });
         let errors = Arc::new(Mutex::new(String::new()));
         let (kept, mut stderr) = (errors.clone(), child.stderr.take().context("Claude Code has no standard error")?);
-        tokio::spawn(async move {
+        let read_errors = tokio::spawn(async move {
             let mut bytes = [0; 4096];
             while let Ok(length @ 1..) = stderr.read(&mut bytes).await {
                 let mut kept = kept.lock().unwrap();
@@ -111,15 +120,18 @@ impl Process {
         });
 
         let (early, calls, results) = Default::default();
-        let mut process = Self { child, group, input, events, early, errors, tools: launch.tools, calls, results };
+        let mut process = Self { child, group, input, events, early, errors, read_errors, tools: launch.tools, calls, results };
         let answer = process.control(json!({ "subtype": "initialize", "hooks": null }), START_TIMEOUT).await?;
         Ok((process, answer))
     }
 
-    /// Lets it write everything to its session before it ends.
+    /// Lets it write everything to its session and end by itself, which takes about a second.
     pub async fn finish(mut self) {
-        self.group.signal(libc::SIGTERM);
+        // It also ends when sai does so in the meantime and drops this.
+        let group = ManuallyDrop::new(self.group);
+        group.signal(libc::SIGTERM);
         let _ = tokio::time::timeout(EXIT_TIMEOUT, self.child.wait()).await;
+        drop(ManuallyDrop::into_inner(group));
     }
 
     pub async fn write(&mut self, message: &Value) -> Result<()> {
@@ -143,6 +155,17 @@ impl Process {
         }
     }
 
+    /// Whether another answer has begun since the last one. Nobody asked for that, so its session has more than sai knows.
+    pub async fn has_gone_on(&mut self) -> Result<bool> {
+        while let Ok(event) = self.events.try_recv() {
+            if event["type"] == "control_request" {
+                self.serve(&event).await?;
+            }
+            self.early.push_back(event);
+        }
+        Ok(self.early.iter().any(|event| event["event"]["type"] == "message_start"))
+    }
+
     /// The next event of any kind. Requests of Claude Code are answered at once.
     async fn receive(&mut self) -> Result<Value> {
         let Some(event) = self.events.recv().await else { bail!(self.ended().await) };
@@ -157,7 +180,7 @@ impl Process {
         let id = new_id();
         self.write(&json!({ "type": "control_request", "request_id": id, "request": request })).await?;
         let is_answer = |event: &Value| event["type"] == "control_response" && event["response"]["request_id"] == id.as_str();
-        let event = tokio::time::timeout(limit, self.wait_for(is_answer)).await.context("Claude Code does not respond")??;
+        let event = within(limit, self.wait_for(is_answer)).await?;
         let answer = &event["response"];
         match answer["error"].as_str() {
             Some(error) => bail!("Claude Code: {error}"),
@@ -176,7 +199,7 @@ impl Process {
         let request = json!({ "subtype": "mcp_message", "server_name": SERVER, "message": changed });
         self.write(&json!({ "type": "control_request", "request_id": new_id(), "request": request })).await?;
         let has_read = |event: &Value| event["request"]["message"]["method"] == "tools/list";
-        tokio::time::timeout(REPLY_TIMEOUT, self.wait_for(has_read)).await.context("Claude Code does not read the changed tools")??;
+        within(REPLY_TIMEOUT, self.wait_for(has_read)).await?;
         Ok(())
     }
 
@@ -244,13 +267,22 @@ impl Process {
 
     /// Why the process has ended.
     async fn ended(&mut self) -> String {
-        let status = tokio::time::timeout(EXIT_TIMEOUT, self.child.wait()).await;
+        let ended = async {
+            let _ = (&mut self.read_errors).await;
+            self.child.wait().await
+        };
+        let status = tokio::time::timeout(EXIT_TIMEOUT, ended).await;
         let status = status.ok().and_then(Result::ok).map_or_else(String::new, |status| format!(" ({status})"));
         match self.errors.lock().unwrap().trim() {
             "" => format!("Claude Code has ended{status}."),
             errors => format!("Claude Code has ended{status}: {errors}"),
         }
     }
+}
+
+/// Waits for something that Claude Code does itself, without a model.
+pub async fn within<T>(limit: Duration, work: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(limit, work).await.unwrap_or_else(|_| bail!("Claude Code does not respond."))
 }
 
 pub const NOT_SIGNED_IN: &str = "Claude Code is not signed in. Run `claude auth login` in a terminal.";
@@ -292,6 +324,7 @@ fn arguments(launch: &Launch, system: &Path) -> Vec<String> {
     // Nothing but the tools of sai, and none of the settings, hooks and commands of the user.
     set("--tools", "");
     set("--setting-sources", "");
+    set("--settings", SETTINGS);
     set("--mcp-config", &servers);
     set("--allowedTools", &format!("mcp__{SERVER}"));
     set("--permission-mode", "dontAsk");
@@ -317,10 +350,10 @@ fn set_environment(command: &mut Command) {
         "CLAUDE_CONFIG_DIR" => false,
         // sai sets the effort itself.
         "CLAUDE_CODE_EFFORT_LEVEL" | "MAX_THINKING_TOKENS" => true,
-        // Claude Code would go on without the results of long calls.
-        "MCP_TOOL_TIMEOUT" | "CLAUDE_AUTO_BACKGROUND_TASKS" => true,
+        // Claude Code would go on without the results of long calls, or end in the middle of the work.
+        "MCP_TOOL_TIMEOUT" | "CLAUDE_AUTO_BACKGROUND_TASKS" | "CLAUDE_CODE_MAX_TURNS" => true,
         // They are for other programs. With the address of another service, that would get the login of the account.
-        _ if name.starts_with("ANTHROPIC_") => true,
+        _ if name.starts_with("ANTHROPIC_") => !SERVICES.iter().any(|service| name.starts_with(service)),
         _ => is_inside && name.starts_with("CLAUDE"),
     };
     for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_str().is_some_and(is_unwanted)) {
@@ -331,6 +364,8 @@ fn set_environment(command: &mut Command) {
         // Tools that are loaded later are added to the end. Without this they change the start, and all reasoning is lost.
         ("ENABLE_TOOL_SEARCH", "true"),
         ("MAX_MCP_OUTPUT_TOKENS", MAX_RESULT_TOKENS),
+        // Such an answer comes in other events. sai asks again instead.
+        ("CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK", "1"),
         // sai does these itself.
         ("DISABLE_COMPACT", "1"),
         ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),

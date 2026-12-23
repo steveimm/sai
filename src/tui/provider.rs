@@ -325,7 +325,9 @@ impl App {
     /// Adds Claude Code after it was found to work, and lets the user choose one of its models.
     pub fn claude_code_answered(&mut self, tried: Result<()>) {
         let added = tried.and_then(|()| {
-            self.check_idle()?;
+            if self.check_idle().is_err() {
+                bail!("The agent is working, so Claude Code was not added. Run /provider claude-code again when it is done.");
+            }
             let is_new = setup::add_claude_code()?;
             self.use_config(Config::load()?);
             Ok(is_new)

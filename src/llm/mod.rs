@@ -273,6 +273,7 @@ impl Calls {
             id: if call.id.is_empty() { format!("call_{}", new_id()) } else { call.id },
             name: call.name,
             arguments: call.arguments,
+            refusal: None,
         };
         self.0.into_iter().map(call).collect()
     }
@@ -516,8 +517,7 @@ fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt
 /// Asks the server which models it has. Used for providers without configured models.
 pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> {
     if provider.kind == Kind::ClaudeCode {
-        let list = tokio::time::timeout(LIST_TIMEOUT, claude::list_models(name, provider));
-        return list.await.context("Claude Code does not respond.")?;
+        return claude::within(LIST_TIMEOUT, claude::list_models(name, provider)).await;
     }
     let sent = open(provider, Method::GET, "/models")?.timeout(LIST_TIMEOUT).send();
     let response = sent.await.map_err(|error| anyhow!(describe(&error)))?;
