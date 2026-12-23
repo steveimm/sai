@@ -478,6 +478,15 @@ impl Cell {
         }
     }
 
+    pub fn is_thought(&self) -> bool {
+        matches!(self, Self::Thinking { .. })
+    }
+
+    /// Whether the icon blinks, for a call that runs and a thought that is arriving.
+    pub fn blinks(&self) -> bool {
+        self.is_running() || matches!(self, Self::Thinking { live: true, .. })
+    }
+
     pub fn is_unfinished(&self) -> bool {
         matches!(self, Self::Tool(tool) if tool.result.is_none())
     }

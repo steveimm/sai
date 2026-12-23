@@ -63,6 +63,13 @@ struct Before {
     open: Option<bool>,
 }
 
+/// Which details are shown in blocks that the user has not clicked.
+#[derive(Debug, Clone, Copy, Default)]
+struct Details {
+    all: bool,
+    thoughts: bool,
+}
+
 /// How a finished call or thought is shown once something else follows it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 enum Fold {
@@ -80,7 +87,7 @@ struct Block {
     cell: Cell,
     /// Part of the response that is still arriving. The finished response replaces it.
     live: bool,
-    /// Set when the user clicked this block. Otherwise ctrl+o decides for all.
+    /// Set when the user clicked this block. Otherwise `Details` decides.
     expanded: Option<bool>,
     fold: Fold,
     /// Whether the group of this block stays open. Set when the user clicked this block or the line of the group.
@@ -96,9 +103,13 @@ impl Block {
         Self { cell, live, expanded: None, fold: Fold::None, open: None, layout: None, height: None }
     }
 
+    fn is_expanded(&self, details: Details) -> bool {
+        self.expanded.unwrap_or(details.all || (details.thoughts && self.cell.is_thought()))
+    }
+
     /// The number of rows, which is an estimate until the block was laid out.
-    fn height(&mut self, width: usize, expanded: bool) -> usize {
-        let expanded = self.expanded.unwrap_or(expanded);
+    fn height(&mut self, width: usize, details: Details) -> usize {
+        let expanded = self.is_expanded(details);
         if let Some((of_width, of_expanded, rows)) = self.height
             && of_width == width
             && of_expanded == expanded
@@ -124,8 +135,8 @@ pub struct Transcript {
     next: usize,
     /// Paths in it are shown without it.
     cwd: PathBuf,
-    expanded: bool,
-    /// Whether the icons of running calls are left out in this frame, so that they blink.
+    details: Details,
+    /// Whether the icons of what runs are left out in this frame, so that they blink.
     is_icon_off: bool,
     /// The first row on screen. `None` follows the end.
     top: Option<Position>,
@@ -292,7 +303,7 @@ impl Transcript {
     }
 
     pub fn is_thinking(&self) -> bool {
-        self.blocks.iter().rfind(|block| block.live).is_some_and(|block| matches!(block.cell, Cell::Thinking { .. }))
+        self.blocks.iter().rfind(|block| block.live).is_some_and(|block| block.cell.is_thought())
     }
 
     fn finish_response(&mut self, message: &Assistant) {
@@ -319,7 +330,7 @@ impl Transcript {
         let at = self.blocks.iter().position(|block| block.live).unwrap_or(self.blocks.len());
         let mut live: Vec<Block> = self.blocks.extract_if(.., |block| block.live).collect();
         // Several thoughts become one, which is open when one of them was.
-        live.sort_by_key(|block| !(matches!(block.cell, Cell::Thinking { .. }) && block.expanded.unwrap_or(self.expanded)));
+        live.sort_by_key(|block| !(block.cell.is_thought() && block.is_expanded(self.details)));
 
         // Each cell takes the place of the live one that it finishes, with what the user opened or closed there.
         let blocks = cells.into_iter().map(|cell| match live.iter().position(|block| discriminant(&block.cell) == discriminant(&cell)) {
@@ -410,15 +421,17 @@ impl Transcript {
 
     /// Folds finished calls and the thoughts between them into one line, once something else follows them.
     fn fold(&mut self) {
+        let Details { all, thoughts } = self.details;
+        let is_step = |block: &Block| block.cell.is_step() && !(thoughts && block.cell.is_thought());
         let mut start = 0;
-        while let Some(others) = self.blocks[start..].iter().position(|block| block.cell.is_step()) {
+        while let Some(others) = self.blocks[start..].iter().position(is_step) {
             start += others;
             let rest = &self.blocks[start..];
-            let count = rest.iter().take_while(|block| block.cell.is_step()).count();
+            let count = rest.iter().take_while(|block| is_step(block)).count();
             let is_done = count < rest.len() && rest[..count].iter().all(|block| !block.cell.is_unfinished());
             let is_group = is_done && rest[..count].iter().any(|block| matches!(block.cell, Cell::Tool(_)));
             // What the user opened stays in view, and a group that the user closed stays closed when more joins it.
-            let open = rest[..count].iter().filter_map(|block| block.open).max().unwrap_or(self.expanded);
+            let open = rest[..count].iter().filter_map(|block| block.open).max().unwrap_or(all);
 
             for (offset, block) in self.blocks[start..start + count].iter_mut().enumerate() {
                 let fold = match offset {
@@ -439,7 +452,7 @@ impl Transcript {
     fn rows(&mut self, index: usize) -> &[Row] {
         let width = usize::from(self.area.width);
         let block = &self.blocks[index];
-        let expanded = block.expanded.unwrap_or(self.expanded);
+        let expanded = block.is_expanded(self.details);
         let is_current = block.layout.as_ref().is_some_and(|layout| (layout.0, layout.1) == (width, expanded));
         if !is_current {
             let mut parts = Vec::new();
@@ -528,7 +541,7 @@ impl Transcript {
         let mut at = Position { block: 0, row: rows };
         let width = self.area.width.into();
         for block in &mut self.blocks {
-            let height = block.height(width, self.expanded);
+            let height = block.height(width, self.details);
             if at.row < height {
                 break;
             }
@@ -575,8 +588,22 @@ impl Transcript {
 
     /// Shows or hides the details of all cells.
     pub fn toggle_details(&mut self) {
-        self.expanded = !self.expanded;
+        self.details.all = !self.details.all;
         self.blocks.iter_mut().for_each(|block| (block.expanded, block.open) = (None, None));
+        self.selection = None;
+        self.fold();
+    }
+
+    /// Shows the text of all thoughts, which then do not fold together with calls.
+    pub fn set_thoughts(&mut self, shown: bool) {
+        if self.details.thoughts == shown {
+            return;
+        }
+        self.details.thoughts = shown;
+        for block in self.blocks.iter_mut().filter(|block| block.cell.is_thought()) {
+            (block.expanded, block.open, block.fold) = (None, None, Fold::None);
+            (block.layout, block.height) = (None, None);
+        }
         self.selection = None;
         self.fold();
     }
@@ -633,7 +660,7 @@ impl Transcript {
                 buffer.set_style(marked, Style::new().add_modifier(Modifier::REVERSED));
             }
             // Only on screen, so that the rows and the text copied from them stay the same.
-            if self.is_icon_off && at.row == usize::from(at.block > 0) && self.blocks[at.block].cell.is_running() {
+            if self.is_icon_off && at.row == self.title_row(at.block) && self.blocks[at.block].cell.blinks() {
                 buffer[(text.x, y)].set_symbol(" ");
             }
             self.visible.push(at);
@@ -645,12 +672,12 @@ impl Transcript {
 
     fn draw_bar(&mut self, buffer: &mut Buffer, column: Rect) {
         let first = self.visible.first().copied().unwrap_or_default();
-        let (width, expanded) = (self.area.width.into(), self.expanded);
+        let (width, details) = (self.area.width.into(), self.details);
         // This goes through all blocks in every frame, so it only adds numbers.
         let sum = |blocks: &mut [Block]| {
             let mut rows = 0;
             for block in blocks {
-                rows += block.height(width, expanded);
+                rows += block.height(width, details);
             }
             rows
         };
@@ -769,7 +796,7 @@ impl Transcript {
         let mut top = *self.visible.first()?;
         let title = Position { row: self.title_row(at.block), ..at };
         let covered = usize::from(self.is_covered);
-        let is_closed = !self.blocks[at.block].expanded.unwrap_or(self.expanded);
+        let is_closed = !self.blocks[at.block].is_expanded(self.details);
         if is_closed && self.visible.get(covered).is_some_and(|first| title < *first) {
             top = Position { row: title.row.saturating_sub(covered), ..title };
         }
@@ -792,7 +819,7 @@ impl Transcript {
             }
             _ => {
                 let block = &mut self.blocks[at.block];
-                block.expanded = Some(!block.expanded.unwrap_or(self.expanded));
+                block.expanded = Some(!block.is_expanded(self.details));
                 block.open = Some(true);
             }
         }
@@ -1244,6 +1271,36 @@ mod tests {
         let reasoning = Some(Reasoning { field: "reasoning".into(), text: "One\nuno\nTwo\ndos".into() });
         transcript.finish_response(&Assistant { text: "Hello.".into(), reasoning, ..Assistant::default() });
         assert!(draw(&mut transcript, 20).contains(&"  dos".to_string()));
+    }
+
+    #[test]
+    fn shown_thoughts_do_not_fold_together_with_calls() {
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::Thinking { text: "One\nuno".into(), live: false });
+        bash(&mut transcript, "a", 1);
+        transcript.push(Cell::Thinking { text: "Two\ndos".into(), live: false });
+        bash(&mut transcript, "b", 1);
+        transcript.push(Cell::answer("Done."));
+        transcript.reasoning("Three\ntres");
+        let hidden = draw(&mut transcript, 40);
+        assert_eq!(hidden[..6], ["  Ran 2 commands", "", "• Done.", "", "• Thinking", "  Three"]);
+
+        transcript.set_thoughts(true);
+        let shown = draw(&mut transcript, 40);
+        assert_eq!(shown[..6], ["• Thought · 2 tokens", "  One", "  uno", "", "  Ran 1 command", ""]);
+        assert_eq!(shown[6..13], ["• Thought · 2 tokens", "  Two", "  dos", "", "  Ran 1 command", "", "• Done."]);
+
+        // One that the user closes stays closed, and only the one that is arriving blinks.
+        click(&mut transcript, &shown, "uno");
+        transcript.set_thoughts(true);
+        transcript.set_blink(true);
+        let blinking = draw(&mut transcript, 40);
+        assert_eq!(blinking[..4], ["• Thought · 2 tokens", "", "  Ran 1 command", ""]);
+        assert_eq!(blinking[12..15], ["  Thinking", "  Three", "  tres"]);
+
+        transcript.set_blink(false);
+        transcript.set_thoughts(false);
+        assert_eq!(draw(&mut transcript, 40), hidden);
     }
 
     #[test]

@@ -43,7 +43,7 @@ use crate::{Open, Options, start};
 
 const FRAME: Duration = Duration::from_millis(16);
 const ANIMATION: Duration = Duration::from_millis(100);
-/// How long the icon of a running call is shown, and then left out.
+/// How long the icon of what runs is shown, and then left out.
 const BLINK: Duration = Duration::from_millis(500);
 const NOTICE: Duration = Duration::from_secs(4);
 /// How long the second press of a key counts.
@@ -734,6 +734,9 @@ impl App {
         if ctrl('o') && self.dialog.is_none() {
             return self.reading().toggle_details();
         }
+        if ctrl('t') && self.dialog.is_none() {
+            return self.toggle_thoughts();
+        }
         if let Some(question) = self.question() {
             return match question.key(key) {
                 Reply::Answer(answer) => self.answer(answer),
@@ -1222,7 +1225,11 @@ impl App {
         let movable = self.agent.background.latest_foreground().is_some();
         self.main().set_movable(movable);
         let is_icon_off = self.started.elapsed().as_millis() / BLINK.as_millis() % 2 == 1;
-        self.views.values_mut().for_each(|view| view.transcript.set_blink(is_icon_off));
+        let shows_thoughts = self.shared.state.read().unwrap().thoughts;
+        for view in self.views.values_mut() {
+            view.transcript.set_blink(is_icon_off);
+            view.transcript.set_thoughts(shows_thoughts);
+        }
 
         let conversation = self.draw_panel(frame, area);
         if !conversation.is_empty() {
