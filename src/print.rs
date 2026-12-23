@@ -58,8 +58,8 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     let Some((choice, warning)) = start::choose(shared, &session) else { return Err(start::no_model(shared, &failed)) };
     if let Some(warning) = warning {
         // Nobody would notice that another model answers than the one asked for.
-        if options.model.is_some() {
-            bail!([vec![warning], failed].concat().join("\n"));
+        if let Some(name) = &options.model {
+            bail!([vec![shared.unknown_model(name)], failed].concat().join("\n"));
         }
         warn(warning);
     }
@@ -136,14 +136,14 @@ async fn stopped() -> u8 {
     }
 }
 
-fn interrupted(code: u8) -> ExitCode {
-    warn("Interrupted.");
 /// Whether sai was started with this signal turned off, as `nohup` does. It has to stay so.
 fn is_ignored(kind: SignalKind) -> bool {
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     unsafe { libc::sigaction(kind.as_raw_value(), std::ptr::null(), &mut action) == 0 && action.sa_sigaction == libc::SIG_IGN }
 }
 
+fn interrupted(code: u8) -> ExitCode {
+    warn("Interrupted.");
     ExitCode::from(code)
 }
 
