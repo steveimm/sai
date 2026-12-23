@@ -19,6 +19,7 @@ sai continues with the new model.
 | Template kwargs | `chat_template_kwargs` as JSON, such as `{"enable_thinking": "$thinking"}` to turn reasoning off and on with the effort. |
 | Context window | In tokens. Left empty, it is what the server says. |
 | Images | Whether the model can read images. |
+| Input price, output price, cached input price, cache write price | In dollars per million tokens, 0 by default. With them, sai shows what a session costs. |
 
 The level `off` is sent as `none`, unless the template kwargs have `$thinking`.
 To change or remove a model, edit the file.
@@ -70,6 +71,7 @@ extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_
 | `effort` | Supported levels, as a list or as a map from level to the value the server expects. |
 | `reasoning` | `auto` sends past reasoning back in the field it arrived in. `always` adds an empty field where a message has none. `never` leaves it out. |
 | `extra_body` | Added to every request. A field that sai sends too is replaced. |
+| `price` | Dollars per million tokens, such as `{ input = 0.28, output = 0.42, cached_input = 0.028, cache_write = 0 }`. What is left out costs nothing. |
 
 When neither the config nor the server says how large the context window is, sai assumes 128000 tokens, and `/model` shows it as `assumed`.
 Set `context_window` to the real size then.
@@ -90,6 +92,7 @@ The settings and hooks of Claude Code do not apply.
 
 Requests count against the limits of your plan.
 They use the account that is signed in, also when `ANTHROPIC_API_KEY` is set.
+The cost that sai shows is what Claude Code reports, which is the price of the API and not of a plan.
 Claude Code keeps these conversations too, in `~/.claude/projects`.
 
 Models can be described here as well, but only `id`, `name`, `context_window`, `images` and the levels of `effort` count.

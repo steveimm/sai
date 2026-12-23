@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use serde_json::Map;
 
-use crate::config::{self, Config, LEVELS, Model, Provider};
+use crate::config::{self, Config, LEVELS, Model, Price, Provider};
 use crate::llm::{claude, list_models};
 use crate::setup::{self, Entry, addresses, find_models, has};
 use crate::text::{display_path, format_tokens, new_id};
@@ -32,6 +32,7 @@ const EFFORT: usize = 4;
 const KWARGS: usize = 5;
 const WINDOW: usize = 6;
 const IMAGES: usize = 7;
+const PRICES: [usize; 4] = [8, 9, 10, 11];
 
 /// The right address of a server, or the most likely one, and its models.
 pub type Found = (String, Result<Vec<Model>>);
@@ -91,6 +92,10 @@ impl Setup {
             ),
             Field::text("Context window", "as the server says", "In tokens."),
             Field::options("Images", &["supported"], "Whether the model can read images."),
+            Field::text("Input price", "0", "In dollars per million tokens. With prices, sai shows what a session costs."),
+            Field::text("Output price", "0", "In dollars per million tokens."),
+            Field::text("Cached input price", "0", "In dollars per million tokens of the input that the server had in its cache."),
+            Field::text("Cache write price", "0", "In dollars per million tokens of the input that the server wrote to its cache."),
         ];
         Self { form: Form::new(fields), list: None, known: None, asked: None }
     }
@@ -115,7 +120,20 @@ impl Setup {
             number => Some(number.parse().ok().filter(|window| *window > 0).ok_or((WINDOW, "This is not a number of tokens.".into()))?),
         };
         let images = !self.form.chosen(IMAGES).is_empty();
-        Ok(Entry { base_url, api_key: text(KEY), id: text(ID), name: text(NAME), levels, template_kwargs, context_window, images })
+        let [input, output, cached_input, cache_write] = PRICES.map(|field| self.price(field));
+        let price = Price { input: input?, output: output?, cached_input: cached_input?, cache_write: cache_write? };
+        Ok(Entry { base_url, api_key: text(KEY), id: text(ID), name: text(NAME), levels, template_kwargs, context_window, images, price })
+    }
+
+    fn price(&self, field: usize) -> Result<f64, (usize, String)> {
+        match self.form.text(field).trim_start_matches('$') {
+            "" => Ok(0.0),
+            number => number
+                .parse()
+                .ok()
+                .filter(|price: &f64| price.is_finite() && *price >= 0.0)
+                .ok_or((field, "This is not a price, such as 0.28.".into())),
+        }
     }
 
     fn fail(&mut self, field: usize, problem: impl Into<String>) {
@@ -493,6 +511,19 @@ mod tests {
         setup.form.tell(Icon::Failed, "A problem.");
         assert!(!setup.answer(models(&["one", "two"])) && setup.list.is_none());
         assert_eq!((setup.form.focus(), note(&setup).as_str()), (NAME, "✗ A problem."));
+    }
+
+    #[test]
+    fn prices_are_numbers_and_0_when_left_out() {
+        let mut setup = asked("one", true);
+        setup.answer(models(&["one"]));
+        setup.form.set_text(PRICES[0], "$0.28");
+        setup.form.set_text(PRICES[1], "cheap");
+        assert!(matches!(setup.submit(), Step::Stay));
+        assert_eq!((setup.form.focus(), note(&setup).as_str()), (PRICES[1], "✗ This is not a price, such as 0.28."));
+        setup.form.set_text(PRICES[1], "");
+        let Step::Add(entry) = setup.submit() else { panic!("it is complete") };
+        assert_eq!(entry.price, Price { input: 0.28, ..Price::default() });
     }
 
     #[test]

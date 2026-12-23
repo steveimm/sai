@@ -483,6 +483,25 @@ pub fn children(folder: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// What the requests of a session, its subagents and its side chats have used, each with the name of the model.
+pub fn usages(session: &Session) -> Vec<(String, Usage)> {
+    let own = session.entries.iter().filter_map(|entry| match entry {
+        Entry::Usage { model, usage } => Some((model.clone(), *usage)),
+        _ => None,
+    });
+    let of_children = children(&session.folder()).into_iter().flat_map(|path| {
+        let data = fs::read(path).unwrap_or_default();
+        // Reading only these lines is much faster, and the tag is always in front.
+        let lines = data.split(|byte| *byte == b'\n').filter(|line| line.starts_with(br#"{"type":"usage""#));
+        let usage = |line: &[u8]| match serde_json::from_slice(line) {
+            Ok(Entry::Usage { model, usage }) => Some((model, usage)),
+            _ => None,
+        };
+        lines.filter_map(usage).collect::<Vec<_>>()
+    });
+    own.chain(of_children).collect()
+}
+
 /// The transcripts of a session's subagents, oldest first.
 pub fn subagents(folder: &Path) -> Vec<PathBuf> {
     let mut files = children(folder);

@@ -13,7 +13,7 @@ use super::{Attempt, Delta, Failure, IDLE_TIMEOUT, Request};
 use crate::config::{Effort, Model, ModelConfig, Provider};
 use crate::text::{NO_HASH, hash};
 use convert::{blocks, changed_system, frames, instructions, mcp_blocks, new_tools, tools, user_message};
-use process::{Launch, OFF, Process, REPLY_TIMEOUT, Resume};
+use process::{Launch, OFF, Process, REPLY_TIMEOUT, Resume, USAGE};
 use reply::Reply;
 
 mod convert;
@@ -84,6 +84,8 @@ struct Running {
     model: String,
     level: String,
     has_warned: bool,
+    /// What its session has cost so far in dollars, with all earlier processes. None until it has said so.
+    cost: Option<f64>,
 }
 
 impl Worker {
@@ -304,8 +306,17 @@ impl Running {
         !self.process.has_gone_on().await.unwrap_or(true)
     }
 
+    /// Adds what the session has cost since the last time. It is not known of an answer with calls before the next request.
+    fn add_cost(&mut self, total: &Value, reply: &mut Reply, on: &mut impl FnMut(Delta)) {
+        let Some(total) = total.as_f64() else { return };
+        reply.total.cost += (total - self.cost.unwrap_or(total)).max(0.0);
+        self.cost = Some(total);
+        on(Delta::Usage(reply.total));
+    }
+
     async fn go_on(&mut self, request: &Request<'_>, conversation: &Conversation<'_>) -> Result<()> {
         let Some(known) = conversation.places.last() else { return Ok(()) };
+        self.process.ask_usage().await?;
         if self.model != request.model.config.id {
             self.model = request.model.config.id.clone();
             self.process.control(json!({ "subtype": "set_model", "model": self.model }), REPLY_TIMEOUT).await?;
@@ -340,6 +351,7 @@ impl Running {
 
     /// Gives a new process what its session does not have, and asks for the answer.
     async fn catch_up(&mut self, conversation: &Conversation<'_>, known: Option<&Known<'_>>) -> Result<()> {
+        self.process.ask_usage().await?;
         let (before, new) = conversation.messages.split_at(known.map_or(0, |known| known.messages));
         let calls = before.last().map_or(&Value::Null, |answer| &answer["tool_calls"]);
         let mut frames = frames(new, calls);
@@ -364,7 +376,9 @@ impl Running {
             }
             self.process.write(&user_message(content, index == last)).await?;
             // It confirms each message that asks for nothing.
-            while index < last && within(REPLY_TIMEOUT, self.process.next()).await?["type"] != "result" {}
+            if index < last {
+                within(REPLY_TIMEOUT, self.process.wait_for(|event| event["type"] == "result")).await?;
+            }
         }
         Ok(())
     }
@@ -408,7 +422,13 @@ impl Running {
                     }
                 }
                 Some("assistant") => reply.keep(&event),
-                Some("result") => return reply.end(&event),
+                Some("control_response") if event["response"]["request_id"] == USAGE => {
+                    self.add_cost(&event["response"]["response"]["session"]["total_cost_usd"], reply, on);
+                }
+                Some("result") => {
+                    self.add_cost(&event["total_cost_usd"], reply, on);
+                    return reply.end(&event);
+                }
                 Some("rate_limit_event") if event["rate_limit_info"]["isUsingOverage"] == true && !self.has_warned => {
                     self.has_warned = true;
                     on(Delta::Notice(PAID));
@@ -469,8 +489,11 @@ async fn begin(
     };
 
     let (model, level) = (request.model.config.id.clone(), request.level.to_string());
+    // Only a new session has cost nothing yet for sure.
+    let cost = known.is_none().then_some(0.0);
     let (tools, new_tools) = (process.tools.len(), tools(request.tools, false));
-    let mut running = Running { process, tip: None, called: None, is_alone: false, tools, new_tools, model, level, has_warned: false };
+    let mut running =
+        Running { process, tip: None, called: None, is_alone: false, tools, new_tools, model, level, has_warned: false, cost };
     running.catch_up(conversation, known).await.map_err(again)?;
     Ok(running)
 }

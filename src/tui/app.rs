@@ -25,7 +25,7 @@ use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Shared};
 use crate::config::Config;
 use crate::llm::message::{Part, text_of};
 use crate::session::{Entry, Session};
-use crate::text::{count_tokens, display_path, format_duration, format_tokens, new_id, plural, single_line};
+use crate::text::{count_tokens, display_path, format_cost, format_duration, format_tokens, new_id, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::clipboard::{self, Pasted};
 use crate::tui::commands::{Dialog, Next, is_builtin, split_command};
@@ -1423,7 +1423,7 @@ impl App {
         frame.buffer_mut().set_line(input.x + room - notice.width() as u16, y, &notice, room);
     }
 
-    /// Model, effort, folder and how full the context is. Only the folder is cut, at its start, when there is not enough room.
+    /// Model, effort, folder, how full the context is and what the session has cost. Only the folder is cut, at its start, when there is not enough room.
     fn footer_facts(&self, room: usize) -> Line<'static> {
         let model = match self.agent.choice() {
             Some(Choice { model, level }) if model.config.effort.levels().len() > 1 => format!("{} {level}", model.label()),
@@ -1436,6 +1436,10 @@ impl App {
         if window > 0 {
             let style = if used * 100 >= window * 85 { warning() } else { dim() };
             parts.push(vec![Span::styled(format!("{}/{}", format_tokens(used), format_tokens(window)), style)]);
+        }
+        let cost = *self.shared.cost.lock().unwrap();
+        if cost > 0.0 {
+            parts.push(vec![Span::styled(format_cost(cost), dim())]);
         }
 
         let taken: usize = parts.iter().flatten().map(|span| span.width() + 3).sum();

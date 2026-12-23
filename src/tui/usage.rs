@@ -7,8 +7,8 @@ use crate::agent::Agent;
 use crate::agent::prompt;
 use crate::llm::message::{Message, ToolResult, Usage, text_of};
 use crate::mcp::ServerInfo;
-use crate::session::{self, Entry, Session};
-use crate::text::{count_tokens, format_tokens, head_str, plural, single_line, tokens};
+use crate::session::{self, Session};
+use crate::text::{count_tokens, format_cost, format_tokens, head_str, plural, single_line, tokens};
 use crate::tools;
 use crate::tui::cell::summary;
 use crate::tui::theme::{bold, dim};
@@ -27,9 +27,10 @@ struct Part {
 /// What fills the context window and what the session has used so far.
 pub fn lines(agent: &Agent) -> Vec<Line<'static>> {
     let mut lines = context_lines(agent);
-    lines.push(Line::default());
-    lines.push(Line::styled("Tokens of this session", bold()));
     let models = by_model(&agent.session());
+    let cost: f64 = models.iter().map(|(.., usage)| usage.cost).sum();
+    let title = Line::from(vec![Span::styled("Tokens of this session", bold()), Span::styled(cost_of(cost), dim())]);
+    lines.extend([Line::default(), title]);
     if models.is_empty() {
         lines.push(Line::styled("No requests were counted yet.", dim()));
     }
@@ -38,7 +39,7 @@ pub fn lines(agent: &Agent) -> Vec<Line<'static>> {
         let [input, cached, output] = [usage.input, usage.cached, usage.output].map(format_tokens);
         let used = match usage.total() {
             0 => "  The server reported no tokens.".into(),
-            _ => format!("  {input} input, {cached} of it cached · {output} output"),
+            _ => format!("  {input} input, {cached} of it cached · {output} output{}", cost_of(usage.cost)),
         };
         lines.push(vec![Span::raw(model), Span::styled(count, dim())].into());
         lines.push(Line::styled(used, dim()));
@@ -46,21 +47,22 @@ pub fn lines(agent: &Agent) -> Vec<Line<'static>> {
     lines
 }
 
+/// The end of a line with the cost, when there is one.
+fn cost_of(dollars: f64) -> String {
+    if dollars > 0.0 { format!(" · {}", format_cost(dollars)) } else { String::new() }
+}
+
 /// The requests and tokens of the session, its subagents and its side chats for each model, the largest first.
 fn by_model(session: &Session) -> Vec<(String, usize, Usage)> {
-    let children: Vec<Session> = session::children(&session.folder()).iter().filter_map(|path| Session::read(path).ok()).collect();
     let mut models: Vec<(String, usize, Usage)> = Vec::new();
-    for entry in std::iter::once(session).chain(&children).flat_map(Session::entries) {
-        let Entry::Usage { model, usage } = entry else { continue };
-        let index = models.iter().position(|(name, ..)| name == model).unwrap_or_else(|| {
-            models.push((model.clone(), 0, Usage::default()));
+    for (model, usage) in session::usages(session) {
+        let index = models.iter().position(|(name, ..)| *name == model).unwrap_or_else(|| {
+            models.push((model, 0, Usage::default()));
             models.len() - 1
         });
         let (_, requests, sum) = &mut models[index];
         *requests += 1;
-        sum.input += usage.input;
-        sum.cached += usage.cached;
-        sum.output += usage.output;
+        *sum += usage;
     }
     models.sort_by_key(|(.., usage)| Reverse(usage.total()));
     models

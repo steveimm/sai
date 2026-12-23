@@ -49,7 +49,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/tree` | Go back to a message or another branch of the conversation, see [sessions.md](sessions.md). Files stay as they are. |
 | `/rename <name>` | Name the session, see [sessions.md](sessions.md). |
 | `/cd <folder>` | Continue the session in another folder. |
-| `/usage` | Show what fills the context window, and the requests and tokens of this session by model. |
+| `/usage` | Show what fills the context window, and the requests, tokens and cost of this session by model. |
 | `/compact [focus]` | Summarize the conversation to free context. |
 | `/recap` | Show a short summary of the session. |
 | `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
@@ -85,7 +85,8 @@ Their results wait for your next message.
 
 ## What the screen shows
 
-- The line below the input shows the model, its effort, the folder, the tokens in the context window with its size, and the permission mode.
+- The line below the input shows the model, its effort, the folder, the tokens in the context window with its size, what the session has cost, and the permission mode.
+  The cost needs the prices of the model, see [models.md](models.md).
 - `●` marks a tool call that runs, and `○` one that waits.
 - Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls.
 - A click on the first or last row of a call or thought shows its details, and a click anywhere in them closes them. **ctrl+o** shows or hides the details of all.

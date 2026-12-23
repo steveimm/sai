@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::ops::AddAssign;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -120,14 +121,34 @@ fn escape_strings(json: &str) -> String {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
+    /// All tokens of the prompt, also those from the cache and those that were written to it.
     pub input: u64,
     pub output: u64,
     pub cached: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub written: u64,
+    /// In dollars.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cost: f64,
+}
+
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 impl Usage {
     pub fn total(&self) -> u64 {
         self.input + self.output
+    }
+}
+
+impl AddAssign for Usage {
+    fn add_assign(&mut self, other: Self) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cached += other.cached;
+        self.written += other.written;
+        self.cost += other.cost;
     }
 }
 

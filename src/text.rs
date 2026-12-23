@@ -72,6 +72,10 @@ pub fn format_tokens(count: u64) -> String {
     }
 }
 
+pub fn format_cost(dollars: f64) -> String {
+    if dollars < 0.005 { "<$0.01".into() } else { format!("${dollars:.2}") }
+}
+
 /// A number of tokens with its unit.
 pub fn count_tokens(count: u64) -> String {
     format!("{} {}", format_tokens(count), if count == 1 { "token" } else { "tokens" })

@@ -73,7 +73,7 @@ A session is a folder in `~/.sai/sessions`, named after its start and its ID, wi
 
 | File | Content |
 | --- | --- |
-| `session.jsonl` | The conversation and the tokens of each request, one JSON object in each line. Compaction and going back add lines and remove none. |
+| `session.jsonl` | The conversation and the tokens and cost of each request, one JSON object in each line. Compaction and going back add lines and remove none. |
 | `meta.json` | ID, folder, name and title, which is the first message. The list of sessions reads it. |
 | `<id>.jsonl` | The conversation of a subagent. |
 | `side-<id>.jsonl` | The side chat of `/btw`. A continued session starts with an empty one. |
