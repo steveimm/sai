@@ -396,18 +396,15 @@ impl Transcript {
 
     // Tool calls.
 
-    fn tools(&mut self) -> impl Iterator<Item = &mut Tool> {
-        self.blocks.iter_mut().rev().filter_map(|block| match &mut block.cell {
-            Cell::Tool(tool) => {
+    /// The last open call with this ID, which is then laid out again.
+    fn tool(&mut self, id: &str) -> Option<&mut Tool> {
+        self.blocks.iter_mut().rev().find_map(|block| match &mut block.cell {
+            Cell::Tool(tool) if tool.id == id && tool.result.is_none() => {
                 block.layout = None;
                 Some(&mut **tool)
             }
             _ => None,
         })
-    }
-
-    fn tool(&mut self, id: &str) -> Option<&mut Tool> {
-        self.tools().find(|tool| tool.id == id && tool.result.is_none())
     }
 
     pub fn finish_tool(&mut self, result: ToolResult) {
@@ -419,7 +416,12 @@ impl Transcript {
 
     /// Calls that were running when sai was killed never get a result.
     pub fn end_open_calls(&mut self) {
-        for tool in self.tools().filter(|tool| tool.result.is_none()) {
+        for block in &mut self.blocks {
+            let Cell::Tool(tool) = &mut block.cell else { continue };
+            if tool.result.is_some() {
+                continue;
+            }
+            block.layout = None;
             tool.result = Some(ToolResult {
                 call_id: tool.id.clone(),
                 name: tool.name.clone(),
@@ -1213,6 +1215,17 @@ mod tests {
         assert_eq!(transcript.rows(0).as_ptr(), rows);
         transcript.set_output("id", "4".into());
         assert_eq!(draw(&mut transcript, 20)[1], "│ 4");
+    }
+
+    #[test]
+    fn output_of_one_call_does_not_lay_out_the_others_again() {
+        let mut transcript = Transcript::default();
+        transcript.start_shell("id", "seq 3");
+        bash(&mut transcript, "a", 3);
+        draw(&mut transcript, 20);
+        transcript.set_output("id", "1".into());
+        transcript.finish_tool(finished("a", "bash", ToolStatus::Completed));
+        assert!(transcript.blocks[0].layout.is_none() && transcript.blocks[1].layout.is_some());
     }
 
     #[test]
