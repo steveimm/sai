@@ -125,6 +125,8 @@ pub struct Transcript {
     /// Paths in it are shown without it.
     cwd: PathBuf,
     expanded: bool,
+    /// Whether the icons of running calls are left out in this frame, so that they blink.
+    is_icon_off: bool,
     /// The first row on screen. `None` follows the end.
     top: Option<Position>,
     /// Never follows the end, as for a pinned message.
@@ -165,12 +167,14 @@ impl Transcript {
         transcript
     }
 
-    /// Shows what a new session starts with, in place of an earlier version of it.
+    /// Shows the start of the conversation, in place of an earlier version of it.
+    /// The first one has to be there before anything is drawn, because positions count blocks.
     pub fn set_header(&mut self, lines: Vec<Line<'static>>) {
-        if matches!(self.blocks.first(), Some(Block { cell: Cell::Header(_), .. })) {
-            self.blocks.remove(0);
+        let header = Block::new(Cell::Header(lines), false);
+        match self.blocks.first_mut() {
+            Some(first) if matches!(first.cell, Cell::Header(_)) => *first = header,
+            _ => self.blocks.insert(0, header),
         }
-        self.blocks.insert(0, Block::new(Cell::Header(lines), false));
     }
 
     pub fn push(&mut self, cell: Cell) {
@@ -395,6 +399,11 @@ impl Transcript {
                 tool.can_move = std::mem::take(&mut first);
             }
         }
+    }
+
+    /// Icons blink together when this gets the same clock for all transcripts.
+    pub fn set_blink(&mut self, is_icon_off: bool) {
+        self.is_icon_off = is_icon_off;
     }
 
     // Layout and scrolling.
@@ -622,6 +631,10 @@ impl Transcript {
                 let from = (from as u16).min(to);
                 let marked = Rect { x: text.x + from, y, width: to - from, height: 1 };
                 buffer.set_style(marked, Style::new().add_modifier(Modifier::REVERSED));
+            }
+            // Only on screen, so that the rows and the text copied from them stay the same.
+            if self.is_icon_off && at.row == usize::from(at.block > 0) && self.blocks[at.block].cell.is_running() {
+                buffer[(text.x, y)].set_symbol(" ");
             }
             self.visible.push(at);
             at.row += 1;
@@ -920,6 +933,28 @@ mod tests {
     }
 
     #[test]
+    fn a_new_header_does_not_move_what_the_user_reads() {
+        let header = |count: usize| (0..count).map(|fact| Line::raw(format!("fact {fact}"))).collect::<Vec<_>>();
+        let mut transcript = Transcript::default();
+        transcript.push(lines(30));
+        transcript.set_header(header(5));
+        draw(&mut transcript, 8);
+        transcript.scroll(-4);
+        let shown = draw(&mut transcript, 8);
+        transcript.press(2, 1);
+        transcript.drag(7, 2);
+
+        for count in [9, 4] {
+            transcript.set_header(header(count));
+            assert_eq!(draw(&mut transcript, 8), shown);
+        }
+        assert_eq!(transcript.release().as_deref(), Some("line 19\nline 2"));
+
+        transcript.scroll_to_start();
+        assert_eq!(draw(&mut transcript, 8)[3..6], ["  fact 3", "", "  line 0"]);
+    }
+
+    #[test]
     fn dragging_to_the_first_row_scrolls_up() {
         let mut transcript = Transcript::default();
         transcript.push(lines(30));
@@ -1027,6 +1062,24 @@ mod tests {
         assert_eq!(transcript.rows(0).as_ptr(), rows);
         transcript.set_output("id", "4".into());
         assert_eq!(draw(&mut transcript, 20)[1], "│ 4");
+    }
+
+    #[test]
+    fn only_the_icon_of_a_running_call_blinks() {
+        let mut transcript = Transcript::default();
+        for id in ["a", "b"] {
+            transcript.start_shell(id, "make");
+            transcript.set_output(id, "built".into());
+        }
+        transcript.finish_tool(shell_result("a", "built", Some(0), 0));
+        transcript.push(Cell::Tool(Box::new(Tool::new("c", "bash", r#"{"command":"ls"}"#, Path::new("")))));
+
+        let shown = draw(&mut transcript, 20);
+        assert_eq!((shown[0].as_str(), shown[4].as_str(), shown[8].as_str()), ("✓ ! make", "● ! make", "○ bash ls"));
+        transcript.set_blink(true);
+        let mut expected = shown.clone();
+        expected[4] = "  ! make".into();
+        assert_eq!(draw(&mut transcript, 20), expected);
     }
 
     #[test]

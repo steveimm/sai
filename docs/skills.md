@@ -13,7 +13,7 @@ It reads `AGENTS.md`, or `CLAUDE.md` where there is none:
 Files in folders below the working directory are not loaded.
 The model is told to read them before it changes files there.
 A change takes effect in a new session and when you continue one, such as with `sai -c`.
-A new session shows at the top which files it has loaded.
+A session shows at the top which files it has loaded.
 
 Good content is what the model cannot see in the code: commands to build and test, rules, and decisions with their reasons.
 Keep it short, because it is part of every request.
@@ -49,8 +49,17 @@ sai looks for skills in this order, and the first one with a name is used:
 1. `.sai/skills` and `.agents/skills` of the working directory, then of every folder above it.
 2. `~/.sai/skills` and `~/.agents/skills`.
 3. The folders of `skills` in `config.toml`, such as `skills = ["~/.claude/skills", ".claude/skills"]`.
+4. The skills that come with sai, in `~/.sai/docs/skills`.
 
 Skills can be in subfolders of these, up to three folders deep.
+
+## The skill coding
+
+sai comes with one skill, `coding`, which has rules for code, tests, comments and project setup.
+The model reads it before it writes code, and `/coding` followed by a task makes sure of that.
+sai replaces the file when it changes, so do not edit it.
+To use your own rules, write a skill with the name `coding`, such as `~/.sai/skills/coding/SKILL.md`.
+It is used instead, and with `disable-model-invocation: true` the model gets no such rules at all.
 
 ## Use a skill
 

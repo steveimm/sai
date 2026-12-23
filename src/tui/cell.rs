@@ -48,7 +48,7 @@ pub enum Cell {
         title: Line<'static>,
         details: String,
     },
-    /// What a new session starts with. The first lines stand next to the logo.
+    /// What the main conversation starts with. The first lines stand next to the logo.
     Header(Vec<Line<'static>>),
     Note(String),
     Problem {
@@ -450,11 +450,12 @@ fn header_rows(lines: &[Line<'static>], width: usize) -> Vec<Row> {
     beside.chain(below).collect()
 }
 
-/// Whether a row of markdown is the first of a list item.
-fn is_item(row: &str) -> bool {
+/// Whether a row of markdown is the first of a list item. A numbered heading looks similar, but its number is bold.
+fn is_item(row: &Row) -> bool {
+    let Some(first) = row.line.spans.first().filter(|span| span.style == Style::new()) else { return false };
     let is_numbered =
-        row.split_once(". ").is_some_and(|(number, _)| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
-    is_numbered || row.starts_with(['•', '☐', '☑'])
+        first.content.split_once(". ").is_some_and(|(number, _)| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
+    is_numbered || first.content.starts_with(['•', '☐', '☑'])
 }
 
 fn indented(rows: Vec<Row>, first: Span<'static>) -> Vec<Row> {
@@ -523,7 +524,7 @@ impl Cell {
                     None => markdown::render(source, inner),
                 };
                 // The first item of a list has a marker of its own.
-                let is_list = rows.first().is_some_and(|row| is_item(&row.line.to_string()));
+                let is_list = rows.first().is_some_and(is_item);
                 indented(rows, if is_list { Span::raw("  ") } else { Span::styled("• ", dim()) })
             }
             Self::Tool(tool) => tool.rows(width, expanded),
@@ -586,6 +587,6 @@ mod tests {
     fn an_answer_that_starts_with_a_list_has_one_marker() {
         let first = |source: &str| Cell::answer(source).rows(40, false)[0].line.to_string();
         assert_eq!([first("- one\n- two"), first("1. one"), first("- [ ] one")], ["  • one", "  1. one", "  ☐ one"]);
-        assert_eq!([first("One. Two"), first("2 of 3")], ["• One. Two", "• 2 of 3"]);
+        assert_eq!([first("One. Two"), first("2 of 3"), first("## 1. One")], ["• One. Two", "• 2 of 3", "• 1. One"]);
     }
 }

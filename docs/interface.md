@@ -18,7 +18,7 @@ All keys and commands, the input box, the message queue and the status line.
 | **esc** | Close a list or interrupt the agent. Queued messages return to the input. |
 | **esc** twice | Go back to an earlier message, when nothing runs and the input is empty. |
 | **ctrl+c** | Clear the input, or interrupt when it is empty. Twice to quit when nothing runs. |
-| **ctrl+d** | Quit when the input is empty. |
+| **ctrl+d** | When the input is empty, close the panel on the right, or quit when no panel is on screen. |
 | **ctrl+z** | Suspend sai. `fg` brings it back. |
 | **tab** | Switch queued messages between steering and follow-up, when the input is empty. |
 | **alt+s** | Interrupt and send the queued messages now. |
@@ -85,8 +85,9 @@ Their results wait for your next message.
 
 - The line below the input shows the model, its effort, the folder, the tokens in the context window and its size, running background tasks, and the permission mode. The tokens are yellow from 85 percent.
 - Short messages, such as "Copied 12 characters.", appear for a few seconds on the right above the input.
-- Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls, and a click on the first or last row of a call or thought shows its details. A click anywhere in open details closes them.
-- What you opened or closed stays like that while the agent works, also when its calls are folded. **ctrl+o** shows or hides all details again.
+- `●` marks a tool call that runs, and `○` one that waits.
+- Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls.
+- A click on the first or last row of a call or thought shows its details, and a click anywhere in them closes them. **ctrl+o** shows or hides the details of all.
 - Changes of files and rejected calls always stay in view.
 - A conversation or a long text in a dialog that does not fit has a scroll bar on the right. Drag it, or click above or below it to jump there.
 
@@ -95,7 +96,7 @@ Their results wait for your next message.
 The panel shows the side chat of `/btw` or the message that you chose with `/pin`.
 When there are both, the side chat is in front.
 Drag the line on the left of the panel to change its width, which sai keeps for the next time.
-A click on the **x** in its corner closes the side chat or removes the pinned message.
+**ctrl+d** with an empty input, or a click on the **x** in its corner, closes the side chat or removes the pinned message.
 
 `/btw why this file?` asks a question about the conversation, and `/btw` alone opens the panel to type one or to go back to it.
 The agent goes on with its work, and nothing of the side chat enters the main conversation.
@@ -119,7 +120,7 @@ In windows with less than 90 columns, the side chat takes the place of the conve
 ## Copy and paste
 
 Selected text is copied when the mouse button is released.
-A double click selects a word and a triple click a line, also in open details.
+A double click selects a word and a triple click a line.
 Hold **shift** while you drag to select with the terminal itself, or **option** in iTerm2 and **fn** in macOS Terminal.
 
 Copying uses `wl-copy`, `xclip` or `xsel` on Linux.

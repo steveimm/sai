@@ -5,7 +5,7 @@ What the model can do, with its limits: files, search, commands, web, subagents 
 | Tool | Action |
 | --- | --- |
 | `read` | Reads a text file, an image or the entries of a folder. Up to 2000 lines or 50 KB at once. Images need a model with `images = true`, see [models.md](models.md). |
-| `grep` | Searches file contents with the engine of ripgrep, which is part of sai. |
+| `grep` | Searches file contents with ripgrep. |
 | `find` | Finds files by name. |
 | `bash` | Runs a command and waits for it. |
 | `edit`, `write` | Change a part of a file, or create or replace a whole one. |
@@ -16,8 +16,6 @@ What the model can do, with its limits: files, search, commands, web, subagents 
 MCP servers add more, see [mcp.md](mcp.md).
 Independent calls of one response run at the same time.
 `edit`, `write` and MCP tools that are not marked as read-only by their server run alone and in order.
-There is no option to turn a built-in tool off.
-When the model makes the same call 12 times in a row, the run ends with an error.
 
 ## Search
 

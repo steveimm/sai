@@ -43,6 +43,8 @@ use crate::{Open, Options, start};
 
 const FRAME: Duration = Duration::from_millis(16);
 const ANIMATION: Duration = Duration::from_millis(100);
+/// How long the icon of a running call is shown, and then left out.
+const BLINK: Duration = Duration::from_millis(500);
 const NOTICE: Duration = Duration::from_secs(4);
 /// How long the second press of a key counts.
 const TWICE: Duration = Duration::from_secs(2);
@@ -890,11 +892,9 @@ impl App {
                 self.notify(format!("Moved to the background as {id}."));
             }
             KeyCode::Char('d') if ctrl && self.typing().is_empty() => {
-                if self.focus == Focus::Side {
-                    self.close_side();
-                    return true;
+                if !self.close_panel() {
+                    self.leave(Next::Quit).unwrap_or_else(|error| self.report(&error));
                 }
-                self.leave(Next::Quit).unwrap_or_else(|error| self.report(&error));
             }
             KeyCode::Char('l') if ctrl => self.open_models(),
             KeyCode::Char('g') if ctrl => self.requests.push(Request::Edit),
@@ -1221,6 +1221,9 @@ impl App {
     fn draw_transcripts(&mut self, frame: &mut Frame, area: Rect) {
         let movable = self.agent.background.latest_foreground().is_some();
         self.main().set_movable(movable);
+        let is_icon_off = self.started.elapsed().as_millis() / BLINK.as_millis() % 2 == 1;
+        self.views.values_mut().for_each(|view| view.transcript.set_blink(is_icon_off));
+
         let conversation = self.draw_panel(frame, area);
         if !conversation.is_empty() {
             self.current().draw(frame.buffer_mut(), conversation);
