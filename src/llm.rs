@@ -18,6 +18,8 @@ const MAX_DELAY: Duration = Duration::from_secs(30);
 const ERROR_BYTES: usize = 2000;
 /// Room between the estimated prompt and the window, since the estimate is rough.
 const MIN_MARGIN: u64 = 4096;
+/// The estimate can be too high, so a full window still leaves room for a short response.
+const MIN_OUTPUT: u64 = 1024;
 /// A server that asks for a longer wait has run out of quota rather than being busy.
 const MAX_SERVER_DELAY: Duration = Duration::from_secs(60);
 
@@ -43,6 +45,8 @@ pub struct Request<'a> {
     pub allow_tools: bool,
     /// Estimated tokens in the prompt, used to keep `max_tokens` inside the window.
     pub prompt_tokens: u64,
+    /// The context window, which can be smaller than the configured one.
+    pub window: u64,
 }
 
 pub enum Delta<'a> {
@@ -146,9 +150,9 @@ impl Request<'_> {
             }
         }
         if let Some(limit) = config.max_tokens {
-            let margin = MIN_MARGIN.max(self.prompt_tokens * 15 / 100);
-            let room = config.context_window.saturating_sub(self.prompt_tokens + margin).max(1);
-            body.insert("max_tokens".into(), json!(limit.min(room)));
+            let free = self.window.saturating_sub(self.prompt_tokens);
+            let margin = MIN_MARGIN.max(self.prompt_tokens * 15 / 100).min(free / 2);
+            body.insert("max_tokens".into(), json!(limit.min((free - margin).max(MIN_OUTPUT))));
         }
         if let Some(format) = &self.response_format {
             body.insert("response_format".into(), format.clone());

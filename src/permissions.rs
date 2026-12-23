@@ -171,6 +171,7 @@ async fn ask_model(agent: &Agent, model: &Arc<Model>, question: &str, cancel: &C
         response_format: supported.then_some(format),
         allow_tools: true,
         prompt_tokens: tokens(CLASSIFIER.len() + question.len()),
+        window: model.config.context_window,
     };
     let mut reply = llm::complete(&request, cancel, |_| {}).await;
     if let Err(Failure::Fatal { status: Some(400 | 422), .. }) = &reply
