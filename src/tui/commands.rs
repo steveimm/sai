@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::Command as Process;
 use std::time::SystemTime;
 
@@ -73,7 +74,7 @@ pub enum Kind {
 /// What happens once the user accepts that background work ends.
 pub enum Next {
     New,
-    Open(std::path::PathBuf),
+    Open(PathBuf),
     Quit,
 }
 
@@ -318,17 +319,19 @@ impl App {
         self.requests.push(Request::Write(format!("\x1b]0;sai · {}\x07", folder.replace(char::is_control, " "))));
         self.composer.set_cwd(cwd);
 
+        let (files, failed) = prompt::context_files(&self.agent.cwd());
         let is_new = self.agent.session().prompts().is_empty();
         if is_new {
-            let header = self.header();
+            let header = self.header(&files);
             self.main().set_header(header);
         }
+        failed.into_iter().for_each(|text| self.warn(text));
     }
 
     /// What a new session starts with.
-    fn header(&self) -> Vec<Line<'static>> {
+    fn header(&self, files: &[(PathBuf, String)]) -> Vec<Line<'static>> {
         let cwd = self.agent.cwd();
-        let mut facts: Vec<String> = prompt::context_files(&cwd).iter().map(|(path, _)| display_path(path)).collect();
+        let mut facts: Vec<String> = files.iter().map(|(path, _)| display_path(path)).collect();
         if !self.skills.is_empty() {
             facts.push(plural(self.skills.len(), "skill", "skills"));
         }
@@ -409,7 +412,7 @@ impl App {
     fn open_agents(&mut self) {
         let live = self.agent.subagents.list();
         let folder = self.agent.session().folder();
-        let id = |path: &std::path::PathBuf| path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let id = |path: &PathBuf| path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let saved = session::subagents(&folder).into_iter().filter(|path| !live.iter().any(|child| child.id() == id(path)));
         let saved = saved.filter_map(|path| {
             let session = Session::read(&path).ok()?;
