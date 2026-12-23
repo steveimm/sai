@@ -58,7 +58,7 @@ fn note(line: &str, other: &HashSet<&str>) -> &'static str {
     match &line[text.len()..] {
         "\r\n" if has("\n") => " (Windows line ending)",
         "\r" if has("\n") || has("\r\n") => " (old Mac line ending)",
-        "" if has("\n") || has("\r\n") => " (no line break at the end)",
+        "" if has("\n") || has("\r\n") || has("\r") => " (no line break at the end)",
         _ => "",
     }
 }
@@ -102,6 +102,7 @@ mod tests {
         assert_eq!(shown("a\r\nb\r\n", "a\nc\n"), ["a (Windows line ending)", "b", "a", "c"]);
         assert_eq!(shown("a\rb\r", "a\nb\r\n"), ["a (old Mac line ending)", "b (old Mac line ending)", "a", "b"]);
         assert_eq!(shown("a\r\nb\r\n", "a\r\nb"), ["b", "b (no line break at the end)"]);
+        assert_eq!(shown("a\r", "a"), ["a", "a (no line break at the end)"]);
         assert_eq!(shown("a", "a\nb"), ["a (no line break at the end)", "a", "b"]);
         assert_eq!(shown("a\r\nb", "c\r\nd"), ["a", "b", "c", "d"]);
     }
