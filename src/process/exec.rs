@@ -57,21 +57,26 @@ impl Group {
         Ok((child, group))
     }
 
-    /// The processes that have not ended yet.
-    fn running(&self) -> Vec<i32> {
-        let Some(session) = self.id else { return Vec::new() };
+    /// The process groups with a process that has not ended yet. A program such as `timeout` has one of its own.
+    fn running_groups(&self) -> BTreeSet<i32> {
+        let Some(session) = self.id else { return BTreeSet::new() };
+        let processes = all_processes();
+        // Without /proc, as in some containers, only the group of the command itself is known.
+        if processes.is_empty() {
+            return (unsafe { libc::killpg(session, 0) } == 0).then_some(session).into_iter().collect();
+        }
+
         let is_member = |process: &i32| unsafe { libc::getsid(*process) } == session && !has_ended(*process);
-        all_processes().into_iter().filter(is_member).collect()
+        let groups = processes.into_iter().filter(is_member).map(|process| unsafe { libc::getpgid(process) });
+        groups.filter(|group| *group > 0).collect()
     }
 
     fn is_alive(&self) -> bool {
-        !self.running().is_empty()
+        !self.running_groups().is_empty()
     }
 
-    /// A program such as `timeout` has a process group of its own, so there can be several.
     pub fn signal(&self, signal: i32) {
-        let groups: BTreeSet<i32> = self.running().iter().map(|process| unsafe { libc::getpgid(*process) }).collect();
-        for group in groups.into_iter().filter(|group| *group > 0) {
+        for group in self.running_groups() {
             unsafe { libc::killpg(group, signal) };
         }
     }
