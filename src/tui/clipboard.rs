@@ -1,6 +1,6 @@
 use std::io::Write;
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
@@ -27,7 +27,16 @@ pub fn copy(text: &str) -> Result<Option<String>, &'static str> {
     } else {
         &[]
     };
-    if !remote && commands.iter().any(|command| pipe(command, text)) {
+    for command in commands.iter().filter(|_| !remote) {
+        if let Some(mut child) = pipe(command, text) {
+            // The tools stay alive to serve the clipboard.
+            std::thread::spawn(move || child.wait());
+            return Ok(None);
+        }
+    }
+    // By default, tmux ignores sequences for the clipboard. Versions before 3.2 do not know this option.
+    let by_tmux = || pipe(&["tmux", "load-buffer", "-w", "-"], text)?.wait().ok();
+    if has("TMUX") && by_tmux().is_some_and(|status| status.success()) {
         return Ok(None);
     }
 
@@ -40,8 +49,8 @@ pub fn copy(text: &str) -> Result<Option<String>, &'static str> {
     Ok(Some(if has("TMUX") { format!("\x1bPtmux;{}\x1b\\", sequence.replace('\x1b', "\x1b\x1b")) } else { sequence }))
 }
 
-/// The tools stay alive to serve the clipboard, so they get a process group of their own and none of our output.
-fn pipe(command: &[&str], text: &str) -> bool {
+/// Starts a program with the text as its input. It gets a process group of its own, so that it can outlive sai.
+fn pipe(command: &[&str], text: &str) -> Option<Child> {
     let child = Command::new(command[0])
         .args(&command[1..])
         .current_dir("/")
@@ -50,10 +59,9 @@ fn pipe(command: &[&str], text: &str) -> bool {
         .stderr(Stdio::null())
         .process_group(0)
         .spawn();
-    let Ok(mut child) = child else { return false };
-    let written = child.stdin.take().is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
-    std::thread::spawn(move || child.wait());
-    written
+    let mut child = child.ok()?;
+    child.stdin.take()?.write_all(text.as_bytes()).ok()?;
+    Some(child)
 }
 
 /// The image on the clipboard, if there is one.
