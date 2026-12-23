@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use super::message::{Assistant, Stop};
+use super::message::Assistant;
 use super::{Attempt, Delta, Failure, IDLE_TIMEOUT, Request};
 use crate::config::{Effort, Model, ModelConfig, Provider};
 use crate::text::{NO_HASH, hash};
@@ -75,10 +75,9 @@ struct Running {
     tip: Option<Place>,
     /// When this answer came, if it has calls.
     called: Option<Instant>,
-    /// The IDs of its calls that Claude Code did not accept. When these are all, it goes on alone.
-    refused: Vec<String>,
+    /// Whether Claude Code refused all calls of this answer. Then it asks for the next answer at once.
     is_alone: bool,
-    /// How many of its tools the model knows. The others come with the next request.
+    /// How many of its tools the last request had. The model hears of the others with the next one.
     tools: usize,
     /// Tools that are new to the session. Before the first request, they would change its start.
     new_tools: Vec<Value>,
@@ -91,6 +90,14 @@ impl Worker {
     /// Ends the process. The next request starts another one.
     pub async fn stop(&self) {
         self.state.lock().await.stop().await;
+    }
+
+    /// Ends a process that has asked the model again by itself, when nobody waits for the answer.
+    pub async fn stop_alone(&self) {
+        let mut state = self.state.lock().await;
+        if state.running.as_ref().is_some_and(|running| running.is_alone) {
+            state.stop().await;
+        }
     }
 
     fn rest(self: &Arc<Self>, limit: Duration) {
@@ -179,7 +186,7 @@ pub(super) async fn stream(request: &Request<'_>, cancel: &CancellationToken, on
         Some(result) => result?,
     }
     if request.worker.is_some() {
-        worker.rest(if reply.message.stop == Stop::Tools { LONG_REST } else { REST });
+        worker.rest(if reply.message.tool_calls.is_empty() { REST } else { LONG_REST });
     }
     Ok(reply.message)
 }
@@ -218,8 +225,7 @@ async fn answer(request: &Request<'_>, state: &mut State, reply: &mut Reply, on:
     };
     let calls = &reply.message.tool_calls;
     running.called = (!calls.is_empty()).then(Instant::now);
-    running.refused = calls.iter().filter(|call| call.refusal.is_some()).map(|call| call.id.clone()).collect();
-    running.is_alone = !calls.is_empty() && running.refused.len() == calls.len();
+    running.is_alone = !calls.is_empty() && calls.iter().all(|call| call.refusal.is_some());
     running.tip = Some(place.clone());
     if calls.is_empty() {
         state.latest = Some(place.clone());
@@ -311,15 +317,11 @@ impl Running {
         }
         self.process.add_tools(tools(request.tools, false)).await?;
         self.tools = self.process.tools.len();
-        if self.is_alone {
-            return Ok(());
-        }
 
         let mut content = Vec::from_iter(conversation.new_system(&known.place).map(changed_system));
         let mut results: Vec<(&str, Vec<Value>)> = Vec::new();
         for message in &conversation.messages[known.messages..] {
             match (message["tool_call_id"].as_str(), results.last_mut()) {
-                (Some(id), _) if self.refused.iter().any(|refused| refused == id) => {}
                 (Some(id), _) => results.push((id, mcp_blocks(&message["content"]))),
                 (None, Some((_, result))) if message["is_data"] == true => result.extend(mcp_blocks(&message["content"])),
                 _ => content.extend(blocks(&message["content"])),
@@ -329,6 +331,7 @@ impl Running {
         if !content.is_empty() || results.is_empty() {
             self.process.write(&user_message(content, true)).await?;
         }
+        // Also those of calls that it should have refused. Nothing happens when it did, and otherwise it would wait for them.
         for (id, content) in results {
             self.process.give(id, json!({ "content": content })).await?;
         }
@@ -362,6 +365,21 @@ impl Running {
         Ok(())
     }
 
+    /// Waits until Claude Code makes the first call or says that it makes none.
+    async fn hear_of_calls(&mut self, reply: &mut Reply) -> Result<()> {
+        let is_result = |event: &Value| event["type"] == "user" && event["message"]["content"][0]["type"] == "tool_result";
+        let is_call = |event: &Value| event["request"]["message"]["method"] == "tools/call";
+        let is_sign = |event: &Value| is_result(event) || is_call(event);
+        let sign = match self.process.take_early(is_sign) {
+            Some(sign) => sign,
+            None => within(REPLY_TIMEOUT, self.process.wait_for(is_sign)).await?,
+        };
+        if is_result(&sign) {
+            reply.refuse_all(&sign["message"]["content"][0]);
+        }
+        Ok(())
+    }
+
     async fn read(&mut self, reply: &mut Reply, on: &mut impl FnMut(Delta)) -> Result<(), Attempt> {
         let mut deadline = Instant::now() + IDLE_TIMEOUT;
         loop {
@@ -374,7 +392,11 @@ impl Running {
             match event["type"].as_str() {
                 Some("stream_event") => {
                     if reply.take(&event["event"], on) {
-                        reply.refuse(&self.process.tools[..self.tools]);
+                        if reply.is_blocked() {
+                            self.hear_of_calls(reply).await.map_err(again)?;
+                        }
+                        // It has read a list of tools that came with the beginning of the answer long before the end.
+                        reply.refuse(&self.process.tools);
                         return Ok(());
                     }
                     if event["event"]["type"] == "message_start" {
@@ -444,18 +466,7 @@ async fn begin(
 
     let (model, level) = (request.model.config.id.clone(), request.level.to_string());
     let (tools, new_tools) = (process.tools.len(), tools(request.tools, false));
-    let mut running = Running {
-        process,
-        tip: None,
-        called: None,
-        refused: Vec::new(),
-        is_alone: false,
-        tools,
-        new_tools,
-        model,
-        level,
-        has_warned: false,
-    };
+    let mut running = Running { process, tip: None, called: None, is_alone: false, tools, new_tools, model, level, has_warned: false };
     running.catch_up(conversation, known).await.map_err(again)?;
     Ok(running)
 }

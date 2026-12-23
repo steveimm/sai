@@ -861,10 +861,9 @@ message() {
   [ $3 = tool_use ] || say '{"type":"result"}'
 }
 hear() { read -r line && say "$line" >> "$log"; }
-# Claude Code answers a call of a tool that it does not have itself, and goes on. sai may add tools as soon as the message begins.
+# Claude Code answers a call of a tool that it does not have itself, and goes on.
 refuse() {
   message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__'$1'"}' '{"type":"input_json_delta","partial_json":"{}"}' tool_use
-  [ "$2" = added ] && { hear; request list '"tools/list"'; hear; }
   error='<tool_use_error>Error: No such tool available: mcp__sai__'$1'</tool_use_error>'
   say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-'$$'","content":"'"$error"'"}]}}'
   message '{"type":"text"}' '{"type":"text_delta","text":"Yes."}' end_turn
@@ -879,7 +878,11 @@ while hear; do
     *'"request_id":"list"'*) ;;
     *tools/list_changed*) request list '"tools/list"' ;;
     *'"shouldQuery":false'*) say '{"type":"result"}' ;;
-    *'Use a new tool'*) refuse tool_search added ;;
+    *'Use a new tool'*)
+      message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__tool_search"}' '{"type":"input_json_delta","partial_json":"{\"query\":\"echo\"}"}' tool_use
+      # sai adds it when the message begins, so it can be called at its end.
+      hear; request list '"tools/list"'; hear
+      request call '"tools/call","params":{"name":"tool_search","_meta":{"claudecode/toolUseId":"call-'$$'"}}' ;;
     *'Use a wrong tool'*) refuse gone ;;
     *'"mcp_response"'*) message '{"type":"text"}' '{"type":"text_delta","text":"It says walrus."}' end_turn ;;
     *'"type":"user"'*'Read a.txt'* | *'Read a.txt'*'"type":"user"'*)
@@ -963,12 +966,12 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     sandbox.write("home/mcp.json", &json!({ "mcpServers": { "demo": server } }).to_string());
     sandbox.write("home/server.sh", MCP_SERVER);
     let (answer, error, starts) = run(&["-c", "-p", "Use a new tool"]);
-    assert_eq!((answer.as_str(), error.as_str()), ("Yes.\n", ""));
+    assert_eq!((answer.as_str(), error.as_str()), ("It says walrus.\n", ""));
     let (_, lines) = starts.last().unwrap();
     let told = conversation(lines).concat();
     assert!(told.starts_with("user?: Your instructions have changed.") && told.ends_with(" | Use a new tool"), "{told}");
     let tools = answers(lines, "list");
-    assert!(tools.len() == 2 && tools[0] == first_tools, "The session has other tools at its start.");
+    assert!(tools.len() == 3 && tools[0] == first_tools, "The session has other tools at its start.");
     let (known, new) = tools[1]["tools"].as_array().unwrap().split_at(first_tools["tools"].as_array().unwrap().len());
     assert!(json!(known) == first_tools["tools"], "The tools of the session have changed.");
     assert_eq!((&new[0]["name"], new.len()), (&json!("tool_search"), 1));
@@ -981,7 +984,8 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     assert_eq!((answer.as_str(), error.as_str()), ("It says walrus.\n", ""));
     let (_, lines) = starts.last().unwrap();
     assert_eq!(conversation(lines), ["user?: Read a.txt again"]);
-    assert!(answers(lines, "list") == [tools[1].clone()], "The session has other tools than before.");
+    assert!(answers(lines, "list") == [tools[2].clone()], "The session has other tools than before.");
+    assert_eq!(tools[2]["tools"].as_array().unwrap().last().unwrap()["name"], "demo__echo");
 
     // It no longer has it.
     sandbox.write("home/gone", "");
@@ -1000,9 +1004,9 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
             "user: Sure?",
             "assistant: Yes.",
             "user: Use a new tool",
-            "assistant: mcp__sai__tool_search {}",
-            "user: result There is no tool named tool_search.",
-            "assistant: Yes.",
+            "assistant: mcp__sai__tool_search {\"query\":\"echo\"}",
+            "user: result Loaded. You can call these tools from your next response on:\n- mcp__demo__echo: Echo.",
+            "assistant: It says walrus.",
             "user: Read a.txt again",
             "assistant: mcp__sai__read {\"path\":\"a.txt\"}",
             "user: result walrus",

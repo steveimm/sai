@@ -679,6 +679,7 @@ impl Agent {
             cancel.cancel();
         }
         let outcome = self.steps(&cancel).await;
+        self.claude.stop_alone().await;
         let interrupted = matches!(outcome, Outcome::Interrupted | Outcome::Rejected);
         if !matches!(outcome, Outcome::Done | Outcome::Cut) {
             let mut queue = self.queue();

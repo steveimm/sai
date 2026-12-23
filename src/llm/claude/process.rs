@@ -203,8 +203,14 @@ impl Process {
         Ok(())
     }
 
-    /// The first event of a certain kind. The others stay for `next`.
-    async fn wait_for(&mut self, is_wanted: impl Fn(&Value) -> bool) -> Result<Value> {
+    /// The first event of a certain kind that came while something else was awaited.
+    pub fn take_early(&mut self, is_wanted: impl Fn(&Value) -> bool) -> Option<Value> {
+        let index = self.early.iter().position(is_wanted)?;
+        self.early.remove(index)
+    }
+
+    /// The first new event of a certain kind. The others stay for `next`.
+    pub async fn wait_for(&mut self, is_wanted: impl Fn(&Value) -> bool) -> Result<Value> {
         loop {
             let event = self.receive().await?;
             if is_wanted(&event) {

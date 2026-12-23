@@ -124,7 +124,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   Without this, a session that goes from print mode to the interface loses its reasoning, because they have different tools.
 - An answer with calls is in the session a moment after it has arrived, so nothing kills a process right then, see `State::stop`.
 - All tools are those of sai, which Claude Code calls over its input and output. Its own tools, settings, hooks, memory and compaction are off.
-  It makes every call that is complete, also when the answer breaks off after it.
+  It makes every call that is complete, also when the answer breaks off after it. Only when a safety check stopped the answer, it may not,
+  and says so.
   A call of a tool that it does not have, or whose arguments it cannot read, it refuses itself and goes on. So sai does not make it either,
   see `ToolCall::refusal`.
 - During a call, Claude Code presents each message as one of the user. So what tasks and subagents report goes into the last result, see `is_data`.

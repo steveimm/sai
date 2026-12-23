@@ -79,10 +79,11 @@ impl Reply {
                     self.total.output += self.usage.output;
                     on(Delta::Usage(self.total));
                 }
-                // Claude Code makes the calls that it has, whatever has ended the message.
+                // Claude Code makes the calls that are complete, also when something has ended the message after them.
                 if self.kept.2 > 0 {
                     self.cut();
-                    self.message.stop = Stop::Tools;
+                    let is_cut = self.stop == "max_tokens" && !self.unread.is_empty();
+                    self.message.stop = if is_cut { Stop::Length } else { Stop::Tools };
                     return true;
                 }
             }
@@ -112,9 +113,23 @@ impl Reply {
             if tools.iter().all(|tool| tool["name"] != short_name(&call.name)) {
                 call.refusal = Some(format!("There is no tool named {}.", call.name));
             } else if self.unread.contains(&call.id) {
-                call.refusal = Some("The arguments are not valid JSON.".into());
+                let is_cut = self.message.stop == Stop::Length;
+                let reason = if is_cut { "The response hit the output limit, so they are incomplete." } else { "They are not valid JSON." };
+                call.refusal = Some(format!("The arguments cannot be read. {reason}"));
             }
         }
+    }
+
+    /// Whether a safety check has stopped the answer after calls. Then only Claude Code knows if it makes them.
+    pub fn is_blocked(&self) -> bool {
+        self.stop == "refusal"
+    }
+
+    /// Takes the result that Claude Code gives itself in place of all calls.
+    pub fn refuse_all(&mut self, result: &Value) {
+        let text = result["content"].as_str().or(result["content"][0]["text"].as_str());
+        let text = text.unwrap_or("Claude Code did not make this call.");
+        self.message.tool_calls.iter_mut().for_each(|call| call.refusal = Some(text.into()));
     }
 
     fn lengths(&self) -> (usize, usize, usize) {
@@ -375,7 +390,8 @@ mod tests {
         let events = [vec![begin()], echo(&["{"]), kept_call("a", false), end("max_tokens").to_vec()].concat();
         assert!(read(&mut reply, &events).0);
         reply.refuse(&tools);
-        assert_eq!(reply.message.tool_calls[0].refusal.as_deref(), Some("The arguments are not valid JSON."));
+        let refusal = reply.message.tool_calls[0].refusal.as_deref().unwrap();
+        assert!(reply.message.stop == Stop::Length && refusal.contains("output limit"), "{refusal}");
     }
 
     #[test]
