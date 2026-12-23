@@ -1213,7 +1213,7 @@ impl App {
                 keys = hints([("enter", "view")].into_iter().chain(is_active.then_some(("x", "stop"))));
                 keys.spans.insert(0, Span::raw("  "));
             }
-            let mut line = item_line(item, selected == Some(index), usize::from(area.width).saturating_sub(keys.width()));
+            let mut line = item_line(item, selected == Some(index), true, usize::from(area.width).saturating_sub(keys.width()));
             line.spans.extend(keys.spans);
             frame.buffer_mut().set_line(area.x, y, &line, area.width);
         }
