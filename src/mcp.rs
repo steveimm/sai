@@ -293,7 +293,7 @@ impl Connection {
                 connection.initialize().await?;
                 Ok(connection)
             }
-            (None, Some(url)) => Self::http(url, &config.headers).await,
+            (None, Some(url)) => Self::http(&expand_env(url)?, &expand_values(&config.headers)?).await,
             (None, None) => bail!("It has neither a command nor a url."),
         }
     }
@@ -301,7 +301,7 @@ impl Connection {
     pub async fn http(url: &str, headers: &BTreeMap<String, String>) -> Result<Self> {
         let mut map = HeaderMap::new();
         for (name, value) in headers {
-            map.insert(name.parse::<HeaderName>()?, expand_env(value).parse::<HeaderValue>()?);
+            map.insert(name.parse::<HeaderName>()?, value.parse::<HeaderValue>()?);
         }
         let transport = Transport::Http(Http { url: url.into(), headers: map, session: Mutex::default() });
         let connection = Self { transport, next_id: AtomicU64::new(1) };
@@ -387,6 +387,10 @@ impl Connection {
     }
 }
 
+fn expand_values(values: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>> {
+    values.iter().map(|(name, value)| Ok((name.clone(), expand_env(value)?))).collect()
+}
+
 /// The answer to a request from the server. sai offers no features, so only pings succeed.
 fn answer(request: &Value) -> Option<Value> {
     let id = request.get("id")?;
@@ -405,15 +409,17 @@ impl Pipes {
     fn spawn(name: &str, command: &str, config: &McpServer) -> Result<Self> {
         let logs = sai_dir().join("logs");
         std::fs::create_dir_all(&logs)?;
-        let mut process = Command::new(expand_home(command));
+        let command = expand_env(command)?;
+        let args = config.args.iter().map(|arg| expand_env(arg)).collect::<Result<Vec<String>>>()?;
+        let mut process = Command::new(expand_home(&command));
         process
-            .args(&config.args)
-            .envs(config.env.iter().map(|(name, value)| (name, expand_env(value))))
+            .args(args)
+            .envs(expand_values(&config.env)?)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(File::create(logs.join(format!("mcp-{name}.log")))?);
         if let Some(cwd) = &config.cwd {
-            process.current_dir(expand_home(cwd));
+            process.current_dir(expand_home(&expand_env(cwd)?));
         }
         let (mut child, group) = Group::spawn(&mut process).with_context(|| format!("Cannot run {command}"))?;
         let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().context("no stdin")?));

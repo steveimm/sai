@@ -91,6 +91,7 @@ extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_
 
 Without a placeholder in `extra_body`, the level is sent as `reasoning_effort`.
 Providers take `base_url`, `api_key` or `api_key_env`, and `headers`.
+`${NAME}` in keys, headers and MCP settings is replaced by the environment variable.
 
 ## Use
 

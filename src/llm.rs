@@ -1,7 +1,9 @@
 use std::time::Duration;
 
+use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use regex::Regex;
+use reqwest::{Method, RequestBuilder};
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 use tokio_util::sync::CancellationToken;
@@ -9,11 +11,12 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{Model, ModelConfig, Provider};
 use crate::http::{EventLines, client, describe, event_bytes};
 use crate::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
-use crate::text::{head_str, new_id};
+use crate::text::{expand_env, head_str, new_id};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a finished response waits for its usage and the end of the stream.
 const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RETRIES: u32 = 5;
 const MAX_DELAY: Duration = Duration::from_secs(30);
 const ERROR_BYTES: usize = 2000;
@@ -349,7 +352,9 @@ async fn stream(request: &Request<'_>, body: &Value, cancel: &CancellationToken,
     let mut incoming = Incoming { message: request.empty_message(), calls: Calls::default(), finish: None };
     let aborted = |incoming: Incoming| Attempt::Final(Failure::Aborted(Box::new(incoming.message)));
 
-    let sent = post(request.model, "/chat/completions").json(body).send();
+    let builder = open(&request.model.server, Method::POST, "/chat/completions")
+        .map_err(|error| Attempt::Final(Failure::Fatal { status: None, message: error.to_string() }))?;
+    let sent = builder.json(body).send();
     let response = tokio::select! {
         sent = tokio::time::timeout(IDLE_TIMEOUT, sent) => match sent {
             Ok(Ok(response)) => response,
@@ -406,19 +411,16 @@ async fn stream(request: &Request<'_>, body: &Value, cancel: &CancellationToken,
     incoming.finish(done)
 }
 
-fn post(model: &Model, path: &str) -> reqwest::RequestBuilder {
-    with_headers(client().post(format!("{}{path}", model.base_url)), model.api_key.as_deref(), &model.headers)
-}
-
-fn with_headers(
-    mut builder: reqwest::RequestBuilder,
-    key: Option<&str>,
-    headers: &std::collections::BTreeMap<String, String>,
-) -> reqwest::RequestBuilder {
-    if let Some(key) = key {
+/// A request to a provider, with its key and headers.
+fn open(provider: &Provider, method: Method, path: &str) -> Result<RequestBuilder> {
+    let mut builder = client().request(method, format!("{}{path}", provider.base_url.trim_end_matches('/')));
+    if let Some(key) = provider.key()? {
         builder = builder.bearer_auth(key);
     }
-    headers.iter().fold(builder, |builder, (name, value)| builder.header(name, value))
+    for (name, value) in &provider.headers {
+        builder = builder.header(name, expand_env(value)?);
+    }
+    Ok(builder)
 }
 
 fn retry_after(response: &reqwest::Response) -> Option<Duration> {
@@ -486,18 +488,17 @@ fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt
 }
 
 /// Asks the server which models it has. Used for providers without configured models.
-pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>, String> {
-    let url = format!("{}/models", provider.base_url.trim_end_matches('/'));
-    let sent = with_headers(client().get(url), provider.key().as_deref(), &provider.headers).timeout(Duration::from_secs(10)).send();
-    let response = sent.await.map_err(|error| describe(&error))?;
+pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> {
+    let sent = open(provider, Method::GET, "/models")?.timeout(LIST_TIMEOUT).send();
+    let response = sent.await.map_err(|error| anyhow!(describe(&error)))?;
     let status = response.status();
-    let text = response.text().await.map_err(|error| describe(&error))?;
+    let text = response.text().await.map_err(|error| anyhow!(describe(&error)))?;
     if !status.is_success() {
-        return Err(format!("HTTP {}: {}", status.as_u16(), head_str(text.trim(), 300)));
+        bail!("HTTP {}: {}", status.as_u16(), head_str(text.trim(), 300));
     }
 
-    let list: Value = serde_json::from_str(&text).map_err(|_| "The model list is not valid JSON.".to_string())?;
-    let models = list["data"].as_array().ok_or("The server returned no model list.")?;
+    let list: Value = serde_json::from_str(&text).ok().context("The model list is not valid JSON.")?;
+    let models = list["data"].as_array().context("The server returned no model list.")?;
     let window = |model: &Value| {
         ["max_model_len", "context_length", "context_window"]
             .iter()
