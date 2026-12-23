@@ -36,6 +36,8 @@ pub struct CommandSpec {
     pub label: Option<String>,
     pub instruction: Option<String>,
     pub timeout: Option<Duration>,
+    /// Whether the user started it with `!`. Its end does not start a run.
+    pub by_user: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,12 +78,6 @@ impl Status {
     }
 }
 
-impl Update {
-    fn is_failed_check(&self) -> bool {
-        self.event == "check_failed"
-    }
-}
-
 /// A finished process or a watcher update that the agent has not seen yet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Update {
@@ -107,6 +103,14 @@ pub struct Update {
     /// Whether `output` is only the end of what was printed.
     pub output_truncated: bool,
     pub log_path: PathBuf,
+    #[serde(skip)]
+    pub by_user: bool,
+}
+
+impl Update {
+    fn is_failed_check(&self) -> bool {
+        self.event == "check_failed"
+    }
 }
 
 /// Output of a task. The file is best effort: a full disk must not stop the command.
@@ -115,14 +119,14 @@ struct Log {
     file: Option<File>,
     written: usize,
     received: usize,
-    lines: usize,
+    line_breaks: usize,
     tail: Vec<u8>,
 }
 
 impl Log {
     fn append(&mut self, data: &[u8]) {
         self.received += data.len();
-        self.lines += data.iter().filter(|&&byte| byte == b'\n').count();
+        self.line_breaks += data.iter().filter(|&&byte| byte == b'\n').count();
         self.tail.extend_from_slice(data);
         // Trimming at twice the limit keeps the copy cost constant per byte.
         if self.tail.len() > 2 * MAX_TAIL_BYTES {
@@ -134,6 +138,11 @@ impl Log {
             Some(Ok(())) => self.written += room,
             _ => self.file = None,
         }
+    }
+
+    /// The last line often ends without a line break.
+    fn count_lines(&self) -> usize {
+        self.line_breaks + usize::from(self.tail.last().is_some_and(|&byte| byte != b'\n'))
     }
 
     /// Whether the file misses some of the output.
@@ -211,7 +220,7 @@ impl Job {
             output_cut,
             log_cut: state.log.truncated(),
             stopped_children: state.stopped_children,
-            lines: state.log.lines,
+            lines: state.log.count_lines(),
             log_path: state.log.path.clone(),
         }
     }
@@ -343,7 +352,7 @@ impl Tasks {
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 file => file.ok(),
             };
-            return (self.next, id, Log { path, file, written: 0, received: 0, lines: 0, tail: Vec::new() });
+            return (self.next, id, Log { path, file, written: 0, received: 0, line_breaks: 0, tail: Vec::new() });
         }
     }
 }
@@ -455,6 +464,7 @@ impl Background {
                 output,
                 output_truncated,
                 log_path: state.log.path.clone(),
+                by_user: job.spec.by_user,
             })
         };
 
@@ -675,6 +685,7 @@ impl Background {
             output: tail_str(&state.output, NOTICE_BYTES).to_string(),
             output_truncated: state.output.len() > NOTICE_BYTES,
             log_path: state.log.path.clone(),
+            by_user: false,
         }
     }
 
@@ -705,8 +716,14 @@ impl Background {
         self.changed.send_replace(());
     }
 
+    /// Whether there is an update that the agent should react to.
     pub fn has_updates(&self) -> bool {
-        !self.tasks().pending.is_empty()
+        self.tasks().pending.iter().any(|update| !update.by_user)
+    }
+
+    /// Updates of commands that the user started.
+    pub fn take_user_updates(&self) -> Vec<Update> {
+        self.tasks().pending.extract_if(.., |update| update.by_user).collect()
     }
 
     pub fn take_updates(&self) -> Vec<Update> {

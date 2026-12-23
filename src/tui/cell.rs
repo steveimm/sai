@@ -8,15 +8,13 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::diff::{DiffLine, counts};
-use crate::message::{ToolResult, ToolStatus, text_of};
+use crate::message::{SHELL, ToolResult, ToolStatus, text_of};
 use crate::text::{count_tokens, format_seconds, head_str, plain, plural, single_line, tokens};
 use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};
 use crate::tui::row::{Join, Row, truncate, wrap};
 use crate::tui::theme::{ALT, accent, bold, dim, error, hint, success, theme, warning};
 
-/// The name of commands that the user runs with `!`.
-pub const SHELL: &str = "!";
 /// Rows of output in a collapsed cell.
 const PREVIEW_ROWS: usize = 10;
 const DIFF_ROWS: usize = 40;
@@ -116,7 +114,7 @@ impl Tool {
         match (&self.result, self.started) {
             (Some(result), _) => match result.status {
                 ToolStatus::Completed => Icon::Done,
-                ToolStatus::NotRun => Icon::Stopped,
+                ToolStatus::Stopped | ToolStatus::NotRun => Icon::Stopped,
                 ToolStatus::Failed | ToolStatus::Rejected => Icon::Failed,
             },
             (None, Some(_)) => Icon::Running,
