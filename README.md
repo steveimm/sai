@@ -111,7 +111,8 @@ sai -m local/other-model   # use another model
 | --- | --- |
 | **enter** | Send. While the agent works, the message is queued. |
 | **shift+enter**, **ctrl+j** | Add a line. |
-| **esc** | Interrupt, close or go back. Queued messages return to the input. |
+| **esc** | Interrupt or close. Queued messages return to the input. |
+| **esc** twice | Go back to an earlier message, when nothing runs and the input is empty. |
 | **ctrl+c** | Clear the input or interrupt. Twice to quit. |
 | **tab** | Switch queued messages between steering and follow-up. |
 | **alt+s** | Interrupt and send the queued messages now. |
@@ -140,6 +141,7 @@ Type `@` to complete a file and `!` to run a command yourself. The model sees th
 | `/model`, `/thinking` | Choose the model or the thinking level. |
 | `/permissions` | Choose which tool calls need approval. |
 | `/new`, `/resume` | Start or continue a session. |
+| `/rewind` | Go back to an earlier message to change it. Files stay as they are. |
 | `/cd <folder>` | Continue the session in another folder. |
 | `/compact [focus]` | Summarize the conversation to free context. |
 | `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |

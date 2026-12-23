@@ -53,6 +53,10 @@ pub enum Entry {
         model: String,
         level: String,
     },
+    /// The user went back. The conversation continues before `entry`.
+    Rewind {
+        entry: usize,
+    },
     /// The session continued in another directory.
     Cwd {
         cwd: PathBuf,
@@ -239,16 +243,31 @@ impl Session {
         if self.is_saved() { self.write_meta() } else { Ok(()) }
     }
 
+    /// The entries that are still part of the conversation, each with its index.
+    /// Going back leaves out what was said since then. Facts such as the model or the folder stay.
+    pub fn visible(&self) -> Vec<(usize, &Entry)> {
+        let is_said = |entry: &Entry| matches!(entry, Entry::Message { .. } | Entry::Compaction { .. } | Entry::Timing { .. });
+        let mut visible: Vec<(usize, &Entry)> = Vec::new();
+        for (index, entry) in self.entries.iter().enumerate() {
+            match entry {
+                Entry::Rewind { entry: start } => visible.retain(|(index, entry)| index < start || !is_said(entry)),
+                _ => visible.push((index, entry)),
+            }
+        }
+        visible
+    }
+
     /// The messages the model should see, with the entry each one came from.
     pub fn context(&self) -> Vec<(usize, Message)> {
-        let compaction = self.entries.iter().enumerate().rev().find_map(|(index, entry)| match entry {
-            Entry::Compaction { summary, first_kept, .. } => Some((index, summary, *first_kept)),
+        let visible = self.visible();
+        let compaction = visible.iter().rev().find_map(|(index, entry)| match entry {
+            Entry::Compaction { summary, first_kept, .. } => Some((*index, summary, *first_kept)),
             _ => None,
         });
         let start = compaction.as_ref().map_or(0, |(_, _, first_kept)| *first_kept);
         let summary = compaction.map(|(index, summary, _)| (index, Message::Summary { text: summary.clone() }));
-        let messages = self.entries.iter().enumerate().skip(start).filter_map(|(index, entry)| match entry {
-            Entry::Message { message } => Some((index, message.clone())),
+        let messages = visible.iter().filter(|(index, _)| *index >= start).filter_map(|(index, entry)| match entry {
+            Entry::Message { message } => Some((*index, message.clone())),
             _ => None,
         });
         summary.into_iter().chain(messages).collect()
@@ -263,13 +282,15 @@ impl Session {
 
     /// The entry of the pinned message, if one is pinned.
     pub fn pinned(&self) -> Option<usize> {
-        self.entries.iter().rev().find_map(|entry| match entry {
+        let visible = self.visible();
+        let pinned = visible.iter().rev().find_map(|(_, entry)| match entry {
             Entry::Pin { entry } => Some(*entry),
             _ => None,
-        })?
+        })?;
+        pinned.filter(|pinned| visible.iter().any(|(index, _)| index == pinned))
     }
 
-    /// What the user typed, oldest first.
+    /// Everything the user typed, oldest first.
     pub fn prompts(&self) -> Vec<String> {
         let prompt = |entry: &Entry| match entry {
             Entry::Message { message: Message::User { content } } => Some(shorten_skill(&text_of(content)).into_owned()),
@@ -311,4 +332,48 @@ pub fn find(id: &str) -> Result<Info> {
         bail!("Several sessions start with {id}. Use the full ID.");
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn going_back_leaves_out_what_came_later() {
+        let mut session = Session::new(Path::new("/"));
+        // Stays in memory, because only a first message creates the file.
+        let mut add = |entry| {
+            session.entries.push(entry);
+            session.entries.len() - 1
+        };
+        let prompt = |text: &str| Entry::Message { message: Message::User { content: vec![crate::message::Part::text(text)] } };
+        let first = add(prompt("first"));
+        let second = add(prompt("second"));
+        add(Entry::Compaction { summary: "Both.".into(), first_kept: second + 1, tokens_before: 9 });
+        let third = add(prompt("third"));
+        add(Entry::Pin { entry: Some(third) });
+        add(Entry::Model { model: "p/m".into(), level: "low".into() });
+
+        let texts = |session: &Session| -> Vec<String> {
+            let text = |(_, message)| match message {
+                Message::User { content } => text_of(&content),
+                Message::Summary { text } => text,
+                _ => String::new(),
+            };
+            session.context().into_iter().map(text).collect()
+        };
+        assert_eq!(texts(&session), ["Both.", "third"]);
+        assert_eq!(session.pinned(), Some(third));
+
+        // The summary was made later, so the messages that it replaced are back.
+        session.entries.push(Entry::Rewind { entry: second });
+        session.entries.push(prompt("other"));
+        assert_eq!(texts(&session), ["first", "other"]);
+        assert_eq!(session.pinned(), None);
+        assert_eq!(session.last_model(), Some(("p/m", "low")));
+
+        session.entries.push(Entry::Rewind { entry: first });
+        assert!(texts(&session).is_empty());
+        assert_eq!(session.prompts().len(), 4);
+    }
 }

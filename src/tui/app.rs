@@ -39,7 +39,8 @@ use crate::{Open, Options, prompt, start};
 const FRAME: Duration = Duration::from_millis(16);
 const ANIMATION: Duration = Duration::from_millis(100);
 const NOTICE: Duration = Duration::from_secs(4);
-const QUIT: Duration = Duration::from_secs(2);
+/// How long the second press of a key counts.
+const TWICE: Duration = Duration::from_secs(2);
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const WHEEL_ROWS: isize = 3;
 const QUEUE_ROWS: usize = 3;
@@ -100,6 +101,12 @@ pub enum Request {
     Suspend,
 }
 
+#[derive(PartialEq)]
+enum Twice {
+    Quit,
+    Back,
+}
+
 pub struct App {
     pub shared: Arc<Shared>,
     pub agent: Arc<Agent>,
@@ -132,7 +139,8 @@ pub struct App {
 
     started: Instant,
     notice: Option<(Line<'static>, Instant)>,
-    quit_pressed: Option<Instant>,
+    /// A key that does something when it is pressed again.
+    pressed: Option<(Twice, Instant)>,
     terminal_focused: bool,
     dragging: Option<(u16, u16)>,
     drag_on_pin: bool,
@@ -296,7 +304,7 @@ impl App {
             shell_count: 0,
             started: Instant::now(),
             notice: None,
-            quit_pressed: None,
+            pressed: None,
             terminal_focused: true,
             dragging: None,
             drag_on_pin: false,
@@ -338,23 +346,30 @@ impl App {
 
     /// Resets everything that belongs to one session.
     fn show_session(&mut self) {
-        let (mut transcript, prompts, pinned) = {
-            let session = self.agent.session();
-            (Transcript::load(session.entries()), session.prompts(), session.pinned())
-        };
-        transcript.end_open_calls();
-        self.views = HashMap::from([(self.agent.id.clone(), View::new(transcript))]);
+        self.views.clear();
+        self.load_transcript();
         self.viewing = self.agent.id.clone();
         self.earlier.clear();
         self.hidden.clear();
         self.questions.clear();
         self.focus = Focus::Input;
-        self.set_pin(pinned);
 
         let draft = self.composer.input();
+        let prompts = self.agent.session().prompts();
         self.composer = Composer::new(prompts);
         self.composer.set(draft);
         self.enter_folder();
+    }
+
+    /// Shows the session as it is now. The views of subagents stay.
+    pub fn load_transcript(&mut self) {
+        let (mut transcript, pinned) = {
+            let session = self.agent.session();
+            (Transcript::load(&session), session.pinned())
+        };
+        transcript.end_open_calls();
+        self.views.insert(self.agent.id.clone(), View::new(transcript));
+        self.set_pin(pinned);
     }
 
     fn is_main(&self) -> bool {
@@ -400,7 +415,7 @@ impl App {
         let running = self.views.values().any(|view| view.run.is_some()) || !self.shells.is_empty() || self.is_connecting();
         if running || self.dragging.is_some() || self.composer.scanning() {
             ANIMATION
-        } else if self.notice.is_some() || self.quit_pressed.is_some() || self.dialog.is_some() {
+        } else if self.notice.is_some() || self.pressed.is_some() || self.dialog.is_some() {
             Duration::from_millis(500)
         } else {
             Duration::from_secs(3600)
@@ -410,7 +425,7 @@ impl App {
     fn tick(&mut self) {
         self.composer.tick();
         self.notice.take_if(|(_, shown)| shown.elapsed() > NOTICE);
-        self.quit_pressed.take_if(|pressed| pressed.elapsed() > QUIT);
+        self.pressed.take_if(|(_, pressed)| pressed.elapsed() > TWICE);
         if let Some((x, y)) = self.dragging {
             self.pane(None).drag(x, y);
         }
@@ -576,14 +591,12 @@ impl App {
 
     fn key(&mut self, key: KeyEvent) {
         let ctrl = |c| key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c);
-        if !ctrl('c') {
-            self.quit_pressed = None;
-        }
+        let pressed = self.pressed.take().map(|(twice, _)| twice);
         if ctrl('z') {
             return self.requests.push(Request::Suspend);
         }
         if ctrl('c') {
-            return self.cancel_key();
+            return self.cancel_key(pressed == Some(Twice::Quit));
         }
         if let Some(question) = self.question() {
             return match question.key(key) {
@@ -599,6 +612,15 @@ impl App {
             return;
         }
         self.focus = Focus::Input;
+        if key.code == KeyCode::Esc {
+            let is_used = self.escape() || !self.composer.is_empty() || self.prompts().is_empty();
+            match pressed {
+                _ if is_used => {}
+                Some(Twice::Back) => self.open_rewind().unwrap_or_else(|error| self.report(&error)),
+                _ => self.pressed = Some((Twice::Back, Instant::now())),
+            }
+            return;
+        }
         if self.shortcut(key) || (!self.composer.completing() && self.scroll_key(key)) {
             return;
         }
@@ -620,17 +642,20 @@ impl App {
     }
 
     /// Closes, clears or stops the nearest thing, and quits when pressed twice.
-    fn cancel_key(&mut self) {
+    fn cancel_key(&mut self, again: bool) {
         if let Some(question) = self.question() {
             if question.is_ready() {
                 self.answer(Answer::Reject);
             }
-        } else if self.dialog.take().is_some() || self.composer.clear() || self.interrupt() {
-            self.quit_pressed = None;
-        } else if self.quit_pressed.is_some_and(|pressed| pressed.elapsed() < QUIT) {
+            return;
+        }
+        if self.dialog.take().is_some() || self.composer.clear() || self.interrupt() {
+            return;
+        }
+        if again {
             self.exit = Some(0);
         } else {
-            self.quit_pressed = Some(Instant::now());
+            self.pressed = Some((Twice::Quit, Instant::now()));
         }
     }
 
@@ -652,20 +677,24 @@ impl App {
         !self.settled.is_cancelled() && !self.agent.queue().messages.is_empty()
     }
 
-    fn escape(&mut self) {
+    /// Closes or stops the nearest thing. Returns false when there was nothing.
+    fn escape(&mut self) -> bool {
         let is_main = self.is_main();
         if self.composer.close_popup() {
-            return;
+            return true;
         }
         let deselected = self.current().clear_selection();
         if (is_main && self.interrupt()) || deselected {
-            return;
+            return true;
         }
         if !self.current().is_following() {
             self.current().follow();
         } else if !is_main {
             self.view(&self.agent.id.clone());
+        } else {
+            return false;
         }
+        true
     }
 
     fn scroll_key(&mut self, key: KeyEvent) -> bool {
@@ -689,7 +718,6 @@ impl App {
         let ctrl = key.modifiers == KeyModifiers::CONTROL;
         let plain = key.modifiers.is_empty();
         match key.code {
-            KeyCode::Esc => self.escape(),
             KeyCode::BackTab => self.cycle_thinking(),
             KeyCode::Tab if plain && self.composer.is_empty() => return self.agent.toggle_delivery(),
             KeyCode::Up if alt => drop(self.restore_queue()),
@@ -1136,8 +1164,11 @@ impl App {
         let right = Line::from(right);
 
         let room = usize::from(area.width).saturating_sub(if right.width() + 20 < area.width.into() { right.width() + 3 } else { 0 });
-        let left = if self.quit_pressed.is_some() {
-            hints([("ctrl+c", "again to quit")])
+        let left = if let Some((twice, _)) = &self.pressed {
+            hints([match twice {
+                Twice::Quit => ("ctrl+c", "again to quit"),
+                Twice::Back => ("esc", "again to go back to an earlier message"),
+            }])
         } else if let Some((notice, _)) = &self.notice {
             notice.clone()
         } else {
@@ -1175,7 +1206,7 @@ impl App {
 }
 
 /// Puts messages back into the form that the input box edits.
-fn to_prompt(content: Vec<Part>) -> Prompt {
+pub fn to_prompt(content: Vec<Part>) -> Prompt {
     let mut prompt = Prompt { text: prompt_text(&content), images: Vec::new() };
     for part in content {
         if let Part::Image { mime, data } = part {

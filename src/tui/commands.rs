@@ -18,7 +18,7 @@ use crate::subagent::Subagent;
 use crate::text::{
     count_tokens, display_path, format_duration, format_interval, format_tokens, head_str, plain, plural, resolve, single_line,
 };
-use crate::tui::app::{App, Focus, PIN_WIDTH, Request, View};
+use crate::tui::app::{App, Focus, PIN_WIDTH, Request, View, to_prompt};
 use crate::tui::cell::{Cell, Icon};
 use crate::tui::complete::{Command, unquote};
 use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, title};
@@ -30,11 +30,13 @@ use crate::{prompt, start};
 const PAGER_ROWS: u16 = 24;
 /// Running tasks that are named before a session is left.
 const MAX_TASKS: usize = 8;
+/// The author of prompts in lists.
+const USER: &str = "You";
 /// The classifier entry that means the model of the session.
 const SESSION_MODEL: &str = "";
 
 /// Name, description and whether an argument is required.
-const COMMANDS: [(&str, &str, bool); 14] = [
+const COMMANDS: [(&str, &str, bool); 15] = [
     ("agents", "view subagents", false),
     ("bg", "view and stop background tasks", false),
     ("cd", "change the working directory", true),
@@ -48,6 +50,7 @@ const COMMANDS: [(&str, &str, bool); 14] = [
     ("pin", "keep a message in view", false),
     ("quit", "quit sai", false),
     ("resume", "continue another session", false),
+    ("rewind", "go back to an earlier message", false),
     ("thinking", "choose the thinking level", false),
 ];
 
@@ -64,6 +67,7 @@ pub enum Kind {
     Models,
     Permissions,
     Pins,
+    Rewind,
     Servers,
     Sessions { all: bool },
     Tasks,
@@ -117,6 +121,7 @@ impl App {
             "pin" => self.open_pins(),
             "quit" => return Some(self.leave(Next::Quit)),
             "resume" => return Some(self.check_idle().map(|()| self.open_sessions(false))),
+            "rewind" => return Some(self.open_rewind()),
             "thinking" if argument.is_empty() => {
                 let Some(Choice { model, level }) = self.agent.choice() else { return Some(Err(anyhow!("No model is selected."))) };
                 if model.config.thinking.levels().is_empty() {
@@ -320,7 +325,7 @@ impl App {
         self.requests.push(Request::Write(format!("\x1b]0;sai · {}\x07", folder.replace(char::is_control, " "))));
         self.composer.set_cwd(cwd);
 
-        let is_new = self.agent.session().prompts().is_empty();
+        let is_new = !self.agent.session().visible().iter().any(|(_, entry)| matches!(entry, Entry::Message { .. }));
         if is_new {
             let header = self.header();
             self.main().set_header(header);
@@ -346,6 +351,42 @@ impl App {
         lines
     }
 
+    // Going back.
+
+    /// What the user can go back to, newest first.
+    pub fn prompts(&self) -> Vec<Item> {
+        let session = self.agent.session();
+        let item = |(index, entry): (usize, &Entry)| {
+            let (author, text) = message_text(entry)?;
+            (author == USER).then(|| Item::new(index.to_string(), head_str(text.trim(), 300), ""))
+        };
+        session.visible().into_iter().rev().filter_map(item).collect()
+    }
+
+    pub fn open_rewind(&mut self) -> Result<()> {
+        self.check_idle()?;
+        self.open_list(Kind::Rewind, "Go back to a message", List::new(self.prompts(), "There are no messages yet.").filterable());
+        Ok(())
+    }
+
+    /// Continues before a message, which returns to the input box.
+    fn go_back(&mut self, index: usize) -> Result<()> {
+        self.check_idle()?;
+        if !self.shells.is_empty() {
+            bail!("A command is running. Press esc to interrupt it first.");
+        }
+        let content = match self.agent.session().entries().get(index) {
+            Some(Entry::Message { message: Message::User { content } }) => content.clone(),
+            _ => bail!("This message no longer exists."),
+        };
+        self.agent.rewind(index);
+        self.load_transcript();
+        self.enter_folder();
+        self.composer.prepend(to_prompt(content));
+        self.notify("Files stay as they are.");
+        Ok(())
+    }
+
     // Pinned message.
 
     fn open_pins(&mut self) {
@@ -362,14 +403,14 @@ impl App {
             let label = format!("{author}: {}", head_str(text.trim(), 300));
             Some(Item::new(index.to_string(), label, "").current(Some(index) == pinned))
         };
-        session.entries().iter().enumerate().rev().filter_map(item).collect()
+        session.visible().into_iter().rev().filter_map(item).collect()
     }
 
     /// Shows the message of a session entry in the pinned pane.
     pub fn set_pin(&mut self, index: Option<usize>) {
         self.pin = index.and_then(|index| {
             let (author, text) = message_text(self.agent.session().entries().get(index)?)?;
-            let cell = if author == "You" { Cell::Prompt(text) } else { Cell::answer(text) };
+            let cell = if author == USER { Cell::Prompt(text) } else { Cell::answer(text) };
             Some((index, Transcript::of_cell(cell)))
         });
     }
@@ -424,7 +465,7 @@ impl App {
     fn view_agent(&mut self, id: &str) -> Result<()> {
         if self.earlier.iter().any(|item| item.id == id) {
             let session = Session::read(&self.agent.session().folder().join(format!("{id}.jsonl")))?;
-            self.views.insert(id.into(), View::new(Transcript::load(session.entries())));
+            self.views.insert(id.into(), View::new(Transcript::load(&session)));
         }
         self.view(id);
         Ok(())
@@ -532,7 +573,8 @@ impl App {
         let keys = [
             ("enter", "send, or queue while the agent works"),
             ("shift+enter", "add a line, also ctrl+j"),
-            ("esc", "interrupt, or go back"),
+            ("esc", "interrupt, or close"),
+            ("esc esc", "go back to an earlier message"),
             ("ctrl+c", "clear the input, twice to quit"),
             ("tab", "switch queued messages between steering and follow-up"),
             (send.as_str(), "interrupt and send queued messages now"),
@@ -643,6 +685,7 @@ impl App {
                     self.pin(index);
                 }
             }
+            Kind::Rewind => self.go_back(item.id.parse()?)?,
             Kind::Servers => {
                 let lines = vec![Line::raw(plain(&item.detail))];
                 self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), task: None });
@@ -680,7 +723,7 @@ impl App {
                 Kind::Pins => list.set_items(self.pins()),
                 Kind::Servers => list.set_items(self.servers()),
                 Kind::Tasks => list.set_items(self.tasks()),
-                Kind::Classifier | Kind::Permissions | Kind::Sessions { .. } | Kind::Thinking => {}
+                Kind::Classifier | Kind::Permissions | Kind::Rewind | Kind::Sessions { .. } | Kind::Thinking => {}
             },
             Dialog::Text { pager, task: Some(task), .. } => {
                 // The details stay when the task is gone.
@@ -724,6 +767,7 @@ impl App {
                     Kind::Pins => keys.push(("p", "pin")),
                     Kind::Agents => keys.push(("enter", "view")),
                     Kind::Tasks | Kind::Servers => keys.push(("enter", "details")),
+                    Kind::Rewind => keys.push(("enter", "go back")),
                     Kind::Sessions { .. } => keys.push(("enter", "resume")),
                     _ => keys.push(("enter", "choose")),
                 }
@@ -795,7 +839,7 @@ fn edit(editor: &str, text: &str) -> Result<String> {
 /// Author and text of messages that can be pinned.
 fn message_text(entry: &Entry) -> Option<(&'static str, String)> {
     let (author, text) = match entry {
-        Entry::Message { message: Message::User { content } } => ("You", prompt_text(content)),
+        Entry::Message { message: Message::User { content } } => (USER, prompt_text(content)),
         Entry::Message { message: Message::Assistant(message) } => ("sai", message.text.trim().to_string()),
         _ => return None,
     };

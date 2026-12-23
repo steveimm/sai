@@ -9,7 +9,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::background::Update;
 use crate::message::{Assistant, Message, NO_RESULT, Part, Stop, SubagentResult, ToolResult, ToolStatus, text_of};
 use crate::prompt::shorten_skill;
-use crate::session::Entry;
+use crate::session::{Entry, Session};
 use crate::subagent::Status;
 use crate::text::{count_tokens, format_duration, single_line};
 use crate::tui::cell::{Cell, Icon, SHELL, Tool};
@@ -68,11 +68,12 @@ pub struct Transcript {
 }
 
 impl Transcript {
-    pub fn load(entries: &[Entry]) -> Self {
+    pub fn load(session: &Session) -> Self {
         let mut transcript = Self::default();
-        for (index, entry) in entries.iter().enumerate() {
+        for (index, entry) in session.visible() {
             transcript.add(index, entry);
         }
+        transcript.next = session.entries().len();
         transcript
     }
 
@@ -115,7 +116,8 @@ impl Transcript {
                 let duration = format_duration(Duration::from_millis(*duration_ms));
                 self.push(Cell::Timing(format!("{word} {duration} · {}", finished.format("%-I:%M %p"))));
             }
-            Entry::Session { .. } | Entry::Pin { .. } | Entry::Model { .. } | Entry::Cwd { .. } | Entry::Unknown => {}
+            Entry::Session { .. } | Entry::Pin { .. } | Entry::Model { .. } | Entry::Rewind { .. } | Entry::Cwd { .. } | Entry::Unknown => {
+            }
         }
     }
 

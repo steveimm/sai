@@ -87,6 +87,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 - A session is a folder with `session.jsonl`, `meta.json`, subagent transcripts and command logs.
 - `session.jsonl` only grows. Entries refer to each other by index, so a line is never removed and never half written.
+- Going back adds a `Rewind` entry. Code that needs the conversation uses `Session::visible`, which leaves out what was dropped.
 - New fields need `#[serde(default)]`, so that old sessions still open. Unknown entry types are kept as `Unknown`.
 
 ### Interface
@@ -166,5 +167,6 @@ These were considered and decided. Ask before you change one.
 - A rejected call stops the run, because the user usually wants to say something. In print mode it does not.
 - Subagents cannot start subagents, and up to four run at once.
 - The default permission mode is yolo, as in pi. A damaged `state.json` leads to manual mode.
+- `/rewind` does not restore files. Git does that, and a wrong restore loses work.
 - `/cd` keeps the session and its files where they are and records the new folder.
 - One lock for all file changes instead of the lock per file of pi. Only subagents change files at the same time, and a change is quick.
