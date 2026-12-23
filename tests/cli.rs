@@ -355,7 +355,7 @@ fn the_nearest_skill_with_a_name_is_used() {
     }
     sandbox.write("input", "And Bob.");
     let input = std::fs::File::open(sandbox.path("input")).unwrap();
-    sandbox.command(&["-p", "/both Greet Ann."]).current_dir(sandbox.path("work/src")).stdin(input).output().unwrap();
+    sandbox.command(&["-p", "/skill:both Greet Ann."]).current_dir(sandbox.path("work/src")).stdin(input).output().unwrap();
 
     let requests = sandbox.requests();
     let system = messages(&requests[0])[0]["content"].as_str().unwrap();
@@ -366,15 +366,15 @@ fn the_nearest_skill_with_a_name_is_used() {
     assert!(prompt.starts_with("Follow this skill.") && prompt.contains("work/.agents/skills/both"), "{prompt}");
     assert!(prompt.ends_with("Text\n</skill>\n\nGreet Ann.\n\nAnd Bob."), "{prompt}");
 
-    sandbox.answer(&["-p", " /both stays text"]);
-    assert_eq!(last(&sandbox.requests()[1]), "/both stays text");
+    sandbox.answer(&["-p", " /skill:both stays text"]);
+    assert_eq!(last(&sandbox.requests()[1]), "/skill:both stays text");
 
     // It comes with sai, until the user has one with this name.
-    sandbox.answer(&["-p", "/coding Sort it."]);
+    sandbox.answer(&["-p", "/skill:coding Sort it."]);
     assert!(last(&sandbox.requests()[2]).contains("# Algorithm Design"));
     std::fs::create_dir_all(sandbox.path("home/skills/coding")).unwrap();
     sandbox.write("home/skills/coding/SKILL.md", "---\ndescription: Mine\n---\nTabs only.");
-    sandbox.answer(&["-p", "/coding Sort it."]);
+    sandbox.answer(&["-p", "/skill:coding Sort it."]);
     assert!(last(&sandbox.requests()[3]).contains("Tabs only."));
 }
 
