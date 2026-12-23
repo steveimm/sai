@@ -434,3 +434,24 @@ fn searches_skip_ignored_files_and_pipes() {
     let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
     assert_eq!(results, [".gitignore\na.js\npipe", "a.js:1:word", "modules/b.js"]);
 }
+
+#[test]
+fn going_back_repeats_the_earlier_request() {
+    let sandbox = Sandbox::new("rewind", |_, _| text("Yes."));
+    for args in [&["-p", "first"][..], &["-c", "-p", "second"], &["-c", "-p", "third"]] {
+        sandbox.answer(args);
+    }
+
+    // Writes the entry that /rewind writes, for the second prompt.
+    let folder = std::fs::read_dir(sandbox.path("home/sessions")).unwrap().next().unwrap().unwrap().path();
+    let mut session = std::fs::read_to_string(folder.join("session.jsonl")).unwrap();
+    let second = session.lines().position(|line| line.contains("second")).unwrap();
+    session.push_str(&format!("{{\"type\":\"rewind\",\"entry\":{second}}}\n"));
+    std::fs::write(folder.join("session.jsonl"), session).unwrap();
+    sandbox.answer(&["-c", "-p", "other"]);
+
+    let requests = sandbox.requests();
+    let (earlier, other) = (messages(&requests[1]), messages(&requests[3]));
+    assert_eq!(other[..other.len() - 1], earlier[..earlier.len() - 1]);
+    assert_eq!(last(&requests[3]), "other");
+}

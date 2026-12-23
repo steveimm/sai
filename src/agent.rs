@@ -267,6 +267,37 @@ impl Agent {
         configured.min(self.window.load(Ordering::Relaxed))
     }
 
+    /// Continues before an earlier entry. Tells the model what is no longer as it was at that point.
+    pub fn rewind(&self, start: usize) {
+        let (changed, folder) = {
+            let session = self.session();
+            let is_work = |entry: &Entry| matches!(entry, Entry::Message { message: Message::Tool(_) | Message::Shell { .. } });
+            let changed = session.entries()[start..].iter().any(is_work);
+            let folder = session.entries()[..start].iter().rev().find_map(|entry| match entry {
+                Entry::Session { cwd, .. } | Entry::Cwd { cwd } => Some(cwd.clone()),
+                _ => None,
+            });
+            (changed, folder.filter(|folder| *folder != session.cwd))
+        };
+        self.push(Entry::Rewind { entry: start });
+
+        if let Some(folder) = folder {
+            self.push(Entry::Message { message: Message::folder_changed(&folder, &self.cwd()) });
+        }
+        let mut notes = Vec::new();
+        if changed {
+            notes.push("The user went back to this point. Files that were changed later stay as they are, so read them again.".to_string());
+        }
+        let tasks = self.task_labels();
+        if !tasks.is_empty() {
+            notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
+        }
+        if !notes.is_empty() {
+            self.push(Entry::Message { message: Message::Note { text: notes.join("\n") } });
+        }
+        self.update_context();
+    }
+
     /// Stores an entry and shows it.
     pub fn push(&self, entry: Entry) -> usize {
         let index = {
@@ -717,7 +748,8 @@ impl Agent {
     /// Recounts how much of the window is in use.
     pub fn update_context(&self) -> u64 {
         let session = self.session();
-        let compacted = session.entries().iter().rposition(|entry| matches!(entry, Entry::Compaction { .. })).unwrap_or(0);
+        let compacted =
+            session.visible().iter().rfind(|(_, entry)| matches!(entry, Entry::Compaction { .. })).map_or(0, |(index, _)| *index);
         let context = session.context();
         drop(session);
 
@@ -749,26 +781,23 @@ impl Agent {
     /// Without this check, a window that is too small for the prompt would be compacted before every request.
     fn answered_since_compaction(&self) -> bool {
         let session = self.session();
-        let newest = session
-            .entries()
-            .iter()
-            .rev()
-            .find(|entry| matches!(entry, Entry::Compaction { .. } | Entry::Message { message: Message::Assistant(_) }));
-        !matches!(newest, Some(Entry::Compaction { .. }))
+        let is_either = |entry: &Entry| matches!(entry, Entry::Compaction { .. } | Entry::Message { message: Message::Assistant(_) });
+        let newest = session.visible().into_iter().rfind(|(_, entry)| is_either(entry));
+        !matches!(newest, Some((_, Entry::Compaction { .. })))
     }
 
     /// The last text of the model, for /copy and for subagents that did not finish.
     pub fn last_answer(&self) -> Option<String> {
-        self.session().entries().iter().rev().filter_map(response_text).find(|text| !text.is_empty()).map(String::from)
+        self.session().visible().into_iter().rev().filter_map(response_text).find(|text| !text.is_empty()).map(String::from)
     }
 
     /// The text of the last response. None when that response has only reasoning or calls.
     pub fn final_answer(&self) -> Option<String> {
-        self.session().entries().iter().rev().find_map(response_text).filter(|text| !text.is_empty()).map(String::from)
+        self.session().visible().into_iter().rev().find_map(response_text).filter(|text| !text.is_empty()).map(String::from)
     }
 }
 
-fn response_text(entry: &Entry) -> Option<&str> {
+fn response_text((_, entry): (usize, &Entry)) -> Option<&str> {
     match entry {
         Entry::Message { message: Message::Assistant(message) } => Some(message.text.trim()),
         _ => None,

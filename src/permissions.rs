@@ -216,8 +216,9 @@ fn transcript(agent: &Agent, call: &ToolCall) -> Vec<Value> {
 
 fn entries_of(agent: &Agent, source: &str, next: &ToolCall) -> Vec<Value> {
     let session = agent.session();
+    let visible = session.visible();
     let outcome = |id: &str| {
-        session.entries().iter().rev().find_map(|entry| match entry {
+        visible.iter().rev().find_map(|(_, entry)| match entry {
             Entry::Message { message: Message::Tool(result) } if result.call_id == id => Some(result.status),
             _ => None,
         })
@@ -226,7 +227,7 @@ fn entries_of(agent: &Agent, source: &str, next: &ToolCall) -> Vec<Value> {
     // Newest first, so that the oldest entries are dropped when a budget runs out.
     let (mut user_budget, mut action_budget) = (MAX_USER_TOTAL, MAX_ACTIONS_TOTAL);
     let mut entries = Vec::new();
-    for entry in session.entries().iter().rev() {
+    for (_, entry) in visible.iter().rev() {
         match entry {
             Entry::Message { message: Message::User { content } } => {
                 let text = middle_cut(&text_of(content), MAX_USER_MESSAGE.min(user_budget));

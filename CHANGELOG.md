@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Background commands, watchers and reminders, and `alt+b` to move a running command to the background.
 - Permission modes yolo, manual and auto, where auto asks a classifier model first.
 - Automatic compaction with an optional custom prompt, and `/compact` with a focus.
+- `/rewind` and `esc` twice to go back to an earlier message. Files stay as they are.
 - Sessions that can be continued with `sai -c` and `sai --resume`, and `/cd` to continue in another folder.
 - Message queue with steering, follow-up and force send.
 - Skills and `AGENTS.md` files.
