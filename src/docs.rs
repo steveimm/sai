@@ -28,10 +28,6 @@ fn folder() -> PathBuf {
 
 /// Puts the documentation where the agent can read it. Files of this version are left alone.
 pub fn install() -> Result<()> {
-    // Version 1.1.0 had its skill here.
-    let old = folder().join("skills");
-    let _ =
-        fs::remove_file(old.join("coding/SKILL.md")).and_then(|()| fs::remove_dir(old.join("coding"))).and_then(|()| fs::remove_dir(old));
     write(&folder())
 }
 

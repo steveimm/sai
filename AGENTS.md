@@ -117,6 +117,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - What is said first after a `Branch` comes after messages that tell the model what has changed, see `Agent::changes`. So going back and forth in `/tree` adds none.
   Results of background tasks that arrived in another branch are repeated only for a branch that knows the task.
 - `Rewind` is how 1.0.0 went back. It is still read and never written.
+- For now, a new version does not have to read the files of an old one, because the owner deletes `~/.sai`. Do not write code that converts or removes old files.
 - New fields need `#[serde(default)]`, so that old sessions still open. Unknown entry types are kept as `Unknown`.
 
 ### Interface
