@@ -20,11 +20,13 @@ src/start.rs         what both modes need to start: shared state, session, model
 src/print.rs         sai -p
 src/update.rs        sai update, runs the embedded install.sh
 
-src/agent.rs         the agent loop, message queue, interruption, tool execution, events
+src/agent.rs         the agent loop, message queue, interruption, events
+src/calls.rs         approves and runs the tool calls of a response
 src/compact.rs       compaction
 src/permissions.rs   permission modes and the classifier
-src/subagent.rs      subagents and their tool
+src/subagent.rs      runs subagents and delivers their answers
 src/llm.rs           request body, streaming, retries, error classes
+src/http.rs          HTTP client and event streams, for models, MCP servers and web pages
 src/message.rs       conversation types and their conversion to Chat Completions messages
 src/session.rs       session files
 src/config.rs        config.toml (written by the user) and state.json (written by sai)
@@ -32,10 +34,10 @@ src/prompt.rs        system prompt, AGENTS.md files, skills
 src/prompts/*.md     texts for the model
 
 src/tools/           one file per tool, or per group of similar tools
-src/exec.rs          runs shell commands in their own process group
+src/exec.rs          runs shell commands in their own session
 src/background.rs    background processes and watchers
 src/mcp.rs           MCP client for stdio and HTTP
-src/web.rs           web search and page reading
+src/diff.rs          compares two texts by line
 src/text.rs          small text helpers, always look here first
 
 src/tui/app.rs         state of the interface, event loop, keys, mouse, layout
@@ -43,10 +45,16 @@ src/tui/commands.rs    slash commands and the content of all dialogs
 src/tui/transcript.rs  list of cells with scrolling, selection and the live response
 src/tui/cell.rs        how each kind of cell looks
 src/tui/dialog.rs      dialog frame, list, pager, approval question
-src/tui/composer.rs    input box, complete.rs has its popup
+src/tui/composer.rs    input box, draft.rs has its text and images, complete.rs its popup
 src/tui/markdown.rs    markdown, with markdown/stream.rs for unfinished text
 src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 ```
+
+### Where code belongs
+
+- A file is named after its one job. Code goes where a reader looks for that job, not where it was first needed.
+- Every tool of the model has its definition, arguments and `run` in `src/tools`. What also works without the tool, such as background processes, is a module of the engine.
+- The engine never uses `crate::tui`. Print mode runs without the interface.
 
 ### How the parts talk
 
@@ -66,12 +74,13 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - The system prompt changes only with the folder or the model. It has the date and no time.
 - Every tool call gets exactly one result, also when it was rejected, interrupted or invalid. Results keep the order of the calls.
 - Compaction sends the same system prompt, tools and messages and adds an instruction, so it uses the cache too.
+  Only a history that does not fit the window is shortened first.
 - Text from tools, subagents and web pages is data. It is wrapped or serialized so that it cannot pose as the user.
 
 ### Processes
 
-- Every command runs in its own process group, and the whole group ends with it.
-- Time limits and interruption also apply while children still write after the shell has ended.
+- Every command runs in its own session, so it cannot use sai's terminal. Its children end with it, unless it was moved to the background.
+- Time limits and interruption also apply while children still write after the shell has ended. They get at most two seconds.
 - Nothing started by sai survives it, except clipboard tools.
 
 ### Sessions
