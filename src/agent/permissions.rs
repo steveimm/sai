@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Approval, Event, Role};
 use crate::config::{Mode, Model};
-use crate::llm::message::{Message, ToolCall, text_of};
+use crate::llm::message::{Message, ToolCall, ToolStatus, text_of};
 use crate::llm::{Failure, Request};
 use crate::session::Entry;
 use crate::text::{head_str, home, middle_cut, single_line, tokens};
@@ -33,6 +33,7 @@ pub enum Decision {
     },
     /// Nobody could be asked. The run continues.
     Blocked {
+        status: ToolStatus,
         note: String,
         message: String,
     },
@@ -44,6 +45,8 @@ pub enum Check {
     Approved(Option<&'static str>),
     /// The user has to decide. Holds a label for the tool row and a sentence for the dialog.
     Ask(&'static str, Option<String>),
+    /// The same after the classifier has judged the call, with its reason.
+    Flagged(String),
     Cancelled,
 }
 
@@ -65,13 +68,17 @@ pub async fn decide(
     check: Check,
     cancel: &CancellationToken,
 ) -> Decision {
-    let (label, reason) = match check {
+    // The classifier keeps the agent from reaching the goal of a rejected call in another way.
+    // So a call that nobody has judged does not count as one.
+    let (label, reason, status) = match check {
         Check::Approved(note) => return Decision::Approved(note.map(String::from)),
         Check::Cancelled => return Decision::Cancelled,
-        Check::Ask(label, reason) => (label, reason),
+        Check::Ask(label, reason) => (label, reason, ToolStatus::NotRun),
+        Check::Flagged(reason) => ("flagged by classifier, ", Some(reason), ToolStatus::Rejected),
     };
     if !agent.shared.interactive {
         return Decision::Blocked {
+            status,
             note: format!("{label}rejected, no user to approve"),
             message: "Not run: this call needs approval and no one is available to give it.".into(),
         };
@@ -148,7 +155,7 @@ async fn classify(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, V
         Some(false) => {
             let reason = short_reason(verdict.as_ref().and_then(|verdict| verdict["reason"].as_str()).unwrap_or_default());
             let reason = if reason.is_empty() { "it may be unsafe.".into() } else { reason };
-            Check::Ask("flagged by classifier, ", Some(format!("Auto mode flagged this call: {reason}")))
+            Check::Flagged(format!("Auto mode flagged this call: {reason}"))
         }
         None => unclear("the reply had no verdict.".into()),
     }

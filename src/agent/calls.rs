@@ -110,7 +110,7 @@ impl Agent {
                     rejected = true;
                     Plan::Refuse(ToolStatus::Rejected, message, Some(note))
                 }
-                Decision::Blocked { note, message } => Plan::Refuse(ToolStatus::Rejected, message, Some(note)),
+                Decision::Blocked { status, note, message } => Plan::Refuse(status, message, Some(note)),
                 Decision::Cancelled => Plan::Refuse(ToolStatus::NotRun, NOT_RUN.into(), None),
             };
         }
