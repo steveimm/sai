@@ -1,12 +1,12 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::mcp::MCP_SERVER;
-use crate::sandbox::{Sandbox, text};
+use crate::sandbox::{Sandbox, end_when, text};
 
 /// Talks like Claude Code and writes down what it gets.
 const CLAUDE: &str = r#"#!/bin/sh
@@ -94,16 +94,6 @@ fn command(sandbox: &Sandbox, args: &[&str]) -> Command {
     let mut command = sandbox.command(args);
     command.env("PATH", format!("{}:{}", sandbox.path("bin").display(), std::env::var("PATH").unwrap()));
     command
-}
-
-/// Runs a prompt and ends sai as soon as something has happened.
-fn end_when(sandbox: &Sandbox, prompt: &str, has_happened: impl Fn() -> bool) {
-    let mut child = command(sandbox, &["-p", prompt]).stderr(Stdio::null()).spawn().unwrap();
-    while !has_happened() {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
-    child.wait().unwrap();
 }
 
 #[test]
@@ -255,7 +245,7 @@ fn the_cost_of_a_call_is_counted_when_its_session_ends_with_compaction() {
 #[test]
 fn the_cost_of_a_call_is_counted_when_sai_ends_during_it() {
     let sandbox = sandbox("claude-quit");
-    end_when(&sandbox, "Take your time", || sandbox.path("work/started").exists());
+    end_when(command(&sandbox, &["-p", "Take your time"]), || sandbox.path("work/started").exists());
     assert_eq!(sandbox.costs(), [0.0, 1.0]);
 
     // The next process of the session starts with this cost, which counts only once.
@@ -268,7 +258,7 @@ fn claude_code_is_not_killed_while_it_starts() {
     let sandbox = sandbox("claude-start");
     sandbox.write("home/slow", "");
     let log = sandbox.path("home/claude-0.log");
-    end_when(&sandbox, "Hello", || std::fs::read_to_string(&log).is_ok_and(|log| log.contains("initialize")));
+    end_when(command(&sandbox, &["-p", "Hello"]), || std::fs::read_to_string(&log).is_ok_and(|log| log.contains("initialize")));
     let has_ended = (0..300).any(|_| {
         std::thread::sleep(Duration::from_millis(10));
         sandbox.path("home/ended").exists()
