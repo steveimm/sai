@@ -54,6 +54,9 @@ pub fn open_session(open: &Open, cwd: &Path) -> Result<Session> {
     }
 }
 
+/// What the model hears after a crash, when nothing could record which tasks were lost.
+const CRASHED: &str = "sai ended unexpectedly. Background tasks and subagents without a result until here ended with it.";
+
 /// Opens a saved session. It continues in `cwd` when its own folder no longer exists.
 pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {
     let mut session = Session::open(path)?;
@@ -61,6 +64,10 @@ pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {
         let message = Message::folder_changed(&session.cwd, cwd);
         session.set_cwd(cwd)?;
         session.push(Entry::Message { message })?;
+    }
+    if session.may_have_tasks() {
+        session.push(Entry::Message { message: Message::Note { text: CRASHED.into() } })?;
+        session.push(Entry::Closed)?;
     }
     Ok(session)
 }

@@ -594,6 +594,34 @@ fn commands_of_one_response_run_together() {
     assert_eq!(results, ["a", "b"]);
 }
 
+#[test]
+fn only_after_a_crash_the_model_hears_that_tasks_were_lost() {
+    let sandbox = Sandbox::new("crash", |_, request| match last(request) {
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Look" }))]),
+        "Look" => calls(&[("bash", json!({ "command": "touch looking; [ -e fast ] || exec sleep 5" }))]),
+        content if content.starts_with("Results of subagents") => text("Reported."),
+        _ => text("Yes."),
+    });
+    let is_told = |request: &Value| messages(request).iter().any(|message| message.to_string().contains("sai ended unexpectedly"));
+    let mut child = sandbox.command(&["-p", "Go"]).stdout(Stdio::null()).spawn().unwrap();
+    while !sandbox.path("work/looking").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    for _ in 0..2 {
+        sandbox.answer(&["-c", "-p", "Hello?"]);
+    }
+    let requests = sandbox.requests();
+    assert!(is_told(&requests[requests.len() - 2]));
+    assert_eq!(last(requests.last().unwrap()), "Hello?");
+
+    sandbox.write("work/fast", "");
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Reported.");
+    sandbox.answer(&["-c", "-p", "Hello?"]);
+    assert!(!is_told(sandbox.requests().last().unwrap()));
+}
+
 /// In a container, sai or a program that never collects can be the parent of ended processes.
 #[test]
 #[cfg(target_os = "linux")]
