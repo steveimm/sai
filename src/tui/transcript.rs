@@ -1,3 +1,4 @@
+use std::mem::discriminant;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,26 @@ struct Selection {
     head: Point,
 }
 
+/// The last press of the mouse button.
+#[derive(Debug, Clone, Copy)]
+struct Click {
+    time: Instant,
+    /// Where the pointer was on screen.
+    place: (u16, u16),
+    point: Point,
+    /// 2 for a double click and 3 for a triple click.
+    count: u8,
+    /// Set when it showed or hid details.
+    before: Option<Before>,
+}
+
+/// What was there before a click on details. The second click of a double click brings it back.
+#[derive(Debug, Clone, Copy)]
+struct Before {
+    top: Option<Position>,
+    open: Option<bool>,
+}
+
 /// How a finished call or thought is shown once something else follows it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 enum Fold {
@@ -62,7 +83,7 @@ struct Block {
     /// Set when the user clicked this block. Otherwise ctrl+o decides for all.
     expanded: Option<bool>,
     fold: Fold,
-    /// Set when the user clicked the line of the group that starts here.
+    /// Whether the group of this block stays open. Set when the user clicked this block or the line of the group.
     open: Option<bool>,
     /// Rows for a width and expansion.
     layout: Option<(usize, bool, Vec<Row>)>,
@@ -115,8 +136,10 @@ pub struct Transcript {
     bar: ScrollBar,
     /// The transcript row at each screen row of the last frame.
     visible: Vec<Position>,
+    /// Whether the prompt that stays in view covers the first of these rows.
+    is_covered: bool,
     selection: Option<Selection>,
-    click: Option<(Instant, Point, u8)>,
+    click: Option<Click>,
 }
 
 impl Transcript {
@@ -263,11 +286,9 @@ impl Transcript {
         self.blocks.insert(at, Block::new(cell, true));
     }
 
-    /// Removes the unfinished response, for example before a retry. Returns where it started.
-    pub fn discard_live(&mut self) -> usize {
-        let start = self.blocks.iter().position(|block| block.live);
+    /// Removes the unfinished response, for example before a retry.
+    pub fn discard_live(&mut self) {
         self.blocks.retain(|block| !block.live);
-        start.unwrap_or(self.blocks.len())
     }
 
     pub fn is_thinking(&self) -> bool {
@@ -294,8 +315,17 @@ impl Transcript {
         if message.is_empty() && message.stop == Stop::End {
             cells.push(Cell::Problem { text: "The model returned an empty response.".into(), severe: false });
         }
-        let at = self.discard_live();
-        let blocks = cells.into_iter().map(|cell| Block::new(cell, false));
+
+        let at = self.blocks.iter().position(|block| block.live).unwrap_or(self.blocks.len());
+        let mut live: Vec<Block> = self.blocks.extract_if(.., |block| block.live).collect();
+        // Several thoughts become one, which is open when one of them was.
+        live.sort_by_key(|block| !(matches!(block.cell, Cell::Thinking { .. }) && block.expanded.unwrap_or(self.expanded)));
+
+        // Each cell takes the place of the live one that it finishes, with what the user opened or closed there.
+        let blocks = cells.into_iter().map(|cell| match live.iter().position(|block| discriminant(&block.cell) == discriminant(&cell)) {
+            Some(index) => Block { cell, live: false, layout: None, ..live.remove(index) },
+            None => Block::new(cell, false),
+        });
         self.blocks.splice(at..at, blocks);
     }
 
@@ -387,7 +417,8 @@ impl Transcript {
             let count = rest.iter().take_while(|block| block.cell.is_step()).count();
             let is_done = count < rest.len() && rest[..count].iter().all(|block| !block.cell.is_unfinished());
             let is_group = is_done && rest[..count].iter().any(|block| matches!(block.cell, Cell::Tool(_)));
-            let open = rest[0].open.unwrap_or(self.expanded);
+            // What the user opened stays in view, and a group that the user closed stays closed when more joins it.
+            let open = rest[..count].iter().filter_map(|block| block.open).max().unwrap_or(self.expanded);
 
             for (offset, block) in self.blocks[start..start + count].iter_mut().enumerate() {
                 let fold = match offset {
@@ -417,7 +448,12 @@ impl Transcript {
                 parts.push(vec![cell::recap(self.blocks[index..].iter().take(count).map(|block| &block.cell), width)]);
             }
             if !matches!(block.fold, Fold::Hidden | Fold::Start { open: false, .. }) {
-                parts.push(self.blocks[index].cell.rows(width, expanded));
+                let mut rows = self.blocks[index].cell.rows(width, expanded);
+                // Open details are closed from everywhere in them.
+                if expanded && rows.first().is_some_and(|row| row.toggles) {
+                    rows.iter_mut().for_each(|row| row.toggles = true);
+                }
+                parts.push(rows);
             }
 
             let mut rows = Vec::new();
@@ -570,8 +606,9 @@ impl Transcript {
         self.resize(text);
         // The time in these cells changes. Once per frame is enough, because their output can be long.
         self.blocks.iter_mut().filter(|block| block.cell.is_running()).for_each(|block| block.layout = None);
-        // What the user reads or selects stays as it is.
-        if self.top.is_none() && self.selection.is_none() {
+        // What the user reads or selects stays as it is, and so does what a second click may take back.
+        let is_clicking = self.click.is_some_and(|click| click.before.is_some() && click.time.elapsed() < DOUBLE_CLICK);
+        if self.top.is_none() && self.selection.is_none() && !is_clicking {
             self.fold();
         }
         if let Some(top) = self.top {
@@ -602,7 +639,7 @@ impl Transcript {
             self.visible.push(at);
             at.row += 1;
         }
-        self.draw_sticky_prompt(buffer, area);
+        self.is_covered = self.draw_sticky_prompt(buffer, area);
         self.draw_bar(buffer, column);
     }
 
@@ -622,16 +659,16 @@ impl Transcript {
         self.bar.draw(buffer, column, above + first.row, above + rest);
     }
 
-    /// Shows the prompt that the text at the top belongs to, when it is scrolled out of view.
-    fn draw_sticky_prompt(&mut self, buffer: &mut Buffer, area: Rect) {
-        let Some(top) = self.visible.first().map(|at| at.block) else { return };
+    /// Shows the prompt that the text at the top belongs to, when it is scrolled out of view. Returns whether it is.
+    fn draw_sticky_prompt(&self, buffer: &mut Buffer, area: Rect) -> bool {
+        let Some(top) = self.visible.first().map(|at| at.block) else { return false };
         let prompt = self.blocks[..=top].iter().enumerate().rev().find_map(|(index, block)| match &block.cell {
             Cell::Prompt(text) => Some((index, text)),
             _ => None,
         });
-        let Some((index, text)) = prompt else { return };
+        let Some((index, text)) = prompt else { return false };
         if index == top || area.height < 5 {
-            return;
+            return false;
         }
         let line = Line::from(vec![Span::styled("› ", bold().patch(dim())), Span::raw(single_line(text))]);
         let row = Rect { height: 1, ..area };
@@ -640,6 +677,7 @@ impl Transcript {
             buffer.set_style(row, Style::new().bg(tint));
         }
         buffer.set_line(area.x, area.y, &row::truncate(&line, area.width.saturating_sub(1).into()), area.width);
+        true
     }
 
     // Mouse.
@@ -663,12 +701,21 @@ impl Transcript {
         if self.bar.press(x, y) {
             return self.drag(x, y);
         }
-        let Some(point) = self.point(x, y) else { return };
-        let count = match self.click {
-            Some((time, last, count)) if last == point && time.elapsed() < DOUBLE_CLICK => count % 3 + 1,
-            _ => 1,
+        let last = self.click.take().filter(|last| last.place == (x, y) && last.time.elapsed() < DOUBLE_CLICK);
+        let count = last.map_or(1, |last| last.count % 3 + 1);
+        let point = match last {
+            Some(Click { point, before: Some(before), .. }) if point.at.block < self.blocks.len() => {
+                self.toggle(point.at);
+                self.blocks[point.at.block].open = before.open;
+                self.top = before.top;
+                // The rows on screen are those that the first click led to.
+                self.visible.clear();
+                Some(point)
+            }
+            _ => self.point(x, y),
         };
-        self.click = Some((Instant::now(), point, count));
+        let Some(point) = point else { return };
+        self.click = Some(Click { time: Instant::now(), place: (x, y), point, count, before: None });
         self.selection = match count {
             2 => self.word_at(point),
             3 => self.line_at(point),
@@ -684,15 +731,15 @@ impl Transcript {
             return;
         }
         // The transcript can start at the top of the window, where the pointer cannot go above it.
-        let began_below = self.click.is_some_and(|(_, anchor, _)| self.visible.first().is_some_and(|first| anchor.at > *first));
+        let began_below = self.click.is_some_and(|click| self.visible.first().is_some_and(|first| click.point.at > *first));
         if y < self.area.y || (y == self.area.y && began_below) {
             self.scroll(-1);
         } else if y >= self.area.bottom() {
             self.scroll(1);
         }
-        let (Some(head), Some((_, anchor, count))) = (self.point(x, y), self.click) else { return };
-        // A selected word or line stays while the pointer does not move.
-        if head != anchor || (count == 1 && self.selection.is_some()) {
+        let (Some(head), Some(Click { place, point: anchor, count, .. })) = (self.point(x, y), self.click) else { return };
+        // While the pointer stays, a selected word or line does too, also when new text moves the rows.
+        if place != (x, y) || (count == 1 && self.selection.is_some()) {
             // The character under the pointer is part of the selection in both directions.
             let after = |point: Point| Point { column: point.column.saturating_add(1), ..point };
             let (anchor, head) = if head < anchor { (after(anchor), head) } else { (anchor, after(head)) };
@@ -700,7 +747,7 @@ impl Transcript {
         }
     }
 
-    /// Ends a click or drag and returns the selected text. Only some rows toggle details, so text can be double-clicked.
+    /// Ends a click or drag and returns the selected text.
     pub fn release(&mut self) -> Option<String> {
         if self.bar.release() {
             return None;
@@ -708,19 +755,47 @@ impl Transcript {
         if self.selection.is_some() {
             return self.selected_text().filter(|text| !text.is_empty());
         }
-        let (_, point, _) = self.click?;
-        self.row(point.at).filter(|row| row.toggles)?;
-        let block = &mut self.blocks[point.at.block];
-        match block.fold {
-            Fold::Start { open, .. } if point.at.row == usize::from(point.at.block > 0) => {
-                block.open = Some(!open);
+        let Click { place, point: Point { at, .. }, count, .. } = self.click?;
+        let is_on_prompt = self.is_covered && place.1 == self.area.y;
+        // The second click of a double click only takes back what the first one did.
+        if count > 1 || is_on_prompt || !self.row(at)?.toggles {
+            return None;
+        }
+        let before = Before { top: self.top, open: self.blocks[at.block].open };
+        self.click.as_mut()?.before = Some(before);
+        self.toggle(at);
+
+        // The clicked cell stays in place, but the title of a long one that closes can be above the screen.
+        let mut top = *self.visible.first()?;
+        let title = Position { row: self.title_row(at.block), ..at };
+        let covered = usize::from(self.is_covered);
+        let is_closed = !self.blocks[at.block].expanded.unwrap_or(self.expanded);
+        if is_closed && self.visible.get(covered).is_some_and(|first| title < *first) {
+            top = Position { row: title.row.saturating_sub(covered), ..title };
+        }
+        self.scroll_to(top);
+        None
+    }
+
+    /// The row of a block where its cell starts, below the line of a group.
+    fn title_row(&self, block: usize) -> usize {
+        let line = if matches!(self.blocks[block].fold, Fold::Start { .. }) { 2 } else { 0 };
+        line + usize::from(block > 0)
+    }
+
+    /// Shows or hides the calls of a group from its line, or else the details of a cell.
+    fn toggle(&mut self, at: Position) {
+        match self.blocks[at.block].fold {
+            Fold::Start { count, open } if at.row < self.title_row(at.block) => {
+                self.blocks[at.block..].iter_mut().take(count).for_each(|block| block.open = Some(!open));
                 self.fold();
             }
-            _ => block.expanded = Some(!block.expanded.unwrap_or(self.expanded)),
+            _ => {
+                let block = &mut self.blocks[at.block];
+                block.expanded = Some(!block.expanded.unwrap_or(self.expanded));
+                block.open = Some(true);
+            }
         }
-        // The clicked cell stays in place.
-        self.top = self.visible.first().copied();
-        None
     }
 
     pub fn clear_selection(&mut self) -> bool {
@@ -831,7 +906,10 @@ fn subagent_cell(result: &SubagentResult) -> Cell {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::llm::message::{Reasoning, ToolCall};
 
     fn draw(transcript: &mut Transcript, height: u16) -> Vec<String> {
         let area = Rect::new(0, 0, 40, height);
@@ -1059,5 +1137,176 @@ mod tests {
         transcript.push(Cell::answer("Bye."));
         let shown = draw(&mut transcript, 20);
         assert!(shown.contains(&"✓ edit a".to_string()) && shown.contains(&"✗ bash rm a".to_string()));
+    }
+
+    fn bash(transcript: &mut Transcript, id: &str, lines: usize) {
+        transcript.push(Cell::Tool(Box::new(Tool::new(id, "bash", &Tool::shell_arguments(&format!("seq {lines}")), Path::new("")))));
+        let output = (1..=lines).map(|line| format!("{id}-{line}\n")).collect::<String>();
+        transcript.finish_tool(ToolResult { content: vec![Part::text(output)], ..finished(id, "bash", ToolStatus::Completed) });
+    }
+
+    /// A click that no other one follows.
+    fn click(transcript: &mut Transcript, shown: &[String], text: &str) {
+        let y = shown.iter().position(|row| row.contains(text)).unwrap_or_else(|| panic!("{text} is not in {shown:#?}"));
+        transcript.press(4, y as u16);
+        assert_eq!(transcript.release(), None);
+        transcript.click = None;
+    }
+
+    #[test]
+    fn a_group_stays_open_when_the_user_opened_something_in_it() {
+        let mut transcript = Transcript::default();
+        bash(&mut transcript, "a", 2);
+        bash(&mut transcript, "b", 12);
+        let shown = draw(&mut transcript, 40);
+        click(&mut transcript, &shown, "seq 12");
+        let open = draw(&mut transcript, 40);
+        assert!(open.contains(&"│ b-1".to_string()));
+
+        transcript.text("Done.");
+        let folded = draw(&mut transcript, 40);
+        assert_eq!(folded[..2], ["  Ran 2 commands", ""]);
+        assert_eq!(folded[2..22], open[..20]);
+
+        // Its line closes it, and later it is as the user left it.
+        click(&mut transcript, &folded, "Ran 2");
+        let closed = draw(&mut transcript, 40);
+        assert_eq!(closed[..3], ["  Ran 2 commands", "", "• Done."]);
+        click(&mut transcript, &closed, "Ran 2");
+        assert_eq!(draw(&mut transcript, 40), folded);
+
+        // Closing the details closes nothing else, also when more calls join the group.
+        click(&mut transcript, &folded, "b-7");
+        let shown = draw(&mut transcript, 40);
+        assert!(shown.contains(&"│ a-1".to_string()) && !shown.contains(&"│ b-1".to_string()));
+        transcript.discard_live();
+        bash(&mut transcript, "c", 1);
+        transcript.text("Done.");
+        assert_eq!(draw(&mut transcript, 40)[..3], ["  Ran 3 commands", "", "✓ bash seq 2"]);
+
+        // The choice is gone once all details were shown and hidden.
+        transcript.toggle_details();
+        transcript.toggle_details();
+        assert_eq!(draw(&mut transcript, 40)[..3], ["  Ran 3 commands", "", "• Done."]);
+
+        // While all details are shown, a group that the user closed stays closed when more calls join it.
+        transcript.toggle_details();
+        let open = draw(&mut transcript, 40);
+        click(&mut transcript, &open, "Ran 3");
+        transcript.discard_live();
+        bash(&mut transcript, "d", 1);
+        transcript.text("Done.");
+        assert_eq!(draw(&mut transcript, 40)[..3], ["  Ran 4 commands", "", "• Done."]);
+    }
+
+    #[test]
+    fn a_finished_response_keeps_what_the_user_opened_in_it() {
+        let mut transcript = Transcript::default();
+        transcript.reasoning("First\nthought");
+        transcript.text("Hello.");
+        transcript.reasoning(&(1..9).map(|line| format!("idea {line}\n")).collect::<String>());
+        let shown = draw(&mut transcript, 40);
+        assert!(!shown.contains(&"  idea 1".to_string()));
+        click(&mut transcript, &shown, "Thinking");
+        assert!(draw(&mut transcript, 40).contains(&"  idea 1".to_string()));
+
+        let calls = ["x\ny", "z\ny"].map(|text| json!({ "path": "a", "text": text }).to_string());
+        calls.iter().enumerate().for_each(|(index, arguments)| transcript.draft(index, "mcp__notes__add", arguments));
+        let shown = draw(&mut transcript, 40);
+        click(&mut transcript, &shown, "text=z");
+        let calls = calls.iter().enumerate().map(|(index, arguments)| ToolCall {
+            id: format!("call-{index}"),
+            name: "mcp__notes__add".into(),
+            arguments: arguments.clone(),
+        });
+        let reasoning = Some(Reasoning { field: "reasoning".into(), text: "First\nthought\nidea 1".into() });
+        let message = Assistant { text: "Hello.".into(), reasoning, tool_calls: calls.collect(), ..Assistant::default() };
+        transcript.finish_response(&message);
+
+        let shown = draw(&mut transcript, 40);
+        assert_eq!(shown[1..6], ["  First", "  thought", "  idea 1", "", "• Hello."]);
+        assert_eq!(shown[7..13], ["○ mcp__notes__add path=a text=x y", "", "○ mcp__notes__add", "  path: a", "  text: z", "  y"]);
+        assert!(!transcript.blocks.iter().any(|block| block.live));
+    }
+
+    #[test]
+    fn a_thought_in_parts_stays_open_when_one_part_was() {
+        let mut transcript = Transcript::default();
+        transcript.toggle_details();
+        transcript.reasoning("One\nuno");
+        transcript.text("Hello.");
+        transcript.reasoning("Two\ndos");
+        let open = draw(&mut transcript, 20);
+        click(&mut transcript, &open, "uno");
+        let shown = draw(&mut transcript, 20);
+        assert!(!shown.contains(&"  uno".to_string()) && shown.contains(&"  dos".to_string()));
+
+        let reasoning = Some(Reasoning { field: "reasoning".into(), text: "One\nuno\nTwo\ndos".into() });
+        transcript.finish_response(&Assistant { text: "Hello.".into(), reasoning, ..Assistant::default() });
+        assert!(draw(&mut transcript, 20).contains(&"  dos".to_string()));
+    }
+
+    #[test]
+    fn a_click_anywhere_in_open_details_closes_them() {
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::Prompt("Count".into()));
+        bash(&mut transcript, "a", 30);
+        transcript.push(lines(3));
+        let closed = draw(&mut transcript, 40);
+        click(&mut transcript, &closed, "Ran 1");
+        let closed = draw(&mut transcript, 40);
+
+        // A click on the preview opens nothing, and one on the row above or below a cell closes nothing.
+        click(&mut transcript, &closed, "a-25");
+        assert_eq!(draw(&mut transcript, 40), closed);
+        click(&mut transcript, &closed, "earlier lines");
+        let open = draw(&mut transcript, 50);
+        assert!(open.contains(&"│ a-1".to_string()));
+        let title = open.iter().position(|row| row.contains("seq 30")).unwrap() as u16;
+        for y in [title - 1, title + 34] {
+            transcript.press(4, y);
+            transcript.release();
+            assert_eq!(draw(&mut transcript, 50), open);
+        }
+        click(&mut transcript, &open, "a-15");
+        assert_eq!(draw(&mut transcript, 40), closed);
+        assert!(transcript.is_following());
+
+        // From the middle of a long cell, its title comes into view below the prompt.
+        click(&mut transcript, &closed, "earlier lines");
+        draw(&mut transcript, 10);
+        transcript.scroll_to_start();
+        transcript.scroll(15);
+        let middle = draw(&mut transcript, 10);
+        assert_eq!(middle[0], "› Count");
+        click(&mut transcript, &middle, "Count");
+        assert_eq!(draw(&mut transcript, 10), middle);
+        transcript.press(4, 5);
+        transcript.release();
+        let after = draw(&mut transcript, 10);
+        assert_eq!(after[..3], ["› Count", "✓ bash seq 30", "│ … 20 earlier lines · ctrl+o expand"]);
+    }
+
+    #[test]
+    fn a_double_click_in_open_details_selects_a_word_and_leaves_them_open() {
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::Prompt("Count".into()));
+        bash(&mut transcript, "a", 60);
+        let shown = draw(&mut transcript, 20);
+        click(&mut transcript, &shown, "earlier lines");
+        transcript.scroll(20);
+        transcript.push(lines(3));
+        let open = draw(&mut transcript, 20);
+
+        // The first click leads to the end, where the call would fold.
+        let y = open.iter().position(|row| row == "│ a-20").unwrap() as u16;
+        for selected in [None, Some("a-20"), Some("a-20")] {
+            transcript.press(3, y);
+            transcript.drag(3, y);
+            let shown = draw(&mut transcript, 20);
+            assert_eq!(transcript.release().as_deref(), selected);
+            assert_eq!(shown, open);
+            assert_eq!(draw(&mut transcript, 20) == open, selected.is_some());
+        }
     }
 }
