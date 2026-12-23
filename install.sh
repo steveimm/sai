@@ -25,19 +25,16 @@ target() {
 	esac
 }
 
-# The page of the latest release redirects to its tag. A private repository needs the GitHub CLI.
+# The page of the latest release redirects to its tag.
 latest() {
 	page=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$RELEASES/latest" 2>/dev/null) || page=
 	case "$page" in
 	*/tag/v*) echo "${page##*/tag/v}" ;;
-	*) gh release view --repo "$REPO" --json tagName --jq .tagName 2>/dev/null | sed 's/^v//' ;;
 	esac
 }
 
 fetch() {
-	curl -fsSL -o "$folder/$1" "$RELEASES/download/v$version/$1" 2>/dev/null ||
-		gh release download "v$version" --repo "$REPO" --pattern "$1" --dir "$folder" 2>/dev/null ||
-		fail "Cannot download $1 of sai $version."
+	curl -fsSL -o "$folder/$1" "$RELEASES/download/v$version/$1" || fail "Cannot download $1 of sai $version."
 }
 
 verify() {
