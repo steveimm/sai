@@ -4,14 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, anyhow, bail};
-use ignore::WalkBuilder;
 use regex::Regex;
 
 use crate::agent::Shared;
 use crate::config::{CONTEXT_FILES, Config, foreign_files, sai_dir};
 use crate::docs;
 use crate::mcp;
-use crate::text::{display_path, read_text, single_line};
+use crate::text::{display_path, first_names, read_text, single_line};
 use crate::tools::web;
 
 const SYSTEM: &str = include_str!("prompts/system.md");
@@ -25,7 +24,6 @@ const SEARCH_LIMIT: &str = "- web_search has a rate limit. When it says that the
 const SUBAGENT: &str = "You are a subagent. Your task was written by the main agent, not by the user. \
     Nobody can answer questions, so decide yourself and say what you assumed. \
     Only your last message is returned, so it must contain all findings and name the files you changed.";
-const SKILL_DEPTH: usize = 4;
 /// In front of the name of a skill where it is used as a command, so that it never hides another command.
 pub const SKILL_COMMAND: &str = "skill:";
 /// How YAML files say yes.
@@ -106,8 +104,11 @@ pub fn context_files(cwd: &Path) -> (Vec<(PathBuf, String)>, Vec<String>) {
     let mut folders = vec![sai_dir()];
     folders.extend(cwd.ancestors().map(PathBuf::from).collect::<Vec<_>>().into_iter().rev());
     let foreign = foreign_files(cwd);
-    let left_out = |path: &PathBuf| format!("{} is left out, because it belongs to another user.", display_path(path));
-    let mut failed: Vec<String> = foreign.iter().map(left_out).collect();
+    let mut failed = Vec::new();
+    if !foreign.is_empty() {
+        let names: Vec<String> = foreign.iter().map(|path| display_path(path)).collect();
+        failed.push(format!("Files of other users are left out: {}", first_names(&names)));
+    }
     let read = |folder: PathBuf| {
         CONTEXT_FILES.iter().map(|name| folder.join(name)).filter(|path| !foreign.contains(path)).find_map(|path| match read_text(&path) {
             Ok(text) => (!text.trim().is_empty()).then_some((path, text)),
@@ -131,23 +132,18 @@ pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)
     let mut skipped = Vec::new();
     // Folders can be links to each other.
     let mut seen = HashSet::new();
-    for folder in config.skill_dirs(cwd).into_iter().filter(|folder| folder.is_dir()) {
-        let files = WalkBuilder::new(folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();
-        let mut paths: Vec<PathBuf> = files.flatten().map(|entry| entry.into_path()).filter(|path| path.ends_with("SKILL.md")).collect();
-        paths.sort();
-        for path in paths.into_iter().filter(|path| seen.insert(path.canonicalize().ok())) {
-            let skill = match read_skill(&path) {
-                Ok(skill) => skill,
-                Err(error) => {
-                    skipped.push((path, error.to_string()));
-                    continue;
-                }
-            };
-            match skills.iter_mut().find(|other| other.name == skill.name) {
-                Some(other) if other.is_shipped => *other = skill,
-                Some(_) => {}
-                None => skills.push(skill),
+    for path in config.skill_files(cwd).into_iter().filter(|path| seen.insert(path.canonicalize().ok())) {
+        let skill = match read_skill(&path) {
+            Ok(skill) => skill,
+            Err(error) => {
+                skipped.push((path, error.to_string()));
+                continue;
             }
+        };
+        match skills.iter_mut().find(|other| other.name == skill.name) {
+            Some(other) if other.is_shipped => *other = skill,
+            Some(_) => {}
+            None => skills.push(skill),
         }
     }
     skills.sort_by(|a, b| a.name.cmp(&b.name));

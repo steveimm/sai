@@ -4,6 +4,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -16,17 +17,30 @@ pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh
 const AGENT_FOLDERS: [&str; 2] = [".sai", ".agents"];
 /// Files with instructions for agents, in order of preference within one folder.
 pub const CONTEXT_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
+/// Defines MCP servers, in a folder for agents.
+pub const MCP_FILE: &str = "mcp.json";
+const SKILL_DEPTH: usize = 4;
 
 pub fn sai_dir() -> PathBuf {
     let given = std::env::var_os("SAI_HOME").filter(|path| !path.is_empty());
     given.map_or_else(|| home().join(".sai"), PathBuf::from)
 }
 
-/// Where projects and the user keep `name` for agents, such as `skills`. The nearest folder comes first and the user's own last.
-pub fn agent_paths(name: &str, cwd: &Path) -> Vec<PathBuf> {
+/// What `find` lists in the folders for agents of projects and of the user. The nearest folder comes first and the user's own last.
+pub fn agent_files(cwd: &Path, find: impl Fn(&Path) -> Vec<PathBuf>) -> Vec<PathBuf> {
     let foreign = foreign_files(cwd);
-    let project = project_folders(cwd).filter(|folder| !foreign.contains(folder));
-    project.chain([sai_dir(), home().join(".agents")]).map(|folder| folder.join(name)).collect()
+    let is_usable = |path: &PathBuf| !foreign.iter().any(|other| path.starts_with(other));
+    // A folder of another user is not even searched, because it can hold any number of files.
+    let project = project_folders(cwd).filter(is_usable).flat_map(|folder| find(&folder)).filter(is_usable);
+    project.chain([sai_dir(), home().join(".agents")].iter().flat_map(|folder| find(folder))).collect()
+}
+
+/// The `SKILL.md` files below a folder.
+fn skill_files(folder: &Path) -> Vec<PathBuf> {
+    let files = WalkBuilder::new(folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();
+    let mut paths: Vec<PathBuf> = files.flatten().map(|entry| entry.into_path()).filter(|path| path.ends_with("SKILL.md")).collect();
+    paths.sort();
+    paths
 }
 
 /// Where a project can have files for agents. The user's own folders can be above it, but are not part of it.
@@ -38,13 +52,37 @@ fn project_folders(cwd: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 /// What another user has put into the folders above the working directory, as everybody can do in /tmp. sai leaves it out.
-/// Root and the owner of the working directory are trusted.
 pub fn foreign_files(cwd: &Path) -> Vec<PathBuf> {
-    let owner = |path: &Path| fs::symlink_metadata(path).ok().map(|metadata| metadata.uid());
-    let trusted = [Some(0), Some(unsafe { libc::geteuid() }), owner(cwd)];
     let Some(above) = cwd.parent() else { return Vec::new() };
-    let files = above.ancestors().flat_map(|dir| CONTEXT_FILES.map(|name| dir.join(name)));
-    project_folders(above).chain(files).filter(|path| owner(path).is_some_and(|user| !trusted.contains(&Some(user)))).collect()
+    let in_folder = |folder: PathBuf| match foreign_part(&folder, cwd) {
+        Some(_) => vec![folder],
+        None => [vec![folder.join(MCP_FILE)], skill_files(&folder.join("skills"))].concat(),
+    };
+    let instructions = above.ancestors().flat_map(|dir| CONTEXT_FILES.map(|name| dir.join(name)));
+    let files = project_folders(above).flat_map(in_folder).chain(instructions);
+
+    let mut foreign: Vec<PathBuf> = files.filter_map(|file| foreign_part(&file, cwd)).collect();
+    // A folder can have several skills.
+    foreign.dedup();
+    foreign
+}
+
+/// The outermost part of a path that belongs to another user, from below the folder that it shares with the working directory.
+/// Root and the owner of the working directory are trusted.
+fn foreign_part(path: &Path, cwd: &Path) -> Option<PathBuf> {
+    let trusted = [Some(0), Some(unsafe { libc::geteuid() }), fs::metadata(cwd).ok().map(|metadata| metadata.uid())];
+    let parts: Vec<&Path> = path.ancestors().take_while(|part| !cwd.starts_with(part)).collect();
+    for part in parts.into_iter().rev() {
+        let metadata = fs::symlink_metadata(part).ok()?;
+        if !trusted.contains(&Some(metadata.uid())) {
+            return Some(part.into());
+        }
+        // A trusted user has chosen what is behind the link.
+        if metadata.is_symlink() {
+            return None;
+        }
+    }
+    None
 }
 
 /// Creates a folder that other users cannot read.
@@ -360,11 +398,11 @@ impl Config {
         self.providers.iter().flat_map(listed).collect()
     }
 
-    /// Folders with skills, in the order in which they are searched.
-    pub fn skill_dirs(&self, cwd: &Path) -> Vec<PathBuf> {
-        let mut dirs = agent_paths("skills", cwd);
-        dirs.extend(self.skills.iter().map(|dir| resolve(dir, cwd)));
-        dirs
+    /// The files of all skills, in the order in which their folders are searched.
+    pub fn skill_files(&self, cwd: &Path) -> Vec<PathBuf> {
+        let mut files = agent_files(cwd, |folder| skill_files(&folder.join("skills")));
+        files.extend(self.skills.iter().flat_map(|dir| skill_files(&resolve(dir, cwd))));
+        files
     }
 }
 

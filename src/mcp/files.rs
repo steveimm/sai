@@ -5,10 +5,8 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::config::{agent_paths, sai_dir};
+use crate::config::{MCP_FILE, agent_files, sai_dir};
 use crate::text::{display_path, home, read_text, single_line};
-
-const FILE: &str = "mcp.json";
 
 /// How the model gets the tools of a server. The names are those of pi.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -79,7 +77,7 @@ pub fn on_demand<'a>(definitions: impl IntoIterator<Item = &'a Definition>) -> V
 
 /// The servers for a folder, sorted by name, then the files that cannot be used. The nearest file that has a name wins.
 pub fn read(cwd: &Path) -> Vec<Definition> {
-    collect(agent_paths(FILE, cwd))
+    collect(agent_files(cwd, |folder| vec![folder.join(MCP_FILE)]))
 }
 
 fn collect(files: Vec<PathBuf>) -> Vec<Definition> {
@@ -143,8 +141,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("sai-mcp-{}", std::process::id()));
         let write = |folder: &str, text: &str| {
             fs::create_dir_all(root.join(folder)).unwrap();
-            fs::write(root.join(folder).join(FILE), text).unwrap();
-            root.join(folder).join(FILE)
+            fs::write(root.join(folder).join(MCP_FILE), text).unwrap();
+            root.join(folder).join(MCP_FILE)
         };
         let files = vec![
             write(
