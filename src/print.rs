@@ -1,5 +1,8 @@
+use std::fmt::Display;
 use std::io::{ErrorKind, IsTerminal, Read, Write};
+use std::pin::pin;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
@@ -8,10 +11,11 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 
 use crate::Options;
-use crate::agent::{Event, Outcome};
+use crate::agent::{Event, Outcome, Shared};
 use crate::config::Config;
 use crate::message::Part;
-use crate::{prompt, start};
+use crate::prompt;
+use crate::start::{self, Events};
 
 const INPUT_NOTICE: Duration = Duration::from_secs(2);
 
@@ -29,37 +33,43 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         bail!("--print needs a prompt.");
     }
 
-    let (shared, mut events, warning) = start::shared(false, options.permissions)?;
-    if let Some(warning) = warning {
-        eprintln!("sai: {warning}");
-    }
-    let failed = start::discover_models(&shared).await;
+    let (shared, events, warning) = start::shared(&options)?;
+    warning.into_iter().for_each(warn);
+    let result = answer(&options, &prompt, &shared, events).await;
+    shared.mcp.close().await;
+    result
+}
+
+async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, mut events: Events) -> Result<ExitCode> {
+    let mut stopped = pin!(stopped());
+    let failed = tokio::select! {
+        failed = start::discover_models(shared) => failed,
+        code = &mut stopped => return Ok(interrupted(code)),
+    };
     let session = start::open_session(&options.open, &start::current_dir()?)?;
-    let asked = options.model.as_deref();
-    let choice = start::choose(&shared, asked, &session).filter(|(_, warning)| asked.is_none() || warning.is_none());
-    let Some((choice, warning)) = choice else { return Err(start::no_model(&shared, asked, &failed)) };
+    let Some((choice, warning)) = start::choose(shared, &session) else { return Err(start::no_model(shared, &failed)) };
     if let Some(warning) = warning {
-        eprintln!("sai: {warning}");
+        // Nobody would notice that another model answers than the one asked for.
+        if options.model.is_some() {
+            bail!([vec![warning], failed].concat().join("\n"));
+        }
+        warn(warning);
     }
 
-    for text in prompt::context_files(&session.cwd).1 {
-        eprintln!("sai: {text}");
-    }
+    prompt::context_files(&session.cwd).1.into_iter().for_each(warn);
     let (skills, _) = prompt::skills(&shared.config, &session.cwd);
-    let prompt = prompt::expand_skill(&prompt, &skills)?.unwrap_or_else(|| prompt.trim().into());
-    let agent = start::agent(&shared, session, Some(choice));
+    let prompt = prompt::expand_skill(prompt, &skills)?.unwrap_or_else(|| prompt.trim().into());
+    let agent = start::agent(shared, session, Some(choice));
     let driver = tokio::spawn(agent.clone().drive());
     let work = async {
         shared.mcp.ready(&CancellationToken::new()).await;
-        for problem in shared.mcp.problems() {
-            eprintln!("sai: {problem}");
-        }
+        shared.mcp.problems().into_iter().for_each(warn);
         agent.submit(vec![Part::text(prompt)]);
         let mut outcome = None;
         loop {
             match events.recv().await {
-                Some((_, Event::Warning(text))) => eprintln!("sai: {text}"),
-                Some((_, Event::Retry { attempt, error, .. })) => eprintln!("sai: {error} Retry {attempt}."),
+                Some((_, Event::Warning(text))) => warn(text),
+                Some((_, Event::Retry { attempt, error, .. })) => warn(format!("{error} Retry {attempt}.")),
                 Some((id, Event::RunEnded { outcome: ended })) if id == agent.id => match ended {
                     // The answers of subagents start another run.
                     Outcome::Done | Outcome::Cut => outcome = Some(ended),
@@ -75,19 +85,13 @@ pub async fn run(options: Options) -> Result<ExitCode> {
             }
         }
     };
-    let mut hangup = signal(SignalKind::hangup())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    // As a shell reports it: 128 and the number of the signal.
     let (outcome, code) = tokio::select! {
         outcome = work => (outcome, 1),
-        _ = tokio::signal::ctrl_c() => (Outcome::Interrupted, 130),
-        _ = hangup.recv() => (Outcome::Interrupted, 129),
-        _ = terminate.recv() => (Outcome::Interrupted, 143),
+        code = stopped => (Outcome::Interrupted, code),
     };
     let answer = agent.final_answer();
     agent.close();
     driver.await?;
-    shared.mcp.close().await;
 
     match outcome {
         Outcome::Done => {
@@ -99,11 +103,31 @@ pub async fn run(options: Options) -> Result<ExitCode> {
             bail!("The answer was cut by the output limit.")
         }
         Outcome::Failed(error) => bail!(error),
-        Outcome::Interrupted | Outcome::Rejected => {
-            eprintln!("sai: Interrupted.");
-            Ok(ExitCode::from(code))
-        }
+        Outcome::Interrupted | Outcome::Rejected => Ok(interrupted(code)),
     }
+}
+
+/// Waits for a signal that asks sai to stop. Returns the exit code as a shell reports it: 128 and the number of the signal.
+async fn stopped() -> u8 {
+    let next = async |kind: SignalKind| match signal(kind) {
+        Ok(mut signals) => signals.recv().await,
+        Err(_) => std::future::pending().await,
+    };
+    tokio::select! {
+        _ = next(SignalKind::interrupt()) => 130,
+        _ = next(SignalKind::hangup()) => 129,
+        _ = next(SignalKind::terminate()) => 143,
+    }
+}
+
+fn interrupted(code: u8) -> ExitCode {
+    warn("Interrupted.");
+    ExitCode::from(code)
+}
+
+/// Writes to standard error. It can be closed, which is no reason to stop.
+pub fn warn(text: impl Display) {
+    let _ = writeln!(std::io::stderr(), "sai: {text}");
 }
 
 /// A reader that has closed the pipe wants no more, which is not an error.
@@ -119,7 +143,7 @@ fn read_input() -> std::io::Result<String> {
     let (reading, ended) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         if ended.recv_timeout(INPUT_NOTICE) == Err(RecvTimeoutError::Timeout) {
-            eprintln!("sai: Waiting for the end of standard input. Add < /dev/null if there is none.");
+            warn("Waiting for the end of standard input. Add < /dev/null if there is none.");
         }
     });
     let mut bytes = Vec::new();

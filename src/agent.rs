@@ -33,6 +33,8 @@ pub struct Shared {
     pub config: Config,
     pub state: RwLock<State>,
     pub models: RwLock<Vec<Arc<Model>>>,
+    /// The model named on the command line, until one was chosen.
+    pub asked: Mutex<Option<String>>,
     /// Models whose server does not support `response_format`.
     pub without_schema: Mutex<HashSet<String>>,
     pub mcp: Arc<Mcp>,
@@ -267,6 +269,7 @@ impl Agent {
     pub fn set_choice(&self, choice: Choice) {
         let (model, level) = (choice.model.name(), choice.level.clone());
         *self.choice.lock().unwrap() = Some(choice);
+        self.shared.asked.lock().unwrap().take();
         self.window.store(u64::MAX, Ordering::Relaxed);
         let is_new = self.session().last_model() != Some((&model, &level));
         if is_new {
@@ -656,8 +659,8 @@ impl Agent {
         let failed = cancel.run_until_cancelled(start::discover_models(&self.shared)).await;
         // The user may have chosen one in the meantime.
         let Some(failed) = failed.filter(|_| self.choice().is_none()) else { return Ok(()) };
-        let found = start::choose(&self.shared, None, &self.session());
-        let Some((choice, warning)) = found else { return Err(start::no_model(&self.shared, None, &failed)) };
+        let found = start::choose(&self.shared, &self.session());
+        let Some((choice, warning)) = found else { return Err(start::no_model(&self.shared, &failed)) };
         self.set_choice(choice);
         warning.into_iter().for_each(|text| self.emit(Event::Warning(text)));
         Ok(())

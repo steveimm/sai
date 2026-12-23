@@ -5,9 +5,8 @@ use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 use tokio::sync::mpsc;
 
-use crate::Open;
 use crate::agent::{Agent, Choice, Event, Shared};
-use crate::config::{Config, Mode, Model, State};
+use crate::config::{Config, Model, State, sai_dir};
 use crate::docs;
 use crate::llm::list_models;
 use crate::mcp::Mcp;
@@ -15,23 +14,25 @@ use crate::message::Message;
 use crate::prompt;
 use crate::session::{self, Entry, Session};
 use crate::tools::web::Web;
+use crate::{Open, Options};
 
 pub type Events = mpsc::UnboundedReceiver<(String, Event)>;
 
 /// Everything that lives as long as the process.
-pub fn shared(interactive: bool, permissions: Option<Mode>) -> Result<(Arc<Shared>, Events, Option<String>)> {
+pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)> {
     let config = Config::load()?;
     let (mut state, error) = match State::load() {
         Ok(state) => (state, None),
         Err(error) => (State::cautious(), Some(error)),
     };
-    state.permissions = permissions.unwrap_or(state.permissions);
+    state.permissions = options.permissions.unwrap_or(state.permissions);
     // Without them sai still works, and the model says so when it cannot read one.
     let _ = docs::install();
     let warning = error.map(|error| format!("{error:#}. Permissions are set to {}.", state.permissions.name()));
     let (events, receiver) = mpsc::unbounded_channel();
     let shared = Shared {
         models: RwLock::new(config.models().into_iter().map(Arc::new).collect()),
+        asked: Mutex::new(options.model.clone()),
         mcp: Mcp::start(&config.mcp),
         config,
         state: RwLock::new(state),
@@ -39,7 +40,7 @@ pub fn shared(interactive: bool, permissions: Option<Mode>) -> Result<(Arc<Share
         web: Web::default(),
         files: Default::default(),
         events,
-        interactive,
+        interactive: !options.print,
     };
     Ok((Arc::new(shared), receiver, warning))
 }
@@ -86,10 +87,11 @@ pub async fn discover_models(shared: &Shared) -> Vec<String> {
 
 /// The model to start with: the one asked for, that of the session, the last one used, the configured one, or the first.
 /// Comes with a warning when the most wanted one is not available.
-pub fn choose(shared: &Shared, asked: Option<&str>, session: &Session) -> Option<(Choice, Option<String>)> {
+pub fn choose(shared: &Shared, session: &Session) -> Option<(Choice, Option<String>)> {
     let last = session.last_model();
     let state = shared.state.read().unwrap();
-    let names = [asked, last.map(|(model, _)| model), state.model.as_deref(), shared.config.model.as_deref()];
+    let asked = shared.asked.lock().unwrap().clone();
+    let names = [asked.as_deref(), last.map(|(model, _)| model), state.model.as_deref(), shared.config.model.as_deref()];
     let names = || names.into_iter().flatten();
     let first = || shared.models.read().unwrap().first().cloned();
     let model = names().find_map(|name| shared.find_model(name)).or_else(first)?;
@@ -101,15 +103,17 @@ pub fn choose(shared: &Shared, asked: Option<&str>, session: &Session) -> Option
         Some(_) => shared.unknown_model(name),
         None => format!("The model {name} is not available. Using {}.", model.name()),
     });
+    shared.asked.lock().unwrap().take();
     Some((Choice { model, level }, warning))
 }
 
 /// Whether `choose` finds the model that is wanted most, also before the servers have listed theirs.
-pub fn is_settled(shared: &Shared, asked: Option<&str>, session: &Session) -> bool {
+pub fn is_settled(shared: &Shared, session: &Session) -> bool {
     let last = session.last_model().map(|(model, _)| model);
     let state = shared.state.read().unwrap();
     let models = shared.models.read().unwrap();
-    match asked.or(last).or(state.model.as_deref()).or(shared.config.model.as_deref()) {
+    let asked = shared.asked.lock().unwrap();
+    match asked.as_deref().or(last).or(state.model.as_deref()).or(shared.config.model.as_deref()) {
         // Another server may have a model with the same ID, so an ID alone is not certain yet.
         Some(name) => models.iter().any(|model| model.name() == name),
         None => !models.is_empty(),
@@ -139,10 +143,13 @@ const EXAMPLE: &str = "\
 base_url = \"http://localhost:8000/v1\"
 # api_key_env = \"MY_KEY\"";
 
-pub fn no_model(shared: &Shared, asked: Option<&str>, failed: &[String]) -> anyhow::Error {
+pub fn no_model(shared: &Shared, failed: &[String]) -> anyhow::Error {
     let path = Config::path();
-    let text = match asked {
-        _ if shared.config.providers.is_empty() => format!("Add a provider to {}, for example:\n\n{EXAMPLE}", path.display()),
+    let text = match shared.asked.lock().unwrap().as_deref() {
+        _ if shared.config.providers.is_empty() => {
+            let guide = sai_dir().join("docs/models.md");
+            format!("Add a provider to {}, for example:\n\n{EXAMPLE}\n\nMore is in {}.", path.display(), guide.display())
+        }
         Some(name) => shared.unknown_model(name),
         None => "No model is available.".into(),
     };

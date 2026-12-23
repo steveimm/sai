@@ -125,7 +125,6 @@ pub struct App {
     pub is_listed: bool,
     /// The last problem with the lists of models, which is shown once.
     list_problem: String,
-    asked: Option<String>,
 
     /// The transcripts of the session and its subagents by ID.
     pub views: HashMap<String, View>,
@@ -165,10 +164,9 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         bail!("The interface needs a terminal. Use --print to answer one prompt.");
     }
     let cwd = start::current_dir()?;
-    let (shared, mut events, warning) = start::shared(true, options.permissions)?;
-    let asked = options.model.as_deref();
+    let (shared, mut events, warning) = start::shared(&options)?;
     if shared.config.providers.is_empty() {
-        return Err(start::no_model(&shared, asked, &[]));
+        return Err(start::no_model(&shared, &[]));
     }
     let session = start::open_session(&options.open, &cwd)?;
     let (done, mut finished) = unbounded_channel();
@@ -176,7 +174,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let mut terminal = Terminal::new()?;
     // Uses the colors that the terminal has just reported.
     highlight::warm();
-    let mut app = App::new(shared, session, done, options.model.clone());
+    let mut app = App::new(shared, session, done);
     if let Some(warning) = warning {
         app.warn(warning);
     }
@@ -280,12 +278,12 @@ struct Started {
 }
 
 /// Starts the agent of a session. It has no model and waits while a server that is still to answer may have the wanted one.
-fn start_agent(shared: &Arc<Shared>, session: Session, asked: Option<&str>, is_listed: bool) -> Started {
+fn start_agent(shared: &Arc<Shared>, session: Session, is_listed: bool) -> Started {
     let settled = CancellationToken::new();
     let mut found = None;
-    if is_listed || start::is_settled(shared, asked, &session) {
+    if is_listed || start::is_settled(shared, &session) {
         settled.cancel();
-        found = start::choose(shared, asked, &session);
+        found = start::choose(shared, &session);
     }
     let (choice, warning) = found.map_or((None, None), |(choice, warning)| (Some(choice), warning));
 
@@ -299,15 +297,14 @@ fn start_agent(shared: &Arc<Shared>, session: Session, asked: Option<&str>, is_l
 }
 
 impl App {
-    fn new(shared: Arc<Shared>, session: Session, done: UnboundedSender<Done>, asked: Option<String>) -> Self {
-        let Started { agent, settled, driver, .. } = start_agent(&shared, session, asked.as_deref(), false);
+    fn new(shared: Arc<Shared>, session: Session, done: UnboundedSender<Done>) -> Self {
+        let Started { agent, settled, driver, .. } = start_agent(&shared, session, false);
         let mut app = Self {
             driver,
             closing: Vec::new(),
             settled,
             is_listed: false,
             list_problem: String::new(),
-            asked,
             views: HashMap::new(),
             viewing: agent.id.clone(),
             earlier: Vec::new(),
@@ -361,7 +358,7 @@ impl App {
         self.agent.close();
         self.settled.cancel();
         self.shells.drain(..).for_each(|shell| shell.cancel.cancel());
-        let Started { agent, settled, driver, warning } = start_agent(&self.shared, session, None, self.is_listed);
+        let Started { agent, settled, driver, warning } = start_agent(&self.shared, session, self.is_listed);
         self.agent = agent;
         self.settled = settled;
         self.closing.push(std::mem::replace(&mut self.driver, driver));
@@ -465,9 +462,8 @@ impl App {
         match done {
             Done::Models(failed) => {
                 self.is_listed = true;
-                let asked = self.asked.take();
                 if self.agent.choice().is_none() {
-                    let found = start::choose(&self.shared, asked.as_deref(), &self.agent.session());
+                    let found = start::choose(&self.shared, &self.agent.session());
                     if let Some((choice, warning)) = found {
                         self.agent.set_choice(choice);
                         warning.into_iter().for_each(|text| self.warn(text));
@@ -476,7 +472,7 @@ impl App {
                 self.settled.cancel();
 
                 let severe = self.agent.choice().is_none();
-                let text = if severe { start::no_model(&self.shared, asked.as_deref(), &failed).to_string() } else { failed.join("\n") };
+                let text = if severe { start::no_model(&self.shared, &failed).to_string() } else { failed.join("\n") };
                 if !text.is_empty() && text != self.list_problem {
                     self.main().push(Cell::Problem { text: text.clone(), severe });
                 }

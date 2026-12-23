@@ -110,7 +110,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("sai: {error:#}");
+            print::warn(format!("{error:#}"));
             ExitCode::FAILURE
         }
     }
