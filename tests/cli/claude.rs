@@ -1,5 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -9,17 +11,23 @@ use crate::sandbox::{Sandbox, text};
 /// Talks like Claude Code and writes down what it gets.
 const CLAUDE: &str = r#"#!/bin/sh
 log="$HOME/claude-$(ls "$HOME" | grep -c '^claude-').log"
-printf '%s key=%s%s limit=%s\n' "$*" "$ANTHROPIC_API_KEY" "$ANTHROPIC_BASE_URL" "$MCP_TOOL_TIMEOUT" > "$log"
+printf '%s key=%s%s limit=%s ' "$*" "$ANTHROPIC_API_KEY" "$ANTHROPIC_BASE_URL" "$MCP_TOOL_TIMEOUT" > "$log"
+printf 'outer=%s service=%s%s\n' "$CLAUDE_CODE_ENTRYPOINT" "$CLAUDE_CODE_USE_BEDROCK" "$ANTHROPIC_BEDROCK_BASE_URL" >> "$log"
 case "$*" in *--resume*) [ -e "$HOME/gone" ] && { echo "No conversation found with session ID" >&2; exit 1; } ;; esac
-while [ $# -gt 0 ]; do [ "$1" = --system-prompt-file ] && cat "$2" > "$HOME/system.md"; shift; done
+# Each message costs a dollar. A copy of a session goes on with what that has cost.
+spent="$HOME/spent-session-$$"
+touch "$spent"
+while [ $# -gt 0 ]; do
+  case "$1" in --system-prompt-file) cat "$2" > "$HOME/system.md" ;; --resume) cat "$HOME/spent-$2" > "$spent" ;; esac
+  shift
+done
 say() { printf '%s\n' "$1"; }
 count=0
-# Each message costs a dollar.
-total() { echo $(($(wc -l < "$HOME/spent" 2>/dev/null || echo 0))); }
+total() { echo $(($(wc -l < "$spent"))); }
 message() {
   count=$((count + 1))
-  echo >> "$HOME/spent"
-  say '{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":5}}}}'
+  echo >> "$spent"
+  say '{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":'${tokens:-5}'}}}}'
   say '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":'"$1"'}}'
   say '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":'"$2"'}}'
   say '{"type":"assistant","session_id":"session-'$$'","uuid":"answer-'$$-$count'"}'
@@ -37,16 +45,18 @@ refuse() {
 }
 request() { say '{"type":"control_request","request_id":"'$1'","request":{"subtype":"mcp_message","message":{"id":7,"method":'"$2"'}}}'; }
 while hear; do
+  id=${line#*'"request_id":"'}
   case "$line" in
     *'"subtype":"initialize"'*)
-      id=${line#*'"request_id":"'}
+      [ -e "$HOME/slow" ] && { trap 'touch "$HOME/ended"; exit' TERM; sleep 60 & wait; }
       request list '"tools/list"'
       say '{"type":"control_response","response":{"request_id":"'${id%%'"'*}'","response":{"models":[{"value":"default"},{"value":"haiku"}]}}}' ;;
     *'"request_id":"list"'*) ;;
     *'"subtype":"get_usage"'*)
-      say '{"type":"control_response","response":{"request_id":"usage","response":{"session":{"total_cost_usd":'$(total)'}}}}' ;;
+      say '{"type":"control_response","response":{"request_id":"'${id%%'"'*}'","response":{"session":{"total_cost_usd":'$(total)'}}}}' ;;
     *tools/list_changed*) request list '"tools/list"' ;;
     *'"shouldQuery":false'*) say '{"type":"result"}' ;;
+    *'Write a handoff summary'*) message '{"type":"text"}' '{"type":"text_delta","text":"Summary."}' end_turn ;;
     *'Use a new tool'*)
       message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__tool_search"}' '{"type":"input_json_delta","partial_json":"{\"query\":\"echo\"}"}' tool_use
       # sai adds it when the message begins, so it can be called at its end.
@@ -55,6 +65,7 @@ while hear; do
     *'Use a wrong tool'*) refuse gone ;;
     *'"mcp_response"'*) message '{"type":"text"}' '{"type":"text_delta","text":"It says walrus."}' end_turn ;;
     *'"type":"user"'*'Read a.txt'* | *'Read a.txt'*'"type":"user"'*)
+      case "$line" in *'fill the window'*) tokens=990000 ;; esac
       message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__read"}' '{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\"}"}' tool_use
       request call '"tools/call","params":{"name":"read","arguments":{"path":"a.txt"},"_meta":{"claudecode/toolUseId":"call-'$$'"}}' ;;
     *'"type":"user"'*) message '{"type":"text"}' '{"type":"text_delta","text":"Yes."}' end_turn ;;
@@ -62,20 +73,34 @@ while hear; do
 done
 "#;
 
-#[test]
-fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
-    let sandbox = Sandbox::new("claude-code", |_, _| text("Not asked."));
+/// Has only the models of Claude Code.
+fn sandbox(name: &str) -> Sandbox {
+    let sandbox = Sandbox::new(name, |_, _| text("Not asked."));
     std::fs::create_dir_all(sandbox.path("bin")).unwrap();
     sandbox.write("bin/claude", CLAUDE);
     std::fs::set_permissions(sandbox.path("bin/claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
     sandbox.write("home/config.toml", "[providers.claude-code]\ntype = \"claude-code\"\n");
     sandbox.write("work/a.txt", "walrus");
+    sandbox
+}
+
+fn command(sandbox: &Sandbox, args: &[&str]) -> Command {
+    let mut command = sandbox.command(args);
+    command.env("PATH", format!("{}:{}", sandbox.path("bin").display(), std::env::var("PATH").unwrap()));
+    command
+}
+
+#[test]
+fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
+    let sandbox = sandbox("claude-code");
 
     // What sai prints, its errors, and each start of Claude Code with the messages that it got.
     let run = |args: &[&str]| {
-        let path = format!("{}:{}", sandbox.path("bin").display(), std::env::var("PATH").unwrap());
-        let mut command = sandbox.command(args);
-        command.env("PATH", path).env("ANTHROPIC_API_KEY", "other").env("ANTHROPIC_BASE_URL", "http://other").env("MCP_TOOL_TIMEOUT", "1");
+        let mut command = command(&sandbox, args);
+        command.env("ANTHROPIC_API_KEY", "other").env("ANTHROPIC_BASE_URL", "http://other").env("MCP_TOOL_TIMEOUT", "1");
+        // As when Claude Code has started sai.
+        command.env("CLAUDECODE", "1").env("CLAUDE_CODE_ENTRYPOINT", "cli");
+        command.env("CLAUDE_CODE_USE_BEDROCK", "1").env("ANTHROPIC_BEDROCK_BASE_URL", "http://bedrock");
         let output = command.output().unwrap();
         let logs = (0..).map(|number| sandbox.path(&format!("home/claude-{number}.log"))).take_while(|path| path.exists());
         let start = |path: PathBuf| {
@@ -108,7 +133,7 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     let (arguments, lines) = starts.last().unwrap();
     assert!(arguments.contains(" --model haiku ") && arguments.contains(" --tools  --setting-sources  "), "{arguments}");
     assert!(arguments.contains(r#" --settings {"crossSessionInbound":"refuse"} "#), "{arguments}");
-    assert!(!arguments.contains("--resume") && arguments.ends_with(" key= limit="), "{arguments}");
+    assert!(!arguments.contains("--resume") && arguments.ends_with(" key= limit= outer= service=1http://bedrock"), "{arguments}");
     let system = std::fs::read_to_string(sandbox.path("home/system.md")).unwrap();
     assert!(system.starts_with("You are sai") && !system.contains("Working directory: "), "{system}");
     assert_eq!(conversation(lines), ["user?: Read a.txt"]);
@@ -196,4 +221,31 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
     assert!(session.contains(r#"[{"type":"text","text":"There is no tool named gone."}]"#), "{session}");
     assert!(sandbox.requests().is_empty());
+}
+
+#[test]
+fn the_cost_of_a_call_is_counted_when_its_session_ends_with_compaction() {
+    let sandbox = sandbox("claude-compaction");
+    sandbox.write("home/config.toml", "[compaction]\nkeep_tokens = 1\n[providers.claude-code]\ntype = \"claude-code\"\n");
+    let output = command(&sandbox, &["-p", "Read a.txt and fill the window"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Yes.\n");
+    // The call, the summary, and the answer in a new session.
+    assert_eq!(sandbox.costs(), [0.0, 1.0, 2.0]);
+}
+
+#[test]
+fn claude_code_is_not_killed_while_it_starts() {
+    let sandbox = sandbox("claude-start");
+    sandbox.write("home/slow", "");
+    let mut child = command(&sandbox, &["-p", "Hello"]).stderr(Stdio::null()).spawn().unwrap();
+    while !std::fs::read_to_string(sandbox.path("home/claude-0.log")).is_ok_and(|log| log.contains("initialize")) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
+    child.wait().unwrap();
+    let has_ended = (0..300).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        sandbox.path("home/ended").exists()
+    });
+    assert!(has_ended, "It was killed.");
 }

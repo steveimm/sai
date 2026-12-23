@@ -12,7 +12,7 @@ use super::message::Assistant;
 use super::{Attempt, Delta, Failure, IDLE_TIMEOUT, Request};
 use crate::config::{Effort, Model, ModelConfig, Provider};
 use crate::text::{NO_HASH, hash};
-use convert::{blocks, changed_system, frames, instructions, mcp_blocks, new_tools, tools, user_message};
+use convert::{changed_system, frames, instructions, new_tools, news, tools, user_message};
 use process::{Launch, OFF, Process, REPLY_TIMEOUT, Resume, USAGE};
 use reply::Reply;
 
@@ -33,7 +33,7 @@ const WRITE_TIME: Duration = Duration::from_millis(300);
 /// How many answers it goes back to find one that Claude Code still has.
 const MAX_PLACES: usize = 3;
 const WINDOW: u64 = 1_000_000;
-/// The window up to version 4.6. Claude Code does not name it, and later models have the large one.
+/// The window up to version 4.6, unless the ID ends in `[1m]`. Claude Code does not name it, and later models have the large one.
 const OLD_WINDOW: u64 = 200_000;
 const LOST: &str = "Claude Code no longer has all of this conversation, so the model does not see its earlier reasoning.";
 const PAID: &str = "Claude Code charges these requests as extra usage, because the limit of your plan is reached.";
@@ -77,8 +77,8 @@ struct Running {
     tip: Option<Place>,
     /// When this answer came, if it has calls.
     called: Option<Instant>,
-    /// Whether Claude Code refused all calls of this answer. Then it asks for the next answer at once.
-    is_alone: bool,
+    /// The calls of this answer that Claude Code did not refuse, so it waits for their results.
+    accepted: Vec<String>,
     /// How many of its tools the last request had. The model hears of the others with the next one.
     tools: usize,
     /// Tools that are new to the session. Before the first request, they would change its start.
@@ -99,7 +99,7 @@ impl Worker {
     /// Ends a process that has asked the model again by itself, when nobody waits for the answer.
     pub async fn stop_alone(&self) {
         let mut state = self.state.lock().await;
-        if state.running.as_ref().is_some_and(|running| running.is_alone) {
+        if state.running.as_ref().is_some_and(Running::is_alone) {
             state.stop().await;
         }
     }
@@ -122,7 +122,17 @@ impl State {
         if let Some(called) = running.called {
             tokio::time::sleep_until((called + WRITE_TIME).into()).await;
         }
-        tokio::spawn(running.process.finish());
+        drop(running);
+    }
+
+    /// The same, but first adds the cost of an answer with calls, which otherwise comes with the next request.
+    async fn finish(&mut self, reply: &mut Reply, on: &mut impl FnMut(Delta)) {
+        if let Some(running) = self.running.as_mut().filter(|running| running.called.is_some())
+            && let Ok(usage) = running.process.usage().await
+        {
+            running.add_cost(&usage["session"]["total_cost_usd"], reply, on);
+        }
+        self.stop().await;
     }
 }
 
@@ -136,15 +146,11 @@ async fn start() -> Result<(Process, Value)> {
 /// How much of the limits of the plan is used up. During a conversation, the answers come with it.
 pub async fn limits() -> Result<Vec<Limit>> {
     let (mut process, _) = start().await?;
-    process.ask_usage().await?;
-    let answer = within(REPLY_TIMEOUT, process.wait_for(|event| event["response"]["request_id"] == USAGE)).await?;
-    tokio::spawn(process.finish());
-    Ok(Limit::read(&answer["response"]["response"]))
+    Ok(Limit::read(&process.usage().await?))
 }
 
 pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> {
-    let (process, about) = start().await?;
-    tokio::spawn(process.finish());
+    let (_, about) = start().await?;
     let models = about["models"].as_array().ok_or_else(|| anyhow!("Claude Code did not name its models."))?;
     Ok(models.iter().filter_map(|model| Some(Model::new(name, provider, describe(model)?))).collect())
 }
@@ -161,9 +167,10 @@ fn describe(model: &Value) -> Option<ModelConfig> {
         levels.push(OFF.into());
     }
     let resolved = model["resolvedModel"].as_str().unwrap_or(id);
+    let is_large = version(resolved) > (4, 6) || [id, resolved].iter().any(|name| name.ends_with("[1m]"));
     Some(ModelConfig {
         name: model["displayName"].as_str().map(String::from),
-        context_window: Some(if version(resolved) <= (4, 6) { OLD_WINDOW } else { WINDOW }),
+        context_window: Some(if is_large { WINDOW } else { OLD_WINDOW }),
         images: true,
         effort: Effort::Names(levels),
         ..ModelConfig::named(id)
@@ -179,7 +186,7 @@ fn version(id: &str) -> (u32, u32) {
 
 /// Sends what is new in the conversation and reads the answer.
 pub(super) async fn stream(request: &Request<'_>, cancel: &CancellationToken, on: &mut impl FnMut(Delta)) -> Result<Assistant, Attempt> {
-    // Without a worker, nothing follows, so the process ends and leaves no session.
+    // Without a worker, nothing follows, so the process leaves no session.
     let single = Arc::default();
     let worker = request.worker.unwrap_or(&single);
     worker.requests.fetch_add(1, Ordering::Relaxed);
@@ -189,7 +196,7 @@ pub(super) async fn stream(request: &Request<'_>, cancel: &CancellationToken, on
     reply.dropped = state.dropped;
     let answered = cancel.run_until_cancelled(answer(request, &mut state, &mut reply, on)).await;
     state.dropped = reply.dropped;
-    if request.worker.is_none() || !matches!(answered, Some(Ok(()))) {
+    if !matches!(answered, Some(Ok(()))) {
         // This ends the response too.
         state.stop().await;
     }
@@ -217,7 +224,7 @@ async fn answer(request: &Request<'_>, state: &mut State, reply: &mut Reply, on:
         None => false,
     };
     if !can_continue {
-        state.stop().await;
+        state.finish(reply, on).await;
     }
     let latest = state.latest.take();
     let running = match &mut state.running {
@@ -242,13 +249,13 @@ async fn answer(request: &Request<'_>, state: &mut State, reply: &mut Reply, on:
     };
     let calls = &reply.message.tool_calls;
     running.called = (!calls.is_empty()).then(Instant::now);
-    running.is_alone = !calls.is_empty() && calls.iter().all(|call| call.refusal.is_some());
+    running.accepted = calls.iter().filter(|call| call.refusal.is_none()).map(|call| call.id.clone()).collect();
     running.tip = Some(place.clone());
     if calls.is_empty() {
         state.latest = Some(place.clone());
     }
-    if is_cut || place.message.is_empty() {
-        state.stop().await;
+    if is_cut || request.worker.is_none() || place.message.is_empty() {
+        state.finish(reply, on).await;
     }
     if !place.message.is_empty() {
         reply.message.place = Some(Box::new(place));
@@ -306,22 +313,31 @@ impl<'a> Conversation<'a> {
 }
 
 impl Running {
+    /// Whether Claude Code refused all calls of the last answer. Then it asks for the next answer at once.
+    fn is_alone(&self) -> bool {
+        self.called.is_some() && self.accepted.is_empty()
+    }
+
     /// Whether the conversation has only grown by results and messages of the user since the last answer.
     async fn can_continue(&mut self, request: &Request<'_>, conversation: &Conversation<'_>) -> bool {
         let Some(known) = conversation.places.last() else { return false };
-        let is_same = self.tip.as_ref() == Some(&known.place) && (self.level == OFF) == (request.level == OFF);
+        let level = request.model.config.effort.chosen(request.level);
+        // A running process can only change between these.
+        let is_effort = |level: &str| !["", OFF].contains(&level);
+        let keeps_level = self.level == level || is_effort(&self.level) && is_effort(level);
+        let is_same = self.tip.as_ref() == Some(&known.place) && keeps_level;
         let has_new = |role: &str| conversation.messages[known.messages..].iter().any(|message| message["role"] == role);
         if !is_same || has_new("assistant") {
             return false;
         }
-        if self.is_alone {
+        if self.is_alone() {
             // It has asked for the next answer already, so a message would come too late.
             return !has_new("user") && conversation.new_system(&known.place).is_none();
         }
         !self.process.has_gone_on().await.unwrap_or(true)
     }
 
-    /// Adds what the session has cost since the last time. It is not known of an answer with calls before the next request.
+    /// Adds what the session has cost since the last time. Of an answer with calls, that comes with the next request.
     fn add_cost(&mut self, total: &Value, reply: &mut Reply, on: &mut impl FnMut(Delta)) {
         let Some(total) = total.as_f64() else { return };
         reply.total.cost += (total - self.cost.unwrap_or(total)).max(0.0);
@@ -336,23 +352,17 @@ impl Running {
             self.model = request.model.config.id.clone();
             self.process.control(json!({ "subtype": "set_model", "model": self.model }), REPLY_TIMEOUT).await?;
         }
-        if self.level != request.level {
-            self.level = request.level.into();
+        let level = request.model.config.effort.chosen(request.level);
+        if self.level != level {
+            self.level = level.into();
             let settings = json!({ "effortLevel": self.level });
             self.process.control(json!({ "subtype": "apply_flag_settings", "settings": settings }), REPLY_TIMEOUT).await?;
         }
         self.process.add_tools(tools(request.tools, false)).await?;
         self.tools = self.process.tools.len();
 
-        let mut content = Vec::from_iter(conversation.new_system(&known.place).map(changed_system));
-        let mut results: Vec<(&str, Vec<Value>)> = Vec::new();
-        for message in &conversation.messages[known.messages..] {
-            match (message["tool_call_id"].as_str(), results.last_mut()) {
-                (Some(id), _) => results.push((id, mcp_blocks(&message["content"]))),
-                (None, Some((_, result))) if message["is_data"] == true => result.extend(mcp_blocks(&message["content"])),
-                _ => content.extend(blocks(&message["content"])),
-            }
-        }
+        let (mut content, results) = news(&conversation.messages[known.messages..], &self.accepted);
+        content.splice(..0, conversation.new_system(&known.place).map(changed_system));
         // Before the results, so that it comes together with them.
         if !content.is_empty() || results.is_empty() {
             self.process.write(&user_message(content, true)).await?;
@@ -473,13 +483,12 @@ async fn begin(
     latest: Option<&Place>,
     on: &mut impl FnMut(Delta),
 ) -> Result<Running, Attempt> {
+    let level = request.model.config.effort.chosen(request.level);
     let start = async |known: Option<&Known<'_>>| {
         let resume =
             known.map(|Known { place, .. }| Resume { session: &place.session, message: &place.message, is_copied: latest != Some(place) });
         let tools = known.map_or_else(|| tools(request.tools, true), |known| known.tools.to_vec());
-        let (model, level) = (request.model.config.id.as_str(), request.level);
-        let has_levels = !request.model.config.effort.levels().is_empty();
-        let level = if has_levels { level } else { "" };
+        let model = request.model.config.id.as_str();
         let is_saved = request.worker.is_some();
         Process::start(Launch { model, level, system: &conversation.system, cwd: &request.cwd, tools, resume, is_saved }).await
     };
@@ -505,12 +514,12 @@ async fn begin(
         None => (start(None).await.map_err(fatal)?.0, None),
     };
 
-    let (model, level) = (request.model.config.id.clone(), request.level.to_string());
+    let (model, level) = (request.model.config.id.clone(), level.to_string());
     // Only a new session has cost nothing yet for sure.
     let cost = known.is_none().then_some(0.0);
     let (tools, new_tools) = (process.tools.len(), tools(request.tools, false));
-    let mut running =
-        Running { process, tip: None, called: None, is_alone: false, tools, new_tools, model, level, has_warned: false, cost };
+    let accepted = Vec::new();
+    let mut running = Running { process, tip: None, called: None, accepted, tools, new_tools, model, level, has_warned: false, cost };
     running.catch_up(conversation, known).await.map_err(again)?;
     Ok(running)
 }
@@ -581,6 +590,8 @@ mod tests {
         assert_eq!((new.name.as_deref(), new.window(), new.effort.levels()), (Some("Opus 5.6"), 1_000_000, vec!["low", "max"]));
         let old = model(json!({ "value": "claude-haiku-4-5-20251001", "supportsThinkingOff": true }));
         assert_eq!((old.window(), old.effort.levels()), (200_000, vec!["off", "high"]));
+        let window = |resolved: &str| model(json!({ "value": "sonnet", "resolvedModel": resolved })).window();
+        assert_eq!([window("claude-sonnet-4-6"), window("claude-sonnet-4-6[1m]")], [200_000, 1_000_000]);
         assert!(describe(&json!({ "value": "default" })).is_none());
         assert_eq!([version("claude-sonnet-5"), version("claude-opus-4-6[1m]")], [(5, 0), (4, 6)]);
     }

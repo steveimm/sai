@@ -129,13 +129,17 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   and says so.
   A call of a tool that it does not have, or whose arguments it cannot read, it refuses itself and goes on. So sai does not make it either,
   see `ToolCall::refusal`.
-- During a call, Claude Code presents each message as one of the user. So what tasks and subagents report goes into the last result, see `is_data`.
+- During a call, Claude Code presents each message as one of the user.
+  So what tasks and subagents report goes into the last result that it asks for, see `convert::news`.
 - Other sessions of Claude Code on the same computer can write to each other. `SETTINGS` turns that off, or their messages get into the conversation.
-- A process ends with SIGTERM and in the background, see `Process::finish`. When it is killed, it leaves files and a socket behind.
+- A process ends with SIGTERM and in the background, as soon as its `Process` is dropped.
+  When it is killed, it leaves files and a socket behind.
 - The cost and the limits of the plan come from `get_usage`, which asks no model. sai asks for them with every request.
   The cost counts over all processes of a session, so sai adds what is new, see `Running::add_cost`.
+  That of an answer with calls comes with the next request, or when its session ends, see `State::finish`.
 - sai runs the `claude` that is installed, and never reads or sends its credentials.
   Variables that start with `ANTHROPIC_` are removed. With the address of another service, that would get the login of the user.
+  Those of Bedrock, Vertex and similar services stay, because some users have them in place of an account, see `SERVICES`.
 - To see its requests, start sai with `CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOGS_EXPORTER=otlp OTEL_EXPORTER_OTLP_PROTOCOL=http/json
   OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9 OTEL_LOG_RAW_API_BODIES=file:/absolute/folder`.
   `input_transformations` in a response names what the server has dropped, so it has to be missing or empty.

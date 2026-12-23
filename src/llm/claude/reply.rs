@@ -118,7 +118,7 @@ impl Reply {
         }
     }
 
-    /// Whether a safety check has stopped the answer after calls. Then only Claude Code knows if it makes them.
+    /// Whether a safety check has stopped the answer. When it has calls, only Claude Code knows if it makes them.
     pub fn is_blocked(&self) -> bool {
         self.stop == "refusal"
     }
@@ -247,8 +247,8 @@ impl Reply {
             return Err(Attempt::Final(Failure::Fatal { status, message }));
         }
         Err(match classify(status, text, None) {
-            // Claude Code has tried often enough, or knows that it does not help.
-            Attempt::Again { error, .. } if self.has_retried || status.is_some() => {
+            // Claude Code has tried often enough, or knows that it does not help. After a safety check, it has gone on once itself.
+            Attempt::Again { error, .. } if self.has_retried || status.is_some() || self.is_blocked() => {
                 Attempt::Final(Failure::Fatal { status, message: error })
             }
             attempt => attempt,
@@ -409,5 +409,10 @@ mod tests {
         assert!(is_final(&mut reply(), limit).unwrap().contains("session limit"));
         let turns = json!({ "is_error": true, "api_error_status": 400, "errors": ["Too many turns"] });
         assert!(is_final(&mut reply(), turns).unwrap().contains("Too many turns"));
+
+        let mut blocked = reply();
+        read(&mut blocked, &[vec![begin()], text("No"), kept("a"), end("refusal").to_vec()].concat());
+        let refusal = json!({ "is_error": true, "result": "API Error: Sonnet 5 can't help with this." });
+        assert!(is_final(&mut blocked, refusal).unwrap().contains("can't help"));
     }
 }

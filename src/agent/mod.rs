@@ -213,9 +213,9 @@ pub struct Choice {
 }
 
 impl Choice {
-    /// The level for the session file. Without levels to choose from, it is empty, so that it never counts as a choice.
+    /// The level for the session file.
     pub fn saved_level(&self) -> &str {
-        if self.model.config.effort.levels().is_empty() { "" } else { &self.level }
+        self.model.config.effort.chosen(&self.level)
     }
 }
 
