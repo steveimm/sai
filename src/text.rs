@@ -161,8 +161,13 @@ pub fn clean(text: &str) -> String {
     while let Some(c) = chars.next() {
         match c {
             '\u{1b}' => {
-                if skip_escape(&mut chars) {
+                let (before, after) = skip_escape(&mut chars);
+                if after {
                     out.truncate(cursor);
+                }
+                if before {
+                    out.drain(line..cursor);
+                    cursor = line;
                 }
             }
             '\r' => cursor = line,
@@ -183,10 +188,17 @@ pub fn clean(text: &str) -> String {
     out
 }
 
-/// Returns whether the sequence erases what follows the cursor.
-fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> bool {
+/// Returns whether the sequence erases what is before the cursor in its line, and what follows it.
+fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> (bool, bool) {
     match chars.next() {
-        Some('[') => return matches!(chars.find(|c| ('\u{40}'..='\u{7e}').contains(c)), Some('J' | 'K')),
+        Some('[') => {
+            let mode = chars.peek().copied();
+            return match chars.find(|c| ('\u{40}'..='\u{7e}').contains(c)) {
+                Some('K') => (matches!(mode, Some('1' | '2')), mode != Some('1')),
+                Some('J') => (false, true),
+                _ => (false, false),
+            };
+        }
         Some(']' | 'P' | '_' | '^') => {
             while let Some(c) = chars.next() {
                 if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
@@ -197,7 +209,7 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> bool {
         Some('(' | ')') => drop(chars.next()),
         _ => {}
     }
-    false
+    (false, false)
 }
 
 /// One line with runs of whitespace collapsed.
@@ -230,6 +242,8 @@ mod tests {
         assert_eq!(clean("1%\r2%\r"), "2%");
         assert_eq!(clean("a\r\r\nb\r\r\n"), "a\nb\n");
         assert_eq!(clean("a\n50%\r\u{1b}[K"), "a\n");
+        assert_eq!(clean("a\n50%\u{1b}[2K\r"), "a\n");
+        assert_eq!(clean("a\n50%\u{1b}[1K\rb"), "a\nb");
         assert_eq!(clean("50%\r\u{1b}[?25h\n"), "50%\n");
         assert_eq!(clean("Read  5%\u{8}\u{8}\u{8}10%\u{8}\u{8}\u{8}\n"), "Read 10%\n");
         assert_eq!(clean("N\u{8}NO\u{8}O _\u{8}x\n\u{8}"), "NO x\n");
