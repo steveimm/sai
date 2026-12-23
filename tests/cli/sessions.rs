@@ -165,6 +165,20 @@ fn a_server_that_does_not_name_its_limit_gets_a_shorter_conversation() {
 }
 
 #[test]
+fn images_that_the_server_refuses_are_not_replaced_by_a_summary() {
+    let sandbox = Sandbox::new("too-large", |_, request| match request["messages"].to_string().contains("data:image") {
+        true => Reply::Error(413, "Request Entity Too Large"),
+        false if request["tool_choice"] == "none" => text("Summary of the task."),
+        false => calls(&["a.gif"; 4].map(|path| ("read", json!({ "path": path })))),
+    });
+    sandbox.configure("images = true");
+    sandbox.write("work/a.gif", "GIF8");
+    let error = String::from_utf8(sandbox.sai(&["-p", "What do these show?"]).stderr).unwrap();
+    assert_eq!(error, "sai: HTTP 413: Request Entity Too Large\nThe conversation does not fit even after compaction.\n");
+    assert_eq!(sandbox.requests().len(), 4);
+}
+
+#[test]
 fn a_failed_summary_is_not_asked_for_again_in_the_same_run() {
     let sandbox = Sandbox::new("summary", |number, request| match number {
         _ if request["tool_choice"] == "none" => Reply::Stream(vec![json!({ "content": "Cut" })], "length"),
