@@ -270,7 +270,7 @@ impl App {
         let model = self.shared.find_model(name).with_context(|| self.shared.unknown_model(name))?;
         let name = model.name();
         let level = start::level(&self.shared, &self.agent.session(), &model);
-        self.agent.set_choice(Choice { model, level, is_fallback: false });
+        self.agent.set_choice(Choice { model, level, replaces: None });
         self.settled.cancel();
         self.show_limits();
         self.save(|state| state.model = Some(name.clone()));

@@ -139,14 +139,14 @@ pub fn choose(shared: &Shared, session: &Session) -> Option<(Choice, Option<Stri
     let level = level(shared, session, &model);
 
     let asked = shared.asked.lock().unwrap().take();
-    let is_missing = |index: usize| wanted.get(index).is_some_and(|(_, model)| model.is_none());
-    let warning = is_missing(0).then(|| match &asked {
-        Some(name) => shared.unknown_model(name),
-        None => format!("The model {} is not available. Using {}.", wanted[0].0, model.name()),
+    let missing = |index: usize| wanted.get(index).filter(|(_, model)| model.is_none()).map(|(name, _)| name.clone());
+    let warning = missing(0).map(|name| match asked {
+        Some(_) => shared.unknown_model(&name),
+        None => format!("The model {name} is not available. Using {}.", model.name()),
     });
     // A wrong name after `-m` counts for nothing, so the next one is what the user wants.
-    let is_fallback = is_missing(0) && (asked.is_none() || is_missing(1));
-    Some((Choice { model, level, is_fallback }, warning))
+    let replaces = missing(usize::from(asked.is_some() && warning.is_some()));
+    Some((Choice { model, level, replaces }, warning))
 }
 
 /// Whether `choose` finds the model that is wanted most, also before the servers have listed theirs.
@@ -249,13 +249,13 @@ mod tests {
     fn a_wrong_name_after_m_does_not_make_the_next_wanted_model_a_replacement() {
         let shared = Shared::in_memory();
         shared.set_config(config("[providers.p]\nbase_url = \"http://a\"\nmodels = [{ id = \"m\" }]"));
-        let is_replacement = |used: &str| {
+        let replaced = |used: &str| {
             *shared.asked.lock().unwrap() = Some("typo".into());
             shared.state.write().unwrap().model = Some(used.into());
             let (choice, warning) = choose(&shared, &Session::new(Path::new("/"))).unwrap();
             assert_eq!(warning.unwrap(), "There is no model named typo. Available: p/m.");
-            choice.is_fallback
+            choice.replaces
         };
-        assert_eq!([is_replacement("p/m"), is_replacement("p/gone")], [false, true]);
+        assert_eq!([replaced("p/m"), replaced("p/gone")], [None, Some("p/gone".into())]);
     }
 }

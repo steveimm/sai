@@ -480,7 +480,7 @@ impl App {
         // A new session continues with the current model, also while the servers are asked whether they still have it.
         // One that is missing is left out, or the new session would leave its model for it later.
         if !session.is_saved()
-            && self.agent.choice().is_none_or(|choice| !choice.is_fallback)
+            && self.agent.choice().is_none_or(|choice| choice.replaces.is_none())
             && let Some((model, level)) = self.agent.session().last_model()
         {
             let _ = session.push(Entry::Model { model: model.into(), level: level.into() });

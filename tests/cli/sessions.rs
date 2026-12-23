@@ -47,6 +47,8 @@ fn a_session_returns_to_its_model_after_another_one_took_its_place() {
         sandbox.write("home/config.toml", &other);
         let output = sandbox.sai(args);
         assert_eq!(String::from_utf8(output.stderr).unwrap(), "sai: The model mock/m is not available. Using mock/mock/m.\n");
+        // What was chosen in another session in the meantime does not count here.
+        sandbox.write("home/state.json", "{ \"model\": \"mock/mock/m\" }");
         sandbox.write("home/config.toml", &both);
         sandbox.answer(&["-c", "-p", "Hello"]);
     }
