@@ -576,8 +576,7 @@ impl Connection {
             "clientInfo": { "name": "sai", "version": env!("CARGO_PKG_VERSION") },
         });
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let result = tokio::time::timeout(CONNECT_TIMEOUT, self.exchange(id, "initialize", &params)).await;
-        let result = result.ok().context("It did not answer in time.")??;
+        let result = self.exchange(id, "initialize", &params).await?;
         if let Transport::Http(http) = &self.transport {
             let version = result["protocolVersion"].as_str().unwrap_or(PROTOCOL);
             http.session.lock().unwrap().insert("mcp-protocol-version", version.parse()?);
