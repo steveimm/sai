@@ -26,6 +26,30 @@ fn text_that_a_server_turned_into_json_does_not_spoil_a_file() {
     }
 }
 
+/// A limit for the size of files stands for a full disk.
+#[test]
+fn a_file_keeps_its_content_when_a_change_cannot_be_written() {
+    use std::os::unix::process::CommandExt;
+
+    let sandbox = Sandbox::new("full", |number, _| match number {
+        0 => calls(&[("edit", json!({ "path": "notes", "edits": [{ "old_text": "end", "new_text": "x".repeat(20_000) }] }))]),
+        _ => text("Done."),
+    });
+    let old = "word ".repeat(8000) + "end";
+    sandbox.write("work/notes", &old);
+    let mut command = sandbox.command(&["-p", "Go"]);
+    let limit = || {
+        let size = libc::rlimit { rlim_cur: 48 * 1024, rlim_max: 48 * 1024 };
+        unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+        if unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &size) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    };
+    assert!(unsafe { command.pre_exec(limit) }.output().unwrap().status.success());
+
+    let requests = sandbox.requests();
+    assert!(last(&requests[1]).starts_with("Cannot write notes: "), "{}", last(&requests[1]));
+    assert!(std::fs::read_to_string(sandbox.path("work/notes")).unwrap() == old);
+}
+
 #[test]
 fn searches_skip_ignored_files_and_pipes() {
     let sandbox = Sandbox::new("search", |number, _| match number {

@@ -7,7 +7,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Change, regular_file, tool};
-use crate::diff::diff;
 use crate::text::resolve;
 
 #[derive(Deserialize)]
@@ -66,7 +65,7 @@ pub fn plan(args: Value, cwd: &Path) -> Result<Change> {
     regular_file(&path, &args.path)?;
     let original = fs::read_to_string(&path).with_context(|| format!("Cannot read {}", args.path))?;
     let content = apply(&original, &args.edits, &args.path)?;
-    Ok(Change { diff: diff(&original, &content, 3), name: args.path, path, content, is_new: false })
+    Ok(Change::new(args.path, path, Some(original.into()), content))
 }
 
 /// Replaces the matched ranges and leaves every other byte of the file as it is.
@@ -110,7 +109,7 @@ fn apply(original: &str, edits: &[Edit], path: &str) -> Result<String> {
         changed.replace_range(range, &new);
     }
     if changed == original {
-        bail!("The edit does not change {path}. old_text and new_text are the same.");
+        bail!("The edit does not change {path}, because it already has new_text.");
     }
     Ok(changed)
 }
@@ -165,13 +164,30 @@ impl Matcher {
         Self { text, offsets, loose }
     }
 
+    /// Finds every place, also those that overlap.
     fn find(&self, old: &str) -> Vec<Range<usize>> {
-        let old = Self::new(old, self.loose).text;
-        if old.trim().is_empty() && self.loose {
+        let text = Self::new(old, self.loose).text;
+        if text.trim().is_empty() && self.loose {
             return Vec::new();
         }
-        let original = |(start, _): (usize, &str)| self.offsets[start]..self.offsets[start + old.len()];
-        self.text.match_indices(&old).map(original).collect()
+        // The loose form loses these. They can be the indentation of the next line.
+        let is_space = |c: char| c.is_whitespace() && c != '\n';
+        let spaces = if self.loose { &old[old.trim_end_matches(is_space).len()..] } else { "" };
+
+        let mut found = Vec::new();
+        let mut from = 0;
+        while let Some(index) = self.text[from..].find(&text) {
+            let start = from + index;
+            let end = start + text.len();
+            let rest = &self.text[end..];
+            if rest.starts_with(spaces) {
+                found.push(self.offsets[start]..self.offsets[end + spaces.len()]);
+            } else if rest.is_empty() || rest.starts_with('\n') {
+                found.push(self.offsets[start]..self.offsets[end]);
+            }
+            from = self.text.ceil_char_boundary(start + 1);
+        }
+        found
     }
 }
 
@@ -207,6 +223,14 @@ mod tests {
     }
 
     #[test]
+    fn spaces_at_the_end_of_old_text_are_in_the_file_or_its_line_ends() {
+        let say = "    say(\u{201c}hi\u{201d});\n    done();\n";
+        assert_eq!(apply(say, &[edit("say(\"hi\");\n    ", "bye();\n    ")], "f").unwrap(), "    bye();\n    done();\n");
+        assert_eq!(apply("a();\nb();", &[edit("a(); ", "c();")], "f").unwrap(), "c();\nb();");
+        assert!(apply("x = 10\n", &[edit("x = 1 ", "x = 2 ")], "f").is_err());
+    }
+
+    #[test]
     fn keeps_the_line_endings_of_every_line() {
         let body = "\u{feff}one\r\ntwo\r\nthree\nfour\n";
         let changed = apply(body, &[edit("one\ntwo", "1\n2"), edit("three", "3\n3")], "f").unwrap();
@@ -226,6 +250,7 @@ mod tests {
             error("x\ny\nx\n", &[edit("x", "z")]),
             "Found 2 matches for old_text in f.rs, at lines 1, 3. Add surrounding lines to make it unique."
         );
+        assert!(error("a\n0\n0\n0\n", &[edit("0\n0\n", "1\n0\n")]).starts_with("Found 2 matches for old_text in f.rs, at lines 2, 3."));
         assert!(error("abc", &[edit("ab", "1"), edit("bc", "2")]).contains("overlap"));
         assert!(error("abc", &[edit("b", "b")]).contains("does not change"));
     }

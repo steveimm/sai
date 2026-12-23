@@ -1,16 +1,12 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Change, regular_file, tool};
-use crate::diff::diff;
 use crate::text::resolve;
-
-/// Larger files are written without showing what changed.
-const MAX_DIFF_BYTES: usize = 512 * 1024;
 
 #[derive(Deserialize)]
 struct Args {
@@ -37,13 +33,10 @@ pub fn plan(mut args: Value, cwd: &Path) -> Result<Change> {
     }
     let Args { path: name, content } = super::parse("write", args)?;
     let path = resolve(&name, cwd);
+    let mut old = None;
     if path.exists() {
         regular_file(&path, &name)?;
+        old = Some(fs::read(&path).with_context(|| format!("Cannot read {name}"))?);
     }
-    let old = fs::read(&path).ok().map(|data| String::from_utf8_lossy(&data).into_owned());
-    let is_new = old.is_none();
-    let old = old.unwrap_or_default();
-    let is_small = old.len() + content.len() <= MAX_DIFF_BYTES;
-    let diff = if is_small { diff(&old, &content, 3) } else { Vec::new() };
-    Ok(Change { name, path, content, is_new, diff })
+    Ok(Change::new(name, path, old, content))
 }

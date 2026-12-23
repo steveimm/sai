@@ -8,7 +8,8 @@ mod tool_search;
 pub mod web;
 mod write;
 
-use std::fs::{self, Metadata};
+use std::fs::{self, File, Metadata};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 use self::search::Limit;
 use crate::agent::{Agent, Event, Role};
 use crate::config::create_private_dir;
-use crate::diff::DiffLine;
+use crate::diff::{DiffLine, diff};
 use crate::llm::message::Part;
 use crate::text::{head_str, middle_cut, new_id, plural, tokens};
 
@@ -30,6 +31,8 @@ pub const MAX_LINES: usize = 2000;
 pub const MAX_BYTES: usize = 50 * 1024;
 /// Results of MCP tools, which can have any size.
 const MAX_RESULT: usize = 20_000;
+/// Longer diffs are left out, because one line can hold a whole file.
+const MAX_DIFF: usize = 100 * 1024;
 
 #[derive(Debug, Default)]
 pub struct Output {
@@ -142,19 +145,37 @@ struct Change {
     /// The path as the model wrote it.
     name: String,
     path: PathBuf,
+    /// Nothing for a new file.
+    old: Option<Vec<u8>>,
     content: String,
-    is_new: bool,
-    /// Empty for large files.
+    /// Empty when it is longer than `MAX_DIFF`.
     diff: Vec<DiffLine>,
 }
 
 impl Change {
+    fn new(name: String, path: PathBuf, old: Option<Vec<u8>>, content: String) -> Self {
+        let mut diff = diff(&String::from_utf8_lossy(old.as_deref().unwrap_or_default()), &content, 3);
+        if diff.iter().map(|line| line.text.len()).sum::<usize>() > MAX_DIFF {
+            diff.clear();
+        }
+        Self { name, path, old, content, diff }
+    }
+
     fn apply(self) -> Result<Output> {
-        let Self { name, path, content, is_new, diff } = self;
+        let Self { name, path, old, content, diff } = self;
+        let is_new = old.is_none();
         if let Some(parent) = path.parent().filter(|_| is_new) {
             fs::create_dir_all(parent).with_context(|| format!("Cannot create the folder of {name}"))?;
         }
-        fs::write(&path, &content).with_context(|| format!("Cannot write {name}"))?;
+
+        let mut file = File::create(&path).with_context(|| format!("Cannot write {name}"))?;
+        if let Err(error) = file.write_all(content.as_bytes()) {
+            // On a full disk, the old content fits again, because the file was emptied first.
+            let restored = old.map_or_else(|| fs::remove_file(&path), |old| fs::write(&path, old));
+            let state = if restored.is_ok() { "" } else { ", which is incomplete now" };
+            return Err(error).with_context(|| format!("Cannot write {name}{state}"));
+        }
+
         let lines = plural(content.lines().count(), "line", "lines");
         let text = if is_new { format!("Created {name} ({lines}).") } else { format!("Changed {name}. It has {lines} now.") };
         Ok(Output { diff, ..Output::text(text) })
@@ -187,9 +208,14 @@ pub async fn run(name: &str, args: Value, context: &Context) -> Result<Output> {
         "bash" => bash::run(args, context).await,
         "edit" | "write" => {
             let plan = if name == "edit" { edit::plan } else { write::plan };
-            let change = move |_| {
+            let change = move |cancel: CancellationToken| {
                 let _lock = shared.files.blocking_lock();
-                plan(args, &cwd)?.apply()
+                let change = plan(args, &cwd)?;
+                // The call has already ended as interrupted, so the file must stay as it is.
+                if cancel.is_cancelled() {
+                    bail!(INTERRUPTED);
+                }
+                change.apply()
             };
             blocking(&context.cancel, change).await
         }
