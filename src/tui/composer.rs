@@ -305,7 +305,7 @@ impl Composer {
         }
     }
 
-    fn type_text(&mut self, text: &str) -> Key {
+    pub fn type_text(&mut self, text: &str) -> Key {
         self.insert(Draft::plain(text), Change::Typing);
         self.refresh_popup();
         Key::Handled

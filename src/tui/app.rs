@@ -199,7 +199,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let session = start::open_session(&options.open, &cwd)?;
     let (done, mut finished) = unbounded_channel();
 
-    let mut terminal = Terminal::new()?;
+    let (mut terminal, typed) = Terminal::new()?;
     // Uses the colors that the terminal has just reported.
     highlight::warm();
     let mut app = App::new(shared, session, done);
@@ -212,6 +212,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     } else {
         app.submit();
     }
+    app.composer.type_text(&typed);
 
     let mut input = EventStream::new();
     let mut hangup = signal(SignalKind::hangup())?;

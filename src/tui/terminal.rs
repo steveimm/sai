@@ -17,9 +17,11 @@ use ratatui::Frame;
 use ratatui::backend::CrosstermBackend;
 use ratatui::buffer::{Buffer, CellDiffOption, CellWidth};
 
+use crate::tui::draft::clean_paste;
 use crate::tui::theme::Theme;
 
-const QUERY_TIMEOUT: Duration = Duration::from_millis(200);
+/// A later answer would be read as keys. Over a slow connection, it can take a second.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long input must be quiet before the shell gets the terminal back.
 const DRAIN_QUIET: i32 = 30;
 
@@ -89,7 +91,8 @@ fn wait_for_input(millis: i32) -> bool {
 }
 
 impl Terminal {
-    pub fn new() -> Result<Self> {
+    /// Also returns what the user has typed so far.
+    pub fn new() -> Result<(Self, String)> {
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             restore();
@@ -99,9 +102,10 @@ impl Terminal {
         enable_raw_mode()?;
         let truecolor = std::env::var("COLORTERM").is_ok_and(|value| value == "truecolor" || value == "24bit")
             && !std::env::var("TERM").is_ok_and(|term| term.starts_with("screen"));
-        Theme::new(background_color(), truecolor).install();
+        let input = ask_for_color();
+        Theme::new(parse_color(&input), truecolor).install();
         enter()?;
-        Ok(Self { inner: blank()?, title: String::new() })
+        Ok((Self { inner: blank()?, title: String::new() }, typed(&input)))
     }
 
     /// Draws one frame. The terminal shows it at once, so no half-drawn state is visible.
@@ -173,13 +177,14 @@ fn mark_covered_cells(buffer: &mut Buffer) {
 }
 
 /// Asks the terminal for its background color. Every terminal answers the second question, which ends the wait.
-fn background_color() -> Option<(u8, u8, u8)> {
+/// Returns all input until then, because the user may already be typing.
+fn ask_for_color() -> String {
     let mut stdout = io::stdout();
-    stdout.write_all(b"\x1b]11;?\x1b\\\x1b[c").ok()?;
-    stdout.flush().ok()?;
+    let _ = stdout.write_all(b"\x1b]11;?\x1b\\\x1b[c").and_then(|()| stdout.flush());
 
     let mut reply = Vec::new();
-    let mut buffer = [0; 256];
+    // As large as the buffer of `stdin`, which would keep the rest of a longer input.
+    let mut buffer = [0; 8 * 1024];
     let started = Instant::now();
     let answered = |reply: &[u8]| reply.windows(3).position(|bytes| bytes == b"\x1b[?").is_some_and(|at| reply[at..].contains(&b'c'));
     while !answered(&reply) {
@@ -187,10 +192,15 @@ fn background_color() -> Option<(u8, u8, u8)> {
         if left == 0 || !wait_for_input(left) {
             break;
         }
-        let count = io::stdin().read(&mut buffer).ok().filter(|&count| count > 0)?;
+        let Ok(count @ 1..) = io::stdin().read(&mut buffer) else { break };
         reply.extend_from_slice(&buffer[..count]);
     }
-    parse_color(&String::from_utf8_lossy(&reply))
+    String::from_utf8_lossy(&reply).into_owned()
+}
+
+/// The text that the user has typed, without the answers and other keys. Enter does not send it.
+fn typed(input: &str) -> String {
+    clean_paste(input).trim_matches('\n').into()
 }
 
 /// Reads `rgb:RRRR/GGGG/BBBB` with 1 to 4 digits per channel.
@@ -213,6 +223,12 @@ mod tests {
         assert_eq!(parse_color("\x1b]11;rgb:1e1e/2020/ffff\x1b\\\x1b[?62;c"), Some((30, 32, 255)));
         assert_eq!(parse_color("\x1b]11;rgb:f/0/8\x07"), Some((255, 0, 136)));
         assert_eq!(parse_color("\x1b[?62;c"), None);
+    }
+
+    #[test]
+    fn text_typed_around_the_answers_is_kept() {
+        assert_eq!(typed("fix\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\ thé\x1b[?62;22c b\x1b[Dug\r"), "fix thé bug");
+        assert_eq!(typed("\x1b]11;rgb:f/0/8\x07\x1b[?62;c\r\r"), "");
     }
 
     #[test]
