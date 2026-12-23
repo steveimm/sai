@@ -134,6 +134,10 @@ pub fn resolve(path: &str, cwd: &Path) -> PathBuf {
 
 /// Reads a file from any editor, without a byte order mark and Windows line ends. Invalid UTF-8 is replaced.
 pub fn read_text(path: &Path) -> std::io::Result<String> {
+    // A pipe or device could go on forever, and a repository can have a link to one.
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("it is not a regular file"));
+    }
     let bytes = std::fs::read(path)?;
     Ok(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').replace("\r\n", "\n"))
 }
@@ -221,5 +225,11 @@ mod tests {
             assert_eq!(expand_env(text).unwrap(), text);
         }
         assert_eq!(expand_env("Bearer ${SAI_UNSET}").unwrap_err().to_string(), "The environment variable SAI_UNSET is not set.");
+    }
+
+    #[test]
+    fn only_regular_files_are_read() {
+        assert_eq!(read_text(Path::new("/dev/null")).unwrap_err().to_string(), "it is not a regular file");
+        assert_eq!(read_text(Path::new("/nowhere")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 }
