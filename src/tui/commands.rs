@@ -157,7 +157,8 @@ impl App {
         let models = self.shared.models.read().unwrap();
         let item = |model: &std::sync::Arc<crate::config::Model>| {
             let name = model.name();
-            let window = format!("{} context", format_tokens(model.config.context_window));
+            let assumed = if model.config.context_window.is_none() { " assumed" } else { "" };
+            let window = format!("{} context{assumed}", format_tokens(model.config.window()));
             Item::new(&name, &name, window).current(name == current)
         };
         models.iter().map(item).collect()

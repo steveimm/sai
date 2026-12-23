@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{Model, ModelConfig, Provider};
-use crate::http::{EventLines, client, describe, event_bytes};
+use crate::http::{EventLines, client, describe, error_text, event_bytes};
 use crate::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
 use crate::text::{expand_env, head_str, new_id};
 
@@ -461,21 +461,7 @@ static PERMANENT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt {
-    let parsed: Option<Value> = serde_json::from_str(body).ok();
-    let inner = parsed.as_ref().and_then(|value| {
-        value["error"]["message"]
-            .as_str()
-            .or_else(|| value["message"].as_str())
-            .or_else(|| value["error"].as_str())
-            .or_else(|| value["detail"].as_str())
-    });
-    let text = head_str(inner.unwrap_or(body).trim(), ERROR_BYTES);
-    let message = match status {
-        Some(status) if text.is_empty() => format!("HTTP {status}"),
-        Some(status) => format!("HTTP {status}: {text}"),
-        None => text.to_string(),
-    };
-
+    let message = error_text(status, body, ERROR_BYTES);
     if (OVERFLOW.is_match(body) || status == Some(413)) && !NOT_OVERFLOW.is_match(body) {
         let limit = LIMIT.captures(body).and_then(|found| found[1].replace(',', "").parse().ok());
         return Attempt::Final(Failure::Overflow { message, limit });
@@ -491,14 +477,14 @@ fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt
 pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> {
     let sent = open(provider, Method::GET, "/models")?.timeout(LIST_TIMEOUT).send();
     let response = sent.await.map_err(|error| anyhow!(describe(&error)))?;
-    let status = response.status();
+    let (status, url) = (response.status(), response.url().clone());
     let text = response.text().await.map_err(|error| anyhow!(describe(&error)))?;
     if !status.is_success() {
-        bail!("HTTP {}: {}", status.as_u16(), head_str(text.trim(), 300));
+        bail!("{url}: {}", error_text(Some(status.as_u16()), &text, 300));
     }
 
-    let list: Value = serde_json::from_str(&text).ok().context("The model list is not valid JSON.")?;
-    let models = list["data"].as_array().context("The server returned no model list.")?;
+    let list: Value = serde_json::from_str(&text).ok().with_context(|| format!("{url}: The model list is not valid JSON."))?;
+    let models = list["data"].as_array().with_context(|| format!("{url}: The server returned no model list."))?;
     let window = |model: &Value| {
         ["max_model_len", "context_length", "context_window"]
             .iter()
@@ -507,7 +493,7 @@ pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> 
     };
     let config = |model: &Value| {
         let mut config = ModelConfig::named(model["id"].as_str()?);
-        config.context_window = window(model).unwrap_or(config.context_window);
+        config.context_window = window(model);
         Some(Model::new(name, provider, config))
     };
     Ok(models.iter().filter_map(config).collect())

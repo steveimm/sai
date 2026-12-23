@@ -122,10 +122,16 @@ pub fn agent(shared: &Arc<Shared>, mut session: Session, choice: Option<Choice>)
     Agent::new(shared.clone(), session, system, choice, None)
 }
 
+/// What a config needs at least.
+const EXAMPLE: &str = "\
+[providers.local]
+base_url = \"http://localhost:8000/v1\"
+# api_key_env = \"MY_KEY\"";
+
 pub fn no_model(shared: &Shared, asked: Option<&str>, failed: &[String]) -> anyhow::Error {
     let path = Config::path();
     let text = match asked {
-        _ if shared.config.providers.is_empty() => format!("Add a provider to {} first. The README shows how.", path.display()),
+        _ if shared.config.providers.is_empty() => format!("Add a provider to {}, for example:\n\n{EXAMPLE}", path.display()),
         Some(name) => format!("There is no model named {name}."),
         None => "No model is available.".into(),
     };

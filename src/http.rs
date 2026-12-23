@@ -2,6 +2,9 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use futures_util::{Stream, StreamExt, stream};
+use serde_json::Value;
+
+use crate::text::head_str;
 
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -29,6 +32,24 @@ pub fn describe(error: &reqwest::Error) -> String {
     text
 }
 
+/// What an error response says, with its status. Most servers put the message into a JSON body.
+pub fn error_text(status: Option<u16>, body: &str, limit: usize) -> String {
+    let parsed: Option<Value> = serde_json::from_str(body).ok();
+    let inner = parsed.as_ref().and_then(|value| {
+        value["error"]["message"]
+            .as_str()
+            .or_else(|| value["message"].as_str())
+            .or_else(|| value["error"].as_str())
+            .or_else(|| value["detail"].as_str())
+    });
+    let text = head_str(inner.unwrap_or(body).trim(), limit);
+    match status {
+        Some(status) if text.is_empty() => format!("HTTP {status}"),
+        Some(status) => format!("HTTP {status}: {text}"),
+        None => text.to_string(),
+    }
+}
+
 /// Splits a stream of server-sent events into the content of their data lines.
 #[derive(Default)]
 pub struct EventLines(Vec<u8>);
@@ -48,4 +69,17 @@ impl EventLines {
 /// The body of a response, followed by a line end, because the last line may come without one.
 pub fn event_bytes(response: reqwest::Response) -> impl Stream<Item = reqwest::Result<impl AsRef<[u8]>>> + Unpin {
     response.bytes_stream().chain(stream::iter([Ok("\n".into())]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_message_of_an_error_is_taken_out_of_its_body() {
+        for body in [r#"{"error":{"message":"No key"}}"#, r#"{"error":"No key"}"#, r#"{"detail":"No key"}"#, " No key\n"] {
+            assert_eq!(error_text(Some(401), body, 300), "HTTP 401: No key");
+        }
+        assert_eq!(error_text(Some(502), "", 300), "HTTP 502");
+    }
 }
