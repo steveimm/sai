@@ -516,7 +516,7 @@ static OVERFLOW: LazyLock<Regex> = LazyLock::new(|| {
         r"|\btoo many tokens\b|\btokens?\s*>\s*[\d,]+\s*(?:maximum|max|limit)\b",
         r"|\b(?:input|prompt|messages?|context)\b[^\n]{0,120}\btokens?\b[^\n]{0,120}\bexceed(?:s|ed|ing)?\b",
         r"|\bexceeds? the (?:available )?context (?:size|window)\b|\blonger than (?:the )?(?:model['’]s )?context length\b",
-        r"|\blonger than the maximum model length\b|\bcontext length of only \d",
+        r"|\blonger than the maximum model length\b|\bcontext length (?:is|of) only \d|\breached context length of \d",
         r"|\breduce the length of the messages\b|\bgreater than the context length\b|\bexceeded model token limit\b",
         r"|\bprompt exceeds max length\b|\btoken limit exceeded\b|\bmaximum prompt length is \d|\brequest_too_large\b",
         r"|\bexceeds (?:the )?maximum allowed input length\b|\bprompt has [\d,]+ tokens?, but the configured context size\b",
@@ -527,7 +527,7 @@ static OVERFLOW: LazyLock<Regex> = LazyLock::new(|| {
 static NOT_OVERFLOW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)rate.?limit|too many requests|throttl|tokens per (?:minute|day)|deadline exceeded").unwrap());
 static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(?:maximum model length of|context (?:size|window|length) (?:is|of(?: only)?|\()|\bn_ctx"?\s*[:=])\s*(\d[\d,]*)"#)
+    Regex::new(r#"(?i)(?:maximum model length of|context (?:size|window|length) (?:(?:is|of)(?: only)?|\()|\bn_ctx"?\s*[:=])\s*(\d[\d,]*)"#)
         .unwrap()
 });
 static PERMANENT: LazyLock<Regex> = LazyLock::new(|| {
@@ -587,12 +587,14 @@ mod tests {
             _ => panic!("{body}"),
         };
         for body in [
-            // llama.cpp, vLLM without and with images, two versions of LM Studio.
+            // llama.cpp, two versions of vLLM and its text for images, two versions of LM Studio and its text for a long answer.
             "request (30000 tokens) exceeds the available context size (20000 tokens), try increasing it",
             "This model's maximum context length is 20,000 tokens. However, you requested 30000 tokens.",
+            "You passed 30000 input tokens and requested 0 output tokens. However, the model's context length is only 20000 tokens",
             "The decoder prompt (length 30000) is longer than the maximum model length of 20000. Make sure that `max_model_len` is larger.",
             "Trying to keep the first 30000 tokens when context the overflows. However, the model is loaded with context length of only 20000 tokens",
             "The number of tokens to keep from the initial prompt is greater than the context length (n_keep: 30000>= n_ctx: 20000).",
+            "Reached context length of 20000 tokens with model (arch: qwen3vlmoe) that does not currently support mid-generation",
         ] {
             assert_eq!(limit(Some(400), body), Some(20000), "{body}");
         }

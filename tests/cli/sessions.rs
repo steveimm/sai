@@ -152,6 +152,19 @@ fn a_history_that_does_not_fit_is_shortened_for_the_summary() {
 }
 
 #[test]
+fn a_server_that_does_not_name_its_limit_gets_a_shorter_conversation() {
+    let sandbox = Sandbox::new("no-limit", |_, request| {
+        let compacting = request["tool_choice"] == "none";
+        within(12_000, request, text(if compacting { "Summary of the log." } else { "Here." }))
+    });
+    let prompt = "error at line; ".repeat(900);
+    sandbox.answer(&["-p", &prompt]);
+    for _ in 0..4 {
+        assert_eq!(sandbox.answer(&["-c", "-p", &prompt]), "Here.");
+    }
+}
+
+#[test]
 fn a_failed_summary_is_not_asked_for_again_in_the_same_run() {
     let sandbox = Sandbox::new("summary", |number, request| match number {
         _ if request["tool_choice"] == "none" => Reply::Stream(vec![json!({ "content": "Cut" })], "length"),

@@ -201,6 +201,8 @@ impl Transcript {
         match entry {
             Entry::Message { message } => self.add_message(message),
             Entry::Compaction { summary, tokens_before, .. } => {
+                // The window can fill up during a response, which is then requested again.
+                self.discard_live();
                 let title = vec![
                     Span::styled("Compacted the conversation", bold()),
                     Span::styled(format!(" · {} before", count_tokens(*tokens_before)), dim()),
@@ -1085,6 +1087,15 @@ mod tests {
         transcript.discard_live();
         transcript.scroll(-1);
         assert_eq!(draw(&mut transcript, 5)[4], "╰ 1 line · Took 0.0s");
+    }
+
+    #[test]
+    fn a_response_that_filled_the_window_is_replaced_by_the_next_one() {
+        let mut transcript = Transcript::default();
+        transcript.text("Half of");
+        transcript.add(0, &Entry::Compaction { summary: "Summary".into(), first_kept: 0, tokens_before: 1000 });
+        transcript.text("All");
+        assert_eq!(draw(&mut transcript, 20)[..4], ["✓ Compacted the conversation · 1.0k", "  tokens before", "", "• All"]);
     }
 
     #[test]
