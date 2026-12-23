@@ -69,6 +69,7 @@ So `"github": { "disabled": true }` in a project turns off your own server there
 ## Tools
 
 The tools of a server are named `mcp__<server>__<tool>`.
+Characters other than English letters, digits, `-` and `_` become `_` there, and a short code keeps the names of such servers apart.
 The model finds and loads those that it needs with `tool_search`, and they stay loaded in the session.
 A result longer than 20 KB is cut in the middle, and the whole text is saved in the folder of the session.
 A call ends with an error after 10 minutes.
@@ -83,5 +84,6 @@ In the permission modes manual and auto, every call of an MCP tool needs approva
 - `sai -p "Say hello." < /dev/null` works without the interface and uses the servers of the working directory.
   It prints which servers do not work and which tools of the list in `tools` are left out, each with the reason.
 - `~/.sai/logs/mcp-<name>.log` has what the server wrote to standard error since its last start.
+  When several sai run, such as `sai -p` next to an open one, it has only the output of the server that started last.
 - A server gets up to 60 seconds to start, for example to download a package.
   After 10 seconds, sai says that it is still starting. Requests wait no longer than that for a server with `"exposure": "direct"`.

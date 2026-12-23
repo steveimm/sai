@@ -5,7 +5,6 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ignore::WalkBuilder;
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use ratatui::Frame;
@@ -15,7 +14,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Clear;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::text::{resolve, single_line};
+use crate::text::{composed, resolve, single_line};
+use crate::tools::search::walker;
 use crate::tui::row;
 use crate::tui::theme::{accent, dim, theme};
 
@@ -54,13 +54,14 @@ pub fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 /// Positions and matched graphemes of the best candidates.
 /// Names that start with the query come first.
 fn rank<'a>(query: &str, config: Config, candidates: impl Iterator<Item = &'a str>) -> Vec<(usize, Vec<u32>)> {
+    let query = &*composed(query);
     let mut matcher = Matcher::new(config);
     let pattern = Pattern::new(query, CaseMatching::Ignore, Normalization::Smart, AtomKind::Fuzzy);
     let mut buffer = Vec::new();
     let mut found = Vec::new();
-    for (index, candidate) in candidates.enumerate() {
-        let Some(score) = pattern.score(Utf32Str::new(candidate, &mut buffer), &mut matcher) else { continue };
-        let name = candidate.trim_end_matches('/').rsplit('/').next().unwrap_or(candidate);
+    for (index, candidate) in candidates.map(composed).enumerate() {
+        let Some(score) = pattern.score(Utf32Str::new(&candidate, &mut buffer), &mut matcher) else { continue };
+        let name = candidate.trim_end_matches('/').rsplit('/').next().unwrap_or(&candidate);
         let prefix = name.get(..query.len()).is_some_and(|start| start.eq_ignore_ascii_case(query));
         let length = if query.is_empty() { 0 } else { candidate.len() };
         found.push((Reverse(prefix), Reverse(score), length, index, candidate));
@@ -68,12 +69,12 @@ fn rank<'a>(query: &str, config: Config, candidates: impl Iterator<Item = &'a st
     found.sort_unstable();
     found.truncate(MAX_ITEMS);
 
-    let mut matched = |candidate| {
+    let mut matched = |candidate: &str| {
         let mut indices = Vec::new();
         pattern.indices(Utf32Str::new(candidate, &mut buffer), &mut matcher, &mut indices);
         indices
     };
-    found.into_iter().map(|(.., index, candidate)| (index, matched(candidate))).collect()
+    found.into_iter().map(|(.., index, candidate)| (index, matched(&candidate))).collect()
 }
 
 pub fn match_commands(commands: &[Command], query: &str) -> Vec<Item> {
@@ -135,9 +136,11 @@ impl FileIndex {
 
     /// Finds paths by a part of them. The path of a folder finds what is in it.
     pub fn search(&self, query: &str) -> Vec<Item> {
-        let is_folder = query.ends_with('/') && self.paths.iter().any(|path| path == query);
-        let (folder, query) = if is_folder { (query, "") } else { ("", query) };
-        let paths: Vec<&str> = self.paths.iter().map(String::as_str).filter(|path| path.starts_with(folder) && *path != folder).collect();
+        let typed = composed(query);
+        let is_folder = typed.ends_with('/') && self.paths.iter().any(|path| composed(path) == typed);
+        let (folder, query) = if is_folder { (&*typed, "") } else { ("", query) };
+        let is_inside = |path: &&str| composed(path).strip_prefix(folder).is_some_and(|rest| !rest.is_empty());
+        let paths: Vec<&str> = self.paths.iter().map(String::as_str).filter(is_inside).collect();
 
         let ranked = rank(query, Config::DEFAULT.match_paths(), paths.iter().copied());
         let item = |(index, matched): (usize, Vec<u32>)| {
@@ -149,7 +152,7 @@ impl FileIndex {
 }
 
 fn list_files(cwd: &Path) -> Vec<String> {
-    let entries = WalkBuilder::new(cwd).hidden(false).filter_entry(|entry| entry.file_name() != ".git").build().flatten();
+    let entries = walker(cwd).filter_entry(|entry| entry.file_name() != ".git").build().flatten();
     let path = |entry: ignore::DirEntry| {
         let path = entry.path().strip_prefix(cwd).ok()?.to_str()?;
         let folder = entry.file_type().is_some_and(|kind| kind.is_dir());
@@ -215,7 +218,7 @@ impl Folders {
             return None;
         }
 
-        let start = name.to_lowercase();
+        let start = composed(name).to_lowercase();
         let item = |name: &String| {
             let path = format!("{}{name}/", self.base);
             let quote = quote.or_else(|| (path.contains(char::is_whitespace) || path.starts_with(['"', '\''])).then_some('"'));
@@ -223,7 +226,7 @@ impl Folders {
             let matched = (0..start.graphemes(true).count() as u32).collect();
             Item { label: format!("{name}/"), matched, description: String::new(), insert }
         };
-        Some(self.names.iter().filter(|name| name.to_lowercase().starts_with(&start)).map(item).collect())
+        Some(self.names.iter().filter(|name| composed(name).to_lowercase().starts_with(&start)).map(item).collect())
     }
 }
 
@@ -271,12 +274,12 @@ impl Popup {
         self.selected = if self.selected + 1 < self.items.len() { self.selected + 1 } else { 0 };
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, above: Rect) {
+    pub fn draw(&mut self, frame: &mut Frame, above: Rect) -> Rect {
         let above = above.intersection(frame.area());
         let height = POPUP_ROWS.min(above.height).min(self.items.len() as u16);
         let area = Rect { y: above.bottom() - height, height, ..above };
         if area.is_empty() {
-            return;
+            return area;
         }
 
         let rows = usize::from(height);
@@ -296,6 +299,7 @@ impl Popup {
             let line = item.line(index == self.selected, column);
             buffer.set_line(text.x, y, &row::truncate(&line, width), text.width);
         }
+        area
     }
 }
 
