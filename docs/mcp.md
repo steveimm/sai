@@ -58,8 +58,7 @@ In the permission modes manual and auto, every call of an MCP tool needs approva
 - `/mcp` shows the state of each server. **enter** shows its tools or the whole error, and **r** connects a failed one again.
   Dim tools are not given to the model, because `tools` leaves them out or a parameter has a name that model servers do not accept.
 - `sai -p "List your MCP tools." < /dev/null` works without the interface and reads the changed config.
-  It prints which servers are not available and why, and the model names the tools it has.
+  It prints which servers and tools are not available and why, and the model names the tools it has.
 - `~/.sai/logs/mcp-<name>.log` has what the server wrote to standard error since its last start.
 - A server gets up to 60 seconds to start, for example to download a package.
-  Requests wait for it only in the first 10 seconds after sai starts. Later, its tools are added when it is ready.
-  `sai -p` does not say that a server is still starting, so run it again when tools are missing.
+  Requests wait for it only in the first 10 seconds after sai starts. After that, sai says that it is still starting and adds its tools when it is ready.

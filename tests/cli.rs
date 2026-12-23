@@ -242,6 +242,12 @@ fn a_model_is_found_by_its_id_when_only_one_provider_has_it() {
     let error = |args: &[&str]| String::from_utf8(sandbox.sai(args).stderr).unwrap();
     assert_eq!(error(&["-m", "m", "-p", "Hello"]), "sai: There is no model named m. Available: mock/m, other/m, other/n.\n");
     assert_eq!(error(&["-p", "Hello"]), "sai: The model mock/typo is not available. Using mock/m.\n");
+
+    // A server that is down is named, also when another one answers. Nothing listens on port 1.
+    sandbox.write("home/config.toml", &format!("{config}[providers.down]\nbase_url = \"http://127.0.0.1:1/v1\"\n"));
+    let error = error(&["-p", "Hello"]);
+    assert!(error.starts_with("sai: Cannot list the models of down. Cannot connect to http://127.0.0.1:1: "), "{error}");
+    assert!(error.ends_with(". Is the server running?\n"), "{error}");
 }
 
 #[test]
@@ -345,7 +351,8 @@ fn mcp_tools_are_offered_and_called() {
         _ => text("Echoed."),
     });
     let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
-    sandbox.write("home/config.toml", &format!("{config}\n[mcp.demo]\ncommand = \"sh\"\nargs = [\"server.sh\"]\n"));
+    let server = "[mcp.demo]\ncommand = \"sh\"\nargs = [\"server.sh\"]\ntools = [\"echo\", \"nope\", \"odd\"]\n";
+    sandbox.write("home/config.toml", &format!("{config}\n{server}"));
     // Answers with string IDs and prints other text, as some servers do.
     sandbox.write(
         "work/server.sh",
@@ -354,7 +361,7 @@ while read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
     *initialize\"*) result='{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"demo","version":"1"}}' ;;
-    *tools/list*) result='{"tools":[{"name":"echo","description":"Echo.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}],"nextCursor":""}' ;;
+    *tools/list*) result='{"tools":[{"name":"echo","description":"Echo.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},{"name":"odd","inputSchema":{"properties":{"bad name!":{}}}}],"nextCursor":""}' ;;
     *long*) result='{"content":[{"type":"text","text":"start'$(printf '%030000d' 0)'end"}]}' ;;
     *tools/call*) result='{"content":[{"type":"text","text":"heard: over here"}]}' ;;
   esac
@@ -362,7 +369,11 @@ while read -r line; do
 done
 "#,
     );
-    assert_eq!(sandbox.answer(&["-p", "Echo"]), "Echoed.");
+    let output = sandbox.sai(&["-p", "Echo"]);
+    assert_eq!(output.stdout, b"Echoed.\n");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("The MCP server demo has no tool named nope.\n"), "{error}");
+    assert!(error.contains("The tool odd of the MCP server demo is left out, because "), "{error}");
     let requests = sandbox.requests();
     assert_eq!(messages(&requests[1])[3]["content"], "heard: over here");
 
