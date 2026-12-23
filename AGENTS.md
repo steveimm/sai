@@ -107,7 +107,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - The conversation is a tree. A new message follows the one where the conversation is, and a `Branch` entry moves that place to any other entry.
   Nothing stores the parents, see `Session::tree`. Code that needs the conversation uses `Session::visible`, which has only the current branch.
 - Messages, compactions and timings belong to a branch. All other entries are facts, such as the model or the folder, and count on every branch.
-- The first run after a `Branch` tells the model what has changed, see `Agent::changes`. So going back and forth in `/tree` adds no messages.
+- What is said first after a `Branch` comes after messages that tell the model what has changed, see `Agent::changes`. So going back and forth in `/tree` adds none.
+  Results of background tasks that arrived in another branch are repeated only for a branch that knows the task.
 - `Rewind` is how 1.0.0 went back. It is still read and never written.
 - New fields need `#[serde(default)]`, so that old sessions still open. Unknown entry types are kept as `Unknown`.
 

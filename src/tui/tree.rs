@@ -1,7 +1,7 @@
 use crate::llm::message::Message;
 use crate::session::{Entry, Session};
-use crate::text::{count_tokens, head_str};
-use crate::tui::commands::message_label;
+use crate::text::{count_tokens, head_str, plural};
+use crate::tui::commands::{ASSISTANT, message_label};
 use crate::tui::dialog::Item;
 
 /// In front of the first row of a branch, when more branches follow.
@@ -29,7 +29,10 @@ pub struct Tree<'a> {
 impl<'a> Tree<'a> {
     pub fn new(session: &'a Session) -> Self {
         let (parents, end) = session.tree();
-        let items: Vec<Option<Item>> = session.entries().iter().enumerate().map(|(index, entry)| item(index, entry)).collect();
+        let mut items: Vec<Option<Item>> = session.entries().iter().enumerate().map(|(index, entry)| item(index, entry)).collect();
+        for (index, calls) in silent_ends(session, &parents, &items) {
+            items[index] = Some(Item::new(index.to_string(), format!("{ASSISTANT}: {}", plural(calls, "tool call", "tool calls")), ""));
+        }
         let mut row_of = vec![0; items.len()];
         let mut next = vec![Vec::new(); items.len()];
         for (index, item) in items.iter().enumerate() {
@@ -98,6 +101,28 @@ impl<'a> Tree<'a> {
         }
         items
     }
+}
+
+/// The ends of branches where the model only made calls after a message of the user, with their number.
+/// Without a row of their own, this work could not be reached again, because the message leads to the place before it.
+fn silent_ends(session: &Session, parents: &[usize], items: &[Option<Item>]) -> Vec<(usize, usize)> {
+    let entries = session.entries();
+    let mut is_end: Vec<bool> = entries.iter().map(Entry::is_said).collect();
+    for index in 0..entries.len() {
+        is_end[parents[index]] &= !entries[index].is_said();
+    }
+
+    let calls_before = |end: usize| {
+        let mut calls = 0;
+        let mut index = end;
+        while index > 0 && items[index].is_none() {
+            calls += usize::from(entries[index].is_work());
+            index = parents[index];
+        }
+        let is_prompt = matches!(entries[index], Entry::Message { message: Message::User { .. } });
+        (is_prompt && calls > 0).then_some((end, calls))
+    };
+    (0..entries.len()).filter(|&index| is_end[index]).filter_map(calls_before).collect()
 }
 
 /// The row of an entry. Nothing for work, notes and other things that the user does not go to.
@@ -194,6 +219,24 @@ mod tests {
         assert_eq!((tree.here(), tree.place(14), session.end()), (14, 18, 18));
         entries.extend([Entry::Branch { after: 7 }]);
         assert_eq!(Tree::new(&Session::of(entries)).place(14), 18);
+    }
+
+    #[test]
+    fn calls_without_an_answer_can_be_reached_again() {
+        let mut entries = vec![prompt("1")];
+        entries.extend(work(""));
+        entries.extend(work(""));
+        entries.extend([timing(), said(Message::Interrupted), Entry::Closed]);
+        let session = Session::of(entries.clone());
+        assert_eq!(drawn(&session), "● You: 1\n● Assistant: 2 tool calls\n");
+        let tree = Tree::new(&session);
+        assert_eq!((tree.here(), tree.place(7), tree.place(1)), (7, 7, 0));
+
+        // The row is not needed once something follows, or when the model did nothing.
+        entries.extend([prompt("9"), timing(), said(Message::Interrupted)]);
+        assert_eq!(drawn(&Session::of(entries.clone())), "● You: 1\n● You: 9\n");
+        entries.extend([Entry::Branch { after: 0 }, prompt("13")]);
+        assert_eq!(drawn(&Session::of(entries)), "├─ ● You: 13\n└─ ○ You: 1\n   ○ You: 9\n");
     }
 
     #[test]

@@ -37,7 +37,7 @@ const PAGER_ROWS: u16 = 24;
 const MAX_TASKS: usize = 8;
 /// The authors of messages in lists.
 const USER: &str = "You";
-const ASSISTANT: &str = "Assistant";
+pub const ASSISTANT: &str = "Assistant";
 /// The classifier entry that means the model of the session.
 const SESSION_MODEL: &str = "";
 

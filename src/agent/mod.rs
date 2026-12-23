@@ -272,7 +272,7 @@ impl Agent {
         );
         let (needs_note, result) = {
             let mut session = self.session();
-            // After going back, the next run names the folder.
+            // After going back, the next message comes with the folder.
             (session.is_saved() && session.moved().is_none(), session.set_cwd(cwd))
         };
         if let Err(error) = result {
@@ -330,32 +330,49 @@ impl Agent {
 
     /// What is no longer as it was at the point from which the user continued. Empty once something was said there.
     fn changes(&self) -> Vec<Message> {
-        let (folder, has_work) = {
+        let (folder, has_work, results, was_closed) = {
             let session = self.session();
             let Some((after, moved)) = session.moved() else { return Vec::new() };
             let folder = session.entries()[..=after].iter().rev().find_map(|entry| match entry {
                 Entry::Session { cwd, .. } | Entry::Cwd { cwd } => Some(cwd.clone()),
                 _ => None,
             });
-            let has_work = session.entries()[after + 1..moved].iter().any(Entry::is_work);
-            (folder.filter(|folder| *folder != session.cwd), has_work)
+            let later = &session.entries()[after + 1..moved];
+            let has_work = later.iter().any(Entry::is_work);
+            let was_closed = later.iter().any(|entry| matches!(entry, Entry::Closed))
+                && session.visible().iter().any(
+                    |(_, entry)| matches!(entry, Entry::Message { message: Message::Tool(result) } if tools::starts_tasks(&result.name)),
+                );
+            (folder.filter(|folder| *folder != session.cwd), has_work, session.missed_results(later), was_closed)
         };
 
         let mut notes = Vec::new();
         if has_work {
             let text = "The user continued from an earlier point. Files that were changed after it stay as they are, so read them again.";
             notes.push(text.to_string());
+            let tasks = self.task_labels();
+            if !tasks.is_empty() {
+                notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
+            }
         }
-        let tasks = self.task_labels();
-        if !tasks.is_empty() {
-            notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
+        if was_closed {
+            notes.push("sai was closed since then, which ended the background tasks from before.".into());
         }
         let folder = folder.map(|folder| Message::folder_changed(&folder, &self.cwd()));
-        folder.into_iter().chain((!notes.is_empty()).then(|| Message::Note { text: notes.join("\n") })).collect()
+        let note = (!notes.is_empty()).then(|| Message::Note { text: notes.join("\n") });
+        folder.into_iter().chain(note).chain(results).collect()
     }
 
-    /// Stores an entry and shows it.
+    /// Stores an entry and shows it. The first thing that is said in another place comes after what has changed.
     pub fn push(&self, entry: Entry) -> usize {
+        let changes = if entry.is_said() { self.changes() } else { Vec::new() };
+        for message in changes {
+            self.store(Entry::Message { message });
+        }
+        self.store(entry)
+    }
+
+    fn store(&self, entry: Entry) -> usize {
         let index = {
             let mut session = self.session();
             match session.push(entry.clone()) {
@@ -751,12 +768,11 @@ impl Agent {
 
     /// Takes what the model should see next. Results of background work join the message that starts a run.
     pub fn take_inputs(&self, moment: Moment, cancel: &CancellationToken) -> Vec<Message> {
-        let mut inputs = if moment == Moment::Start { self.changes() } else { Vec::new() };
         let mut queue = self.queue();
         if cancel.is_cancelled() {
             return Vec::new();
         }
-        inputs.append(&mut queue.notes);
+        let mut inputs = std::mem::take(&mut queue.notes);
         if moment == Moment::Start {
             inputs.extend(self.take_notices());
         }

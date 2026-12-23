@@ -750,7 +750,7 @@ impl App {
         }
         self.focus = Focus::Input;
         if key.code == KeyCode::Esc {
-            let is_used = self.escape() || !self.composer.is_empty() || self.agent.session().prompts().is_empty();
+            let is_used = self.escape() || !self.composer.is_empty() || !self.agent.session().entries().iter().any(Entry::is_said);
             match again {
                 _ if is_used => {}
                 Some(Twice::Back) => self.open_tree().unwrap_or_else(|error| self.report(&error)),

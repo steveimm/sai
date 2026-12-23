@@ -87,6 +87,16 @@ impl Entry {
         matches!(self, Self::Message { message: Message::Tool(_) | Message::Shell { .. } })
     }
 
+    /// Whether a call or a command of the user has started this background task or used it, because then its output has the ID.
+    fn names_task(&self, id: &str) -> bool {
+        let names = |output: &str| output.split(|c: char| !c.is_alphanumeric() && c != '-').any(|word| word == id);
+        match self {
+            Self::Message { message: Message::Tool(result) } => names(&text_of(&result.content)),
+            Self::Message { message: Message::Shell { output, .. } } => names(output),
+            _ => false,
+        }
+    }
+
     /// Part of the conversation, and so of one branch. All other entries are facts that count on every branch.
     pub fn is_said(&self) -> bool {
         matches!(self, Self::Message { .. } | Self::Compaction { .. } | Self::Timing { .. })
@@ -329,14 +339,31 @@ impl Session {
         self.entries.iter().enumerate().filter(is_visible).collect()
     }
 
-    /// The entry after which the user continued and that of the change, until the user or the model says something there.
+    /// The entry after which the user continued and that of the change, until something is said there.
     pub fn moved(&self) -> Option<(usize, usize)> {
-        let is_speech = |entry: &Entry| matches!(entry, Entry::Message { message: Message::User { .. } | Message::Assistant(_) });
-        let latest = self.entries.iter().enumerate().rfind(|(_, entry)| matches!(entry, Entry::Branch { .. }) || is_speech(entry));
+        let latest = self.entries.iter().enumerate().rfind(|(_, entry)| matches!(entry, Entry::Branch { .. }) || entry.is_said());
         match latest? {
             (index, Entry::Branch { after }) if *after < index => Some((*after, index)),
             _ => None,
         }
+    }
+
+    /// The results among entries of other branches that belong to background tasks of the current one.
+    pub fn missed_results(&self, others: &[Entry]) -> Vec<Message> {
+        let visible = self.visible();
+        let is_known = |id: &str| visible.iter().any(|(_, entry)| entry.names_task(id));
+        let missed = others.iter().filter_map(|entry| match entry {
+            Entry::Message { message: Message::Updates { updates } } => {
+                let updates: Vec<_> = updates.iter().filter(|update| is_known(&update.id)).cloned().collect();
+                (!updates.is_empty()).then_some(Message::Updates { updates })
+            }
+            Entry::Message { message: Message::Subagents { results } } => {
+                let results: Vec<_> = results.iter().filter(|result| is_known(&result.id)).cloned().collect();
+                (!results.is_empty()).then_some(Message::Subagents { results })
+            }
+            _ => None,
+        });
+        missed.collect()
     }
 
     /// The messages the model should see, with the entry each one came from.
@@ -367,14 +394,15 @@ impl Session {
         })
     }
 
-    /// The entry of the pinned message, if one is pinned.
+    /// The entry of the message that was last pinned on this branch, if it still is.
     pub fn pinned(&self) -> Option<usize> {
         let visible = self.visible();
-        let pinned = visible.iter().rev().find_map(|(_, entry)| match entry {
+        let is_visible = |pinned: &usize| visible.binary_search_by_key(pinned, |(index, _)| *index).is_ok();
+        let pins = visible.iter().rev().filter_map(|(_, entry)| match entry {
             Entry::Pin { entry } => Some(*entry),
             _ => None,
-        })?;
-        pinned.filter(|pinned| visible.iter().any(|(index, _)| index == pinned))
+        });
+        pins.into_iter().find(|pin| pin.as_ref().is_none_or(is_visible)).flatten()
     }
 
     /// Everything the user typed, oldest first.
@@ -445,7 +473,8 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llm::message::{Assistant, Part};
+    use crate::agent::subagent::Status;
+    use crate::llm::message::{Assistant, Part, SubagentResult, shell_result};
 
     fn prompt(text: &str) -> Entry {
         Entry::Message { message: Message::User { content: vec![Part::text(text)] } }
@@ -500,6 +529,9 @@ mod tests {
         session.entries.extend([Entry::Branch { after: 2 }, Entry::Model { model: "p/m".into(), level: "low".into() }, prompt("e")]);
         assert_eq!((texts(&session).concat().as_str(), session.pinned()), ("abe", None));
 
+        // A pin on one branch leaves that of the other alone.
+        session.entries.extend([Entry::Pin { entry: Some(9) }]);
+        assert_eq!(session.pinned(), Some(9));
         session.entries.push(Entry::Branch { after: 5 });
         assert_eq!((texts(&session).concat().as_str(), session.pinned()), ("[ab]cd", Some(3)));
         assert_eq!(session.last_model(), Some(("p/m", "low")));
@@ -531,9 +563,28 @@ mod tests {
     fn a_change_of_place_is_known_until_something_is_said_there() {
         let mut session = Session::of([prompt("a"), answer("b")]);
         assert_eq!(session.moved(), None);
-        session.entries.extend([Entry::Branch { after: 0 }, Entry::Closed, Entry::Message { message: Message::Note { text: "n".into() } }]);
+        session.entries.extend([Entry::Branch { after: 0 }, Entry::Closed]);
         assert_eq!(session.moved(), Some((0, 3)));
-        session.entries.push(prompt("c"));
+        session.entries.push(Entry::Message { message: Message::Note { text: "n".into() } });
         assert_eq!(session.moved(), None);
+    }
+
+    #[test]
+    fn results_are_repeated_for_a_branch_that_knows_their_task() {
+        let started = |output: &str| Entry::Message { message: Message::Tool(shell_result("a", output, Some(0), 1)) };
+        let result = |id: &str| SubagentResult {
+            id: id.into(),
+            title: "Look".into(),
+            status: Status::Completed,
+            duration_ms: 1,
+            answer: "Found.".into(),
+        };
+        let mut session = Session::of([prompt("a"), started("Started subagent \"Look\" with ID ab-1. Its answer will arrive.")]);
+        let results = vec![result("ab-1"), result("ab-12")];
+        let later = [started("Started ab-12."), Entry::Message { message: Message::Subagents { results } }];
+        let missed = session.missed_results(&later);
+        assert!(matches!(&missed[..], [Message::Subagents { results }] if results[..] == [result("ab-1")]), "{missed:?}");
+        session.entries.push(Entry::Branch { after: 1 });
+        assert!(session.missed_results(&later).is_empty());
     }
 }
