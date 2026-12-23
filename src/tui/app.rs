@@ -573,7 +573,8 @@ impl App {
         }
     }
 
-    fn key(&mut self, key: KeyEvent) {
+    fn key(&mut self, pressed: KeyEvent) {
+        let key = plain_key(pressed);
         let ctrl = |c| key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c);
         if !ctrl('c') {
             self.quit_pressed = None;
@@ -603,7 +604,7 @@ impl App {
         }
         match self.composer.key(key) {
             Key::Submit => self.submit(),
-            Key::Ignored if key.code == KeyCode::Down => self.focus_below(),
+            Key::Ignored if pressed.code == KeyCode::Down => self.focus_below(),
             _ => {}
         }
     }
@@ -1170,6 +1171,17 @@ impl App {
         }
         Line::from(parts.join(&Span::styled(" · ", dim())))
     }
+}
+
+/// The keys of the shell for ↑, ↓ and backspace mean the same everywhere.
+fn plain_key(key: KeyEvent) -> KeyEvent {
+    let code = match key.code {
+        KeyCode::Char('p') => KeyCode::Up,
+        KeyCode::Char('n') => KeyCode::Down,
+        KeyCode::Char('h') => KeyCode::Backspace,
+        _ => return key,
+    };
+    if key.modifiers == KeyModifiers::CONTROL { KeyEvent { code, modifiers: KeyModifiers::NONE, ..key } } else { key }
 }
 
 /// Puts messages back into the form that the input box edits.
