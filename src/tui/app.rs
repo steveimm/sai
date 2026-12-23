@@ -184,6 +184,8 @@ pub struct App {
     drag_on_panel: bool,
     /// Where the input box was in the last frame.
     input_area: Rect,
+    /// Where the list above an input was in the last frame. Empty when there was none.
+    pub popup_area: Rect,
     pub requests: Vec<Request>,
     pub exit: Option<u8>,
 }
@@ -249,8 +251,10 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         tokio::select! {
             event = input.next() => match event {
                 Some(Ok(Input::Mouse(mouse))) if mouse.kind == MouseEventKind::Moved => {
+                    // No button is down. tmux does not report that it was released in another pane.
+                    let was_held = app.release();
                     // Most of the screen looks the same under the pointer, so nothing is drawn.
-                    if !app.panel.point((mouse.column, mouse.row)) {
+                    if !app.panel.point((mouse.column, mouse.row)) && !was_held {
                         continue;
                     }
                 }
@@ -337,6 +341,7 @@ impl App {
             dragging: None,
             drag_on_panel: false,
             input_area: Rect::default(),
+            popup_area: Rect::default(),
             requests: Vec::new(),
             exit: None,
             shared,
@@ -922,7 +927,7 @@ impl App {
         if self.composer.close_popup() {
             return true;
         }
-        let deselected = self.current().clear_selection();
+        let deselected = self.clear_selections();
         if (is_main && self.interrupt()) || deselected {
             return true;
         }
@@ -1187,9 +1192,26 @@ impl App {
         self.pager().is_some_and(|pager| match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => pager.press(mouse.column, mouse.row),
             MouseEventKind::Drag(MouseButton::Left) => pager.drag(mouse.row),
-            MouseEventKind::Up(MouseButton::Left) => pager.release(),
             _ => false,
         })
+    }
+
+    /// Removes the selection in the conversation or the panel. Returns whether there was one.
+    fn clear_selections(&mut self) -> bool {
+        let on_panel = self.panel_transcript().is_some_and(Transcript::clear_selection);
+        self.current().clear_selection() || on_panel
+    }
+
+    /// Ends what the mouse button holds. Returns whether there was something.
+    fn release(&mut self) -> bool {
+        if self.pager().is_some_and(Pager::release) || self.release_panel() {
+            return true;
+        }
+        let was_dragging = self.dragging.take().is_some();
+        if was_dragging && let Some(text) = self.pane(None).release() {
+            self.copy(&text);
+        }
+        was_dragging
     }
 
     fn mouse(&mut self, mouse: MouseEvent) {
@@ -1199,14 +1221,12 @@ impl App {
             _ if self.is_on_pager(mouse) => {}
             MouseEventKind::ScrollUp => self.wheel(at, -1),
             MouseEventKind::ScrollDown => self.wheel(at, 1),
+            // The list above an input covers what is behind it.
+            MouseEventKind::Down(MouseButton::Left) if self.popup_area.contains(at.into()) => {}
             MouseEventKind::Down(MouseButton::Left) if self.press_panel(at) => {}
             MouseEventKind::Drag(MouseButton::Left) if self.drag_panel(at.0) => {}
-            MouseEventKind::Up(MouseButton::Left) if self.release_panel() => {}
             MouseEventKind::Down(MouseButton::Left) => {
-                self.current().clear_selection();
-                if let Some(transcript) = self.panel_transcript() {
-                    transcript.clear_selection();
-                }
+                self.clear_selections();
                 self.drag_on_panel = self.panel.contains(at);
                 if self.input_area.contains(at.into()) {
                     self.focus = Focus::Input;
@@ -1223,11 +1243,7 @@ impl App {
                 self.dragging = Some(at);
                 self.pane(None).drag(at.0, at.1);
             }
-            MouseEventKind::Up(MouseButton::Left) if self.dragging.take().is_some() => {
-                if let Some(text) = self.pane(None).release() {
-                    self.copy(&text);
-                }
-            }
+            MouseEventKind::Up(MouseButton::Left) => drop(self.release()),
             _ => {}
         }
     }
@@ -1264,7 +1280,7 @@ impl App {
         let status_rows = if status.is_some() { 3 } else { 1 };
 
         let most = height.saturating_sub(4);
-        self.input_area = Rect::default();
+        (self.input_area, self.popup_area) = Default::default();
         let input = match (self.question(), has_dialog) {
             (Some(question), _) => {
                 let wanted = question.height(width, most);
@@ -1305,7 +1321,7 @@ impl App {
         self.draw_transcripts(frame, rest);
         self.draw_notice(frame, input);
         if !has_dialog && self.focus == Focus::Input {
-            self.composer.draw_popup(frame, Rect { y: 0, height: input.y, ..input });
+            self.popup_area = self.composer.draw_popup(frame, Rect { y: 0, height: input.y, ..input });
         }
     }
 

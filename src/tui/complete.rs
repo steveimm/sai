@@ -271,12 +271,12 @@ impl Popup {
         self.selected = if self.selected + 1 < self.items.len() { self.selected + 1 } else { 0 };
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, above: Rect) {
+    pub fn draw(&mut self, frame: &mut Frame, above: Rect) -> Rect {
         let above = above.intersection(frame.area());
         let height = POPUP_ROWS.min(above.height).min(self.items.len() as u16);
         let area = Rect { y: above.bottom() - height, height, ..above };
         if area.is_empty() {
-            return;
+            return area;
         }
 
         let rows = usize::from(height);
@@ -296,6 +296,7 @@ impl Popup {
             let line = item.line(index == self.selected, column);
             buffer.set_line(text.x, y, &row::truncate(&line, width), text.width);
         }
+        area
     }
 }
 

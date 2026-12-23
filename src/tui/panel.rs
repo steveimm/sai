@@ -370,7 +370,7 @@ impl App {
             view.transcript.draw(frame.buffer_mut(), rest);
         }
         if has_keys {
-            side.composer.draw_popup(frame, Rect { y: body.y, height: input.y - body.y, ..input });
+            self.popup_area = side.composer.draw_popup(frame, Rect { y: body.y, height: input.y - body.y, ..input });
         }
     }
 }
