@@ -17,7 +17,6 @@ mod text;
 mod tools;
 mod tui;
 mod update;
-mod web;
 
 use std::process::ExitCode;
 use std::time::Duration;

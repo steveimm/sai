@@ -3,6 +3,7 @@ mod bash;
 mod edit;
 pub mod read;
 mod search;
+pub mod web;
 mod write;
 
 use std::fs::{self, Metadata};
@@ -21,8 +22,8 @@ use crate::diff::DiffLine;
 use crate::message::Part;
 use crate::subagent;
 use crate::text::{head_str, tokens};
-use crate::web;
 
+pub const INTERRUPTED: &str = "The user interrupted this call.";
 pub const MAX_LINES: usize = 2000;
 pub const MAX_BYTES: usize = 50 * 1024;
 

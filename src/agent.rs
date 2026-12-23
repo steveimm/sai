@@ -23,7 +23,7 @@ use crate::session::{Entry, Session};
 use crate::subagent::Subagents;
 use crate::text::{format_duration, head_str, new_id, tokens};
 use crate::tools;
-use crate::web::Web;
+use crate::tools::web::Web;
 
 /// What all agents of a running sai share.
 pub struct Shared {

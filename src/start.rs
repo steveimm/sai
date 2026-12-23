@@ -12,7 +12,7 @@ use crate::llm::list_models;
 use crate::mcp::Mcp;
 use crate::prompt;
 use crate::session::{self, Entry, Session};
-use crate::web::Web;
+use crate::tools::web::Web;
 
 pub type Events = mpsc::UnboundedReceiver<(String, Event)>;
 
