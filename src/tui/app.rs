@@ -1052,6 +1052,8 @@ impl App {
         let items = self.listed();
         match (&self.focus, key.code) {
             (_, KeyCode::Esc) => self.focus = Focus::Input,
+            // Takes back the queue, see `shortcut`.
+            (_, KeyCode::Up) if key.modifiers == KeyModifiers::ALT => return false,
             (Focus::Tasks, KeyCode::Up) => {
                 self.focus = items.last().map_or(Focus::Input, |item| Focus::Agents(item.id.clone()));
             }
