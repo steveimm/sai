@@ -8,6 +8,7 @@ mod dialog;
 mod diff;
 mod draft;
 mod highlight;
+mod history;
 mod markdown;
 mod row;
 mod terminal;
