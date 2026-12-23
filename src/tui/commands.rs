@@ -348,7 +348,8 @@ impl App {
         match next {
             Next::New => self.switch(Session::new(&self.agent.cwd())),
             Next::Fork => {
-                let copy = self.agent.session().fork()?;
+                let has_tasks = !self.agent.task_labels().is_empty();
+                let copy = self.agent.session().fork(has_tasks)?;
                 self.switch(start::resume(&copy, &self.agent.cwd())?);
                 self.notify("This is a copy. The original is in /resume.");
             }

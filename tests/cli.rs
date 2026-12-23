@@ -593,3 +593,92 @@ fn commands_of_one_response_run_together() {
     let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
     assert_eq!(results, ["a", "b"]);
 }
+
+#[test]
+fn a_model_that_makes_no_progress_is_reminded_and_then_stopped() {
+    let sandbox = Sandbox::new("stuck", |number, request| match messages(request)[1]["content"].as_str().unwrap() {
+        "Repeat" => calls(&[("bash", json!("{bad"))]),
+        // Calls that differ are work, however many there are.
+        "Count" if number < 13 => calls(&[("read", json!({ "path": "a.txt", "offset": number }))]),
+        "Count" => text("Done."),
+        _ => {
+            let call =
+                json!({ "tool_calls": [{ "index": 0, "function": { "name": "write", "arguments": format!("{{\"path\": \"{number}") } }] });
+            Reply::Stream(vec![call], "length")
+        }
+    });
+    assert_eq!(sandbox.answer(&["-p", "Count"]), "Done.");
+
+    let failed = |prompt: &str| {
+        let before = sandbox.requests().len();
+        let output = sandbox.sai(&["-p", prompt]);
+        assert_eq!(output.status.code(), Some(1));
+        (String::from_utf8(output.stderr).unwrap(), sandbox.requests().len() - before)
+    };
+    let (error, count) = failed("Repeat");
+    assert_eq!((error.as_str(), count), ("sai: The run was ended, because the model made the same call 12 times in a row.\n", 12));
+    assert!(last(sandbox.requests().last().unwrap()).starts_with("The arguments are not valid JSON"));
+    let reminders = messages(sandbox.requests().last().unwrap()).iter().filter(|message| message.to_string().contains("in a row")).count();
+    assert_eq!(reminders, 3);
+
+    let (error, count) = failed("Cut");
+    assert_eq!((error.contains("output limit cut the tool calls of 3 responses in a row"), count), (true, 3), "{error}");
+}
+
+#[test]
+fn a_failed_summary_is_not_asked_for_again_in_the_same_run() {
+    let sandbox = Sandbox::new("summary", |number, request| match number {
+        _ if request["tool_choice"] == "none" => Reply::Stream(vec![json!({ "content": "Cut" })], "length"),
+        0..6 => calls(&[("bash", json!({ "command": format!("yes 'some words' | head -c 30000 # {number}") }))]),
+        _ => text("Done."),
+    });
+    sandbox.configure("context_window = 32000");
+    let output = sandbox.sai(&["-p", "Go"]);
+    assert_eq!(output.stdout, b"Done.\n");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(error, "sai: Compaction failed. The model gave no complete summary.\n");
+}
+
+#[test]
+fn only_after_a_crash_the_model_hears_that_tasks_were_lost() {
+    let sandbox = Sandbox::new("crash", |_, request| match last(request) {
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Look" }))]),
+        "Look" => calls(&[("bash", json!({ "command": "touch looking; [ -e fast ] || exec sleep 5" }))]),
+        content if content.starts_with("Results of subagents") => text("Reported."),
+        _ => text("Yes."),
+    });
+    let is_told = |request: &Value| messages(request).iter().any(|message| message.to_string().contains("The session was opened again"));
+    let mut child = sandbox.command(&["-p", "Go"]).stdout(Stdio::null()).spawn().unwrap();
+    while !sandbox.path("work/looking").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    for _ in 0..2 {
+        sandbox.answer(&["-c", "-p", "Hello?"]);
+    }
+    let requests = sandbox.requests();
+    assert!(is_told(&requests[requests.len() - 2]));
+    assert_eq!(last(requests.last().unwrap()), "Hello?");
+
+    sandbox.write("work/fast", "");
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Reported.");
+    sandbox.answer(&["-c", "-p", "Hello?"]);
+    assert!(!is_told(sandbox.requests().last().unwrap()));
+}
+
+/// In a container, sai or a program that never collects can be the parent of ended processes.
+#[test]
+#[cfg(target_os = "linux")]
+fn an_ended_process_that_nobody_collects_does_not_count_as_running() {
+    use std::os::unix::process::CommandExt;
+
+    let sandbox = Sandbox::new("zombies", |number, _| match number {
+        0 => calls(&[("bash", json!({ "command": "(sleep 0.05 &); echo started; sleep 0.3" }))]),
+        _ => text("Done."),
+    });
+    let mut command = sandbox.command(&["-p", "Start it"]);
+    let adopt = || if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    assert!(unsafe { command.pre_exec(adopt) }.output().unwrap().status.success());
+    assert_eq!(last(&sandbox.requests()[1]), "started");
+}

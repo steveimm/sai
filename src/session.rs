@@ -64,9 +64,18 @@ pub enum Entry {
     Cwd {
         cwd: PathBuf,
     },
+    /// No background work from before this can still report. Added when the session is left, or opened again after a crash.
+    Closed,
     /// Keeps the position of a line that could not be read.
     #[serde(other)]
     Unknown,
+}
+
+impl Entry {
+    /// A call of the model or a command of the user.
+    pub fn is_work(&self) -> bool {
+        matches!(self, Self::Message { message: Message::Tool(_) | Message::Shell { .. } })
+    }
 }
 
 pub struct Session {
@@ -145,7 +154,8 @@ impl Session {
     }
 
     /// Saves a copy that can continue on its own, and returns its path. Every entry keeps its index.
-    pub fn fork(&self) -> Result<PathBuf> {
+    /// Running tasks stay with the original, so the copy is opened with a note about them.
+    pub fn fork(&self, has_tasks: bool) -> Result<PathBuf> {
         if !self.is_saved() {
             bail!("There is no conversation to copy yet.");
         }
@@ -155,6 +165,9 @@ impl Session {
             *is_fork = true;
         }
         copy.entries.extend_from_slice(&self.entries[1..]);
+        if !has_tasks {
+            copy.entries.push(Entry::Closed);
+        }
         copy.file = Some(copy.create_file()?);
         copy.write_entries()?;
         copy.write_meta()?;
@@ -298,6 +311,11 @@ impl Session {
         summary.into_iter().chain(messages).collect()
     }
 
+    /// Whether a call or a command of the user may have started background work since the session was last left.
+    pub fn may_have_tasks(&self) -> bool {
+        self.entries.iter().rev().take_while(|entry| !matches!(entry, Entry::Closed)).any(Entry::is_work)
+    }
+
     pub fn last_model(&self) -> Option<(&str, &str)> {
         self.entries.iter().rev().find_map(|entry| match entry {
             Entry::Model { model, level } => Some((model.as_str(), level.as_str())),
@@ -407,13 +425,13 @@ mod tests {
         let root = std::env::temp_dir().join(format!("sai-fork-{}", std::process::id()));
         let prompt = |text: &str| Entry::Message { message: Message::User { content: vec![Part::text(text)] } };
         let mut original = Session::new(Path::new("/tmp"));
-        assert!(original.fork().is_err());
+        assert!(original.fork(false).is_err());
         original.path = root.join("original").join(FILE);
         original.push(prompt("first")).unwrap();
         let mut child = Session::child(Path::new("/tmp"), &original.folder(), "look");
         child.push(prompt("task")).unwrap();
 
-        let mut copy = Session::open(&original.fork().unwrap()).unwrap();
+        let mut copy = Session::open(&original.fork(false).unwrap()).unwrap();
         copy.push(prompt("second")).unwrap();
         original.push(prompt("other")).unwrap();
         assert_eq!((copy.prompts(), original.prompts()), (vec!["first".into(), "second".into()], vec!["first".into(), "other".into()]));

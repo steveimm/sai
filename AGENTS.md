@@ -21,6 +21,7 @@ src/print.rs         sai -p
 src/update.rs        sai update, runs the embedded install.sh
 
 src/agent.rs         the agent loop, message queue, interruption, events
+src/events.rs        the queue of events from the agents to the interface
 src/calls.rs         approves and runs the tool calls of a response
 src/compact.rs       compaction
 src/permissions.rs   permission modes and the classifier
@@ -62,7 +63,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 ### How the parts talk
 
 - `Agent` owns the conversation. The interface calls its methods and never changes the session itself, except through `Agent::push`.
-- An agent reports through `Event`s on one channel, tagged with its ID. Subagents are agents too and use the same channel.
+- An agent reports through `Event`s in one queue, tagged with its ID. Subagents are agents too and use the same queue.
+  An event has only what is new, or replaces the unread one before it. So the queue stays small while nobody reads it. See `Events::send`.
 - `Agent::drive` is the only place where runs of the main agent start. Everything else changes the queue and wakes it.
 - `Shared` holds what all agents have in common. It never holds the state of one agent.
 - The interface builds each transcript from session entries, live or loaded, with the same code.

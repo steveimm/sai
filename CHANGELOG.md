@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Status line with the model, thinking level, folder and tokens in the context window.
 - Timeline of short messages, with finished calls between them folded into one line such as "Read 2 files, ran 1 command".
 - Independent tool calls of one response run at the same time.
+- A run ends when the model makes the same call 12 times in a row.
 - Full-screen interface with markdown, syntax highlighting, diffs, mouse selection, sticky prompts and a pinned message.
 - Text search with the engine of ripgrep, which is part of the binary.
 - Tools: `read`, `grep`, `find`, `bash`, `edit`, `write`, `web_search`, `web_fetch`, `subagent`, `bg_process` and `bg_watch`.

@@ -32,6 +32,7 @@ sai -c -p "And now the tests." < /dev/null
 - The final answer goes to standard output when the run is done. Warnings and errors go to standard error. Tool calls are not shown.
 - Standard input is added to the prompt and read to its end. In a script without input, add `< /dev/null`.
 - The exit code is 0 when the model has answered. It is 1 after an error or when the answer was cut by the output limit, and 130 after **ctrl+c**.
+- A model that makes the same call 12 times in a row does not get further, so the run ends with an error.
 - The run is saved as a session, so `-c` continues it, also in the interface.
 - A call that needs approval is refused, see [permissions.md](permissions.md).
 - sai waits for its subagents. Background tasks are not available.

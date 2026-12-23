@@ -7,13 +7,17 @@ use futures_util::stream::FuturesOrdered;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{Agent, Event};
+use crate::agent::{Agent, Event, Outcome};
 use crate::message::{Assistant, Message, Part, Stop, ToolCall, ToolResult, ToolStatus};
 use crate::permissions::{self, Decision};
 use crate::session::Entry;
 use crate::text::{head_str, millis};
 use crate::tools;
 
+/// Equal calls in a row after which the run ends. The model was reminded three times by then.
+const MAX_EQUAL_CALLS: u32 = 12;
+/// Responses in a row whose calls were cut by the output limit, after which the run ends.
+const MAX_CUT_RESPONSES: u32 = 3;
 const NOT_RUN: &str = "Not run: the user interrupted.";
 
 /// What happens to one tool call.
@@ -26,8 +30,8 @@ enum Plan {
 
 impl Agent {
     /// Decides about all calls of a response, then runs them. Neighbours run together when `can_overlap` allows it.
-    /// Returns whether the user rejected a call, in which case none of them runs.
-    pub async fn execute(self: &Arc<Self>, message: &Assistant, cancel: &CancellationToken) -> bool {
+    /// Returns an outcome when the run ends with them. When the user rejects a call, none of them runs.
+    pub async fn execute(self: &Arc<Self>, message: &Assistant, cancel: &CancellationToken) -> Option<Outcome> {
         let calls = &message.tool_calls;
         let mut plans: Vec<Plan> = calls.iter().map(|call| self.plan(call, message.stop)).collect();
         let rejected = self.review(calls, &mut plans, cancel).await;
@@ -41,7 +45,13 @@ impl Agent {
                 self.push(Entry::Message { message: Message::Tool(result) });
             }
         }
-        rejected
+
+        let stuck = self.repeats.lock().unwrap().stuck(message.stop);
+        match stuck {
+            _ if rejected => Some(Outcome::Rejected),
+            Some(reason) if !cancel.is_cancelled() => Some(self.fail(reason)),
+            _ => None,
+        }
     }
 
     fn plan(&self, call: &ToolCall, stop: Stop) -> Plan {
@@ -116,8 +126,9 @@ impl Agent {
             duration_ms: 0,
             note,
         };
+        let reminder = self.repeats.lock().unwrap().count(call).map(Part::text);
         let (arguments, note) = match plan {
-            Plan::Refuse(status, text, note) => return result(status, vec![Part::text(text)], note),
+            Plan::Refuse(status, text, note) => return result(status, [Part::text(text)].into_iter().chain(reminder).collect(), note),
             Plan::Run(..) if cancel.is_cancelled() => return result(ToolStatus::NotRun, vec![Part::text(NOT_RUN)], None),
             Plan::Run(arguments, note) => (arguments, note),
         };
@@ -129,9 +140,7 @@ impl Agent {
             Ok(output) => output,
             Err(error) => tools::Output::error(format!("{error:#}")),
         };
-        if let Some(reminder) = self.repeats.lock().unwrap().count(call) {
-            output.content.push(Part::text(reminder));
-        }
+        output.content.extend(reminder);
         let status = if output.is_error { ToolStatus::Failed } else { ToolStatus::Completed };
         let result = ToolResult { diff: output.diff, duration_ms: millis(started.elapsed()), ..result(status, output.content, note) };
         // The session gets the results in the order of the calls, but the user sees each one at once.
@@ -140,11 +149,14 @@ impl Agent {
     }
 }
 
-/// Counts identical calls in a row. Open-weight models sometimes repeat a call without end.
+/// Counts what a run repeats without getting further. Open-weight models sometimes do this without end.
 #[derive(Default)]
 pub struct Repeats {
     last: Option<(String, String)>,
+    /// Equal calls in a row.
     count: u32,
+    /// Responses in a row whose calls were cut.
+    cut: u32,
 }
 
 impl Repeats {
@@ -162,5 +174,15 @@ impl Repeats {
                 self.count
             )
         })
+    }
+
+    /// Why the run should end after the calls of a response that stopped like this.
+    fn stuck(&mut self, stop: Stop) -> Option<String> {
+        self.cut = if stop == Stop::Length { self.cut + 1 } else { 0 };
+        if self.count >= MAX_EQUAL_CALLS {
+            return Some(format!("The run was ended, because the model made the same call {} times in a row.", self.count));
+        }
+        (self.cut >= MAX_CUT_RESPONSES)
+            .then(|| format!("The run was ended, because the output limit cut the tool calls of {} responses in a row.", self.cut))
     }
 }
