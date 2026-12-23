@@ -16,7 +16,8 @@ use crate::tui::theme::{accent, bold, dim, theme};
 
 pub const HISTORY_LIMIT: usize = 100;
 const UNDO_LIMIT: usize = 100;
-const GUTTER: u16 = 2;
+/// Columns in front of the text, with the marker of the input.
+const GUTTER: u16 = row::MARGIN + 2;
 /// Columns on the right for the cursor after a full row and for the scroll marks.
 const MARGIN: u16 = 2;
 
@@ -655,7 +656,8 @@ impl Composer {
         // The side chat has no commands, so `!` is only text there.
         let is_command = self.draft.text.starts_with('!') && !self.commands.is_empty();
         let (marker, style) = if is_command { ("! ", accent().patch(bold())) } else { ("› ", bold()) };
-        buffer.set_stringn(area.x, body.y, marker, area.width.into(), if focused { style } else { dim() });
+        let start = row::inset(body);
+        buffer.set_stringn(start.x, body.y, marker, start.width.into(), if focused { style } else { dim() });
         let left = area.x + GUTTER.min(area.width - 1);
         let room = (area.right() - left).min(self.room as u16);
         if self.is_empty() {
@@ -822,35 +824,35 @@ mod tests {
     fn up_and_down_follow_wrapped_rows() {
         let mut composer = typed("one two 日本語日本語 end");
         // Ten columns of text: "one two 日" / "本語日本語" / "end".
-        assert_eq!(composer.height(14, 20), 5);
+        assert_eq!(composer.height(15, 20), 5);
         press(&mut composer, "up");
-        assert_eq!(screen(&mut composer, 14, 5).1, (4, 2));
+        assert_eq!(screen(&mut composer, 15, 5).1, (5, 2));
         press(&mut composer, "up");
-        assert_eq!(screen(&mut composer, 14, 5).1, (5, 1));
+        assert_eq!(screen(&mut composer, 15, 5).1, (6, 1));
         assert_eq!(press(&mut composer, "up"), Key::Ignored);
         press(&mut composer, "down down");
-        assert_eq!(screen(&mut composer, 14, 5).1, (5, 3));
+        assert_eq!(screen(&mut composer, 15, 5).1, (6, 3));
         assert_eq!(press(&mut composer, "down"), Key::Ignored);
     }
 
     #[test]
     fn spaces_after_a_full_row_continue_on_the_next() {
         let mut composer = typed("0123456789 ");
-        assert_eq!(screen(&mut composer, 14, 4).1, (12, 1));
+        assert_eq!(screen(&mut composer, 15, 4).1, (13, 1));
         write(&mut composer, "  a");
-        let (rows, cursor) = screen(&mut composer, 14, 4);
-        assert_eq!((rows[1].as_str(), rows[2].as_str(), cursor), ("› 0123456789", "    a", (5, 2)));
+        let (rows, cursor) = screen(&mut composer, 15, 4);
+        assert_eq!((rows[1].as_str(), rows[2].as_str(), cursor), (" › 0123456789", "     a", (6, 2)));
     }
 
     #[test]
     fn scrolls_inside_a_small_box() {
         let mut composer = Composer::new();
         composer.set(Prompt { text: "a\nb\nc\nd".into(), images: Vec::new() });
-        let (rows, cursor) = screen(&mut composer, 10, 4);
-        assert_eq!((rows[1].as_str(), rows[2].as_str(), cursor), ("› c      ↑", "  d", (3, 2)));
+        let (rows, cursor) = screen(&mut composer, 11, 4);
+        assert_eq!((rows[1].as_str(), rows[2].as_str(), cursor), (" › c      ↑", "   d", (4, 2)));
         press(&mut composer, "up up");
-        let (rows, cursor) = screen(&mut composer, 10, 4);
-        assert_eq!((rows[1].as_str(), rows[2].as_str(), cursor), ("› b      ↑", "  c      ↓", (3, 1)));
+        let (rows, cursor) = screen(&mut composer, 11, 4);
+        assert_eq!((rows[1].as_str(), rows[2].as_str(), cursor), (" › b      ↑", "   c      ↓", (4, 1)));
     }
 
     #[test]
@@ -1018,22 +1020,28 @@ mod tests {
             terminal.draw(|frame| composer.draw(frame, Rect::new(0, 0, width, 1), true, "")).unwrap();
             terminal.backend().to_string().trim_matches(['"', '\n']).trim_end().to_string()
         };
-        assert_eq!([shown("/model", 24), shown("/model ", 24)], ["› /model <name>"; 2]);
-        assert_eq!([shown("/model a", 24), shown("/mode", 24), shown("/mcp ", 24)], ["› /model a", "› /mode", "› /mcp"]);
-        assert_eq!(shown("/model", 14), "› /model <n…");
-        assert!(!shown("/model", 8).contains('<'));
+        assert_eq!([shown("/model", 24), shown("/model ", 24)], [" › /model <name>"; 2]);
+        assert_eq!([shown("/model a", 24), shown("/mode", 24), shown("/mcp ", 24)], [" › /model a", " › /mode", " › /mcp"]);
+        assert_eq!(shown("/model", 15), " › /model <n…");
+        assert!(!shown("/model", 9).contains('<'));
     }
 
     #[test]
     fn popup_sits_above_the_box_in_aligned_columns() {
         let mut composer = with_commands("/");
-        let mut terminal = Terminal::new(TestBackend::new(24, 4)).unwrap();
-        terminal.draw(|frame| composer.draw_popup(frame, Rect::new(0, 0, 24, 3))).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(25, 4)).unwrap();
+        terminal.draw(|frame| composer.draw_popup(frame, Rect::new(0, 0, 25, 3))).unwrap();
         terminal.backend().assert_buffer_lines([
-            Line::from(vec![Span::styled("› /model", accent()), Span::raw("    "), Span::styled("About model", dim()), Span::raw(" ")]),
-            Line::from(vec![Span::raw("  /compact  "), Span::styled("About compa…", dim())]),
-            Line::from(vec![Span::raw("  /resume   "), Span::styled("About resume", dim())]),
-            Line::from(" ".repeat(24)),
+            Line::from(vec![
+                Span::raw(" "),
+                Span::styled("› /model", accent()),
+                Span::raw("    "),
+                Span::styled("About model", dim()),
+                Span::raw(" "),
+            ]),
+            Line::from(vec![Span::raw("   /compact  "), Span::styled("About compa…", dim())]),
+            Line::from(vec![Span::raw("   /resume   "), Span::styled("About resume", dim())]),
+            Line::from(" ".repeat(25)),
         ]);
     }
 

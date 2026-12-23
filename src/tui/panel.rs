@@ -14,7 +14,7 @@ use crate::tui::app::{App, Focus, View, drive, take_rows, to_content, to_prompt,
 use crate::tui::commands::{is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::draft::Prompt;
-use crate::tui::row::truncate;
+use crate::tui::row::{MARGIN, inset, truncate};
 use crate::tui::theme::{accent, bold, dim, hints};
 use crate::tui::transcript::Transcript;
 
@@ -116,9 +116,9 @@ impl App {
         let buffer = frame.buffer_mut();
         let mut inner = panel.area;
         if is_split {
-            // The empty column next to the line belongs to it, because one column is hard to hit.
-            panel.line = Rect { width: 2, ..panel.area };
-            inner = Rect { x: inner.x + 2, width: width - 2, ..inner };
+            // The margin next to the line belongs to it, because one column is hard to hit.
+            panel.line = Rect { width: 1 + MARGIN, ..panel.area };
+            inner = Rect { x: inner.x + 1, width: width - 1, ..inner };
             let is_held = panel.resizing.is_some() || panel.line.contains(panel.pointer);
             for y in area.y..area.bottom() {
                 buffer.set_string(panel.area.x, y, "│", if is_held { accent() } else { dim() });
@@ -126,7 +126,8 @@ impl App {
         }
         panel.close = Rect { x: inner.right().saturating_sub(3), width: 3, height: 1, ..inner }.intersection(inner);
         let title = if panel.is_side_open { "Side chat" } else { "Pinned" };
-        buffer.set_line(inner.x, inner.y, &Line::styled(title, accent().patch(bold())), inner.width);
+        let text = inset(inner);
+        buffer.set_line(text.x, text.y, &Line::styled(title, accent().patch(bold())), text.width);
         let close = if panel.close.contains(panel.pointer) { accent().add_modifier(Modifier::REVERSED) } else { bold() };
         buffer.set_stringn(panel.close.x, panel.close.y, " x ", panel.close.width.into(), close);
 
@@ -200,7 +201,8 @@ impl App {
         let keys = take_rows(&mut rest, usize::from(body.height > 4));
         take_rows(&mut rest, keys.height.into());
         if !keys.is_empty() {
-            frame.buffer_mut().set_line(keys.x, keys.y, &hints(self.close_key()), keys.width);
+            let text = inset(keys);
+            frame.buffer_mut().set_line(text.x, text.y, &hints(self.close_key()), text.width);
         }
         if let Some((_, pin)) = &mut self.panel.pin {
             pin.draw(frame.buffer_mut(), rest);
@@ -323,9 +325,10 @@ impl App {
         let Some(side) = &self.panel.side else { return };
         let Some(view) = self.views.get(&side.agent.id) else { return };
 
+        let text = inset(body);
         let activity = view.activity().or_else(|| self.is_side_connecting().then(|| "Connecting".into()));
         let is_busy = activity.is_some();
-        let status = activity.map(|activity| self.progress_line(view, &side.agent, activity, None, body.width.into()));
+        let status = activity.map(|activity| self.progress_line(view, &side.agent, activity, None, text.width.into()));
         // Between sending and the start of the run, a question would only flash up.
         let mut waiting = if is_busy { waiting_lines("next", &side.agent.queue().messages) } else { Vec::new() };
         if !waiting.is_empty() {
@@ -354,7 +357,7 @@ impl App {
         for (y, line) in
             (waiting_area.y..waiting_area.bottom()).zip(waiting).chain(status).chain((keys_area.y..keys_area.bottom()).zip([keys]))
         {
-            frame.buffer_mut().set_line(body.x, y, &truncate(&line, body.width.into()), body.width);
+            frame.buffer_mut().set_line(text.x, y, &truncate(&line, text.width.into()), text.width);
         }
 
         if let Some(view) = self.views.get_mut(&side.agent.id) {
