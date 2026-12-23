@@ -160,7 +160,19 @@ pub fn truncate(line: &Line<'_>, width: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The part of a line between two columns, for copying and for highlighting a selection.
+/// The first column of the character that takes up a column.
+pub fn glyph_start(line: &Line<'_>, column: usize) -> usize {
+    let mut start = 0;
+    for glyph in glyphs(line) {
+        if start + glyph.width > column {
+            return start;
+        }
+        start += glyph.width;
+    }
+    column
+}
+
+/// The part of a line between two columns, for copying.
 pub fn slice(line: &Line<'_>, from: usize, to: usize) -> String {
     let mut column = 0;
     let mut out = String::new();
