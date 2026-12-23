@@ -1,7 +1,7 @@
 use pulldown_cmark::Alignment;
 use ratatui::text::{Line, Span};
 
-use super::flow;
+use super::{append, flow};
 use crate::tui::row::{Row, line_width, width, wrap};
 use crate::tui::theme::dim;
 
@@ -102,17 +102,16 @@ impl Table {
     fn records(&self, max_width: usize) -> Vec<Row> {
         let mut rows = Vec::new();
         for cells in &self.body {
-            if !rows.is_empty() {
-                rows.push(Row::blank());
-            }
+            let mut record = Vec::new();
             for (name, value) in self.head.iter().zip(cells) {
                 let mut line = name.clone();
                 if name.width() > 0 {
                     line.spans.push(Span::styled(": ", dim()));
                 }
                 line.spans.extend(value.spans.iter().cloned());
-                rows.extend(flow(&[line], max_width));
+                record.extend(flow(&[line], max_width));
             }
+            append(&mut rows, record, true);
         }
         if rows.is_empty() { self.head.iter().flat_map(|name| wrap(name, max_width, &[], &[])).collect() } else { rows }
     }

@@ -74,6 +74,7 @@ fn wide_tables_shrink_and_narrow_ones_become_lists() {
     );
     assert_eq!(text(&render("| name | text |\n|---|---|\n| a | b |", 8)), ["name: a", "text: b"]);
     assert_eq!(text(&render("|  | text |\n|---|---|\n| name | a |\n|  | b |", 8)), ["name", "text: a", "", "text: b"]);
+    assert_eq!(text(&render("|  |  |\n|---|---|\n| first | second |\n|  |  |\n| a | b |", 8)), ["first", "second", "", "a", "b"]);
 }
 
 #[test]
