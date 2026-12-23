@@ -10,7 +10,7 @@ My initial solution was to built my own set of extensions which I do use. Theref
 I do like this, but I have several issues with Pi:
 1. The main backend still ships with features I don't care about, for example `codemode`. Technically, I can just not use it, but this feels like a bloat to me.
 2. The startup process is somewhat slow. The UI rendering is a bit finicky.
-3. It is now owned by a company, so they have incentive to make money to maintain this harness. This is not a bad thing, I understand that. It's just that there were an [initial bad sign of force advertisement](https://www.reddit.com/r/PiCodingAgent/comments/1yhvuzr/pi_191_what_did_i_just_see_pi_displaying_a_full/), which I don't want to deal with.
+3. It is now owned by a company, so they have incentive to make money to maintain this harness. This is not a bad thing, I understand that. It's just that there were an [initial bad sign of forced advertisement](https://www.reddit.com/r/PiCodingAgent/comments/1yhvuzr/pi_191_what_did_i_just_see_pi_displaying_a_full/), which I don't want to deal with.
 
 ## Solution
 
@@ -33,3 +33,5 @@ Initial release up until version 1.3.0 is done using claude code. By 1.3.0, I ad
 At the time of writing, I am not fluent in Rust, but I keep hearing about it's fast. Basically like C, but the syntax is more user-friendly. I know Rust, but never use it for big project development as I'm not fluent enough.
 
 The reason I use Rust is because, I want a very small binary, and it has to launch blazingly fast. This is one of my biggest gripe with claude code, codex, and other harnesses I have used so far. When launching the harness, it takes so freaking long. So with this custom harness, that is basically my main requirement.
+
+Claude code, qwen code, deepseek harness use Typescript, but I don't want to bring the runtime dependencies in order to run the harness because this bloats the binary. Codex uses Rust but the binary is like ~500MB because it contains so many features which I don't care about. 
