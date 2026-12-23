@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::{Context, INTERRUPTED, Output, parse, tool};
 use crate::mcp::{ServerInfo, Status, Tool};
 use crate::session::Entry;
-use crate::text::{head_str, single_line};
+use crate::text::head_str;
 
 const MAX_MATCHES: usize = 8;
 const MAX_DESCRIPTION: usize = 200;
@@ -46,19 +46,23 @@ pub async fn run(args: Value, context: &Context) -> Result<Output> {
 
     let before = agent.session().loaded_tools(0);
     let (known, mut new): (Vec<Match>, Vec<Match>) = search(&query, &servers).into_iter().partition(|found| before.contains(&found.name));
+    let left_out = new.len().saturating_sub(MAX_MATCHES);
     new.truncate(MAX_MATCHES);
     if !new.is_empty() {
         agent.push(Entry::Loaded { tools: new.iter().map(|found| found.name.clone()).collect() });
     }
-    Ok(Output::text(answer(&new, &known, &servers)))
+    Ok(Output::text(answer(&new, left_out, &known, &servers)))
 }
 
-fn answer(new: &[Match], known: &[Match], servers: &[ServerInfo]) -> String {
+fn answer(new: &[Match], left_out: usize, known: &[Match], servers: &[ServerInfo]) -> String {
     let mut parts = Vec::new();
     if !new.is_empty() {
         let line = |found: &Match| format!("\n- {}: {}", found.name, found.description);
         let lines: String = new.iter().map(line).collect();
         parts.push(format!("Loaded. You can call these tools from your next response on:{lines}"));
+    }
+    if left_out > 0 {
+        parts.push(format!("Matches that were not loaded: {left_out}. Search with more words to find others."));
     }
     if !known.is_empty() {
         let names: Vec<&str> = known.iter().map(|found| found.name.as_str()).collect();
@@ -66,11 +70,11 @@ fn answer(new: &[Match], known: &[Match], servers: &[ServerInfo]) -> String {
     }
     if parts.is_empty() {
         parts.push("No tool matches. Try other words, or the name of a server.".into());
-        let failed: Vec<&str> =
-            servers.iter().filter(|server| server.status != Status::Connected).map(|server| server.name.as_str()).collect();
-        if !failed.is_empty() {
-            parts.push(format!("These MCP servers are not available: {}.", failed.join(", ")));
-        }
+    }
+    // Also with matches, because the wanted tool may be on such a server.
+    let failed: Vec<&str> = servers.iter().filter(|server| server.status != Status::Connected).map(|server| server.name.as_str()).collect();
+    if !failed.is_empty() {
+        parts.push(format!("These MCP servers are not available: {}.", failed.join(", ")));
     }
     parts.join("\n\n")
 }
@@ -94,27 +98,31 @@ struct Rank {
     of_server: usize,
 }
 
-/// All tools that fit, the best first.
+/// All tools that fit, the best first. A name finds only what has it.
 fn search(query: &str, servers: &[ServerInfo]) -> Vec<Match> {
     let query = query.trim();
     let wanted: Vec<&str> = names_in(query).filter(|word| !FILLERS.contains(&word.to_lowercase().as_str())).collect();
-    let mut matches = Vec::new();
+    let mut matches: Vec<Match> = Vec::new();
     for server in servers {
         for tool in &server.tools {
             let Some(name) = tool.exposed() else { continue };
+            // Two servers can differ only in characters that names of tools cannot have.
+            if matches.iter().any(|other| other.name == name) {
+                continue;
+            }
             let is_named = [name, &tool.name, &server.name].iter().any(|name| name.eq_ignore_ascii_case(query));
             let rank = Rank { is_named, ..Places::new(server, tool).rank(&wanted) };
-            let first_line = single_line(tool.description.trim().lines().next().unwrap_or_default());
-            matches.push(Match { name: name.into(), description: head_str(&first_line, MAX_DESCRIPTION).into(), rank });
+            matches.push(Match { name: name.into(), description: head_str(&tool.summary(), MAX_DESCRIPTION).into(), rank });
         }
     }
 
+    let has_named = matches.iter().any(|found| found.rank.is_named);
     let most_words = matches.iter().map(|found| found.rank.words).max().unwrap_or_default();
     let most_weight = matches.iter().map(|found| found.rank.weight).max().unwrap_or_default();
     // Loading a tool that hardly fits would cost more than searching again.
     let is_close = |value: usize, best: usize| value * 3 >= best * 2;
-    let fits = |rank: &Rank| rank.is_named || is_close(rank.words, most_words) || is_close(rank.weight, most_weight);
-    matches.retain(|found| found.rank > Rank::default() && fits(&found.rank));
+    let fits = |rank: &Rank| is_close(rank.words, most_words) || is_close(rank.weight, most_weight);
+    matches.retain(|Match { rank, .. }| if has_named { rank.is_named } else { *rank > Rank::default() && fits(rank) });
     matches.sort_by(|a, b| b.rank.cmp(&a.rank));
     matches
 }
@@ -132,7 +140,12 @@ struct Places {
 
 impl Places {
     fn new(server: &ServerInfo, tool: &Tool) -> Self {
-        Self { name: words(&tool.name), about: words(&about(tool)), server: words(&server.name), about_server: words(&server.description) }
+        Self {
+            name: words(own_name(server, tool)),
+            about: words(&about(tool)),
+            server: words(&server.name),
+            about_server: words(&server.description),
+        }
     }
 
     /// Compares each word of a query as a whole, and in its parts when nothing has the whole.
@@ -161,6 +174,12 @@ impl Places {
             (0, usize::from(has(&self.server) || has(&self.about_server)))
         }
     }
+}
+
+/// The name of a tool without that of its server, which many servers put in front of each tool.
+fn own_name<'a>(server: &ServerInfo, tool: &'a Tool) -> &'a str {
+    let parts = tool.name.split_at_checked(server.name.len()).filter(|(start, _)| start.eq_ignore_ascii_case(&server.name));
+    parts.and_then(|(_, rest)| rest.strip_prefix(['_', '-', '.'])).unwrap_or(&tool.name)
 }
 
 /// The description of a tool with the names and descriptions of its parameters.
@@ -289,9 +308,38 @@ mod tests {
         // The names of parameters count too, and that of a server finds all of its tools.
         assert_eq!(found("sha"), ["list_commits"]);
         assert_eq!(found("notes").len(), 3);
-        // The exact name comes before tools that have more of its words.
-        assert_eq!(found("search")[0], "search");
-        assert_eq!(found("mcp__github__get_issue")[0], "get_issue");
+        // An exact name finds nothing else.
+        assert_eq!(found("search"), ["search"]);
+        assert_eq!(found("mcp__github__get_issue"), ["get_issue"]);
+    }
+
+    #[test]
+    fn a_server_that_repeats_its_name_does_not_push_others_out() {
+        let chat = [("slack_list_channels", "List the channels.", "limit"), ("slack_post_message", "Send a message.", "text")];
+        let [_, github, _] = servers();
+        let servers = [server("Slack", "", &chat), github];
+        let found: Vec<String> = search("slack channels and github issues", &servers).into_iter().map(|found| found.name).collect();
+        assert_eq!(found, ["mcp__Slack__slack_list_channels", "mcp__github__create_issue", "mcp__github__get_issue"]);
+    }
+
+    #[test]
+    fn servers_with_the_same_name_for_the_model_give_one_match() {
+        let named = |name: &str| ServerInfo { name: name.into(), ..server("a_b", "", &[("add", "Add a note.", "text")]) };
+        assert_eq!(search("add a note", &[named("a.b"), named("a_b")]).len(), 1);
+    }
+
+    #[test]
+    fn an_answer_tells_what_is_missing() {
+        let failed = ServerInfo { status: Status::Failed("No token.".into()), ..server("linear", "", &[]) };
+        let [_, github, _] = servers();
+        let servers = [github, failed];
+        let new = search("mcp__github__get_issue", &servers);
+        assert_eq!(
+            answer(&new, 52, &[], &servers),
+            "Loaded. You can call these tools from your next response on:\n- mcp__github__get_issue: Get one issue.\n\n\
+             Matches that were not loaded: 52. Search with more words to find others.\n\n\
+             These MCP servers are not available: linear."
+        );
     }
 
     #[test]

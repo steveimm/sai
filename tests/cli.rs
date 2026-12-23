@@ -506,8 +506,8 @@ fn mcp_tools_on_demand_are_declared_once_they_were_searched() {
         [
             "Not run: mcp__demo__echo is not loaded. Load it with tool_search first, then call it.",
             "No tool matches. Try other words, or the name of a server.\n\nThese MCP servers are not available: gone.",
-            "Loaded. You can call these tools from your next response on:\n- mcp__demo__shout: Say it loudly.",
-            "Loaded. You can call these tools from your next response on:\n- mcp__demo__echo: Echo.\n\nAlready loaded: mcp__demo__shout.",
+            "Loaded. You can call these tools from your next response on:\n- mcp__demo__shout: Say it loudly.\n\nThese MCP servers are not available: gone.",
+            "Loaded. You can call these tools from your next response on:\n- mcp__demo__echo: Echo.\n\nAlready loaded: mcp__demo__shout.\n\nThese MCP servers are not available: gone.",
             "heard: over here",
             "heard: over here",
         ]

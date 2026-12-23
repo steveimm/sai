@@ -19,7 +19,7 @@ impl Agent {
         let choice = self.find_choice(cancel).await?;
 
         self.emit(Event::Activity(Some("Summarizing")));
-        self.shared.mcp.ready(cancel).await;
+        tools::ready(self, cancel).await;
         // The request repeats the last one, so the server can reuse its prompt cache.
         let mut messages = self.conversation(&choice.model);
         push_user(&mut messages, json!(PROMPT));
@@ -53,6 +53,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::agent::prompt::System;
     use crate::agent::{Role, Shared, Summary};
     use crate::config::{Model, ModelConfig, Provider};
     use crate::llm::message::{Message, Part};
@@ -89,7 +90,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("sai-test-{}-{name}", std::process::id()));
         // The session of a subagent, because it can be in any folder.
         let session = Session::child(&std::env::temp_dir(), &folder, "Test");
-        (Agent::new(shared, session, "Be brief.".into(), None, Role::Main), folder)
+        (Agent::new(shared, session, System { text: "Be brief.".into(), ..System::default() }, None, Role::Main), folder)
     }
 
     fn recaps(agent: &Agent) -> Vec<String> {

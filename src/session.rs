@@ -111,10 +111,7 @@ impl Entry {
 
     /// Part of the conversation, and so of one branch. All other entries are facts that count on every branch.
     pub fn is_said(&self) -> bool {
-        matches!(
-            self,
-            Self::Message { .. } | Self::Compaction { .. } | Self::Recap { .. } | Self::Timing { .. } | Self::Loaded { .. }
-        )
+        matches!(self, Self::Message { .. } | Self::Compaction { .. } | Self::Recap { .. } | Self::Timing { .. } | Self::Loaded { .. })
     }
 }
 

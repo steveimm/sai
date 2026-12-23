@@ -766,9 +766,8 @@ impl App {
             let style = if tool.definition.is_some() { bold() } else { dim() };
             let is_loaded = server.is_on_demand && tool.exposed().is_some_and(|name| loaded.iter().any(|loaded| loaded == name));
             let mark = if is_loaded { " ● loaded" } else { "" };
-            let description = single_line(tool.description.trim().lines().next().unwrap_or_default());
             let name = Span::styled(single_line(&tool.name), style);
-            Line::from(vec![name, Span::styled(mark, accent()), Span::styled(format!(" {description}"), dim())])
+            Line::from(vec![name, Span::styled(mark, accent()), Span::styled(format!(" {}", tool.summary()), dim())])
         };
         match &server.status {
             mcp::Status::Failed(error) => lines.extend(text_lines(error)),

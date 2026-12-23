@@ -24,7 +24,7 @@ use crate::http::{EventLines, client, describe, error_text, event_bytes, header}
 use crate::llm::message::{Part, text_of};
 use crate::mcp::files::{Definition, Settings};
 use crate::process::exec::Group;
-use crate::text::{clean, display_path, expand_env, expand_home, head_str, resolve, tail_str};
+use crate::text::{clean, display_path, expand_env, expand_home, head_str, resolve, single_line, tail_str};
 use crate::tools::{INTERRUPTED, Output};
 
 const PROTOCOL: &str = "2025-06-18";
@@ -63,6 +63,11 @@ impl Tool {
     /// The name that the model uses.
     pub fn exposed(&self) -> Option<&str> {
         self.definition.as_ref().map(crate::tools::name_of)
+    }
+
+    /// The first line of the description.
+    pub fn summary(&self) -> String {
+        single_line(self.description.trim().lines().next().unwrap_or_default())
     }
 }
 

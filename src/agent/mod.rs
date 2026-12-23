@@ -698,14 +698,17 @@ impl Agent {
                 self.emit(Event::Warning(error));
             }
             let inputs = self.take_inputs(moment, cancel);
-            let is_new = inputs.iter().any(|input| !matches!(input, Message::Note { .. } | Message::Shell { .. }));
-            self.push_all(self.changed_servers());
+            let is_new = |input: &Message| !matches!(input, Message::Note { .. } | Message::Shell { .. });
+            let goes_on = moment == Moment::AfterTools || inputs.iter().any(is_new);
+            if goes_on {
+                self.push_all(self.changed_servers());
+            }
             self.push_all(inputs);
             if cancel.is_cancelled() {
                 return Outcome::Interrupted;
             }
             // The user took the message back while the conversation was compacted.
-            if moment != Moment::AfterTools && !is_new {
+            if !goes_on {
                 return ended;
             }
             let Some(choice) = self.choice() else { return Outcome::Interrupted };
@@ -1093,5 +1096,13 @@ mod tests {
         agent.push(Entry::Compaction { summary: "Hello.".into(), first_kept, tokens_before: 9 });
         assert_eq!([tell(), tell()], [true, false]);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_run_that_was_stopped_before_it_sent_anything_leaves_no_message() {
+        let (agent, ..) = agent("stopped", System { servers: vec!["notes".into()], ..System::default() });
+        agent.queue().hold = true;
+        assert_eq!(agent.run().await, Outcome::Interrupted);
+        assert!(agent.session().context().is_empty());
     }
 }
