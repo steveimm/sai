@@ -244,10 +244,11 @@ pub async fn find_models(addresses: Vec<String>, api_key: &str, config: &Config)
     };
     let mut answers = join_all(addresses.into_iter().map(ask)).await;
     let doubt = |(address, models): &(String, Result<Vec<Model>>)| match models {
-        Ok(_) => 0,
-        Err(_) if config.provider_for(address, api_key).is_some() => 1,
-        Err(error) if !format!("{error:#}").contains("HTTP 404") => 2,
-        Err(_) => 3,
+        Ok(_) if config.provider_for(address, api_key).is_some() => 0,
+        Ok(_) => 1,
+        Err(_) if config.provider_for(address, api_key).is_some() => 2,
+        Err(error) if !format!("{error:#}").contains("HTTP 404") => 3,
+        Err(_) => 4,
     };
     let best = (0..answers.len()).min_by_key(|&index| doubt(&answers[index])).unwrap_or(0);
     answers.swap_remove(best)
@@ -387,9 +388,11 @@ mod tests {
                     false if request.starts_with("get /moved/") => ("301 Moved Permanently\r\nlocation: /new/models?from=moved", ""),
                     false if request.starts_with("get /slash/models ") => ("307 Temporary Redirect\r\nlocation: /slash/models/", ""),
                     false if request.starts_with("get /slash/models/ ") => ("200 OK", r#"{ "data": [] }"#),
-                    false => ("404 Not Found", ""),
-                    true if request.contains("bearer right") => ("200 OK", r#"{ "data": [{ "id": "m" }] }"#),
-                    true => ("401 Unauthorized", ""),
+                    false if !request.contains("bearer both") => ("404 Not Found", ""),
+                    _ if request.contains("bearer right") || request.contains("bearer both") => {
+                        ("200 OK", r#"{ "data": [{ "id": "m" }] }"#)
+                    }
+                    _ => ("401 Unauthorized", ""),
                 };
                 let head = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
                 stream.write_all((head + body).as_bytes()).await.unwrap();
@@ -418,7 +421,9 @@ mod tests {
         let config = provider("a", "api_key = \"wrong\"") + &provider("b", "api_key = \"right\"\nmodels = [{ id = \"n\" }]");
         assert!(ask(&root, "", config).await.1.is_ok());
 
-        // A server that the config knows stays the same one while it is down.
+        // A server that the config knows stays the same one, also when it answers at both addresses or is down.
+        assert_eq!(ask(&root, "both", String::new()).await.0, format!("{root}/v1"));
+        assert_eq!(ask(&root, "both", provider("a", "api_key = \"both\"")).await.0, root);
         let config = "[providers.a]\nbase_url = \"http://127.0.0.1:9\"".to_string();
         assert_eq!(ask("127.0.0.1:9", "", config).await.0, "http://127.0.0.1:9");
         assert_eq!(ask("127.0.0.1:9", "", String::new()).await.0, "http://127.0.0.1:9/v1");

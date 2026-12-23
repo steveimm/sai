@@ -1,4 +1,4 @@
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 
 use serde_json::json;
@@ -30,6 +30,29 @@ fn another_folder_replaces_the_one_in_the_home_folder() {
     assert_eq!((output.stdout.as_slice(), String::from_utf8(output.stderr).unwrap().as_str()), (&b"Hello.\n"[..], ""));
     assert!(!sandbox.path("started").exists());
     assert!(!messages(&sandbox.requests()[0])[0]["content"].as_str().unwrap().contains("unwanted"));
+}
+
+#[test]
+fn files_in_a_folder_for_everybody_are_not_used() {
+    let sandbox = Sandbox::new("shared", |_, _| text("Hello."));
+    let shared = sandbox.path("shared");
+    std::fs::create_dir_all(shared.join("work")).unwrap();
+    std::fs::create_dir_all(shared.join(".sai/skills/unwanted")).unwrap();
+    sandbox.write("shared/AGENTS.md", "This is unwanted.");
+    sandbox.write("shared/work/AGENTS.md", "This is wanted.");
+    sandbox.write("shared/.sai/skills/unwanted/SKILL.md", "---\ndescription: From somebody else.\n---\n");
+    let server = json!({ "command": "touch", "args": [sandbox.path("started")] });
+    sandbox.write("shared/.sai/mcp.json", &json!({ "mcpServers": { "unwanted": server } }).to_string());
+
+    // The mode of /tmp, and then that of a folder of the project.
+    for (mode, is_used) in [(0o1777, false), (0o755, true)] {
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode)).unwrap();
+        sandbox.command(&["-p", "Hello"]).current_dir(shared.join("work")).output().unwrap();
+        let request = sandbox.requests().pop().unwrap();
+        let system = messages(&request)[0]["content"].as_str().unwrap();
+        assert!(system.contains("This is wanted."));
+        assert_eq!((system.contains("unwanted"), sandbox.path("started").exists()), (is_used, is_used));
+    }
 }
 
 #[test]

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::prompt::as_typed;
 use crate::config::{create_private_dir, replace_file, sai_dir};
 use crate::llm::message::{Message, Usage, text_of};
-use crate::text::{head_str, new_id, single_line};
+use crate::text::{clip, new_id, single_line};
 
 const VERSION: u32 = 1;
 const FILE: &str = "session.jsonl";
@@ -287,7 +287,8 @@ impl Session {
     }
 
     fn create_file(&self) -> Result<File> {
-        create_private_dir(&self.folder())?;
+        let folder = self.folder();
+        create_private_dir(&folder).with_context(|| format!("Cannot create {}", folder.display()))?;
         let file = File::options()
             .append(true)
             .create_new(true)
@@ -302,7 +303,7 @@ impl Session {
         if self.title().is_some() {
             return Ok(());
         }
-        let title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| single_line(head_str(prompt, 300)));
+        let title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| clip(&single_line(prompt), 300));
         let meta = Meta { id: self.id.clone(), cwd: self.cwd.clone(), title, name: self.name().map(String::from) };
         Ok(replace_file(&self.folder().join(META), serde_json::to_vec(&meta)?)?)
     }

@@ -4,85 +4,38 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::http::has_scheme;
 use crate::llm::message::Usage;
 use crate::text::{env_var, expand_env, home, resolve};
 
 pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-/// The folders in which a project has files for agents.
-const AGENT_FOLDERS: [&str; 2] = [".sai", ".agents"];
-/// Files with instructions for agents, in order of preference within one folder.
-pub const CONTEXT_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
-/// Defines MCP servers, in a folder for agents.
-pub const MCP_FILE: &str = "mcp.json";
-const SKILL_DEPTH: usize = 4;
 
 pub fn sai_dir() -> PathBuf {
     let given = std::env::var_os("SAI_HOME").filter(|path| !path.is_empty());
     given.map_or_else(|| home().join(".sai"), PathBuf::from)
 }
 
-/// What `find` lists in the folders for agents of projects and of the user. The nearest folder comes first and the user's own last.
-pub fn agent_files(cwd: &Path, find: impl Fn(&Path) -> Vec<PathBuf>) -> Vec<PathBuf> {
-    let foreign = foreign_files(cwd);
-    let is_usable = |path: &PathBuf| !foreign.iter().any(|other| path.starts_with(other));
-    // A folder of another user is not even searched, because it can hold any number of files.
-    let project = project_folders(cwd).filter(is_usable).flat_map(|folder| find(&folder)).filter(is_usable);
-    project.chain([sai_dir(), home().join(".agents")].iter().flat_map(|folder| find(folder))).collect()
+/// Where the user keeps files for agents. All other folders belong to a project.
+pub fn own_folders() -> [PathBuf; 2] {
+    [sai_dir(), home().join(".agents")]
 }
 
-/// The `SKILL.md` files below a folder.
-fn skill_files(folder: &Path) -> Vec<PathBuf> {
-    let files = WalkBuilder::new(folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();
-    let mut paths: Vec<PathBuf> = files.flatten().map(|entry| entry.into_path()).filter(|path| path.ends_with("SKILL.md")).collect();
-    paths.sort();
-    paths
+/// The working directory and the folders above it. One in which everybody can create files, such as `/tmp`, is no part of a project.
+pub fn project_folders(cwd: &Path) -> impl Iterator<Item = &Path> {
+    let is_shared = |folder: &Path| fs::metadata(folder).is_ok_and(|metadata| metadata.mode() & 0o1002 == 0o1002);
+    cwd.ancestors().filter(move |folder| !is_shared(folder))
 }
 
-/// Where a project can have files for agents. The user's own folders can be above it, but are not part of it.
-fn project_folders(cwd: &Path) -> impl Iterator<Item = PathBuf> {
-    // With SAI_HOME, ~/.sai must not be used at all.
-    let (home_dir, own) = (home().canonicalize().ok(), sai_dir().canonicalize().ok());
-    let folders = cwd.ancestors().filter(move |dir| Some(*dir) != home_dir.as_deref());
-    folders.flat_map(|dir| AGENT_FOLDERS.map(|name| dir.join(name))).filter(move |folder| folder.canonicalize().ok() != own)
-}
-
-/// What another user has put into the folders above the working directory, as everybody can do in /tmp. sai leaves it out.
-pub fn foreign_files(cwd: &Path) -> Vec<PathBuf> {
-    let Some(above) = cwd.parent() else { return Vec::new() };
-    let in_folder = |folder: PathBuf| match foreign_part(&folder, cwd) {
-        Some(_) => vec![folder],
-        None => [vec![folder.join(MCP_FILE)], skill_files(&folder.join("skills"))].concat(),
-    };
-    let instructions = above.ancestors().flat_map(|dir| CONTEXT_FILES.map(|name| dir.join(name)));
-    let files = project_folders(above).flat_map(in_folder).chain(instructions);
-
-    let mut foreign: Vec<PathBuf> = files.filter_map(|file| foreign_part(&file, cwd)).collect();
-    // A folder can have several skills.
-    foreign.dedup();
-    foreign
-}
-
-/// The outermost part of a path that belongs to another user, from below the folder that it shares with the working directory.
-/// Root and the owner of the working directory are trusted.
-fn foreign_part(path: &Path, cwd: &Path) -> Option<PathBuf> {
-    let trusted = [Some(0), Some(unsafe { libc::geteuid() }), fs::metadata(cwd).ok().map(|metadata| metadata.uid())];
-    let parts: Vec<&Path> = path.ancestors().take_while(|part| !cwd.starts_with(part)).collect();
-    for part in parts.into_iter().rev() {
-        let metadata = fs::symlink_metadata(part).ok()?;
-        if !trusted.contains(&Some(metadata.uid())) {
-            return Some(part.into());
-        }
-        // A trusted user has chosen what is behind the link.
-        if metadata.is_symlink() {
-            return None;
-        }
-    }
-    None
+/// Where projects and the user keep `name` for agents, such as `skills`. The nearest folder comes first and the user's own last.
+pub fn agent_paths(name: &str, cwd: &Path) -> Vec<PathBuf> {
+    // The home folder can be above a project, but `~/.sai` is not used when SAI_HOME names another one.
+    let home = home().canonicalize().ok();
+    let folders = project_folders(cwd).filter(|folder| Some(*folder) != home.as_deref());
+    let project = folders.flat_map(|folder| [folder.join(".sai"), folder.join(".agents")]);
+    project.chain(own_folders()).map(|folder| folder.join(name)).collect()
 }
 
 /// Creates a folder that other users cannot read.
@@ -327,6 +280,11 @@ impl Model {
     pub fn label(&self) -> &str {
         self.config.name.as_deref().unwrap_or(&self.config.id)
     }
+
+    /// Whether this is its ID or label, which other models can have too.
+    pub fn is_named(&self, name: &str) -> bool {
+        self.config.id == name || self.label() == name
+    }
 }
 
 impl Config {
@@ -362,7 +320,7 @@ impl Config {
                 if has_access || !provider.base_url.is_empty() {
                     bail!("{name} is Claude Code, which uses its own account. Remove base_url, api_key, api_key_env and headers.");
                 }
-            } else if !["http://", "https://"].iter().any(|scheme| provider.base_url.starts_with(scheme)) {
+            } else if !has_scheme(&provider.base_url) {
                 bail!("The base_url of {name} must start with http:// or https://.");
             }
             for model in &provider.models {
@@ -398,11 +356,11 @@ impl Config {
         self.providers.iter().flat_map(listed).collect()
     }
 
-    /// The files of all skills, in the order in which their folders are searched.
-    pub fn skill_files(&self, cwd: &Path) -> Vec<PathBuf> {
-        let mut files = agent_files(cwd, |folder| skill_files(&folder.join("skills")));
-        files.extend(self.skills.iter().flat_map(|dir| skill_files(&resolve(dir, cwd))));
-        files
+    /// Folders with skills, in the order in which they are searched.
+    pub fn skill_dirs(&self, cwd: &Path) -> Vec<PathBuf> {
+        let mut dirs = agent_paths("skills", cwd);
+        dirs.extend(self.skills.iter().map(|dir| resolve(dir, cwd)));
+        dirs
     }
 }
 
