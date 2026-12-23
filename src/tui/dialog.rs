@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear};
 use regex::{Captures, Regex};
 use serde_json::Value;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::agent::Approval;
 use crate::diff::DiffLine;
@@ -16,7 +17,7 @@ use crate::text::{display_path, single_line};
 use crate::tui::cell::Icon;
 use crate::tui::diff;
 use crate::tui::highlight::{highlight, language_of};
-use crate::tui::row::{self, truncate, wrap};
+use crate::tui::row::{self, truncate, width, wrap};
 use crate::tui::scrollbar::ScrollBar;
 use crate::tui::theme::{accent, bold, dim, hints, theme, warning};
 
@@ -406,7 +407,10 @@ fn reveal(text: &str) -> String {
         "\t" => "    ".into(),
         hidden => hidden.escape_unicode().to_string(),
     };
-    HIDDEN.replace_all(text, show).into_owned()
+    // The screen leaves out what takes no column, such as a Korean vowel without a consonant.
+    let is_drawn = |part: &str| part == "\n" || width(part) > 0;
+    let revealed = HIDDEN.replace_all(text, show);
+    revealed.graphemes(true).map(|part| if is_drawn(part) { part.into() } else { part.escape_unicode().to_string() }).collect()
 }
 
 /// A name or path in one line. In quotes when it has white space, so that none of it goes unseen.
@@ -714,6 +718,11 @@ mod tests {
     fn hidden_characters_are_shown() {
         assert_eq!(reveal("rm\u{202e} \u{1b}[8m-rf\n/"), "rm\\u{202e} \\u{1b}[8m-rf\n/");
         assert_eq!(reveal("a\u{e0041}\u{3164}\u{2028}\u{fff9}\t한글 é"), "a\\u{e0041}\\u{3164}\\u{2028}\\u{fff9}    한글 é");
+        // Korean and accents can also be written in parts, which are drawn only behind their first one.
+        assert_eq!(reveal("\u{1112}\u{1161}\u{11ab} e\u{301}"), "\u{1112}\u{1161}\u{11ab} e\u{301}");
+        assert_eq!(reveal("a\u{1161}\u{11ab}\n\u{301}\u{302}x"), "a\\u{1161}\\u{11ab}\n\\u{301}\\u{302}x");
+        let shown = draw(&mut ask(json!({ "command": "ls \"a\"\u{301}\u{302}" }), None), 30);
+        assert!(shown.contains("command ls \"a\"\u{301}\u{302} "), "{shown}");
         let names = json!({ "text": 1, "text\u{200b}": 2, "text\n": 3, "text\t": 4, "text ": 5, "text\u{a0}": 6 });
         let shown = draw(&mut ask(names, None), 30);
         for row in ["text 1", r"text\u{200b} 2", r#""text\n" 3"#, r#""text\t" 4"#, r#""text " 5"#, r#""text\u{a0}" 6"#] {
