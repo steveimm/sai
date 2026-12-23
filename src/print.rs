@@ -39,12 +39,20 @@ pub async fn run(options: Options) -> Result<ExitCode> {
 
 async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: Events) -> Result<ExitCode> {
     let mut stopped = pin!(stopped());
-    let failed = tokio::select! {
-        failed = start::discover_models(shared) => failed,
-        code = &mut stopped => return Ok(interrupted(code)),
-    };
     let session = start::open_session(&options.open, &start::current_dir()?)?;
     shared.mcp.load(&session.cwd, false);
+
+    // Only a model that is not known yet has to wait for the lists of the servers.
+    let lists = shared.clone();
+    let mut listed = tokio::spawn(async move { start::discover_models(&lists).await });
+    let mut failed = Vec::new();
+    let is_ready = start::is_settled(shared, &session) && shared.knows_classifier();
+    if !is_ready {
+        failed = tokio::select! {
+            failed = &mut listed => failed?,
+            code = &mut stopped => return Ok(interrupted(code)),
+        };
+    }
     let Some((choice, warning)) = start::choose(shared, &session) else { return Err(start::no_model(shared, &failed)) };
     if let Some(warning) = warning {
         // Nobody would notice that another model answers than the one asked for.
@@ -100,6 +108,12 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
         Outcome::Interrupted | Outcome::Rejected => return Ok(interrupted(code)),
     };
     // Users check a changed config with this mode, so it also names a server that fails after the answer.
+    let reported = async {
+        if is_ready {
+            listed.await.unwrap_or_default().into_iter().for_each(warn);
+        }
+        let _ = reported.await;
+    };
     tokio::select! {
         _ = reported => {}
         _ = stopped => {}

@@ -75,6 +75,12 @@ impl Shared {
         models.iter().find(|model| model.name() == name).or(only).cloned()
     }
 
+    /// Whether the model that checks calls in auto mode is known, if the user has chosen one.
+    pub fn knows_classifier(&self) -> bool {
+        let name = self.state.read().unwrap().classifier.clone();
+        name.is_none_or(|name| self.find_model(&name).is_some())
+    }
+
     /// Says that there is no such model and which ones there are.
     pub fn unknown_model(&self, name: &str) -> String {
         let names: Vec<String> = self.models.read().unwrap().iter().map(|model| model.name()).collect();
