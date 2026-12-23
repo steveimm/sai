@@ -36,8 +36,6 @@ const LOGO_WIDTH: usize = 26;
 const MIN_BESIDE: usize = 30;
 /// How many columns of a row the lines of a text fill on average, because many are short.
 const FILLED: usize = 50;
-/// Longer lines are cut before wrapping, because one line can hold a whole file.
-const MAX_LINE: usize = 4000;
 
 /// One block of the transcript.
 pub enum Cell {
@@ -195,7 +193,7 @@ impl Tool {
         let gutter = [self.icon().span(), Span::raw(" ")];
         let mut rows = Vec::new();
         for (index, (line, style)) in lines.iter().enumerate().take(if expanded { usize::MAX } else { COMMAND_ROWS }) {
-            let line = Span::styled(plain(head_str(line, MAX_LINE)), *style);
+            let line = Span::styled(plain(line), *style);
             let (line, first) = match index {
                 0 => (Line::from(vec![Span::styled(self.name.clone(), bold()), Span::raw(" "), line]), gutter.as_slice()),
                 _ => (Line::from(line), &[Span::raw("  ")][..]),
@@ -407,7 +405,7 @@ fn estimate(length: usize, width: usize) -> usize {
 }
 
 fn text_rows(line: &str, width: usize, style: Style) -> Vec<Row> {
-    wrap(&Line::styled(head_str(line, MAX_LINE).to_string(), style), width, &[], &[])
+    wrap(&Line::styled(line.to_string(), style), width, &[], &[])
 }
 
 /// The first rows of an output.
@@ -635,6 +633,24 @@ mod tests {
         assert_eq!(shown(1, 60)[1..], [1, 2, 3, 4, 5].map(logo));
         assert_eq!(shown(1, 40)[5..], [logo(5), String::new(), "  line 0".into()]);
         assert_eq!(shown(1, 20), ["", "  line 0"]);
+    }
+
+    #[test]
+    fn long_lines_are_complete_when_open_and_show_their_end_in_a_preview() {
+        let shown =
+            |cell: &mut Cell, expanded| cell.rows(60, expanded).iter().map(|row| row.line.to_string()).collect::<Vec<_>>().join("\n");
+        let long = |start: &str, end: &str| format!("{start}{}{end}", "word ".repeat(2000));
+
+        let mut tool = Tool::new("1", "bash", &Tool::shell_arguments(&long("echo ", ";LAST")), Path::new(""));
+        tool.output = long("START ", "END");
+        let mut command = Cell::Tool(Box::new(tool));
+        let preview = shown(&mut command, false);
+        assert!(preview.contains("more of the call") && preview.contains("start of the line") && preview.ends_with("END"));
+        let open = shown(&mut command, true);
+        assert!(open.contains(";LAST") && open.contains("START") && open.ends_with("END"));
+
+        let mut thought = Cell::Thinking { text: long("START ", "END"), live: true };
+        assert!(shown(&mut thought, false).ends_with("END") && shown(&mut thought, true).contains("START"));
     }
 
     #[test]
