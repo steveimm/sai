@@ -4,8 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use serde_json::Map;
 
-use crate::config::{self, Config, LEVELS, Model, Price, Provider};
-use crate::llm::{claude, list_models};
+use crate::config::{Config, LEVELS, Model, Price};
 use crate::setup::{self, Entry, addresses, find_models, has};
 use crate::text::{display_path, format_tokens, new_id};
 use crate::tui::app::{App, Done};
@@ -308,12 +307,6 @@ impl Setup {
     }
 }
 
-/// Whether somebody is signed in, and whether this version works with sai.
-async fn try_claude_code() -> Result<()> {
-    claude::check_login().await?;
-    list_models(CLAUDE_CODE, &Provider { kind: config::Kind::ClaudeCode, ..Provider::default() }).await.map(drop)
-}
-
 impl App {
     /// `/provider`, with what to add or a list to choose from.
     pub fn add_provider(&mut self, kind: &str) -> Result<()> {
@@ -327,13 +320,11 @@ impl App {
                 let setup = self.setup.take().map_or_else(|| Box::new(Setup::new()), Setup::reopen);
                 self.dialog = Some(Dialog::Setup(setup));
             }
-            CLAUDE_CODE if self.shared.config().providers.values().any(|provider| provider.kind == config::Kind::ClaudeCode) => {
-                self.open_models();
-            }
+            CLAUDE_CODE if self.shared.config().has_claude_code() => self.open_models(),
             CLAUDE_CODE => {
                 let done = self.done.clone();
                 self.notify("Asking Claude Code for its models.");
-                tokio::spawn(async move { done.send(Done::ClaudeCode(try_claude_code().await)) });
+                tokio::spawn(async move { done.send(Done::ClaudeCode(setup::check_claude_code().await)) });
             }
             _ => bail!("There is no provider {kind}. sai knows {}.", KINDS.map(|(name, _)| name).join(" and ")),
         }
@@ -449,7 +440,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ModelConfig;
+    use crate::config::{ModelConfig, Provider};
 
     fn models(ids: &[&str]) -> Found {
         found("http://a/v1", ids)
