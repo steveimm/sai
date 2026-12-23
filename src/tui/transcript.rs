@@ -168,6 +168,7 @@ impl Transcript {
             transcript.add(index, entry);
         }
         transcript.next = session.entries().len();
+        transcript.end_open_calls();
         transcript
     }
 
@@ -366,7 +367,7 @@ impl Transcript {
     }
 
     /// Calls that were running when sai was killed never get a result.
-    pub fn end_open_calls(&mut self) {
+    fn end_open_calls(&mut self) {
         for tool in self.tools().filter(|tool| tool.result.is_none()) {
             tool.result = Some(ToolResult {
                 call_id: tool.id.clone(),
@@ -1139,6 +1140,16 @@ mod tests {
         let shown = draw(&mut transcript, 20);
         assert_eq!(shown, draw(&mut loaded, 20));
         assert_eq!(shown[..8], ["• Done.", "", "✓ ! make", "│ built", "╰ Took 0.0s", "", "■ ! make", "╰ Took 0.0s · stopped"]);
+    }
+
+    #[test]
+    fn a_call_that_a_crash_cut_off_does_not_wait_in_a_loaded_session() {
+        let folder = std::env::temp_dir().join(format!("sai-test-{}-crash", std::process::id()));
+        let mut session = Session::child(Path::new("/"), &folder, "Test");
+        let call = ToolCall { id: "a".into(), name: "bash".into(), arguments: r#"{"command":"make"}"#.into(), refusal: None };
+        session.push(Entry::Message { message: Message::Assistant(Assistant { tool_calls: vec![call], ..Assistant::default() }) }).unwrap();
+        assert_eq!(draw(&mut Transcript::load(&session), 20)[0], "■ bash make");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

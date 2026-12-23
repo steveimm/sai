@@ -156,9 +156,10 @@ pub fn start(parent: &Arc<Agent>, title: String, task: String) -> Result<Arc<Sub
 
 /// Starts waiting subagents while fewer than the limit are running.
 fn start_queued(parent: &Arc<Agent>) {
-    let agents = parent.subagents.list();
-    let mut running = agents.iter().filter(|child| child.progress().status == Status::Running).count();
-    for child in agents {
+    // Held to the end, because several subagents can end at the same moment.
+    let inner = parent.subagents.inner();
+    let mut running = inner.agents.iter().filter(|child| child.progress().status == Status::Running).count();
+    for child in &inner.agents {
         if running == MAX_RUNNING {
             return;
         }
@@ -171,7 +172,7 @@ fn start_queued(parent: &Arc<Agent>) {
             state.started = Some(Instant::now());
         }
         running += 1;
-        let parent = parent.clone();
+        let (parent, child) = (parent.clone(), child.clone());
         tokio::spawn(async move {
             let outcome = child.agent.run().await;
             child.agent.background.shutdown().await;
@@ -210,6 +211,9 @@ fn finish(parent: &Arc<Agent>, child: &Arc<Subagent>, outcome: Outcome) {
 
 /// What the main agent gets. Anything but a normal end also names the reason and keeps the work done so far.
 fn answer(agent: &Agent, status: Status, outcome: &Outcome) -> String {
+    if status == Status::Stopped && agent.session().context().is_empty() {
+        return "It was stopped before it started.".into();
+    }
     let transcript: PathBuf = agent.session().path.clone();
     let mut text = agent.last_answer().unwrap_or_else(|| "It gave no answer.".into());
     if text.len() > MAX_BYTES {

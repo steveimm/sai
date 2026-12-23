@@ -163,6 +163,26 @@ fn subagents_answer_to_the_main_agent() {
 }
 
 #[test]
+fn a_subagent_that_is_stopped_before_its_turn_says_so() {
+    let start = ("subagent", json!({ "action": "start", "title": "Wait", "task": "Wait" }));
+    let sandbox = Sandbox::new("queued", move |_, request| match last(request) {
+        "Go" => calls(&vec![start.clone(); 5]),
+        "Wait" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),
+        content if content.starts_with("Started subagent") => {
+            let id = content.split_once(" with ID ").unwrap().1.split_once('.').unwrap().0;
+            calls(&[("subagent", json!({ "action": "stop", "id": id })), ("bash", json!({ "command": "echo stopped; touch go" }))])
+        }
+        _ => text("Done."),
+    });
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+
+    let requests = sandbox.requests();
+    let results: String = requests.iter().map(last).filter(|content| content.starts_with("Results of subagents")).collect();
+    assert_eq!(results.matches("status=\"completed\"").count(), 4, "{results}");
+    assert!(results.contains("status=\"stopped\">\nIt was stopped before it started.\n</subagent>"), "{results}");
+}
+
+#[test]
 fn a_failed_run_does_not_wait_for_subagents() {
     let sandbox = Sandbox::new("failed", |_, request| match last(request) {
         "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Wait", "task": "Wait" }))]),
