@@ -88,11 +88,14 @@ pub fn run(args: Value, cwd: &Path) -> Result<Output> {
         bail!("Line {line} of {} is longer than 50 KB. Use bash: sed -n '{line}p' '{quoted}' | head -c 50000", args.path);
     }
     let end = start + kept.len();
-    let mut out = kept.join("\n");
-    if end < total {
-        out.push_str(&format!("\n\n[Lines {}-{end} of {total}. Continue with offset={}.]", start + 1, end + 1));
-    }
-    Ok(Output::text(out))
+    let note = (end < total).then(|| format!("[Lines {}-{end} of {total}. Continue with offset={}.]", start + 1, end + 1));
+    Ok(with_note(kept.join("\n"), note))
+}
+
+/// The note is a part of its own, because the interface counts the lines of the text.
+fn with_note(text: String, note: Option<String>) -> Output {
+    let note = note.map(|note| Part::text(format!("\n{note}")));
+    Output::parts([Part::text(text)].into_iter().chain(note).collect())
 }
 
 fn image(path: &str, mime: &str, mut data: Vec<u8>, file: File) -> Result<Output> {
@@ -115,9 +118,8 @@ fn list(path: &Path) -> Result<Output> {
 
     let total = names.len();
     names.truncate(MAX_ENTRIES);
-    let mut out = if names.is_empty() { "(empty folder)".into() } else { names.join("\n") };
-    if total > MAX_ENTRIES {
-        out.push_str(&format!("\n\n[The first {MAX_ENTRIES} of {total} entries. Use find with a pattern to narrow it down.]"));
-    }
-    Ok(Output::text(out))
+    let text = if names.is_empty() { "(empty folder)".into() } else { names.join("\n") };
+    let note =
+        (total > MAX_ENTRIES).then(|| format!("[The first {MAX_ENTRIES} of {total} entries. Use find with a pattern to narrow it down.]"));
+    Ok(with_note(text, note))
 }

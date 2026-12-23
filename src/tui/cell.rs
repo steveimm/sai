@@ -12,6 +12,7 @@ use crate::agent::subagent::Status;
 use crate::diff::{DiffLine, counts};
 use crate::llm::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
 use crate::text::{count_tokens, display_path, format_seconds, head_str, plain, plural, single_line, tokens};
+use crate::tools::given;
 use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};
 use crate::tui::row::{Join, Row, truncate, wrap};
@@ -256,8 +257,12 @@ impl Tool {
                 if !result.diff.is_empty() {
                     let (added, removed) = counts(&result.diff);
                     text(format!("+{added} -{removed}"));
-                } else if self.name == "read" && result.status == ToolStatus::Completed {
-                    text(plural(text_of(&result.content).lines().count(), "line", "lines"));
+                } else if self.name == "read"
+                    && result.status == ToolStatus::Completed
+                    && let [Part::Text { text: read }, notes @ ..] = result.content.as_slice()
+                    && !notes.iter().any(|part| matches!(part, Part::Image { .. }))
+                {
+                    text(plural(read.split('\n').count(), "line", "lines"));
                 }
                 if !matches!(result.status, ToolStatus::NotRun | ToolStatus::Rejected) {
                     text(format!("Took {}", format_seconds(Duration::from_millis(result.duration_ms))));
@@ -301,7 +306,7 @@ pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> Strin
     let get = |name: &str| argument(arguments, name);
     let path = || get("path").map(|path| short_path(&path, cwd));
     let parsed: Map<String, Value> = serde_json::from_str(arguments).unwrap_or_default();
-    let number = |name: &str| parsed.get(name).and_then(Value::as_u64);
+    let number = |name: &str| given(parsed.get(name).and_then(Value::as_u64));
     match name {
         "bash" | SHELL => {
             let timeout = number("timeout").map(|seconds| format!(" (timeout {seconds}s)")).unwrap_or_default();
@@ -310,7 +315,7 @@ pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> Strin
         "read" => {
             let start = number("offset").unwrap_or(1);
             let range = match number("limit") {
-                Some(limit) => format!(":{start}-{}", start + limit.saturating_sub(1)),
+                Some(limit) => format!(":{start}-{}", start.saturating_add(limit - 1)),
                 None if start > 1 => format!(":{start}"),
                 None => String::new(),
             };
@@ -651,6 +656,28 @@ mod tests {
 
         let mut thought = Cell::Thinking { text: long("START ", "END"), live: true };
         assert!(shown(&mut thought, false).ends_with("END") && shown(&mut thought, true).contains("START"));
+    }
+
+    #[test]
+    fn a_read_call_shows_the_lines_that_were_read() {
+        let read = |offset: u64, limit: u64| {
+            let arguments = json!({ "path": "Cargo.toml", "offset": offset, "limit": limit });
+            let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let content = crate::tools::read::run(arguments.clone(), cwd).unwrap().content;
+            let mut tool = Tool::new("1", "read", &arguments.to_string(), cwd);
+            let (call_id, name) = ("1".into(), "read".into());
+            tool.result =
+                Some(ToolResult { call_id, name, content, status: ToolStatus::Completed, diff: Vec::new(), duration_ms: 0, note: None });
+            tool.rows(80, false).iter().map(|row| row.line.to_string()).collect::<Vec<_>>()
+        };
+        // The last of these lines is blank, and a note follows it.
+        assert_eq!(read(0, 9), ["✓ read Cargo.toml:1-9", "╰ 9 lines · Took 0.0s"]);
+        assert_eq!(read(3, 2), ["✓ read Cargo.toml:3-4", "╰ 2 lines · Took 0.0s"]);
+        assert_eq!(read(0, 0)[0], "✓ read Cargo.toml");
+        assert_eq!(read(2, u64::MAX)[0], format!("✓ read Cargo.toml:2-{}", u64::MAX));
+
+        let bash = json!({ "command": "ls", "timeout": 0 }).to_string();
+        assert_eq!(summary("bash", &bash, Path::new(""), true), "ls");
     }
 
     #[test]

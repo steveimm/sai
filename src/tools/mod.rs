@@ -298,7 +298,7 @@ fn whole(number: &Number) -> Option<Value> {
 }
 
 /// An optional number, where models also write 0 for none.
-fn given(number: Option<u64>) -> Option<u64> {
+pub fn given(number: Option<u64>) -> Option<u64> {
     number.filter(|number| *number > 0)
 }
 
