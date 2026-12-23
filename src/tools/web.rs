@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::{INTERRUPTED, Output, parse, tool};
+use super::{INTERRUPTED, Output, given, parse, tool};
 use crate::http::describe;
 use crate::mcp::Connection;
 use crate::text::{clean, head_str, single_line};
@@ -108,7 +108,7 @@ pub struct Web {
 impl Web {
     pub async fn search(&self, args: Value, cancel: &CancellationToken) -> Result<Output> {
         let args: SearchArgs = parse("web_search", args)?;
-        let count = args.count.unwrap_or(5).clamp(1, 15);
+        let count = given(args.count).unwrap_or(5).min(15);
         let mut params = json!({
             "query": args.query,
             "numResults": count,
@@ -171,7 +171,7 @@ impl Web {
         if offset > 0 && offset >= total {
             bail!("The page has only {total} characters.");
         }
-        let limit = args.max_chars.unwrap_or(DEFAULT_CHARS).clamp(1000, MAX_CHARS) as usize;
+        let limit = given(args.max_chars).unwrap_or(DEFAULT_CHARS).clamp(1000, MAX_CHARS) as usize;
         let body = match args.find.as_deref().map(str::trim).filter(|find| !find.is_empty()) {
             Some(find) => passages(&page.text, find, offset, limit)?,
             None => {
@@ -422,10 +422,10 @@ fn to_markdown(html: &str, url: &Url) -> Result<(Option<String>, String)> {
     Ok((title.filter(|title| !title.is_empty()), tidy(&article.unwrap_or(body), &base)))
 }
 
-/// Makes links absolute and removes escapes in front of characters that are part of the page's words.
+/// Makes links absolute and removes escapes in front of characters that are part of the page's words. Code stays as it is.
 fn tidy(markdown: &str, base: &Url) -> String {
-    static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\]\(([^()\s]+)").unwrap());
-    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\([_\[\]*<>~#+.-])").unwrap());
+    static MARKUP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"``.+?``|`[^`]+`|\]\((?<link>[^()\s]+)|\\(?<escaped>[\\`_\[\]*<>~#+.-])").unwrap());
     let mut in_code = false;
     let mut lines = Vec::new();
     for line in markdown.lines() {
@@ -436,11 +436,12 @@ fn tidy(markdown: &str, base: &Url) -> String {
             lines.push(line.to_string());
             continue;
         }
-        let line = LINK.replace_all(line, |found: &regex::Captures| match base.join(&found[1]) {
-            Ok(url) => format!("]({url}"),
-            Err(_) => found[0].to_string(),
+        let line = MARKUP.replace_all(line, |found: &regex::Captures| {
+            let link = found.name("link").and_then(|link| base.join(link.as_str()).ok()).map(|url| format!("]({url}"));
+            let escaped = found.name("escaped").map(|escaped| escaped.as_str().to_string());
+            link.or(escaped).unwrap_or_else(|| found[0].to_string())
         });
-        lines.push(ESCAPE.replace_all(&line, "$1").into_owned());
+        lines.push(line.into_owned());
     }
     lines.join("\n")
 }
@@ -477,6 +478,13 @@ mod tests {
         assert!(!text.contains("Menu"));
         assert!(text.contains("https://example.com/api"));
         assert!(passages(&text, "MAX_OUTPUT_TOKENS or [raw]", 0, 5000).unwrap().starts_with("[offset 0]"));
+    }
+
+    #[test]
+    fn code_in_a_sentence_keeps_its_backslashes() {
+        let html = r"<p>In C:\dir_a, a ` mark, <code>\d+\.\d+</code>, <code>`a\*b`</code> and a_b.</p>";
+        let (_, text) = to_markdown(html, &Url::parse("https://example.com/").unwrap()).unwrap();
+        assert_eq!(text, r"In C:\dir_a, a ` mark, `\d+\.\d+`, `` `a\*b` `` and a_b.");
     }
 
     #[test]
