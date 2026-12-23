@@ -31,7 +31,7 @@ const MAX_ERROR: usize = 1000;
 /// Without this, other sessions of Claude Code can put messages into the conversation.
 const SETTINGS: &str = r#"{"crossSessionInbound":"refuse"}"#;
 /// The services that some users have in place of an account. All of their variables have such a name in them.
-const SERVICES: [&str; 6] = ["BEDROCK", "MANTLE", "VERTEX", "FOUNDRY", "AWS", "GOOGLE_CLOUD"];
+const SERVICES: [&str; 6] = ["BEDROCK", "MANTLE", "VERTEX", "FOUNDRY", "AWS", "GOOGLE"];
 /// The most that a result can have, see also `convert::tools`.
 const MAX_RESULT_TOKENS: &str = "200000";
 /// The ID of the requests for the usage, whose answers come as events.
