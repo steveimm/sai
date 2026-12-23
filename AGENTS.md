@@ -22,7 +22,7 @@ src/update.rs          sai update, runs the embedded install.sh
 
 src/config.rs          config.toml (written by the user) and state.json (written by sai)
 src/session.rs         session files
-src/docs.rs            puts the guides and skills of docs/ into ~/.sai/docs for the agent
+src/docs.rs            puts the guides of docs/ into ~/.sai/docs and the skills of skills/ into ~/.sai/skills
 src/http.rs            HTTP client and event streams, for models, MCP servers and web pages
 src/diff.rs            compares two texts by line
 src/text.rs            small text helpers, always look here first
@@ -117,6 +117,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - What is said first after a `Branch` comes after messages that tell the model what has changed, see `Agent::changes`. So going back and forth in `/tree` adds none.
   Results of background tasks that arrived in another branch are repeated only for a branch that knows the task.
 - `Rewind` is how 1.0.0 went back. It is still read and never written.
+- For now, a new version does not have to read the files of an old one, because the owner deletes `~/.sai`. Do not write code that converts or removes old files.
 - New fields need `#[serde(default)]`, so that old sessions still open. Unknown entry types are kept as `Unknown`.
 
 ### Interface
@@ -233,7 +234,9 @@ These were considered and decided. Ask before you change one.
 - MCP tools are on demand by default and found with `tool_search`, as in pi. The definitions of a large server fill much of the window.
   Each load makes the server process the prompt once more, which costs less than all definitions in every request.
   Built-in tools are always declared.
-- Rules for code are not part of the system prompt. They are the skill `coding` in `docs/skills`, which the model reads when it writes code.
+- Rules for code are not part of the system prompt. They are the skill `coding` in `skills`, which the model reads when it writes code.
+- The skills that come with sai are in `~/.sai/skills` with those of the user, and not in a folder of their own.
+  `state.json` has a hash of what sai wrote, so an update never overwrites what the user has changed.
 - Search uses the library crates of ripgrep, so there is no separate program to ship or to download.
 - MCP servers are set up only in `mcp.json`, in the format of other programs. A folder with one starts its servers without a question.
 - No `rmcp`: the client that sai needs is one file, and the crate would add many dependencies.
