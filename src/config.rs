@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::text::{expand_home, home};
+use crate::text::{env_var, expand_env, expand_home, home};
 
 pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -60,8 +60,12 @@ pub struct Provider {
 }
 
 impl Provider {
-    pub fn key(&self) -> Option<String> {
-        self.api_key.clone().or_else(|| std::env::var(self.api_key_env.as_ref()?).ok()).filter(|key| !key.is_empty())
+    pub fn key(&self) -> Result<Option<String>> {
+        match (&self.api_key, &self.api_key_env) {
+            (Some(key), _) => expand_env(key).map(|key| Some(key).filter(|key| !key.is_empty())),
+            (None, Some(name)) => env_var(name).map(Some),
+            (None, None) => Ok(None),
+        }
     }
 }
 
@@ -189,21 +193,14 @@ impl Compaction {
 #[derive(Debug, Clone)]
 pub struct Model {
     pub provider: String,
-    pub base_url: String,
-    pub api_key: Option<String>,
-    pub headers: BTreeMap<String, String>,
+    /// The settings of the provider, without its list of models.
+    pub server: Provider,
     pub config: ModelConfig,
 }
 
 impl Model {
     pub fn new(name: &str, provider: &Provider, config: ModelConfig) -> Self {
-        Self {
-            provider: name.into(),
-            base_url: provider.base_url.trim_end_matches('/').into(),
-            api_key: provider.key(),
-            headers: provider.headers.clone(),
-            config,
-        }
+        Self { provider: name.into(), server: Provider { models: Vec::new(), ..provider.clone() }, config }
     }
 
     pub fn name(&self) -> String {

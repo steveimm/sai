@@ -1,5 +1,9 @@
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
+
+use anyhow::{Context, Result};
+use regex::Regex;
 
 /// The longest prefix of at most `limit` bytes that ends on a character boundary.
 pub fn head_str(text: &str, limit: usize) -> &str {
@@ -79,17 +83,25 @@ pub fn expand_home(path: &str) -> PathBuf {
     }
 }
 
+/// An environment variable that the config names.
+pub fn env_var(name: &str) -> Result<String> {
+    let value = std::env::var(name).ok().filter(|value| !value.is_empty());
+    value.with_context(|| format!("The environment variable {name} is not set."))
+}
+
 /// Replaces `${NAME}` by the environment variable, so that keys can stay out of the config file.
-pub fn expand_env(text: &str) -> String {
+pub fn expand_env(text: &str) -> Result<String> {
+    static VARIABLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}").unwrap());
     let mut out = String::new();
-    let mut rest = text;
-    while let Some((before, after)) = rest.split_once("${") {
-        let Some((name, after)) = after.split_once('}') else { break };
-        out.push_str(before);
-        out.push_str(&std::env::var(name).unwrap_or_default());
-        rest = after;
+    let mut end = 0;
+    for found in VARIABLE.captures_iter(text) {
+        let (whole, [name]) = found.extract();
+        let start = found.get_match().start();
+        out.push_str(&text[end..start]);
+        out.push_str(&env_var(name)?);
+        end = start + whole.len();
     }
-    out + rest
+    Ok(out + &text[end..])
 }
 
 /// Resolves a path the model or the user wrote against the working directory.
@@ -165,5 +177,15 @@ mod tests {
         let output = "all:\r\n\t\u{1b}[1mcc\u{1b}[0m\n10%\r20%\r100%\n\u{1b}]0;title\u{7}done";
         assert_eq!(clean(output), "all:\n\tcc\n100%\ndone");
         assert_eq!(plain("\ta"), "    a");
+    }
+
+    #[test]
+    fn only_complete_names_of_environment_variables_are_replaced() {
+        let path = std::env::var("PATH").unwrap();
+        assert_eq!(expand_env("a ${PATH}:${PATH} é").unwrap(), format!("a {path}:{path} é"));
+        for text in ["$PATH", "${}", "${1A}", "${PATH", "${PATH:-x}"] {
+            assert_eq!(expand_env(text).unwrap(), text);
+        }
+        assert_eq!(expand_env("Bearer ${SAI_UNSET}").unwrap_err().to_string(), "The environment variable SAI_UNSET is not set.");
     }
 }

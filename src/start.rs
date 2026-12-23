@@ -70,7 +70,7 @@ pub async fn discover_models(shared: &Shared) -> Vec<String> {
                 known.retain(|model| model.provider != *name);
                 known.extend(models.into_iter().map(Arc::new));
             }
-            Err(error) => failed.push(format!("Cannot list the models of {name}. {error}")),
+            Err(error) => failed.push(format!("Cannot list the models of {name}. {error:#}")),
         }
     }
     failed
