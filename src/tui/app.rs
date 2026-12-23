@@ -447,10 +447,8 @@ impl App {
                 self.list_problem = text;
             }
             Done::Servers => {
-                for server in self.shared.mcp.servers() {
-                    if let crate::mcp::Status::Failed(error) = server.status {
-                        self.warn(format!("The MCP server {} is not available. {error}", server.name));
-                    }
+                for problem in self.shared.mcp.problems() {
+                    self.warn(problem);
                 }
             }
             Done::Image(Some(image)) => self.composer.attach(image),

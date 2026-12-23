@@ -8,7 +8,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use crate::agent::Choice;
+use crate::agent::{Choice, Event};
 use crate::background::{Status, WatchMode};
 use crate::config::{Config, Mode, State};
 use crate::mcp;
@@ -522,13 +522,38 @@ impl App {
         let item = |server: mcp::ServerInfo| {
             let (icon, detail) = match server.status {
                 mcp::Status::Connecting => (Icon::Waiting, "connecting".into()),
-                mcp::Status::Connected => (Icon::Done, plural(server.tools, "tool", "tools")),
+                mcp::Status::Connected => {
+                    let count = server.tools.iter().filter(|tool| tool.definition.is_some()).count();
+                    (Icon::Done, plural(count, "tool", "tools"))
+                }
                 mcp::Status::Failed(error) => (Icon::Failed, error),
                 mcp::Status::Disabled => (Icon::Stopped, "disabled".into()),
             };
             Item::new(&server.name, &server.name, detail).icon(icon)
         };
         self.shared.mcp.servers().into_iter().map(item).collect()
+    }
+
+    /// The error of a failed server, or its tools. Those that the model does not get are dim.
+    fn server_details(&self, name: &str) -> Vec<Line<'static>> {
+        let Some(server) = self.shared.mcp.servers().into_iter().find(|server| server.name == name) else { return Vec::new() };
+        if let mcp::Status::Failed(error) = server.status {
+            return plain(&error).lines().map(|line| Line::raw(line.to_string())).collect();
+        }
+        let tool = |tool: &std::sync::Arc<mcp::Tool>| {
+            let style = if tool.definition.is_some() { bold() } else { dim() };
+            let description = single_line(tool.description.trim().lines().next().unwrap_or_default());
+            Line::from(vec![Span::styled(single_line(&tool.name), style), Span::styled(format!(" {description}"), dim())])
+        };
+        server.tools.iter().map(tool).collect()
+    }
+
+    fn reconnect_server(&self, name: String) {
+        let agent = self.agent.clone();
+        tokio::spawn(async move {
+            agent.shared.mcp.reconnect(&name).await;
+            agent.emit(Event::Changed);
+        });
     }
 
     fn open_help(&mut self) {
@@ -593,6 +618,11 @@ impl App {
                         self.pin(index);
                     }
                 }
+                KeyCode::Char('r') if *kind == Kind::Servers => {
+                    if let Some(item) = list.selected() {
+                        self.reconnect_server(item.id.clone());
+                    }
+                }
                 _ if is_x && matches!(kind, Kind::Pins | Kind::Tasks | Kind::Agents) => {
                     if let Some(item) = list.selected() {
                         self.remove(*kind, &item.id.clone());
@@ -649,7 +679,10 @@ impl App {
                 }
             }
             Kind::Servers => {
-                let lines = vec![Line::raw(plain(&item.detail))];
+                let mut lines = self.server_details(&item.id);
+                if lines.is_empty() {
+                    lines.push(Line::raw(item.detail));
+                }
                 self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), task: None });
             }
             Kind::Sessions { .. } => self.leave(Next::Open(item.id.into()))?,
@@ -719,6 +752,7 @@ impl App {
             Dialog::List { kind, title: name, list } => {
                 let selected = list.selected();
                 let id = selected.map(|item| item.id.as_str());
+                let is_failed = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Failed)));
                 let is_active = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Running | Icon::Waiting)));
                 let mut keys = Vec::new();
                 if list.len() > 0 {
@@ -735,6 +769,9 @@ impl App {
                 }
                 if matches!(kind, Kind::Tasks | Kind::Agents) && is_active {
                     keys.push(("x", "stop"));
+                }
+                if *kind == Kind::Servers && is_failed {
+                    keys.push(("r", "reconnect"));
                 }
                 if let Kind::Sessions { all } = kind {
                     keys.push(("tab", if *all { "this folder" } else { "all folders" }));

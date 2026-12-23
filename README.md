@@ -191,6 +191,7 @@ tools = ["search_code", "get_file_contents"]
 ```
 
 The tools of a server are named `mcp__<server>__<tool>`. Every definition takes context, so list the `tools` you need.
+In `/mcp`, **enter** shows the tools of a server and **r** connects a failed one again.
 Standard error of a server goes to `~/.sai/logs`.
 
 ## Web access
