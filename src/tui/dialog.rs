@@ -29,6 +29,8 @@ const SETTLE: Duration = Duration::from_millis(500);
 const TOP_ROWS: u16 = 3;
 /// Rows of a question besides the call: the frame, a divider and the two choices.
 const QUESTION_ROWS: u16 = frame_rows(2) + 2;
+/// Rows that a dialog gets even in a low window: the frame, the filter and one item.
+pub const LEAST_ROWS: u16 = frame_rows(1) + 2;
 /// Rows of a long call that are always visible, with one for the text that says how much follows.
 const CALL_ROWS: usize = 4;
 
@@ -117,9 +119,13 @@ pub struct List {
     selected: Option<String>,
     /// Whether the cursor starts at the last item, as in a list in the order of the conversation.
     from_end: bool,
+    /// Whether the user has moved the cursor or typed.
+    is_moved: bool,
     scroll: usize,
     /// The most rows of items on screen.
     height: usize,
+    /// The rows of items that were on screen last.
+    visible: usize,
     /// Shown when there are no items.
     pub empty: &'static str,
 }
@@ -127,7 +133,7 @@ pub struct List {
 impl List {
     pub fn new(items: Vec<Item>, empty: &'static str) -> Self {
         let selected = items.first().map(|item| item.id.clone());
-        Self { items, selected, empty, height: LIST_ROWS, ..Self::default() }
+        Self { items, selected, empty, height: LIST_ROWS, visible: LIST_ROWS, ..Self::default() }
     }
 
     pub fn filterable(mut self) -> Self {
@@ -154,17 +160,22 @@ impl List {
     }
 
     pub fn select(mut self, id: &str) -> Self {
-        if self.items.iter().any(|item| item.id == id) {
+        self.follow(id);
+        self
+    }
+
+    /// Puts the cursor on an item that may arrive while the list is open, unless the user has moved it.
+    pub fn follow(&mut self, id: &str) {
+        if !self.is_moved && self.items.iter().any(|item| item.id == id) {
             self.selected = Some(id.into());
         }
-        self
     }
 
     /// When the selected item is gone, nothing is selected until the next arrow key.
     pub fn set_items(&mut self, items: Vec<Item>) {
-        let was_empty = self.items.is_empty();
+        let had_none = self.shown().is_empty();
         self.items = items;
-        if was_empty {
+        if had_none {
             self.restart();
         }
     }
@@ -198,8 +209,8 @@ impl List {
         let target = match key.code {
             KeyCode::Up => current.map_or(0, |index| if index == 0 { last } else { index - 1 }),
             KeyCode::Down => current.map_or(0, |index| if index == last { 0 } else { index + 1 }),
-            KeyCode::PageUp => return self.step(-(self.height as isize)),
-            KeyCode::PageDown => return self.step(self.height as isize),
+            KeyCode::PageUp => return self.step(-(self.visible as isize)),
+            KeyCode::PageDown => return self.step(self.visible as isize),
             KeyCode::Home => 0,
             KeyCode::End => last,
             KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => return self.type_filter(c.encode_utf8(&mut [0; 4])),
@@ -211,6 +222,7 @@ impl List {
             _ => return,
         };
         self.selected = shown.get(target).map(|item| item.id.clone());
+        self.is_moved = true;
     }
 
     /// Moves the cursor without going around the ends.
@@ -219,6 +231,7 @@ impl List {
         let current = shown.iter().position(|item| Some(&item.id) == self.selected.as_ref()).unwrap_or(0);
         let target = current.saturating_add_signed(rows).min(shown.len().saturating_sub(1));
         self.selected = shown.get(target).map(|item| item.id.clone());
+        self.is_moved = true;
     }
 
     pub fn filter(&self) -> &str {
@@ -233,13 +246,14 @@ impl List {
     fn edit_filter(&mut self, edit: impl FnOnce(&mut String)) {
         let Some(filter) = &mut self.filter else { return };
         edit(filter);
+        self.is_moved = true;
         if self.selected().is_none() {
             self.restart();
         }
     }
 
     pub fn is_scrollable(&self) -> bool {
-        self.count() > self.height
+        self.count() > self.visible
     }
 
     pub fn rows(&self) -> u16 {
@@ -254,6 +268,7 @@ impl List {
             lines.push(Line::from(vec![Span::styled("/ ", dim()), typed]));
         }
         let height = height.saturating_sub(lines.len()).clamp(1, self.height);
+        self.visible = height;
         let shown = self.shown();
         if shown.is_empty() {
             let text = if self.items.is_empty() { self.empty } else { "No match." };
@@ -585,6 +600,40 @@ mod tests {
         assert!(list.selected().is_none());
         press(&mut list, KeyCode::Down);
         assert_eq!(list.selected().unwrap().id, "c");
+    }
+
+    #[test]
+    fn the_cursor_goes_to_the_current_item_until_the_user_moves_it() {
+        let items = |ids: &[&str]| ids.iter().map(|id| Item::new(*id, *id, "")).collect::<Vec<_>>();
+        let mut list = List::new(items(&["a"]), "").filterable().select("c");
+        list.set_items(items(&["a", "b", "c"]));
+        list.follow("c");
+        assert_eq!(list.selected().unwrap().id, "c");
+        press(&mut list, KeyCode::Up);
+        list.follow("c");
+        assert_eq!(list.selected().unwrap().id, "b");
+
+        // What was typed before the items arrived chooses among them.
+        list.type_filter("d");
+        list.set_items(items(&["a", "c", "d", "dd"]));
+        list.follow("c");
+        assert_eq!(list.selected().unwrap().id, "d");
+    }
+
+    #[test]
+    fn a_page_is_as_long_as_the_list_on_screen() {
+        let items = (0..40).map(|id| Item::new(id.to_string(), format!("item {id}."), "")).collect();
+        let mut list = List::new(items, "").rows_at_most(20);
+        let mut seen = String::new();
+        for _ in 0..4 {
+            seen.extend(list.lines(40, 13).iter().map(ToString::to_string));
+            press(&mut list, KeyCode::PageDown);
+        }
+        assert!((0..40).all(|id| seen.contains(&format!("item {id}."))), "{seen}");
+
+        let mut list = List::new(["a", "b", "c", "d"].map(|id| Item::new(id, id, "")).to_vec(), "");
+        list.lines(40, 3);
+        assert!(list.is_scrollable());
     }
 
     #[test]
