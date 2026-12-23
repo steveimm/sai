@@ -213,12 +213,13 @@ fn field(header: &str, name: &str) -> Option<String> {
     Some(quoted.map_or_else(|| uncommented(&value), |text| single_line(&text)))
 }
 
-/// Replaces the escapes of double-quoted YAML text. Those for line breaks and tabs become spaces, and unknown ones stay.
+/// Replaces the escapes of double-quoted YAML text. White space becomes a space, control characters are dropped, and unknown escapes stay.
 fn unescape(text: &str) -> String {
     static ESCAPE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"\\(["\\/ nrt]|\n\s*|x[[:xdigit:]]{2}|u[[:xdigit:]]{4}|U[[:xdigit:]]{8})"#).unwrap());
+        LazyLock::new(|| Regex::new(r#"\\(["\\/ 0abefnrtvLNP_]|\n\s*|x[[:xdigit:]]{2}|u[[:xdigit:]]{4}|U[[:xdigit:]]{8})"#).unwrap());
     let replace = |found: &Captures| match &found[1] {
-        "n" | "r" | "t" => " ".into(),
+        "n" | "r" | "t" | "v" | "f" | "N" | "L" | "P" | "_" => " ".into(),
+        "0" | "a" | "b" | "e" => String::new(),
         character @ ("\"" | "\\" | "/" | " ") => character.into(),
         line_break if line_break.starts_with('\n') => String::new(),
         code => u32::from_str_radix(&code[1..], 16).ok().and_then(char::from_u32).map_or_else(|| found[0].into(), String::from),
@@ -292,6 +293,7 @@ mod tests {
             ("'it''s # not a comment' # comment", "it's # not a comment"),
             (r#""say \"a\"""#, r#"say "a""#),
             (r#""a\nb \\n \d caf\xe9 \u00e9 \U00020BB7""#, r"a b \n \d café é 𠮷"),
+            (r#""no\_break\Lline\0\e end""#, "no break line end"),
             // How PyYAML breaks a long line.
             ("\"\\uCF54\\\n  \\uB4DC\\\n  \\ review\n  it\" # comment", "코드 review it"),
             ("'a' and 'b'", "'a' and 'b'"),
