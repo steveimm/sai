@@ -97,7 +97,7 @@ pub struct List {
     selected: Option<String>,
     scroll: usize,
     /// Shown when there are no items.
-    empty: &'static str,
+    pub empty: &'static str,
 }
 
 impl List {

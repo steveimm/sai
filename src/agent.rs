@@ -19,10 +19,14 @@ use crate::mcp::Mcp;
 use crate::message::{Assistant, Message, Part, Stop, ToolResult, millis, to_wire};
 use crate::prompt;
 use crate::session::{Entry, Session};
+use crate::start;
 use crate::subagent::Subagents;
 use crate::text::{format_duration, new_id, tokens};
 use crate::tools;
 use crate::tools::web::Web;
+
+/// Models that an error names.
+const MAX_NAMES: usize = 10;
 
 /// What all agents of a running sai share.
 pub struct Shared {
@@ -41,8 +45,23 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// Finds a model by its full name, or by its ID alone when only one provider has it.
     pub fn find_model(&self, name: &str) -> Option<Arc<Model>> {
-        self.models.read().unwrap().iter().find(|model| model.name() == name).cloned()
+        let models = self.models.read().unwrap();
+        let mut same_id = models.iter().filter(|model| model.config.id == name);
+        let only = same_id.next().filter(|_| same_id.next().is_none());
+        models.iter().find(|model| model.name() == name).or(only).cloned()
+    }
+
+    /// Says that there is no such model and which ones there are.
+    pub fn unknown_model(&self, name: &str) -> String {
+        let names: Vec<String> = self.models.read().unwrap().iter().map(|model| model.name()).collect();
+        let listed = names[..names.len().min(MAX_NAMES)].join(", ");
+        match names.len().saturating_sub(MAX_NAMES) {
+            _ if names.is_empty() => format!("There is no model named {name}."),
+            0 => format!("There is no model named {name}. Available: {listed}."),
+            more => format!("There is no model named {name}. Available: {listed} and {more} more."),
+        }
     }
 }
 
@@ -246,10 +265,13 @@ impl Agent {
     }
 
     pub fn set_choice(&self, choice: Choice) {
-        let entry = Entry::Model { model: choice.model.name(), level: choice.level.clone() };
+        let (model, level) = (choice.model.name(), choice.level.clone());
         *self.choice.lock().unwrap() = Some(choice);
         self.window.store(u64::MAX, Ordering::Relaxed);
-        self.push(entry);
+        let is_new = self.session().last_model() != Some((&model, &level));
+        if is_new {
+            self.push(Entry::Model { model, level });
+        }
         self.emit(Event::Changed);
     }
 
@@ -267,7 +289,7 @@ impl Agent {
     }
 
     fn window(&self) -> u64 {
-        let configured = self.choice().map_or(0, |choice| choice.model.config.context_window);
+        let configured = self.choice().map_or(0, |choice| choice.model.config.window());
         configured.min(self.window.load(Ordering::Relaxed))
     }
 
@@ -537,10 +559,12 @@ impl Agent {
     }
 
     async fn steps(self: &Arc<Self>, cancel: &CancellationToken) -> Outcome {
-        let Some(mut choice) = self.choice() else {
+        if self.choice().is_none()
+            && let Err(error) = self.find_choice(cancel).await
+        {
             self.push_all(self.take_inputs(Moment::Start, cancel));
-            return self.fail("No model is selected. Choose one with /model.".into());
-        };
+            return self.fail(format!("{error:#}"));
+        }
         let mut moment = Moment::Start;
         let mut recovered = false;
         let mut ended = Outcome::Done;
@@ -563,7 +587,7 @@ impl Agent {
             if moment != Moment::AfterTools && !is_new {
                 return ended;
             }
-            choice = self.choice().unwrap_or(choice);
+            let Some(choice) = self.choice() else { return Outcome::Interrupted };
 
             let message = match self.request(&choice, cancel).await {
                 // The window is full, so the response was cut before its own limit. It is shown but not sent again.
@@ -625,6 +649,18 @@ impl Agent {
             }
             moment = Moment::AfterTools;
         }
+    }
+
+    /// Asks the servers for their models again, because one may have started since sai did.
+    async fn find_choice(&self, cancel: &CancellationToken) -> anyhow::Result<()> {
+        let failed = cancel.run_until_cancelled(start::discover_models(&self.shared)).await;
+        // The user may have chosen one in the meantime.
+        let Some(failed) = failed.filter(|_| self.choice().is_none()) else { return Ok(()) };
+        let found = start::choose(&self.shared, None, &self.session());
+        let Some((choice, warning)) = found else { return Err(start::no_model(&self.shared, None, &failed)) };
+        self.set_choice(choice);
+        warning.into_iter().for_each(|text| self.emit(Event::Warning(text)));
+        Ok(())
     }
 
     fn fills_window(&self, message: &Assistant) -> bool {
