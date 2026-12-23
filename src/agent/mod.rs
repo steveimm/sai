@@ -197,9 +197,9 @@ pub enum Summary {
 pub struct Queue {
     pub messages: VecDeque<Vec<Part>>,
     pub delivery: Delivery,
-    /// Send everything as one message as soon as the interrupted run ends.
+    /// Send everything as soon as the interrupted run ends.
     force: bool,
-    /// After an interruption, everything waits for the user's next message.
+    /// After an interruption or going back, everything waits for the user's next message.
     pub hold: bool,
     summaries: VecDeque<Summary>,
     /// Messages for the model that do not start a run.
@@ -391,8 +391,9 @@ impl Agent {
         configured.min(self.window.load(Ordering::Relaxed))
     }
 
-    /// Continues after another entry, which can be in any branch.
+    /// Continues after another entry, which can be in any branch. Results of background work wait for the user's next message.
     pub fn go_to(&self, after: usize) {
+        self.queue().hold = true;
         self.push(Entry::Branch { after });
         self.update_context();
     }
@@ -495,38 +496,38 @@ impl Agent {
         true
     }
 
-    /// Interrupts the run and sends all unsent messages as one.
+    /// Interrupts the run and sends all unsent messages.
     pub fn force_send(&self) -> bool {
-        {
-            let mut queue = self.queue();
-            if queue.messages.is_empty() || queue.force {
-                return false;
-            }
-            queue.force = true;
-            queue.hold = false;
+        let mut queue = self.queue();
+        if queue.messages.is_empty() || queue.force {
+            return false;
         }
+        queue.force = true;
+        queue.hold = false;
+        queue.delivery = Delivery::Steer;
         self.cancel();
         self.wake.notify_one();
         true
     }
 
     /// Takes the unsent messages back, for editing.
-    pub fn take_queue(&self) -> Vec<Part> {
+    pub fn take_queue(&self) -> VecDeque<Vec<Part>> {
         let mut queue = self.queue();
         queue.force = false;
         queue.delivery = Delivery::Steer;
-        join_messages(queue.messages.drain(..))
+        std::mem::take(&mut queue.messages)
     }
 
     /// Stops the current run. Nothing starts again until the user sends something.
-    pub fn interrupt(&self) {
-        // The agent takes messages under the same lock, so a message is either sent or still in the queue.
+    /// Returns whether this also cancelled a summary that was waiting.
+    pub fn interrupt(&self) -> bool {
         let mut queue = self.queue();
         queue.hold = true;
-        queue.summaries.clear();
         self.cancel();
+        !std::mem::take(&mut queue.summaries).is_empty()
     }
 
+    /// While the queue is locked, the agent takes no messages. So each one is either sent or still in the queue.
     fn cancel(&self) {
         if let Some(run) = &*self.run.lock().unwrap() {
             run.cancel();
@@ -594,13 +595,16 @@ impl Agent {
                     },
                     Summary::Recap => self.recap(&cancel).await,
                 };
-                if let Err(error) = result
-                    && !cancel.is_cancelled()
-                {
-                    self.emit(Event::Warning(error));
-                }
+                let outcome = match result {
+                    Ok(()) => Outcome::Done,
+                    Err(_) if cancel.is_cancelled() => Outcome::Interrupted,
+                    Err(error) => {
+                        self.emit(Event::Warning(error.clone()));
+                        Outcome::Failed(error)
+                    }
+                };
                 self.end();
-                self.emit(Event::RunEnded { outcome: Outcome::Done });
+                self.emit(Event::RunEnded { outcome });
             } else if self.has_work() {
                 self.run().await;
             } else {
@@ -718,9 +722,14 @@ impl Agent {
         let outcome = self.steps(&cancel).await;
         self.claude.stop_alone().await;
         let interrupted = matches!(outcome, Outcome::Interrupted | Outcome::Rejected);
-        if !matches!(outcome, Outcome::Done | Outcome::Cut) {
+        {
             let mut queue = self.queue();
-            queue.hold |= !queue.force;
+            queue.hold |= match outcome {
+                Outcome::Done | Outcome::Cut => false,
+                // A message that was sent after the interruption starts the next run.
+                Outcome::Interrupted => queue.messages.is_empty(),
+                Outcome::Rejected | Outcome::Failed(_) => !queue.force,
+            };
         }
         let was_sent = self.session().entries()[start..].iter().any(|entry| matches!(entry, Entry::Message { .. }));
         self.push(Entry::Timing { duration_ms: millis(started.elapsed()), finished: Local::now(), interrupted });
@@ -883,16 +892,13 @@ impl Agent {
             inputs.extend(self.take_notices());
         }
 
-        if std::mem::take(&mut queue.force) {
-            inputs.push(Message::User { content: join_messages(queue.messages.drain(..)) });
-        } else {
-            let count = match queue.delivery {
-                Delivery::Steer => queue.messages.len(),
-                Delivery::FollowUp if moment == Moment::AfterTools => 0,
-                Delivery::FollowUp => queue.messages.len().min(1),
-            };
-            inputs.extend(queue.messages.drain(..count).map(|content| Message::User { content }));
-        }
+        queue.force = false;
+        let count = match queue.delivery {
+            Delivery::Steer => queue.messages.len(),
+            Delivery::FollowUp if moment == Moment::AfterTools => 0,
+            Delivery::FollowUp => queue.messages.len().min(1),
+        };
+        inputs.extend(queue.messages.drain(..count).map(|content| Message::User { content }));
         if queue.messages.is_empty() {
             queue.delivery = Delivery::Steer;
         }
@@ -1085,18 +1091,6 @@ fn response_text((_, entry): (usize, &Entry)) -> Option<&str> {
     }
 }
 
-/// One message from several, with the parts in their original order.
-fn join_messages(messages: impl Iterator<Item = Vec<Part>>) -> Vec<Part> {
-    let mut joined: Vec<Part> = Vec::new();
-    for part in messages.flat_map(|message| message.into_iter().enumerate()) {
-        match (joined.last_mut(), part) {
-            (Some(Part::Text { text }), (0, Part::Text { text: more })) => text.push_str(&format!("\n\n{more}")),
-            (_, (_, part)) => joined.push(part),
-        }
-    }
-    joined
-}
-
 #[cfg(test)]
 impl Shared {
     /// Without a config and servers.
@@ -1121,6 +1115,8 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{ModelConfig, Provider};
+    use crate::process::background::CommandSpec;
 
     #[test]
     fn limits_stay_until_there_are_new_ones() {
@@ -1179,6 +1175,82 @@ mod tests {
         agent.push(Entry::Compaction { summary: "Hello.".into(), first_kept, tokens_before: 9 });
         assert_eq!([tell(), tell()], [true, false]);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_what_the_user_sends_after_an_interruption_starts_the_next_run() {
+        let (agent, events, folder) = agent("interrupted", System::default());
+        // It never answers, so the run goes on until it is interrupted.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let provider = Provider { base_url: format!("http://{}/v1", server.local_addr().unwrap()), ..Provider::default() };
+        let model = Arc::new(Model::new("p", &provider, ModelConfig::named("m")));
+        agent.set_choice(Choice { model, level: String::new() });
+
+        let send = |text: &str| agent.submit(vec![Part::text(text)]);
+        let sent = async || while !matches!(events.recv().await, (_, Event::Entry(_, Entry::Message { .. }))) {};
+        send("Build it.");
+        let correct = async {
+            sent().await;
+            agent.interrupt();
+            send("Test it instead.");
+        };
+        assert_eq!(tokio::join!(agent.run(), correct).0, Outcome::Interrupted);
+        assert!(agent.has_work());
+
+        let take_back = async {
+            sent().await;
+            send("Then ship it.");
+            agent.force_send();
+            agent.take_queue();
+        };
+        assert_eq!(tokio::join!(agent.run(), take_back).0, Outcome::Interrupted);
+        assert!(agent.queue().hold);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn messages_that_are_sent_now_go_together_and_stay_apart() {
+        let (agent, ..) = agent("forced", System::default());
+        agent.submit(vec![Part::text("One.")]);
+        agent.submit(vec![Part::text("Two.")]);
+        agent.toggle_delivery();
+        agent.force_send();
+        let inputs = agent.take_inputs(Moment::Start, &CancellationToken::new());
+        let texts: Vec<_> = inputs.iter().filter_map(Message::user_text).collect();
+        assert_eq!(texts, ["One.", "Two."]);
+    }
+
+    #[tokio::test]
+    async fn after_going_back_a_result_waits_for_the_user() {
+        let (agent, _, folder) = agent("back", System::default());
+        agent.push_all([Message::User { content: vec![Part::text("Hello.")] }]);
+        let mut changes = agent.background.subscribe();
+        let cwd = std::env::temp_dir();
+        let nap = CommandSpec { command: "true".into(), cwd, label: None, instruction: None, timeout: None, by_user: false };
+        agent.background.start(nap, true).unwrap();
+        agent.go_to(0);
+        while !agent.background.has_updates() {
+            changes.changed().await.unwrap();
+        }
+        assert!(!agent.has_work());
+        agent.submit(vec![Part::text("Hi.")]);
+        assert!(agent.has_work());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_summary_that_fails_does_not_end_as_done() {
+        let (agent, events, _) = agent("no-summary", System::default());
+        let driver = tokio::spawn(agent.clone().drive());
+        agent.request_summary(Summary::Recap);
+        let outcome = loop {
+            if let (_, Event::RunEnded { outcome }) = events.recv().await {
+                break outcome;
+            }
+        };
+        agent.close();
+        driver.await.unwrap();
+        assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
     }
 
     #[tokio::test]
