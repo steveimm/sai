@@ -1588,7 +1588,7 @@ impl App {
             _ if is_asked => "Waiting for approval".into(),
             Some(activity) => activity,
             None if is_connecting => "Connecting".into(),
-            None if self.shown_child().is_some_and(|child| child.progress().status == Status::Queued) => "Waiting for a free slot".into(),
+            None if self.shown_child().is_some_and(|child| child.progress().status == Status::Queued) => "Queuing".into(),
             None => return escape.map(Line::from),
         };
         Some(self.progress_line(view, label, escape, width))
