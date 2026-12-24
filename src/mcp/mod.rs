@@ -14,6 +14,7 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
+use reqwest::Method;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -23,7 +24,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{create_private_dir, sai_dir};
-use crate::http::{EventLines, client, describe, error_text, event_bytes, has_scheme, header};
+use crate::http::{EventLines, client, describe, error_text, event_bytes, has_scheme, header, moved};
 use crate::llm::message::{MAX_IMAGE_BYTES, Part, ToolStatus, image_mime, text_of};
 use crate::mcp::files::{Definition, Settings};
 use crate::process::exec::Group;
@@ -744,7 +745,7 @@ impl Http {
     async fn post(&self, message: &Value) -> Result<reqwest::Response> {
         let session = self.session.lock().unwrap().clone();
         let has_session = session.contains_key("mcp-session-id");
-        let request = client()
+        let request = client(&Method::POST, &self.url)
             .post(&self.url)
             .headers(self.headers.clone())
             .headers(session)
@@ -755,6 +756,10 @@ impl Http {
         if status == 404 && has_session {
             self.closed.cancel();
             bail!(SessionExpired);
+        }
+        if let Some(url) = moved(&self.url, &response) {
+            // Not the whole address, because it can have a key.
+            bail!("The server redirects to another address at {}. Change its url.", url.origin().ascii_serialization());
         }
         if !response.status().is_success() {
             let body = response.text().await.unwrap_or_default();

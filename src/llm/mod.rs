@@ -1,8 +1,10 @@
 pub mod claude;
 pub mod message;
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -15,7 +17,7 @@ use std::sync::LazyLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{Kind, Model, ModelConfig, Provider};
-use crate::http::{EventLines, client, describe, error_text, event_bytes, header};
+use crate::http::{EventLines, client, describe, error_text, event_bytes, header, moved};
 use crate::llm::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
 use crate::text::{clip, expand_env, format_interval, new_id};
 
@@ -112,7 +114,7 @@ impl Attempt {
 
 /// Sends the request and reads the stream, retrying temporary failures.
 pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut on: impl FnMut(Delta)) -> Result<Assistant, Failure> {
-    let post = match request.model.server.kind {
+    let mut post = match request.model.server.kind {
         Kind::ClaudeCode => None,
         // Only the bytes stay in memory while the answer arrives.
         Kind::OpenaiChatCompletions => Some(request.post().map_err(|error| {
@@ -142,6 +144,11 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
                 ("The model returned an empty response.".to_string(), None)
             }
             Ok(message) => return Ok(message),
+            Err(Attempt::Final(Failure::Fatal { status: Some(400 | 422), message }))
+                if message.contains("stream_options") && post.as_mut().is_some_and(|post| request.leave_out_usage(post)) =>
+            {
+                continue;
+            }
             Err(Attempt::Final(failure)) => return Err(failure),
             Err(Attempt::Again { error, after }) => (error, after),
         };
@@ -170,6 +177,19 @@ impl Request<'_> {
         builder.body(self.body().to_string()).build().map_err(|error| anyhow!(describe(&error)))
     }
 
+    /// Takes `stream_options` out of a request that the server has refused, and out of all later ones for the model.
+    /// The usage is then an estimate. False when there is nothing to take out, or when the user has set the field.
+    fn leave_out_usage(&self, post: &mut reqwest::Request) -> bool {
+        let mut body: Value = post.body().and_then(|body| serde_json::from_slice(body.as_bytes()?).ok()).unwrap_or_default();
+        let is_set = self.model.config.extra_body.contains_key("stream_options");
+        if is_set || body.as_object_mut().and_then(|body| body.remove("stream_options")).is_none() {
+            return false;
+        }
+        self.model.without_usage.store(true, Ordering::Relaxed);
+        *post.body_mut() = Some(body.to_string().into());
+        true
+    }
+
     /// Takes the messages out of the request, because a copy of a long conversation needs much memory.
     fn body(&mut self) -> Value {
         let config = &self.model.config;
@@ -177,7 +197,9 @@ impl Request<'_> {
         body.insert("model".into(), json!(config.id));
         body.insert("messages".into(), Value::Array(std::mem::take(&mut self.messages)));
         body.insert("stream".into(), json!(true));
-        body.insert("stream_options".into(), json!({ "include_usage": true }));
+        if !self.model.without_usage.load(Ordering::Relaxed) {
+            body.insert("stream_options".into(), json!({ "include_usage": true }));
+        }
         if !self.tools.is_empty() {
             body.insert("tools".into(), json!(self.tools));
             if !self.allow_tools {
@@ -326,8 +348,8 @@ impl Incoming {
         if let Some(details) = delta["reasoning_details"].as_array() {
             merge_details(&mut self.message.reasoning_details, details);
         }
-        let texts = ["content", "refusal"].map(|field| delta[field].as_str().unwrap_or_default());
-        if let Some(text) = texts.into_iter().find(|text| !text.is_empty()) {
+        let texts = ["content", "refusal"].map(|field| content_text(&delta[field]));
+        if let Some(text) = texts.iter().find(|text| !text.is_empty()) {
             self.message.text.push_str(text);
             on(Delta::Text(text));
         }
@@ -346,7 +368,8 @@ impl Incoming {
         self.message.tool_calls = self.calls.finish();
         let has_calls = !self.message.tool_calls.is_empty();
         self.message.stop = match self.finish.as_deref() {
-            Some("length") => Stop::Length,
+            // Mistral and Z.ai have names of their own for a full window.
+            Some("length" | "model_length" | "model_context_window_exceeded") => Stop::Length,
             Some("content_filter") => {
                 let message = "The server's content filter stopped the response.".into();
                 return Err(Attempt::Final(Failure::Fatal { status: None, message }));
@@ -363,6 +386,12 @@ impl Incoming {
         }
         Ok(self.message)
     }
+}
+
+/// The text of a content, which some servers send as a list of parts. Thoughts in the list are left out.
+fn content_text(content: &Value) -> Cow<'_, str> {
+    let Some(parts) = content.as_array() else { return content.as_str().unwrap_or_default().into() };
+    parts.iter().filter(|part| part["type"] == "text").filter_map(|part| part["text"].as_str()).collect::<String>().into()
 }
 
 /// OpenRouter splits one detail over many deltas. Text parts are joined, everything else stays as sent.
@@ -413,7 +442,7 @@ async fn stream(
     let mut incoming = Incoming { message: request.empty_message(), calls: Calls::default(), finish: None };
     let aborted = |incoming: Incoming| Attempt::Final(Failure::Aborted(Box::new(incoming.message)));
 
-    let sent = client().execute(post.try_clone().expect("the body is in memory"));
+    let sent = client(post.method(), post.url().as_str()).execute(post.try_clone().expect("the body is in memory"));
     let response = tokio::select! {
         sent = tokio::time::timeout(IDLE_TIMEOUT, sent) => match sent {
             Ok(Ok(response)) => response,
@@ -423,6 +452,12 @@ async fn stream(
         _ = cancel.cancelled() => return Err(aborted(incoming)),
     };
     let status = response.status().as_u16();
+    if let Some(mut url) = moved(post.url().as_str(), &response) {
+        url.set_query(None);
+        let address = url.as_str().trim_end_matches('/').trim_end_matches("/chat/completions");
+        let message = format!("{} redirects to {address}. Change base_url in config.toml.", request.model.server.base_url);
+        return Err(Attempt::Final(Failure::Fatal { status: Some(status), message }));
+    }
     let after = retry_after(&response);
     let kind = header(&response, "content-type").unwrap_or_default().to_string();
     if status != 200 || kind.starts_with("text/html") || kind.starts_with("application/json") {
@@ -493,7 +528,8 @@ async fn read(mut response: reqwest::Response) -> Result<String, String> {
 /// A request to a provider, with its key and headers. Names the one that cannot be sent, because reqwest does not.
 fn open(provider: &Provider, method: Method, path: &str) -> Result<RequestBuilder> {
     const PROBLEM: &str = "has a line break or another character that cannot be sent.";
-    let mut builder = client().request(method, format!("{}{path}", provider.base_url.trim_end_matches('/')));
+    let url = format!("{}{path}", provider.base_url.trim_end_matches('/'));
+    let mut builder = client(&method, &url).request(method, url);
     if let Some(key) = provider.key()? {
         ensure!(key.parse::<HeaderValue>().is_ok(), "The API key {PROBLEM}");
         builder = builder.bearer_auth(key);
@@ -547,6 +583,15 @@ static PERMANENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)insufficient_quota|quota exceeded|out of budget|available balance|usage ?limit|invalid_api_key|(?:^|[^/])billing|content[_ ]policy|"code"\s*:\s*"?1308\b"#).unwrap()
 });
 
+/// The wait that an error names in its text, as Gemini and Groq do. One with minutes is not read.
+fn named_wait(body: &str) -> Option<Duration> {
+    static WAIT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(?:retry|try again) in (\d+(?:\.\d+)?)\s*(ms|s|seconds?)\b").unwrap());
+    let found = WAIT.captures(body)?;
+    let unit = if found[2].eq_ignore_ascii_case("ms") { 1000.0 } else { 1.0 };
+    Duration::try_from_secs_f64(found[1].parse::<f64>().ok()? / unit).ok()
+}
+
 fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt {
     let message = error_text(status, body, ERROR_BYTES);
     if (OVERFLOW.is_match(body) || status == Some(413)) && !NOT_OVERFLOW.is_match(body) {
@@ -554,8 +599,10 @@ fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt
         return Attempt::Final(Failure::Overflow { message, limit });
     }
     let temporary = status.is_none_or(|status| matches!(status, 408 | 409 | 425 | 429) || status >= 500);
+    let after = after.or_else(|| named_wait(body));
     let long_wait = after.filter(|after| *after > MAX_SERVER_DELAY);
-    if temporary && long_wait.is_none() && !PERMANENT.is_match(body) {
+    // Gemini speaks of the quota and of billing also when it only wants a short pause.
+    if temporary && long_wait.is_none() && (after.is_some() || !PERMANENT.is_match(body)) {
         return Attempt::Again { error: message, after };
     }
     let wait = long_wait.map(|after| format!("\nThe server asks to wait {}.", format_interval(after)));
@@ -585,7 +632,8 @@ pub async fn read_models(name: &str, provider: &Provider, response: Response) ->
     }
 
     let list: Value = serde_json::from_str(&text).ok().with_context(|| format!("{url}: The model list is not valid JSON."))?;
-    let models = list["data"].as_array().with_context(|| format!("{url}: The server returned no model list."))?;
+    let models =
+        list.as_array().or_else(|| list["data"].as_array()).with_context(|| format!("{url}: The server returned no model list."))?;
     let window = |model: &Value| {
         ["max_model_len", "context_length", "context_window"]
             .iter()
@@ -642,7 +690,13 @@ mod tests {
         assert!(is_temporary(
             "Rate limit reached. Please try again in 1.5s. Need more tokens? Upgrade today at https://console.groq.com/settings/billing"
         ));
-        assert!(!is_temporary("You exceeded your current quota, please check your plan and billing details."));
+        let quota = "You exceeded your current quota, please check your plan and billing details.";
+        assert!(!is_temporary(quota));
+        // Gemini says this for its limit per minute.
+        let Attempt::Again { after, .. } = classify(Some(429), &format!("{quota} Please retry in 3.5s."), None) else { panic!() };
+        assert_eq!(after, Some(Duration::from_millis(3500)));
+        assert!(matches!(classify(Some(429), quota, after), Attempt::Again { .. }));
+        assert_eq!([named_wait("try again in 637ms"), named_wait("try again in 6m0s")], [Some(Duration::from_millis(637)), None]);
         assert!(!is_temporary(r#"{"error":{"message":"Your account is not active","code":"billing_not_active"}}"#));
     }
 }

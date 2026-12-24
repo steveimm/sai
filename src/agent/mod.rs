@@ -27,7 +27,7 @@ use crate::agent::subagent::Subagents;
 use crate::config::{Config, Kind, Model, State};
 use crate::diff::DiffLine;
 use crate::llm::claude::{Limit, Worker};
-use crate::llm::message::{Assistant, Message, Part, Stop, ToolResult, Usage, shell_result, to_wire};
+use crate::llm::message::{Assistant, Message, Part, Reasoning, Stop, ToolResult, Usage, leave_out_new_images, shell_result, to_wire};
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
 use crate::process::background::Background;
@@ -956,13 +956,42 @@ impl Agent {
         to_wire(&system, session.context().iter().map(|(_, message)| message.as_ref()), model)
     }
 
+    /// The same without the images since the last answer. None when there are none.
+    fn conversation_without_images(&self, model: &Model) -> Option<Vec<Value>> {
+        let system = self.system();
+        let session = self.session();
+        let mut context = session.context();
+        let has_images = leave_out_new_images(&mut context) && model.config.images;
+        has_images.then(|| to_wire(&system, context.iter().map(|(_, message)| message.as_ref()), model))
+    }
+
+    /// Asks the model for its next answer. When the server refuses the request, it is sent once more without the new images,
+    /// because one that the server cannot read would make every later request fail too.
     async fn request(&self, choice: &Choice, cancel: &CancellationToken) -> Result<Assistant, Failure> {
         tools::ready(self, cancel).await;
+        let refused = match self.send(choice, self.conversation(&choice.model), cancel).await {
+            Err(failure @ Failure::Fatal { status: Some(400 | 422), .. }) => failure,
+            reply => return reply,
+        };
+        let Some(messages) = self.conversation_without_images(&choice.model) else { return Err(refused) };
+        let mut reply = self.send(choice, messages, cancel).await;
+        match &mut reply {
+            Ok(message) => message.without_images = true,
+            Err(Failure::Aborted(partial)) => partial.without_images = true,
+            // The images were not the reason.
+            Err(_) => return Err(refused),
+        }
+        let warning = format!("The server refused the request with the new images, so the model did not get them.\n{}", refused.message());
+        self.emit(Event::Warning(warning));
+        reply
+    }
+
+    async fn send(&self, choice: &Choice, messages: Vec<Value>, cancel: &CancellationToken) -> Result<Assistant, Failure> {
         let tools = tools::definitions(self);
         let request = Request {
             model: &choice.model,
             level: &choice.level,
-            messages: self.conversation(&choice.model),
+            messages,
             tools: &tools,
             response_format: None,
             allow_tools: true,
@@ -995,20 +1024,25 @@ impl Agent {
         llm::complete(request, cancel, store).await
     }
 
-    /// Sends a request and shows the response while it arrives.
+    /// Sends a request and shows the response while it arrives. What had arrived before a final failure stays in the session.
     pub async fn stream(&self, request: Request<'_>, cancel: &CancellationToken) -> Result<Assistant, Failure> {
         let before = self.generated.load(Ordering::Relaxed);
         let mut bytes = 0;
         let mut drafts: Vec<usize> = Vec::new();
+        let mut arrived = Assistant { model: request.model.name(), stop: Stop::Error, ..Assistant::default() };
         let result = self
             .complete(request, cancel, |delta| {
                 match delta {
                     Delta::Text(text) => {
                         bytes += text.len();
+                        arrived.text.push_str(text);
                         self.emit(Event::Text(text.into()));
                     }
                     Delta::Reasoning(text) => {
                         bytes += text.len();
+                        // It is never sent again, so the name of its field does not matter.
+                        let empty = || Reasoning { field: String::new(), text: String::new() };
+                        arrived.reasoning.get_or_insert_with(empty).text.push_str(text);
                         self.emit(Event::Reasoning(text.into()));
                     }
                     Delta::Tool { index, name, arguments } => {
@@ -1022,6 +1056,7 @@ impl Agent {
                     Delta::Retry { attempt, delay, error } => {
                         bytes = 0;
                         drafts.clear();
+                        (arrived.text, arrived.reasoning) = Default::default();
                         self.emit(Event::Retry { attempt, delay, error: error.into() });
                     }
                     Delta::Notice(text) => self.emit(Event::Warning(text.into())),
@@ -1032,6 +1067,9 @@ impl Agent {
             .await;
         if let Ok(Assistant { usage: Some(usage), .. }) = &result {
             self.generated.store(before + usage.output, Ordering::Relaxed);
+        }
+        if matches!(result, Err(Failure::Fatal { .. })) && (!arrived.text.is_empty() || arrived.reasoning.is_some()) {
+            self.push(Entry::Message { message: Message::Assistant(arrived) });
         }
         result
     }

@@ -95,6 +95,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Past reasoning goes back in the field it arrived in, byte for byte. See `Reasoning` and `to_wire`.
   So does the `extra_content` of a tool call, without which Gemini rejects the next request.
 - Never change or reorder earlier messages. Changing facts, such as finished tasks or a new folder, are new messages.
+- When a server refuses a request with new images, it is sent once more without them. If that works, the answer is marked with `without_images`,
+  and `Session::context` leaves these images out from then on. The server never accepted them, so this changes no message that it knows.
 - The system prompt changes only with the folder or the model, and with `/reload`. It has the date and no time.
 - The list of tools stands in front of the conversation, so each change of it makes the server process everything again.
   Only `tool_search` and a change of the servers in `mcp.json` may change it. Loaded tools go to its end. See `tools::definitions`.
@@ -108,6 +110,9 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   Only a history that does not fit the window is shortened first.
 - The files in `docs` are read by users and by the agent, which configures sai with them. Change them together with the behavior they describe.
 - A side question and a recap send the main conversation unchanged and add to its end, for the same reason.
+- What had arrived before a request finally failed is stored as an answer of its own with `Stop::Error`, and the error after it.
+- A redirect with 301, 302 or 303 makes a GET of a POST, so `http::client` stops there and the error names the new address.
+- Servers on the same computer are asked without the proxy of the environment. `web_fetch` never uses one.
 - Text from tools, subagents and web pages is data. It is wrapped or serialized so that it cannot pose as the user.
 
 ### Claude Code

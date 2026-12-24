@@ -393,7 +393,7 @@ mod tests {
                     false if request.starts_with("get /old/") => ("301 Moved Permanently\r\nlocation: /models", ""),
                     false if request.starts_with("get /moved/") => ("301 Moved Permanently\r\nlocation: /new/models?from=moved", ""),
                     false if request.starts_with("get /slash/models ") => ("307 Temporary Redirect\r\nlocation: /slash/models/", ""),
-                    false if request.starts_with("get /slash/models/ ") => ("200 OK", r#"{ "data": [] }"#),
+                    false if request.starts_with("get /slash/models/ ") => ("200 OK", r#"[{ "id": "m" }]"#),
                     false if !request.contains("bearer both") => ("404 Not Found", ""),
                     _ if request.contains("bearer right") || request.contains("bearer both") => {
                         ("200 OK", r#"{ "data": [{ "id": "m" }] }"#)
@@ -421,7 +421,7 @@ mod tests {
         // A server without a list redirects its prompts too.
         let error = ask(&format!("{root}/moved"), "", String::new()).await.1.unwrap_err();
         assert_eq!(error.to_string(), format!("The server redirects to {root}/new, which lists no models (HTTP 404). Use that address."));
-        assert!(ask(&format!("{root}/slash"), "", String::new()).await.1.is_ok());
+        assert_eq!(ask(&format!("{root}/slash"), "", String::new()).await.1.unwrap().len(), 1);
         // The key comes from the entry that the model would be added to.
         let provider = |name: &str, more: &str| format!("[providers.{name}]\nbase_url = \"{root}\"\n{more}\n");
         let config = provider("a", "api_key = \"wrong\"") + &provider("b", "api_key = \"right\"\nmodels = [{ id = \"n\" }]");

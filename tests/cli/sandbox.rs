@@ -16,6 +16,8 @@ pub enum Reply {
     /// The same, but the connection closes before the announced end.
     Cut(&'static str, String),
     Error(u16, &'static str),
+    /// Sends the client to another address, where a POST becomes a GET.
+    Moved(&'static str),
 }
 
 pub fn text(text: &str) -> Reply {
@@ -167,7 +169,9 @@ pub fn serve(mut stream: TcpStream, requests: &Mutex<Vec<Value>>, reply: &dyn Fn
 
     let reply = reply(number, &body);
     let missing = matches!(reply, Reply::Cut(..)) as usize;
+    let place = if let Reply::Moved(address) = reply { format!("location: {address}\r\n") } else { String::new() };
     let (status, kind, data) = match reply {
+        Reply::Moved(_) => (301, "text/html", String::new()),
         Reply::Error(status, message) => (status, "application/json", json!({ "error": { "message": message } }).to_string()),
         Reply::Raw(kind, data) | Reply::Cut(kind, data) => (200, kind, data),
         Reply::Stream(deltas, finish) => {
@@ -179,7 +183,7 @@ pub fn serve(mut stream: TcpStream, requests: &Mutex<Vec<Value>>, reply: &dyn Fn
         }
     };
     let length = data.len() + missing;
-    let head = format!("HTTP/1.1 {status} x\r\ncontent-type: {kind}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n");
+    let head = format!("HTTP/1.1 {status} x\r\ncontent-type: {kind}\r\ncontent-length: {length}\r\n{place}connection: close\r\n\r\n");
     let _ = stream.write_all((head + &data).as_bytes());
 }
 
