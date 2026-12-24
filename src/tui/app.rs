@@ -489,7 +489,9 @@ impl App {
     /// Leaves the current session and continues with another one.
     pub fn switch(&mut self, mut session: Session) {
         // A new session continues with the current model, also while the servers are asked whether they still have it.
-        if session.last_model().is_none()
+        // With a fallback, it starts like any other new session.
+        if !session.is_saved()
+            && self.agent.choice().is_none_or(|choice| !choice.is_fallback)
             && let Some((model, level)) = self.agent.session().last_model()
         {
             let _ = session.push(Entry::Model { model: model.into(), level: level.into() });
@@ -1532,7 +1534,7 @@ impl App {
     /// In a narrow window, the end of the line is cut too.
     fn footer_facts(&self, room: usize) -> Line<'static> {
         let model = match self.agent.choice() {
-            Some(Choice { model, level }) if model.config.effort.levels().len() > 1 => format!("{} {level}", model.label()),
+            Some(Choice { model, level, .. }) if model.config.effort.levels().len() > 1 => format!("{} {level}", model.label()),
             Some(Choice { model, .. }) => model.label().into(),
             None if self.is_listed => "no model".into(),
             None => "connecting".into(),
