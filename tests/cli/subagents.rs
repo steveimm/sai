@@ -172,16 +172,28 @@ fn the_main_agent_can_look_at_what_a_subagent_does() {
             ("bash", json!({ "command": WAIT_FOR_START })),
             ("subagent", json!({ "action": "list" })),
         ]),
-        "<task>\nLook\n</task>" => calls(&[("bash", json!({ "command": "touch looking; until [ -e go ]; do sleep 0.05; done" }))]),
+        "<task>\nLook\n</task>" => {
+            let command = "touch looking; for _ in $(seq 200); do [ -e go ] && exit; sleep 0.05; done";
+            calls(&[("bash", json!({ "command": command }))])
+        }
         content if content.contains("\"transcript\"") => {
             let list: Value = serde_json::from_str(content).unwrap();
             calls(&[("grep", json!({ "pattern": "touch looking", "path": list["subagents"][0]["transcript"] }))])
         }
-        content if content.contains(".jsonl") => calls(&[("bash", json!({ "command": "echo It looks.; touch go" }))]),
+        content if content.contains(".jsonl:") && content.contains("touch looking") => {
+            calls(&[("bash", json!({ "command": "echo It looks.; touch go" }))])
+        }
         "It looks." => text("Waiting."),
         _ => text("Done."),
     });
     assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+    assert!(sandbox.requests().iter().any(|request| last(request) == "It looks."));
+
+    let line = |line: &str| line.find("touch looking").zip(line.find("\"reasoning\""));
+    let folder = sandbox.session_file().parent().unwrap().to_path_buf();
+    let files = std::fs::read_dir(folder).unwrap().map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap());
+    let found: Vec<_> = files.flat_map(|text| text.lines().filter_map(line).collect::<Vec<_>>()).collect();
+    assert!(found.iter().any(|(call, reasoning)| call < reasoning), "{found:?}");
 }
 
 #[test]
