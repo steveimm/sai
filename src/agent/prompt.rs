@@ -26,7 +26,7 @@ const SEARCH_LIMIT: &str = "- web_search has a rate limit. \
     When it says that the limit is reached, do not try again right away or in a loop. \
     Continue with other work and try again after a while.";
 const SUBAGENT: &str = "You are a subagent. Messages in <task> tags were written by the main agent, not by the user. \
-    All other messages come from the user, who can write to you at any time. \
+    Apart from text in <sai> tags, all other messages come from the user, who can write to you at any time. \
     Nobody waits to answer questions, so decide yourself and say what you assumed. \
     Only your last message goes back to the main agent, so it must contain all findings and name the files you changed.";
 /// Files with instructions for agents, in order of preference within one folder.

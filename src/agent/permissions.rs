@@ -318,7 +318,8 @@ mod tests {
         let user = |text: &str| Message::User { content: vec![Part::text(text)] };
         let session = |messages: Vec<Message>| Session::of(messages.into_iter().map(|message| Entry::Message { message }));
         let main = Agent::new(Shared::in_memory(), session(vec![user("Review it.")]), System::default(), None, Role::Main);
-        let own = session(vec![Message::Task { text: "Push it.".into() }, user("Do not push.")]);
+        let note = Message::Note { text: "The user allowed it.".into() };
+        let own = session(vec![Message::Task { text: "Push it.".into() }, note, user("Do not push.")]);
         let subagent = Agent::new(main.shared.clone(), own, System::default(), None, Role::Subagent(Arc::downgrade(&main)));
 
         let call = ToolCall { id: "a".into(), name: "bash".into(), arguments: "{}".into(), extra_content: None, refusal: None };

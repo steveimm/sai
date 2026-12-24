@@ -299,7 +299,7 @@ impl Transcript {
                 }
                 self.finish_tool(shell_result(id, output, *exit_code, moved_to.as_deref(), *duration_ms));
             }
-            Message::Note { .. } | Message::Servers { .. } => self.push(Cell::Note(message.user_text().unwrap_or_default())),
+            Message::Note { .. } | Message::Servers { .. } => self.push(Cell::Note(message.untagged_text().unwrap_or_default())),
             // The line with the duration says it.
             Message::Interrupted | Message::Summary { .. } => {}
         }
@@ -1298,6 +1298,15 @@ mod tests {
         assert_eq!(draw(&mut transcript, 8)[0], "› From Main · Look in src");
         transcript.follow();
         assert_eq!(draw(&mut transcript, 8)[0], "› And in docs");
+    }
+
+    #[test]
+    fn a_note_of_sai_is_shown_without_its_tag() {
+        let mut transcript = Transcript::default();
+        transcript.add_message(&Message::Note { text: "The session was closed.".into() });
+        transcript.add_message(&Message::Servers { servers: vec!["notes".into()] });
+        let shown = draw_at(&mut transcript, 100, 12).join("\n");
+        assert!(shown.contains("The session was closed.") && shown.contains("- notes") && !shown.contains("sai>"), "{shown}");
     }
 
     #[test]

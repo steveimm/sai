@@ -148,7 +148,7 @@ fn an_empty_answer_is_not_replaced_by_an_earlier_one() {
                 "tool_calls",
             ),
             content if content.starts_with("Started") => text("Waiting."),
-            content if content.starts_with("Results") => text("Reported."),
+            content if content.starts_with("<sai>\nResults") => text("Reported."),
             _ => empty,
         }
     });

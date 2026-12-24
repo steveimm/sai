@@ -78,12 +78,13 @@ fn each_branch_repeats_its_own_requests_and_hears_once_what_has_changed() {
     let requests = sandbox.requests();
     let [_, second, worked, other, more, third] = &requests[..] else { panic!("{}", requests.len()) };
     assert_eq!(messages(other)[..3], messages(second)[..3]);
-    assert!(last(other).starts_with("The user continued from an earlier point.") && last(other).ends_with("\n\nother"), "{}", last(other));
+    let is_told = |request, note: &str| last(request).starts_with(&format!("<sai>\n{note}"));
+    assert!(is_told(other, "The user continued from an earlier point.") && last(other).ends_with("\n</sai>\n\nother"), "{}", last(other));
     assert!(messages(more).starts_with(messages(other)));
     // The other branch did no work, so no file has changed. A command has run here, so tasks may have ended.
     assert!(messages(third).starts_with(messages(worked)));
     assert_eq!(last(more), "more");
-    assert!(last(third).starts_with("No background task runs any longer.") && last(third).ends_with("\n\nthird"), "{}", last(third));
+    assert!(is_told(third, "No background task runs any longer.") && last(third).ends_with("\n</sai>\n\nthird"), "{}", last(third));
 }
 
 #[test]
@@ -91,7 +92,7 @@ fn only_after_a_crash_the_model_hears_that_tasks_were_lost() {
     let sandbox = Sandbox::new("crash", |_, request| match last(request) {
         "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Look" }))]),
         "<task>\nLook\n</task>" => calls(&[("bash", json!({ "command": "touch looking; [ -e fast ] || exec sleep 5" }))]),
-        content if content.starts_with("Results of subagents") => text("Reported."),
+        content if content.starts_with("<sai>\nResults of subagents") => text("Reported."),
         _ => text("Yes."),
     });
     let is_told = |request: &Value| messages(request).iter().any(|message| message.to_string().contains("The session was opened again"));
@@ -129,9 +130,8 @@ fn after_going_back_a_crash_and_a_missing_folder_hide_nothing_that_has_changed()
     sandbox.go_to(place);
     sandbox.answer(&["-c", "-p", "other"]);
 
-    let expected =
-        "The user continued from an earlier point. Files that were changed after it stay as they are, so read them again.\n\nother";
-    assert_eq!(last(sandbox.requests().last().unwrap()), expected);
+    let note = "The user continued from an earlier point. Files that were changed after it stay as they are, so read them again.";
+    assert_eq!(last(sandbox.requests().last().unwrap()), format!("<sai>\n{note}\n</sai>\n\nother"));
 }
 
 #[test]

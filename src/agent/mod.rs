@@ -1482,7 +1482,7 @@ mod tests {
             let session = Session::of(entries.iter().map(|entry| (*entry).clone()));
             Agent::new(Shared::in_memory(), session, System::default(), None, Role::Main)
         };
-        let told = |entries: &[&Entry]| agent(entries).changes().iter().filter_map(Message::user_text).collect::<String>();
+        let told = |entries: &[&Entry]| agent(entries).changes().iter().filter_map(Message::untagged_text).collect::<String>();
 
         assert_eq!(told(&[&moved, &stopped, &back]), NONE_RUNS);
         // The session was left before or after going back.
@@ -1494,7 +1494,7 @@ mod tests {
         let agent = agent(&[&moved, &stopped, &back]);
         let spec = CommandSpec { command: "true".into(), cwd: "/".into(), label: None, instruction: None, timeout: None, by_user: true };
         agent.background.watch(WatchMode::Interval, Duration::from_secs(600), spec);
-        let told = agent.changes().iter().filter_map(Message::user_text).collect::<String>();
+        let told = agent.changes().iter().filter_map(Message::untagged_text).collect::<String>();
         assert!(told.starts_with("These background tasks still run:\n- watch-1"), "{told}");
     }
 
@@ -1672,7 +1672,7 @@ mod tests {
         agent.change_dir(Path::new("/"));
         let told = |after| {
             agent.go_to(after);
-            agent.changes().iter().filter_map(Message::user_text).collect::<String>()
+            agent.changes().iter().filter_map(Message::untagged_text).collect::<String>()
         };
         assert_eq!(told(0), "");
         assert!(told(1).starts_with("The working directory changed from "));

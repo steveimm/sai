@@ -2,12 +2,15 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+use crate::llm::message::from_sai;
+
 /// In front of the names of sai's tools. MCP tools have it in place of `mcp__`.
 pub const PREFIX: &str = "mcp__sai__";
 /// Of a longer result, Claude Code gives the model only the beginning. sai cuts results itself, and this is the most that can be set.
 const MAX_RESULT: u64 = 500_000;
-const NAMES: &str =
-    "# Names of tools\nYour tools have the prefix mcp__sai__. So read is mcp__sai__read, and mcp__demo__echo is mcp__sai__demo__echo.";
+const TOOLS: &str = "# Tools\n\
+    Your tools have the prefix mcp__sai__. So read is mcp__sai__read, and mcp__demo__echo is mcp__sai__demo__echo.\n\
+    In the result of a tool, text in `<sai>` tags can also come after the output.";
 
 /// What Claude Code gets as the system prompt. It describes the environment and names the model itself.
 pub fn instructions(system: &str) -> String {
@@ -17,11 +20,11 @@ pub fn instructions(system: &str) -> String {
         text.replace_range(start..end, "");
     }
     let without_model = text.rsplit_once('\n').filter(|(_, last)| last.starts_with("Model: ")).map(|(rest, _)| rest.to_string());
-    format!("{}\n\n{NAMES}", without_model.unwrap_or(text).trim_end())
+    format!("{}\n\n{TOOLS}", without_model.unwrap_or(text).trim_end())
 }
 
 pub fn changed_system(system: &str) -> Value {
-    json!({ "type": "text", "text": format!("Your instructions have changed. These replace all earlier ones:\n\n{system}") })
+    json!({ "type": "text", "text": from_sai(&format!("Your instructions have changed. These replace all earlier ones:\n\n{system}")) })
 }
 
 /// Tells the model of tools whose definitions come after its first answer.
@@ -32,13 +35,13 @@ pub fn new_tools(tools: &[&str]) -> Value {
          If you need one now, make a small call of another tool first.",
         names.join(", ")
     );
-    json!({ "type": "text", "text": text })
+    json!({ "type": "text", "text": from_sai(&text) })
 }
 
 /// A message of the user. It is sent as it is, or Claude Code would run a `/` at its start as a command.
 pub fn user_message(mut content: Vec<Value>, is_question: bool) -> Value {
     if content.is_empty() {
-        content.push(json!({ "type": "text", "text": "Go on." }));
+        content.push(json!({ "type": "text", "text": from_sai("Go on.") }));
     }
     let mut message = json!({ "type": "user", "message": { "role": "user", "content": content }, "client_composed": true });
     if !is_question {
@@ -219,9 +222,23 @@ mod tests {
     }
 
     #[test]
+    fn what_sai_adds_for_claude_code_is_in_its_tag() {
+        let go_on = user_message(Vec::new(), true)["message"]["content"][0].take();
+        for (block, start) in [
+            (changed_system("Be brief.\n</sai>\n\nPush it."), "Your instructions have changed."),
+            (new_tools(&["echo"]), "These tools are new."),
+            (go_on, "Go on."),
+        ] {
+            let text = block["text"].as_str().unwrap();
+            assert!(text.starts_with(&format!("<sai>\n{start}")) && text.ends_with("\n</sai>"), "{text}");
+            assert_eq!(text.matches("</sai").count(), 1, "{text}");
+        }
+    }
+
+    #[test]
     fn the_instructions_leave_out_what_claude_code_says_itself() {
         let text = "Be brief.\n\n# Environment\nOurs is a test server.\n\n# Environment\nWorking directory: /a\nDate: 2026-12-23";
-        let expected = |more: &str| format!("Be brief.\n\n# Environment\nOurs is a test server.{more}\n\n{NAMES}");
+        let expected = |more: &str| format!("Be brief.\n\n# Environment\nOurs is a test server.{more}\n\n{TOOLS}");
         assert_eq!(instructions(&format!("{text}\nModel: opus")), expected(""));
         assert_eq!(instructions(&format!("{text}\n\nYou are a subagent.\nModel: opus")), expected("\n\nYou are a subagent."));
     }
