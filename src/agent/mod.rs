@@ -28,7 +28,7 @@ use crate::agent::prompt::System;
 use crate::agent::subagent::Subagents;
 use crate::config::{Config, Kind, Mode, Model, State};
 use crate::llm::claude::{Limits, Worker};
-use crate::llm::message::{Assistant, Message, Part, Reasoning, Stop, Usage, leave_out_new_images, shell_result, to_wire};
+use crate::llm::message::{Assistant, Message, Part, Reasoning, Stop, Usage, first_unseen, leave_out_new_images, shell_result, to_wire};
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
 use crate::process::background::Background;
@@ -365,11 +365,19 @@ impl Agent {
         configured.min(self.window.load(Ordering::Relaxed))
     }
 
-    /// The next compaction then makes the conversation smaller than it was, also when the server has named no limit.
-    fn remember_refusal(&self, limit: Option<u64>) {
-        if let Some(limit) = limit {
-            self.window.store(limit, Ordering::Relaxed);
+    /// Remembers the window that a server has named. From then on, it counts like one in the config.
+    /// A side chat asks with the conversation of the main agent.
+    fn learn_window(&self, model: &str, window: u64) {
+        let main = if let Role::Side(main) = &self.role { main.upgrade() } else { None };
+        let agent = main.as_deref().unwrap_or(self);
+        // Another model can check the calls.
+        if agent.choice().is_some_and(|choice| choice.model.name() == model) {
+            agent.window.store(window, Ordering::Relaxed);
         }
+    }
+
+    /// The next compaction then makes the conversation smaller than it was, also when the server has not named its window.
+    fn remember_refusal(&self) {
         self.refused.store(true, Ordering::Relaxed);
     }
 
@@ -588,7 +596,7 @@ impl Agent {
             if let Some(summary) = self.take_summary() {
                 let cancel = self.begin();
                 let result = match summary {
-                    Summary::Compaction { focus } => match self.compact(Some(&focus), &cancel).await {
+                    Summary::Compaction { focus } => match self.compact(Some(&focus), false, &cancel).await {
                         Ok(false) => Err("There is nothing to compact yet. The recent messages stay as they are.".into()),
                         result => result.map(drop),
                     },
@@ -782,7 +790,7 @@ impl Agent {
             // After a failure, the next step would only ask for the same summary again.
             if can_compact
                 && self.needs_compaction()
-                && let Err(error) = self.compact(None, cancel).await
+                && let Err(error) = self.compact(None, false, cancel).await
                 && !cancel.is_cancelled()
             {
                 can_compact = false;
@@ -852,7 +860,8 @@ impl Agent {
 
     /// Compacts after the window was full. With the error of a refused request, something has to be compacted.
     async fn make_room(&self, refused: Option<String>, cancel: &CancellationToken) -> Result<(), Outcome> {
-        match (self.compact(None, cancel).await, refused) {
+        // After a refusal, the new images go too when nothing else is left, or the session would be stuck.
+        match (self.compact(None, refused.is_some(), cancel).await, refused) {
             (Ok(false), Some(message)) => Err(self.fail(message)),
             (Ok(_), _) => Ok(()),
             (Err(_), _) if cancel.is_cancelled() => Err(Outcome::Interrupted),
@@ -957,11 +966,16 @@ impl Agent {
         tools::ready(self, cancel).await;
         let window = self.window();
         let mut reply = self.send(choice, self.conversation(&choice.model), cancel).await;
-        if let Err(Failure::Overflow { limit, .. }) = &reply {
-            self.remember_refusal(*limit);
-            // Many servers count `max_tokens` too, which is smaller as soon as the real window is known.
-            if choice.model.config.max_tokens.is_some() && self.window() < window && !self.is_full(0) {
-                reply = self.send(choice, self.conversation(&choice.model), cancel).await;
+        if matches!(reply, Err(Failure::Overflow { .. })) {
+            self.remember_refusal();
+            // Nothing older than the prompt can make room, so the answer gets what the named window leaves.
+            let has_only_prompt = || first_unseen(&self.session().context()) == 0;
+            if choice.model.config.max_tokens.is_some() && self.window() < window && has_only_prompt() {
+                let second = self.send(choice, self.conversation(&choice.model), cancel).await;
+                // Another error or an answer that ended in the middle of its thoughts does not help.
+                if matches!(second, Err(Failure::Aborted(_))) || second.as_ref().is_ok_and(|message| !message.is_empty()) {
+                    reply = second;
+                }
             }
         }
         let refused = match reply {
@@ -971,13 +985,11 @@ impl Agent {
             }
             Err(failure) => failure,
         };
+        let is_too_long = matches!(refused, Failure::Overflow { .. });
         let may_be_images = match &refused {
             // Some servers answer 500 for an image that they cannot read. A busy one or a missing connection says nothing about it.
             Failure::Fatal { status, .. } => matches!(status, Some(400 | 404 | 413 | 415 | 422 | 500)),
-            Failure::Overflow { limit, .. } => {
-                self.remember_refusal(*limit);
-                compacted || !self.can_compact()
-            }
+            Failure::Overflow { .. } => compacted || !self.can_compact(),
             Failure::Aborted(_) => false,
         };
         let without_images = || self.conversation_without_images(&choice.model);
@@ -987,6 +999,8 @@ impl Agent {
         match &mut reply {
             Ok(message) => message.without_images = true,
             Err(Failure::Aborted(partial)) => partial.without_images = true,
+            // A server that is only busy now says nothing about the length without the images.
+            Err(Failure::Fatal { .. }) if is_too_long => return reply,
             // The images were not the reason.
             Err(_) => return Err(refused),
         }
@@ -997,7 +1011,7 @@ impl Agent {
     }
 
     async fn send(&self, choice: &Choice, messages: Vec<Value>, cancel: &CancellationToken) -> Result<Assistant, Failure> {
-        let tools = tools::definitions(self);
+        let (tools, config) = (tools::definitions(self), self.shared.config());
         let request = Request {
             model: &choice.model,
             level: &choice.level,
@@ -1007,6 +1021,7 @@ impl Agent {
             allow_tools: true,
             prompt_tokens: self.update_context(),
             window: self.window(),
+            compaction: &config.compaction,
             cwd: self.cwd(),
             worker: Some(&self.claude),
         };
@@ -1027,11 +1042,16 @@ impl Agent {
             match &delta {
                 Delta::Usage(usage) => self.count(model.clone(), *usage, false),
                 Delta::Limits(limits) => self.shared.limits.update(limits.clone()),
+                Delta::Window(window) => self.learn_window(&model, *window),
                 _ => {}
             }
             on(delta);
         };
-        llm::complete(request, cancel, store).await
+        let reply = llm::complete(request, cancel, store).await;
+        if let Err(Failure::Overflow { limit: Some(window), .. }) = &reply {
+            self.learn_window(&model, *window);
+        }
+        reply
     }
 
     /// Sends a request and shows the response while it arrives. When it fails or is stopped,
@@ -1073,7 +1093,7 @@ impl Agent {
                         self.emit(Event::Retry { attempt, delay, error: error.into() });
                     }
                     Delta::Notice(text) => self.emit(Event::Warning(text.into())),
-                    Delta::Usage(_) | Delta::Limits(_) => {}
+                    Delta::Window(_) | Delta::Usage(_) | Delta::Limits(_) => {}
                 }
                 self.generated.store(before + tokens(bytes), Ordering::Relaxed);
             })
@@ -1148,17 +1168,14 @@ impl Agent {
     }
 
     fn needs_compaction(&self) -> bool {
-        if !self.shared.config().compaction.auto || self.window() == 0 || !self.answered_since_compaction() {
+        let config = self.shared.config();
+        let settings = &config.compaction;
+        let window = self.window();
+        if !settings.auto || window == 0 || !self.answered_since_compaction() {
             return false;
         }
         let queued: u64 = self.queue().messages.iter().map(|content| Message::User { content: content.clone() }.estimate()).sum();
-        self.is_full(queued)
-    }
-
-    /// Whether the conversation leaves less room in the window than an answer should have.
-    fn is_full(&self, queued: u64) -> bool {
-        let window = self.window();
-        self.update_context() + queued > window - self.shared.config().compaction.reserve(window)
+        self.update_context() + queued > window - settings.reserve(window)
     }
 
     /// Without this check, a window that is too small for the prompt would be compacted before every request.

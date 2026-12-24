@@ -179,6 +179,7 @@ async fn ask_model(agent: &Agent, model: &Arc<Model>, question: &str, cancel: &C
     let format = json!({ "type": "json_schema", "json_schema": { "name": "verdict", "strict": true, "schema": schema } });
     let name = model.name();
     let supported = !agent.shared.without_schema.lock().unwrap().contains(&name);
+    let config = agent.shared.config();
     let request = |response_format| Request {
         model,
         // Little or no thinking keeps the check quick.
@@ -189,6 +190,7 @@ async fn ask_model(agent: &Agent, model: &Arc<Model>, question: &str, cancel: &C
         allow_tools: true,
         prompt_tokens: tokens(CLASSIFIER.len() + question.len()),
         window: model.config.window(),
+        compaction: &config.compaction,
         cwd: agent.cwd(),
         worker: None,
     };

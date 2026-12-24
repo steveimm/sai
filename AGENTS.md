@@ -141,6 +141,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   See `tools::can_overlap`.
 - Every tool call gets exactly one result, also when it was rejected, interrupted or invalid.
   Results keep the order of the calls.
+- When a server names a smaller window than the config, this one counts from then on, see `Agent::learn_window`.
+  Many servers count `max_tokens` too, so a request that leaves enough room in it is only sent again with a smaller one.
 - Compaction sends the same system prompt, tools and messages and adds an instruction, so it uses the cache too.
   Only a history that does not fit the window is shortened first.
 - The files in `docs` are read by users and by the agent, which configures sai with them.
@@ -434,7 +436,7 @@ Ask before you change one.
 - Alternate screen instead of terminal scrollback: only an application-owned transcript can fold cells, pin messages and redraw on resize.
 - Compaction keeps recent messages as they are and replaces the rest by one summary.
   It replaces the recent ones too when the server has refused the conversation and nothing older is left.
-  Images that the model has not seen yet always stay.
+  Images that the model has not seen yet go last.
 - A rejected call stops the run, because the user usually wants to say something.
   In print mode it does not.
 - Subagents cannot start subagents, and up to four run at once.

@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::prompt::System;
 use crate::agent::{Agent, Moment, Outcome, Role, estimate};
 use crate::config::Model;
-use crate::llm::message::{Message, Part, Stop, ToolCall, ToolResult, ToolStatus, to_wire};
+use crate::llm::message::{Message, Part, Stop, ToolCall, ToolResult, ToolStatus, first_unseen, to_wire};
 use crate::llm::{Failure, Request};
 use crate::session::{Entry, Session};
 use crate::tools;
@@ -53,7 +53,12 @@ impl Agent {
 
         tools::ready(main, cancel).await;
         let (used, window) = main.context();
-        let asked = estimate(&self.session().context());
+        let config = self.shared.config();
+        let (asked, has_image) = {
+            let session = self.session();
+            let context = session.context();
+            (estimate(&context), context[first_unseen(&context)..].iter().any(|(_, message)| message.has_image()))
+        };
         let messages = {
             let (system, is_running) = (main.system(), main.is_running());
             let (conversation, questions) = (main.session(), self.session());
@@ -68,16 +73,19 @@ impl Agent {
             allow_tools: false,
             prompt_tokens: used + asked,
             window,
+            compaction: &config.compaction,
             cwd: self.cwd(),
             worker: Some(&self.claude),
         };
         let mut message = match self.stream(request, cancel).await {
             Ok(message) => message,
             Err(Failure::Aborted(partial)) => return self.interrupted(*partial),
-            // Compaction does not help against a long question, such as a pasted log.
-            Err(Failure::Overflow { message, .. }) if asked > used => return self.fail(format!("The question is too long.\n{message}")),
-            Err(Failure::Overflow { message, limit }) => {
-                main.remember_refusal(limit);
+            // Compaction does not help against a large question, such as a pasted log, or an image that has too many bytes.
+            Err(Failure::Overflow { message, limit }) if asked > used || has_image && limit.is_none() => {
+                return self.fail(format!("The question is too large.\n{message}"));
+            }
+            Err(Failure::Overflow { message, .. }) => {
+                main.remember_refusal();
                 return self.fail(format!("The conversation is too long for a side question. Use /compact first.\n{message}"));
             }
             Err(failure) => return self.fail(failure.message()),

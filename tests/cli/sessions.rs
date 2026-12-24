@@ -327,15 +327,37 @@ fn only_images_that_the_model_has_seen_become_part_of_a_summary() {
 }
 
 #[test]
-fn a_prompt_is_sent_again_when_only_the_room_for_the_answer_was_too_large() {
-    let sandbox = Sandbox::new("answer-room", |_, request| match request["max_tokens"].as_u64() {
-        Some(14_000) => Reply::Error(400, "This model's maximum context length is 14000 tokens. However, you requested 17000 tokens."),
-        _ => text("Done."),
-    });
-    sandbox.configure("max_tokens = 14000");
-    assert_eq!(sandbox.answer(&["-p", "Rename foo."]), "Done.");
-    let requests = sandbox.requests();
-    assert!(requests.len() == 2 && requests[0]["messages"] == requests[1]["messages"]);
+fn a_prompt_is_sent_again_with_less_room_for_the_answer() {
+    // The second one takes most of the window.
+    for prompt in ["Rename foo.".to_string(), "Rename foo. ".repeat(3_400)] {
+        let sandbox = Sandbox::new("answer-room", |_, request| {
+            let size = request["messages"].to_string().len() as u64 / 4 + request["max_tokens"].as_u64().unwrap();
+            let refused = Reply::Error(400, "This model's maximum context length is 14000 tokens. However, you requested more.");
+            if size > 14_000 { refused } else { text("Done.") }
+        });
+        sandbox.configure("max_tokens = 14000");
+        assert_eq!(sandbox.answer(&["-p", &prompt]), "Done.");
+        let requests = sandbox.requests();
+        assert!(requests.len() == 2 && requests[0]["messages"] == requests[1]["messages"]);
+    }
+}
+
+#[test]
+fn a_step_that_is_too_long_is_replaced_by_a_summary_also_with_an_image() {
+    for settings in ["images = false", "images = true", "images = true, context_window = 12000"] {
+        let sandbox = Sandbox::new("large-step", |number, request| match number {
+            0 => calls(&[
+                ("read", json!({ "path": "a.png" })),
+                ("bash", json!({ "command": "yes 'a line with some more words in it' | head -c 46000" })),
+            ]),
+            _ if request["tool_choice"] == "none" => text("Summary of the work."),
+            _ => within(12_000, request, text("Here.")),
+        });
+        sandbox.configure(settings);
+        std::fs::write(sandbox.path("work/a.png"), b"\x89PNG\r\n").unwrap();
+        assert_eq!(sandbox.answer(&["-p", "Go"]), "Here.", "{settings}");
+        assert!(starts_with_summary(sandbox.requests().last().unwrap()));
+    }
 }
 
 #[test]
