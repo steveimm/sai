@@ -72,6 +72,7 @@ while hear; do
     *'Use a wrong tool'*) refuse tool_use ;;
     *'Use a blocked tool'*) refuse refusal ;;
     *'Take your time'*) call bash '{\"command\":\"touch started; sleep 30\"}' ;;
+    *'Ask a subagent'*) call subagent '{\"action\":\"start\",\"task\":\"Look\"}' ;;
     *'"mcp_response"'*) [ -e "$HOME/busy" ] || message '{"type":"text"}' '{"type":"text_delta","text":"It says walrus."}' end_turn ;;
     *'"type":"user"'*'Read a.txt'* | *'Read a.txt'*'"type":"user"'*)
       case "$line" in *'fill the window'*) tokens=990000 ;; esac
@@ -233,6 +234,23 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     let (answer, error, _) = run(&["-c", "-p", "Use a blocked tool"]);
     assert_eq!((answer.as_str(), error.as_str()), ("Yes.\n", ""));
     assert!(sandbox.requests().is_empty());
+}
+
+#[test]
+fn only_a_conversation_with_the_user_pays_for_a_long_cache() {
+    let sandbox = sandbox("claude-cache");
+    sandbox.write("home/config.toml", "[compaction]\nkeep_tokens = 1\n[providers.claude-code]\ntype = \"claude-code\"\n");
+    for prompt in ["Ask a subagent", "Read a.txt and fill the window"] {
+        assert!(command(&sandbox, &["-p", prompt]).output().unwrap().status.success());
+    }
+    let logs = (0..).map_while(|number| std::fs::read_to_string(sandbox.path(&format!("home/claude-{number}.log"))).ok());
+    let logs: Vec<String> = logs.collect();
+    let has_short_cache = |message: &str| {
+        let log = logs.iter().find(|log| log.contains(message)).unwrap();
+        log.lines().next().unwrap().contains(r#""promptCacheTtl":"5m""#)
+    };
+    // The main agent, its subagent, and a summary.
+    assert_eq!(["Ask a subagent", r#""text":"Look""#, "Write a handoff summary"].map(has_short_cache), [false, true, true]);
 }
 
 #[test]

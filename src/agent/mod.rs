@@ -233,6 +233,7 @@ impl Agent {
             Role::Main => Arc::new(Mutex::new(session::usages(&session).iter().map(|(_, usage, _)| usage.cost).sum())),
             Role::Subagent(main) | Role::Side(main) => main.upgrade().map(|main| main.cost.clone()).unwrap_or_default(),
         };
+        let is_subagent = matches!(role, Role::Subagent(_));
         let agent = Self {
             id: session.id.clone(),
             shared,
@@ -253,7 +254,7 @@ impl Agent {
             generated: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             repeats: Mutex::default(),
-            claude: Arc::default(),
+            claude: Arc::new(Worker::new(is_subagent)),
             save_error: Mutex::default(),
         };
         let agent = Arc::new(agent);
