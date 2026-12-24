@@ -150,6 +150,11 @@ impl Tool {
         Some(skill_title(&format!("{name}{}", line_range(&serde_json::from_str(&self.arguments).unwrap_or_default()))))
     }
 
+    /// Whether a call of read asks for line numbers.
+    fn is_numbered(&self) -> bool {
+        serde_json::from_str::<Value>(&self.arguments).is_ok_and(|arguments| arguments["line_numbers"] == true)
+    }
+
     pub fn shell_arguments(command: &str) -> String {
         json!({ "command": command }).to_string()
     }
@@ -176,7 +181,10 @@ impl Tool {
     }
 
     fn rows(&self, width: usize, expanded: bool) -> Vec<Row> {
-        if let (Some(title), Some(result), Icon::Done) = (self.skill_title(), &self.result, self.icon()) {
+        // The view of a skill is markdown, which would join numbered lines.
+        if let (Some(title), Some(result), Icon::Done) = (self.skill_title(), &self.result, self.icon())
+            && !self.is_numbered()
+        {
             return Cell::skill(title, &text_of(&result.content)).rows(width, expanded);
         }
         let mut rows: Vec<Row> = self.header(width, expanded).into_iter().map(Row::toggling).collect();
@@ -742,6 +750,12 @@ mod tests {
         assert_eq!(read(3, 2), ["✓ read Cargo.toml:3-4", "╰ 2 lines · Took 0.0s"]);
         assert_eq!(read(0, 0)[0], "✓ read Cargo.toml");
         assert_eq!(read(2, u64::MAX)[0], "✓ read Cargo.toml:2-2001");
+
+        let mut skill = Tool::new("1", "read", r#"{"path":"a","line_numbers":true}"#, Path::new(""));
+        skill.skill = Some("coding".into());
+        skill.result = Some(ToolResult::new("1", "read", ToolStatus::Completed, vec![Part::text("1:---\n2:name: coding\n3:---")]));
+        let rows: Vec<String> = skill.rows(80, true).iter().map(|row| row.line.to_string()).collect();
+        assert_eq!(rows, ["✓ skill coding", "│ 1:---", "│ 2:name: coding", "│ 3:---", "╰ 3 lines · Took 0.0s"]);
 
         let shown = |status, text: &str| {
             let mut tool = Tool::new("1", "read", r#"{"path":"a"}"#, Path::new(""));
