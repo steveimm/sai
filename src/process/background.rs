@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::create_private_dir;
 use crate::process::exec::{self, Outcome};
-use crate::text::{clean, head_str, tail_str};
+use crate::text::{clean, clip, plural, tail_str};
 
 const MAX_LOG_BYTES: usize = 50 * 1024 * 1024;
 /// Large enough for the bash tool's own output limit.
@@ -28,6 +28,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 const GIVE_UP_AFTER: Duration = Duration::from_secs(30 * 60);
 const LISTED_FINISHED: usize = 10;
 const LISTED_COMMAND: usize = 200;
+const SURVIVORS: &str = "Some processes of this command could not be stopped, for example because they run as another user.";
 
 #[derive(Debug, Clone)]
 pub struct CommandSpec {
@@ -49,11 +50,12 @@ pub enum WatchMode {
 }
 
 impl WatchMode {
+    /// How it is shown, such as "on change every 5s".
     pub fn name(self) -> &'static str {
         match self {
-            WatchMode::UntilSuccess => "until_success",
-            WatchMode::OnChange => "on_change",
-            WatchMode::Interval => "interval",
+            WatchMode::UntilSuccess => "until success",
+            WatchMode::OnChange => "on change",
+            WatchMode::Interval => "reminder",
         }
     }
 }
@@ -90,7 +92,8 @@ pub struct Update {
     pub active: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    pub cwd: PathBuf,
+    /// This and `log_path` are text, because JSON takes no path that is not UTF-8.
+    pub cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,7 +105,8 @@ pub struct Update {
     pub output: String,
     /// Whether `output` is only the end of what was printed.
     pub output_truncated: bool,
-    pub log_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_path: Option<String>,
     #[serde(skip)]
     pub by_user: bool,
 }
@@ -140,6 +144,15 @@ impl Log {
         }
     }
 
+    /// The file, unless it could not be written at all.
+    fn path(&self) -> Option<PathBuf> {
+        (self.file.is_some() || self.written > 0).then(|| self.path.clone())
+    }
+
+    fn path_text(&self) -> Option<String> {
+        self.path().map(|path| path.display().to_string())
+    }
+
     /// The last line often ends without a line break.
     fn count_lines(&self) -> usize {
         self.line_breaks + usize::from(self.tail.last().is_some_and(|&byte| byte != b'\n'))
@@ -159,11 +172,15 @@ impl Log {
     }
 }
 
-fn clip(command: &str) -> String {
-    let short = head_str(command, LISTED_COMMAND);
-    if short.len() < command.len() { format!("{short}…") } else { command.into() }
+fn timed_out(seconds: u64) -> String {
+    format!("Timed out after {}.", plural(seconds as usize, "second", "seconds"))
 }
 
+/// Adds to an error that processes of the command go on.
+fn add_survivors(error: &mut Option<String>) {
+    let other = error.take().map(|text| text + " ").unwrap_or_default();
+    *error = Some(other + SURVIVORS);
+}
 struct JobState {
     status: Status,
     background: bool,
@@ -199,7 +216,7 @@ pub struct JobView {
     /// Whether children of the command were still running when it ended.
     pub stopped_children: bool,
     pub lines: usize,
-    pub log_path: PathBuf,
+    pub log_path: Option<PathBuf>,
 }
 
 impl Job {
@@ -221,13 +238,13 @@ impl Job {
             log_cut: state.log.truncated(),
             stopped_children: state.stopped_children,
             lines: state.log.count_lines(),
-            log_path: state.log.path.clone(),
+            log_path: state.log.path(),
         }
     }
 
     /// What the user sees in lists.
     pub fn label(&self) -> String {
-        clip(self.spec.label.as_deref().unwrap_or(&self.spec.command))
+        clip(self.spec.label.as_deref().unwrap_or(&self.spec.command), LISTED_COMMAND)
     }
 
     /// Bytes the command has printed so far.
@@ -246,10 +263,10 @@ impl Job {
     pub fn info(&self) -> Value {
         let state = self.state();
         json!({
-            "id": self.id, "status": state.status, "command": clip(&self.spec.command), "cwd": self.spec.cwd, "label": self.spec.label,
-            "exit_code": state.exit_code, "error": state.error,
+            "id": self.id, "status": state.status, "command": clip(&self.spec.command, LISTED_COMMAND),
+            "cwd": self.spec.cwd.display().to_string(), "label": self.spec.label, "exit_code": state.exit_code, "error": state.error,
             "started_at": self.started.to_rfc3339(), "finished_at": state.finished.map(|time| time.to_rfc3339()),
-            "log_path": state.log.path, "log_truncated": state.log.truncated(),
+            "log_path": state.log.path_text(), "log_truncated": state.log.truncated(),
         })
     }
 }
@@ -262,7 +279,7 @@ enum CheckError {
 impl std::fmt::Display for CheckError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::TimedOut(seconds) => write!(f, "Timed out after {seconds} seconds."),
+            Self::TimedOut(seconds) => f.write_str(&timed_out(*seconds)),
             Self::Broken(reason) => f.write_str(reason),
         }
     }
@@ -290,7 +307,7 @@ pub struct WatcherView {
     pub exit_code: Option<i32>,
     pub error: Option<String>,
     pub output: String,
-    pub log_path: PathBuf,
+    pub log_path: Option<PathBuf>,
 }
 
 impl Watcher {
@@ -301,7 +318,7 @@ impl Watcher {
     /// What the user sees in lists.
     pub fn label(&self) -> String {
         let text = self.spec.label.as_deref().or(self.command()).or(self.spec.instruction.as_deref());
-        clip(text.unwrap_or_default())
+        clip(text.unwrap_or_default(), LISTED_COMMAND)
     }
 
     /// Interval reminders run no command.
@@ -316,17 +333,18 @@ impl Watcher {
             exit_code: state.exit_code,
             error: state.error.clone(),
             output: state.output.clone(),
-            log_path: state.log.path.clone(),
+            log_path: state.log.path(),
         }
     }
 
     pub fn info(&self) -> Value {
         let state = self.state();
         json!({
-            "id": self.id, "mode": self.mode, "interval_seconds": self.interval.as_secs(), "command": self.command().map(clip), "cwd": self.spec.cwd,
-            "label": self.spec.label, "instruction": self.spec.instruction,
+            "id": self.id, "mode": self.mode, "interval_seconds": self.interval.as_secs(),
+            "command": self.command().map(|command| clip(command, LISTED_COMMAND)),
+            "cwd": self.spec.cwd.display().to_string(), "label": self.spec.label, "instruction": self.spec.instruction,
             "last_check": state.last_check.map(|time| time.to_rfc3339()), "last_exit_code": state.exit_code, "last_error": state.error,
-            "output": tail_str(&state.output, NOTICE_BYTES), "log_path": state.log.path,
+            "output": tail_str(&state.output, NOTICE_BYTES), "log_path": state.log.path_text(),
         })
     }
 }
@@ -426,16 +444,16 @@ impl Background {
         .await;
 
         let update = {
+            let has_survivors = result.as_ref().is_ok_and(|end| end.has_survivors);
             let mut state = job.state();
-            let status = match result {
+            let status = match result.map(|end| end.outcome) {
                 Ok(Outcome::Exited { code, stopped_children }) => {
                     state.exit_code = Some(code);
                     state.stopped_children = stopped_children;
                     if code == 0 { Status::Completed } else { Status::Failed }
                 }
                 Ok(Outcome::TimedOut) => {
-                    let limit = job.spec.timeout.unwrap_or_default().as_secs();
-                    state.error = Some(format!("Timed out after {limit} seconds."));
+                    state.error = Some(timed_out(job.spec.timeout.unwrap_or_default().as_secs()));
                     Status::Failed
                 }
                 Ok(Outcome::Cancelled) => Status::Stopped,
@@ -444,6 +462,9 @@ impl Background {
                     Status::Failed
                 }
             };
+            if has_survivors {
+                add_survivors(&mut state.error);
+            }
             if state.status == Status::Running {
                 state.status = status;
             }
@@ -455,15 +476,15 @@ impl Background {
                 event: state.status.name().into(),
                 mode: None,
                 active: None,
-                command: Some(clip(&job.spec.command)),
-                cwd: job.spec.cwd.clone(),
+                command: Some(clip(&job.spec.command, LISTED_COMMAND)),
+                cwd: job.spec.cwd.display().to_string(),
                 label: job.spec.label.clone(),
                 instruction: job.spec.instruction.clone(),
                 exit_code: state.exit_code,
                 error: state.error.clone(),
                 output,
                 output_truncated,
-                log_path: state.log.path.clone(),
+                log_path: state.log.path_text(),
                 by_user: job.spec.by_user,
             })
         };
@@ -652,7 +673,8 @@ impl Background {
         )
         .await;
 
-        let checked = match result {
+        let has_survivors = result.as_ref().is_ok_and(|end| end.has_survivors);
+        let checked = match result.map(|end| end.outcome) {
             Ok(Outcome::Exited { code: code @ (126 | 127), .. }) => {
                 Err(CheckError::Broken(format!("The check could not run (exit {code}).")))
             }
@@ -665,6 +687,9 @@ impl Background {
         state.last_check = Some(Local::now());
         state.exit_code = checked.as_ref().ok().copied();
         state.error = checked.as_ref().err().map(ToString::to_string);
+        if has_survivors {
+            add_survivors(&mut state.error);
+        }
         state.output = tail_str(&clean(&String::from_utf8_lossy(&output)), READ_BYTES).to_string();
         checked.map(|code| (code, output))
     }
@@ -677,15 +702,15 @@ impl Background {
             event: event.into(),
             mode: Some(watcher.mode),
             active: Some(true),
-            command: watcher.command().map(clip),
-            cwd: watcher.spec.cwd.clone(),
+            command: watcher.command().map(|command| clip(command, LISTED_COMMAND)),
+            cwd: watcher.spec.cwd.display().to_string(),
             label: watcher.spec.label.clone(),
             instruction: watcher.spec.instruction.clone(),
             exit_code: state.exit_code,
             error: state.error.clone(),
             output: tail_str(&state.output, NOTICE_BYTES).to_string(),
             output_truncated: state.output.len() > NOTICE_BYTES,
-            log_path: state.log.path.clone(),
+            log_path: state.log.path_text(),
             by_user: false,
         }
     }
@@ -756,18 +781,50 @@ impl Background {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
     use super::*;
     use crate::text::new_id;
+
+    fn spec(command: &str) -> CommandSpec {
+        CommandSpec { command: command.into(), cwd: "/".into(), label: None, instruction: None, timeout: None, by_user: true }
+    }
 
     #[tokio::test]
     async fn the_end_of_a_command_of_the_user_is_no_work_for_the_agent() {
         let folder = std::env::temp_dir().join(format!("sai-background-{}", new_id()));
         let background = Background::new(folder.clone());
-        let spec = CommandSpec { command: "true".into(), cwd: "/".into(), label: None, instruction: None, timeout: None, by_user: true };
-        background.start(spec, true).unwrap().done.cancelled().await;
+        background.start(spec("true"), true).unwrap().done.cancelled().await;
 
         assert!(!background.has_updates() && background.take_updates().is_empty());
         assert_eq!(background.take_user_updates().len(), 1);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_log_that_could_not_be_written_is_not_named() {
+        let background = Background::new("/dev/null/logs".into());
+        let job = background.start(spec("echo a"), true).unwrap();
+        job.done.cancelled().await;
+
+        assert_eq!((job.view().output.as_str(), job.view().log_path), ("a\n", None));
+        assert!(!serde_json::to_string(&background.take_user_updates()).unwrap().contains("log"));
+    }
+
+    #[tokio::test]
+    async fn the_folders_of_a_task_can_have_any_name() {
+        let folder = std::env::temp_dir().join(OsString::from_vec([b"sai-\xe9-", new_id().as_bytes()].concat()));
+        let background = Background::new(folder.clone());
+        let spec =
+            CommandSpec { command: "true".into(), cwd: folder.clone(), label: None, instruction: None, timeout: None, by_user: false };
+        let job = background.start(spec.clone(), true).unwrap();
+        job.done.cancelled().await;
+
+        for value in [job.info(), json!(background.take_updates()), background.watch(WatchMode::OnChange, Duration::from_secs(60), spec)] {
+            assert!(value.to_string().contains("sai-\u{fffd}-"), "{value}");
+        }
+        // macOS does not create such a folder.
+        let _ = fs::remove_dir_all(folder);
     }
 }

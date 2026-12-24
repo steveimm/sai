@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{MAX_BYTES, MAX_LINES, Output, given, regular_file, tool};
 use crate::llm::message::{MAX_IMAGE_BYTES, Part, image_mime};
-use crate::text::resolve;
+use crate::text::{plural, resolve};
 
 const MAX_ENTRIES: usize = 500;
 /// Enough to recognize images and binary files.
@@ -26,11 +26,11 @@ pub fn definition() -> Value {
     tool(
         "read",
         "Read a text file, an image (png, jpg, gif, webp), or the entries of a folder. Use this instead of cat, sed, or ls. \
-         Text is cut at 2000 lines or 50 KB. Continue a long file with offset.",
+         Text is cut at 2000 lines or 50 KB, and a folder at 500 entries. Continue with offset.",
         json!({
             "path": { "type": "string", "description": "File path, relative or absolute." },
-            "offset": { "type": "integer", "description": "Line to start from. Defaults to 1." },
-            "limit": { "type": "integer", "description": "Maximum number of lines." },
+            "offset": { "type": "integer", "description": "Line or entry to start from. Defaults to 1." },
+            "limit": { "type": "integer", "description": "Maximum number of lines or entries." },
         }),
         &["path"],
     )
@@ -39,8 +39,10 @@ pub fn definition() -> Value {
 pub fn run(args: Value, cwd: &Path) -> Result<Output> {
     let args: Args = super::parse("read", args)?;
     let path = resolve(&args.path, cwd);
+    let start = given(args.offset).unwrap_or(1) as usize - 1;
+    let wanted = given(args.limit).map_or(MAX_LINES, |limit| (limit as usize).min(MAX_LINES));
     if path.is_dir() {
-        return list(&path);
+        return list(&path, &args.path, start, wanted);
     }
     regular_file(&path, &args.path)?;
     let mut file = File::open(&path).with_context(|| format!("Cannot read {}", args.path))?;
@@ -53,8 +55,6 @@ pub fn run(args: Value, cwd: &Path) -> Result<Output> {
         bail!("{} is a binary file.", args.path);
     }
 
-    let start = given(args.offset).unwrap_or(1) as usize - 1;
-    let wanted = given(args.limit).map_or(MAX_LINES, |limit| (limit as usize).min(MAX_LINES));
     let mut reader = BufReader::new(Cursor::new(head).chain(file));
     let (mut kept, mut bytes, mut total, mut line): (Vec<String>, usize, usize, Vec<u8>) = Default::default();
     let mut full = false;
@@ -79,20 +79,24 @@ pub fn run(args: Value, cwd: &Path) -> Result<Output> {
     if total == 0 {
         return Ok(Output::text("(empty file)"));
     }
-    if start >= total {
-        bail!("Offset {} is beyond the end of {} ({total} lines).", start + 1, args.path);
-    }
-    if kept.is_empty() {
+    if kept.is_empty() && start < total {
         let line = start + 1;
         let quoted = path.display().to_string().replace('\'', r"'\''");
         bail!("Line {line} of {} is longer than 50 KB. Use bash: sed -n '{line}p' '{quoted}' | head -c 50000", args.path);
     }
-    let end = start + kept.len();
-    let mut out = kept.join("\n");
-    if end < total {
-        out.push_str(&format!("\n\n[Lines {}-{end} of {total}. Continue with offset={}.]", start + 1, end + 1));
+    part(&args.path, ["line", "lines"], &kept, start, total)
+}
+
+/// The shown part of a file or folder, with a note when more follows.
+fn part(name: &str, [one, many]: [&str; 2], shown: &[String], start: usize, total: usize) -> Result<Output> {
+    let (end, count) = (start + shown.len(), plural(total, one, many));
+    if start >= total {
+        bail!("Offset {} is beyond the end of {name} ({count}).", start + 1);
     }
-    Ok(Output::text(out))
+
+    // The note is a part of its own, because the interface counts the lines of the text.
+    let note = (end < total).then(|| Part::text(format!("\n[{}-{end} of {count}. Continue with offset={}.]", start + 1, end + 1)));
+    Ok(Output::parts([Part::text(shown.join("\n"))].into_iter().chain(note).collect()))
 }
 
 fn image(path: &str, mime: &str, mut data: Vec<u8>, file: File) -> Result<Output> {
@@ -104,20 +108,48 @@ fn image(path: &str, mime: &str, mut data: Vec<u8>, file: File) -> Result<Output
     Ok(Output::parts(vec![Part::text(format!("Read image {path}")), Part::Image { mime: mime.into(), data }]))
 }
 
-fn list(path: &Path) -> Result<Output> {
+fn list(path: &Path, name: &str, start: usize, wanted: usize) -> Result<Output> {
+    let context = || format!("Cannot read {name}");
     let mut names = Vec::new();
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
+    for entry in fs::read_dir(path).with_context(context)? {
+        let entry = entry.with_context(context)?;
         let folder = if entry.path().is_dir() { "/" } else { "" };
         names.push(format!("{}{folder}", entry.file_name().to_string_lossy()));
     }
     names.sort_by_key(|name| name.to_lowercase());
 
     let total = names.len();
-    names.truncate(MAX_ENTRIES);
-    let mut out = if names.is_empty() { "(empty folder)".into() } else { names.join("\n") };
-    if total > MAX_ENTRIES {
-        out.push_str(&format!("\n\n[The first {MAX_ENTRIES} of {total} entries. Use find with a pattern to narrow it down.]"));
+    if total == 0 {
+        return Ok(Output::text("(empty folder)"));
     }
-    Ok(Output::text(out))
+    names.drain(..start.min(total));
+    names.truncate(wanted.min(MAX_ENTRIES));
+    part(name, ["entry", "entries"], &names, start, total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_folder_is_read_in_parts() {
+        let root = std::env::temp_dir().join(format!("sai-read-{}", std::process::id()));
+        for number in 0..502 {
+            fs::create_dir_all(root.join(format!("d{number:03}"))).unwrap();
+        }
+        fs::write(root.join("d000/file"), "one").unwrap();
+
+        let read = |args: Value| run(args, &root).map(|output| crate::llm::message::text_of(&output.content));
+        let first = read(json!({ "path": "." })).unwrap();
+        assert!(first.starts_with("d000/\nd001/"), "{first}");
+        assert!(first.ends_with("d499/\n\n[1-500 of 502 entries. Continue with offset=501.]"), "{first}");
+        assert_eq!(read(json!({ "path": ".", "offset": 501 })).unwrap(), "d500/\nd501/");
+        let part = read(json!({ "path": ".", "offset": 2, "limit": 1 })).unwrap();
+        assert_eq!(part, "d001/\n\n[2-2 of 502 entries. Continue with offset=3.]");
+
+        let error = |path: &str| read(json!({ "path": path, "offset": 600 })).unwrap_err().to_string();
+        assert_eq!(error("."), "Offset 600 is beyond the end of . (502 entries).");
+        assert_eq!(error("d000/file"), "Offset 600 is beyond the end of d000/file (1 line).");
+        fs::remove_dir_all(root).unwrap();
+    }
 }

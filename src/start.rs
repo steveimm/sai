@@ -140,9 +140,12 @@ pub fn choose(shared: &Shared, session: &Session) -> Option<(Choice, Option<Stri
 
     let asked = shared.asked.lock().unwrap().take();
     let missing = wanted.iter().take_while(|(_, model)| model.is_none()).count();
-    let warning = wanted.first().filter(|_| missing > 0).map(|(name, _)| match asked {
-        Some(_) => shared.unknown_model(name),
-        None => format!("The model {name} is not available. Using {}.", model.name()),
+    let warning = wanted.first().filter(|_| missing > 0).map(|(name, _)| {
+        let problem = match asked {
+            Some(_) => shared.unknown_model(name),
+            None => format!("The model {name} is not available."),
+        };
+        format!("{problem} Using {}.", model.name())
     });
     // A wrong name after `-m` counts for nothing, so the next one is what the user wants.
     let is_fallback = missing > usize::from(asked.is_some());
@@ -224,6 +227,10 @@ mod tests {
         assert_eq!(new, ("p/m".into(), 9, "medium".into(), None));
         let (name, .., warning) = choose_with("{ id = \"other\" }");
         assert_eq!((name.as_str(), warning.as_deref()), ("p/other", Some("The model p/m is not available. Using p/other.")));
+
+        *shared.asked.lock().unwrap() = Some("typo".into());
+        let (.., warning) = choose_with("{ id = \"other\" }");
+        assert_eq!(warning.as_deref(), Some("There is no model named typo. Available: p/other. Using p/other."));
     }
 
     #[tokio::test]
@@ -253,7 +260,7 @@ mod tests {
             *shared.asked.lock().unwrap() = Some("typo".into());
             shared.state.write().unwrap().model = Some(used.into());
             let (choice, warning) = choose(&shared, &Session::new(Path::new("/"))).unwrap();
-            assert_eq!(warning.unwrap(), "There is no model named typo. Available: p/m.");
+            assert_eq!(warning.unwrap(), "There is no model named typo. Available: p/m. Using p/m.");
             choice.is_fallback
         };
         assert_eq!([is_fallback("p/m"), is_fallback("p/gone")], [false, true]);

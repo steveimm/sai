@@ -13,7 +13,7 @@ All keys and commands, the input box, the message queue and the status line.
 | **ctrl+a**, **ctrl+e** | Go to the start or end of the line. **ctrl+←** and **ctrl+→** go by word. |
 | **ctrl+w**, **ctrl+u**, **ctrl+k** | Delete a word or to the start or end of the line. **ctrl+y** inserts it again. |
 | **ctrl+_** | Undo. |
-| **esc** | Close a list or interrupt the agent. Queued messages return to the input. |
+| **esc** | Close a list, leave shell mode or interrupt the agent. Queued messages return to the input. |
 | **esc** twice | Go back to a message or another branch, when nothing runs and the input is empty. Same as `/tree`. |
 | **ctrl+c** | Clear the input, or interrupt when it is empty. Twice to quit when nothing runs. |
 | **ctrl+d** | When the input is empty, close the panel on the right, or quit when no panel is on screen. |
@@ -68,7 +68,8 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 
 - `@` completes the path of a file or a folder. **tab** opens a folder. Files that `.gitignore` ignores are not listed, but you can type their path.
 - **tab** after `/cd ` completes folders.
-- `!` runs a command yourself, such as `!git status`. The model sees the command and its output with your next message, or after its current tool calls when it is working.
+- `!` at the start turns on shell mode, in which you run a command yourself, such as `!git status`. The model sees the command and its output with your next message, or after its current tool calls when it is working.
+  **esc**, or **backspace** at the start of the command, leaves shell mode and keeps the command as text.
 - Put a space first to send a message that starts with `/` or `!`.
 - A long paste is shown as a label such as `[Pasted 120 lines]` and sent in full. Paste the same text again right after the label to see the text itself.
 - To attach an image, paste it with **ctrl+v**, or paste its path or drop the file into the terminal. The model needs `images = true`, see [models.md](models.md).
@@ -78,7 +79,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 A message that you send while the agent works waits in the queue above the input.
 By default it is a steering message, which reaches the model after its current tool calls.
 Follow-ups are sent one at a time, each when the agent is done with everything before it.
-**tab** switches all waiting messages between the two, **alt+↑** takes them back to the input, and **alt+s** interrupts and sends them now as one message.
+**tab** switches all waiting messages between the two, **alt+↑** takes them back to the input, and **alt+s** interrupts and sends all of them now.
 
 **esc** does not stop subagents and background tasks.
 Their results wait for your next message.
