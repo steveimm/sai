@@ -34,7 +34,7 @@ Read the diff of the working tree and list bugs first, then style.
 | Field | Meaning |
 | --- | --- |
 | `description` | Required. Says what the skill does and when to use it, because the model decides by this text. |
-| `name` | Name, without spaces. Left out, it is the name of the folder. |
+| `name` | Name, without spaces. Left out, it is the name of the folder, with `-` for spaces. |
 | `disable-model-invocation` | `true` hides the skill from the model. Only you can use it, so it works as a saved prompt. |
 
 Other fields are ignored.
