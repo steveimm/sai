@@ -156,8 +156,8 @@ pub struct App {
     /// The model named on the command line, for a session from the list that sai has started with.
     asked: Option<String>,
     driver: JoinHandle<()>,
-    /// Drivers of sessions that were left and are still ending their tasks.
-    pub closing: Vec<JoinHandle<()>>,
+    /// Sessions that were left and are still ending their tasks, each with its file and driver.
+    pub closing: Vec<(PathBuf, JoinHandle<()>)>,
     pub done: UnboundedSender<Done>,
     /// Cancelled once it is certain which model the session uses. Runs start only after that.
     pub settled: CancellationToken,
@@ -418,9 +418,9 @@ impl App {
         self.agent.close();
         self.settled.cancel();
         self.shells.iter().for_each(|shell| shell.cancel.cancel());
-        self.closing.push(self.driver);
+        let drivers = self.closing.into_iter().map(|(_, driver)| driver).chain([self.driver]);
         let ended = async {
-            futures_util::future::join_all(self.closing).await;
+            futures_util::future::join_all(drivers).await;
             self.shared.mcp.close().await;
         };
         let _ = tokio::time::timeout(Duration::from_secs(5), ended).await;
@@ -527,10 +527,10 @@ impl App {
             *self.shared.asked.lock().unwrap() = self.asked.take();
         }
         let Started { agent, settled, driver, warning } = start_agent(&self.shared, session, self.is_listed);
-        self.agent = agent;
+        let left = std::mem::replace(&mut self.agent, agent).session().path.clone();
         self.settled = settled;
-        self.closing.push(std::mem::replace(&mut self.driver, driver));
-        self.closing.retain(|driver| !driver.is_finished());
+        self.closing.push((left, std::mem::replace(&mut self.driver, driver)));
+        self.closing.retain(|(_, driver)| !driver.is_finished());
         self.show_session();
         warning.into_iter().for_each(|text| self.warn(text));
     }

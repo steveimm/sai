@@ -475,6 +475,10 @@ impl App {
         }
         match next {
             Next::New => self.switch(Session::new(&self.agent.cwd())),
+            // Its file is locked until then.
+            Next::Open(path) if self.closing.iter().any(|(left, driver)| *left == path && !driver.is_finished()) => {
+                bail!("The tasks of this session are still ending. Try again in a moment.")
+            }
             Next::Open(path) => self.switch(start::resume(&path, &self.agent.cwd())?),
             Next::Quit => self.exit = Some(0),
         }
