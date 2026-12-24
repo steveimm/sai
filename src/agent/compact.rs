@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Event, estimate};
+use crate::config::Model;
 use crate::llm::message::{Message, Stop, push_user, to_wire};
 use crate::llm::{Delta, Failure, Request};
 use crate::session::Entry;
@@ -22,28 +23,38 @@ const CUT: &str = "The summary was cut by the output limit.";
 const SHORT_TEXTS: [usize; 3] = [16_000, 4_000, 1_000];
 
 impl Agent {
+    /// Whether a summary can take the place of some messages.
+    pub fn can_compact(&self, model: &Model) -> bool {
+        self.cut(&self.session().context(), model).is_some()
+    }
+
+    /// How many messages at the start a summary would replace. None when there are only earlier summaries.
+    fn cut(&self, context: &[(usize, Cow<Message>)], model: &Model) -> Option<usize> {
+        let (used, window) = self.context();
+        // A server can also refuse images because of their size in bytes, and a summary would lose those that were just sent.
+        let has_images = model.config.images && context.iter().any(|(_, message)| message.has_image());
+        let was_refused = self.was_refused() && !has_images;
+        // What was refused is larger than the real window, which the server may not have named.
+        let most = if was_refused { window.min(used.max(estimate(context))) } else { window };
+        let mut cuts = vec![cut_point(context, self.shared.config().compaction.keep(most), most / 2)];
+        if was_refused {
+            // A refused conversation has to get shorter. When nothing older is left, only the last step stays, or nothing.
+            cuts.extend([cut_point(context, 0, most / 2), context.len()]);
+        }
+        let has_messages = |cut: &usize| context[..*cut].iter().any(|(_, message)| !matches!(message.as_ref(), Message::Summary { .. }));
+        cuts.into_iter().find(has_messages)
+    }
+
     /// Replaces older messages by a summary. Returns false when there is nothing to replace.
     pub async fn compact(&self, focus: Option<&str>, cancel: &CancellationToken) -> Result<bool, String> {
         let choice = self.find_choice(cancel).await?;
-        let (used, window) = self.context();
+        let window = self.window();
         let system = self.system();
         // The request repeats the start of the last one, so the server can reuse its prompt cache.
         let (mut history, old_tokens, kept_tokens, first_kept) = {
             let session = self.session();
             let context = session.context();
-            // A server can also refuse images because of their size in bytes, and a summary would lose those that were just sent.
-            let has_images = choice.model.config.images && context.iter().any(|(_, message)| message.has_image());
-            let was_refused = self.was_refused() && !has_images;
-            // What was refused is larger than the real window, which the server may not have named.
-            let most = if was_refused { window.min(used.max(estimate(&context))) } else { window };
-            let mut cuts = vec![cut_point(&context, self.shared.config().compaction.keep(most), most / 2)];
-            if was_refused {
-                // A refused conversation has to get shorter. When nothing older is left, only the last step stays, or nothing.
-                cuts.extend([cut_point(&context, 0, most / 2), context.len()]);
-            }
-            let has_messages =
-                |cut: &usize| context[..*cut].iter().any(|(_, message)| !matches!(message.as_ref(), Message::Summary { .. }));
-            let Some(cut) = cuts.into_iter().find(has_messages) else { return Ok(false) };
+            let Some(cut) = self.cut(&context, &choice.model) else { return Ok(false) };
             let (old, kept) = context.split_at(cut);
             let history = to_wire(&system, old.iter().map(|(_, message)| message.as_ref()), &choice.model);
             (history, estimate(old), estimate(kept), kept.first().map(|(entry, _)| *entry))

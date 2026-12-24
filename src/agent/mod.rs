@@ -38,6 +38,8 @@ use crate::text::{first_names, format_duration, millis, new_id, tokens};
 use crate::tools::web::Web;
 use crate::tools::{self, ShellEnd};
 
+/// Said of a response that was cut before its own limit.
+const WINDOW_FULL: &str = "The context window was full before this response was complete.";
 /// What a branch hears about its background tasks when none runs. A crash leaves processes that sai does not know.
 const NONE_RUNS: &str = "No background task runs any longer. If sai has crashed, processes of earlier ones may still run.";
 
@@ -800,13 +802,12 @@ impl Agent {
             }
             let Some(choice) = self.choice() else { return Outcome::Interrupted };
 
-            let message = match self.request(&choice, cancel).await {
+            let message = match self.request(&choice, recovered, cancel).await {
                 // The window is full, so the response was cut before its own limit. It is shown but not sent again.
                 Ok(message) if !recovered && message.stop == Stop::Length && self.fills_window(&message) => {
                     recovered = true;
                     moment = Moment::AfterTools;
-                    let error = Some("The context window was full before this response was complete.".into());
-                    let cut = Assistant { stop: Stop::Error, error, tool_calls: Vec::new(), ..message };
+                    let cut = Assistant { stop: Stop::Error, error: Some(WINDOW_FULL.into()), tool_calls: Vec::new(), ..message };
                     self.push(Entry::Message { message: Message::Assistant(cut) });
                     match self.make_room(None, cancel).await {
                         Ok(()) => continue,
@@ -815,8 +816,7 @@ impl Agent {
                 }
                 Ok(message) => message,
                 Err(Failure::Aborted(partial)) => return self.interrupted(*partial),
-                Err(Failure::Overflow { mut message, limit }) => {
-                    self.remember_refusal(limit);
+                Err(Failure::Overflow { mut message, .. }) => {
                     if recovered {
                         message.push_str("\nThe conversation does not fit even after compaction.");
                     }
@@ -951,13 +951,24 @@ impl Agent {
 
     /// Asks the model for its next answer. When the server refuses the request, it is sent once more without the new images,
     /// because one that the server cannot read would make every later request fail too.
-    async fn request(&self, choice: &Choice, cancel: &CancellationToken) -> Result<Assistant, Failure> {
+    async fn request(&self, choice: &Choice, compacted: bool, cancel: &CancellationToken) -> Result<Assistant, Failure> {
         tools::ready(self, cancel).await;
         let refused = match self.send(choice, self.conversation(&choice.model), cancel).await {
-            Err(failure @ Failure::Fatal { status: Some(400 | 422), .. }) => failure,
+            Err(failure) => failure,
             reply => return reply,
         };
-        let Some(messages) = self.conversation_without_images(&choice.model) else { return Err(refused) };
+        let may_be_images = match &refused {
+            // Some servers answer 500 for an image that they cannot read. A busy one or a missing connection says nothing about it.
+            Failure::Fatal { status, .. } => matches!(status, Some(400 | 404 | 413 | 415 | 422 | 500)),
+            Failure::Overflow { limit, .. } => {
+                self.remember_refusal(*limit);
+                compacted || !self.can_compact(&choice.model)
+            }
+            Failure::Aborted(_) => false,
+        };
+        let without_images = || self.conversation_without_images(&choice.model);
+        let Some(messages) = may_be_images.then(without_images).flatten() else { return Err(refused) };
+
         let mut reply = self.send(choice, messages, cancel).await;
         match &mut reply {
             Ok(message) => message.without_images = true,
@@ -965,6 +976,7 @@ impl Agent {
             // The images were not the reason.
             Err(_) => return Err(refused),
         }
+        self.refused.store(false, Ordering::Relaxed);
         let warning = format!("The server refused the request with the new images, so the model did not get them.\n{}", refused.message());
         self.emit(Event::Warning(warning));
         reply
@@ -1008,14 +1020,17 @@ impl Agent {
         llm::complete(request, cancel, store).await
     }
 
-    /// Sends a request and shows the response while it arrives. What had arrived before a final failure stays in the session.
+    /// Sends a request and shows the response while it arrives. When it fails or is stopped,
+    /// the text of the last attempt that brought some is kept.
     pub async fn stream(&self, request: Request<'_>, cancel: &CancellationToken) -> Result<Assistant, Failure> {
         let before = self.generated.load(Ordering::Relaxed);
         let mut bytes = 0;
         let mut drafts: Vec<usize> = Vec::new();
-        let mut arrived = Assistant { model: request.model.name(), stop: Stop::Error, ..Assistant::default() };
-        let result = self
+        let model = request.model.name();
+        let mut attempts = vec![Assistant::default()];
+        let mut result = self
             .complete(request, cancel, |delta| {
+                let arrived = attempts.last_mut().expect("there is always one");
                 match delta {
                     Delta::Text(text) => {
                         bytes += text.len();
@@ -1040,7 +1055,7 @@ impl Agent {
                     Delta::Retry { attempt, delay, error } => {
                         bytes = 0;
                         drafts.clear();
-                        (arrived.text, arrived.reasoning) = Default::default();
+                        attempts.push(Assistant::default());
                         self.emit(Event::Retry { attempt, delay, error: error.into() });
                     }
                     Delta::Notice(text) => self.emit(Event::Warning(text.into())),
@@ -1052,8 +1067,16 @@ impl Agent {
         if let Ok(Assistant { usage: Some(usage), .. }) = &result {
             self.generated.store(before + usage.output, Ordering::Relaxed);
         }
-        if matches!(result, Err(Failure::Fatal { .. })) && (!arrived.text.is_empty() || arrived.reasoning.is_some()) {
-            self.push(Entry::Message { message: Message::Assistant(arrived) });
+
+        // The last one of those with the most.
+        let arrived = attempts.into_iter().max_by_key(|attempt| (!attempt.is_empty(), attempt.reasoning.is_some())).unwrap_or_default();
+        match &mut result {
+            Err(Failure::Aborted(partial)) if partial.is_empty() => (partial.text, partial.reasoning) = (arrived.text, arrived.reasoning),
+            Err(failure @ (Failure::Fatal { .. } | Failure::Overflow { .. })) if !arrived.is_empty() || arrived.reasoning.is_some() => {
+                let error = matches!(failure, Failure::Overflow { .. }).then(|| WINDOW_FULL.into());
+                self.push(Entry::Message { message: Message::Assistant(Assistant { model, stop: Stop::Error, error, ..arrived }) });
+            }
+            _ => {}
         }
         result
     }
