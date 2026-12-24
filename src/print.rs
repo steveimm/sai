@@ -72,7 +72,7 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     let (skills, _) = prompt::skills(&shared.config(), &session.cwd);
     let prompt = prompt::expand_skill(prompt, &skills)?.unwrap_or_else(|| prompt.trim().into());
     let agent = start::agent(shared, session, Some(choice));
-    let driver = tokio::spawn(agent.clone().drive());
+    let mut driver = tokio::spawn(agent.clone().drive());
     let servers = shared.clone();
     let reported = tokio::spawn(async move {
         servers.mcp.started().await;
@@ -107,6 +107,8 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     };
     let (outcome, code) = tokio::select! {
         outcome = work => (outcome, 1),
+        // It goes on until the agent is closed, so this is a crash.
+        ended = &mut driver => return ended.map(|()| ExitCode::FAILURE).context("sai stopped because of an error in itself"),
         code = &mut stopped => (Outcome::Interrupted, code),
     };
     let answer = agent.final_answer();

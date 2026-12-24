@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::{INTERRUPTED, Output, filled, given, parse, tool};
-use crate::http::{self, describe, header};
+use crate::http::{self, describe_direct, header};
 use crate::mcp::{Connection, call_tool};
 use crate::text::{clean, clip, head_str, single_line, unix_lines};
 
@@ -336,13 +336,8 @@ impl Resolve for PublicResolver {
 }
 
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    http::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        // A proxy would resolve names itself and skip the address check.
-        .no_proxy()
-        .dns_resolver(Arc::new(PublicResolver))
-        .build()
-        .expect("the TLS backend is compiled in")
+    // A proxy would resolve names itself and skip the address check.
+    http::build(|builder| builder.redirect(reqwest::redirect::Policy::none()).no_proxy().dns_resolver(Arc::new(PublicResolver)))
 });
 
 /// Checks the URL, including addresses written as numbers, which never reach the resolver.
@@ -351,9 +346,7 @@ fn public_url(url: &str) -> Result<Url> {
     if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
         bail!("Use an http or https URL without a user name.");
     }
-    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
-    let literal = host.parse::<IpAddr>().ok();
-    if literal.is_some_and(|address| !is_public(address)) {
+    if http::host_ip(&url).is_some_and(|address| !is_public(address)) {
         bail!("web_fetch only reads public addresses.");
     }
     url.set_fragment(None);
@@ -363,7 +356,7 @@ fn public_url(url: &str) -> Result<Url> {
 async fn download(mut url: Url) -> Result<Page> {
     for _ in 0..=MAX_REDIRECTS {
         let request = CLIENT.get(url.clone()).header("accept", "text/markdown, text/html;q=0.9, text/plain;q=0.8, */*;q=0.5");
-        let mut response = request.send().await.map_err(|error| anyhow!(describe(&error)))?;
+        let mut response = request.send().await.map_err(|error| anyhow!(describe_direct(&error)))?;
         let status = response.status();
 
         if status.is_redirection() {
@@ -382,7 +375,7 @@ async fn download(mut url: Url) -> Result<Page> {
             bail!("web_fetch cannot read {kind}. Download it with bash instead.");
         }
         let mut data = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|error| anyhow!(describe(&error)))? {
+        while let Some(chunk) = response.chunk().await.map_err(|error| anyhow!(describe_direct(&error)))? {
             data.extend_from_slice(&chunk);
             if data.len() > MAX_DOWNLOAD {
                 bail!("The page is larger than 5 MB. Download it with bash instead.");
