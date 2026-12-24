@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -8,7 +9,7 @@ use tokio::task::JoinSet;
 
 use crate::agent::prompt;
 use crate::agent::{Agent, Choice, Event, Outcome, Role};
-use crate::llm::message::{Message, SubagentResult, ToolStatus};
+use crate::llm::message::{Message, Part, SubagentResult, ToolStatus};
 use crate::session::{Entry, Session};
 use crate::text::{head_str, millis};
 use crate::tools::MAX_BYTES;
@@ -64,6 +65,8 @@ pub struct Subagent {
 #[derive(Clone, Copy)]
 pub struct Progress {
     pub status: Status,
+    /// What it was before the message for which it waits.
+    before: Status,
     /// How long its earlier runs took.
     earlier: Duration,
     /// Since when it runs. A run needs a moment to end, also when the subagent is already paused.
@@ -86,9 +89,19 @@ impl Subagent {
     pub fn progress(&self) -> Progress {
         *self.state()
     }
+
+    fn begin(&self, state: &mut Progress) {
+        (state.status, state.since) = (Status::Running, Some(Instant::now()));
+        self.agent.queue().has_read = false;
+    }
 }
 
 impl Progress {
+    fn new() -> Self {
+        let status = Status::Queued;
+        Self { status, before: status, earlier: Duration::ZERO, since: None, is_stopping: false, delivered: 0 }
+    }
+
     /// Whether it works or waits for its turn, and nobody has paused or stopped it.
     pub fn is_busy(&self) -> bool {
         self.status.is_active() && !self.is_stopping
@@ -210,10 +223,38 @@ impl Subagent {
             }
             self.agent.queue().hold = false;
             state.is_stopping = false;
+            if !state.status.is_active() {
+                state.before = state.status;
+            }
             state.status = if state.since.is_some() { Status::Running } else { Status::Queued };
         }
         start_queued(parent);
         parent.emit(Event::Changed);
+    }
+
+    /// Tells the main agent that the user has paused it, so no answer comes by itself.
+    pub fn tell_paused(&self, parent: &Agent) {
+        parent.note(Message::Note { text: format!("The user paused the subagent {}: {}", self.id(), self.title) });
+    }
+
+    /// Takes back what the user has written and it has not read. It does not go on when it has nothing else to do.
+    pub fn take_queue(&self, parent: &Agent) -> VecDeque<Vec<Part>> {
+        let mut state = self.state();
+        let messages = self.agent.take_queue();
+        if messages.is_empty() || !state.is_busy() || self.agent.queue().has_messages() {
+            return messages;
+        }
+        if state.status == Status::Queued || !self.agent.queue().has_read {
+            state.status = state.before;
+            // Its run can already compact the conversation for this message.
+            self.agent.interrupt();
+        } else if self.agent.is_stopping() {
+            // Its run was interrupted for this message.
+            state.status = Status::Paused;
+            drop(state);
+            self.tell_paused(parent);
+        }
+        messages
     }
 
     /// Delivers what the subagent has done since its last answer.
@@ -237,8 +278,7 @@ pub fn start(parent: &Arc<Agent>, title: String, task: String, choice: Choice) -
     let system = prompt::system(&parent.shared, &cwd, true);
     let agent = Agent::new(parent.shared.clone(), session, system, Some(choice), Role::Subagent(Arc::downgrade(parent)));
 
-    let state = Progress { status: Status::Queued, earlier: Duration::ZERO, since: None, is_stopping: false, delivered: 0 };
-    let child = Arc::new(Subagent { title, agent, state: Mutex::new(state) });
+    let child = Arc::new(Subagent { title, agent, state: Mutex::new(Progress::new()) });
     parent.subagents.inner().agents.push(child.clone());
     child.send(parent, Message::Task { text: task });
     child
@@ -265,8 +305,7 @@ pub fn start_queued(parent: &Arc<Agent>) {
             if state.status != Status::Queued {
                 continue;
             }
-            state.status = Status::Running;
-            state.since = Some(Instant::now());
+            child.begin(&mut state);
         }
         running += 1;
         inner.runs.spawn(run(parent.clone(), child));
@@ -295,14 +334,15 @@ fn finish(parent: &Agent, child: &Subagent, outcome: &Outcome) -> bool {
     let has_messages = child.agent.queue().has_messages();
     let has_answer = *outcome == Outcome::Done && child.agent.final_answer(state.delivered).is_some();
     // A pause can come too late for the last response. The answer is then complete, unless a message still waits.
-    let is_paused = state.status == Status::Paused && (has_messages || !has_answer);
-    if has_messages && !is_paused && !state.is_stopping && !inner.is_closed {
+    // Without anything read, the subagent is what it was before.
+    let is_left = !state.status.is_active() && (has_messages || !has_answer || !child.agent.queue().has_read);
+    if has_messages && !is_left && !state.is_stopping && !inner.is_closed {
         child.agent.queue().hold = false;
         return false;
     }
 
     (state.earlier, state.since) = (state.elapsed(), None);
-    if !is_paused {
+    if !is_left {
         let status = match outcome {
             _ if state.is_stopping => Status::Stopped,
             Outcome::Done if has_answer => Status::Completed,
@@ -357,23 +397,21 @@ mod tests {
     use super::*;
     use crate::agent::Moment;
     use crate::agent::prompt::System;
-    use crate::llm::message::{Assistant, Part};
+    use crate::llm::message::{Assistant, Usage};
 
     /// A main agent and a subagent without a model whose run is going on.
     fn running(name: &str) -> (Arc<Agent>, Arc<Subagent>, PathBuf) {
         let (parent, folder) = Agent::in_folder(name, System::default());
         let session = Session::child(&std::env::temp_dir(), &folder, "Look");
         let agent = Agent::new(parent.shared.clone(), session, System::default(), None, Role::Subagent(Arc::downgrade(&parent)));
-        let state = Progress { status: Status::Queued, earlier: Duration::ZERO, since: None, is_stopping: false, delivered: 0 };
-        let child = Arc::new(Subagent { title: "Look".into(), agent, state: Mutex::new(state) });
+        let child = Arc::new(Subagent { title: "Look".into(), agent, state: Mutex::new(Progress::new()) });
         parent.subagents.inner().agents.push(child.clone());
         begin(&child);
         (parent, child, folder)
     }
 
     fn begin(child: &Subagent) {
-        let mut state = child.state();
-        (state.status, state.since) = (Status::Running, Some(Instant::now()));
+        child.begin(&mut child.state());
     }
 
     fn read(child: &Subagent) -> usize {
@@ -431,6 +469,69 @@ mod tests {
         assert_eq!(events.filter(|(id, event)| id == child.id() && matches!(event, Event::Task(_))).count(), 5);
     }
 
+    #[test]
+    fn a_subagent_does_not_go_on_for_a_message_that_was_taken_back() {
+        let (parent, child, _) = running("unsent");
+        // Nothing starts, as while all places are taken.
+        parent.subagents.inner().is_closed = true;
+        let status = || child.progress().status;
+        assert!(finish(&parent, &child, &Outcome::Rejected));
+        child.send(&parent, by_user());
+        assert_eq!((status(), child.take_queue(&parent).len(), status()), (Status::Queued, 1, Status::Rejected));
+
+        // The task of the main agent still waits.
+        child.send(&parent, by_user());
+        child.send(&parent, task());
+        assert_eq!((child.take_queue(&parent).len(), status()), (1, Status::Queued));
+
+        // The run was interrupted only for this message.
+        begin(&child);
+        read(&child);
+        child.agent.begin();
+        child.send(&parent, by_user());
+        child.agent.force_send();
+        assert!(parent.queue().notes.is_empty());
+        child.take_queue(&parent);
+        parent.subagents.take_results();
+        assert!(finish(&parent, &child, &Outcome::Interrupted));
+        assert_eq!((status(), parent.subagents.has_results()), (Status::Paused, false));
+        // The main agent would wait for its answer.
+        assert!(matches!(&parent.queue().notes[..], [Message::Note { text }] if text.contains("paused")));
+
+        // The run compacts the conversation before it reads the message, and can end before it is interrupted.
+        let answer = Assistant { text: "Half.".into(), ..Assistant::default() };
+        child.agent.push(Entry::Message { message: Message::Assistant(answer) });
+        for before in [Status::Paused, Status::Stopped] {
+            if before == Status::Stopped {
+                child.stop(&parent);
+                parent.subagents.take_results();
+            }
+            for outcome in [Outcome::Done, Outcome::Interrupted] {
+                child.send(&parent, by_user());
+                begin(&child);
+                child.agent.begin();
+                assert_eq!((child.take_queue(&parent).len(), status(), child.agent.is_stopping()), (1, before, true));
+                assert!(finish(&parent, &child, &outcome));
+                assert_eq!((status(), parent.subagents.has_results(), parent.queue().notes.len()), (before, false, 1));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_main_agent_counts_the_cost_of_a_subagent_that_counts_only_its_own() {
+        let (parent, child, folder) = running("cost");
+        let usage = |cost| Usage { cost, ..Usage::default() };
+        parent.count("m".into(), usage(2.0), false);
+        child.agent.count("m".into(), usage(1.0), false);
+        assert_eq!((parent.cost(), child.agent.cost()), (3.0, 1.0));
+
+        child.agent.push(Entry::Message { message: task() });
+        let role = Role::Subagent(Arc::downgrade(&parent));
+        let session = Session::read(&child.agent.session().path).unwrap();
+        assert_eq!(Agent::new(parent.shared.clone(), session, System::default(), None, role).cost(), 1.0);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[tokio::test]
     async fn an_answer_has_only_what_came_after_the_one_before() {
         let (parent, child, folder) = running("answers");
@@ -464,8 +565,8 @@ mod tests {
         child.pause(&parent);
         assert!(finish(&parent, &child, &Outcome::Done));
         assert_eq!((child.progress().status, parent.subagents.has_results()), (Status::Paused, false));
-        read(&child);
         begin(&child);
+        read(&child);
         child.pause(&parent);
         assert!(finish(&parent, &child, &Outcome::Done));
         assert_eq!((child.progress().status, answer()), (Status::Completed, "All.".into()));

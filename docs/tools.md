@@ -62,6 +62,17 @@ Up to 4 subagents run at once and others wait.
 To change the number, press **+** or **-** in `/agents`, or set `max_subagents` in `config.toml`, see [configuration.md](configuration.md).
 A lower number stops none that runs.
 
+With a subagent on screen, you work with this one:
+
+- What you type and `/skill:<name>` go to it, also when it is paused or has ended.
+  Then it goes on, and its answer goes to the main agent again.
+- `/model`, `/effort` and **shift+tab** change only this subagent, from its next request on.
+- **ctrl+c** with an empty input pauses it, and the main agent is told.
+  **esc** goes back to the main agent and stops nothing.
+- Commands with `!` run for the main agent, and all other slash commands are about the session.
+
+Subagents of an earlier run of sai can only be read.
+
 ## Web
 
 `web_search` uses the hosted MCP service of [Exa](https://exa.ai/docs), which works without a key up to its free limit.

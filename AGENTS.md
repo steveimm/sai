@@ -109,6 +109,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   A run needs a moment to end, and a message can arrive in it.
   So `subagent::finish` looks for messages under the same lock, and the subagent goes on when there is one.
   Only the answer after that is delivered.
+  What the user takes back goes through `Subagent::take_queue`, so one that waited only for this message does not start.
+  When its run has read nothing yet, because it compacts first, the run is interrupted and nothing is delivered.
 - What the main agent writes to a subagent is a `Message::Task`, and what the user writes is a `Message::User`.
   The model and the classifier have to tell them apart, because only the user can give permission.
 - The side chat is an agent too, with a session of its own.
@@ -117,6 +119,11 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   It never holds the state of one agent.
 - A panic in any thread ends sai, see `start::watch_panics`.
   tokio only ends the task, and everything that waits for it would wait forever.
+- `App::shown` is the agent on screen.
+  What the user types, the skills, the queue, the model, the effort and the status line are about this one, and everything else is about the main agent.
+  One from an earlier run of sai is an agent too, which never runs, and `App::check_shown` refuses to change it.
+- A command with `!` always belongs to the main agent.
+  A subagent has no `drive` that stores the output between its runs, and the end of a run stops all its commands.
 - The interface builds each transcript from session entries, live or loaded, with the same code.
   Text that streams in is shown in live cells, which the finished entry replaces.
 
@@ -254,6 +261,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Entries, requests and updates have the working directory as text, so sai refuses one that is not valid UTF-8, see `start::check_folder`.
 - A request stores what it cost, because prices can change later.
   The total of a session has its subagents and side chats, see `session::usages`.
+  Any other agent counts only its own requests, see `Agent::count`.
 - `Rewind` is how 1.0.0 went back.
   It is still read and never written.
 - For now, a new version does not have to read the files of an old one, because the owner deletes `~/.sai`.

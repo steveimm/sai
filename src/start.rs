@@ -175,6 +175,12 @@ pub fn choose(shared: &Shared, session: &Session) -> Option<(Choice, Option<Stri
     Some((Choice { model, level, is_fallback }, warning))
 }
 
+/// The model and the level that a session had last, if the model is available.
+pub fn last_choice(shared: &Shared, session: &Session) -> Option<Choice> {
+    let model = shared.model_named(session.last_model()?.0)?;
+    Some(Choice { level: level(shared, session, &model), model, is_fallback: false })
+}
+
 /// Whether `choose` finds the model that is wanted most and the classifier is known, also before the servers have listed their models.
 pub fn is_settled(shared: &Shared, session: &Session) -> bool {
     if !shared.knows_classifier() {
@@ -196,11 +202,7 @@ pub fn level(shared: &Shared, session: &Session, model: &Model) -> String {
     model.config.effort.nearest(wanted.unwrap_or("medium")).unwrap_or("off").into()
 }
 
-pub fn agent(shared: &Arc<Shared>, mut session: Session, choice: Option<Choice>) -> Arc<Agent> {
-    if let Some(entry) = choice.as_ref().and_then(|choice| choice.entry(&session)) {
-        // Kept for resuming. Nothing is written before the first message, so this cannot fail for a new session.
-        let _ = session.push(entry);
-    }
+pub fn agent(shared: &Arc<Shared>, session: Session, choice: Option<Choice>) -> Arc<Agent> {
     let system = prompt::system(shared, &session.cwd, false);
     Agent::new(shared.clone(), session, system, choice, Role::Main)
 }

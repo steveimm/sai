@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::sandbox::{Reply, Sandbox, calls, last, text, wait_until};
+use crate::sandbox::{Reply, Sandbox, calls, last, messages, text, wait_until};
 
 const COLUMNS: u16 = 80;
 const ROWS: u16 = 24;
@@ -73,19 +73,52 @@ impl Terminal {
     /// Waits until sai has written this text, or until a row that it has changed has it.
     /// sai skips each character that is already in its place.
     fn read_until(&mut self, text: &str) {
-        let mut written = String::new();
+        self.read_while(text, |terminal, written| {
+            let changed = terminal.show(written);
+            !written.contains(text) && !changed.iter().any(|row| row.contains(text))
+        });
+    }
+
+    /// Waits until this text is on the screen, which it can be already.
+    fn wait_for(&mut self, text: &str) {
+        self.read_while(text, |terminal, written| {
+            terminal.show(written);
+            !terminal.rows().iter().any(|row| row.contains(text))
+        });
+    }
+
+    /// Waits until the line below the input box starts with this text.
+    fn wait_for_status(&mut self, text: &str) {
+        self.read_while(text, |terminal, written| {
+            terminal.show(written);
+            !terminal.rows().last().unwrap().trim_start().starts_with(text)
+        });
+    }
+
+    fn rows(&self) -> Vec<String> {
+        self.screen.iter().map(|row| row.iter().collect()).collect()
+    }
+
+    /// Reads whole frames, because the next call would not understand the rest of one.
+    fn read_while(&mut self, text: &str, is_missing: impl Fn(&mut Self, &str) -> bool) {
+        let mut bytes = Vec::new();
         let mut buffer = [0; 4096];
         let started = Instant::now();
-        while !written.contains(text) && !self.show(&written).iter().any(|row| row.contains(text)) {
+        loop {
+            let written = String::from_utf8_lossy(&bytes).into_owned();
+            let is_whole = written.matches("\x1b[?2026h").count() == written.matches("\x1b[?2026l").count();
+            if is_whole && !is_missing(self, &written) {
+                return;
+            }
             // An open dialog is drawn twice a second, so there is always something to read.
-            assert!(started.elapsed() < Duration::from_secs(10), "No {text:?} in {written:?}");
+            assert!(started.elapsed() < Duration::from_secs(10), "No {text:?} in {written:?} on {:#?}", self.rows());
             let mut poll = libc::pollfd { fd: self.side.as_raw_fd(), events: libc::POLLIN, revents: 0 };
             if unsafe { libc::poll(&mut poll, 1, 1000) } == 0 {
                 continue;
             }
             let count = self.side.read(&mut buffer).unwrap_or(0);
             assert_ne!(count, 0, "sai has ended: {written}");
-            written += &String::from_utf8_lossy(&buffer[..count]);
+            bytes.extend_from_slice(&buffer[..count]);
         }
     }
 
@@ -185,23 +218,36 @@ fn text_is_still_bold_without_colors() {
     terminal.close();
 }
 
-#[test]
-fn an_agent_that_was_chosen_keeps_the_focus_until_something_is_typed() {
-    let sandbox = Sandbox::new("agents", |_, request| match last(request) {
-        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Find it" }))]),
-        "<task>\nFind it\n</task>" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),
-        content if content.contains("status=\"completed\"") => text("Bye."),
-        content if content.starts_with("Started subagent") => text("Started."),
-        "xml is fine" => text("Understood."),
-        _ => text("Done."),
-    });
+/// Lets the main agent start a subagent, which waits for a file, and shows this one.
+fn view_subagent(sandbox: &Sandbox) -> Terminal {
     let mut terminal = Terminal::start(sandbox.command(&[]), "");
     terminal.write("Go\r");
     terminal.read_until("Started.");
-
     // The list has Main in row 22 and the subagent in row 23.
     terminal.click(6, 23);
     terminal.read_until("ctrl+x");
+    terminal
+}
+
+/// What the main agent and the subagent do until the user writes something.
+fn start_subagent(request: &Value) -> Reply {
+    match last(request) {
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Find it" }))]),
+        "<task>\nFind it\n</task>" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),
+        content if content.starts_with("Started subagent") => text("Started."),
+        content if content.contains("status=\"completed\"") => text("Bye."),
+        _ => text("Done."),
+    }
+}
+
+#[test]
+fn an_agent_that_was_chosen_keeps_the_focus_and_gets_what_is_typed() {
+    let sandbox = Sandbox::new("agents", |_, request| match last(request) {
+        "xml is fine" => text("Understood."),
+        _ => start_subagent(request),
+    });
+    let mut terminal = view_subagent(&sandbox);
+    terminal.wait_for("show keys and commands");
     // Without the focus on the list, this key would bring back the last prompt.
     terminal.write("\x1b[A");
     terminal.read_until("enter");
@@ -211,10 +257,127 @@ fn an_agent_that_was_chosen_keeps_the_focus_until_something_is_typed() {
     terminal.write("xml is fine");
     terminal.read_until("back to main");
     terminal.write("\r");
-    terminal.read_until("Understood.");
+    terminal.read_until("steering xml is fine");
     sandbox.write("work/go", "");
+    terminal.read_until("Understood.");
+    terminal.wait_for("Find it");
+    terminal.write("\x1b");
     terminal.read_until("Bye.");
-    assert_eq!(sandbox.requests().iter().filter(|request| last(request) == "xml is fine").count(), 1);
+
+    let requests = sandbox.requests();
+    let [request] = requests.iter().filter(|request| last(request) == "xml is fine").collect::<Vec<_>>()[..] else {
+        panic!("it is sent once")
+    };
+    assert_eq!(messages(request)[1]["content"], "<task>\nFind it\n</task>");
+    terminal.close();
+}
+
+#[test]
+fn the_effort_and_a_pause_are_for_the_subagent_on_screen() {
+    let sandbox = Sandbox::new("shown", |_, request| match last(request) {
+        content if content.ends_with("Count them") => text("There are 3."),
+        _ => start_subagent(request),
+    });
+    sandbox.configure("effort = [\"low\", \"high\"]");
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    sandbox.write("home/config.toml", &format!("effort = \"low\"\n{config}"));
+    let mut terminal = view_subagent(&sandbox);
+    terminal.write("\x1b[Z");
+    terminal.wait_for_status("m high · ");
+    terminal.write("\x03");
+    terminal.read_until("paused");
+    // The view stays, so this goes to the subagent, which goes on.
+    terminal.write("Count them\r");
+    terminal.read_until("There are 3.");
+    terminal.write("\x1b");
+    terminal.read_until("Bye.");
+    terminal.wait_for_status("m low · ");
+
+    let requests = sandbox.requests();
+    let efforts = |text: &str| {
+        let matching = requests.iter().filter(|request| last(request).contains(text));
+        matching.map(|request| request["reasoning_effort"].as_str().unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!((efforts("Find it"), efforts("Count them")), (vec!["low"], vec!["high"]));
+    assert_eq!(efforts("status=\"completed\""), ["low"]);
+    let told = |request: &Value| request.to_string().contains("The user paused the subagent");
+    assert!(told(requests.last().unwrap()));
+    // The next session does not start with it.
+    assert!(!std::fs::read_to_string(sandbox.path("home/state.json")).unwrap_or_default().contains("high"));
+    terminal.close();
+}
+
+#[test]
+fn a_subagent_on_screen_has_the_new_config_and_the_skills_of_its_folder() {
+    let sandbox = Sandbox::new("folder", |_, request| match last(request) {
+        content if content.ends_with("Now") => text("It is near."),
+        _ => start_subagent(request),
+    });
+    std::fs::create_dir_all(sandbox.path("work/.sai/skills/near")).unwrap();
+    sandbox.write("work/.sai/skills/near/SKILL.md", "---\nname: near\ndescription: Looks near.\n---\nLook near.");
+    std::fs::create_dir(sandbox.path("other")).unwrap();
+    let mut terminal = view_subagent(&sandbox);
+    terminal.write("Look again\r");
+    terminal.read_until("steering Look again");
+    sandbox.write("work/go", "");
+    terminal.wait_for("Done.");
+    terminal.write("\x1b");
+    terminal.wait_for("Bye.");
+    terminal.write("/cd ../other\r");
+    terminal.wait_for_status("m · ");
+    terminal.write("/agents\r");
+    terminal.read_until("completed");
+    terminal.write("\r");
+    terminal.wait_for("back to main");
+
+    sandbox.configure("effort = [\"low\", \"high\"]");
+    terminal.write("/reload\r");
+    terminal.read_until("Reloaded");
+    terminal.write("/effort high\r");
+    terminal.wait_for_status("m high · ");
+    terminal.write("/skill:near Now\r");
+    terminal.wait_for("It is near.");
+
+    let requests = sandbox.requests();
+    let request = requests.iter().find(|request| last(request).ends_with("Now")).unwrap();
+    assert!(last(request).contains("Look near."));
+    assert_eq!(request["reasoning_effort"], "high");
+    terminal.close();
+}
+
+#[test]
+fn a_message_that_a_stopped_subagent_has_not_read_returns_to_the_input_box() {
+    let sandbox = Sandbox::new("unread", |_, request| start_subagent(request));
+    let mut terminal = view_subagent(&sandbox);
+    terminal.write("Look in b.txt\r");
+    terminal.read_until("steering Look in b.txt");
+    terminal.write("\x1b[B");
+    terminal.read_until("ctrl+x");
+    terminal.write("\x18");
+    terminal.read_until("› Look in b.txt");
+    assert!(sandbox.requests().iter().all(|request| !request.to_string().contains("b.txt")));
+    terminal.close();
+}
+
+#[test]
+fn a_subagent_of_an_earlier_run_can_only_be_read() {
+    let sandbox = Sandbox::new("earlier", |_, request| start_subagent(request));
+    sandbox.write("work/go", "");
+    sandbox.answer(&["-p", "Go"]);
+    let count = sandbox.requests().len();
+
+    let mut terminal = Terminal::start(sandbox.command(&["--continue"]), "");
+    terminal.write("/agents\r");
+    terminal.read_until("earlier");
+    terminal.write("\r");
+    terminal.read_until("Find it");
+    terminal.write("\x1b[1;5H");
+    terminal.wait_for("show keys and commands");
+    terminal.write("Go on\r");
+    terminal.read_until("can only be read");
+    terminal.wait_for("› Go on");
+    terminal.wait_for("back to main");
+    assert_eq!(sandbox.requests().len(), count);
     terminal.close();
 }
 
