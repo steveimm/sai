@@ -60,8 +60,8 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::agent::Summary;
     use crate::agent::prompt::System;
+    use crate::agent::{Delivery, Summary};
     use crate::config::{Model, ModelConfig, Provider};
     use crate::llm::message::{Message, Part};
     use crate::session::Session;
@@ -176,14 +176,14 @@ mod tests {
 
         // The message goes first, although the recap was asked for before it.
         agent.request_summary(Summary::Recap);
-        agent.submit(vec![Part::text("Build it.")]);
+        agent.submit(vec![Part::text("Build it.")], Delivery::Steer);
         agent.force_send();
         let driver = tokio::spawn(agent.clone().drive());
         ended().await;
         ended().await;
         agent.request_summary(Summary::Recap);
         ended().await;
-        agent.submit(vec![Part::text("Test it.")]);
+        agent.submit(vec![Part::text("Test it.")], Delivery::Steer);
         ended().await;
         agent.close();
         driver.await.unwrap();

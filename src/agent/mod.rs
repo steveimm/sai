@@ -133,13 +133,27 @@ pub enum Outcome {
     Failed(String),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {
     /// After the tool calls of the current response.
-    #[default]
     Steer,
     /// When the agent would stop.
     FollowUp,
+}
+
+impl Delivery {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Steer => "steering",
+            Self::FollowUp => "follow-up",
+        }
+    }
+}
+
+/// A message of the user that the agent has not received yet.
+pub struct Waiting {
+    pub content: Vec<Part>,
+    pub delivery: Delivery,
 }
 
 /// A summary that the user asked for. It is made between two runs.
@@ -153,8 +167,8 @@ pub enum Summary {
 /// User messages that the agent has not received yet, and what may start the next run.
 #[derive(Default)]
 pub struct Queue {
-    pub messages: VecDeque<Vec<Part>>,
-    pub delivery: Delivery,
+    /// In the order in which they are sent, so steering messages come before follow-ups.
+    pub messages: VecDeque<Waiting>,
     /// Send everything as soon as the interrupted run ends.
     force: bool,
     /// After an interruption or going back, everything waits for the user's next message.
@@ -182,6 +196,20 @@ impl Queue {
         let before = self.notes.len();
         self.notes.retain(|note| !matches!(note, Message::Task { .. }));
         self.notes.len() < before
+    }
+
+    /// How many steering messages wait.
+    fn steering(&self) -> usize {
+        self.messages.iter().take_while(|message| message.delivery == Delivery::Steer).count()
+    }
+
+    fn set_delivery(&mut self, delivery: Delivery) {
+        self.messages.iter_mut().for_each(|message| message.delivery = delivery);
+    }
+
+    /// What `Agent::toggle_delivery` makes of all messages.
+    pub fn other_delivery(&self) -> Delivery {
+        if self.steering() > 0 { Delivery::FollowUp } else { Delivery::Steer }
     }
 }
 
@@ -535,38 +563,40 @@ impl Agent {
         }
     }
 
-    pub fn submit(&self, content: Vec<Part>) {
+    pub fn submit(&self, content: Vec<Part>, delivery: Delivery) {
         {
             let mut queue = self.queue();
-            if queue.messages.is_empty() && !self.is_running() {
-                queue.delivery = Delivery::Steer;
-            }
-            queue.messages.push_back(content);
+            // A follow-up has nothing to wait for then, and a later steering message must not overtake it.
+            let starts_run = queue.messages.is_empty() && (!self.is_running() || self.is_stopping());
+            let delivery = if starts_run { Delivery::Steer } else { delivery };
+            let place = if delivery == Delivery::Steer { queue.steering() } else { queue.messages.len() };
+            queue.messages.insert(place, Waiting { content, delivery });
             queue.hold = false;
         }
         self.wake.notify_one();
         self.emit(Event::Changed);
     }
 
-    /// Switches all unsent messages between steering and follow-up.
+    /// Makes follow-ups of all unsent messages when one of them steers, and steering messages otherwise.
     pub fn toggle_delivery(&self) -> bool {
         let mut queue = self.queue();
         if queue.messages.is_empty() {
             return false;
         }
-        queue.delivery = if queue.delivery == Delivery::Steer { Delivery::FollowUp } else { Delivery::Steer };
+        let delivery = queue.other_delivery();
+        queue.set_delivery(delivery);
         true
     }
 
     /// Interrupts the run and sends all unsent messages.
     pub fn force_send(&self) -> bool {
         let mut queue = self.queue();
+        queue.set_delivery(Delivery::Steer);
         if queue.messages.is_empty() || queue.force {
             return false;
         }
         queue.force = true;
         queue.hold = false;
-        queue.delivery = Delivery::Steer;
         self.cancel();
         self.wake.notify_one();
         true
@@ -576,8 +606,7 @@ impl Agent {
     pub fn take_queue(&self) -> VecDeque<Vec<Part>> {
         let mut queue = self.queue();
         queue.force = false;
-        queue.delivery = Delivery::Steer;
-        std::mem::take(&mut queue.messages)
+        std::mem::take(&mut queue.messages).into_iter().map(|message| message.content).collect()
     }
 
     /// Stops the current run. Nothing starts again until the user sends something.
@@ -993,15 +1022,11 @@ impl Agent {
         }
 
         queue.force = false;
-        let count = match queue.delivery {
-            Delivery::Steer => queue.messages.len(),
-            Delivery::FollowUp if moment == Moment::AfterTools => 0,
-            Delivery::FollowUp => queue.messages.len().min(1),
+        let count = match queue.steering() {
+            0 if moment != Moment::AfterTools => queue.messages.len().min(1),
+            count => count,
         };
-        inputs.extend(queue.messages.drain(..count).map(|content| Message::User { content }));
-        if queue.messages.is_empty() {
-            queue.delivery = Delivery::Steer;
-        }
+        inputs.extend(queue.messages.drain(..count).map(|message| Message::User { content: message.content }));
         queue.has_read |= !inputs.is_empty();
         drop(queue);
 
@@ -1243,7 +1268,7 @@ impl Agent {
         if !settings.auto || window == 0 || !self.answered_since_compaction() {
             return false;
         }
-        let queued: u64 = self.queue().messages.iter().map(|content| Message::User { content: content.clone() }.estimate()).sum();
+        let queued: u64 = self.queue().messages.iter().map(|message| Message::User { content: message.content.clone() }.estimate()).sum();
         self.update_context() + queued > window - settings.reserve(window)
     }
 
@@ -1479,7 +1504,7 @@ mod tests {
         let model = Arc::new(Model::new("p", &provider, ModelConfig::named("m")));
         agent.set_choice(Choice { model, level: String::new(), is_fallback: false });
 
-        let send = |text: &str| agent.submit(vec![Part::text(text)]);
+        let send = |text: &str| agent.submit(vec![Part::text(text)], Delivery::Steer);
         let sent = async || while !matches!(events.recv().await, (_, Event::Entry(_, Entry::Message { .. }))) {};
         send("Build it.");
         let correct = async {
@@ -1501,16 +1526,75 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    /// An agent that works while these messages wait, all of them follow-ups except for those that start with "Now".
+    fn waiting(name: &str, texts: &[&str]) -> Arc<Agent> {
+        let (agent, ..) = agent(name, System::default());
+        agent.begin();
+        write(&agent, texts);
+        agent
+    }
+
+    fn write(agent: &Agent, texts: &[&str]) {
+        for text in texts {
+            let delivery = if text.starts_with("Now") { Delivery::Steer } else { Delivery::FollowUp };
+            agent.submit(vec![Part::text(*text)], delivery);
+        }
+    }
+
+    /// What the agent gets at a moment.
+    fn taken(agent: &Agent, moment: Moment) -> Vec<String> {
+        let inputs = agent.take_inputs(moment, &CancellationToken::new());
+        inputs.iter().filter_map(Message::user_text).map(|text| text.to_string()).collect()
+    }
+
+    #[test]
+    fn steering_messages_go_together_and_before_each_follow_up() {
+        let agent = waiting("mixed", &["One.", "Now a.", "Two.", "Now b."]);
+        assert_eq!(taken(&agent, Moment::AfterTools), ["Now a.", "Now b."]);
+        assert!(taken(&agent, Moment::AfterTools).is_empty());
+        write(&agent, &["Now c."]);
+        assert_eq!([(); 3].map(|()| taken(&agent, Moment::AtStop)), [["Now c."], ["One."], ["Two."]]);
+    }
+
+    #[test]
+    fn a_follow_up_that_starts_a_run_is_not_overtaken() {
+        let agent = waiting("first", &[]);
+        // First, the interrupted run has not ended yet.
+        agent.interrupt();
+        for _ in 0..2 {
+            write(&agent, &["One.", "Two.", "Now a."]);
+            assert!(agent.has_work());
+            assert_eq!(taken(&agent, Moment::Start), ["One.", "Now a."]);
+            assert_eq!(taken(&agent, Moment::AtStop), ["Two."]);
+            agent.end();
+        }
+    }
+
+    #[test]
+    fn all_waiting_messages_become_follow_ups_when_one_of_them_steers() {
+        let agent = waiting("switched", &["One.", "Now a."]);
+        agent.toggle_delivery();
+        assert!(taken(&agent, Moment::AfterTools).is_empty());
+        agent.toggle_delivery();
+        // The next one has a delivery of its own.
+        write(&agent, &["Two."]);
+        assert_eq!(taken(&agent, Moment::AfterTools), ["Now a.", "One."]);
+        assert_eq!(taken(&agent, Moment::AtStop), ["Two."]);
+        assert!(!agent.toggle_delivery());
+    }
+
     #[test]
     fn messages_that_are_sent_now_go_together_and_stay_apart() {
-        let (agent, ..) = agent("forced", System::default());
-        agent.submit(vec![Part::text("One.")]);
-        agent.submit(vec![Part::text("Two.")]);
-        agent.toggle_delivery();
+        let agent = waiting("forced", &["One.", "Now a.", "Two."]);
+        assert!(agent.force_send());
+        write(&agent, &["Three.", "Four."]);
+        assert_eq!(taken(&agent, Moment::Start), ["Now a.", "One.", "Two."]);
+
+        // The run has not ended yet, and the user wants to send another one with them.
         agent.force_send();
-        let inputs = agent.take_inputs(Moment::Start, &CancellationToken::new());
-        let texts: Vec<_> = inputs.iter().filter_map(Message::user_text).collect();
-        assert_eq!(texts, ["One.", "Two."]);
+        write(&agent, &["Five."]);
+        agent.force_send();
+        assert_eq!(taken(&agent, Moment::Start), ["Three.", "Four.", "Five."]);
     }
 
     #[tokio::test]
@@ -1526,7 +1610,7 @@ mod tests {
             changes.changed().await.unwrap();
         }
         assert!(!agent.has_work());
-        agent.submit(vec![Part::text("Hi.")]);
+        agent.submit(vec![Part::text("Hi.")], Delivery::Steer);
         assert!(agent.has_work());
         std::fs::remove_dir_all(folder).unwrap();
     }

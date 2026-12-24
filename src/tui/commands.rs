@@ -914,7 +914,7 @@ impl App {
             ("esc esc", "go back to a message or another branch"),
             ("ctrl+c", "clear the input, pause the subagent on screen, or twice to quit"),
             ("ctrl+d", "close the panel on the right, or quit"),
-            ("tab", "switch queued messages between steering and follow-up"),
+            ("tab", "send as a follow-up, or switch queued messages when the input is empty"),
             (send.as_str(), "interrupt and send queued messages now"),
             (EDIT_KEYS, "edit queued messages"),
             (background.as_str(), "send the running command to the background, when the input is empty"),

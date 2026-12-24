@@ -104,8 +104,12 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   See `Events::send`.
 - `Agent::drive` is the only place where runs of the main agent start.
   Everything else changes the queue and wakes it.
+- Each message of the user in the queue has its own `Delivery`.
+  The queue is in the order in which its messages are sent, so a steering message goes in front of the follow-ups, see `Agent::submit`.
+  A follow-up that starts a run has nothing to wait for, so it becomes a steering message, and none can overtake it.
 - A subagent can run many times.
-  `Subagent::send` is the only way to write to one, and it starts it again when it does not run.
+  `Subagent::send` and `Subagent::submit` are the only ways to write to one, for the main agent and for the user.
+  Both start it again when it does not run, see `Subagent::go_on`.
   A run needs a moment to end, and a message can arrive in it.
   So `subagent::finish` looks for messages under the same lock, and the subagent goes on when there is one.
   What it has answered until then is delivered below the answer after that.
@@ -320,6 +324,12 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   A command that was moved to the background keeps a still `●`, because its end gets a line of its own.
 - A row below the input box keeps the focus after enter and while the user scrolls.
   Any key that is not for the list goes to the input box, so a letter cannot be a key of that list.
+- Tab completes, moves between fields or switches something in many places, and only then sends a follow-up, see `Composer::tab`.
+  It sends nothing where the user can expect a completion, also when there is none, and nothing right after one.
+  Otherwise, pressing it once too often would send half a message.
+  For the same reason, a second tab right after one that has sent does nothing, see `App::input_key`,
+  and one from before the start only completes, because it can be part of a pasted text.
+  From a row below the input box, it only goes back to the draft.
 - A click on an item does what enter does, with the same code, see `App::press_item`.
   Lists of dialogs are drawn with `List::draw`, which remembers where each item is.
 - `›` marks the cursor of a list and the input.

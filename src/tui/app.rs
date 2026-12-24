@@ -22,10 +22,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::prompt;
 use crate::agent::subagent::{self, Status, Subagent};
-use crate::agent::{Agent, Delivery, Event, Outcome, Shared};
+use crate::agent::{Agent, Delivery, Event, Outcome, Shared, Waiting};
 use crate::config::{Config, Mode};
 use crate::llm::claude::{self, Limit};
-use crate::llm::message::{Message, Part};
+use crate::llm::message::Part;
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, new_id, plural, single_line};
 use crate::tui::cell::{Cell, FROM_MAIN};
@@ -55,6 +55,8 @@ const NOTICE: Duration = Duration::from_secs(4);
 const REST_OF_KEY: Duration = Duration::from_millis(1);
 /// How long the second press of a key counts.
 const TWICE: Duration = Duration::from_secs(2);
+/// A second tab this soon after one that has sent a message is an accident.
+const DOUBLE_TAB: Duration = Duration::from_millis(500);
 /// How long what the user types waits for the clipboard. A tool that hangs may not block it for longer.
 const PASTE_TIME: Duration = Duration::from_secs(3);
 /// Without input for this long, the user may be elsewhere.
@@ -152,6 +154,8 @@ pub enum Request {
 enum Twice {
     Quit,
     Back,
+    /// Tab has sent a message.
+    Sent,
 }
 
 pub struct App {
@@ -235,10 +239,15 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         app.asked = options.model;
         app.open_sessions(false);
     } else {
-        app.submit();
+        app.submit(Delivery::Steer);
     }
     for key in typed {
-        app.key(key);
+        // A tab can be part of a pasted text. It completes, but sends nothing, like enter.
+        if key.code == KeyCode::Tab && app.dialog.is_none() {
+            app.composer.key(key);
+        } else {
+            app.key(key);
+        }
     }
 
     let mut input = EventStream::new();
@@ -918,7 +927,11 @@ impl App {
     fn key(&mut self, pressed: KeyEvent) {
         let key = plain_key(pressed);
         let ctrl = |c| key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c);
-        let again = self.pressed.take().map(|(twice, _)| twice);
+        let last = self.pressed.take();
+        if key.code == KeyCode::Tab && last.as_ref().is_some_and(|(twice, sent)| *twice == Twice::Sent && sent.elapsed() < DOUBLE_TAB) {
+            return;
+        }
+        let again = last.map(|(twice, _)| twice);
         if ctrl('z') {
             return self.requests.push(Request::Suspend);
         }
@@ -965,11 +978,20 @@ impl App {
         if key.code == KeyCode::Char('/') && self.composer.is_empty() {
             self.load_skills();
         }
-        match self.composer.key(key) {
-            Key::Submit => self.submit(),
+        match self.input_key(key) {
+            Key::Submit(delivery) => self.submit(delivery),
             Key::Ignored if pressed.code == KeyCode::Down => self.focus_below(),
             _ => {}
         }
+    }
+
+    /// Gives a key to the input box and remembers when tab sends its text.
+    pub fn input_key(&mut self, key: KeyEvent) -> Key {
+        let result = self.typing().key(key);
+        if result == Key::Submit(Delivery::FollowUp) {
+            self.pressed = Some((Twice::Sent, Instant::now()));
+        }
+        result
     }
 
     /// What the user types while a question is open goes to the draft.
@@ -1180,6 +1202,8 @@ impl App {
         let items = self.listed();
         match (&self.focus, key.code) {
             (_, KeyCode::Esc) => self.focus = Focus::Input,
+            // While a row is selected, the draft is not what the user looks at, so it is not sent.
+            (_, KeyCode::Tab) if !self.composer.is_empty() => self.focus = Focus::Input,
             // Takes back the queue, see `shortcut`.
             (_, KeyCode::Up) if key.modifiers == KeyModifiers::ALT => return false,
             (Focus::Tasks, KeyCode::Up) => {
@@ -1250,7 +1274,7 @@ impl App {
 
     // Sending.
 
-    fn submit(&mut self) {
+    fn submit(&mut self, delivery: Delivery) {
         // A session that is opened after the first list was closed keeps its own model.
         self.asked = None;
         let draft = self.composer.take();
@@ -1269,7 +1293,7 @@ impl App {
                 return result.unwrap_or_else(|error| self.give_back(&error));
             }
             match prompt::expand_skill(text, &self.skills) {
-                Ok(Some(text)) => return self.send(Prompt { text, images: draft.images }),
+                Ok(Some(text)) => return self.send(Prompt { text, images: draft.images }, delivery),
                 Ok(None) => {}
                 Err(error) => return self.give_back(&error),
             }
@@ -1279,7 +1303,7 @@ impl App {
             }
         }
         if !text.is_empty() || !draft.images.is_empty() {
-            self.send(draft);
+            self.send(draft, delivery);
         }
     }
 
@@ -1294,7 +1318,7 @@ impl App {
     }
 
     /// Sends a message to the agent on screen.
-    pub fn send(&mut self, prompt: Prompt) {
+    fn send(&mut self, prompt: Prompt, delivery: Delivery) {
         if !self.has_provider() {
             self.composer.put_back();
             return self.notify("Add a provider first, with /provider.");
@@ -1304,8 +1328,8 @@ impl App {
         }
         let content = prompt.into_content();
         match self.shown_child() {
-            Some(child) => child.send(&self.agent, Message::User { content }),
-            None => self.agent.submit(content),
+            Some(child) => child.submit(&self.agent, content, delivery),
+            None => self.agent.submit(content, delivery),
         }
         self.current().follow();
     }
@@ -1604,8 +1628,9 @@ impl App {
         let queue = agent.queue();
         let is_running = agent.is_running();
         // When a subagent does not run, its tasks are already in the conversation.
-        let tasks = queue.tasks().filter(|_| is_running).map(|text| vec![Part::text(text)]).collect();
-        let mut lines = waiting_lines(FROM_MAIN, &tasks);
+        let task = |text| Waiting { content: vec![Part::text(text)], delivery: Delivery::Steer };
+        let tasks = queue.tasks().filter(|_| is_running).map(task).collect();
+        let mut lines = waiting_lines(&tasks, |_| FROM_MAIN);
         // Between sending and the start of the run, the queue would only flash up.
         if queue.messages.is_empty() || (!is_running && is_starting) {
             if !lines.is_empty() {
@@ -1613,11 +1638,10 @@ impl App {
             }
             return lines;
         }
-        let name = if queue.delivery == Delivery::Steer { "steering" } else { "follow-up" };
-        lines.extend(waiting_lines(name, &queue.messages));
+        lines.extend(waiting_lines(&queue.messages, Delivery::name));
         if !self.is_covered() {
             let force = format!("{ALT}+s");
-            let other = if queue.delivery == Delivery::Steer { "follow up" } else { "steer" };
+            let other = if queue.other_delivery() == Delivery::FollowUp { "follow up" } else { "steer" };
             let mut keys = Vec::new();
             if is_running && is_empty {
                 keys.push(("tab", other));
@@ -1705,8 +1729,8 @@ impl App {
         let notice = match (&self.pressed, &self.notice) {
             (Some((Twice::Quit, _)), _) => hints([("ctrl+c again", "quit")]),
             (Some((Twice::Back, _)), _) => hints([("esc again", "go back")]),
-            (None, Some((notice, _))) => Line::styled(notice.clone(), dim()),
-            (None, None) => return,
+            (_, Some((notice, _))) => Line::styled(notice.clone(), dim()),
+            (_, None) => return,
         };
         let Some(y) = input.y.checked_sub(1) else { return };
         let input = inset(input);
@@ -1806,9 +1830,10 @@ fn visible_rows(count: usize, height: usize, kept: usize) -> (usize, usize) {
 }
 
 /// The first messages that wait to be sent, one in each row.
-pub fn waiting_lines(name: &str, messages: &VecDeque<Vec<Part>>) -> Vec<Line<'static>> {
-    let line = |content: &Vec<Part>| {
-        Line::from(vec![Span::styled(format!("  {name} "), accent()), Span::styled(single_line(&prompt_text(content)), dim())])
+pub fn waiting_lines(messages: &VecDeque<Waiting>, name: impl Fn(Delivery) -> &'static str) -> Vec<Line<'static>> {
+    let line = |message: &Waiting| {
+        let name = Span::styled(format!("  {} ", name(message.delivery)), accent());
+        Line::from(vec![name, Span::styled(single_line(&prompt_text(&message.content)), dim())])
     };
     let mut lines: Vec<Line> = messages.iter().take(QUEUE_ROWS).map(line).collect();
     if messages.len() > QUEUE_ROWS {
@@ -1878,9 +1903,9 @@ mod tests {
             Part::text(format!("Follow this skill. Its paths are relative to /a.\n\n<skill name=\"{name}\">\nBody\n</skill>\n\n{request}"))
         };
         let image = |data: &str| Part::Image { mime: "image/png".into(), data: data.into() };
-        agent.submit(vec![skill("review", "[Image 1]"), image("a")]);
-        agent.submit(vec![Part::text("Look at [Image 1]."), image("b")]);
-        agent.submit(vec![skill("coding", "Fix it.")]);
+        agent.submit(vec![skill("review", "[Image 1]"), image("a")], Delivery::Steer);
+        agent.submit(vec![Part::text("Look at [Image 1]."), image("b")], Delivery::FollowUp);
+        agent.submit(vec![skill("coding", "Fix it.")], Delivery::FollowUp);
 
         let mut composer = Composer::new();
         composer.prepend(Prompt { text: "My draft".into(), images: Vec::new() });

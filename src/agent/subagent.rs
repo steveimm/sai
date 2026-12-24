@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use crate::agent::prompt;
-use crate::agent::{Agent, Choice, Event, Outcome, Role};
+use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Role};
 use crate::llm::message::{Message, Part, SubagentResult, ToolStatus};
 use crate::session::{Entry, Session};
 use crate::text::{head_str, millis};
@@ -207,23 +207,31 @@ impl Subagent {
         true
     }
 
-    /// Sends a message to a subagent, which goes on with it in any state: at once, or when its last run has ended.
+    /// Sends a message of the main agent.
     pub fn send(&self, parent: &Arc<Agent>, message: Message) {
+        self.go_on(parent, |is_running| {
+            // While it runs, it reads the task soon, and what is arriving stays in one piece on screen.
+            if let Message::Task { text } = &message
+                && !is_running
+            {
+                self.agent.emit(Event::Task(text.clone()));
+            }
+            self.agent.note(message);
+        });
+    }
+
+    /// Sends a message of the user.
+    pub fn submit(&self, parent: &Arc<Agent>, content: Vec<Part>, delivery: Delivery) {
+        self.go_on(parent, |_| self.agent.submit(content, delivery));
+    }
+
+    /// Adds a message for a subagent, which goes on with it in any state: at once, or when its last run has ended.
+    /// `add_message` gets whether it runs.
+    fn go_on(&self, parent: &Arc<Agent>, add_message: impl FnOnce(bool)) {
         {
             // `finish` holds this lock while it looks for messages, so none stays unread.
             let mut state = self.state();
-            match message {
-                Message::User { content } => self.agent.submit(content),
-                message => {
-                    // While it runs, it reads the task soon, and what is arriving stays in one piece on screen.
-                    if let Message::Task { text } = &message
-                        && state.since.is_none()
-                    {
-                        self.agent.emit(Event::Task(text.clone()));
-                    }
-                    self.agent.note(message);
-                }
-            }
+            add_message(state.since.is_some());
             self.agent.queue().hold = false;
             state.is_stopping = false;
             if !state.status.is_active() {
@@ -441,8 +449,9 @@ mod tests {
         child.agent.take_inputs(Moment::Start, &CancellationToken::new()).len()
     }
 
-    fn by_user() -> Message {
-        Message::User { content: vec![Part::text("Also look here.")] }
+    /// The user writes to the subagent.
+    fn write(parent: &Arc<Agent>, child: &Subagent) {
+        child.submit(parent, vec![Part::text("Also look here.")], Delivery::Steer);
     }
 
     fn task() -> Message {
@@ -454,8 +463,12 @@ mod tests {
         let (parent, child, _) = running("ending");
         let statuses = || parent.subagents.take_results().iter().map(|result| result.status).collect::<Vec<_>>();
         // Too late for the run, however it has ended.
-        for (message, outcome) in [(by_user(), Outcome::Done), (task(), Outcome::Failed("No answer.".into()))] {
-            child.send(&parent, message);
+        let follow_up = || child.submit(&parent, vec![Part::text("Then look there.")], Delivery::FollowUp);
+        let send_task = || child.send(&parent, task());
+        let late: [(&dyn Fn(), Outcome); 3] =
+            [(&|| write(&parent, &child), Outcome::Done), (&follow_up, Outcome::Done), (&send_task, Outcome::Failed("No answer.".into()))];
+        for (send, outcome) in late {
+            send();
             assert!(!finish(&parent, &child, &outcome));
             assert_eq!((read(&child), statuses().len()), (1, 0));
         }
@@ -470,7 +483,7 @@ mod tests {
         assert_eq!((read(&child), child.progress().status), (2, Status::Running));
 
         // Nothing goes on by itself after them.
-        child.send(&parent, by_user());
+        write(&parent, &child);
         child.pause(&parent);
         assert!(finish(&parent, &child, &Outcome::Interrupted));
         assert_eq!((child.progress().status, statuses()), (Status::Paused, vec![]));
@@ -497,7 +510,7 @@ mod tests {
         let result = parent.subagents.take_results().pop().unwrap();
         assert!(result.status == Status::Rejected && result.answer.ends_with("It has not read what you wrote to it last."));
         begin(&child);
-        child.send(&parent, by_user());
+        child.submit(&parent, vec![Part::text("Stop it.")], Delivery::Steer);
         assert!(!finish(&parent, &child, &Outcome::Rejected));
         parent.subagents.inner().is_closed = true;
 
@@ -513,11 +526,11 @@ mod tests {
         parent.subagents.inner().is_closed = true;
         let status = || child.progress().status;
         assert!(finish(&parent, &child, &Outcome::Rejected));
-        child.send(&parent, by_user());
+        write(&parent, &child);
         assert_eq!((status(), child.take_queue(&parent).len(), status()), (Status::Queued, 1, Status::Rejected));
 
         // The task of the main agent still waits.
-        child.send(&parent, by_user());
+        write(&parent, &child);
         child.send(&parent, task());
         assert_eq!((child.take_queue(&parent).len(), status()), (1, Status::Queued));
 
@@ -525,7 +538,7 @@ mod tests {
         begin(&child);
         read(&child);
         child.agent.begin();
-        child.send(&parent, by_user());
+        write(&parent, &child);
         child.agent.force_send();
         assert!(parent.queue().notes.is_empty());
         child.take_queue(&parent);
@@ -544,7 +557,7 @@ mod tests {
                 parent.subagents.take_results();
             }
             for outcome in [Outcome::Done, Outcome::Interrupted] {
-                child.send(&parent, by_user());
+                write(&parent, &child);
                 begin(&child);
                 child.agent.begin();
                 assert_eq!((child.take_queue(&parent).len(), status(), child.agent.is_stopping()), (1, before, true));
@@ -608,7 +621,7 @@ mod tests {
         // The pause was too late for the last response, unless a message still needs an answer.
         begin(&child);
         say("All.");
-        child.send(&parent, by_user());
+        write(&parent, &child);
         child.pause(&parent);
         assert!(finish(&parent, &child, &Outcome::Done));
         assert_eq!((child.progress().status, parent.subagents.has_results()), (Status::Paused, false));
