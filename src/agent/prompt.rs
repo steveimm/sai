@@ -8,7 +8,7 @@ use ignore::WalkBuilder;
 use regex::{Captures, Regex};
 
 use crate::agent::Shared;
-use crate::config::{Config, sai_dir};
+use crate::config::{Config, project_folders, sai_dir};
 use crate::docs;
 use crate::mcp;
 use crate::text::{display_path, read_text, single_line};
@@ -116,7 +116,7 @@ pub fn additions(config: &Config, cwd: &Path) -> Vec<(String, usize)> {
 /// The user's own file, then those of every folder from the root to the working directory. Also says which cannot be read.
 pub fn context_files(cwd: &Path) -> (Vec<(PathBuf, String)>, Vec<String>) {
     let mut folders = vec![sai_dir()];
-    folders.extend(cwd.ancestors().map(PathBuf::from).collect::<Vec<_>>().into_iter().rev());
+    folders.extend(project_folders(cwd).map(PathBuf::from).collect::<Vec<_>>().into_iter().rev());
     let mut failed = Vec::new();
     let read = |folder: PathBuf| {
         CONTEXT_FILES.iter().find_map(|name| {
@@ -142,7 +142,7 @@ pub fn context_files(cwd: &Path) -> (Vec<(PathBuf, String)>, Vec<String>) {
 pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)>) {
     let mut skills: Vec<Skill> = Vec::new();
     let mut skipped = Vec::new();
-    // Folders can be links to each other, and the home folder can be a parent of the project.
+    // Folders can be links to each other.
     let mut seen = HashSet::new();
     for folder in config.skill_dirs(cwd).into_iter().filter(|folder| folder.is_dir()) {
         let files = WalkBuilder::new(folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();

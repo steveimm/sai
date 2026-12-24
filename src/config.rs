@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -14,7 +14,8 @@ use crate::text::{env_var, expand_env, home, resolve};
 pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 pub fn sai_dir() -> PathBuf {
-    std::env::var_os("SAI_HOME").map_or_else(|| home().join(".sai"), PathBuf::from)
+    let given = std::env::var_os("SAI_HOME").filter(|path| !path.is_empty());
+    given.map_or_else(|| home().join(".sai"), PathBuf::from)
 }
 
 /// Where the user keeps files for agents. All other folders belong to a project.
@@ -22,15 +23,35 @@ pub fn own_folders() -> [PathBuf; 2] {
     [sai_dir(), home().join(".agents")]
 }
 
+/// The working directory and the folders above it. A shared folder with the sticky bit, such as `/tmp`, is no part of a project.
+/// Folders that are only writable for all count, because some drives show every folder like that, such as those of Windows in WSL.
+pub fn project_folders(cwd: &Path) -> impl Iterator<Item = &Path> {
+    let is_shared = |folder: &Path| fs::metadata(folder).is_ok_and(|metadata| metadata.mode() & 0o1002 == 0o1002);
+    cwd.ancestors().filter(move |folder| !is_shared(folder))
+}
+
 /// Where projects and the user keep `name` for agents, such as `skills`. The nearest folder comes first and the user's own last.
 pub fn agent_paths(name: &str, cwd: &Path) -> Vec<PathBuf> {
-    let project = cwd.ancestors().flat_map(|dir| [dir.join(".sai"), dir.join(".agents")]);
+    // The home folder can be above a project, but `~/.sai` is not used when SAI_HOME names another one.
+    let home = home().canonicalize().ok();
+    let folders = project_folders(cwd).filter(|folder| Some(*folder) != home.as_deref());
+    let project = folders.flat_map(|folder| [folder.join(".sai"), folder.join(".agents")]);
     project.chain(own_folders()).map(|folder| folder.join(name)).collect()
 }
 
 /// Creates a folder that other users cannot read.
 pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+/// Writes a file as a whole, so that a crash or a full disk leaves the old one.
+pub fn replace_file(path: &Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    let replaced = fs::write(&temporary, data).and_then(|()| fs::rename(&temporary, path));
+    if replaced.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    replaced
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -100,9 +121,14 @@ impl Provider {
         }
     }
 
+    /// The key as `api_key` has it, also when the config only names its variable.
+    pub fn written_key(&self) -> Option<String> {
+        self.api_key.clone().or_else(|| self.api_key_env.as_ref().map(|name| format!("${{{name}}}")))
+    }
+
     /// Whether it is for this server and key. An empty key stands for any.
     pub fn is_for(&self, address: &str, api_key: &str) -> bool {
-        let has_key = api_key.is_empty() || self.api_key.as_deref() == Some(api_key);
+        let has_key = api_key.is_empty() || self.written_key().as_deref() == Some(api_key);
         has_key && self.base_url.trim_end_matches('/') == address
     }
 }
@@ -324,9 +350,9 @@ impl Config {
     }
 
     /// The provider for a server and a key. One that describes its models comes first, because it can take another one.
-    pub fn provider_for(&self, address: &str, api_key: &str) -> Option<(&str, &Provider)> {
-        let fitting = self.providers.iter().filter(|(_, provider)| provider.is_for(address, api_key));
-        fitting.min_by_key(|(_, provider)| provider.models.is_empty()).map(|(name, provider)| (name.as_str(), provider))
+    pub fn provider_for(&self, address: &str, api_key: &str) -> Option<&Provider> {
+        let fitting = self.providers.values().filter(|provider| provider.is_for(address, api_key));
+        fitting.min_by_key(|provider| provider.models.is_empty())
     }
 
     pub fn has_claude_code(&self) -> bool {
@@ -432,9 +458,7 @@ impl State {
     fn update_file(path: &Path, change: impl FnOnce(&mut Self)) -> Result<()> {
         let mut state = serde_json::from_slice(&Self::read(path)?).unwrap_or_else(|_| Self::cautious());
         change(&mut state);
-        let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-        fs::write(&temporary, serde_json::to_string_pretty(&state)?)?;
-        Ok(fs::rename(&temporary, path)?)
+        Ok(replace_file(path, serde_json::to_string_pretty(&state)?)?)
     }
 }
 
