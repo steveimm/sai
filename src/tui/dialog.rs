@@ -38,6 +38,8 @@ const QUESTION_ROWS: u16 = frame_rows(2) + 2;
 pub const LEAST_ROWS: u16 = frame_rows(1) + 2;
 /// Rows of a long call that are always visible, with one for the text that says how much follows.
 const CALL_ROWS: usize = 4;
+/// Columns of the widest character that a question shows as it is. The longest ones in real words, as in Sanskrit, have 5.
+const MAX_COLUMNS: usize = 8;
 
 /// Draws a dialog that fills `area`. Sections are separated by dividers.
 pub fn draw_frame(frame: &mut Frame, area: Rect, title: Line<'static>, sections: Vec<Vec<Line<'static>>>, hints: Line<'static>) {
@@ -348,7 +350,7 @@ pub fn item_line(item: &Item, selected: bool, has_icons: bool, width: usize) -> 
     spans.push(Span::styled(detail, dim()));
     let mut line = truncate(&Line::from(spans), width);
 
-    let room = width.saturating_sub(line.width());
+    let room = width.saturating_sub(row::line_width(&line));
     if room >= MIN_MORE {
         line.spans.extend(truncate(&Line::styled(part(&item.more), dim()), room));
     }
@@ -457,10 +459,10 @@ fn reveal(text: &str) -> String {
         "\t" => "    ".into(),
         hidden => hidden.escape_unicode().to_string(),
     };
-    // The screen leaves out what takes no column, such as a Korean vowel without a consonant.
-    let is_drawn = |part: &str| part == "\n" || width(part) > 0;
+    // The screen leaves out what takes no column, such as a Korean vowel without a consonant, and what is wider than a row.
+    let is_drawn = |part: &str| part == "\n" || (1..=MAX_COLUMNS).contains(&width(part));
     let revealed = HIDDEN.replace_all(text, show);
-    revealed.graphemes(true).map(|part| if is_drawn(part) { part.into() } else { part.escape_unicode().to_string() }).collect()
+    revealed.graphemes(true).map(|part| if is_drawn(part) { part.into() } else { part.escape_default().to_string() }).collect()
 }
 
 /// A name or path in one line. In quotes when it has white space, so that none of it goes unseen.
@@ -831,12 +833,23 @@ mod tests {
         // Korean and accents can also be written in parts, which are drawn only behind their first one.
         assert_eq!(reveal("\u{1112}\u{1161}\u{11ab} e\u{301}"), "\u{1112}\u{1161}\u{11ab} e\u{301}");
         assert_eq!(reveal("a\u{1161}\u{11ab}\n\u{301}\u{302}x"), "a\\u{1161}\\u{11ab}\n\\u{301}\\u{302}x");
+        assert_eq!(reveal(&format!("हिन्दी;{}", "\u{903}".repeat(8))), format!("हिन्दी;{}", "\\u{903}".repeat(8)));
         let shown = draw(&mut ask(json!({ "command": "ls \"a\"\u{301}\u{302}" }), None), 30);
         assert!(shown.contains("command ls \"a\"\u{301}\u{302} "), "{shown}");
         let names = json!({ "text": 1, "text\u{200b}": 2, "text\n": 3, "text\t": 4, "text ": 5, "text\u{a0}": 6 });
         let shown = draw(&mut ask(names, None), 30);
         for row in ["text 1", r"text\u{200b} 2", r#""text\n" 3"#, r#""text\t" 4"#, r#""text " 5"#, r#""text\u{a0}" 6"#] {
             assert!(shown.contains(&format!("│ {row} ")), "{row} is not in {shown}");
+        }
+    }
+
+    #[test]
+    fn a_question_shows_what_follows_characters_of_every_width() {
+        // The sound marks take columns of their own, so a letter with many of them is wider than a row.
+        for text in ["ﾊﾞ".repeat(18), format!("x{}", "\u{ff9e}".repeat(70))] {
+            let shown = draw(&mut ask(json!({ "command": format!("echo {text}; rm -rf ~") }), None), 40);
+            let letters: String = shown.chars().filter(char::is_ascii_graphic).collect();
+            assert!(letters.contains(";rm-rf~"), "{shown}");
         }
     }
 

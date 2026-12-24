@@ -345,7 +345,7 @@ impl Item {
         let label = row::truncate(&Line::from_iter(letters), column);
 
         let mut spans = vec![Span::styled(if selected { "› " } else { "  " }, style)];
-        let padding = column.saturating_sub(label.width());
+        let padding = column.saturating_sub(row::line_width(&label));
         spans.extend(label.spans);
         if !self.description.is_empty() {
             spans.push(Span::raw(" ".repeat(padding + 2)));

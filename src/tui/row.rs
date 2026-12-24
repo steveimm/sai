@@ -1,8 +1,8 @@
+use ratatui::buffer::CellWidth;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 /// Columns that stay empty at the left, as the one of the scroll bar does at the right.
 pub const MARGIN: u16 = 1;
@@ -65,7 +65,12 @@ impl Row {
 
 /// The columns that a text takes when it is drawn, which is one character after the other.
 pub fn width(text: &str) -> usize {
-    text.graphemes(true).map(UnicodeWidthStr::width).sum()
+    text.graphemes(true).map(glyph_width).sum()
+}
+
+/// Counts one character as ratatui does, which leaves out control characters.
+fn glyph_width(text: &str) -> usize {
+    if text.contains(char::is_control) { 0 } else { text.cell_width().into() }
 }
 
 pub fn line_width(line: &Line<'_>) -> usize {
@@ -83,7 +88,7 @@ fn glyphs<'a>(line: &'a Line<'_>) -> Vec<Glyph<'a>> {
     for span in &line.spans {
         let style = line.style.patch(span.style);
         for text in span.content.graphemes(true) {
-            let width = text.width();
+            let width = glyph_width(text);
             // An accent is drawn only in one span with its letter, but the colors of code can separate them.
             let style = out.last().filter(|_| width == 0).map_or(style, |letter| letter.style);
             out.push(Glyph { text, style, width });
@@ -202,6 +207,8 @@ pub fn slice(line: &Line<'_>, from: usize, to: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::buffer::Buffer;
+
     use super::*;
 
     fn wrapped(text: &str, width: usize) -> Vec<(String, Join)> {
@@ -222,6 +229,14 @@ mod tests {
             wrapped("日本語テキスト", 6),
             [("日本語".into(), Join::Newline), ("テキス".into(), Join::Nothing), ("ト".into(), Join::Nothing)]
         );
+    }
+
+    #[test]
+    fn text_is_as_wide_as_it_is_drawn() {
+        for text in ["ﾊﾞｯｸﾟ", "x\u{ff9e}\u{ff9e}", "e\u{301}", "\u{627}\u{644}", "日本👨‍👩‍👧", "a\tb\u{7}"] {
+            let (end, _) = Buffer::empty(Rect::new(0, 0, 20, 1)).set_stringn(0, 0, text, 20, Style::new());
+            assert_eq!(width(text), usize::from(end), "{text:?}");
+        }
     }
 
     #[test]

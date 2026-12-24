@@ -108,7 +108,7 @@ impl Stream {
         self.stable = self.rows.len();
 
         let last = certain.checked_sub(1).map_or(0, |index| starts[index].0);
-        let line_start = tail[..last].rfind('\n').map_or(0, |end| end + 1);
+        let line_start = tail[..last].rfind(['\n', '\r']).map_or(0, |end| end + 1);
         let info = match document.peek() {
             Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))) if certain > 0 && line_start == last => Some(info.to_string()),
             _ => None,

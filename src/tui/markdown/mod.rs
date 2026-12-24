@@ -6,7 +6,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::highlight::Highlighter;
-use super::row::{Join, Row, push_text, width, wrap};
+use super::row::{Join, Row, line_width, push_text, width, wrap};
 use super::theme::{accent, bold, dim, theme};
 use crate::text::plain;
 
@@ -35,7 +35,7 @@ fn append(rows: &mut Vec<Row>, block: Vec<Row>, spaced: bool) {
 
 /// Wraps lines of text. A block without any text, such as an empty heading, gets no rows.
 fn flow(lines: &[Line<'static>], max_width: usize) -> Vec<Row> {
-    if lines.iter().all(|line| line.width() == 0) {
+    if lines.iter().all(|line| line_width(line) == 0) {
         return Vec::new();
     }
     lines.iter().flat_map(|line| wrap(line, max_width, &[], &[])).collect()

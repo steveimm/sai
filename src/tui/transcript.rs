@@ -971,7 +971,8 @@ impl Transcript {
     fn word_at(&mut self, point: Point) -> Option<Selection> {
         self.row(point.at)?;
         let rows = self.rows(point.at.block);
-        let is_word = |letter: &str| letter.chars().all(|c| c.is_alphanumeric() || "_-./~:@+%#=?&".contains(c));
+        // Accents and vowel signs belong to the letter in front of them.
+        let is_word = |letter: &str| letter.chars().next().is_some_and(|c| c.is_alphanumeric() || "_-./~:@+%#=?&".contains(c));
         let first = (0..=point.at.row).rev().find(|&row| rows[row].join != Join::Nothing)?;
         let end = (point.at.row + 1..rows.len()).find(|&row| rows[row].join != Join::Nothing).unwrap_or(rows.len());
 
@@ -1332,6 +1333,18 @@ mod tests {
         assert_eq!(clicks(&mut transcript, 2, (6, 0)).as_deref(), Some("設定はhttps://example.com/a/path/that/ok/"));
         for place in [(7, 0), (30, 0), (1, 1), (2, 1)] {
             assert_eq!(clicks(&mut transcript, 2, place), None);
+        }
+    }
+
+    #[test]
+    fn a_double_click_selects_words_whose_letters_have_accents_or_vowel_signs() {
+        for word in ["Re\u{301}sume\u{301}.pdf", "ที่นี่", "हिन्दी", "ﾃﾞｰﾀ"] {
+            let mut transcript = Transcript::default();
+            transcript.push(Cell::answer(format!("see {word} here")));
+            draw(&mut transcript, 5);
+            for x in [7, 8] {
+                assert_eq!(clicks(&mut transcript, 2, (x, 0)).as_deref(), Some(word));
+            }
         }
     }
 
