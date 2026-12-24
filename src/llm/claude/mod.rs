@@ -63,6 +63,8 @@ pub struct Worker {
     state: Mutex<State>,
     /// How many requests there were, to see whether one came in the meantime.
     requests: AtomicU64,
+    /// Set for a subagent, which seldom waits for longer than five minutes between its requests.
+    has_short_cache: bool,
 }
 
 #[derive(Default)]
@@ -100,6 +102,10 @@ struct Running {
 }
 
 impl Worker {
+    pub fn new(has_short_cache: bool) -> Self {
+        Self { has_short_cache, ..Self::default() }
+    }
+
     /// Ends the process. Returns the cost in dollars that no request has counted yet.
     pub async fn stop(&self) -> f64 {
         let mut state = self.state.lock().await;
@@ -155,7 +161,16 @@ impl State {
 /// Starts Claude Code to ask it something about the account that is signed in, and not a model.
 async fn start() -> Result<(Process, Value)> {
     let cwd = std::env::temp_dir();
-    let launch = Launch { model: "default", level: "", system: "", cwd: &cwd, tools: Vec::new(), resume: None, is_saved: false };
+    let launch = Launch {
+        model: "default",
+        level: "",
+        system: "",
+        cwd: &cwd,
+        tools: Vec::new(),
+        resume: None,
+        is_saved: false,
+        has_short_cache: true,
+    };
     Process::start(launch).await
 }
 
@@ -531,7 +546,9 @@ async fn begin(
         let tools = known.map_or_else(|| tools(request.tools, true), |known| known.tools.to_vec());
         let model = request.model.config.id.as_str();
         let is_saved = request.worker.is_some();
-        Process::start(Launch { model, level, system: &conversation.system, cwd: &request.cwd, tools, resume, is_saved }).await
+        let has_short_cache = request.worker.is_none_or(|worker| worker.has_short_cache);
+        Process::start(Launch { model, level, system: &conversation.system, cwd: &request.cwd, tools, resume, is_saved, has_short_cache })
+            .await
     };
 
     let mut found = None;
