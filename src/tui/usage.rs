@@ -10,7 +10,7 @@ use crate::llm::claude::Limit;
 use crate::llm::message::{Message, ToolResult, Usage, text_of};
 use crate::mcp::ServerInfo;
 use crate::session::{self, Session};
-use crate::text::{count_tokens, format_cost, format_tokens, head_str, plural, single_line, tokens};
+use crate::text::{clip, count_tokens, format_cost, format_tokens, plural, single_line, tokens};
 use crate::tools;
 use crate::tui::cell::summary;
 use crate::tui::row;
@@ -152,11 +152,7 @@ fn parts(agent: &Agent) -> Vec<Part> {
 
 /// How the user recognizes a message.
 fn name_of(message: &Message, messages: &[&Message], cwd: &Path) -> String {
-    let quoted = |text: &str| {
-        let text = single_line(text);
-        let head = head_str(&text, MAX_NAME);
-        format!("\"{head}{}\"", if head.len() < text.len() { "…" } else { "" })
-    };
+    let quoted = |text: &str| format!("\"{}\"", clip(&single_line(text), MAX_NAME));
     match message {
         Message::User { content } => format!("your message {}", quoted(&prompt::shorten_skill(&text_of(content)))),
         Message::Shell { command, .. } => format!("the output of {}", quoted(command)),
@@ -167,7 +163,8 @@ fn name_of(message: &Message, messages: &[&Message], cwd: &Path) -> String {
             });
             let call = calls.flatten().find(|call| call.id == *call_id);
             let what = call.map(|call| summary(name, &call.arguments, cwd, false)).unwrap_or_default();
-            format!("the result of {name} {}", quoted(&what))
+            let quoted = if what.is_empty() { String::new() } else { format!(" {}", quoted(&what)) };
+            format!("the result of {name}{quoted}")
         }
         Message::Assistant(_) => "a response of the model".into(),
         Message::Updates { .. } => "updates of background tasks".into(),

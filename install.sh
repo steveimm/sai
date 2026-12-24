@@ -2,7 +2,7 @@
 # Installs or updates sai.
 # curl -fsSL https://raw.githubusercontent.com/steveimm/sai/main/install.sh | bash
 #
-# SAI_VERSION      release to install, such as 0.2.0, instead of the latest one
+# SAI_VERSION      release to install, such as 1.0.0, instead of the latest one
 # SAI_INSTALL_DIR  folder for the program, ~/.local/bin by default
 set -eu
 
@@ -16,7 +16,10 @@ fail() {
 }
 
 target() {
-	case "$(uname -s)-$(uname -m)" in
+	system=$(uname -s)-$(uname -m)
+	# Under Rosetta, a shell sees an Intel processor.
+	if [ "$system" = Darwin-x86_64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then system=Darwin-arm64; fi
+	case "$system" in
 	Linux-x86_64) echo x86_64-unknown-linux-gnu ;;
 	Linux-aarch64 | Linux-arm64) echo aarch64-unknown-linux-gnu ;;
 	Darwin-arm64) echo aarch64-apple-darwin ;;
@@ -26,7 +29,7 @@ target() {
 
 # The page of the latest release redirects to its tag.
 latest() {
-	page=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$RELEASES/latest" 2>/dev/null) || page=
+	page=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$RELEASES/latest") || fail "Cannot reach $RELEASES."
 	case "$page" in
 	*/tag/v*) echo "${page##*/tag/v}" ;;
 	esac
@@ -47,12 +50,14 @@ main() {
 	version=${version#v}
 	[ -n "$version" ] || fail "No release was found. Build it instead: $SOURCE"
 	if [ "$version" = "${SAI_CURRENT:-}" ]; then
-		echo "sai $version is the latest version."
+		echo "sai $version is already installed."
 		return
 	fi
 
 	folder=$(mktemp -d)
 	trap 'rm -rf "$folder"' EXIT
+	# Some shells skip the line above when a signal ends them.
+	trap 'exit 130' HUP INT TERM
 	archive="sai-$target.tar.gz"
 	echo "Downloading sai $version."
 	fetch "$archive"
