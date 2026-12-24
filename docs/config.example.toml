@@ -36,7 +36,7 @@ images = true
 effort = ["off", "high"]
 extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_thinking = true }, temperature = 0.6, top_p = 0.95 }
 
-# gpt-oss on vLLM. Without a placeholder in extra_body, the level is sent as reasoning_effort.
+# gpt-oss on vLLM. The level is sent as reasoning_effort, unless extra_body has this field or a placeholder.
 [[providers.local.models]]
 id = "openai/gpt-oss-120b"
 # Shown instead of the ID.

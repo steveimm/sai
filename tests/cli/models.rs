@@ -92,12 +92,15 @@ fn a_response_that_breaks_off_is_requested_again() {
             let half = json!({ "choices": [{ "delta": { "content": "Half of" }, "finish_reason": "" }], "usage": { "prompt_tokens": 9, "completion_tokens": 2 } });
             Reply::Raw("text/event-stream", format!("data: {half}\n\n"))
         }
+        1 => Reply::Cut("application/json", "{\"choices\": [".into()),
+        // Without an announced length, the end looks like that of a complete body.
+        2 => Reply::Raw("application/json", "{\"choices\": [{\"message\": {\"content\": \"Al".into()),
         // The last line comes without a line end.
         _ => Reply::Raw("text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"All\"},\"finish_reason\":\"stop\"}]}".into()),
     });
     assert_eq!(sandbox.answer(&["-p", "Hello"]), "All");
-    assert_eq!(sandbox.requests().len(), 2);
-    assert_eq!(sandbox.usage(), [(9, 2), (0, 0)]);
+    assert_eq!(sandbox.requests().len(), 4);
+    assert_eq!(sandbox.usage(), [(9, 2), (0, 0), (0, 0), (0, 0)]);
 }
 
 #[test]
@@ -106,15 +109,68 @@ fn answers_and_errors_can_come_without_a_stream() {
         let reply = match number {
             0 => json!({ "choices": [{ "message": { "content": "Hello." }, "finish_reason": "stop" }] }),
             1 => json!({ "choices": [{ "message": { "content": null, "refusal": "I cannot." }, "finish_reason": "stop" }] }),
-            _ => json!({ "error": { "message": "No such model", "code": 404 } }),
+            2 => json!({ "error": { "message": "No such model", "code": 404 } }),
+            _ => json!({ "message": "No such path" }),
         };
         Reply::Raw("application/json", reply.to_string())
     });
     assert_eq!(sandbox.answer(&["-p", "Hello"]), "Hello.");
     assert_eq!(sandbox.answer(&["-p", "Hello"]), "I cannot.");
-    let output = sandbox.sai(&["-p", "Hello"]);
-    assert!(String::from_utf8_lossy(&output.stderr).contains("No such model"));
-    assert_eq!(sandbox.requests().len(), 3);
+    let error = || String::from_utf8(sandbox.sai(&["-p", "Hello"]).stderr).unwrap();
+    assert!(error().contains("No such model"));
+    assert_eq!(error(), "sai: HTTP 200: No such path\n");
+    assert_eq!(sandbox.requests().len(), 4);
+}
+
+#[test]
+fn a_setting_that_cannot_be_sent_is_named() {
+    let sandbox = Sandbox::new("unsendable", |_, _| text("Hello."));
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    let error = |setting: &str| {
+        sandbox.write("home/config.toml", &config.replace("models =", &format!("{setting}\nmodels =")));
+        let output = sandbox.sai(&["-p", "Hello"]);
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let problem = "has a line break or another character that cannot be sent.";
+    assert_eq!(error("api_key = \"secret\\r\""), format!("sai: Cannot send a request to mock. The API key {problem}\n"));
+    for (name, value) in [("X Title", "sai"), ("X-Title", "한국")] {
+        let message = format!("sai: Cannot send a request to mock. The header `{name}` {problem}\n");
+        assert_eq!(error(&format!("headers = {{ \"{name}\" = \"{value}\" }}")), message);
+    }
+    assert!(sandbox.requests().is_empty());
+}
+
+#[test]
+fn what_comes_with_a_call_goes_back_to_the_same_model() {
+    let extra = json!({ "google": { "thought_signature": "SIG==" } });
+    let sent = extra.clone();
+    let sandbox = Sandbox::new("extra", move |number, _| {
+        let call = json!({ "index": 0, "id": "a", "function": { "name": "bash", "arguments": "{\"command\": " } });
+        let rest = json!({ "index": 0, "function": { "arguments": "\"true\"}" }, "extra_content": sent });
+        match number {
+            0 => Reply::Stream(vec![json!({ "tool_calls": [call] }), json!({ "tool_calls": [rest] })], "tool_calls"),
+            _ => text("Done."),
+        }
+    });
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    sandbox.write("home/config.toml", &config.replace("{ id = \"m\" }", "{ id = \"m\" }, { id = \"n\" }"));
+    sandbox.answer(&["-p", "Go"]);
+    sandbox.answer(&["-c", "-p", "Go on"]);
+    sandbox.answer(&["-m", "n", "-c", "-p", "Go on"]);
+
+    let requests = sandbox.requests();
+    let returned = |number: usize| &messages(&requests[number])[2]["tool_calls"][0]["extra_content"];
+    assert_eq!([returned(1), returned(2), returned(3)], [&extra, &extra, &Value::Null]);
+}
+
+#[test]
+fn the_extra_body_replaces_what_sai_sends() {
+    let sandbox = Sandbox::new("extra-body", |_, _| text("Hello."));
+    sandbox.configure("effort = [\"low\", \"high\"], extra_body = { reasoning_effort = \"medium\", stream_options = {} }");
+    sandbox.answer(&["-p", "Hello"]);
+    let request = &sandbox.requests()[0];
+    assert_eq!([&request["reasoning_effort"], &request["stream_options"]], [&json!("medium"), &json!({})]);
 }
 
 #[test]

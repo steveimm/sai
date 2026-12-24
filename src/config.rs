@@ -4,12 +4,13 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::http::has_scheme;
 use crate::llm::message::Usage;
-use crate::text::{env_var, expand_env, home, resolve};
+use crate::text::{display_path, env_var, expand_env, home, resolve};
 
 pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -328,6 +329,8 @@ impl Config {
                 }
             } else if !has_scheme(&provider.base_url) {
                 bail!("The base_url of {name} must start with http:// or https://.");
+            } else if let Err(error) = Url::parse(&provider.base_url) {
+                bail!("The base_url of {name} is not an address: {error}.");
             }
             for model in &provider.models {
                 let bad = match &model.effort {
@@ -450,7 +453,7 @@ impl State {
 
     /// Saves one change on top of what other running sai processes saved. Their choices do not apply to this process.
     pub fn update(change: impl FnOnce(&mut Self)) -> Result<()> {
-        create_private_dir(&sai_dir())?;
+        create_private_dir(&sai_dir()).with_context(|| format!("Cannot create {}", display_path(&sai_dir())))?;
         Self::update_file(&Self::path(), change)
     }
 
@@ -458,7 +461,8 @@ impl State {
     fn update_file(path: &Path, change: impl FnOnce(&mut Self)) -> Result<()> {
         let mut state = serde_json::from_slice(&Self::read(path)?).unwrap_or_else(|_| Self::cautious());
         change(&mut state);
-        Ok(replace_file(path, serde_json::to_string_pretty(&state)?)?)
+        let text = serde_json::to_string_pretty(&state)?;
+        replace_file(path, text).with_context(|| format!("Cannot write {}", display_path(path)))
     }
 }
 
@@ -475,9 +479,13 @@ mod tests {
     }
 
     #[test]
-    fn a_server_address_needs_its_scheme() {
-        let config: Config = toml::from_str("[providers.local]\nbase_url = \"localhost:8000/v1\"").unwrap();
-        assert_eq!(config.validate().unwrap_err().to_string(), "The base_url of local must start with http:// or https://.");
+    fn a_server_address_is_checked() {
+        let error = |address: &str| {
+            let config: Config = toml::from_str(&format!("[providers.local]\nbase_url = \"{address}\"")).unwrap();
+            config.validate().unwrap_err().to_string()
+        };
+        assert_eq!(error("localhost:8000/v1"), "The base_url of local must start with http:// or https://.");
+        assert_eq!(error("http://localhost:80800/v1"), "The base_url of local is not an address: invalid port number.");
     }
 
     #[test]

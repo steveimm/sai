@@ -17,7 +17,7 @@ This file holds the rules and the reasons behind the structure. Read it before y
 
 ```text
 src/main.rs            command line, chooses between interface, print mode and update
-src/start.rs           what both modes need to start: shared state, session, model
+src/start.rs           what both modes need to start: shared state, session, model, a watch for panics
 src/print.rs           sai -p
 src/update.rs          sai update, runs the embedded install.sh
 
@@ -85,6 +85,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - `Agent::drive` is the only place where runs of the main agent start. Everything else changes the queue and wakes it.
 - The side chat is an agent too, with a session of its own. It reads the conversation of the main agent and never changes it.
 - `Shared` holds what all agents have in common. It never holds the state of one agent.
+- A panic in any thread ends sai, see `start::watch_panics`. tokio only ends the task, and everything that waits for it would wait forever.
 - The interface builds each transcript from session entries, live or loaded, with the same code.
   Text that streams in is shown in live cells, which the finished entry replaces.
 
@@ -93,6 +94,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 ### Model requests
 
 - Past reasoning goes back in the field it arrived in, byte for byte. See `Reasoning` and `to_wire`.
+  So does the `extra_content` of a tool call, without which Gemini rejects the next request.
 - Never change or reorder earlier messages. Changing facts, such as finished tasks or a new folder, are new messages.
 - The system prompt changes only with the folder or the model, and with `/reload`. It has the date and no time.
 - The list of tools stands in front of the conversation, so each change of it makes the server process everything again.
@@ -151,6 +153,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Every command runs in its own session, so it cannot use sai's terminal. Its children end with it, unless it was moved to the background.
 - Time limits and interruption also apply while children still write after the shell has ended. They get at most two seconds.
 - Nothing started by sai survives it, except clipboard tools, and Claude Code for the second that it needs to end.
+  A program that starts a session of its own, such as a daemon, is out of reach and goes on. See `Group`.
+  So does one that sai may not stop, because it runs as another user, such as with sudo. The error of the command says so, see `End`.
 
 ### Sessions
 
@@ -161,7 +165,13 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Messages, compactions, recaps, timings and loaded tools belong to a branch.
   All other entries are facts, such as the model or the folder, and count on every branch.
 - What is said first after a `Branch` comes after messages that tell the model what has changed, see `Agent::changes`. So going back and forth in `/tree` adds none.
-  Results of background tasks that arrived in another branch are repeated only for a branch that knows the task.
+  Results of background tasks that arrived in another branch are repeated only for a branch that knows the task and does not have them.
+  A branch with calls or commands also hears which background tasks still run, or that none does, also when it knows that already.
+  `Agent::push` adds these messages. Code that uses `Session::push` stores no message while `Session::moved` is set.
+- A `Model` entry is what the user wants. A model that takes the place of a missing one is not stored,
+  so the next start looks for the wanted one again, see `Choice::entry`.
+  Stored names are full names and are found only with `Shared::model_named`, because an ID of another provider can look the same.
+- Entries, requests and updates have the working directory as text, so sai refuses one that is not valid UTF-8, see `start::check_folder`.
 - A request stores what it cost, because prices can change later. The total of a session has its subagents and side chats, see `session::usages`.
 - `Rewind` is how 1.0.0 went back. It is still read and never written.
 - For now, a new version does not have to read the files of an old one, because the owner deletes `~/.sai`. Do not write code that converts or removes old files.
@@ -170,6 +180,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 ### Interface
 
 - Full screen only. All drawing goes through `Terminal::draw`, which makes one synchronized frame.
+- Terminals disagree about the width of symbols with several characters, such as emoji and letters with vowel signs.
+  So a row with one is cleared and printed as a whole when it changes, see `take_uncertain_rows`.
 - Finished calls fold into one line once something else follows them, see `Transcript::fold`. Changes of files and rejected calls stay in view.
 - What the user opened or closed stays like that until ctrl+o. A block that takes the place of another one keeps its state,
   see `Transcript::replace_live`.
@@ -191,6 +203,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Icons: `○` waiting, `●` running or on, `✓` success, `✗` error, `■` stopped or warning. Use `cell::Icon`.
 - In the transcript, the `●` of a running tool call and the `•` of a thought that is arriving blink: they are left out every other half second.
   All use one clock, see `Transcript::set_blink`. Icons in lists and `○` do not blink. The blink attribute of terminals is not used, because many ignore it.
+  A command that was moved to the background keeps a still `●`, because its end gets a line of its own.
 - `›` marks the cursor of a list and the input. In shell mode, the `!` that starts the draft is drawn in its place, see `Composer::start`.
   `│` and `╰` frame the output of a tool.
 - Dialogs have a rounded frame, an accent title, dim dividers and a hint line. `esc` closes them or goes back.

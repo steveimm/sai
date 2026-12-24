@@ -298,7 +298,7 @@ impl Setup {
         let is_low = area.height < frame_rows(2) + 2;
         let height = area.height.saturating_sub(frame_rows(if is_low { 1 } else { 2 }));
         let ([fields, note], cursor) = self.form.lines(width, height.into());
-        let options = self.form.is_on_options().then_some([("←/→", "select"), ("space", "on or off")]);
+        let options = self.form.is_on_options().then_some([("←/→", "select"), ("space", "switch")]);
         let is_choosing = self.form.focus() == ID && self.form.text(ID).is_empty();
         let keys =
             options.into_iter().flatten().chain([("tab", "next"), ("enter", if is_choosing { "choose" } else { "add" }), ("esc", "close")]);
