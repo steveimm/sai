@@ -1,5 +1,34 @@
 # Changelog
 
+## [1.2.2](https://github.com/steveimm/sai/compare/v1.2.1...v1.2.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* answer an MCP call with half of an emoji at once ([#79](https://github.com/steveimm/sai/issues/79)) ([239b553](https://github.com/steveimm/sai/commit/239b553306a62d646c151a54f8d1aac5a5b5574f))
+* answer side questions when only max_tokens is too large ([6a3033b](https://github.com/steveimm/sai/commit/6a3033bd17ab25a8fa3b75bbf3679d496951dffc))
+* count the cost of a call when the request after it is stopped ([2dc50eb](https://github.com/steveimm/sai/commit/2dc50ebff582a14dc26ff0385006371f11460f0c))
+* do not take an answer that the server broke off as complete ([#82](https://github.com/steveimm/sai/issues/82)) ([cde78b0](https://github.com/steveimm/sai/commit/cde78b076614e62a39d5fd20f520eb6a7fdbefbb))
+* find a skill whose folder has a Korean or accented name ([#80](https://github.com/steveimm/sai/issues/80)) ([8d4948b](https://github.com/steveimm/sai/commit/8d4948bd609ab603139ad95dcfd8e2a160d41a4e))
+* go on after a step with an image that is too long for the window ([6a3033b](https://github.com/steveimm/sai/commit/6a3033bd17ab25a8fa3b75bbf3679d496951dffc))
+* go on when a server refuses an image inside the stream ([cde78b0](https://github.com/steveimm/sai/commit/cde78b076614e62a39d5fd20f520eb6a7fdbefbb))
+* keep a long first prompt that fits with a shorter answer ([cde78b0](https://github.com/steveimm/sai/commit/cde78b076614e62a39d5fd20f520eb6a7fdbefbb))
+* keep all entries of a session when the disk was full ([#81](https://github.com/steveimm/sai/issues/81)) ([5542c61](https://github.com/steveimm/sai/commit/5542c6118f928d285157bf24da5c5ff533051a57))
+* keep code free of markup in web_fetch ([#83](https://github.com/steveimm/sai/issues/83)) ([541a155](https://github.com/steveimm/sai/commit/541a1554184a33184374783b1c6ce13f5ada3404))
+* keep the next line when a color code in the output was cut ([f8bc4e6](https://github.com/steveimm/sai/commit/f8bc4e64f32188d614b4911442a1238453fc5b1a))
+* list the background processes that have finished last ([f8bc4e6](https://github.com/steveimm/sai/commit/f8bc4e64f32188d614b4911442a1238453fc5b1a))
+* never make a call that Claude Code has refused ([#85](https://github.com/steveimm/sai/issues/85)) ([2dc50eb](https://github.com/steveimm/sai/commit/2dc50ebff582a14dc26ff0385006371f11460f0c))
+* open a session with half an entry while the disk is full ([5542c61](https://github.com/steveimm/sai/commit/5542c6118f928d285157bf24da5c5ff533051a57))
+* run commands also after hundreds of background tasks ([#78](https://github.com/steveimm/sai/issues/78)) ([f8bc4e6](https://github.com/steveimm/sai/commit/f8bc4e64f32188d614b4911442a1238453fc5b1a))
+* say only how many subagents follow in the list ([#77](https://github.com/steveimm/sai/issues/77)) ([af0dc03](https://github.com/steveimm/sai/commit/af0dc0336e07ea082709033220af826ec41d9ce8))
+* say when grep stops at binary data in a text file ([#84](https://github.com/steveimm/sai/issues/84)) ([5a7216f](https://github.com/steveimm/sai/commit/5a7216fc696a22d431925abd733035f53c4c6784))
+* say when the tasks of a session that was left are still ending ([5542c61](https://github.com/steveimm/sai/commit/5542c6118f928d285157bf24da5c5ff533051a57))
+* select whole words with accents, in Thai and in Hindi ([d971141](https://github.com/steveimm/sai/commit/d971141f570fda43208376b49f39a662ffa4e511))
+* show all of a command in the question about it ([#86](https://github.com/steveimm/sai/issues/86)) ([d971141](https://github.com/steveimm/sai/commit/d971141f570fda43208376b49f39a662ffa4e511))
+* show text with half-width Japanese letters in full ([d971141](https://github.com/steveimm/sai/commit/d971141f570fda43208376b49f39a662ffa4e511))
+* tell the model the right path of AGENTS.md in any script ([8d4948b](https://github.com/steveimm/sai/commit/8d4948bd609ab603139ad95dcfd8e2a160d41a4e))
+* use the window that a server names for every kind of request ([#75](https://github.com/steveimm/sai/issues/75)) ([6a3033b](https://github.com/steveimm/sai/commit/6a3033bd17ab25a8fa3b75bbf3679d496951dffc))
+
 ## [1.2.1](https://github.com/steveimm/sai/compare/v1.2.0...v1.2.1) (2026-12-24)
 
 
