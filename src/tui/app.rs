@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::prompt;
 use crate::agent::subagent::{self, Status, Subagent};
-use crate::agent::{Agent, Delivery, Event, Outcome, Shared, Waiting};
+use crate::agent::{Agent, Delivery, Event, Outcome, Retry, Shared, Waiting};
 use crate::config::{Config, Mode};
 use crate::llm::claude::{self, Limit};
 use crate::llm::message::Part;
@@ -85,7 +85,7 @@ struct Run {
     generated: u64,
     /// What it does while it does not work on a message.
     activity: Option<&'static str>,
-    retry: Option<(u32, Instant, String)>,
+    retry: Option<Retry>,
 }
 
 impl View {
@@ -96,14 +96,22 @@ impl View {
     /// What the agent is doing, or nothing.
     pub fn activity(&self) -> Option<String> {
         let run = self.run.as_ref()?;
-        let retry = run.retry.as_ref().filter(|(_, until, _)| *until > Instant::now());
-        if let Some((attempt, until, error)) = retry {
-            let left = until.saturating_duration_since(Instant::now()).as_secs();
-            return Some(format!("Retry {attempt} in {left}s · {}", single_line(error)));
-        }
         let of_message = if self.transcript.is_thinking() { "Thinking" } else { "Working" };
-        Some(run.activity.unwrap_or(of_message).into())
+        Some(retry_label(&run.retry).unwrap_or_else(|| run.activity.unwrap_or(of_message).into()))
     }
+
+    /// How long the run takes so far, and how many tokens the agent has written in it.
+    pub fn progress(&self) -> Option<(Duration, u64)> {
+        let run = self.run.as_ref()?;
+        Some((run.started.elapsed(), self.agent.generated.load(Ordering::Relaxed).saturating_sub(run.generated)))
+    }
+}
+
+/// Says why sai waits before it sends a request again. None once it has sent it.
+fn retry_label(retry: &Option<Retry>) -> Option<String> {
+    let (attempt, until, error) = retry.as_ref().filter(|(_, until, _)| *until > Instant::now())?;
+    let left = until.saturating_duration_since(Instant::now()).as_secs();
+    Some(format!("Retry {attempt} in {left}s · {}", single_line(error)))
 }
 
 /// Where keys go while no dialog is open.
@@ -669,7 +677,8 @@ impl App {
     /// How long nothing on screen changes by itself.
     fn idle_time(&self) -> Duration {
         let is_connecting = self.is_connecting() || self.is_side_connecting();
-        let running = self.views.values().any(|view| view.run.is_some()) || !self.shells.is_empty() || is_connecting;
+        let has_run = self.views.values().any(|view| view.run.is_some());
+        let running = has_run || !self.shells.is_empty() || is_connecting || self.agent.current_recap().is_some();
         if running || self.dragging.is_some() || self.composer.scanning() || self.panel.is_scanning() || self.pasting.is_some() {
             ANIMATION
         } else if self.notice.is_some() || self.pressed.is_some() || self.is_dialog_live() {
@@ -756,7 +765,11 @@ impl App {
                 }
             }
             Event::Entry(index, entry) => {
-                view.transcript.add(index, &entry);
+                // The user can have gone to another branch while a recap was made.
+                let is_elsewhere = matches!(entry, Entry::Recap { .. }) && !view.agent.session().is_visible(index);
+                if !is_elsewhere {
+                    view.transcript.add(index, &entry);
+                }
                 self.refresh_pins();
             }
             Event::Text(text) => view.transcript.text(&text),
@@ -785,6 +798,9 @@ impl App {
                 self.alert("Approval needed");
             }
             Event::Warning(text) => view.transcript.push(Cell::Problem { text, severe: false }),
+            // While the agent works, its end is what the user waits for.
+            Event::RecapEnded { outcome } if !self.agent.is_running() => self.alert_end(&outcome),
+            Event::RecapEnded { .. } => {}
             // Comes after a subagent has ended too.
             Event::Changed if is_main => self.restore_unread(|child| !child.progress().status.is_open()),
             Event::Changed | Event::Idle => {}
@@ -796,6 +812,10 @@ impl App {
         if self.agent.queue().hold {
             self.restore_queue();
         }
+        self.alert_end(outcome);
+    }
+
+    fn alert_end(&mut self, outcome: &Outcome) {
         match outcome {
             Outcome::Done | Outcome::Cut if !self.agent.subagents.has_active() => self.alert("Finished"),
             Outcome::Failed(_) => self.alert("Failed"),
@@ -1057,7 +1077,7 @@ impl App {
         } else if let Some(shell) = self.shells.last() {
             shell.cancel.cancel();
         } else {
-            return false;
+            return self.agent.stop_recap();
         }
         true
     }
@@ -1484,8 +1504,8 @@ impl App {
         self.draw_agents(frame, inset(agents), &listed);
 
         let queue = self.queue_lines();
-        let status = self.status_line(text.width.into());
-        let status_rows = if status.is_some() { 3 } else { 1 };
+        let status = self.status_lines(text.width.into());
+        let status_rows = if status.is_empty() { 1 } else { status.len() + 2 };
 
         let most = height.saturating_sub(4);
         (self.input_area, self.popup_area) = Default::default();
@@ -1519,11 +1539,10 @@ impl App {
         for (y, line) in (queue_area.y..queue_area.bottom()).zip(queue) {
             frame.buffer_mut().set_line(text.x, y, &truncate(&line, text.width.into()), text.width);
         }
+        // A blank row stays above and below them.
         let status_area = take(status_rows);
-        if let Some(line) = status
-            && status_area.height == 3
-        {
-            frame.buffer_mut().set_line(text.x, status_area.y + 1, &truncate(&line, text.width.into()), text.width);
+        for (y, line) in (status_area.y + 1..status_area.bottom().saturating_sub(1)).zip(status) {
+            frame.buffer_mut().set_line(text.x, y, &truncate(&line, text.width.into()), text.width);
         }
 
         self.draw_transcripts(frame, rest);
@@ -1552,43 +1571,61 @@ impl App {
         }
     }
 
-    fn status_line(&mut self, width: usize) -> Option<Line<'static>> {
+    /// What the agent on screen is doing, and below it the recap that is being made. The key is where it acts.
+    fn status_lines(&mut self, width: usize) -> Vec<Line<'static>> {
         let scrolled = !self.current().is_following();
         let is_main = self.is_main();
+        let recap = self.agent.current_recap().filter(|_| is_main);
         let view = &self.views[&self.viewing];
         let is_asked = !self.questions.is_empty();
         let is_connecting = is_main && self.is_connecting();
         let escape = match () {
             _ if is_connecting => Some("cancel"),
-            _ if is_main && (view.run.is_some() || !self.shells.is_empty()) => Some("interrupt"),
+            _ if is_main && (view.run.is_some() || !self.shells.is_empty() || recap.is_some()) => Some("interrupt"),
             _ if scrolled => Some("back to the end"),
             _ => (!is_main).then_some("back to Main"),
         };
         let has_keys = !self.is_covered() && self.focus == Focus::Input && !self.composer.completing();
         let is_shell = self.composer.is_shell();
-        let escape = escape.filter(|_| has_keys).map(|action| hint("esc", if is_shell { "leave shell mode" } else { action }).to_vec());
+        let mut escape = escape.filter(|_| has_keys).map(|action| hint("esc", if is_shell { "leave shell mode" } else { action }).to_vec());
 
         let label = match view.activity() {
-            _ if is_asked => "Waiting for approval".into(),
-            Some(activity) => activity,
-            None if is_connecting => "Connecting".into(),
-            None if self.shown_child().is_some_and(|child| child.progress().status == Status::Queued) => "Queuing".into(),
-            None => return escape.map(Line::from),
+            _ if is_asked => Some("Waiting for approval".into()),
+            Some(activity) => Some(activity),
+            None if is_connecting => Some("Connecting".into()),
+            None if self.shown_child().is_some_and(|child| child.progress().status == Status::Queued) => Some("Queuing".into()),
+            None => None,
         };
-        Some(self.progress_line(view, label, escape, width))
+        let mut lines = Vec::new();
+        match label {
+            Some(label) => lines.push(self.progress_line(label, view.progress(), escape.take(), width)),
+            None if recap.is_some() && self.shells.is_empty() => {}
+            None => lines.extend(escape.take().map(Line::from)),
+        }
+        if let Some(recap) = recap {
+            let retry = retry_label(&recap.retry).map(|retry| format!(" · {retry}")).unwrap_or_default();
+            let progress = (recap.started.elapsed(), 0);
+            lines.push(self.progress_line(format!("Making a recap{retry}"), Some(progress), escape, width));
+        }
+        lines
     }
 
-    /// What an agent is doing, for how long, how many tokens it has written and the key that acts on it.
-    pub fn progress_line(&self, view: &View, label: String, key: Option<Vec<Span<'static>>>, width: usize) -> Line<'static> {
+    /// What is being done, for how long, how many tokens the model has written for it and the key that acts on it.
+    pub fn progress_line(
+        &self,
+        label: String,
+        progress: Option<(Duration, u64)>,
+        key: Option<Vec<Span<'static>>>,
+        width: usize,
+    ) -> Line<'static> {
         let label = Line::styled(label, bold());
         let taken = |facts: &[Vec<Span>]| 2 + facts.iter().flatten().map(Span::width).sum::<usize>() + 3 * facts.len();
         let mut facts: Vec<Vec<Span>> = Vec::new();
-        facts.extend(view.run.as_ref().map(|run| vec![Span::styled(format_duration(run.started.elapsed()), dim())]));
+        facts.extend(progress.map(|(elapsed, _)| vec![Span::styled(format_duration(elapsed), dim())]));
         facts.extend(key);
 
         // The number of tokens is shown when there is room, and a long label is cut, so that the key stays in view.
-        if let Some(run) = &view.run {
-            let tokens = view.agent.generated.load(Ordering::Relaxed).saturating_sub(run.generated);
+        if let Some((_, tokens)) = progress {
             let count = vec![Span::styled(count_tokens(tokens), dim())];
             if tokens > 0 && row::line_width(&label) + taken(&facts) + 3 + count[0].width() <= width {
                 facts.insert(1, count);

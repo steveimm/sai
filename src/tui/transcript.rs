@@ -269,7 +269,8 @@ impl Transcript {
                 ];
                 self.push(Cell::Event { icon: Icon::Done, title: title.into(), details: summary.clone() });
             }
-            Entry::Recap { text } => self.push(Cell::Note(format!("Recap: {}", single_line(text)))),
+            // Below a response that is arriving, because it could be off the screen above a long one.
+            Entry::Recap { text, .. } => self.push(Cell::Note(format!("Recap: {}", single_line(text)))),
             Entry::Timing { duration_ms, finished, interrupted } => {
                 let word = if *interrupted { "Interrupted after" } else { "Worked for" };
                 let duration = format_duration(Duration::from_millis(*duration_ms));
@@ -1651,6 +1652,28 @@ mod tests {
         let shown = draw(&mut transcript, 20);
         assert_eq!(shown, draw(&mut loaded, 20));
         assert_eq!(shown[2..10], ["• Done.", "", "✓ ! make", "│ built", "╰ Took 0.0s", "", "■ ! make", "╰ Took 0.0s · stopped"]);
+    }
+
+    #[test]
+    fn a_recap_stays_below_the_response_and_the_call_that_it_arrives_in() {
+        let mut transcript = Transcript::default();
+        transcript.text("I will");
+        transcript.add(1, &Entry::Recap { text: "You wanted\na build.".into(), after: 1 });
+        transcript.text(" build it.");
+        transcript.draft(0, "bash", r#"{"command":"ma"#);
+        let shown = draw(&mut transcript, 20);
+        assert_eq!(shown[..5], ["• I will build it.", "", "○ bash ma", "", "  Recap: You wanted a build."]);
+
+        let (id, name, arguments) = ("a".into(), "bash".into(), r#"{"command":"make"}"#.into());
+        let call = ToolCall { id, name, arguments, extra_content: None, refusal: None };
+        let response = Assistant { text: "I will build it.".into(), tool_calls: vec![call], ..Assistant::default() };
+        transcript.add(2, &Entry::Message { message: Message::Assistant(response) });
+        transcript.start_tool("a");
+        assert_eq!(draw(&mut transcript, 20)[2], "● bash make");
+        transcript.add(3, &Entry::Message { message: Message::Tool(finished("a", "bash", ToolStatus::Completed)) });
+        transcript.text("Built.");
+        let shown = draw(&mut transcript, 20);
+        assert_eq!(shown[1..7], ["", "  Ran 1 command", "", "  Recap: You wanted a build.", "", "• Built."]);
     }
 
     #[test]

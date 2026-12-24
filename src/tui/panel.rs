@@ -338,7 +338,7 @@ impl App {
         let text = inset(body);
         let activity = view.activity().or_else(|| self.is_side_connecting().then(|| "Connecting".into()));
         let is_busy = activity.is_some();
-        let status = activity.map(|activity| self.progress_line(view, activity, None, text.width.into()));
+        let status = activity.map(|activity| self.progress_line(activity, view.progress(), None, text.width.into()));
         // Between sending and the start of the run, a question would only flash up.
         let mut waiting = if is_busy { waiting_lines(&side.agent.queue().messages, |_| "next") } else { Vec::new() };
         if !waiting.is_empty() {

@@ -1,30 +1,86 @@
+use std::sync::Arc;
+use std::time::Instant;
+
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{Agent, Event};
-use crate::llm::message::{from_sai, push_user};
-use crate::llm::{Failure, Request};
+use crate::agent::side::open_calls;
+use crate::agent::{Agent, Event, Retry};
+use crate::llm::message::{from_sai, push_user, to_wire};
+use crate::llm::{Delta, Failure, Request};
 use crate::session::Entry;
 use crate::text::tokens;
 use crate::tools;
 
 const PROMPT: &str = include_str!("prompts/recap.md");
 
+/// A recap that is being made.
+#[derive(Clone)]
+pub struct Recap {
+    pub started: Instant,
+    pub retry: Option<Retry>,
+    cancel: CancellationToken,
+}
+
 impl Agent {
+    /// Makes a recap next to the run of the agent, and neither waits for the other. False when one is already being made.
+    /// Once `settled` is cancelled, it is certain which model the session uses.
+    pub fn start_recap(self: &Arc<Self>, settled: CancellationToken) -> bool {
+        let cancel = CancellationToken::new();
+        let mut current = self.recap.lock().unwrap();
+        if current.is_some() {
+            return false;
+        }
+        *current = Some(Recap { started: Instant::now(), retry: None, cancel: cancel.clone() });
+        drop(current);
+
+        let agent = self.clone();
+        self.by_user.lock().unwrap().spawn(async move {
+            cancel.run_until_cancelled(settled.cancelled()).await;
+            let result = agent.recap(&cancel).await;
+            let outcome = agent.summary_outcome(result, &cancel);
+            // When it was stopped, another one can be there already.
+            agent.recap.lock().unwrap().take_if(|_| !cancel.is_cancelled());
+            agent.emit(Event::RecapEnded { outcome });
+        });
+        true
+    }
+
+    /// The recap that is being made and was not stopped.
+    pub fn current_recap(&self) -> Option<Recap> {
+        self.recap.lock().unwrap().clone()
+    }
+
+    /// Stops the recap. False when none is being made.
+    pub fn stop_recap(&self) -> bool {
+        let mut current = self.recap.lock().unwrap();
+        current.take().is_some_and(|recap| {
+            recap.cancel.cancel();
+            true
+        })
+    }
+
     /// Shows a short summary of the conversation to the user. The conversation itself stays as it is.
-    pub async fn recap(&self, cancel: &CancellationToken) -> Result<(), String> {
+    async fn recap(&self, cancel: &CancellationToken) -> Result<(), String> {
         if self.session().context().is_empty() {
             return Err("There is nothing to summarize yet.".into());
         }
         let choice = self.find_choice(cancel).await?;
 
-        self.emit(Event::Activity(Some("Summarizing")));
         tools::ready(self, cancel).await;
         // The request repeats the last one, so the server can reuse its prompt cache.
-        let mut messages = self.conversation(&choice.model);
+        let (mut messages, after) = {
+            let (system, is_running) = (self.system(), self.is_running());
+            let session = self.session();
+            let context = session.context();
+            let open = open_calls(&context, is_running);
+            let conversation = context.iter().map(|(_, message)| message.as_ref()).chain(&open);
+            (to_wire(&system, conversation, &choice.model), session.end())
+        };
         let instruction = from_sai(PROMPT.trim_end());
         push_user(&mut messages, json!(instruction));
-        let (used, window) = self.context();
+        // During a run, results can have arrived since the last count.
+        let (used, window) = (self.update_context(), self.window());
         let config = self.shared.config();
         let request = Request {
             model: &choice.model,
@@ -39,14 +95,21 @@ impl Agent {
             cwd: self.cwd(),
             worker: None,
         };
-        let text = self.summarize(request, cancel).await.map_err(|failure| match failure {
+        let on = |delta: Delta| {
+            if let Delta::Retry { attempt, delay, error } = delta
+                && let Some(recap) = &mut *self.recap.lock().unwrap()
+            {
+                recap.retry = Some((attempt, Instant::now() + delay, error.into()));
+            }
+        };
+        let text = self.summarize(request, cancel, on).await.map_err(|failure| match failure {
             Failure::Overflow { message, .. } => {
                 self.remember_refusal();
                 format!("The conversation is too long for a recap. Use /compact first.\n{message}")
             }
             failure => format!("The recap failed. {}", failure.message()),
         })?;
-        self.push(Entry::Recap { text });
+        self.push(Entry::Recap { text, after });
         Ok(())
     }
 }
@@ -56,15 +119,17 @@ mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
 
     use serde_json::Value;
 
     use super::*;
+    use crate::agent::Outcome;
     use crate::agent::prompt::System;
-    use crate::agent::{Delivery, Summary};
     use crate::config::{Model, ModelConfig, Provider};
-    use crate::llm::message::{Message, Part};
+    use crate::llm::message::{Assistant, Message, Part, ToolCall, ToolResult, ToolStatus};
     use crate::session::Session;
 
     /// A server that gives these answers with their finish reasons, one for each request, and keeps the requests.
@@ -105,7 +170,7 @@ mod tests {
 
     fn recaps(agent: &Agent) -> Vec<String> {
         let session = Session::read(&agent.session().path).unwrap();
-        let text = |entry: &Entry| if let Entry::Recap { text } = entry { Some(text.clone()) } else { None };
+        let text = |entry: &Entry| if let Entry::Recap { text, .. } = entry { Some(text.clone()) } else { None };
         session.entries().iter().filter_map(text).collect()
     }
 
@@ -168,36 +233,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_recap_repeats_the_conversation_and_never_becomes_part_of_it() {
-        let (base_url, requests) =
-            serve(&[("Built.", "stop"), ("You wanted a build.\n", "stop"), ("You wan", "length"), ("Tested.", "stop")]);
+    async fn a_recap_during_a_call_changes_neither_the_run_nor_its_next_request() {
+        let (base_url, requests) = serve(&[("You wanted a build.\n", "stop"), ("You wan", "length")]);
         let (agent, folder) = agent("recap", base_url);
+        let cancel = CancellationToken::new();
+        let choice = agent.find_choice(&cancel).await.unwrap();
+        let call = |id: &str| ToolCall { id: id.into(), name: "bash".into(), arguments: "{}".into(), extra_content: None, refusal: None };
+        let result = |id: &str| Message::Tool(ToolResult::new(id, "bash", ToolStatus::Completed, vec![Part::text("built")]));
+        let response = Message::Assistant(Assistant { tool_calls: vec![call("a"), call("b")], ..Assistant::default() });
+        agent.begin();
+        agent.push_all([Message::User { content: vec![Part::text("Build it.")] }, response, result("a")]);
         let events = agent.shared.events.clone();
-        let ended = async || while !matches!(events.recv().await, (_, Event::RunEnded { .. })) {};
+        while events.try_recv().is_some() {}
 
-        // The message goes first, although the recap was asked for before it.
-        agent.request_summary(Summary::Recap);
-        agent.submit(vec![Part::text("Build it.")], Delivery::Steer);
-        agent.force_send();
-        let driver = tokio::spawn(agent.clone().drive());
-        ended().await;
-        ended().await;
-        agent.request_summary(Summary::Recap);
-        ended().await;
-        agent.submit(vec![Part::text("Test it.")], Delivery::Steer);
-        ended().await;
-        agent.close();
-        driver.await.unwrap();
-
-        let requests = requests.lock().unwrap();
-        let messages = |index: usize| requests[index]["messages"].as_array().unwrap().as_slice();
-        let answered = [messages(0), &[json!({ "role": "assistant", "content": "Built." })]].concat();
-        assert_eq!(messages(1), [answered.as_slice(), &[json!({ "role": "user", "content": from_sai(PROMPT.trim_end()) })]].concat());
-        assert_eq!(messages(3), [answered.as_slice(), &[json!({ "role": "user", "content": "Test it." })]].concat());
-        assert_eq!((&requests[1]["tools"], &requests[1]["tool_choice"]), (&requests[0]["tools"], &json!("none")));
-
+        let generated = agent.generated.load(Ordering::Relaxed);
+        assert_eq!(agent.recap(&cancel).await, Ok(()));
+        // The result that had arrived was counted for the room of the answer.
+        assert_eq!(agent.context().0, agent.update_context());
         // The one that was cut is not kept.
+        assert!(agent.recap(&cancel).await.is_err());
         assert_eq!(recaps(&agent), ["You wanted a build."]);
+        let is_entry = |(_, event): &(String, Event)| matches!(event, Event::Entry(_, Entry::Usage { .. } | Entry::Recap { .. }));
+        assert!(std::iter::from_fn(|| events.try_recv()).all(|event| is_entry(&event)));
+        assert_eq!(agent.generated.load(Ordering::Relaxed), generated);
+
+        agent.push_all([result("b")]);
+        let next = agent.conversation(&choice.model);
+        let requests = requests.lock().unwrap();
+        let asked = requests[0]["messages"].as_array().unwrap();
+        assert_eq!((&asked[..4], next.len()), (&next[..4], 5));
+        assert_eq!((&asked[4]["tool_call_id"], asked[4]["content"] == next[4]["content"]), (&json!("b"), false));
+        assert_eq!(asked[5..], [json!({ "role": "user", "content": from_sai(PROMPT.trim_end()) })]);
+        assert_eq!((&requests[0]["tools"], &requests[0]["tool_choice"]), (&json!(tools::definitions(&agent)), &json!("none")));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_recap_that_was_stopped_makes_room_for_another_one_and_ends_with_the_session() {
+        const BUSY: (&str, &str) = ("Overloaded", "error");
+        let (base_url, _) = serve(&[BUSY, BUSY]);
+        let (agent, folder) = agent("recap-stop", base_url);
+        agent.push(Entry::Message { message: Message::User { content: vec![Part::text("Build it.")] } });
+        let settled = CancellationToken::new();
+        settled.cancel();
+        // Until the first attempt has failed. Then it waits before the next one.
+        let has_failed = async || {
+            while agent.current_recap().unwrap().retry.is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+
+        assert!(agent.start_recap(settled.clone()) && !agent.start_recap(settled.clone()));
+        has_failed().await;
+        assert!(agent.stop_recap() && !agent.stop_recap());
+        assert!(agent.start_recap(settled));
+        let events = agent.shared.events.clone();
+        let outcome = loop {
+            if let (_, Event::RecapEnded { outcome }) = events.recv().await {
+                break outcome;
+            }
+        };
+        assert_eq!(outcome, Outcome::Interrupted);
+        // The end of the first one leaves the second one alone.
+        has_failed().await;
+
+        agent.close();
+        agent.clone().drive().await;
+        assert!(agent.current_recap().is_none());
+        assert_eq!(Arc::strong_count(&agent), 1);
+        assert!(recaps(&agent).is_empty());
+        // Both requests count.
+        assert_eq!(Session::read(&agent.session().path).unwrap().usages().len(), 2);
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

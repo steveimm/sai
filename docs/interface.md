@@ -53,7 +53,7 @@ There are no themes and no options for keys.
 | `/cd <folder>` | Continue the session in another folder. |
 | `/usage` | Show what fills the context window, the requests, tokens and cost of this session by model, and the limits of the Claude plan. |
 | `/compact [focus]` | Summarize the conversation to free context. |
-| `/recap` | Show a short summary of the session. |
+| `/recap` | Show a short summary of the session, also while the agent works. |
 | `/agents` | View subagents. **x** stops one, and **+** and **-** change how many run at once. |
 | `/bg` | View background tasks. **x** stops one. |
 | `/btw [question]` | Ask a side question in the panel on the right, also while the agent works. |
@@ -98,6 +98,7 @@ When the input is empty, **tab** makes follow-ups of all waiting messages, or st
 
 **esc** does not stop subagents and background tasks.
 Their results wait for your next message.
+A recap that is being made goes on too, until you press **esc** again.
 
 ## What the screen shows
 

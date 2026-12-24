@@ -6,7 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::ptr::null_mut;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -85,6 +85,18 @@ impl Terminal {
             terminal.show(written);
             !terminal.rows().iter().any(|row| row.contains(text))
         });
+    }
+
+    /// Waits until this text is no longer on the screen.
+    fn wait_until_gone(&mut self, text: &str) {
+        self.read_while(text, |terminal, written| {
+            terminal.show(written);
+            terminal.has(text)
+        });
+    }
+
+    fn has(&self, text: &str) -> bool {
+        self.rows().iter().any(|row| row.contains(text))
     }
 
     /// Waits until the line below the input box starts with this text.
@@ -317,6 +329,125 @@ fn tab_sends_a_follow_up_that_waits_until_the_agent_is_done() {
     let asked: Vec<String> = sandbox.requests().iter().map(|request| last(request).to_string()).collect();
     assert_eq!(asked, ["Go", "first", "last"]);
     assert!(!sandbox.path("work/wrong").exists());
+    terminal.close();
+}
+
+/// Answers a recap once it is allowed to, and says how many there were before it.
+fn recap(request: &Value, can_answer: &AtomicBool, count: &AtomicUsize) -> Option<Reply> {
+    if !last(request).contains("Write a recap") {
+        return None;
+    }
+    let number = count.fetch_add(1, Ordering::Relaxed);
+    while !can_answer.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Some(text(&format!("Recap number {number}.")))
+}
+
+#[test]
+fn a_recap_and_the_agent_do_not_wait_for_each_other() {
+    let (can_answer, count) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let (answers, counted) = (can_answer.clone(), count.clone());
+    let sandbox = Sandbox::new("recap", move |_, request| {
+        recap(request, &answers, &counted).unwrap_or_else(|| match last(request) {
+            "Go" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done; echo built" }))]),
+            "Again" => calls(&[("bash", json!({ "command": "sleep 300" }))]),
+            "Hello" => text("Welcome."),
+            _ => text("Finished."),
+        })
+    });
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("/recap\r");
+    terminal.wait_for("There is nothing to summarize yet.");
+    terminal.write("Go\r");
+    terminal.wait_for("Elapsed");
+    terminal.write("/recap\r");
+    terminal.wait_for("Making a recap");
+    let row = |terminal: &Terminal, text: &str| terminal.rows().into_iter().find(|row| row.contains(text)).unwrap();
+    assert!(row(&terminal, "Working").contains("esc interrupt") && !row(&terminal, "Making").contains("esc"));
+    terminal.write("/recap\r");
+    terminal.wait_for("A recap is already being made.");
+
+    // The call and the answer after it come while the server still works on the recap.
+    wait_until(&mut terminal.sai, || count.load(Ordering::Relaxed) == 1);
+    sandbox.write("work/go", "");
+    terminal.wait_for("Finished.");
+    terminal.wait_until_gone("Working");
+    assert!(row(&terminal, "Making").contains("esc interrupt"));
+    can_answer.store(true, Ordering::Relaxed);
+    terminal.wait_for("Recap: Recap number 0.");
+    terminal.wait_until_gone("Making a recap");
+
+    let requests = sandbox.requests();
+    let [_, asked, next] = &requests[..] else { panic!("{requests:#?}") };
+    let (asked, next) = (messages(asked), messages(next));
+    assert_eq!((&asked[..3], asked.len(), next.len()), (&next[..3], 5, 4));
+    assert!(asked[3]["content"].as_str().unwrap().contains("not here yet") && next[3]["content"].as_str().unwrap().contains("built"));
+    assert_eq!(asked[3]["tool_call_id"], next[3]["tool_call_id"]);
+
+    // The first esc is for the agent, and the second one for the recap.
+    can_answer.store(false, Ordering::Relaxed);
+    terminal.write("Again\r");
+    terminal.wait_for("Elapsed");
+    terminal.write("/recap\r");
+    terminal.wait_for("Making a recap");
+    wait_until(&mut terminal.sai, || count.load(Ordering::Relaxed) == 2);
+    terminal.write("\x1b");
+    terminal.wait_for("Interrupted after");
+    terminal.wait_until_gone("Working");
+    assert!(row(&terminal, "Making").contains("esc interrupt"));
+    terminal.write("\x1b");
+    terminal.wait_until_gone("Making a recap");
+
+    // Leaving ends the next one, which gets to no other session.
+    terminal.write("/recap\r");
+    terminal.wait_for("Making a recap");
+    wait_until(&mut terminal.sai, || count.load(Ordering::Relaxed) == 3);
+    terminal.write("/new\rHello\r");
+    terminal.wait_for("Welcome.");
+    can_answer.store(true, Ordering::Relaxed);
+    assert!(!terminal.has("Making a recap") && !terminal.has("Recap number"));
+    terminal.close();
+    let sessions = std::fs::read_dir(sandbox.path("home/sessions")).unwrap();
+    let texts = sessions.map(|folder| std::fs::read_to_string(folder.unwrap().path().join("session.jsonl")).unwrap());
+    let mut recaps: Vec<usize> = texts.map(|text| text.matches(r#""type":"recap""#).count()).collect();
+    recaps.sort();
+    assert_eq!(recaps, [0, 1]);
+    // Those that were stopped count too.
+    assert_eq!(sandbox.usage().len(), sandbox.requests().len());
+}
+
+#[test]
+fn a_recap_is_only_shown_in_the_branch_that_it_is_about() {
+    let (can_answer, count) = (Arc::new(AtomicBool::new(false)), AtomicUsize::new(0));
+    let answers = can_answer.clone();
+    let sandbox = Sandbox::new("recap-branch", move |_, request| {
+        recap(request, &answers, &count).unwrap_or_else(|| text(&format!("Answer to {}.", last(request))))
+    });
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    for prompt in ["one", "two"] {
+        terminal.write(&format!("{prompt}\r"));
+        terminal.wait_for(&format!("Answer to {prompt}."));
+    }
+    terminal.write("/recap\r");
+    terminal.wait_for("Making a recap");
+    // From the last answer to the prompt before it.
+    terminal.write("/tree\r");
+    terminal.wait_for("Continue from a message");
+    terminal.write("\x1b[A\r");
+    terminal.wait_until_gone("Answer to two.");
+    can_answer.store(true, Ordering::Relaxed);
+    terminal.wait_until_gone("Making a recap");
+    assert!(!terminal.has("Recap number"));
+    terminal.write("\x03three\r");
+    terminal.wait_for("Answer to three.");
+    assert!(!sandbox.requests().last().unwrap().to_string().contains("Recap number"));
+
+    terminal.write("/tree\r");
+    terminal.wait_for("Continue from a message");
+    terminal.write("Answer to two\r");
+    terminal.wait_for("Recap: Recap number 0.");
+    assert!(terminal.has("Answer to two.") && !terminal.has("Answer to three."));
     terminal.close();
 }
 
