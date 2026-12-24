@@ -350,6 +350,10 @@ impl Config {
         fitting.min_by_key(|provider| provider.models.is_empty())
     }
 
+    pub fn has_claude_code(&self) -> bool {
+        self.providers.values().any(|provider| provider.kind == Kind::ClaudeCode)
+    }
+
     pub fn models(&self) -> Vec<Model> {
         let listed = |(name, provider): (&String, &Provider)| -> Vec<Model> {
             provider.models.iter().map(|model| Model::new(name, provider, model.clone())).collect()

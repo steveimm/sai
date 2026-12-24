@@ -205,7 +205,7 @@ impl Request<'_> {
     }
 }
 
-/// Replaces `$thinking` and `$effort`. A key whose level has no value is left out.
+/// Replaces `$thinking` and `$effort`. A key or an item whose level has no value is left out.
 fn fill(value: &Value, level: &str, effort: Option<&Value>, placed: &mut bool) -> Option<Value> {
     match value {
         Value::String(text) if text == "$effort" => {
@@ -220,6 +220,7 @@ fn fill(value: &Value, level: &str, effort: Option<&Value>, placed: &mut bool) -
             let filled = map.iter().filter_map(|(key, value)| Some((key.clone(), fill(value, level, effort, placed)?)));
             Some(Value::Object(filled.collect()))
         }
+        Value::Array(items) => Some(items.iter().filter_map(|item| fill(item, level, effort, placed)).collect()),
         other => Some(other.clone()),
     }
 }

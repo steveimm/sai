@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Margin, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear};
@@ -29,7 +29,9 @@ const MIN_MORE: usize = 10;
 /// Keys typed for something else must not answer a question.
 const SETTLE: Duration = Duration::from_millis(500);
 /// Rows of a dialog above its first section: the border, the title and a divider.
-const TOP_ROWS: u16 = 3;
+pub const TOP_ROWS: u16 = 3;
+/// Columns of a dialog on each side of its text: the border and a space.
+pub const SIDE_COLUMNS: u16 = 2;
 /// Rows of a question besides the call: the frame, a divider and the two choices.
 const QUESTION_ROWS: u16 = frame_rows(2) + 2;
 /// Rows that a dialog gets even in a low window: the frame, the filter and one item.
@@ -44,9 +46,8 @@ pub fn draw_frame(frame: &mut Frame, area: Rect, title: Line<'static>, sections:
     if let Some(tint) = theme().input_bg {
         block = block.style(Style::new().bg(tint));
     }
-    let inner = block.inner(area);
     frame.render_widget(block, area);
-    let inner = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner };
+    let inner = area.inner(Margin::new(SIDE_COLUMNS, 1));
 
     // The hint line stays visible in a window that is too small for the rest.
     let room = usize::from(inner.height).saturating_sub(2);
@@ -75,6 +76,11 @@ fn divider(width: u16) -> Line<'static> {
 /// Rows of a dialog besides its sections: borders, title, hint line and one divider for each section and the hints.
 pub const fn frame_rows(sections: u16) -> u16 {
     5 + sections
+}
+
+/// Columns of the text in a dialog.
+pub fn inner_width(width: u16) -> usize {
+    width.saturating_sub(2 * SIDE_COLUMNS).into()
 }
 
 pub fn title(text: &str) -> Line<'static> {
@@ -261,8 +267,13 @@ impl List {
         }
     }
 
-    pub fn is_scrollable(&self) -> bool {
-        self.count() > self.visible
+    /// The title of the dialog, with the number of items when they do not all fit.
+    pub fn title(&self, text: &str) -> Line<'static> {
+        let mut line = title(text);
+        if self.count() > self.visible {
+            line.push_span(Span::styled(format!(" · {}", self.count()), dim()));
+        }
+        line
     }
 
     pub fn rows(&self) -> u16 {
@@ -557,7 +568,7 @@ impl Question {
     }
 
     pub fn height(&mut self, width: u16, max: u16) -> u16 {
-        let inner = usize::from(width.saturating_sub(4));
+        let inner = inner_width(width);
         if self.width != Some(inner) {
             self.width = Some(inner);
             self.pager.set_lines(self.describe(inner));
@@ -569,7 +580,7 @@ impl Question {
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         self.quiet_since.get_or_insert_with(Instant::now);
-        let inner = usize::from(area.width.saturating_sub(4));
+        let inner = inner_width(area.width);
         let height = usize::from(area.height.saturating_sub(QUESTION_ROWS));
         self.fits = height >= self.pager.rows(inner).min(CALL_ROWS);
 
@@ -684,7 +695,7 @@ mod tests {
 
         let mut list = List::new(["a", "b", "c", "d"].map(|id| Item::new(id, id, "")).to_vec(), "");
         list.lines(40, 3);
-        assert!(list.is_scrollable());
+        assert_eq!(list.title("Model").to_string(), "Model · 4");
     }
 
     #[test]

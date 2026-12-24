@@ -186,7 +186,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Icons: `○` waiting, `●` running or on, `✓` success, `✗` error, `■` stopped or warning. Use `cell::Icon`.
 - In the transcript, the `●` of a running tool call and the `•` of a thought that is arriving blink: they are left out every other half second.
   All use one clock, see `Transcript::set_blink`. Icons in lists and `○` do not blink. The blink attribute of terminals is not used, because many ignore it.
-- `›` marks the cursor of a list and the input. `│` and `╰` frame the output of a tool.
+- `›` marks the cursor of a list and the input. In shell mode, the `!` that starts the draft is drawn in its place, see `Composer::start`.
+  `│` and `╰` frame the output of a tool.
 - Dialogs have a rounded frame, an accent title, dim dividers and a hint line. `esc` closes them or goes back.
 - Full sentences end with a period. Messages that end in a value do not, such as `Config: ~/.sai/config.toml`.
 - Write "approved" and "rejected". Titles in sentences are in double quotes.

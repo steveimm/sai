@@ -11,7 +11,7 @@ use reqwest::{StatusCode, Url};
 use serde_json::{Map, Value, json};
 
 use crate::config::{Config, Kind, Model, Price, Provider, create_private_dir, sai_dir};
-use crate::llm::{ask_models, read_models};
+use crate::llm::{ask_models, claude, list_models, read_models};
 use crate::text::display_path;
 
 /// Domains that exist only in a local network, where few servers have https.
@@ -129,6 +129,12 @@ impl Entry {
     }
 }
 
+/// Whether somebody is signed in to Claude Code, and whether this version works with sai.
+pub async fn check_claude_code() -> Result<()> {
+    claude::check_login().await?;
+    list_models("", &Provider { kind: Kind::ClaudeCode, ..Provider::default() }).await.map(drop)
+}
+
 /// Adds Claude Code to the end of the config. Returns whether it was not there yet.
 pub fn add_claude_code() -> Result<bool> {
     let text = Config::read()?;
@@ -139,11 +145,11 @@ pub fn add_claude_code() -> Result<bool> {
 
 /// What adds Claude Code to the text of a config, unless it is there already.
 fn claude_code(text: &str) -> Result<Option<String>> {
-    let providers = Config::parse(text)?.providers;
-    if providers.values().any(|provider| provider.kind == Kind::ClaudeCode) {
+    let config = Config::parse(text)?;
+    if config.has_claude_code() {
         return Ok(None);
     }
-    Ok(Some(format!("{}[providers.{}]\ntype = \"claude-code\"\n", gap(text), free_name("claude-code", &providers))))
+    Ok(Some(format!("{}[providers.{}]\ntype = \"claude-code\"\n", gap(text), free_name("claude-code", &config.providers))))
 }
 
 /// What stands between the text of the config and new lines at its end.
@@ -220,7 +226,7 @@ pub fn addresses(typed: &str) -> Result<Vec<String>> {
     let address = if typed.contains("://") { typed.to_string() } else { format!("{scheme}://{typed}") };
 
     let url = Url::parse(&address).ok().filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
-    let url = url.context("This is not an address. It looks like http://localhost:8000/v1.")?;
+    let url = url.context("This is not an address. Enter one such as http://localhost:8000/v1.")?;
     if url.query().is_some() || url.fragment().is_some() {
         bail!("Leave out the end of the address, from ? or # on.");
     }
