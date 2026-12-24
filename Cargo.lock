@@ -1866,6 +1866,7 @@ dependencies = [
  "grep-regex",
  "grep-searcher",
  "htmd",
+ "icu_normalizer",
  "ignore",
  "lexopt",
  "libc",

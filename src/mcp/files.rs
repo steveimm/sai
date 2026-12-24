@@ -5,8 +5,8 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::config::{agent_paths, sai_dir};
-use crate::text::{display_path, home, read_text, single_line};
+use crate::config::{agent_paths, own_folders};
+use crate::text::{display_path, read_text, single_line};
 
 const FILE: &str = "mcp.json";
 
@@ -83,7 +83,7 @@ pub fn read(cwd: &Path) -> Vec<Definition> {
 }
 
 fn collect(files: Vec<PathBuf>) -> Vec<Definition> {
-    let own: Vec<PathBuf> = [sai_dir(), home().join(".agents")].iter().filter_map(|folder| folder.canonicalize().ok()).collect();
+    let own: Vec<PathBuf> = own_folders().iter().filter_map(|folder| folder.canonicalize().ok()).collect();
     let mut servers: BTreeMap<String, Definition> = BTreeMap::new();
     let mut damaged = Vec::new();
     // Folders can be links to each other, and the home folder can be a parent of the project.

@@ -1,3 +1,4 @@
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 
 use serde_json::json;
@@ -76,6 +77,35 @@ fn searches_skip_ignored_files_and_pipes() {
     let requests = sandbox.requests();
     let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
     assert_eq!(results, [".gitignore\na.js\nlink\npipe", "a.js:1:word", "modules/b.js", "link/b.js"]);
+}
+
+#[test]
+fn a_path_that_cannot_be_read_is_an_error() {
+    let sandbox = Sandbox::new("unreadable", |number, _| match number {
+        0 => calls(&[
+            ("read", json!({ "path": "closed" })),
+            ("grep", json!({ "pattern": "word", "path": "closed" })),
+            ("grep", json!({ "pattern": "word", "path": "closed/in" })),
+            ("grep", json!({ "pattern": "word", "path": "auth.log" })),
+            ("find", json!({ "pattern": "*", "path": "closed" })),
+        ]),
+        _ => text("Done."),
+    });
+    std::fs::create_dir(sandbox.path("work/closed")).unwrap();
+    sandbox.write("work/auth.log", "word");
+    let set_mode = |path: &str, mode: u32| std::fs::set_permissions(sandbox.path(path), PermissionsExt::from_mode(mode)).unwrap();
+    set_mode("work/closed", 0);
+    set_mode("work/auth.log", 0);
+    // Nothing is closed for root.
+    let is_root = std::fs::read_dir(sandbox.path("work/closed")).is_ok();
+    sandbox.answer(&["-p", "Look"]);
+    set_mode("work/closed", 0o700);
+
+    let requests = sandbox.requests();
+    for (result, name) in messages(&requests[1])[3..].iter().zip(["closed", "closed", "closed/in", "auth.log", "closed"]) {
+        let result = result["content"].as_str().unwrap();
+        assert!(is_root || result.contains(&format!("{name}: Permission denied")), "{result}");
+    }
 }
 
 #[test]

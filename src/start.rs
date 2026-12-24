@@ -137,9 +137,12 @@ pub fn choose(shared: &Shared, session: &Session) -> Option<(Choice, Option<Stri
 
     let asked = shared.asked.lock().unwrap().take();
     let missing = names.first().filter(|name| shared.find_model(name).is_none());
-    let warning = missing.map(|name| match asked {
-        Some(_) => shared.unknown_model(name),
-        None => format!("The model {name} is not available. Using {}.", model.name()),
+    let warning = missing.map(|name| {
+        let problem = match asked {
+            Some(_) => shared.unknown_model(name),
+            None => format!("The model {name} is not available."),
+        };
+        format!("{problem} Using {}.", model.name())
     });
     Some((Choice { model, level }, warning))
 }
@@ -214,6 +217,10 @@ mod tests {
         assert_eq!(new, ("p/m".into(), 9, "medium".into(), None));
         let (name, .., warning) = choose_with("{ id = \"other\" }");
         assert_eq!((name.as_str(), warning.as_deref()), ("p/other", Some("The model p/m is not available. Using p/other.")));
+
+        *shared.asked.lock().unwrap() = Some("typo".into());
+        let (.., warning) = choose_with("{ id = \"other\" }");
+        assert_eq!(warning.as_deref(), Some("There is no model named typo. Available: p/other. Using p/other."));
     }
 
     #[tokio::test]
