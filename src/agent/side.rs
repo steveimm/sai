@@ -5,7 +5,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::prompt::System;
-use crate::agent::{Agent, Moment, Outcome, Role};
+use crate::agent::{Agent, Moment, Outcome, Role, estimate};
 use crate::config::Model;
 use crate::llm::message::{Message, Part, Stop, ToolCall, ToolResult, ToolStatus, to_wire};
 use crate::llm::{Failure, Request};
@@ -17,7 +17,8 @@ const NOTE: &str = "\
 Everything above is the main conversation, which goes on elsewhere. From here on, the user asks you side questions about it. \
 Answer them from what you know. You cannot use tools here, so do not call any, and do not continue the main task. \
 The main conversation does not get these questions and answers.";
-const UNFINISHED: &str = "This call has no result yet.";
+/// Results are stored in the order of the calls, so a finished call can wait for an earlier one.
+const UNFINISHED: &str = "The result of this call is not here yet. The call may be waiting, running or already finished.";
 /// `Message::Interrupted` speaks of stopped calls, but the only ones here are those of the main agent, which go on.
 const INTERRUPTED: &str = "The user interrupted your answer here.";
 
@@ -52,7 +53,7 @@ impl Agent {
 
         tools::ready(main, cancel).await;
         let (used, window) = main.context();
-        let asked: u64 = self.session().context().iter().map(|(_, message)| message.estimate()).sum();
+        let asked = estimate(&self.session().context());
         let messages = {
             let (system, is_running) = (main.system(), main.is_running());
             let (conversation, questions) = (main.session(), self.session());
@@ -78,7 +79,8 @@ impl Agent {
                 }
                 return Outcome::Interrupted;
             }
-            Err(Failure::Overflow { message, .. }) => {
+            Err(Failure::Overflow { message, limit }) => {
+                main.remember_refusal(limit);
                 return self.fail(format!("The conversation is too long for a side question. Use /compact first.\n{message}"));
             }
             Err(failure) => return self.fail(failure.message()),
@@ -144,7 +146,7 @@ mod tests {
     use crate::llm::message::Assistant;
 
     #[test]
-    fn a_question_repeats_the_conversation_and_shows_which_calls_still_run() {
+    fn a_question_repeats_the_conversation_and_shows_which_calls_have_no_result() {
         let provider = Provider::default();
         let model = Model::new("p", &provider, ModelConfig::named("m"));
         let user = |text: &str| Message::User { content: vec![Part::text(text)] };

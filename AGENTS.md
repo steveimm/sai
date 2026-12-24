@@ -312,6 +312,7 @@ These were considered and decided. Ask before you change one.
 - No `rmcp`: the client that sai needs is one file, and the crate would add many dependencies.
 - Alternate screen instead of terminal scrollback: only an application-owned transcript can fold cells, pin messages and redraw on resize.
 - Compaction keeps recent messages as they are and replaces the rest by one summary.
+  It replaces the recent ones too when the server has refused the conversation and nothing older is left.
 - A rejected call stops the run, because the user usually wants to say something. In print mode it does not.
 - Subagents cannot start subagents, and up to four run at once.
 - The default permission mode is yolo, as in pi. A damaged `state.json` leads to manual mode.
