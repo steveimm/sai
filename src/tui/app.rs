@@ -743,6 +743,7 @@ impl App {
 
         match event {
             Event::Task(text) => view.transcript.push_live(Cell::Task(text)),
+            Event::TasksDropped => view.transcript.discard_live(),
             Event::RunStarted => {
                 let generated = view.agent.generated.load(Ordering::Relaxed);
                 view.run = Some(Run { started: Instant::now(), generated, activity: None, retry: None });

@@ -267,6 +267,7 @@ impl Subagent {
         // One that has never run keeps its task, so that it can still be resumed.
         if !state.elapsed().is_zero() && self.agent.queue().drop_tasks() {
             answer.push_str("\n\nIt has not read what you wrote to it last.");
+            self.agent.emit(Event::TasksDropped);
         }
         state.delivered = self.agent.session().entries().len();
         inner.results.push(SubagentResult {
@@ -387,18 +388,20 @@ fn answer(agent: &Agent, from: usize, status: Status, outcome: &Outcome) -> Stri
     let mut answers = agent.answers(from);
     let last = agent.last_answer(from).unwrap_or_else(|| "It gave no answer.".into());
     answers.pop_if(|answer| *answer == last);
-    let earlier = answers.join("\n\n");
+    // The last one comes first, because it can correct the others.
+    let earlier = match answers.join("\n\n") {
+        text if text.is_empty() => text,
+        text => format!("\n\nWhat it had answered before:\n{}", cut(text)),
+    };
     let reason = match (status, outcome) {
-        (Status::Completed, _) if earlier.is_empty() => return cut(last),
-        (Status::Completed, _) => return cut(format!("{earlier}\n\n{last}")),
+        (Status::Completed, _) => return cut(last) + &earlier,
         (Status::Incomplete, Outcome::Cut) => "Its last response was cut by the output limit.".to_string(),
         (Status::Incomplete, _) => "It ended without a final answer.".to_string(),
         (Status::Rejected, _) => format!("The user rejected {}.", rejected_call(agent)),
         (_, Outcome::Failed(error)) => error.clone(),
         _ => "It was stopped before it finished.".to_string(),
     };
-    let earlier = if earlier.is_empty() { earlier } else { format!("What it had answered before:\n{}\n\n", cut(earlier)) };
-    format!("{reason}\n\n{earlier}Its last message:\n{}\n\nTranscript: {}", cut(last), transcript.display())
+    format!("{reason}\n\nIts last message:\n{}{earlier}\n\nTranscript: {}", cut(last), transcript.display())
 }
 
 fn rejected_call(agent: &Agent) -> String {
@@ -591,7 +594,7 @@ mod tests {
         read(&child);
         say("And more.");
         assert!(finish(&parent, &child, &Outcome::Done));
-        assert_eq!(answer(), "All findings.\n\nAnd more.");
+        assert_eq!(answer(), "And more.\n\nWhat it had answered before:\nAll findings.");
 
         // What it said before a pause was not delivered yet.
         begin(&child);

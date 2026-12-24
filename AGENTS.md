@@ -108,7 +108,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   `Subagent::send` is the only way to write to one, and it starts it again when it does not run.
   A run needs a moment to end, and a message can arrive in it.
   So `subagent::finish` looks for messages under the same lock, and the subagent goes on when there is one.
-  What it has answered until then is delivered together with the answer after that.
+  What it has answered until then is delivered below the answer after that.
   After a rejected call, only a message of the user makes it go on, and what the main agent has written meanwhile is dropped.
   What the user takes back goes through `Subagent::take_queue`, so one that waited only for this message does not start.
   When its run has read nothing yet, because it compacts first, the run is interrupted and nothing is delivered.

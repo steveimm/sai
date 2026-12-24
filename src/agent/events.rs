@@ -14,6 +14,8 @@ use crate::session::Entry;
 pub enum Event {
     /// What the main agent has written to a subagent that does not run. Its entry follows when the subagent runs and reads it.
     Task(String),
+    /// The subagent has ended and will not read the tasks that waited.
+    TasksDropped,
     RunStarted,
     RunEnded {
         outcome: Outcome,
