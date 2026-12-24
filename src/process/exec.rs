@@ -69,6 +69,12 @@ impl Group {
             unsafe { libc::killpg(group, signal) };
         }
     }
+
+    /// Kills what is left after the first process was collected. Then the system can give its ID to another program.
+    pub fn end(&mut self) {
+        self.signal(libc::SIGKILL);
+        self.id = None;
+    }
 }
 
 impl Drop for Group {

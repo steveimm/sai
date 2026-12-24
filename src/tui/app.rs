@@ -474,7 +474,7 @@ impl App {
         });
     }
 
-    /// Starts a failed server again.
+    /// Starts a server again.
     pub fn reconnect_server(&self, name: String) {
         // Without the agent itself, which would keep its session open.
         let (shared, done) = (self.shared.clone(), self.done.clone());
