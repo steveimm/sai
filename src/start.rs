@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::future::join_all;
+use tokio::sync::Notify;
 
 use crate::agent::events::Events;
 use crate::agent::prompt;
@@ -16,6 +17,22 @@ use crate::session::{self, Entry, Session};
 use crate::text::display_path;
 use crate::tools::web::Web;
 use crate::{Open, Options};
+
+static PANICKED: Notify = Notify::const_new();
+
+/// Makes `panicked` report every panic. One in a task ends only the task, and what waits for it would wait forever.
+pub fn watch_panics() {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        hook(info);
+        PANICKED.notify_one();
+    }));
+}
+
+/// Waits for a panic in any thread.
+pub async fn panicked() {
+    PANICKED.notified().await;
+}
 
 /// Everything that lives as long as the process.
 pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)> {

@@ -124,6 +124,7 @@ fn run() -> Result<ExitCode> {
     if options.print && options.open == Open::Choose {
         bail!("--print needs the ID or the name of a session after --resume.");
     }
+    start::watch_panics();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("Cannot start the async runtime")?;
     let result = runtime.block_on(async { if options.print { print::run(options).await } else { tui::app::run(options).await } });
     // Work on a blocking thread, such as a search, cannot be cancelled and must not delay the exit.
