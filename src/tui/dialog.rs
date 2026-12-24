@@ -507,8 +507,13 @@ impl Question {
     }
 
     pub fn typed(&mut self) {
-        self.quiet_since = Some(Instant::now());
+        self.settle();
         self.allow = None;
+    }
+
+    /// Keys that come right now were pressed for something else.
+    pub fn settle(&mut self) {
+        self.quiet_since = Some(Instant::now());
     }
 
     /// Keys that are not for the question belong to the draft.

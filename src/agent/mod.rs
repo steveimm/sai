@@ -397,7 +397,9 @@ impl Agent {
             let has_work = later.iter().any(Entry::is_work);
             let may_have_ended = later.iter().any(|entry| entry.is_said() || matches!(entry, Entry::Closed))
                 && session.visible().iter().any(|(_, entry)| entry.is_work());
-            (folder.filter(|folder| *folder != session.cwd), has_work, may_have_ended, session.missed_results(later))
+            // Before the first message, nothing was said about the old folder.
+            let folder = folder.filter(|folder| after > 0 && *folder != session.cwd);
+            (folder, has_work, may_have_ended, session.missed_results(later))
         };
 
         let mut notes = Vec::new();
@@ -1377,6 +1379,20 @@ mod tests {
         assert!(!agent.has_work());
         agent.submit(vec![Part::text("Hi.")]);
         assert!(agent.has_work());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn another_folder_is_news_only_after_something_was_said() {
+        let (agent, _, folder) = agent("folder", System::default());
+        agent.push_all([Message::User { content: vec![Part::text("Hello.")] }]);
+        agent.change_dir(Path::new("/"));
+        let told = |after| {
+            agent.go_to(after);
+            agent.changes().iter().filter_map(Message::user_text).collect::<String>()
+        };
+        assert_eq!(told(0), "");
+        assert!(told(1).starts_with("The working directory changed from "));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

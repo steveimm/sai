@@ -462,8 +462,9 @@ impl App {
 
     /// What would end together with the session.
     fn running_tasks(&self) -> Vec<String> {
+        let answer = self.agent.is_running().then(|| "agent: still working".to_string());
         let commands = self.shells.iter().map(|shell| format!("command: {}", shell.command));
-        self.agent.task_labels().into_iter().chain(commands).collect()
+        answer.into_iter().chain(self.agent.task_labels()).chain(commands).collect()
     }
 
     fn proceed(&mut self, next: Next) -> Result<()> {
@@ -979,7 +980,7 @@ impl App {
             }
             Kind::Effort => self.set_level(&item.id)?,
             // A command means the same in the side chat, where the help can be opened too.
-            Kind::Help if is_command(&item) => drop(self.typing().paste(&format!("{} ", item.id))),
+            Kind::Help if is_command(&item) => drop(self.typing().paste(&format!("{} ", item.id), true)),
             Kind::Permissions if item.id == "classifier" => self.open_classifier(),
             Kind::Permissions => self.set_mode(Mode::named(&item.id)?),
             Kind::Pins => {

@@ -245,7 +245,7 @@ impl App {
     pub fn end_side(&mut self) {
         self.panel.is_side_open = false;
         if let Some(side) = self.panel.side.take() {
-            self.remember(&side.composer.input());
+            self.remember_question(side.composer.input());
             side.agent.close();
             self.closing.push(side.driver);
         }
@@ -284,9 +284,18 @@ impl App {
     /// Clears, interrupts or closes, whichever comes first.
     pub fn cancel_side(&mut self) {
         let draft = self.typing().take();
-        self.remember(&draft);
-        if draft.text.is_empty() && !self.interrupt_side() {
+        let had_text = !draft.text.is_empty();
+        self.remember_question(draft);
+        if !had_text && !self.interrupt_side() {
             self.close_side();
+        }
+    }
+
+    /// Keeps a question that was not sent. In the main input, a `!` at its start would make it a command.
+    fn remember_question(&self, mut question: Prompt) {
+        if !is_builtin(&question.text) {
+            question.text = as_typed(&question.text);
+            self.remember(&question);
         }
     }
 

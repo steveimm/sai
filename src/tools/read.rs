@@ -11,6 +11,9 @@ use super::{MAX_BYTES, MAX_LINES, Output, given, regular_file, tool};
 use crate::llm::message::{MAX_IMAGE_BYTES, Part, image_mime};
 use crate::text::{plural, resolve};
 
+/// What the model reads when there is nothing.
+pub const EMPTY_FILE: &str = "(empty file)";
+pub const EMPTY_FOLDER: &str = "(empty folder)";
 const MAX_ENTRIES: usize = 500;
 /// Enough to recognize images and binary files.
 const HEAD_BYTES: u64 = 8000;
@@ -77,7 +80,7 @@ pub fn run(args: Value, cwd: &Path) -> Result<Output> {
     }
 
     if total == 0 {
-        return Ok(Output::text("(empty file)"));
+        return Ok(Output::text(EMPTY_FILE));
     }
     if kept.is_empty() && start < total {
         let line = start + 1;
@@ -120,7 +123,7 @@ fn list(path: &Path, name: &str, start: usize, wanted: usize) -> Result<Output> 
 
     let total = names.len();
     if total == 0 {
-        return Ok(Output::text("(empty folder)"));
+        return Ok(Output::text(EMPTY_FOLDER));
     }
     names.drain(..start.min(total));
     names.truncate(wanted.min(MAX_ENTRIES));
