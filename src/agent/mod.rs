@@ -10,8 +10,8 @@ pub mod subagent;
 use std::collections::{HashSet, VecDeque};
 use std::mem::discriminant;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use chrono::Local;
@@ -30,7 +30,7 @@ use crate::llm::claude::{Limit, Worker};
 use crate::llm::message::{Assistant, Message, Part, Stop, ToolResult, shell_result, to_wire};
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
-use crate::process::background::Background;
+use crate::process::background::{Background, Job};
 use crate::session::{Entry, Session};
 use crate::start;
 use crate::text::{first_names, format_duration, millis, new_id, tokens};
@@ -238,8 +238,7 @@ pub struct Agent {
     context_tokens: AtomicU64,
     /// Tokens the model has generated in this session, including an estimate for the current response.
     pub generated: AtomicU64,
-    /// Set when it is closed, with the background tasks that ran at that time.
-    closed: OnceLock<Vec<String>>,
+    closed: AtomicBool,
     pub repeats: Mutex<Repeats>,
     pub claude: Arc<Worker>,
 }
@@ -269,10 +268,7 @@ pub enum Moment {
 
 impl Agent {
     pub fn new(shared: Arc<Shared>, session: Session, system: System, choice: Option<Choice>, role: Role) -> Arc<Self> {
-        // What a subagent could not stop goes on after its end, so the warning belongs in the main transcript.
-        let main = if let Role::Subagent(main) = &role { main.upgrade() } else { None };
-        let (events, reader) = (shared.events.clone(), main.map_or_else(|| session.id.clone(), |main| main.id.clone()));
-        let background = Background::new(session.folder(), move |text| events.send(&reader, Event::Warning(text)));
+        let background = Background::new(session.folder());
         let agent = Self {
             id: session.id.clone(),
             shared,
@@ -289,7 +285,7 @@ impl Agent {
             window: AtomicU64::new(u64::MAX),
             context_tokens: AtomicU64::new(0),
             generated: AtomicU64::new(0),
-            closed: OnceLock::new(),
+            closed: AtomicBool::new(false),
             repeats: Mutex::default(),
             claude: Arc::default(),
         };
@@ -579,19 +575,16 @@ impl Agent {
     }
 
     /// Makes `drive` stop all work and return.
-    /// Everything stops at the same time, because sai waits some seconds for a command that cannot be stopped.
     pub fn close(&self) {
-        let _ = self.closed.set(self.task_labels());
+        self.closed.store(true, Ordering::Relaxed);
         self.cancel();
-        self.subagents.stop();
-        self.background.stop();
         self.wake.notify_one();
     }
 
     /// Runs the agent until it is closed. This is the only place where runs of the main agent start.
     pub async fn drive(self: Arc<Self>) {
         let mut background = self.background.subscribe();
-        while self.closed.get().is_none() {
+        while !self.closed.load(Ordering::Relaxed) {
             self.push_notes();
             if let Some(summary) = self.take_summary() {
                 let cancel = self.begin();
@@ -630,21 +623,35 @@ impl Agent {
 
     /// Ends all background work and records it, so that a resumed session does not wait for it.
     async fn stop_tasks(&self) {
+        let lost = self.task_labels();
+        let jobs = self.background.running_jobs();
         self.subagents.close().await;
-        self.background.shutdown().await;
+        self.stop_commands().await;
         self.claude.stop().await;
         // They add their output after the command has ended.
         let mut shells = std::mem::take(&mut *self.shells.lock().unwrap());
         while shells.join_next().await.is_some() {}
         self.push_waiting();
-        if let Some(lost) = self.closed.get().filter(|lost| !lost.is_empty()) {
+        if !lost.is_empty() {
             let mut text = format!("sai was closed and stopped these background tasks:\n- {}", lost.join("\n- "));
-            text.extend(self.background.survivors().iter().map(|survivors| format!("\n{survivors}")));
+            text.extend(jobs.iter().filter_map(|job| Some(format!("\n{}: {}", job.id, job.view().error?))));
             self.push(Entry::Message { message: Message::Note { text } });
         }
         if self.session().may_have_tasks() {
             self.push(Entry::Closed);
         }
+    }
+
+    /// Stops all commands and watchers.
+    pub async fn stop_commands(&self) {
+        for job in self.background.shutdown().await {
+            self.warn_survivors(&job);
+        }
+    }
+
+    /// Tells the user when processes of a command that has ended go on.
+    pub fn warn_survivors(&self, job: &Job) {
+        job.survivors().into_iter().for_each(|text| self.emit(Event::Warning(text)));
     }
 
     /// One line for each background task and subagent that is still running.
@@ -702,7 +709,7 @@ impl Agent {
     fn begin(&self) -> CancellationToken {
         let cancel = CancellationToken::new();
         *self.run.lock().unwrap() = Some(cancel.clone());
-        if self.closed.get().is_some() {
+        if self.closed.load(Ordering::Relaxed) {
             cancel.cancel();
         }
         self.emit(Event::RunStarted);

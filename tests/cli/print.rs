@@ -74,29 +74,6 @@ fn a_closed_pipe_and_a_signal_end_print_mode_quietly() {
 }
 
 #[test]
-fn a_signal_stops_the_commands_of_all_agents_at_the_same_time() {
-    // The first command only ends in time when the second one is told to stop as well.
-    let sandbox = Sandbox::new("together", |_, request| match last(request) {
-        "Go" => calls(&[
-            ("subagent", json!({ "action": "start", "title": "Look", "task": "Look" })),
-            (
-                "bash",
-                json!({ "command": "trap 'until [ -e b ]; do sleep 0.01; done; echo > met; exit' TERM; echo > a-runs; sleep 300 & wait" }),
-            ),
-        ]),
-        "Look" => calls(&[("bash", json!({ "command": "trap 'echo > b; exit' TERM; echo > b-runs; sleep 300 & wait" }))]),
-        _ => text("Done."),
-    });
-    let has = |name: &str| sandbox.path("work").join(name).exists();
-    let mut child = sandbox.command(&["-p", "Go"]).stderr(Stdio::null()).spawn().unwrap();
-    while !has("a-runs") || !has("b-runs") {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
-    assert_eq!((child.wait().unwrap().code(), has("met")), (Some(143), true));
-}
-
-#[test]
 fn an_empty_answer_is_not_replaced_by_an_earlier_one() {
     let sandbox = Sandbox::new("empty", |_, request| {
         let empty = Reply::Stream(vec![json!({ "reasoning_content": "Hm." })], "length");

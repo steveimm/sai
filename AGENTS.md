@@ -148,8 +148,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Nothing started by sai survives it, except clipboard tools, and Claude Code for the second that it needs to end.
   A program that starts a session of its own, such as a daemon, is out of reach and goes on. See `Group`.
   So does one that sai may not stop, because it runs as another user, such as with sudo.
-  The error of the command says so to the model, and a warning to the user, see `Background::report_survivors`.
-  sai waits some seconds before it gives up. So at its end it stops everything at the same time, see `Agent::close`.
+  The error of the command says so to the model, and a warning to the user, see `Agent::warn_survivors`.
 
 ### Sessions
 
