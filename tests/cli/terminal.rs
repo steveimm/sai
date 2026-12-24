@@ -587,7 +587,8 @@ fn after_a_crash_the_main_agent_hears_once_of_a_subagent_that_only_the_user_had_
     let requests = sandbox.requests();
     let [.., hello, more] = &requests[..] else { panic!("{}", requests.len()) };
     let told = last(hello);
-    assert!(told.starts_with("The session was opened again.") && told.contains(": Look\nOne that was working may not have read"), "{told}");
+    let names_it = told.contains(": Look\nOne that was working may not have read");
+    assert!(told.starts_with("<sai>\nThe session was opened again.") && names_it, "{told}");
     assert_eq!(last(more), "More?");
 }
 

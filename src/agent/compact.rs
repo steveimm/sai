@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Event, estimate};
-use crate::llm::message::{Message, Stop, first_unseen, push_user, to_wire};
+use crate::llm::message::{Message, Stop, first_unseen, from_sai, push_user, to_wire};
 use crate::llm::{Delta, Failure, Request};
 use crate::session::Entry;
 use crate::text::{middle_cut, tokens};
@@ -68,6 +68,7 @@ impl Agent {
             instruction.push_str(&format!("\n\nPay special attention to: {}", focus.trim()));
         }
         instruction.push_str(ONLY_TEXT);
+        let instruction = from_sai(&instruction);
 
         self.emit(Event::Activity(Some("Compacting")));
         tools::ready(self, cancel).await;

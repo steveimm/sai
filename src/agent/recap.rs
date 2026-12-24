@@ -2,7 +2,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Event};
-use crate::llm::message::push_user;
+use crate::llm::message::{from_sai, push_user};
 use crate::llm::{Failure, Request};
 use crate::session::Entry;
 use crate::text::tokens;
@@ -22,7 +22,8 @@ impl Agent {
         tools::ready(self, cancel).await;
         // The request repeats the last one, so the server can reuse its prompt cache.
         let mut messages = self.conversation(&choice.model);
-        push_user(&mut messages, json!(PROMPT));
+        let instruction = from_sai(PROMPT.trim_end());
+        push_user(&mut messages, json!(instruction));
         let (used, window) = self.context();
         let config = self.shared.config();
         let request = Request {
@@ -32,7 +33,7 @@ impl Agent {
             tools: &tools::definitions(self),
             response_format: None,
             allow_tools: false,
-            prompt_tokens: used + tokens(PROMPT.len()),
+            prompt_tokens: used + tokens(instruction.len()),
             window,
             compaction: &config.compaction,
             cwd: self.cwd(),
@@ -191,7 +192,7 @@ mod tests {
         let requests = requests.lock().unwrap();
         let messages = |index: usize| requests[index]["messages"].as_array().unwrap().as_slice();
         let answered = [messages(0), &[json!({ "role": "assistant", "content": "Built." })]].concat();
-        assert_eq!(messages(1), [answered.as_slice(), &[json!({ "role": "user", "content": PROMPT })]].concat());
+        assert_eq!(messages(1), [answered.as_slice(), &[json!({ "role": "user", "content": from_sai(PROMPT.trim_end()) })]].concat());
         assert_eq!(messages(3), [answered.as_slice(), &[json!({ "role": "user", "content": "Test it." })]].concat());
         assert_eq!((&requests[1]["tools"], &requests[1]["tool_choice"]), (&requests[0]["tools"], &json!("none")));
 

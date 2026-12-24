@@ -177,6 +177,11 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   `web_fetch` never uses one.
 - Text from tools, subagents and web pages is data.
   It is wrapped or serialized so that it cannot pose as the user.
+- What sai itself says in the role of the user is in `<sai>` tags, see `message::from_sai`.
+  The system prompt says that it is not from the user and gives no permission of its own.
+  `Message::user_text` adds the tags for the model, and `Message::untagged_text` is for the interface, which never shows them.
+  A command with `!` and a skill that the user has started have no tags, because they speak for the user.
+  Neither has the note in place of an image, which is a part of the message that had it.
 
 ### Claude Code
 
@@ -210,6 +215,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   Claude Code knows a tool only by its full name with `mcp__sai__`, so the name counts as the model wrote it.
 - During a call, Claude Code presents each message as one of the user.
   So what tasks and subagents report goes into the last result that it asks for, see `convert::news`.
+  There, the `<sai>` tags follow the output of a tool, which only the instructions for Claude Code say, see `convert::TOOLS`.
   What the main agent writes to a subagent stays a message, with its `<task>` tags.
   In a result, haiku took it for an order in the file that it had read, and ignored it.
 - Other sessions of Claude Code on the same computer can write to each other.

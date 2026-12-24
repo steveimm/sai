@@ -140,7 +140,7 @@ fn open_calls(conversation: &Context) -> Vec<Message> {
 mod tests {
     use super::*;
     use crate::config::{ModelConfig, Provider};
-    use crate::llm::message::Assistant;
+    use crate::llm::message::{Assistant, from_sai};
 
     #[test]
     fn a_question_repeats_the_conversation_and_shows_which_calls_have_no_result() {
@@ -157,13 +157,14 @@ mod tests {
         let running = ask(true, &[user("Why?")]);
         assert_eq!(running[..4], to_wire("Be brief.", &conversation, &model)[..4]);
         assert_eq!((running[4]["tool_call_id"].as_str(), running[4]["content"].as_str()), (Some("b"), Some(UNFINISHED)));
-        assert_eq!(running[5]["content"], format!("{NOTE}\n\nWhy?"));
+        let [note, interrupted] = [NOTE, INTERRUPTED].map(from_sai);
+        assert_eq!(running[5]["content"], format!("{note}\n\nWhy?"));
 
         // The call was lost when sai was killed.
         assert_ne!(ask(false, &[user("Why?")])[4]["content"], UNFINISHED);
 
         // The user stopped an answer here, and the calls of the main agent went on.
         let stopped = ask(true, &[user("How long?"), Message::Interrupted, user("Why?")]);
-        assert_eq!(stopped[5]["content"], format!("{NOTE}\n\nHow long?\n\n{INTERRUPTED}\n\nWhy?"));
+        assert_eq!(stopped[5]["content"], format!("{note}\n\nHow long?\n\n{interrupted}\n\nWhy?"));
     }
 }
