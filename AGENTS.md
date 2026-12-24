@@ -428,7 +428,7 @@ Ask before you change one.
 - sai opens without a provider and names `/provider`.
   Print mode stops with an error.
 - Claude Code is used only through its own program.
-  sai has no login for it, and no proxy that offers its models to other programs, because the terms of Anthropic do not allow that.
+  sai has no login for it, and no proxy that offers its models to other programs.
 - MCP servers are set up only in `mcp.json`, in the format of other programs.
   A folder with one starts its servers without a question.
   Only a shared folder with the sticky bit, such as `/tmp`, is skipped, see `project_folders`.

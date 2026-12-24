@@ -1,7 +1,7 @@
 # sai
 
 A lean coding agent for the terminal.
-It works with any OpenAI-compatible endpoint, such as vLLM, SGLang, llama.cpp, LM Studio or a hosted service, and with Claude Code.
+It works with any OpenAI-compatible endpoint, Claude subscription.
 Subagents, background tasks, side questions, MCP servers, skills, web search and permissions are built in.
 
 ## Install
@@ -51,8 +51,6 @@ By default, sai runs every tool call without asking.
 - [MCP servers](docs/mcp.md)
 - [Project instructions and skills](docs/skills.md)
 - [Command line and scripts](docs/scripts.md)
-
-You can also ask sai, for example to "add the GitHub MCP server".
 
 ## Development
 
