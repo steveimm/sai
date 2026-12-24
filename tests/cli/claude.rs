@@ -256,7 +256,7 @@ fn only_a_conversation_with_the_user_pays_for_a_long_cache() {
         log.lines().next().unwrap().contains(r#""promptCacheTtl":"5m""#)
     };
     // The main agent, its subagent, and a summary.
-    assert_eq!(["Ask a subagent", r#""text":"Look""#, "Write a handoff summary"].map(has_short_cache), [false, true, true]);
+    assert_eq!(["Ask a subagent", r"<task>\nLook", "Write a handoff summary"].map(has_short_cache), [false, true, true]);
 }
 
 #[test]
