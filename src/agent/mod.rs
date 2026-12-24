@@ -235,8 +235,6 @@ pub struct Agent {
     run: Mutex<Option<CancellationToken>>,
     /// The window reported by the server in an overflow error, when it is smaller than configured.
     window: AtomicU64,
-    /// Whether the server has refused the conversation because of its length, until it is compacted.
-    refused: AtomicBool,
     context_tokens: AtomicU64,
     /// Tokens the model has generated in this session, including an estimate for the current response.
     pub generated: AtomicU64,
@@ -285,7 +283,6 @@ impl Agent {
             wake: Notify::new(),
             run: Mutex::default(),
             window: AtomicU64::new(u64::MAX),
-            refused: AtomicBool::new(false),
             context_tokens: AtomicU64::new(0),
             generated: AtomicU64::new(0),
             closed: AtomicBool::new(false),
@@ -364,7 +361,6 @@ impl Agent {
         *self.choice.lock().unwrap() = Some(choice);
         self.shared.asked.lock().unwrap().take();
         self.window.store(u64::MAX, Ordering::Relaxed);
-        self.refused.store(false, Ordering::Relaxed);
         let is_new = self.session().last_model() != Some((&model, &level));
         if is_new {
             self.push(Entry::Model { model, level });
@@ -393,14 +389,6 @@ impl Agent {
     fn window(&self) -> u64 {
         let configured = self.choice().map_or(0, |choice| choice.model.config.window());
         configured.min(self.window.load(Ordering::Relaxed))
-    }
-
-    /// The next compaction then makes the conversation smaller than it was, also when the server has named no limit.
-    fn remember_refusal(&self, limit: Option<u64>) {
-        if let Some(limit) = limit {
-            self.window.store(limit, Ordering::Relaxed);
-        }
-        self.refused.store(true, Ordering::Relaxed);
     }
 
     /// Continues after another entry, which can be in any branch.
@@ -805,7 +793,9 @@ impl Agent {
                     return Outcome::Interrupted;
                 }
                 Err(Failure::Overflow { message, limit }) => {
-                    self.remember_refusal(limit);
+                    if let Some(limit) = limit {
+                        self.window.store(limit, Ordering::Relaxed);
+                    }
                     if recovered {
                         return self.fail(format!("{message}\nThe conversation does not fit even after compaction."));
                     }

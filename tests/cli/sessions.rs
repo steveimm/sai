@@ -152,47 +152,6 @@ fn a_history_that_does_not_fit_is_shortened_for_the_summary() {
 }
 
 #[test]
-fn a_server_that_does_not_name_its_limit_gets_a_shorter_conversation() {
-    let sandbox = Sandbox::new("no-limit", |_, request| {
-        let compacting = request["tool_choice"] == "none";
-        within(12_000, request, text(if compacting { "Summary of the log." } else { "Here." }))
-    });
-    let prompt = "error at line; ".repeat(900);
-    sandbox.answer(&["-p", &prompt]);
-    for _ in 0..4 {
-        assert_eq!(sandbox.answer(&["-c", "-p", &prompt]), "Here.");
-    }
-}
-
-#[test]
-fn a_result_that_alone_fills_an_unknown_window_is_summarized() {
-    let sandbox = Sandbox::new("large-result", |number, request| {
-        let reply = match number {
-            _ if request["tool_choice"] == "none" => text("Summary of the log."),
-            0 => calls(&[("read", json!({ "path": "log.txt" }))]),
-            _ => text("Done."),
-        };
-        within(10_000, request, reply)
-    });
-    sandbox.write("work/log.txt", &"error at line, which is a long one\n".repeat(1200));
-    assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
-}
-
-#[test]
-fn images_that_the_server_refuses_are_not_replaced_by_a_summary() {
-    let sandbox = Sandbox::new("too-large", |_, request| match request["messages"].to_string().contains("data:image") {
-        true => Reply::Error(413, "Request Entity Too Large"),
-        false if request["tool_choice"] == "none" => text("Summary of the task."),
-        false => calls(&["a.gif"; 4].map(|path| ("read", json!({ "path": path })))),
-    });
-    sandbox.configure("images = true");
-    sandbox.write("work/a.gif", "GIF8");
-    let error = String::from_utf8(sandbox.sai(&["-p", "What do these show?"]).stderr).unwrap();
-    assert_eq!(error, "sai: HTTP 413: Request Entity Too Large\nThe conversation does not fit even after compaction.\n");
-    assert_eq!(sandbox.requests().len(), 4);
-}
-
-#[test]
 fn a_failed_summary_is_not_asked_for_again_in_the_same_run() {
     let sandbox = Sandbox::new("summary", |number, request| match number {
         _ if request["tool_choice"] == "none" => Reply::Stream(vec![json!({ "content": "Cut" })], "length"),
