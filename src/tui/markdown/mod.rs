@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -21,12 +22,7 @@ const MAX_NESTING: usize = 50;
 
 /// Renders GitHub flavored markdown.
 pub fn render(source: &str, max_width: usize) -> Vec<Row> {
-    let mut document = Document::new(source);
-    let mut rows = Vec::new();
-    while document.peek().is_some() {
-        append(&mut rows, document.block(max_width), true);
-    }
-    rows
+    Document::new(source).render(max_width)
 }
 
 /// Adds a block, with a blank row in front when `spaced`. Blocks without rows are skipped.
@@ -49,23 +45,32 @@ fn room(max_width: usize, decoration: usize) -> Option<usize> {
     max_width.checked_sub(decoration).filter(|&room| room >= MIN_ROOM)
 }
 
-/// A code block that is rendered line by line.
-#[derive(Clone)]
+/// Colors the lines of a code block, whose fence has this text.
+fn highlighter(info: &str) -> Highlighter {
+    Highlighter::new(info.split([' ', ',', '{']).next().unwrap_or_default())
+}
+
+fn code_rows(colored: &Line<'static>, max_width: usize) -> Vec<Row> {
+    let gutter: Vec<Span> = room(max_width, 2).map(|_| Span::raw("  ")).into_iter().collect();
+    wrap(colored, max_width, &gutter, &gutter)
+}
+
+/// The colors of a code block. When it is rendered again with more lines, only these are colored.
 struct Code {
-    highlighter: Highlighter,
-    max_width: usize,
-    gutter: Vec<Span<'static>>,
+    info: String,
+    /// Each line, its colors, and the state after it.
+    lines: Vec<(String, Line<'static>, Highlighter)>,
 }
 
 impl Code {
-    fn new(info: &str, max_width: usize) -> Self {
-        let language = info.split([' ', ',', '{']).next().unwrap_or_default();
-        let gutter = room(max_width, 2).map(|_| Span::raw("  ")).into_iter().collect();
-        Self { highlighter: Highlighter::new(language), max_width, gutter }
-    }
-
-    fn line(&mut self, text: &str) -> Vec<Row> {
-        wrap(&self.highlighter.line(&plain(text)), self.max_width, &self.gutter, &self.gutter)
+    fn update(&mut self, text: &str) {
+        let known = self.lines.iter().zip(text.lines()).take_while(|((known, ..), line)| known == line).count();
+        self.lines.truncate(known);
+        let mut highlighter = self.lines.last().map_or_else(|| highlighter(&self.info), |(.., state)| state.clone());
+        for line in text.lines().skip(known) {
+            let colored = highlighter.line(&plain(line));
+            self.lines.push((line.into(), colored, highlighter.clone()));
+        }
     }
 }
 
@@ -75,6 +80,10 @@ struct Document<'a> {
     next: usize,
     /// Whether it has `[label]: url` lines, which change links in other blocks.
     has_definitions: bool,
+    /// The code blocks from here on, as they were in the last rendering of a message that is still arriving.
+    known_code: VecDeque<Code>,
+    /// The code blocks that were rendered.
+    code: VecDeque<Code>,
 }
 
 impl<'a> Document<'a> {
@@ -106,7 +115,15 @@ impl<'a> Document<'a> {
                 events.push((Event::SoftBreak, range));
             }
         }
-        Self { events, next: 0, has_definitions }
+        Self { events, next: 0, has_definitions, known_code: VecDeque::new(), code: VecDeque::new() }
+    }
+
+    fn render(&mut self, max_width: usize) -> Vec<Row> {
+        let mut rows = Vec::new();
+        while self.peek().is_some() {
+            append(&mut rows, self.block(max_width), true);
+        }
+        rows
     }
 
     fn peek(&self) -> Option<&Event<'a>> {
@@ -143,8 +160,12 @@ impl<'a> Document<'a> {
             },
             Event::Start(Tag::CodeBlock(kind)) => {
                 let info = if let CodeBlockKind::Fenced(info) = &kind { info } else { "" };
-                let mut code = Code::new(info, max_width);
-                self.verbatim().lines().flat_map(|line| code.line(line)).collect()
+                let known = self.known_code.pop_front().filter(|code| code.info == *info);
+                let mut code = known.unwrap_or_else(|| Code { info: info.to_string(), lines: Vec::new() });
+                code.update(&self.verbatim());
+                let rows = code.lines.iter().flat_map(|(_, colored, _)| code_rows(colored, max_width)).collect();
+                self.code.push_back(code);
+                rows
             }
             Event::Start(Tag::HtmlBlock) => {
                 self.verbatim().trim_end().lines().flat_map(|line| wrap(&Line::from(plain(line)), max_width, &[], &[])).collect()

@@ -40,6 +40,21 @@ fn streaming_ends_with_the_same_rows_as_a_full_render() {
 }
 
 #[test]
+fn code_that_is_rendered_again_keeps_the_right_colors() {
+    let list = "1. One\n   ```sh\n   echo \"a\n   b\"\n   ```\n2. Two\n   ```rust\n   let a = 1; /* one\n   two */ let b = 2;\n   ```\n\n";
+    let end = "> ```py\n> \"\"\"doc\n> string\"\"\"\n> ```\n\n```c\nint a;\n```\n\n- ```go\n  var a int\n  ```\n\n[1]: http://a.b\n\n```js\nlet c;\n```\n";
+    let source = format!("{list}{end}");
+    let mut stream = Stream::new();
+    for (index, character) in source.char_indices() {
+        stream.push(&character.to_string());
+        let mut fresh = Stream::new();
+        fresh.push(&source[..=index]);
+        assert_eq!(format!("{:?}", stream.rows(40)), format!("{:?}", fresh.rows(40)), "{:?}", &source[..=index]);
+    }
+    assert_eq!(format!("{:?}", stream.rows(40)), format!("{:?}", render(&source, 40)));
+}
+
+#[test]
 fn rows_fit_the_width() {
     for width in WIDTHS {
         for row in render(DOCUMENT, width) {
@@ -75,6 +90,18 @@ fn wide_tables_shrink_and_narrow_ones_become_lists() {
     assert_eq!(text(&render("| name | text |\n|---|---|\n| a | b |", 8)), ["name: a", "text: b"]);
     assert_eq!(text(&render("|  | text |\n|---|---|\n| name | a |\n|  | b |", 8)), ["name", "text: a", "", "text: b"]);
     assert_eq!(text(&render("|  |  |\n|---|---|\n| first | second |\n|  |  |\n| a | b |", 8)), ["first", "second", "", "a", "b"]);
+}
+
+#[test]
+fn a_word_in_a_table_stays_whole_while_columns_are_free() {
+    let row = |cells: [&str; 11]| format!("| {} |\n", cells.join(" | "));
+    let head = row(["id", "because", "second", "third", "value", "fourth", "name", "fifth", "sixth", "last", "seven"]);
+    let body =
+        row(["1", "three four", "a b c d e", "x y z w v", "one two", "a b c d e", "one two", "a b c d", "three four", "a b c", "one two"]);
+    let rows = text(&render(&format!("{head}{}{body}", row(["---"; 11])), 86));
+    assert!(rows[0].contains("because"), "{rows:#?}");
+    let divider = rows.iter().find(|row| row.starts_with('─')).unwrap();
+    assert_eq!(divider.chars().count(), 86, "{rows:#?}");
 }
 
 #[test]
