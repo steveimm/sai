@@ -108,7 +108,7 @@ List the ones that the model supports.
 sai starts with the level last chosen for the model, then `effort` at the top of `config.toml`, then `medium`.
 When the model does not have it, the nearest level is used, and the higher of two that are equally near.
 
-The level is sent as `reasoning_effort`, unless `extra_body` has a placeholder:
+The level is sent as `reasoning_effort`, unless `extra_body` has this field or a placeholder:
 
 - `$effort` becomes the value of the current level.
 - `$thinking` becomes `false` for `off` and `true` for all others.

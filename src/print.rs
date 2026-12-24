@@ -35,7 +35,10 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         bail!("--print needs a prompt.");
     }
 
-    let result = answer(&options, &prompt, &shared, events).await;
+    let result = tokio::select! {
+        result = answer(&options, &prompt, &shared, events) => result,
+        () = start::panicked() => Err(anyhow!("A part of sai crashed, so the run ended.")),
+    };
     shared.mcp.close().await;
     result
 }

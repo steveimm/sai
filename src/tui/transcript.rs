@@ -207,6 +207,8 @@ impl Transcript {
         match entry {
             Entry::Message { message } => self.add_message(message),
             Entry::Compaction { summary, tokens_before, .. } => {
+                // The window can fill up during a response, which is then requested again.
+                self.discard_live();
                 let title = vec![
                     Span::styled("Compacted the conversation", bold()),
                     Span::styled(format!(" · {} before", count_tokens(*tokens_before)), dim()),
@@ -1421,6 +1423,15 @@ mod tests {
     }
 
     #[test]
+    fn a_response_that_filled_the_window_is_replaced_by_the_next_one() {
+        let mut transcript = Transcript::default();
+        transcript.text("Half of");
+        transcript.add(0, &Entry::Compaction { summary: "Summary".into(), first_kept: 0, tokens_before: 1000 });
+        transcript.text("All");
+        assert_eq!(draw(&mut transcript, 20)[..4], ["✓ Compacted the conversation · 1.0k", "  tokens before", "", "• All"]);
+    }
+
+    #[test]
     fn a_running_command_is_laid_out_once_per_frame() {
         let mut transcript = Transcript::default();
         transcript.start_shell("id", "seq 3");
@@ -1448,7 +1459,13 @@ mod tests {
         let mut transcript = Transcript::default();
         transcript.text("I will build it.");
         transcript.start_shell("mine", "sleep 1");
-        let call = ToolCall { id: "call".into(), name: "bash".into(), arguments: Tool::shell_arguments("make"), refusal: None };
+        let call = ToolCall {
+            id: "call".into(),
+            name: "bash".into(),
+            arguments: Tool::shell_arguments("make"),
+            extra_content: None,
+            refusal: None,
+        };
         transcript.finish_response(&Assistant { text: "I will build it.".into(), tool_calls: vec![call], ..Assistant::default() });
         transcript.start_tool("call");
 
@@ -1643,6 +1660,7 @@ mod tests {
             id: format!("call-{index}"),
             name: "mcp__notes__add".into(),
             arguments: arguments.clone(),
+            extra_content: None,
             refusal: None,
         });
         let reasoning = Some(Reasoning { field: "reasoning".into(), text: "First\nthought\nidea 1".into() });
@@ -1660,7 +1678,13 @@ mod tests {
         let parts = ["First.\n\nText.\n\n".to_string(), (0..30).map(|number| format!("Paragraph {number}\n\n")).collect()];
         let output = (0..30).map(|line| format!("line-{line}\n")).collect::<String>();
         let reasoning = Some(Reasoning { field: "reasoning".into(), text: "One\n\nTwo".into() });
-        let call = ToolCall { id: "call".into(), name: "bash".into(), arguments: Tool::shell_arguments("make"), refusal: None };
+        let call = ToolCall {
+            id: "call".into(),
+            name: "bash".into(),
+            arguments: Tool::shell_arguments("make"),
+            extra_content: None,
+            refusal: None,
+        };
         let message = Assistant { text: parts.concat(), reasoning, tool_calls: vec![call], ..Assistant::default() };
         let (id, command) = ("id".into(), "seq 30".into());
         let shell =

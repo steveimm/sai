@@ -53,7 +53,7 @@ pub fn format_duration(duration: Duration) -> String {
     }
 }
 
-/// How often something happens. Without the seconds or minutes when they are zero.
+/// A length of time without its seconds or minutes when they are zero.
 pub fn format_interval(duration: Duration) -> String {
     let text = format_duration(duration);
     text.strip_suffix(" 0s").or(text.strip_suffix(" 0m")).unwrap_or(&text).into()
@@ -248,9 +248,10 @@ pub fn clean(text: &str) -> String {
     out
 }
 
+/// Skips the rest of an escape sequence. Another escape character starts the next one.
 /// Returns whether the sequence erases what is before the cursor in its line, and what follows it.
-fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> (bool, bool) {
-    match chars.next() {
+pub fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> (bool, bool) {
+    match chars.next_if(|&c| c != '\u{1b}') {
         Some('[') => {
             let mode = chars.peek().copied();
             return match chars.find(|c| ('\u{40}'..='\u{7e}').contains(c)) {

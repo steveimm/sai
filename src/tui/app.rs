@@ -62,6 +62,8 @@ const QUEUE_ROWS: usize = 3;
 const AGENT_ROWS: usize = 6;
 /// Ends the process with the code of a lost terminal.
 const LOST: u8 = 129;
+/// Ends it with the code of a panic.
+const CRASHED: u8 = 101;
 
 /// What a transcript belongs to and what its agent is doing.
 pub struct View {
@@ -203,7 +205,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let session = start::open_session(&options.open, &cwd)?;
     let (done, mut finished) = unbounded_channel();
 
-    let mut terminal = Terminal::new()?;
+    let (mut terminal, typed) = Terminal::new()?;
     // Uses the colors that the terminal has just reported.
     highlight::warm();
     let mut app = App::new(shared, session, done);
@@ -216,6 +218,9 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         app.open_sessions(false);
     } else {
         app.submit();
+    }
+    for key in typed {
+        app.key(key);
     }
 
     let mut input = EventStream::new();
@@ -276,6 +281,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
             Some(done) = finished.recv() => app.work_done(done),
             _ = hangup.recv() => app.exit = Some(LOST),
             _ = terminate.recv() => app.exit = Some(143),
+            () = start::panicked() => app.exit = Some(CRASHED),
             _ = tokio::time::sleep(wait) => continue,
         }
         dirty = true;
@@ -1288,6 +1294,9 @@ impl App {
     // Drawing.
 
     fn draw(&mut self, frame: &mut Frame) {
+        if frame.area().is_empty() {
+            return;
+        }
         let mut rest = frame.area();
         let mut take = |height: usize| take_rows(&mut rest, height);
         let width = frame.area().width;

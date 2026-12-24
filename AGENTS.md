@@ -17,7 +17,7 @@ This file holds the rules and the reasons behind the structure. Read it before y
 
 ```text
 src/main.rs            command line, chooses between interface, print mode and update
-src/start.rs           what both modes need to start: shared state, session, model
+src/start.rs           what both modes need to start: shared state, session, model, a watch for panics
 src/print.rs           sai -p
 src/update.rs          sai update, runs the embedded install.sh
 
@@ -85,6 +85,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - `Agent::drive` is the only place where runs of the main agent start. Everything else changes the queue and wakes it.
 - The side chat is an agent too, with a session of its own. It reads the conversation of the main agent and never changes it.
 - `Shared` holds what all agents have in common. It never holds the state of one agent.
+- A panic in any thread ends sai, see `start::watch_panics`. tokio only ends the task, and everything that waits for it would wait forever.
 - The interface builds each transcript from session entries, live or loaded, with the same code.
   Text that streams in is shown in live cells, which the finished entry replaces.
 
@@ -93,6 +94,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 ### Model requests
 
 - Past reasoning goes back in the field it arrived in, byte for byte. See `Reasoning` and `to_wire`.
+  So does the `extra_content` of a tool call, without which Gemini rejects the next request.
 - Never change or reorder earlier messages. Changing facts, such as finished tasks or a new folder, are new messages.
 - The system prompt changes only with the folder or the model, and with `/reload`. It has the date and no time.
 - The list of tools stands in front of the conversation, so each change of it makes the server process everything again.
@@ -178,6 +180,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 ### Interface
 
 - Full screen only. All drawing goes through `Terminal::draw`, which makes one synchronized frame.
+- Terminals disagree about the width of symbols with several characters, such as emoji and letters with vowel signs.
+  So a row with one is cleared and printed as a whole when it changes, see `take_uncertain_rows`.
 - Finished calls fold into one line once something else follows them, see `Transcript::fold`. Changes of files and rejected calls stay in view.
 - What the user opened or closed stays like that until ctrl+o. A block that takes the place of another one keeps its state,
   see `Transcript::replace_live`.

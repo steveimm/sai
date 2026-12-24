@@ -4,6 +4,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -328,6 +329,8 @@ impl Config {
                 }
             } else if !has_scheme(&provider.base_url) {
                 bail!("The base_url of {name} must start with http:// or https://.");
+            } else if let Err(error) = Url::parse(&provider.base_url) {
+                bail!("The base_url of {name} is not an address: {error}.");
             }
             for model in &provider.models {
                 let bad = match &model.effort {
@@ -476,9 +479,13 @@ mod tests {
     }
 
     #[test]
-    fn a_server_address_needs_its_scheme() {
-        let config: Config = toml::from_str("[providers.local]\nbase_url = \"localhost:8000/v1\"").unwrap();
-        assert_eq!(config.validate().unwrap_err().to_string(), "The base_url of local must start with http:// or https://.");
+    fn a_server_address_is_checked() {
+        let error = |address: &str| {
+            let config: Config = toml::from_str(&format!("[providers.local]\nbase_url = \"{address}\"")).unwrap();
+            config.validate().unwrap_err().to_string()
+        };
+        assert_eq!(error("localhost:8000/v1"), "The base_url of local must start with http:// or https://.");
+        assert_eq!(error("http://localhost:80800/v1"), "The base_url of local is not an address: invalid port number.");
     }
 
     #[test]
