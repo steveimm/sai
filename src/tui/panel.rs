@@ -9,8 +9,8 @@ use ratatui::style::Modifier;
 use ratatui::text::Line;
 use tokio::task::JoinHandle;
 
-use crate::agent::Agent;
 use crate::agent::prompt::as_typed;
+use crate::agent::{Agent, Delivery};
 use crate::tui::app::{App, Focus, View, check_images, drive, take_back, take_rows, waiting_lines};
 use crate::tui::commands::{is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
@@ -230,7 +230,7 @@ impl App {
             // Recalled as it is, a question such as `/new does what?` would run.
             question.text = as_typed(&question.text);
             self.remember(&question);
-            side.agent.submit(question.into_content());
+            side.agent.submit(question.into_content(), Delivery::Steer);
             self.panel_transcript().into_iter().for_each(Transcript::follow);
         }
         Ok(())
@@ -268,7 +268,8 @@ impl App {
         if self.shortcut(key) || (!self.typing().completing() && self.scroll_key(key)) {
             return;
         }
-        if self.typing().key(key) == Key::Submit {
+        // Questions wait one after the other anyway.
+        if let Key::Submit(_) = self.typing().key(key) {
             let question = self.typing().take();
             // A command means the same in both inputs.
             let result = match split_command(&question.text) {
@@ -339,7 +340,7 @@ impl App {
         let is_busy = activity.is_some();
         let status = activity.map(|activity| self.progress_line(view, activity, None, text.width.into()));
         // Between sending and the start of the run, a question would only flash up.
-        let mut waiting = if is_busy { waiting_lines("next", &side.agent.queue().messages) } else { Vec::new() };
+        let mut waiting = if is_busy { waiting_lines(&side.agent.queue().messages, |_| "next") } else { Vec::new() };
         if !waiting.is_empty() {
             waiting.push(Line::default());
         }

@@ -273,6 +273,122 @@ fn an_agent_that_was_chosen_keeps_the_focus_and_gets_what_is_typed() {
 }
 
 #[test]
+fn tab_sends_a_follow_up_that_waits_until_the_agent_is_done() {
+    let sandbox = Sandbox::new("follow-up", |_, request| match last(request) {
+        "Go" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),
+        content => text(&format!("Answer to {content}.")),
+    });
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    // Nothing runs, so it is sent at once.
+    terminal.write("Go\t");
+    terminal.wait_for("Elapsed");
+    terminal.write("one\t");
+    terminal.wait_for("follow-up one");
+    terminal.write("two\t");
+    terminal.wait_for("follow-up two");
+    terminal.write("now\r");
+    terminal.wait_for("steering now");
+    terminal.wait_for("tab follow up");
+    // All become follow-ups and then steering messages, and those that come later have a delivery of their own.
+    terminal.write("\t");
+    terminal.wait_for("follow-up now");
+    terminal.write("\t");
+    terminal.wait_for("steering two");
+    terminal.write("three\t");
+    terminal.wait_for("… 1 more");
+    // They return in the order in which they would be sent.
+    terminal.write("\x1b[1;2D");
+    terminal.wait_for("› now");
+    terminal.wait_for("  three");
+    terminal.write("\x03last\t");
+    terminal.wait_for("follow-up last");
+    terminal.write("first\r");
+    terminal.wait_for("steering first");
+
+    // What is no message stays in the input box.
+    terminal.write("!touch wrong\t\t");
+    terminal.write("\x03/compact now\t\t");
+    terminal.wait_for("› /compact now");
+    sandbox.write("work/go", "");
+    terminal.wait_for("Answer to last.");
+    let asked: Vec<String> = sandbox.requests().iter().map(|request| last(request).to_string()).collect();
+    assert_eq!(asked, ["Go", "first", "last"]);
+    assert!(!sandbox.path("work/wrong").exists());
+    terminal.close();
+}
+
+#[test]
+fn tab_sends_nothing_behind_a_question() {
+    let sandbox = Sandbox::new("no-tab", |_, request| match last(request) {
+        "Go" => calls(&[("bash", json!({ "command": "echo done" }))]),
+        content if content.contains("done") => text("Ready."),
+        _ => text("Understood."),
+    });
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("/permissions manual\r");
+    terminal.wait_for("manual mode");
+    terminal.write("Go\r");
+    terminal.wait_for("Waiting for approval");
+    std::thread::sleep(Duration::from_millis(600));
+    terminal.write("half\t\t");
+    std::thread::sleep(Duration::from_millis(600));
+    terminal.write("\x03");
+    terminal.wait_for("› half");
+    assert_eq!(sandbox.requests().len(), 1);
+    terminal.write("\t");
+    terminal.wait_for("Understood.");
+    assert_eq!(last(&sandbox.requests()[1]), "half");
+    terminal.close();
+}
+
+#[test]
+fn a_follow_up_goes_to_the_subagent_on_screen() {
+    let sandbox = Sandbox::new("subagent-follow-up", |_, request| match last(request) {
+        content if content.starts_with("Look") => text(&format!("Answer to {content}.")),
+        _ => start_subagent(request),
+    });
+    let mut terminal = view_subagent(&sandbox);
+    terminal.write("Look twice");
+    terminal.wait_for("› Look twice");
+    // The cursor is in the list, so tab only goes back to the input box.
+    terminal.write("\x1b[B");
+    terminal.wait_for("ctrl+x");
+    terminal.write("\t");
+    terminal.wait_for("back to main");
+    terminal.wait_for("› Look twice");
+    terminal.write("\t");
+    terminal.wait_for("follow-up Look twice");
+    terminal.write("Look now\r");
+    terminal.wait_for("steering Look now");
+    sandbox.write("work/go", "");
+    terminal.wait_for("Answer to Look twice.");
+    terminal.write("\x1b");
+    terminal.wait_for("Bye.");
+
+    let requests = sandbox.requests();
+    let asked = requests.iter().map(last).filter(|content| content.starts_with("Look")).collect::<Vec<_>>();
+    assert_eq!(asked, ["Look now", "Look twice"]);
+    // The main agent gets one answer, after both.
+    assert_eq!(requests.iter().filter(|request| last(request).contains("<subagent")).count(), 1);
+    terminal.close();
+}
+
+#[test]
+fn tab_asks_in_the_side_chat_like_enter() {
+    let sandbox = Sandbox::new("side-tab", |_, _| text("Because."));
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("/btw\r");
+    terminal.wait_for("Ask a side question");
+    terminal.write("/model x\t");
+    terminal.wait_for("› /model x");
+    terminal.write("\x03Why?\t");
+    terminal.wait_for("Because.");
+    assert_eq!(sandbox.requests().len(), 1);
+    assert!(last(&sandbox.requests()[0]).ends_with("Why?"));
+    terminal.close();
+}
+
+#[test]
 fn the_effort_and_a_pause_are_for_the_subagent_on_screen() {
     let sandbox = Sandbox::new("shown", |_, request| match last(request) {
         content if content.ends_with("Count them") => text("There are 3."),

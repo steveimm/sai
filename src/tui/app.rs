@@ -22,10 +22,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::prompt;
 use crate::agent::subagent::{self, Status, Subagent};
-use crate::agent::{Agent, Delivery, Event, Outcome, Shared};
+use crate::agent::{Agent, Delivery, Event, Outcome, Shared, Waiting};
 use crate::config::{Config, Mode};
 use crate::llm::claude::{self, Limit};
-use crate::llm::message::{Message, Part};
+use crate::llm::message::Part;
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, new_id, plural, single_line};
 use crate::tui::cell::Cell;
@@ -234,7 +234,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         app.asked = options.model;
         app.open_sessions(false);
     } else {
-        app.submit();
+        app.submit(Delivery::Steer);
     }
     for key in typed {
         app.key(key);
@@ -963,7 +963,7 @@ impl App {
             self.load_skills();
         }
         match self.composer.key(key) {
-            Key::Submit => self.submit(),
+            Key::Submit(delivery) => self.submit(delivery),
             Key::Ignored if pressed.code == KeyCode::Down => self.focus_below(),
             _ => {}
         }
@@ -1177,6 +1177,8 @@ impl App {
         let items = self.listed();
         match (&self.focus, key.code) {
             (_, KeyCode::Esc) => self.focus = Focus::Input,
+            // While a row is selected, the draft is not what the user looks at, so it is not sent.
+            (_, KeyCode::Tab) if !self.composer.is_empty() => self.focus = Focus::Input,
             // Takes back the queue, see `shortcut`.
             (_, KeyCode::Up) if key.modifiers == KeyModifiers::ALT => return false,
             (Focus::Tasks, KeyCode::Up) => {
@@ -1247,7 +1249,7 @@ impl App {
 
     // Sending.
 
-    fn submit(&mut self) {
+    fn submit(&mut self, delivery: Delivery) {
         // A session that is opened after the first list was closed keeps its own model.
         self.asked = None;
         let draft = self.composer.take();
@@ -1266,7 +1268,7 @@ impl App {
                 return result.unwrap_or_else(|error| self.give_back(&error));
             }
             match prompt::expand_skill(text, &self.skills) {
-                Ok(Some(text)) => return self.send(Prompt { text, images: draft.images }),
+                Ok(Some(text)) => return self.send(Prompt { text, images: draft.images }, delivery),
                 Ok(None) => {}
                 Err(error) => return self.give_back(&error),
             }
@@ -1276,7 +1278,7 @@ impl App {
             }
         }
         if !text.is_empty() || !draft.images.is_empty() {
-            self.send(draft);
+            self.send(draft, delivery);
         }
     }
 
@@ -1291,7 +1293,7 @@ impl App {
     }
 
     /// Sends a message to the agent on screen.
-    pub fn send(&mut self, prompt: Prompt) {
+    fn send(&mut self, prompt: Prompt, delivery: Delivery) {
         if !self.has_provider() {
             self.composer.put_back();
             return self.notify("Add a provider first, with /provider.");
@@ -1301,8 +1303,8 @@ impl App {
         }
         let content = prompt.into_content();
         match self.shown_child() {
-            Some(child) => child.send(&self.agent, Message::User { content }),
-            None => self.agent.submit(content),
+            Some(child) => child.submit(&self.agent, content, delivery),
+            None => self.agent.submit(content, delivery),
         }
         self.current().follow();
     }
@@ -1603,11 +1605,10 @@ impl App {
         if queue.messages.is_empty() || (!is_running && is_starting) {
             return Vec::new();
         }
-        let name = if queue.delivery == Delivery::Steer { "steering" } else { "follow-up" };
-        let mut lines = waiting_lines(name, &queue.messages);
+        let mut lines = waiting_lines(&queue.messages, Delivery::name);
         if !self.is_covered() {
             let force = format!("{ALT}+s");
-            let other = if queue.delivery == Delivery::Steer { "follow up" } else { "steer" };
+            let other = if queue.other_delivery() == Delivery::FollowUp { "follow up" } else { "steer" };
             let mut keys = Vec::new();
             if is_running && is_empty {
                 keys.push(("tab", other));
@@ -1796,9 +1797,10 @@ fn visible_rows(count: usize, height: usize, kept: usize) -> (usize, usize) {
 }
 
 /// The first messages that wait to be sent, one in each row.
-pub fn waiting_lines(name: &str, messages: &VecDeque<Vec<Part>>) -> Vec<Line<'static>> {
-    let line = |content: &Vec<Part>| {
-        Line::from(vec![Span::styled(format!("  {name} "), accent()), Span::styled(single_line(&prompt_text(content)), dim())])
+pub fn waiting_lines(messages: &VecDeque<Waiting>, name: impl Fn(Delivery) -> &'static str) -> Vec<Line<'static>> {
+    let line = |message: &Waiting| {
+        let name = Span::styled(format!("  {} ", name(message.delivery)), accent());
+        Line::from(vec![name, Span::styled(single_line(&prompt_text(&message.content)), dim())])
     };
     let mut lines: Vec<Line> = messages.iter().take(QUEUE_ROWS).map(line).collect();
     if messages.len() > QUEUE_ROWS {
@@ -1868,9 +1870,9 @@ mod tests {
             Part::text(format!("Follow this skill. Its paths are relative to /a.\n\n<skill name=\"{name}\">\nBody\n</skill>\n\n{request}"))
         };
         let image = |data: &str| Part::Image { mime: "image/png".into(), data: data.into() };
-        agent.submit(vec![skill("review", "[Image 1]"), image("a")]);
-        agent.submit(vec![Part::text("Look at [Image 1]."), image("b")]);
-        agent.submit(vec![skill("coding", "Fix it.")]);
+        agent.submit(vec![skill("review", "[Image 1]"), image("a")], Delivery::Steer);
+        agent.submit(vec![Part::text("Look at [Image 1]."), image("b")], Delivery::FollowUp);
+        agent.submit(vec![skill("coding", "Fix it.")], Delivery::FollowUp);
 
         let mut composer = Composer::new();
         composer.prepend(Prompt { text: "My draft".into(), images: Vec::new() });

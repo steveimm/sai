@@ -9,8 +9,9 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
+use crate::agent::Delivery;
 use crate::text::composed;
-use crate::tui::commands::is_alias;
+use crate::tui::commands::{is_alias, is_builtin};
 use crate::tui::complete::{self, Command, FileIndex, Folders, Popup, Source};
 use crate::tui::draft::{Draft, Image, Prompt, TAB, TextRow, clean_paste, pasted_image};
 use crate::tui::row;
@@ -27,13 +28,15 @@ const MARGIN: u16 = 2;
 pub enum Key {
     Ignored,
     Handled,
-    Submit,
+    Submit(Delivery),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Change {
     Typing,
     Kill,
+    /// Tab has completed something.
+    Completion,
     Other,
 }
 
@@ -113,6 +116,10 @@ impl Composer {
         self.draft.text.is_empty()
     }
 
+    fn is_blank(&self) -> bool {
+        self.draft.text[self.start()..].trim().is_empty()
+    }
+
     /// Whether enter runs the draft in the shell. Only the main input has a list of commands, and only there `!` runs one.
     pub fn is_shell(&self) -> bool {
         self.draft.text.starts_with('!') && !self.commands.is_empty()
@@ -165,7 +172,7 @@ impl Composer {
         match key.code {
             KeyCode::Enter if shift || alt => self.type_text("\n"),
             KeyCode::Enter => self.enter(),
-            KeyCode::Tab if plain => self.complete(),
+            KeyCode::Tab if plain => self.tab(),
             KeyCode::Up if plain => self.up(),
             KeyCode::Down if plain => self.down(),
             code => self.edit_key(code, ctrl, alt),
@@ -448,7 +455,7 @@ impl Composer {
             self.refresh_popup();
             return Key::Handled;
         }
-        if self.draft.text[self.start()..].trim().is_empty() { Key::Ignored } else { Key::Submit }
+        if self.is_blank() { Key::Ignored } else { Key::Submit(Delivery::Steer) }
     }
 
     fn up(&mut self) -> Key {
@@ -648,8 +655,8 @@ impl Composer {
         }
     }
 
-    /// Tab without a popup.
-    fn complete(&mut self) -> Key {
+    /// Tab without a popup. It completes what is at the cursor, or sends a message as a follow-up.
+    fn tab(&mut self) -> Key {
         if let Some(range) = self.folder_argument() {
             let argument = self.draft.text[range.start..self.cursor].to_string();
             let cwd = self.files.cwd().to_path_buf();
@@ -661,7 +668,15 @@ impl Composer {
         }
         self.dismissed = None;
         self.refresh_popup();
-        if self.completing() { Key::Handled } else { Key::Ignored }
+        if self.completing() {
+            return Key::Handled;
+        }
+        // Whoever presses tab once more than a completion needs has not finished the message.
+        let is_completing = self.token().is_some() || self.last == Change::Completion;
+        if is_completing || self.is_blank() || self.is_shell() || is_builtin(&self.input().text) {
+            return Key::Ignored;
+        }
+        Key::Submit(Delivery::FollowUp)
     }
 
     fn accept(&mut self, enter: bool) -> Key {
@@ -669,9 +684,10 @@ impl Composer {
         let Some(item) = popup.selected() else { return Key::Ignored };
         let mut range = popup.range.clone();
         let mut insert = item.insert.clone();
+        let change = if enter { Change::Other } else { Change::Completion };
         if matches!(popup.source, Source::Folders(_)) {
             let quoted = !insert.ends_with('/');
-            self.replace(range, Draft::plain(insert), Change::Other);
+            self.replace(range, Draft::plain(insert), change);
             self.cursor -= usize::from(quoted);
             return Key::Handled;
         }
@@ -685,7 +701,7 @@ impl Composer {
                 if is_quoted && goes_on {
                     insert.pop();
                 }
-                self.replace(range, Draft::plain(format!("@{insert}")), Change::Other);
+                self.replace(range, Draft::plain(format!("@{insert}")), change);
                 self.cursor -= usize::from(is_quoted && !goes_on);
                 self.refresh_popup();
                 return Key::Handled;
@@ -713,15 +729,15 @@ impl Composer {
             // A command typed in full is also submitted without its argument.
             let typed = self.draft.text[range.clone()] == insert;
             if typed || self.commands.iter().any(|command| command.name == insert[1..] && !command.needs_argument) {
-                self.replace(range, Draft::plain(insert), Change::Other);
-                return Key::Submit;
+                self.replace(range, Draft::plain(insert), change);
+                return Key::Submit(Delivery::Steer);
             }
         }
         let spaced = after.starts_with(' ');
         if !spaced {
             insert.push(' ');
         }
-        self.replace(range, Draft::plain(insert), Change::Other);
+        self.replace(range, Draft::plain(insert), change);
         self.cursor += usize::from(spaced);
         Key::Handled
     }
@@ -1146,7 +1162,7 @@ mod tests {
         assert_eq!(press(&mut composer, "enter"), Key::Handled);
         press(&mut composer, "shift+enter alt+enter ctrl+j b");
         assert_eq!(composer.text(), "a\n\n\n\nb");
-        assert_eq!(press(&mut composer, "enter"), Key::Submit);
+        assert_eq!(press(&mut composer, "enter"), Key::Submit(Delivery::Steer));
         assert_eq!(press(&mut typed("  "), "enter"), Key::Ignored);
     }
 
@@ -1169,17 +1185,17 @@ mod tests {
         assert_eq!(composer.text(), "/model ");
         assert!(!composer.completing());
 
-        assert_eq!(press(&mut with_commands("/res"), "enter"), Key::Submit);
+        assert_eq!(press(&mut with_commands("/res"), "enter"), Key::Submit(Delivery::Steer));
         let mut composer = with_commands("/comp");
         assert_eq!(press(&mut composer, "enter"), Key::Handled);
         assert_eq!(composer.text(), "/compact ");
-        assert_eq!(press(&mut with_commands("/compact"), "enter"), Key::Submit);
+        assert_eq!(press(&mut with_commands("/compact"), "enter"), Key::Submit(Delivery::Steer));
 
         let mut composer = with_commands("/m");
         assert!(composer.close_popup());
         write(&mut composer, "o");
         assert!(!composer.completing());
-        assert_eq!(press(&mut with_commands("text /m"), "tab"), Key::Ignored);
+        assert_eq!(press(&mut with_commands("text /m"), "tab"), Key::Submit(Delivery::FollowUp));
 
         // The word behind the cursor is only replaced when it is the rest of the command.
         let complete = |text: &str, typed: &str, key: &str| {
@@ -1199,7 +1215,56 @@ mod tests {
         write(&mut composer, "/clea");
         assert!(composer.completing());
         write(&mut composer, "r");
-        assert_eq!((press(&mut composer, "enter"), composer.text()), (Key::Submit, "/clear".into()));
+        assert_eq!((press(&mut composer, "enter"), composer.text()), (Key::Submit(Delivery::Steer), "/clear".into()));
+    }
+
+    #[test]
+    fn tab_sends_only_a_message() {
+        let send = |text: &str, keys: &str| {
+            let mut composer = with_commands(text);
+            let key = press(&mut composer, keys);
+            // Nothing is lost when it is not sent.
+            assert_eq!(composer.text(), text);
+            key == Key::Submit(Delivery::FollowUp)
+        };
+        let messages =
+            ["fix it", "me@example.com", "two\nlines", "/skill:review", "/skill:review the diff", "/home/me is full", " !ls", " /mcp"];
+        for text in messages {
+            assert!(send(text, "home tab"), "{text}");
+        }
+        assert!(send("/skill:review the diff", "tab") && send("/skill:review ", "tab"));
+        for text in ["", "  ", "!ls", "! ", "!", "/mcp now", "/compact ", "/clear", "/x", "/skill:review", "@x", "see @x", "see (@\"a b"] {
+            assert!(!send(text, "tab tab"), "{text}");
+        }
+        assert!(!send("/mcp", "home tab"));
+
+        // The label of a paste stands for its text.
+        let mut composer = with_commands("");
+        composer.paste(&format!("/compact {}", "line\n".repeat(12)), true);
+        assert_eq!(press(&mut composer, "tab"), Key::Ignored);
+    }
+
+    #[test]
+    fn tab_right_after_a_completion_sends_nothing() {
+        let root = folder("twice");
+        fs::write(root.join("notes.md"), "").unwrap();
+        let mut composer = with_commands("read @no");
+        composer.set_cwd(root.clone());
+        // The files are still being read.
+        assert_eq!(press(&mut composer, "tab"), Key::Ignored);
+        wait(&mut composer);
+        assert_eq!(press(&mut composer, "tab"), Key::Handled);
+        assert_eq!(composer.text(), "read notes.md ");
+        assert_eq!([(); 3].map(|()| press(&mut composer, "tab")), [Key::Ignored; 3]);
+        write(&mut composer, "first");
+        assert_eq!(press(&mut composer, "tab"), Key::Submit(Delivery::FollowUp));
+
+        // A list that esc has closed opens again, and another key is enough for a message that ends in a path.
+        write(&mut composer, " and @no");
+        assert!(composer.close_popup());
+        assert_eq!([(); 3].map(|()| press(&mut composer, "tab")), [Key::Handled, Key::Handled, Key::Ignored]);
+        assert_eq!(press(&mut composer, "right tab"), Key::Submit(Delivery::FollowUp));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

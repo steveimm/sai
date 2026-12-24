@@ -18,7 +18,7 @@ All keys and commands, the input box, the message queue and the status line.
 | **ctrl+c** | Clear the input, or interrupt when it is empty. With a subagent on screen, pause this one. Twice to quit when nothing runs. |
 | **ctrl+d** | When the input is empty, close the panel on the right, or quit when no panel is on screen. |
 | **ctrl+z** | Suspend sai. `fg` brings it back. |
-| **tab** | Switch queued messages between steering and follow-up, when the input is empty. |
+| **tab** | Complete the command or path at the cursor, or send the message as a follow-up. When the input is empty, switch queued messages between steering and follow-up. |
 | **alt+s** | Interrupt and send the queued messages now. |
 | **shift+←**, **alt+↑** | Edit the queued messages. Some terminals use one of these keys themselves. |
 | **alt+b** | Move the running command to the background, when the input is empty. |
@@ -85,9 +85,16 @@ There are no themes and no options for keys.
 ## Messages while the agent works
 
 A message that you send while the agent works waits in the queue above the input.
-By default it is a steering message, which reaches the model after its current tool calls.
+**enter** sends a steering message, which reaches the model after its current tool calls.
+**tab** sends a follow-up.
 Follow-ups are sent one at a time, each when the agent is done with everything before it.
-**tab** switches all waiting messages between the two, **shift+←** or **alt+↑** takes them back to the input, and **alt+s** interrupts and sends all of them now.
+When nothing runs, both send the message at once.
+
+**tab** sends no slash commands except `/skill:<name>`, and runs nothing in shell mode.
+Right after it has completed something, type or move the cursor before you send with it.
+
+When the input is empty, **tab** makes follow-ups of all waiting messages, or steering messages when all are follow-ups already.
+**shift+←** or **alt+↑** takes them back to the input, and **alt+s** interrupts and sends all of them now.
 
 **esc** does not stop subagents and background tasks.
 Their results wait for your next message.
@@ -124,7 +131,7 @@ A click on an input moves the cursor there.
 
 | Key | Action |
 | --- | --- |
-| **enter** | Ask. While an answer arrives, the question waits. |
+| **enter**, **tab** | Ask. While an answer arrives, the question waits. |
 | **esc** | Interrupt the answer, or go back to the main input. The panel stays open. |
 | **ctrl+c** | Clear the input, then interrupt, then close the side chat. |
 | **ctrl+d** | Close the side chat when its input is empty. `/btw` shows it again. |

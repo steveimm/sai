@@ -15,7 +15,7 @@ use tokio::sync::Notify;
 use crate::Options;
 use crate::agent::events::Events;
 use crate::agent::prompt;
-use crate::agent::{Event, Outcome, Shared};
+use crate::agent::{Delivery, Event, Outcome, Shared};
 use crate::llm::message::Part;
 use crate::start;
 use crate::text::clean;
@@ -85,7 +85,7 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
         servers.mcp.problems().into_iter().for_each(warn);
     });
     let work = async {
-        agent.submit(vec![Part::text(prompt)]);
+        agent.submit(vec![Part::text(prompt)], Delivery::Steer);
         let mut outcome = None;
         let mut warned = HashSet::new();
         loop {
