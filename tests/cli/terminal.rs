@@ -300,7 +300,7 @@ fn tab_sends_a_follow_up_that_waits_until_the_agent_is_done() {
     terminal.write("three\t");
     terminal.wait_for("… 1 more");
     // They return in the order in which they would be sent.
-    terminal.write("\x1b[1;2D");
+    terminal.write("\x1b[1;3A");
     terminal.wait_for("› now");
     terminal.wait_for("  three");
     terminal.write("\x03last\t");

@@ -20,7 +20,7 @@ All keys and commands, the input box, messages while the agent works and the sta
 | **ctrl+z** | Suspend sai. `fg` brings it back. |
 | **tab** | Complete the command or path at the cursor, or send the message as a follow-up. When the input is empty, switch waiting messages between steering and follow-up. |
 | **alt+s** | Interrupt and send the waiting messages now. |
-| **shift+←**, **alt+↑** | Edit the waiting messages. Some terminals use one of these keys themselves. |
+| **alt+↑** | Edit the waiting messages. On Linux and Windows, VS Code uses this key itself when its terminal is split. |
 | **alt+b** | Move the running command to the background, when the input is empty. |
 | **↓** | Select a subagent or the background tasks below the input. **enter** opens them, **ctrl+x** stops a subagent, and **esc** or typing goes back to the input. |
 | **shift+tab** | Change the effort. |
@@ -94,7 +94,7 @@ When nothing runs, both send the message at once.
 Right after it has completed something, type or move the cursor before you send with it.
 
 When the input is empty, **tab** makes follow-ups of all waiting messages, or steering messages when all are follow-ups already.
-**shift+←** or **alt+↑** takes them back to the input, and **alt+s** interrupts and sends all of them now.
+**alt+↑** takes them back to the input, and **alt+s** interrupts and sends all of them now.
 
 **esc** does not stop subagents and background tasks.
 Their results wait for your next message.

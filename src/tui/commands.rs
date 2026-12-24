@@ -27,7 +27,7 @@ use crate::tui::draft::{Image, Prompt};
 use crate::tui::history;
 use crate::tui::panel::SPLIT_WIDTH;
 use crate::tui::provider::Setup;
-use crate::tui::theme::{ALT, ANSWER_KEYS, EDIT_KEYS, accent, bold, dim, hints};
+use crate::tui::theme::{ALT, ANSWER_KEYS, EDIT_KEY, accent, bold, dim, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::tui::tree::Tree;
 use crate::tui::usage;
@@ -916,7 +916,7 @@ impl App {
             ("ctrl+d", "close the panel on the right, or quit"),
             ("tab", "send as a follow-up, or switch waiting messages when the input is empty"),
             (send.as_str(), "interrupt and send waiting messages now"),
-            (EDIT_KEYS, "edit waiting messages"),
+            (EDIT_KEY, "edit waiting messages"),
             (background.as_str(), "send the running command to the background, when the input is empty"),
             ("↓", "select a subagent or the background tasks, also with a click"),
             ("shift+tab", "change the effort"),

@@ -41,7 +41,7 @@ use crate::tui::panel::{MIN_PANEL_ROWS, Panel};
 use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
-use crate::tui::theme::{ALT, EDIT_KEYS, accent, bold, dim, hint, hints, success, theme, warning};
+use crate::tui::theme::{ALT, EDIT_KEY, accent, bold, dim, hint, hints, success, theme, warning};
 use crate::tui::transcript::{DOUBLE_CLICK, Skills, Transcript, prompt_text};
 use crate::tui::usage;
 use crate::{Open, Options, start};
@@ -827,14 +827,12 @@ impl App {
         }
     }
 
-    /// Continues in the input box with the queued messages of the agent on screen. Returns whether there were any.
-    fn edit_queue(&mut self) -> bool {
+    /// Continues in the input box with the queued messages of the agent on screen.
+    fn edit_queue(&mut self) {
         let messages = self.shown_child().map_or_else(|| self.shown().take_queue(), |child| child.take_queue(&self.agent));
-        let has_messages = take_back(messages, &mut self.composer);
-        if has_messages {
+        if take_back(messages, &mut self.composer) {
             self.focus = Focus::Input;
         }
-        has_messages
     }
 
     /// Tells the user through the terminal when its window is not in front. Terminals without notifications ring the bell.
@@ -1134,9 +1132,7 @@ impl App {
         match key.code {
             KeyCode::BackTab => self.cycle_effort().unwrap_or_else(|error| self.report(&error)),
             KeyCode::Tab if plain && self.typing().is_empty() => return self.shown().toggle_delivery(),
-            KeyCode::Up if alt => drop(self.edit_queue()),
-            // Without messages, this key moves the cursor.
-            KeyCode::Left if key.modifiers == KeyModifiers::SHIFT => return self.edit_queue(),
+            KeyCode::Up if alt => self.edit_queue(),
             KeyCode::Char('s') if alt => drop(self.shown().force_send()),
             // On macOS, option+← arrives as alt+b too, and goes back a word in a draft.
             KeyCode::Char('b') if alt && self.typing().is_empty() => {
@@ -1649,7 +1645,7 @@ impl App {
             if is_running {
                 keys.push((force.as_str(), "send now"));
             }
-            keys.push((EDIT_KEYS, "edit"));
+            keys.push((EDIT_KEY, "edit"));
             let mut hint = hints(keys);
             hint.spans.insert(0, Span::raw("  "));
             lines.push(hint);
