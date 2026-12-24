@@ -1655,7 +1655,7 @@ mod tests {
         let call = ToolCall { id: "call".into(), name: "bash".into(), arguments: Tool::shell_arguments("make"), refusal: None };
         let message = Assistant { text: parts.concat(), reasoning, tool_calls: vec![call], ..Assistant::default() };
         let (id, command) = ("id".into(), "seq 30".into());
-        let shell = Message::Shell { id, command, cwd: "/".into(), output: output.clone(), exit_code: Some(0), duration_ms: 0 };
+        let shell = Message::Shell { id, command, cwd: "/".into(), output: output.clone(), exit_code: Some(0), moved_to: None, duration_ms: 0 };
 
         let first_rows = |scrolled: isize| {
             let mut transcript = Transcript::default();
