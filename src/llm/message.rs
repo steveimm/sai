@@ -416,6 +416,11 @@ impl Message {
         matches!(self, Self::User { content } | Self::Tool(ToolResult { content, .. }) if has_image(content))
     }
 
+    /// Whether it is an answer of the model that later requests have too.
+    pub fn is_answer(&self) -> bool {
+        matches!(self, Self::Assistant(answer) if answer.is_replayed())
+    }
+
     /// Whether the history can be cut in front of this message without separating a call from its result.
     pub fn starts_step(&self) -> bool {
         !matches!(self, Self::Tool(_))
@@ -424,8 +429,7 @@ impl Message {
 
 /// Takes out the images that came after the last answer. False when there are none.
 pub fn leave_out_new_images(messages: &mut [(usize, Cow<Message>)]) -> bool {
-    let is_answer = |message: &Message| matches!(message, Message::Assistant(answer) if answer.is_replayed());
-    let new = messages.iter_mut().rev().map(|(_, message)| message).take_while(|message| !is_answer(message));
+    let new = messages.iter_mut().rev().map(|(_, message)| message).take_while(|message| !message.is_answer());
     new.filter(|message| message.has_image()).map(|message| message.to_mut().leave_out_images()).count() > 0
 }
 
