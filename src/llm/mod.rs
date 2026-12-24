@@ -75,7 +75,7 @@ pub enum Delta<'a> {
         delay: Duration,
         error: &'a str,
     },
-    /// The server has named a window that is smaller than that of the request, which is sent again with less room for the answer.
+    /// The server has named its window, and the request is sent again with less room for the answer.
     Window(u64),
     /// Comes once for each request that was sent, with zeros when the server reported nothing.
     Usage(Usage),
@@ -95,9 +95,17 @@ pub enum Failure {
         limit: Option<u64>,
     },
     Fatal {
-        status: Option<u16>,
+        status: Option<Status>,
         message: String,
     },
+}
+
+/// The status of an error that the server has reported. Other failures, such as a lost connection, have none.
+#[derive(Debug, Clone, Copy)]
+pub enum Status {
+    Code(u16),
+    /// The error came inside an answer and has no status.
+    Unnamed,
 }
 
 impl Failure {
@@ -111,7 +119,7 @@ impl Failure {
 
 enum Attempt {
     Final(Failure),
-    Again { status: Option<u16>, error: String, after: Option<Duration> },
+    Again { status: Option<Status>, error: String, after: Option<Duration> },
 }
 
 impl Attempt {
@@ -163,14 +171,16 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
                 (None, "The model returned an empty response.".to_string(), None)
             }
             Ok(message) => return Ok(message),
-            Err(Attempt::Final(Failure::Fatal { status: Some(400 | 422), message }))
+            Err(Attempt::Final(Failure::Fatal { status: Some(Status::Code(400 | 422)), message }))
                 if message.contains("stream_options") && post.as_mut().is_some_and(|post| request.leave_out_usage(post)) =>
             {
                 continue;
             }
             // Many servers count the room for the answer too.
             Err(Attempt::Final(Failure::Overflow { message, limit: Some(window) }))
-                if !has_begun && window < request.window && post.as_mut().is_some_and(|post| request.leave_less_room(post, window)) =>
+                if !has_begun
+                    && window <= request.window
+                    && post.as_mut().is_some_and(|post| request.leave_less_room(post, window, named_prompt(&message))) =>
             {
                 request.window = window;
                 on(Delta::Window(window));
@@ -219,16 +229,15 @@ impl Request<'_> {
     }
 
     /// Lowers `max_tokens` to what a window leaves free. False when the prompt takes so much of it that it has to get shorter instead,
-    /// or when the user has set the field in `extra_body`.
-    fn leave_less_room(&self, post: &mut reqwest::Request, window: u64) -> bool {
+    /// or when the user has set the field in `extra_body`. `named` is the size of the prompt that the server has named.
+    fn leave_less_room(&self, post: &mut reqwest::Request, window: u64, named: Option<u64>) -> bool {
         let config = &self.model.config;
-        if config.max_tokens.is_none()
-            || config.extra_body.contains_key("max_tokens")
-            || self.prompt_tokens > window - self.compaction.reserve(window)
+        let prompt = self.prompt_tokens.max(named.unwrap_or(0));
+        if config.max_tokens.is_none() || config.extra_body.contains_key("max_tokens") || prompt > window - self.compaction.reserve(window)
         {
             return false;
         }
-        let room = room_for_answer(window, self.prompt_tokens);
+        let room = room_for_answer(window, prompt);
         change_body(post, |body| {
             let is_less = body.get("max_tokens").and_then(Value::as_u64).is_some_and(|before| room < before);
             is_less && body.insert("max_tokens".into(), json!(room)).is_some()
@@ -385,8 +394,11 @@ struct Incoming {
 impl Incoming {
     fn chunk(&mut self, chunk: &Value, on: &mut impl FnMut(Delta)) -> Result<(), Attempt> {
         if let Some(error) = chunk.get("error").filter(|error| !error.is_null()) {
-            let status = error["code"].as_u64().and_then(|code| code.try_into().ok());
-            return Err(classify(status, &chunk.to_string(), None));
+            let code = &error["code"];
+            let code = code.as_u64().or_else(|| code.as_str()?.parse().ok()).and_then(|code| code.try_into().ok());
+            // Some servers have numbers of their own, which are no status.
+            let status = code.filter(|code| (400..600).contains(code)).map_or(Status::Unnamed, Status::Code);
+            return Err(classify(Some(status), &chunk.to_string(), None));
         }
         let choice = &chunk["choices"][0];
         let usage = if chunk["usage"].is_object() { &chunk["usage"] } else { &choice["usage"] };
@@ -430,11 +442,11 @@ impl Incoming {
         self.message.stop = match self.finish.as_deref() {
             // Mistral and Z.ai have names of their own for a full window.
             Some("length" | "model_length" | "model_context_window_exceeded") => Stop::Length,
-            Some("content_filter") => {
+            Some("content_filter" | "sensitive") => {
                 let message = "The server's content filter stopped the response.".into();
                 return Err(Attempt::Final(Failure::Fatal { status: None, message }));
             }
-            Some("error" | "error_finish" | "network_error" | "abort") => {
+            Some("error" | "error_finish" | "network_error" | "abort" | "aborted" | "insufficient_system_resource") => {
                 return Err(Attempt::again("The server ended the response with an error."));
             }
             None if !done => return Err(Attempt::again(BROKEN_OFF)),
@@ -516,7 +528,7 @@ async fn stream(
         url.set_query(None);
         let address = url.as_str().trim_end_matches('/').trim_end_matches("/chat/completions");
         let message = format!("{} redirects to {address}. Change base_url in config.toml.", request.model.server.base_url);
-        return Err(Attempt::Final(Failure::Fatal { status: Some(status), message }));
+        return Err(Attempt::Final(Failure::Fatal { status: Some(Status::Code(status)), message }));
     }
     let after = retry_after(&response);
     let kind = header(&response, "content-type").unwrap_or_default().to_string();
@@ -534,7 +546,7 @@ async fn stream(
             Ok(reply) if status == 200 && (reply["choices"].is_array() || !reply["error"].is_null()) => reply,
             // Without an announced length, only the text shows that the connection broke.
             Err(error) if status == 200 && error.is_eof() => return Err(Attempt::again(BROKEN_OFF)),
-            _ => return Err(classify(Some(status), &text, after)),
+            _ => return Err(classify(Some(Status::Code(status)), &text, after)),
         };
         incoming.chunk(&reply, on)?;
         return incoming.finish(true);
@@ -663,13 +675,21 @@ fn named_wait(body: &str) -> Option<Duration> {
     Duration::try_from_secs_f64(found[1].parse::<f64>().ok()? / unit).ok()
 }
 
-fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt {
-    let message = error_text(status, body, ERROR_BYTES);
-    if (OVERFLOW.is_match(body) || status == Some(413)) && !NOT_OVERFLOW.is_match(body) {
+/// The size of the prompt that an error names, as vLLM, SGLang and OpenAI do when they count the room for the answer too.
+fn named_prompt(message: &str) -> Option<u64> {
+    static PROMPT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(\d[\d,]*) (?:input tokens|in the messages|tokens from the input)\b").unwrap());
+    PROMPT.captures(message)?[1].replace(',', "").parse().ok()
+}
+
+fn classify(status: Option<Status>, body: &str, after: Option<Duration>) -> Attempt {
+    let code = if let Some(Status::Code(code)) = status { Some(code) } else { None };
+    let message = error_text(code, body, ERROR_BYTES);
+    if (OVERFLOW.is_match(body) || code == Some(413)) && !NOT_OVERFLOW.is_match(body) {
         let limit = LIMIT.captures(body).and_then(|found| found[1].replace(',', "").parse().ok());
         return Attempt::Final(Failure::Overflow { message, limit });
     }
-    let temporary = status.is_none_or(|status| matches!(status, 408 | 409 | 425 | 429) || status >= 500);
+    let temporary = code.is_none_or(|code| matches!(code, 408 | 409 | 425 | 429) || code >= 500);
     let after = after.or_else(|| named_wait(body));
     let long_wait = after.filter(|after| *after > MAX_SERVER_DELAY);
     // Gemini speaks of the quota and of billing also when it only wants a short pause.
@@ -727,7 +747,7 @@ mod tests {
 
     #[test]
     fn a_full_window_is_recognized_with_its_real_size() {
-        let limit = |status, body: &str| match classify(status, body, None) {
+        let limit = |code, body: &str| match classify(Some(Status::Code(code)), body, None) {
             Attempt::Final(Failure::Overflow { limit, .. }) => limit,
             _ => panic!("{body}"),
         };
@@ -744,14 +764,14 @@ mod tests {
             "`inputs` tokens + `max_new_tokens` must be <= 20000. Given: 30000 `inputs` tokens and 16000 `max_new_tokens`",
             "Reached context length of 20000 tokens with model (arch: qwen3vlmoe) that does not currently support mid-generation",
         ] {
-            assert_eq!(limit(Some(400), body), Some(20000), "{body}");
+            assert_eq!(limit(400, body), Some(20000), "{body}");
         }
-        assert_eq!(limit(Some(500), "Context size has been exceeded."), None);
+        assert_eq!(limit(500, "Context size has been exceeded."), None);
     }
 
     #[test]
     fn a_long_wait_is_named_instead_of_tried_again() {
-        let classify = |body: &str, seconds| classify(Some(429), body, Some(Duration::from_secs(seconds)));
+        let classify = |body: &str, seconds| classify(Some(Status::Code(429)), body, Some(Duration::from_secs(seconds)));
         assert!(matches!(classify("Rate limit reached.", 30), Attempt::Again { .. }));
         for body in ["Rate limit reached.", "Daily quota exceeded."] {
             let Attempt::Final(failure) = classify(body, 7200) else { panic!("{body}") };
@@ -761,16 +781,17 @@ mod tests {
 
     #[test]
     fn a_link_to_the_billing_page_does_not_mean_an_unpaid_account() {
-        let is_temporary = |body: &str| matches!(classify(Some(429), body, None), Attempt::Again { .. });
+        let classify = |body: &str, after| classify(Some(Status::Code(429)), body, after);
+        let is_temporary = |body: &str| matches!(classify(body, None), Attempt::Again { .. });
         assert!(is_temporary(
             "Rate limit reached. Please try again in 1.5s. Need more tokens? Upgrade today at https://console.groq.com/settings/billing"
         ));
         let quota = "You exceeded your current quota, please check your plan and billing details.";
         assert!(!is_temporary(quota));
         // Gemini says this for its limit per minute.
-        let Attempt::Again { after, .. } = classify(Some(429), &format!("{quota} Please retry in 3.5s."), None) else { panic!() };
+        let Attempt::Again { after, .. } = classify(&format!("{quota} Please retry in 3.5s."), None) else { panic!() };
         assert_eq!(after, Some(Duration::from_millis(3500)));
-        assert!(matches!(classify(Some(429), quota, after), Attempt::Again { .. }));
+        assert!(matches!(classify(quota, after), Attempt::Again { .. }));
         assert_eq!([named_wait("try again in 637ms"), named_wait("try again in 6m0s")], [Some(Duration::from_millis(637)), None]);
         assert!(!is_temporary(r#"{"error":{"message":"Your account is not active","code":"billing_not_active"}}"#));
     }
