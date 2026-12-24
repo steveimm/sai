@@ -4,7 +4,7 @@ What the model can do, with its limits: files, search, commands, web, subagents 
 
 | Tool | Action |
 | --- | --- |
-| `read` | Reads a text file, an image or the entries of a folder. Up to 2000 lines or 50 KB at once. Images need a model with `images = true`, see [models.md](models.md). |
+| `read` | Reads a text file, an image or the entries of a folder. Up to 2000 lines, 50 KB or 500 entries at once. Images need a model with `images = true`, see [models.md](models.md). |
 | `grep` | Searches file contents with ripgrep. |
 | `find` | Finds files by name. |
 | `bash` | Runs a command and waits for it. |
@@ -31,7 +31,7 @@ Every command runs in a new `bash` in the working directory, without terminal in
 It has the environment that sai was started with and does not read `~/.bashrc`, so aliases do not work.
 A program that needs a password or a menu fails instead of waiting.
 There is no time limit unless the model sets one.
-**esc** stops a command, and **alt+b** moves it to the background, so that the agent can go on.
+**esc** stops a command, and **alt+b** with an empty input moves it to the background, so that the agent can go on.
 What a command leaves running with `&` is stopped when it ends.
 The model sees the last 2000 lines or 50 KB of the output.
 When that is not all, the output is saved in the folder of the session, up to 50 MB.

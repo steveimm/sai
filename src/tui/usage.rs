@@ -10,7 +10,7 @@ use crate::llm::claude::Limit;
 use crate::llm::message::{Message, ToolResult, Usage, text_of};
 use crate::mcp::ServerInfo;
 use crate::session::{self, Session};
-use crate::text::{count_tokens, format_cost, format_tokens, head_str, plural, single_line, tokens};
+use crate::text::{clip, count_tokens, format_cost, format_tokens, plural, single_line, tokens};
 use crate::tools;
 use crate::tui::cell::summary;
 use crate::tui::row;
@@ -87,13 +87,13 @@ fn cost_of(dollars: f64) -> String {
 /// The requests and tokens of the session, its subagents and its side chats for each model, the largest first.
 fn by_model(session: &Session) -> Vec<(String, usize, Usage)> {
     let mut models: Vec<(String, usize, Usage)> = Vec::new();
-    for (model, usage) in session::usages(session) {
+    for (model, usage, late) in session::usages(session) {
         let index = models.iter().position(|(name, ..)| *name == model).unwrap_or_else(|| {
             models.push((model, 0, Usage::default()));
             models.len() - 1
         });
         let (_, requests, sum) = &mut models[index];
-        *requests += 1;
+        *requests += usize::from(!late);
         *sum += usage;
     }
     models.sort_by_key(|(.., usage)| Reverse(usage.total()));
@@ -152,11 +152,7 @@ fn parts(agent: &Agent) -> Vec<Part> {
 
 /// How the user recognizes a message.
 fn name_of(message: &Message, messages: &[&Message], cwd: &Path) -> String {
-    let quoted = |text: &str| {
-        let text = single_line(text);
-        let head = head_str(&text, MAX_NAME);
-        format!("\"{head}{}\"", if head.len() < text.len() { "…" } else { "" })
-    };
+    let quoted = |text: &str| format!("\"{}\"", clip(&single_line(text), MAX_NAME));
     match message {
         Message::User { content } => format!("your message {}", quoted(&prompt::shorten_skill(&text_of(content)))),
         Message::Shell { command, .. } => format!("the output of {}", quoted(command)),
@@ -167,12 +163,30 @@ fn name_of(message: &Message, messages: &[&Message], cwd: &Path) -> String {
             });
             let call = calls.flatten().find(|call| call.id == *call_id);
             let what = call.map(|call| summary(name, &call.arguments, cwd, false)).unwrap_or_default();
-            format!("the result of {name} {}", quoted(&what))
+            let quoted = if what.is_empty() { String::new() } else { format!(" {}", quoted(&what)) };
+            format!("the result of {name}{quoted}")
         }
         Message::Assistant(_) => "a response of the model".into(),
         Message::Updates { .. } => "updates of background tasks".into(),
         Message::Subagents { .. } => "answers of subagents".into(),
         Message::Summary { .. } => "the summary of earlier messages".into(),
         Message::Note { .. } | Message::Servers { .. } | Message::Interrupted => "a note of sai".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::Entry;
+
+    #[test]
+    fn a_late_cost_is_not_a_request_but_an_interrupted_one_is() {
+        let mut session = Session::new(Path::new("/"));
+        let answered = Usage { input: 427, output: 20, ..Usage::default() };
+        let only_cost = Usage { cost: 1.0, ..Usage::default() };
+        for (usage, late) in [(answered, false), (only_cost, false), (only_cost, true)] {
+            session.push(Entry::Usage { model: "m".into(), usage, late }).unwrap();
+        }
+        assert_eq!(by_model(&session), [("m".into(), 2, Usage { cost: 2.0, ..answered })]);
     }
 }

@@ -1,9 +1,11 @@
 //! Runs the real program against a scripted model server.
 
 mod claude;
+mod home;
 mod mcp;
 mod models;
 mod print;
 mod sandbox;
 mod sessions;
 mod tools;
+mod update;

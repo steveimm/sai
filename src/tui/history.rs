@@ -60,9 +60,10 @@ fn read(path: &Path, cwd: &Path) -> Result<Vec<String>> {
 }
 
 fn append(path: &Path, entry: &Entry) -> Result<()> {
-    let mut line = serde_json::to_vec(entry)?;
-    line.push(b'\n');
-    create_private_dir(&sai_dir())?;
+    // The line break comes first, because a full disk can have left half a line.
+    let mut line = vec![b'\n'];
+    serde_json::to_writer(&mut line, entry)?;
+    path.parent().map_or(Ok(()), create_private_dir)?;
     // One write for each line, so that several windows can use the file.
     Ok(File::options().append(true).create(true).mode(0o600).open(path)?.write_all(&line)?)
 }
@@ -81,6 +82,18 @@ mod tests {
         std::fs::write(&path, lines.concat()).unwrap();
 
         assert_eq!(read(&path, Path::new("/a")).unwrap(), ["one\ntwo", "last"]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn half_a_line_does_not_damage_the_next_one() {
+        let path = std::env::temp_dir().join(format!("sai-half-history-{}.jsonl", std::process::id()));
+        std::fs::write(&path, "\n{\"cwd\":\"/a").unwrap();
+        for text in ["one", "two"] {
+            append(&path, &Entry { cwd: "/a".into(), text: text.into() }).unwrap();
+        }
+
+        assert_eq!(read(&path, Path::new("/a")).unwrap(), ["one", "two"]);
         std::fs::remove_file(path).unwrap();
     }
 }

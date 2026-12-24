@@ -1,8 +1,9 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -129,6 +130,16 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+/// Starts a program and ends it with a signal as soon as something has happened.
+pub fn end_when(mut command: Command, has_happened: impl Fn() -> bool) -> ExitStatus {
+    let mut child = command.stderr(Stdio::null()).spawn().unwrap();
+    while !has_happened() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
+    child.wait().unwrap()
 }
 
 pub fn serve(mut stream: TcpStream, requests: &Mutex<Vec<Value>>, reply: &dyn Fn(usize, &Value) -> Reply) {

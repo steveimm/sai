@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use crossterm::event::{
-    Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind, poll, read,
 };
 use futures_util::StreamExt;
 use ratatui::Frame;
@@ -28,19 +28,19 @@ use crate::llm::message::{Part, text_of};
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, format_tokens, new_id, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
-use crate::tui::clipboard::{self, Pasted};
+use crate::tui::clipboard::{self, Copied, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
-use crate::tui::dialog::{Answer, Item, Pager, Question, Reply, item_line};
-use crate::tui::draft::{Image, Prompt};
+use crate::tui::dialog::{Answer, Item, LEAST_ROWS, Pager, Question, Reply, item_line};
+use crate::tui::draft::{Image, Prompt, paste_line};
 use crate::tui::editor;
 use crate::tui::highlight;
 use crate::tui::history;
-use crate::tui::panel::Panel;
+use crate::tui::panel::{MIN_PANEL_ROWS, Panel};
 use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
-use crate::tui::theme::{ALT, accent, bold, dim, hint, hints, warning};
+use crate::tui::theme::{ALT, EDIT_KEYS, accent, bold, dim, hint, hints, warning};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::tui::usage;
 use crate::{Open, Options, start};
@@ -50,6 +50,8 @@ const ANIMATION: Duration = Duration::from_millis(100);
 /// How long the icon of what runs is shown, and then left out.
 const BLINK: Duration = Duration::from_millis(500);
 const NOTICE: Duration = Duration::from_secs(4);
+/// The wait for the rest of a key. crossterm gives out nothing without a wait, not even what it has already read.
+const REST_OF_KEY: Duration = Duration::from_millis(1);
 /// How long the second press of a key counts.
 const TWICE: Duration = Duration::from_secs(2);
 /// Without input for this long, the user may be elsewhere.
@@ -144,6 +146,8 @@ enum Twice {
 pub struct App {
     pub shared: Arc<Shared>,
     pub agent: Arc<Agent>,
+    /// The model named on the command line, for a session from the list that sai has started with.
+    asked: Option<String>,
     driver: JoinHandle<()>,
     /// Drivers of sessions that were left and are still ending their tasks.
     pub closing: Vec<JoinHandle<()>>,
@@ -184,6 +188,8 @@ pub struct App {
     drag_on_panel: bool,
     /// Where the input box was in the last frame.
     input_area: Rect,
+    /// Where the list above an input was in the last frame. Empty when there was none.
+    pub popup_area: Rect,
     pub requests: Vec<Request>,
     pub exit: Option<u8>,
 }
@@ -206,6 +212,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     }
     app.composer.set(Prompt { text: options.prompt, images: Vec::new() });
     if options.open == Open::Choose {
+        app.asked = options.model;
         app.open_sessions(false);
     } else {
         app.submit();
@@ -249,12 +256,14 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         tokio::select! {
             event = input.next() => match event {
                 Some(Ok(Input::Mouse(mouse))) if mouse.kind == MouseEventKind::Moved => {
+                    // No button is down. tmux does not report that it was released in another pane.
+                    let was_held = app.release();
                     // Most of the screen looks the same under the pointer, so nothing is drawn.
-                    if !app.panel.point((mouse.column, mouse.row)) {
+                    if !app.panel.point((mouse.column, mouse.row)) && !was_held {
                         continue;
                     }
                 }
-                Some(Ok(event)) => app.input(event),
+                Some(Ok(event)) => with_rest(event).into_iter().for_each(|event| app.input(event)),
                 _ => app.exit = Some(LOST),
             },
             (id, event) = events.recv() => {
@@ -312,6 +321,7 @@ impl App {
     fn new(shared: Arc<Shared>, session: Session, done: UnboundedSender<Done>) -> Self {
         let Started { agent, settled, driver, .. } = start_agent(&shared, session, false);
         let mut app = Self {
+            asked: None,
             driver,
             closing: Vec::new(),
             settled,
@@ -337,6 +347,7 @@ impl App {
             dragging: None,
             drag_on_panel: false,
             input_area: Rect::default(),
+            popup_area: Rect::default(),
             requests: Vec::new(),
             exit: None,
             shared,
@@ -487,6 +498,10 @@ impl App {
         self.agent.close();
         self.settled.cancel();
         self.shells.drain(..).for_each(|shell| shell.cancel.cancel());
+        if self.asked.is_some() {
+            // The session behind the list has already used it up.
+            *self.shared.asked.lock().unwrap() = self.asked.take();
+        }
         let Started { agent, settled, driver, warning } = start_agent(&self.shared, session, self.is_listed);
         self.agent = agent;
         self.settled = settled;
@@ -581,13 +596,15 @@ impl App {
 
     fn copy(&mut self, text: &str) {
         match clipboard::copy(text) {
-            Ok(sequence) => {
+            Ok(copied) => {
                 let count = plural(text.chars().count(), "character", "characters");
-                self.notify(match sequence {
-                    Some(_) => format!("Asked the terminal to copy {count}. Some ignore this."),
-                    None => format!("Copied {count}."),
-                });
-                self.requests.extend(sequence.map(Request::Write));
+                match copied {
+                    Copied::ByTool => self.notify(format!("Copied {count}.")),
+                    Copied::ByTerminal(sequence) => {
+                        self.notify(format!("Asked the terminal to copy {count}. Some terminals ignore this."));
+                        self.requests.extend(sequence.map(Request::Write));
+                    }
+                }
             }
             Err(error) => self.notify(error),
         }
@@ -599,7 +616,7 @@ impl App {
         let running = self.views.values().any(|view| view.run.is_some()) || !self.shells.is_empty() || is_connecting;
         if running || self.dragging.is_some() || self.composer.scanning() || self.panel.is_scanning() {
             ANIMATION
-        } else if self.notice.is_some() || self.pressed.is_some() || self.dialog.is_some() {
+        } else if self.notice.is_some() || self.pressed.is_some() || self.is_dialog_live() {
             Duration::from_millis(500)
         } else {
             Duration::from_secs(3600)
@@ -639,6 +656,9 @@ impl App {
                 for problem in self.shared.mcp.problems() {
                     self.warn(problem);
                 }
+            }
+            Done::Pasted(Ok(Pasted::Image(_))) if matches!(self.dialog, Some(Dialog::Setup(_))) => {
+                self.notify("Only text can be pasted here.");
             }
             Done::Pasted(Ok(Pasted::Image(image))) => self.typing().attach(image),
             Done::Pasted(Ok(Pasted::Text(text))) => self.paste(&text),
@@ -727,12 +747,16 @@ impl App {
 
     /// Moves the queued messages to the input box. Returns whether there were any.
     fn restore_queue(&mut self) -> bool {
-        let content = self.agent.take_queue();
-        if content.is_empty() {
-            return false;
+        take_back(&self.agent, &mut self.composer)
+    }
+
+    /// Continues in the input box with the queued messages. Returns whether there were any.
+    fn edit_queue(&mut self) -> bool {
+        let has_messages = self.restore_queue();
+        if has_messages {
+            self.focus = Focus::Input;
         }
-        self.composer.prepend(to_prompt(content));
-        true
+        has_messages
     }
 
     /// Tells the user through the terminal when its window is not in front. Terminals without notifications ring the bell.
@@ -761,7 +785,7 @@ impl App {
 
     fn paste(&mut self, text: &str) {
         match &mut self.dialog {
-            Some(Dialog::List { list, .. }) => list.type_filter(&single_line(text)),
+            Some(Dialog::List { list, .. }) => list.type_filter(&paste_line(text)),
             Some(Dialog::Setup(setup)) => setup.paste(text),
             Some(_) => {}
             None => {
@@ -783,6 +807,11 @@ impl App {
     fn question(&mut self) -> Option<&mut Question> {
         self.questions.retain(|question| !question.approval.reply.is_closed());
         if self.dialog.is_some() { None } else { self.questions.front_mut() }
+    }
+
+    /// Whether keys go to a dialog or a question.
+    pub fn is_covered(&self) -> bool {
+        self.dialog.is_some() || !self.questions.is_empty()
     }
 
     fn answer(&mut self, answer: Answer) {
@@ -879,7 +908,7 @@ impl App {
             return;
         }
         if again {
-            self.exit = Some(0);
+            self.leave(Next::Quit).unwrap_or_else(|error| self.report(&error));
         } else {
             self.pressed = Some((Twice::Quit, Instant::now()));
         }
@@ -900,7 +929,15 @@ impl App {
 
     fn interrupt(&mut self) -> bool {
         if self.agent.is_running() {
-            self.agent.interrupt();
+            // It can promise a summary, which does not come any more. After the first press, it can say that one was cancelled.
+            if !self.agent.is_stopping() {
+                self.notice = None;
+            }
+            if self.agent.interrupt() {
+                self.notify("The waiting summary was cancelled.");
+            }
+            // At once, because the user can send the next message before the run has ended.
+            self.restore_queue();
         } else if self.is_connecting() {
             self.restore_queue();
         } else if let Some(shell) = self.shells.last() {
@@ -919,10 +956,10 @@ impl App {
     /// Closes or stops the nearest thing. Returns false when there was nothing.
     fn escape(&mut self) -> bool {
         let is_main = self.is_main();
-        if self.composer.close_popup() {
+        if self.composer.close_popup() || self.composer.leave_shell() {
             return true;
         }
-        let deselected = self.current().clear_selection();
+        let deselected = self.clear_selections();
         if (is_main && self.interrupt()) || deselected {
             return true;
         }
@@ -958,13 +995,12 @@ impl App {
         match key.code {
             KeyCode::BackTab => self.cycle_effort().unwrap_or_else(|error| self.report(&error)),
             KeyCode::Tab if plain && self.typing().is_empty() => return self.agent.toggle_delivery(),
-            KeyCode::Up if alt => {
-                if self.restore_queue() {
-                    self.focus = Focus::Input;
-                }
-            }
+            KeyCode::Up if alt => drop(self.edit_queue()),
+            // Without messages, this key moves the cursor.
+            KeyCode::Left if key.modifiers == KeyModifiers::SHIFT => return self.edit_queue(),
             KeyCode::Char('s') if alt => drop(self.agent.force_send()),
-            KeyCode::Char('b') if alt => {
+            // On macOS, option+← arrives as alt+b too, and goes back a word in a draft.
+            KeyCode::Char('b') if alt && self.typing().is_empty() => {
                 let Some(id) = self.agent.background.move_latest() else { return false };
                 self.notify(format!("Moved to the background as {id}."));
             }
@@ -1022,6 +1058,8 @@ impl App {
         let items = self.listed();
         match (&self.focus, key.code) {
             (_, KeyCode::Esc) => self.focus = Focus::Input,
+            // Takes back the queue, see `shortcut`.
+            (_, KeyCode::Up) if key.modifiers == KeyModifiers::ALT => return false,
             (Focus::Tasks, KeyCode::Up) => {
                 self.focus = items.last().map_or(Focus::Input, |item| Focus::Agents(item.id.clone()));
             }
@@ -1081,6 +1119,8 @@ impl App {
     // Sending.
 
     fn submit(&mut self) {
+        // A session that is opened after the first list was closed keeps its own model.
+        self.asked = None;
         let draft = self.composer.take();
         self.remember(&draft.text);
         // A space in front of `/` or `!` makes a message of it.
@@ -1187,9 +1227,26 @@ impl App {
         self.pager().is_some_and(|pager| match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => pager.press(mouse.column, mouse.row),
             MouseEventKind::Drag(MouseButton::Left) => pager.drag(mouse.row),
-            MouseEventKind::Up(MouseButton::Left) => pager.release(),
             _ => false,
         })
+    }
+
+    /// Removes the selection in the conversation or the panel. Returns whether there was one.
+    fn clear_selections(&mut self) -> bool {
+        let on_panel = self.panel_transcript().is_some_and(Transcript::clear_selection);
+        self.current().clear_selection() || on_panel
+    }
+
+    /// Ends what the mouse button holds. Returns whether there was something.
+    fn release(&mut self) -> bool {
+        if self.pager().is_some_and(Pager::release) || self.release_panel() {
+            return true;
+        }
+        let was_dragging = self.dragging.take().is_some();
+        if was_dragging && let Some(text) = self.pane(None).release() {
+            self.copy(&text);
+        }
+        was_dragging
     }
 
     fn mouse(&mut self, mouse: MouseEvent) {
@@ -1199,14 +1256,12 @@ impl App {
             _ if self.is_on_pager(mouse) => {}
             MouseEventKind::ScrollUp => self.wheel(at, -1),
             MouseEventKind::ScrollDown => self.wheel(at, 1),
+            // The list above an input covers what is behind it.
+            MouseEventKind::Down(MouseButton::Left) if self.popup_area.contains(at.into()) => {}
             MouseEventKind::Down(MouseButton::Left) if self.press_panel(at) => {}
             MouseEventKind::Drag(MouseButton::Left) if self.drag_panel(at.0) => {}
-            MouseEventKind::Up(MouseButton::Left) if self.release_panel() => {}
             MouseEventKind::Down(MouseButton::Left) => {
-                self.current().clear_selection();
-                if let Some(transcript) = self.panel_transcript() {
-                    transcript.clear_selection();
-                }
+                self.clear_selections();
                 self.drag_on_panel = self.panel.contains(at);
                 if self.input_area.contains(at.into()) {
                     self.focus = Focus::Input;
@@ -1223,11 +1278,7 @@ impl App {
                 self.dragging = Some(at);
                 self.pane(None).drag(at.0, at.1);
             }
-            MouseEventKind::Up(MouseButton::Left) if self.dragging.take().is_some() => {
-                if let Some(text) = self.pane(None).release() {
-                    self.copy(&text);
-                }
-            }
+            MouseEventKind::Up(MouseButton::Left) => drop(self.release()),
             _ => {}
         }
     }
@@ -1242,25 +1293,29 @@ impl App {
         let text = inset(frame.area());
 
         let footer = take(1);
-        self.draw_footer(frame, inset(footer));
         self.refresh_dialog();
         let has_question = self.question().is_some();
         let has_dialog = has_question || self.dialog.is_some();
         let listed = if has_dialog { Vec::new() } else { self.listed() };
-        // Keys go back to the input box when the focused row is gone.
+        // Keys go back to the input box when the focused row is gone, or when a dialog or a question opens.
         let is_gone = match &self.focus {
             Focus::Input | Focus::Side => false,
             Focus::Agents(id) => !listed.iter().any(|item| item.id == *id),
-            Focus::Tasks => self.task_count().is_empty(),
+            Focus::Tasks => has_dialog || self.task_count().is_empty(),
         };
         if is_gone {
             self.focus = Focus::Input;
         }
+        self.draw_footer(frame, inset(footer));
         let agents = take(listed.len().min(AGENT_ROWS));
         self.draw_agents(frame, inset(agents), &listed);
 
+        let queue = self.queue_lines();
+        let status = self.status_line(text.width.into());
+        let status_rows = if status.is_some() { 3 } else { 1 };
+
         let most = height.saturating_sub(4);
-        self.input_area = Rect::default();
+        (self.input_area, self.popup_area) = Default::default();
         let input = match (self.question(), has_dialog) {
             (Some(question), _) => {
                 let wanted = question.height(width, most);
@@ -1269,12 +1324,17 @@ impl App {
                 area
             }
             (None, true) => {
-                let area = take(self.dialog_height(width).min(most).into());
+                let area = take(self.dialog_height(width).min(most.max(LEAST_ROWS)).into());
                 self.draw_dialog(frame, area);
                 area
             }
             (None, false) => {
                 let area = take(self.composer.height(width, (height / 2).max(3)).into());
+                // Otherwise the user would type into a side chat that is not on screen.
+                if self.focus == Focus::Side && usize::from(area.y) < MIN_PANEL_ROWS + queue.len() + status_rows {
+                    self.focus = Focus::Input;
+                    self.notify("The window is too low for the side chat.");
+                }
                 let placeholder = if self.agent.is_running() { "Add to the queue" } else { "Ask anything" };
                 self.composer.draw(frame, area, self.focus == Focus::Input, placeholder);
                 self.input_area = area;
@@ -1282,13 +1342,11 @@ impl App {
             }
         };
 
-        let queue = self.queue_lines();
         let queue_area = take(queue.len());
         for (y, line) in (queue_area.y..queue_area.bottom()).zip(queue) {
             frame.buffer_mut().set_line(text.x, y, &truncate(&line, text.width.into()), text.width);
         }
-        let status = self.status_line(text.width.into());
-        let status_area = take(if status.is_some() { 3 } else { 1 });
+        let status_area = take(status_rows);
         if let Some(line) = status
             && status_area.height == 3
         {
@@ -1298,12 +1356,12 @@ impl App {
         self.draw_transcripts(frame, rest);
         self.draw_notice(frame, input);
         if !has_dialog && self.focus == Focus::Input {
-            self.composer.draw_popup(frame, Rect { y: 0, height: input.y, ..input });
+            self.popup_area = self.composer.draw_popup(frame, Rect { y: 0, height: input.y, ..input });
         }
     }
 
     fn draw_transcripts(&mut self, frame: &mut Frame, area: Rect) {
-        let movable = self.agent.background.latest_foreground().is_some();
+        let movable = !self.is_covered() && self.typing().is_empty() && self.agent.background.latest_foreground().is_some();
         self.main().set_movable(movable);
         let is_icon_off = self.started.elapsed().as_millis() / BLINK.as_millis() % 2 == 1;
         let shows_thoughts = self.shared.state.read().unwrap().thoughts;
@@ -1331,8 +1389,9 @@ impl App {
             _ if scrolled => Some("back to the end"),
             _ => (!is_main).then_some("back to the main session"),
         };
-        let has_keys = !is_asked && self.dialog.is_none() && self.focus != Focus::Side;
-        let escape = escape.filter(|_| has_keys).map(|action| hint("esc", action).to_vec());
+        let has_keys = !self.is_covered() && self.focus == Focus::Input && !self.composer.completing();
+        let is_shell = self.composer.is_shell();
+        let escape = escape.filter(|_| has_keys).map(|action| hint("esc", if is_shell { "leave shell mode" } else { action }).to_vec());
 
         let label = match view.activity() {
             _ if is_asked => "Waiting for approval".into(),
@@ -1379,20 +1438,21 @@ impl App {
         }
         let name = if queue.delivery == Delivery::Steer { "steering" } else { "follow-up" };
         let mut lines = waiting_lines(name, &queue.messages);
-        let force = format!("{ALT}+s");
-        let edit = format!("{ALT}+↑");
-        let other = if queue.delivery == Delivery::Steer { "switch to follow-up" } else { "switch to steering" };
-        let mut keys = Vec::new();
-        if is_running && is_empty {
-            keys.push(("tab", other));
+        if !self.is_covered() {
+            let force = format!("{ALT}+s");
+            let other = if queue.delivery == Delivery::Steer { "follow up" } else { "steer" };
+            let mut keys = Vec::new();
+            if is_running && is_empty {
+                keys.push(("tab", other));
+            }
+            if is_running {
+                keys.push((force.as_str(), "send now"));
+            }
+            keys.push((EDIT_KEYS, "edit"));
+            let mut hint = hints(keys);
+            hint.spans.insert(0, Span::raw("  "));
+            lines.push(hint);
         }
-        if is_running {
-            keys.push((force.as_str(), "send now"));
-        }
-        keys.push((edit.as_str(), "edit"));
-        let mut hint = hints(keys);
-        hint.spans.insert(0, Span::raw("  "));
-        lines.push(hint);
         lines.push(Line::default());
         lines
     }
@@ -1402,9 +1462,12 @@ impl App {
             Focus::Agents(id) => items.iter().position(|item| item.id == *id),
             _ => None,
         };
-        let rows = usize::from(area.height);
-        let first = selected.map_or(0, |index| (index + 1).saturating_sub(rows));
-        for (y, (index, item)) in (area.y..area.bottom()).zip(items.iter().enumerate().skip(first)) {
+        let height = usize::from(area.height);
+        // The last row says how many are left out.
+        let rows = if items.len() > height { height.saturating_sub(1).max(1) } else { height };
+        let kept = selected.or_else(|| items.iter().position(|item| item.is_shown)).unwrap_or(0);
+        let first = (kept + 1).saturating_sub(rows);
+        for (y, (index, item)) in (area.y..area.bottom()).zip(items.iter().enumerate().skip(first).take(rows)) {
             let mut keys = Line::default();
             if selected == Some(index) {
                 let is_active = self.agent.subagents.active().iter().any(|child| child.id() == item.id);
@@ -1415,15 +1478,23 @@ impl App {
             line.spans.extend(keys.spans);
             frame.buffer_mut().set_line(area.x, y, &line, area.width);
         }
+        if rows < height {
+            let more = Line::styled(format!("  … {} more", items.len() - rows), dim());
+            frame.buffer_mut().set_line(area.x, area.bottom() - 1, &more, area.width);
+        }
     }
 
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
+        let width = usize::from(area.width);
         let mut right = Vec::new();
+        // What has the focus is always shown.
+        let mut kept = 0;
         let tasks = self.task_count();
         if !tasks.is_empty() {
             if self.focus == Focus::Tasks {
                 right.extend([Span::styled(format!("› {tasks}"), accent()), Span::raw(" ")]);
                 right.extend(hints([("enter", "open")]).spans);
+                kept = right.len();
             } else {
                 right.push(Span::styled(tasks, dim()));
             }
@@ -1431,25 +1502,27 @@ impl App {
         }
         let mode = self.shared.state.read().unwrap().permissions;
         right.push(Span::styled(format!("{} mode", mode.name()), dim()));
-        let right = Line::from(right);
-
-        let room = usize::from(area.width).saturating_sub(if right.width() + 20 < area.width.into() { right.width() + 3 } else { 0 });
-        let buffer = frame.buffer_mut();
-        if right.width() + 20 < area.width.into() {
-            buffer.set_line(area.right() - 1 - right.width() as u16, area.y, &right, area.width);
+        if right.iter().map(Span::width).sum::<usize>() + 20 >= width {
+            right.truncate(kept);
         }
+
+        let right = truncate(&Line::from(right), width.saturating_sub(1));
+        let room = if right.spans.is_empty() { width } else { width.saturating_sub(right.width() + 3) };
+        let buffer = frame.buffer_mut();
+        buffer.set_line(area.right().saturating_sub(1 + right.width() as u16), area.y, &right, area.width);
         buffer.set_line(area.x, area.y, &truncate(&self.footer_facts(room), room), area.width);
     }
 
     /// The row above the input box is always empty, so nothing moves when a message appears there.
     fn draw_notice(&self, frame: &mut Frame, input: Rect) {
         let notice = match (&self.pressed, &self.notice) {
-            (Some((Twice::Quit, _)), _) => hints([("ctrl+c", "again to quit")]),
-            (Some((Twice::Back, _)), _) => hints([("esc", "again to go back or to another branch")]),
+            (Some((Twice::Quit, _)), _) => hints([("ctrl+c again", "quit")]),
+            (Some((Twice::Back, _)), _) => hints([("esc again", "go back")]),
             (None, Some((notice, _))) => Line::styled(notice.clone(), dim()),
             (None, None) => return,
         };
         let Some(y) = input.y.checked_sub(1) else { return };
+        let input = inset(input);
         let room = input.width.saturating_sub(1);
         let notice = truncate(&notice, room.into());
         frame.buffer_mut().set_line(input.x + room - notice.width() as u16, y, &notice, room);
@@ -1470,7 +1543,7 @@ impl App {
             let style = if used * 100 >= window * 85 { warning() } else { dim() };
             parts.push(vec![Span::styled(format!("{}/{}", format_tokens(used), format_tokens(window)), style)]);
         }
-        let cost = *self.shared.cost.lock().unwrap();
+        let cost = *self.agent.cost.lock().unwrap();
         if cost > 0.0 {
             parts.push(vec![Span::styled(format_cost(cost), dim())]);
         }
@@ -1480,7 +1553,7 @@ impl App {
             parts.push(limits.iter().map(limit).collect::<Vec<_>>().join(&Span::raw(" ")));
         }
 
-        let taken: usize = parts.iter().flatten().map(|span| span.width() + 3).sum();
+        let taken: usize = parts.iter().map(|part| part.iter().map(Span::width).sum::<usize>() + 3).sum();
         let path = display_path(&self.agent.cwd());
         let shorter = path.match_indices('/').map(|(start, _)| format!("…{}", &path[start..]));
         let folder = std::iter::once(path.clone()).chain(shorter).find(|folder| row::width(folder) + taken <= room);
@@ -1500,6 +1573,33 @@ fn plain_key(key: KeyEvent) -> KeyEvent {
         _ => return key,
     };
     if key.modifiers == KeyModifiers::CONTROL { KeyEvent { code, modifiers: KeyModifiers::NONE, ..key } } else { key }
+}
+
+/// An esc with what has arrived together with it, because it can be the start of another key.
+fn with_rest(event: Input) -> Vec<Input> {
+    let is_esc = event.as_key_event().is_some_and(|key| key.code == KeyCode::Esc);
+    let mut events = vec![event];
+    while is_esc
+        && events.len() < 3
+        && poll(REST_OF_KEY).unwrap_or(false)
+        && let Ok(event) = read()
+    {
+        events.push(event);
+    }
+    join_alt_arrow(events)
+}
+
+/// Some terminals put an esc in front of an arrow key for alt. crossterm reads that as esc, `[` or `O`, and a letter.
+fn join_alt_arrow(events: Vec<Input>) -> Vec<Input> {
+    let codes: Vec<KeyCode> = events.iter().filter_map(Input::as_key_event).map(|key| key.code).collect();
+    let arrow = match codes[..] {
+        [KeyCode::Esc, KeyCode::Char('[' | 'O'), KeyCode::Char('A')] => KeyCode::Up,
+        [KeyCode::Esc, KeyCode::Char('[' | 'O'), KeyCode::Char('B')] => KeyCode::Down,
+        [KeyCode::Esc, KeyCode::Char('[' | 'O'), KeyCode::Char('C')] => KeyCode::Right,
+        [KeyCode::Esc, KeyCode::Char('[' | 'O'), KeyCode::Char('D')] => KeyCode::Left,
+        _ => return events,
+    };
+    vec![Input::Key(KeyEvent::new(arrow, KeyModifiers::ALT))]
 }
 
 /// Cuts rows off the end of an area, as far as it has them.
@@ -1526,7 +1626,17 @@ pub fn to_content(prompt: Prompt) -> Vec<Part> {
     std::iter::once(Part::text(prompt.text.trim())).chain(images).collect()
 }
 
-/// Puts messages back into the form that the input box edits.
+/// Moves the messages that an agent has not received yet to an input box. Returns whether there were any.
+pub fn take_back(agent: &Agent, composer: &mut Composer) -> bool {
+    let messages = agent.take_queue();
+    let had_messages = !messages.is_empty();
+    for content in messages.into_iter().rev() {
+        composer.prepend(to_prompt(content));
+    }
+    had_messages
+}
+
+/// Puts a message back into the form that the input box edits.
 pub fn to_prompt(content: Vec<Part>) -> Prompt {
     let mut prompt = Prompt { text: prompt::as_typed(&text_of(&content)), images: Vec::new() };
     for part in content {
@@ -1535,4 +1645,46 @@ pub fn to_prompt(content: Vec<Part>) -> Prompt {
         }
     }
     prompt
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::Role;
+    use crate::agent::prompt::System;
+
+    #[test]
+    fn an_esc_in_front_of_an_arrow_key_is_alt() {
+        let typed = |keys: &str| -> Vec<Input> {
+            let code = |c| if c == '\x1b' { KeyCode::Esc } else { KeyCode::Char(c) };
+            keys.chars().map(|c| Input::Key(code(c).into())).collect()
+        };
+        let alt = |code| vec![Input::Key(KeyEvent::new(code, KeyModifiers::ALT))];
+        assert_eq!(join_alt_arrow(typed("\x1b[A")), alt(KeyCode::Up));
+        assert_eq!(join_alt_arrow(typed("\x1bOD")), alt(KeyCode::Left));
+        // Everything else stays as it was typed.
+        for keys in ["\x1b", "\x1b[", "\x1b[Z", "\x1bab"] {
+            assert_eq!(join_alt_arrow(typed(keys)), typed(keys));
+        }
+    }
+
+    #[test]
+    fn queued_messages_return_as_they_were_typed() {
+        let session = Session::child(&std::env::temp_dir(), &std::env::temp_dir().join("sai-test-queued"), "Test");
+        let agent = Agent::new(Shared::in_memory(), session, System::default(), None, Role::Main);
+        let skill = |name: &str, request: &str| {
+            Part::text(format!("Follow this skill. Its paths are relative to /a.\n\n<skill name=\"{name}\">\nBody\n</skill>\n\n{request}"))
+        };
+        let image = |data: &str| Part::Image { mime: "image/png".into(), data: data.into() };
+        agent.submit(vec![skill("review", "[Image 1]"), image("a")]);
+        agent.submit(vec![Part::text("Look at [Image 1]."), image("b")]);
+        agent.submit(vec![skill("coding", "Fix it.")]);
+
+        let mut composer = Composer::new();
+        composer.prepend(Prompt { text: "My draft".into(), images: Vec::new() });
+        assert!(take_back(&agent, &mut composer) && !take_back(&agent, &mut composer));
+        let input = composer.input();
+        assert_eq!(input.text, "/skill:review [Image 1]\n\nLook at [Image 2].\n\n/skill:coding Fix it.\n\nMy draft");
+        assert_eq!(input.images.iter().map(|image| image.data.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    }
 }

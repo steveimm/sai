@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Display;
 use std::io::{ErrorKind, IsTerminal, Read, Write};
@@ -16,6 +17,7 @@ use crate::agent::prompt;
 use crate::agent::{Event, Outcome, Shared};
 use crate::llm::message::Part;
 use crate::start;
+use crate::text::clean;
 
 const INPUT_NOTICE: Duration = Duration::from_secs(2);
 
@@ -57,8 +59,8 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     let Some((choice, warning)) = start::choose(shared, &session) else { return Err(start::no_model(shared, &failed)) };
     if let Some(warning) = warning {
         // Nobody would notice that another model answers than the one asked for.
-        if options.model.is_some() {
-            bail!([vec![warning], failed].concat().join("\n"));
+        if let Some(name) = &options.model {
+            bail!([vec![shared.unknown_model(name)], failed].concat().join("\n"));
         }
         warn(warning);
     }
@@ -109,8 +111,8 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     driver.await?;
 
     let result = match outcome {
-        Outcome::Done => answer.context("The model gave no answer.").and_then(|answer| print_answer(&answer)),
-        Outcome::Cut => print_answer(&answer.unwrap_or_default()).and(Err(anyhow!("The answer was cut by the output limit."))),
+        Outcome::Done => answer.context("The model gave no answer.").and_then(|answer| show(&answer)),
+        Outcome::Cut => show(&answer.unwrap_or_default()).and(Err(anyhow!("The answer was cut by the output limit."))),
         Outcome::Failed(error) => Err(anyhow!(error)),
         Outcome::Interrupted | Outcome::Rejected => return Ok(interrupted(code)),
     };
@@ -130,15 +132,21 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
 
 /// Waits for a signal that asks sai to stop. Returns the exit code as a shell reports it: 128 and the number of the signal.
 async fn stopped() -> u8 {
-    let next = async |kind: SignalKind| match signal(kind) {
-        Ok(mut signals) => signals.recv().await,
-        Err(_) => std::future::pending().await,
+    let next = async |kind: SignalKind| match (!is_ignored(kind)).then(|| signal(kind)) {
+        Some(Ok(mut signals)) => signals.recv().await,
+        _ => std::future::pending().await,
     };
     tokio::select! {
         _ = next(SignalKind::interrupt()) => 130,
         _ = next(SignalKind::hangup()) => 129,
         _ = next(SignalKind::terminate()) => 143,
     }
+}
+
+/// Whether sai was started with this signal turned off, as `nohup` does. It has to stay so.
+fn is_ignored(kind: SignalKind) -> bool {
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigaction(kind.as_raw_value(), std::ptr::null(), &mut action) == 0 && action.sa_sigaction == libc::SIG_IGN }
 }
 
 fn interrupted(code: u8) -> ExitCode {
@@ -148,19 +156,26 @@ fn interrupted(code: u8) -> ExitCode {
 
 /// Writes to standard error. It can be closed, which is no reason to stop.
 pub fn warn(text: impl Display) {
-    let _ = writeln!(std::io::stderr(), "sai: {text}");
+    let mut errors = std::io::stderr();
+    let _ = writeln!(errors, "sai: {}", harmless(&text.to_string(), &errors));
 }
 
-/// A reader that has closed the pipe wants no more, which is not an error.
-fn print_answer(answer: &str) -> Result<()> {
-    match writeln!(std::io::stdout().lock(), "{answer}") {
-        Err(error) if error.kind() != ErrorKind::BrokenPipe => Err(error).context("Cannot write the answer"),
+/// Writes to standard output. A reader that has closed the pipe wants no more, which is not an error.
+pub fn show(text: &str) -> Result<()> {
+    let mut output = std::io::stdout().lock();
+    match writeln!(output, "{}", harmless(text, &output)) {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => Err(error).context("Cannot write to standard output"),
         _ => Ok(()),
     }
 }
 
+/// Text of a model or a server cannot control a terminal. Files and other programs get it as it is.
+fn harmless<'a>(text: &'a str, stream: &impl IsTerminal) -> Cow<'a, str> {
+    if stream.is_terminal() { clean(text).into() } else { text.into() }
+}
+
 /// Reads standard input to its end. Says so when that takes long, because a script may have left it open by mistake.
-fn read_input() -> std::io::Result<String> {
+fn read_input() -> Result<String> {
     let (reading, ended) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         if ended.recv_timeout(INPUT_NOTICE) == Err(RecvTimeoutError::Timeout) {
@@ -168,7 +183,7 @@ fn read_input() -> std::io::Result<String> {
         }
     });
     let mut bytes = Vec::new();
-    std::io::stdin().read_to_end(&mut bytes)?;
+    std::io::stdin().read_to_end(&mut bytes).context("Cannot read standard input")?;
     drop(reading);
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

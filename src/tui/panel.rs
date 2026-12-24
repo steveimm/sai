@@ -10,7 +10,8 @@ use ratatui::text::Line;
 use tokio::task::JoinHandle;
 
 use crate::agent::Agent;
-use crate::tui::app::{App, Focus, View, drive, take_rows, to_content, to_prompt, waiting_lines};
+use crate::agent::prompt::as_typed;
+use crate::tui::app::{App, Focus, View, drive, take_back, take_rows, to_content, waiting_lines};
 use crate::tui::commands::{is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::draft::Prompt;
@@ -22,6 +23,8 @@ use crate::tui::transcript::Transcript;
 pub const SPLIT_WIDTH: u16 = 90;
 /// What the panel and the conversation keep at least.
 const MIN_WIDTHS: (u16, u16) = (30, 40);
+/// The rows that the panel needs for its title, an empty row and an input.
+pub const MIN_PANEL_ROWS: usize = 3;
 /// The part of the window that the panel takes until the user drags its line.
 const SHARE: f32 = 0.42;
 
@@ -106,7 +109,7 @@ impl App {
         (self.panel.area, self.panel.line, self.panel.close) = Default::default();
         let is_split = area.width >= SPLIT_WIDTH;
         let is_shown = if is_split { self.panel.is_side_open || self.panel.pin.is_some() } else { self.reads_side() };
-        if !is_shown || area.height <= 2 {
+        if !is_shown || usize::from(area.height) < MIN_PANEL_ROWS {
             return area;
         }
         let width = if is_split { width_at(self.shared.state.read().unwrap().panel.unwrap_or(SHARE), area.width) } else { area.width };
@@ -169,11 +172,6 @@ impl App {
         (!self.is_covered() && self.typing().is_empty()).then_some(("ctrl+d", "close"))
     }
 
-    /// Whether keys go to a dialog or a question.
-    fn is_covered(&self) -> bool {
-        self.dialog.is_some() || !self.questions.is_empty()
-    }
-
     /// Moves the line to the pointer. Returns false when the drag began somewhere else.
     pub fn drag_panel(&mut self, x: u16) -> bool {
         let Some(offset) = self.panel.resizing else { return false };
@@ -229,6 +227,8 @@ impl App {
         self.focus = Focus::Side;
 
         if let Some(side) = self.panel.side.as_ref().filter(|_| !question.text.trim().is_empty()) {
+            // Recalled as it is, a question such as `/new does what?` would run.
+            self.remember(&as_typed(&question.text));
             side.agent.submit(to_content(question));
             self.panel_transcript().into_iter().for_each(Transcript::follow);
         }
@@ -293,6 +293,7 @@ impl App {
         let Some(side) = &self.panel.side else { return false };
         if side.agent.is_running() {
             side.agent.interrupt();
+            self.take_questions();
             return true;
         }
         self.is_side_connecting() && self.take_questions()
@@ -305,13 +306,7 @@ impl App {
 
     /// Moves the questions that were not sent to the input of the side chat. Returns whether there were any.
     fn take_questions(&mut self) -> bool {
-        let Some(side) = &mut self.panel.side else { return false };
-        let content = side.agent.take_queue();
-        if content.is_empty() {
-            return false;
-        }
-        side.composer.prepend(to_prompt(content));
-        true
+        self.panel.side.as_mut().is_some_and(|side| take_back(&side.agent, &mut side.composer))
     }
 
     /// Nothing starts by itself after an interruption or an error.
@@ -339,7 +334,7 @@ impl App {
         }
 
         let keys = match self.focus {
-            _ if is_covered => Line::default(),
+            _ if is_covered || side.composer.completing() => Line::default(),
             Focus::Side => {
                 let escape = if is_busy { "interrupt" } else { "back" };
                 hints([("enter", "ask"), ("esc", escape), close_key.unwrap_or(("ctrl+c", "clear"))])
@@ -367,7 +362,7 @@ impl App {
             view.transcript.draw(frame.buffer_mut(), rest);
         }
         if has_keys {
-            side.composer.draw_popup(frame, Rect { y: body.y, height: input.y - body.y, ..input });
+            self.popup_area = side.composer.draw_popup(frame, Rect { y: body.y, height: input.y - body.y, ..input });
         }
     }
 }

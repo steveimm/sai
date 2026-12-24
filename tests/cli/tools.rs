@@ -1,3 +1,4 @@
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 
 use serde_json::json;
@@ -24,6 +25,30 @@ fn text_that_a_server_turned_into_json_does_not_spoil_a_file() {
     for result in &messages(&requests[1])[4..] {
         assert!(result["content"].as_str().unwrap().contains("expected a string. Received: "), "{result}");
     }
+}
+
+/// A limit for the size of files stands for a full disk.
+#[test]
+fn a_file_keeps_its_content_when_a_change_cannot_be_written() {
+    use std::os::unix::process::CommandExt;
+
+    let sandbox = Sandbox::new("full", |number, _| match number {
+        0 => calls(&[("edit", json!({ "path": "notes", "edits": [{ "old_text": "start", "new_text": "begin" }] }))]),
+        _ => text("Done."),
+    });
+    let old = "start".to_string() + &" word".repeat(20_000);
+    sandbox.write("work/notes", &old);
+    let mut command = sandbox.command(&["-p", "Go"]);
+    let limit = || {
+        let size = libc::rlimit { rlim_cur: 48 * 1024, rlim_max: 48 * 1024 };
+        unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+        if unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &size) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    };
+    assert!(unsafe { command.pre_exec(limit) }.output().unwrap().status.success());
+
+    let requests = sandbox.requests();
+    assert!(last(&requests[1]).starts_with("Cannot write notes: "), "{}", last(&requests[1]));
+    assert!(std::fs::read_to_string(sandbox.path("work/notes")).unwrap() == old);
 }
 
 #[test]
@@ -55,6 +80,35 @@ fn searches_skip_ignored_files_and_pipes() {
 }
 
 #[test]
+fn a_path_that_cannot_be_read_is_an_error() {
+    let sandbox = Sandbox::new("unreadable", |number, _| match number {
+        0 => calls(&[
+            ("read", json!({ "path": "closed" })),
+            ("grep", json!({ "pattern": "word", "path": "closed" })),
+            ("grep", json!({ "pattern": "word", "path": "closed/in" })),
+            ("grep", json!({ "pattern": "word", "path": "auth.log" })),
+            ("find", json!({ "pattern": "*", "path": "closed" })),
+        ]),
+        _ => text("Done."),
+    });
+    std::fs::create_dir(sandbox.path("work/closed")).unwrap();
+    sandbox.write("work/auth.log", "word");
+    let set_mode = |path: &str, mode: u32| std::fs::set_permissions(sandbox.path(path), PermissionsExt::from_mode(mode)).unwrap();
+    set_mode("work/closed", 0);
+    set_mode("work/auth.log", 0);
+    // Nothing is closed for root.
+    let is_root = std::fs::read_dir(sandbox.path("work/closed")).is_ok();
+    sandbox.answer(&["-p", "Look"]);
+    set_mode("work/closed", 0o700);
+
+    let requests = sandbox.requests();
+    for (result, name) in messages(&requests[1])[3..].iter().zip(["closed", "closed", "closed/in", "auth.log", "closed"]) {
+        let result = result["content"].as_str().unwrap();
+        assert!(is_root || result.contains(&format!("{name}: Permission denied")), "{result}");
+    }
+}
+
+#[test]
 fn commands_of_one_response_run_together() {
     // Each command waits for the other, so they only end when both run.
     let wait = |own: &str, other: &str| {
@@ -73,16 +127,37 @@ fn commands_of_one_response_run_together() {
 
 #[test]
 fn background_children_end_with_their_command() {
-    let sandbox = Sandbox::new("children", |number, _| match number {
-        0 => calls(&[("bash", json!({ "command": "sleep 300 > /dev/null 2>&1 & echo $! > pid; echo started" }))]),
+    // With `set -m`, a child has a process group of its own, as `timeout` gives it to its command.
+    let sleep = |options: &str, pid: &str| format!("{options} sleep 300 > /dev/null 2>&1 & echo $! > {pid}; echo started");
+    let (same, own) = (json!({ "command": sleep("", "same") }), json!({ "command": sleep("set -m;", "own") }));
+    let late = json!({ "command": sleep("set -m;", "late") + "; wait", "timeout": 1 });
+    let sandbox = Sandbox::new("children", move |number, _| match number {
+        0 => calls(&[("bash", same.clone()), ("bash", own.clone()), ("bash", late.clone())]),
         _ => text("Done."),
     });
     assert_eq!(sandbox.answer(&["-p", "Start it"]), "Done.");
-    let pid = std::fs::read_to_string(sandbox.path("work/pid")).unwrap();
-    assert!(!Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success());
+
+    for name in ["same", "own", "late"] {
+        let pid = std::fs::read_to_string(sandbox.path("work").join(name)).unwrap();
+        assert!(!Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success(), "{name}");
+    }
     let requests = sandbox.requests();
-    let result = last(&requests[1]);
-    assert!(result.starts_with("started") && result.ends_with("were stopped when it ended.]"), "{result}");
+    let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
+    let stopped = "started\n\n[Processes that this command left in the background were stopped when it ended.]";
+    assert_eq!(results, [stopped, stopped, "started\n\nTimed out after 1 second."]);
+}
+
+#[test]
+fn an_interrupted_call_is_stored_as_stopped() {
+    let sandbox = Sandbox::new("interrupted", |_, _| calls(&[("bash", json!({ "command": "touch started; sleep 60" }))]));
+    let mut child = sandbox.command(&["-p", "Wait"]).stderr(Stdio::null()).spawn().unwrap();
+    while !sandbox.path("work/started").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
+    child.wait().unwrap();
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    assert!(session.contains("\"status\":\"stopped\""), "{session}");
 }
 
 /// In a container, sai or a program that never collects can be the parent of ended processes.
