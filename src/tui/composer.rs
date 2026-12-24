@@ -7,8 +7,9 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use unicode_segmentation::GraphemeCursor;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
+use crate::text::composed;
 use crate::tui::commands::is_alias;
 use crate::tui::complete::{self, Command, FileIndex, Folders, Popup, Source};
 use crate::tui::draft::{Draft, Image, Prompt, TAB, TextRow, clean_paste, pasted_image};
@@ -58,6 +59,11 @@ pub struct Composer {
     popup: Option<Popup>,
     /// Start of the token whose popup was closed by the user.
     dismissed: Option<usize>,
+}
+
+/// Whether a path or a quoted text can begin right after this character.
+fn can_precede(c: char) -> bool {
+    c.is_whitespace() || "([{\"'`".contains(c)
 }
 
 impl Composer {
@@ -563,27 +569,49 @@ impl Composer {
         valid.then(|| self.cursor - argument.len()..self.draft.line_end(self.cursor))
     }
 
-    /// The `/command` or `@path` around the cursor.
+    /// The next label behind the cursor, or the end of the draft.
+    fn next_label(&self) -> usize {
+        let mut labels = self.draft.elements.iter().map(|element| element.range.start);
+        labels.find(|&start| start >= self.cursor).unwrap_or(self.draft.text.len())
+    }
+
+    /// The `/command` around the cursor, or the `@path` in front of it.
     fn token(&self) -> Option<(Source, Range<usize>)> {
         let (before, after) = self.draft.text.split_at(self.cursor);
         let space = after.find(char::is_whitespace).map_or(self.draft.text.len(), |at| self.cursor + at);
-        let label = self.draft.elements.iter().map(|element| element.range.start).find(|&start| start >= self.cursor);
-        let end = label.map_or(space, |start| start.min(space));
         if before.starts_with('/') && !before.contains(char::is_whitespace) {
-            return Some((Source::Commands, 0..end));
+            return Some((Source::Commands, 0..space.min(self.next_label())));
         }
 
         let line_start = self.draft.line_start(self.cursor);
         before[line_start..].rmatch_indices('@').find_map(|(at, _)| {
             let start = line_start + at;
-            let first = before[self.start()..start].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{\"'`".contains(c));
-            let end = match before[start + 1..].strip_prefix('"') {
-                Some(path) if !path.contains('"') => after.find('"').map_or(end, |at| end.min(self.cursor + at + 1)),
-                None if !before[start..].contains(char::is_whitespace) => end,
-                _ => return None,
+            let first = start == self.start() || before[..start].ends_with(can_precede);
+            let is_open = match before[start + 1..].strip_prefix('"') {
+                Some(path) => !path.contains('"'),
+                None => !before[start..].contains(char::is_whitespace),
             };
-            first.then_some((Source::Files, start..end))
+            (first && is_open).then_some((Source::Files, start..self.cursor))
         })
+    }
+
+    /// Where the `@path` that begins at `start` ends, once `accepted` was chosen for it.
+    /// Without a closing quote, only words that continue the accepted path belong to it.
+    fn path_end(&self, start: usize, accepted: &str) -> usize {
+        let typed = &self.draft.text[start + 1..self.cursor];
+        let mut after = &self.draft.text[self.cursor..self.draft.line_end(self.cursor).min(self.next_label())];
+        let quoted = typed.strip_prefix('"');
+        if quoted.is_none() {
+            after = after.split(char::is_whitespace).next().unwrap_or_default();
+        } else if let Some(at) = after.find('"').filter(|&at| !after[..at].ends_with(can_precede)) {
+            return self.cursor + at + 1;
+        }
+
+        let typed = quoted.unwrap_or(typed);
+        let accepted = composed(accepted).to_lowercase();
+        let continues = |end: &usize| accepted.contains(&composed(&format!("{typed}{}", &after[..*end])).to_lowercase());
+        let ends = after.split_word_bound_indices().map(|(at, word)| at + word.len());
+        self.cursor + ends.take_while(continues).last().unwrap_or(0)
     }
 
     /// Opens, updates or closes the popup after the draft or the cursor changed.
@@ -647,18 +675,30 @@ impl Composer {
         }
 
         if matches!(popup.source, Source::Files) {
+            range.end = self.path_end(range.start, &item.label);
             if !enter && item.label.ends_with('/') {
-                let inside = usize::from(insert.ends_with('"'));
+                let is_quoted = insert.ends_with('"');
+                // The rest of the path stays inside the quotes.
+                let goes_on = self.draft.text[range.end..].starts_with(char::is_alphanumeric);
+                if is_quoted && goes_on {
+                    insert.pop();
+                }
                 self.replace(range, Draft::plain(format!("@{insert}")), Change::Other);
-                self.cursor -= inside;
+                self.cursor -= usize::from(is_quoted && !goes_on);
                 self.refresh_popup();
                 return Key::Handled;
             }
             if self.is_shell() {
                 // A command would take the path for an option.
                 let path = if item.label.starts_with('-') { format!("./{}", item.label) } else { item.label.clone() };
-                let is_quoted = self.draft.text[..range.start].ends_with(['"', '\'']);
-                insert = if is_quoted { path } else { complete::shell_quote(&path) };
+                insert = complete::shell_quote(&path);
+
+                // Quotes that were typed around the path are replaced too.
+                let before = &self.draft.text[self.start()..range.start];
+                if let Some(quote) = complete::unescape(before).1.filter(|&quote| before.ends_with(quote)) {
+                    range.start -= 1;
+                    range.end += usize::from(self.draft.text[range.end..].starts_with(quote));
+                }
             }
         }
         // A command can be typed in front of a text, whose first word stays.
@@ -1291,12 +1331,25 @@ mod tests {
         assert_eq!(complete("!@-o", "tab"), ("!./-o ".into(), false));
         assert_eq!(complete(" !cat @-o", "tab"), (" !cat -o ".into(), false));
         assert_eq!(complete("!cat @it's", "tab"), (r"!cat '(it'\''s).txt' ".into(), false));
-        assert_eq!(complete("!cat \"@it's", "tab"), ("!cat \"(it's).txt ".into(), false));
+        assert_eq!(complete("!cat \"@it's", "tab"), (r"!cat '(it'\''s).txt' ".into(), false));
+        assert_eq!(complete("!cat \"@a.md\" 'x'", "left left left left left tab tab"), ("!cat 'my docs/a.md' 'x'".into(), false));
+        assert_eq!(complete("!cat \"@mydoc", "tab tab"), ("!cat 'my docs/a.md' ".into(), false));
+        assert_eq!(complete("!cat \"x\"@a.md", "tab"), ("!cat \"x\"'my docs/a.md' ".into(), false));
         assert_eq!(complete("!cat @a.md", "tab"), ("!cat 'my docs/a.md' ".into(), false));
         assert_eq!(complete("@it's", "tab"), ("(it's).txt ".into(), false));
         assert_eq!(complete("@@types", "tab tab"), ("@types/x.ts ".into(), false));
         assert_eq!(complete("@\"my docs/a.md\" b", "left left left left tab tab"), ("\"my docs/a.md\" b".into(), false));
         assert_eq!(complete("@\"my docs/ \"b\"", "left left left left tab tab"), ("\"my docs/a.md\" \"b\"".into(), false));
+        // The cursor goes back behind the m of "my", where the first tab opens the list.
+        let left = |count: usize, keys: &str| format!("{}{keys}", "left ".repeat(count));
+        assert_eq!(complete("@\"my docs/a.md\"", &left(11, "tab tab tab")), ("\"my docs/a.md\" ".into(), false));
+        assert_eq!(complete("@\"my docs/a.md", &left(10, "tab tab tab")), ("\"my docs/a.md\" ".into(), false));
+        assert_eq!(complete("@\"my docs/ and \"b c\"", &left(16, "tab enter")), ("\"my docs/\" and \"b c\"".into(), false));
+
+        // What does not continue the path stays.
+        assert_eq!(complete("@srcmain.rs b", &left(9, "tab tab")), ("@src/main.rs b".into(), true));
+        assert_eq!(complete("@srcfix b", &left(5, "tab enter")), ("src/ fix b".into(), false));
+        assert_eq!(complete("(@src/tui/composer.rs)", &left(6, "tab enter")), ("(src/tui/composer.rs )".into(), false));
 
         // A list that esc has closed stays closed when the next esc leaves shell mode.
         composer.take();

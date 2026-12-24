@@ -183,8 +183,8 @@ pub fn shell_quote(path: &str) -> String {
     if is_plain { path.into() } else { format!("'{}'", path.replace('\'', r"'\''")) }
 }
 
-/// Removes quotes and backslashes as a shell does.
-fn unescape(input: &str) -> String {
+/// Removes quotes and backslashes as a shell does. Also returns the quote that is still open at the end.
+pub fn unescape(input: &str) -> (String, Option<char>) {
     let mut path = String::new();
     let mut quote = None;
     let mut chars = input.chars();
@@ -196,7 +196,7 @@ fn unescape(input: &str) -> String {
             c => path.push(c),
         }
     }
-    path
+    (path, quote)
 }
 
 /// Resolves a path that was typed or dropped into the terminal, which often escapes it for a shell.
@@ -205,7 +205,7 @@ pub fn typed_path(input: &str, cwd: &Path) -> PathBuf {
     if typed.exists() {
         return typed;
     }
-    let unescaped = resolve(&unescape(input), cwd);
+    let unescaped = resolve(&unescape(input).0, cwd);
     if unescaped.exists() { unescaped } else { typed }
 }
 
