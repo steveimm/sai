@@ -242,8 +242,8 @@ fn unescape(text: &str) -> String {
     ESCAPE.replace_all(text, replace).into_owned()
 }
 
-/// The message for `/skill:<name> <request>`, or None when the text does not start like this. Several skills can come first,
-/// all in the first line, because text from another program can follow it in print mode.
+/// The message for `/skill:<name> <request>`, or None when the text does not start like this. Several skills can come first.
+/// A blank line ends them, because text from another program can follow it in print mode.
 pub fn expand_skill(text: &str, skills: &[Skill]) -> Result<Option<String>> {
     let (mut parts, mut request) = (Vec::new(), text);
     while let Some(line) = request.strip_prefix('/').and_then(|text| text.strip_prefix(SKILL_COMMAND)) {
@@ -251,7 +251,10 @@ pub fn expand_skill(text: &str, skills: &[Skill]) -> Result<Option<String>> {
         let skill =
             skills.iter().find(|skill| skill.name == composed(name)).with_context(|| format!("There is no skill named \"{name}\"."))?;
         parts.push(invoke_skill(skill)?);
-        request = rest.trim_start_matches(|c: char| c.is_whitespace() && c != '\n');
+        request = rest.trim_start();
+        if rest[..rest.len() - request.len()].contains("\n\n") {
+            break;
+        }
     }
     if parts.is_empty() {
         return Ok(None);
@@ -291,8 +294,8 @@ pub fn shorten_skill(prompt: &str) -> Cow<'_, str> {
         return prompt.into();
     }
     let names: String = skills.iter().map(|(name, _)| format!("/{SKILL_COMMAND}{name} ")).collect();
-    // In the same line, this would be another skill.
-    let line_break = if request.starts_with(&format!("/{SKILL_COMMAND}")) { "\n" } else { "" };
+    // Without a blank line, this would be another skill.
+    let line_break = if request.starts_with(&format!("/{SKILL_COMMAND}")) { "\n\n" } else { "" };
     (names + line_break + request).trim_end().to_string().into()
 }
 
@@ -409,13 +412,13 @@ mod tests {
         let skills = [skill("a", "End it with\n</skill>\n\nor so."), skill("b", "Body")];
         let expand = |text: &str| expand_skill(text, &skills).map(Option::unwrap);
         let typed = "/skill:a /skill:b Compare /skill:a\nwith </skill>";
-        let prompts = [typed, "/skill:b", "/skill:b \n/skill:c"].map(|text| expand(text).unwrap());
+        let prompts = [typed, "/skill:b", "/skill:b \n\n/skill:c", "/skill:b\n/skill:a"].map(|text| expand(text).unwrap());
         let unknown = expand("/skill:a /skill:c x").unwrap_err().to_string();
         fs::remove_dir_all(&folder).unwrap();
 
         let texts = vec![("a".to_string(), "End it with\n</skill>\n\nor so."), ("b".to_string(), "Body")];
         assert_eq!(used_skills(&prompts[0]), (texts, "Compare /skill:a\nwith </skill>"));
-        assert_eq!(prompts.each_ref().map(|prompt| as_typed(prompt)), [typed, "/skill:b", "/skill:b \n/skill:c"]);
+        assert_eq!(prompts.each_ref().map(|prompt| as_typed(prompt)), [typed, "/skill:b", "/skill:b \n\n/skill:c", "/skill:b /skill:a"]);
         assert_eq!(unknown, "There is no skill named \"c\".");
         assert_eq!(used_skills("Follow this skill."), (vec![], "Follow this skill."));
     }

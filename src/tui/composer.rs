@@ -585,8 +585,8 @@ impl Composer {
         if before.starts_with('/') && !before.contains(char::is_whitespace) {
             return Some((Source::Commands, 0..space.min(self.next_label())));
         }
-        // More skills can follow the first one in its line. Another word with a slash there is a path.
-        if before.starts_with('/') && !before.contains('\n') {
+        // More skills can follow the first one. Another word with a slash there is a path.
+        if before.starts_with('/') && !before.contains("\n\n") {
             let word = before.split(char::is_whitespace).next_back().unwrap_or_default();
             let start = self.cursor - word.len();
             let skill = format!("/{SKILL_COMMAND}");

@@ -174,21 +174,21 @@ impl Transcript {
         self.cwd = cwd.into();
     }
 
+    /// Shows which calls have used a skill. What was one stays one, also when the skills are others now, such as in another folder.
     pub fn set_skills(&mut self, skills: &Skills) {
         if Arc::ptr_eq(&self.skills, skills) {
             return;
         }
         self.skills = skills.clone();
         for block in &mut self.blocks {
-            if let Cell::Tool(tool) = &mut block.cell {
-                let skill = skill_of(tool, skills);
-                if skill != tool.skill {
-                    // `fold` leaves alone what is not in a group any more.
-                    (tool.skill, block.fold, block.layout, block.height) = (skill, Fold::None, None, None);
-                }
+            if let Cell::Tool(tool) = &mut block.cell
+                && tool.skill.is_none()
+                && let Some(skill) = skill_of(tool, skills)
+            {
+                // `fold` leaves alone what is not in a group any more.
+                (tool.skill, block.fold, block.layout, block.height) = (Some(skill), Fold::None, None, None);
             }
         }
-        self.fold();
     }
 
     fn call(&self, id: &str, name: &str, arguments: &str) -> Cell {
@@ -1059,13 +1059,13 @@ fn columns(row: &Row, at: Position, start: Point, end: Point) -> Option<(usize, 
     Some((from, to.max(from)))
 }
 
-/// What the user typed. Images are named by labels in the text.
 /// The name of the skill whose file a call reads.
 fn skill_of(tool: &Tool, skills: &Skills) -> Option<String> {
     let path = tool.read_path()?;
     skills.iter().find(|(file, _)| *file == path).map(|(_, name)| name.clone())
 }
 
+/// What the user typed. Images are named by labels in the text.
 pub fn prompt_text(content: &[Part]) -> String {
     shorten_skill(&text_of(content)).into_owned()
 }
@@ -1684,9 +1684,11 @@ mod tests {
         }
 
         // The list of skills can change, or arrive after an old session was loaded.
-        transcript.set_skills(&known(&["c", "d"]));
+        transcript.set_skills(&known(&["d"]));
         let shown = draw(&mut transcript, 40);
-        assert!(shown.contains(&"✓ skill my-d".into()) && shown.contains(&"  Read 1 file".into()), "{shown:#?}");
+        for row in ["✓ skill my-c", "✓ skill my-d", "  Read 1 file"] {
+            assert!(shown.contains(&row.to_string()), "{shown:#?}");
+        }
     }
 
     #[test]

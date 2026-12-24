@@ -544,7 +544,7 @@ impl Cell {
 
     /// A skill that the user or the agent uses, with its text behind it.
     pub fn skill(title: Line<'static>, text: &str) -> Self {
-        Self::Event { icon: Icon::Done, title, details: split_header(text).1.trim().into() }
+        Self::Event { icon: Icon::Done, title, details: split_header(text.trim_start_matches('\u{feff}')).1.trim().into() }
     }
 
     /// Whether this is a thought or a call that folds into one line with its neighbours.
