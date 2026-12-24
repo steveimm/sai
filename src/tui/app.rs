@@ -1641,7 +1641,8 @@ impl App {
         frame.buffer_mut().set_line(input.x + room - row::line_width(&notice) as u16, y, &notice, room);
     }
 
-    /// The name of the session, the model and what it uses, and the folder, which is cut at its start or left out when there is not enough room.
+    /// The name of the session, the model and what it uses, and the folder.
+    /// The folder is cut at its start or left out when there is not enough room.
     /// In a narrow window, the end of the line is cut too.
     fn footer_facts(&self, room: usize) -> Line<'static> {
         let model = match self.agent.choice() {

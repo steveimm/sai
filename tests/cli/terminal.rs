@@ -167,7 +167,7 @@ fn the_status_line_starts_with_the_name_of_the_session() {
     let mut terminal = Terminal::start(sandbox.command(&[]), "");
     for name in ["login page", "a name that is much too long for the status line"] {
         terminal.write(&format!("/rename {name}\r"));
-        terminal.read_until(&format!(" {} · ", if name.len() > 30 { "a name that is much t…" } else { name }));
+        terminal.read_until(&format!(" {} · m · ", if name.len() > 30 { "a name that is much t…" } else { name }));
     }
     terminal.close();
 }
