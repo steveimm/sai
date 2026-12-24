@@ -23,6 +23,8 @@ struct Args {
     path: String,
     offset: Option<u64>,
     limit: Option<u64>,
+    #[serde(default)]
+    line_numbers: bool,
 }
 
 pub fn definition() -> Value {
@@ -34,6 +36,11 @@ pub fn definition() -> Value {
             "path": { "type": "string", "description": "File path, relative or absolute." },
             "offset": { "type": "integer", "description": "Line or entry to start from. Defaults to 1." },
             "limit": { "type": "integer", "description": "Maximum number of lines or entries." },
+            "line_numbers": {
+                "type": "boolean",
+                "description": "Put the number in front of each line of a text file, as in 12:text, for citing lines. \
+                                The numbers are not part of the file.",
+            },
         }),
         &["path"],
     )
@@ -69,10 +76,12 @@ pub fn run(args: Value, cwd: &Path) -> Result<Output> {
         if total >= start && !full {
             let text = String::from_utf8_lossy(&line);
             let text = text.trim_end_matches(['\n', '\r']);
-            bytes += text.len() + 1;
+            // Numbered as by `grep`.
+            let row = if args.line_numbers { format!("{}:{text}", total + 1) } else { text.to_string() };
+            bytes += row.len() + 1;
             full = bytes > MAX_BYTES || kept.len() == wanted;
             if !full {
-                kept.push(text.to_string());
+                kept.push(row);
             }
         }
         total += 1;
@@ -153,6 +162,37 @@ mod tests {
         let error = |path: &str| read(json!({ "path": path, "offset": 600 })).unwrap_err().to_string();
         assert_eq!(error("."), "Offset 600 is beyond the end of . (502 entries).");
         assert_eq!(error("d000/file"), "Offset 600 is beyond the end of d000/file (1 line).");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn numbered_lines_are_those_of_the_file_and_count_for_the_limit() {
+        let root = std::env::temp_dir().join(format!("sai-numbers-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let read = |args: Value| run(args, &root).map(|output| crate::llm::message::text_of(&output.content));
+
+        fs::write(root.join("a"), "one\r\ntwo\n\nfour\n").unwrap();
+        for args in [json!({ "path": "a" }), json!({ "path": "a", "line_numbers": false })] {
+            assert_eq!(read(args).unwrap(), "one\ntwo\n\nfour");
+        }
+        assert_eq!(read(json!({ "path": "a", "line_numbers": true })).unwrap(), "1:one\n2:two\n3:\n4:four");
+        let part = read(json!({ "path": "a", "line_numbers": true, "offset": 2, "limit": 2 })).unwrap();
+        assert_eq!(part, "2:two\n3:\n\n[2-3 of 4 lines. Continue with offset=4.]");
+
+        let lines: Vec<String> = (1..=1900).map(|number| format!("{number:-<40}")).collect();
+        fs::write(root.join("long"), lines.join("\n")).unwrap();
+        let (mut offset, mut rows, mut parts) = (1, Vec::new(), 0);
+        loop {
+            let text = read(json!({ "path": "long", "line_numbers": true, "offset": offset })).unwrap();
+            let (shown, note) = text.split_once("\n\n[").unwrap_or((&text, ""));
+            assert!(shown.len() <= MAX_BYTES, "{}", shown.len());
+            rows.extend(shown.lines().map(String::from));
+            parts += 1;
+            let Some((_, next)) = note.split_once("offset=") else { break };
+            offset = next.trim_end_matches(".]").parse().unwrap();
+        }
+        let expected: Vec<String> = lines.iter().enumerate().map(|(index, line)| format!("{}:{line}", index + 1)).collect();
+        assert_eq!((parts, rows), (2, expected));
         fs::remove_dir_all(root).unwrap();
     }
 }
