@@ -23,7 +23,7 @@ use crate::agent::{Agent, Event, Role};
 use crate::config::create_private_dir;
 use crate::diff::DiffLine;
 use crate::llm::message::Part;
-use crate::text::{clip, follow_links, middle_cut, new_id, plural, resolve, tokens};
+use crate::text::{self, clip, follow_links, middle_cut, new_id, plural, resolve, tokens};
 
 pub const INTERRUPTED: &str = "The user interrupted this call.";
 pub const MAX_LINES: usize = 2000;
@@ -306,8 +306,13 @@ fn whole(number: &Number) -> Option<Value> {
 }
 
 /// An optional number, where models also write 0 for none.
-fn given(number: Option<u64>) -> Option<u64> {
+pub fn given(number: Option<u64>) -> Option<u64> {
     number.filter(|number| *number > 0)
+}
+
+/// An optional text, where models also write an empty one for none.
+fn filled(text: Option<String>) -> Option<String> {
+    text.map(|text| text.trim().to_string()).filter(|text| !text.is_empty())
 }
 
 /// A time limit in seconds.
@@ -315,12 +320,9 @@ pub fn time_limit(seconds: Option<u64>) -> Option<Duration> {
     given(seconds).map(Duration::from_secs)
 }
 
-/// Refuses folders, pipes and devices. Reading a pipe or device could wait or go on forever.
+/// Refuses what is not a regular file, with the name that the model gave.
 pub fn regular_file(path: &Path, name: &str) -> Result<()> {
-    if !fs::metadata(path).with_context(|| format!("Cannot read {name}"))?.is_file() {
-        bail!("{name} is not a regular file.");
-    }
-    Ok(())
+    text::regular_file(path).with_context(|| format!("Cannot read {name}"))
 }
 
 /// How many lines from the end fit both limits. At least one.
