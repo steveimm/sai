@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Change, regular_file, tool};
-use crate::diff::diff;
+use crate::diff::{DiffLine, cut_unchanged, diff};
 use crate::text::resolve;
 
 #[derive(Deserialize)]
@@ -65,12 +65,12 @@ pub fn plan(args: Value, cwd: &Path) -> Result<Change> {
     let path = resolve(&args.path, cwd);
     regular_file(&path, &args.path)?;
     let original = fs::read_to_string(&path).with_context(|| format!("Cannot read {}", args.path))?;
-    let content = apply(&original, &args.edits, &args.path)?;
-    Ok(Change { diff: diff(&original, &content, 3), name: args.path, path, content, is_new: false })
+    let (content, diff) = apply(&original, &args.edits, &args.path)?;
+    Ok(Change::new(args.path, path, Some(original.into()), content, diff))
 }
 
 /// Replaces the matched ranges and leaves every other byte of the file as it is.
-fn apply(original: &str, edits: &[Edit], path: &str) -> Result<String> {
+fn apply(original: &str, edits: &[Edit], path: &str) -> Result<(String, Vec<DiffLine>)> {
     if edits.is_empty() {
         bail!("Provide at least one edit.");
     }
@@ -104,15 +104,25 @@ fn apply(original: &str, edits: &[Edit], path: &str) -> Result<String> {
         }
     }
 
-    let mut changed = original.to_string();
-    for (range, new, _) in found.into_iter().rev() {
+    let mut changed = String::with_capacity(original.len());
+    let (mut shown_old, mut shown_new) = (String::new(), String::new());
+    let mut end = 0;
+    for (range, new, _) in found {
         let new = if uses_crlf(original, range.start) { new.replace('\n', "\r\n") } else { new };
-        changed.replace_range(range, &new);
+        let unchanged = &original[end..range.start];
+        let shown = cut_unchanged(unchanged);
+        changed.extend([unchanged, &new]);
+        shown_old.extend([shown.as_str(), &original[range.clone()]]);
+        shown_new.extend([shown.as_str(), &new]);
+        end = range.end;
     }
+    changed += &original[end..];
     if changed == original {
-        bail!("The edit does not change {path}. old_text and new_text are the same.");
+        bail!("The edit does not change {path}. Apart from line endings, which edit keeps, it already has new_text.");
     }
-    Ok(changed)
+
+    let shown = cut_unchanged(&original[end..]);
+    Ok((changed, diff(&(shown_old + &shown), &(shown_new + &shown), 3)))
 }
 
 fn uses_crlf(text: &str, at: usize) -> bool {
@@ -165,13 +175,30 @@ impl Matcher {
         Self { text, offsets, loose }
     }
 
+    /// Finds every place, also those that overlap.
     fn find(&self, old: &str) -> Vec<Range<usize>> {
-        let old = Self::new(old, self.loose).text;
-        if old.trim().is_empty() && self.loose {
+        let text = Self::new(old, self.loose).text;
+        if text.trim().is_empty() && self.loose {
             return Vec::new();
         }
-        let original = |(start, _): (usize, &str)| self.offsets[start]..self.offsets[start + old.len()];
-        self.text.match_indices(&old).map(original).collect()
+        // The loose form loses these. They can be the indentation of the next line.
+        let is_space = |c: char| self.loose && c.is_whitespace() && c != '\n';
+        let spaces: String = old[old.trim_end_matches(is_space).len()..].chars().map(plain_character).collect();
+
+        let mut found = Vec::new();
+        let mut from = 0;
+        while let Some(index) = self.text[from..].find(&text) {
+            let start = from + index;
+            let end = start + text.len();
+            let rest = &self.text[end..];
+            if rest.starts_with(&spaces) {
+                found.push(self.offsets[start]..self.offsets[end + spaces.len()]);
+            } else if rest.is_empty() || rest.starts_with('\n') {
+                found.push(self.offsets[start]..self.offsets[end]);
+            }
+            from = self.text.ceil_char_boundary(start + 1);
+        }
+        found
     }
 }
 
@@ -195,27 +222,55 @@ mod tests {
 
     #[test]
     fn edits_are_matched_against_the_original() {
-        let result = apply("a\nb\nc\n", &[edit("c", "a"), edit("a", "x")], "f").unwrap();
+        let result = apply("a\nb\nc\n", &[edit("c", "a"), edit("a", "x")], "f").unwrap().0;
         assert_eq!(result, "x\nb\na\n");
     }
 
     #[test]
     fn tolerates_typographic_characters_and_trailing_spaces_but_not_indentation() {
         let body = "    say(\u{201c}hi\u{201d});  \n    done();\n";
-        assert_eq!(apply(body, &[edit("say(\"hi\");\n    done();", "bye();")], "f").unwrap(), "    bye();\n");
+        assert_eq!(apply(body, &[edit("say(\"hi\");\n    done();", "bye();")], "f").unwrap().0, "    bye();\n");
         assert!(apply("    a();\n    b();\n", &[edit("a();\n  b();", "c();")], "f").is_err());
+    }
+
+    #[test]
+    fn spaces_at_the_end_of_old_text_are_in_the_file_or_its_line_ends() {
+        let say = "    say(\u{201c}hi\u{201d});\n    done();\n";
+        assert_eq!(apply(say, &[edit("say(\"hi\");\n    ", "bye();\n    ")], "f").unwrap().0, "    bye();\n    done();\n");
+        let say = "\u{201c}hi\u{201d}\n\u{3000}\u{3000}done\n";
+        assert_eq!(apply(say, &[edit("\"hi\"\n\u{3000}\u{3000}", "bye\n\u{3000}\u{3000}")], "f").unwrap().0, "bye\n\u{3000}\u{3000}done\n");
+        assert_eq!(apply("a();\nb();", &[edit("a(); ", "c();")], "f").unwrap().0, "c();\nb();");
+        assert!(apply("x = 10\n", &[edit("x = 1 ", "x = 2 ")], "f").is_err());
+    }
+
+    #[test]
+    fn the_diff_has_all_of_the_change_and_little_of_a_long_line_around_it() {
+        let words = "word ".repeat(10_000);
+        let code = "    call();\n".repeat(500);
+        let body = format!("a\n{words}pear {words}fig\nb\r{words}\nc\n");
+        let edits = [edit("pear", "plum"), edit("fig", "date"), edit("c\n", &code)];
+        let (changed, diff) = apply(&body, &edits, "f").unwrap();
+        assert_eq!(changed, format!("a\n{words}plum {words}date\nb\r{words}\n{code}"));
+
+        let at = |number: usize| diff.iter().filter(|line| line.number == number).map(|line| line.text.as_str()).collect::<Vec<_>>();
+        let [old, new] = at(2)[..] else { panic!("{diff:?}") };
+        assert!(old.contains("word pear word") && old.ends_with("word fig") && old.len() < 1200, "{old}");
+        assert!(new.contains("word plum word") && new.ends_with("word date") && new.len() < 1200, "{new}");
+        assert!(at(4)[0].contains("[49551 characters omitted]"), "{diff:?}");
+        assert_eq!(at(5), ["c", "    call();"]);
+        assert_eq!(crate::diff::counts(&diff), (501, 2));
     }
 
     #[test]
     fn keeps_the_line_endings_of_every_line() {
         let body = "\u{feff}one\r\ntwo\r\nthree\nfour\n";
-        let changed = apply(body, &[edit("one\ntwo", "1\n2"), edit("three", "3\n3")], "f").unwrap();
+        let changed = apply(body, &[edit("one\ntwo", "1\n2"), edit("three", "3\n3")], "f").unwrap().0;
         assert_eq!(changed, "\u{feff}1\r\n2\r\n3\n3\nfour\n");
     }
 
     #[test]
     fn the_last_line_can_lack_its_line_break() {
-        assert_eq!(apply("a\nb\nc", &[edit("b\nc\n", "b\nd\n")], "f").unwrap(), "a\nb\nd");
+        assert_eq!(apply("a\nb\nc", &[edit("b\nc\n", "b\nd\n")], "f").unwrap().0, "a\nb\nd");
         assert!(apply("a\nbc", &[edit("b\n", "d\n")], "f").is_err());
     }
 
@@ -226,6 +281,7 @@ mod tests {
             error("x\ny\nx\n", &[edit("x", "z")]),
             "Found 2 matches for old_text in f.rs, at lines 1, 3. Add surrounding lines to make it unique."
         );
+        assert!(error("a\n0\n0\n0\n", &[edit("0\n0\n", "1\n0\n")]).starts_with("Found 2 matches for old_text in f.rs, at lines 2, 3."));
         assert!(error("abc", &[edit("ab", "1"), edit("bc", "2")]).contains("overlap"));
         assert!(error("abc", &[edit("b", "b")]).contains("does not change"));
     }

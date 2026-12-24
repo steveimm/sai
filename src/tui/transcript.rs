@@ -135,6 +135,8 @@ impl Block {
 #[derive(Default)]
 pub struct Transcript {
     blocks: Vec<Block>,
+    /// Whether some of them are live. Looking for these in every response would make a long session slow to load.
+    has_live: bool,
     /// Entries before this index are already shown.
     next: usize,
     /// Paths in it are shown without it.
@@ -205,6 +207,8 @@ impl Transcript {
         match entry {
             Entry::Message { message } => self.add_message(message),
             Entry::Compaction { summary, tokens_before, .. } => {
+                // The window can fill up during a response, which is then requested again.
+                self.discard_live();
                 let title = vec![
                     Span::styled("Compacted the conversation", bold()),
                     Span::styled(format!(" · {} before", count_tokens(*tokens_before)), dim()),
@@ -230,12 +234,12 @@ impl Transcript {
             Message::Tool(result) => self.finish_tool(result.clone()),
             Message::Updates { updates } => updates.iter().for_each(|update| self.push(update_cell(update))),
             Message::Subagents { results } => results.iter().for_each(|result| self.push(subagent_cell(result))),
-            Message::Shell { id, command, output, exit_code, duration_ms, .. } => {
+            Message::Shell { id, command, output, exit_code, moved_to, duration_ms, .. } => {
                 match self.blocks.iter().rposition(|block| matches!(&block.cell, Cell::Tool(tool) if tool.id == *id)) {
                     Some(index) => self.move_to_end(index),
                     None => self.push(Cell::Tool(Box::new(Tool::new(id, SHELL, &Tool::shell_arguments(command), &self.cwd)))),
                 }
-                self.finish_tool(shell_result(id, output, *exit_code, *duration_ms));
+                self.finish_tool(shell_result(id, output, *exit_code, moved_to.as_deref(), *duration_ms));
             }
             Message::Note { .. } | Message::Servers { .. } => self.push(Cell::Note(message.user_text().unwrap_or_default())),
             // The line with the duration says it.
@@ -316,6 +320,7 @@ impl Transcript {
             }
         }
         self.blocks.insert(at, Block::new(cell, true));
+        self.has_live = true;
     }
 
     /// Removes the unfinished response, for example before a retry.
@@ -353,6 +358,11 @@ impl Transcript {
 
     /// Puts cells in the place of the response that is arriving. What the user reads stays at the top.
     fn replace_live(&mut self, cells: Vec<Cell>) {
+        if !std::mem::take(&mut self.has_live) {
+            self.blocks.extend(cells.into_iter().map(|cell| Block::new(cell, false)));
+            return;
+        }
+
         let start = self.blocks.iter().position(|block| block.live).unwrap_or(self.blocks.len());
         let end = self.blocks.iter().rposition(|block| block.live).map_or(start, |last| last + 1);
         let new_end = start + cells.len();
@@ -1038,6 +1048,7 @@ fn code_block(output: &str) -> String {
 
 fn update_cell(update: &Update) -> Cell {
     let failed = update.error.is_some() || (update.kind == "process" && update.exit_code != Some(0));
+    let error = update.error.as_ref().map(|error| format!("{error}\n\n")).unwrap_or_default();
     let text = update.label.as_deref().or(update.command.as_deref()).or(update.instruction.as_deref()).unwrap_or_default();
     Cell::Event {
         icon: match () {
@@ -1046,7 +1057,7 @@ fn update_cell(update: &Update) -> Cell {
             _ => Icon::Done,
         },
         title: event_title(format!("{} {}", update.id, update.event.replace('_', " ")), text),
-        details: code_block(&update.output),
+        details: code_block(&(error + &update.output)),
     }
 }
 
@@ -1093,6 +1104,18 @@ mod tests {
         assert_eq!(draw(&mut pinned, 5)[0], "  line 0");
         pinned.scroll(3);
         assert_eq!(draw(&mut pinned, 5)[0], "  line 3");
+    }
+
+    #[test]
+    fn a_background_command_that_failed_says_why() {
+        let update = json!({
+            "id": "process-1", "kind": "process", "event": "failed", "command": "make", "cwd": "/",
+            "error": "Timed out after 1 second.", "output": "part", "output_truncated": false,
+        });
+        let mut transcript = Transcript::of_cell(update_cell(&serde_json::from_value(update).unwrap()));
+        transcript.toggle_details();
+        let shown = draw(&mut transcript, 9).join("\n");
+        assert!(shown.contains("Timed out after 1 second.") && shown.contains("part"), "{shown}");
     }
 
     #[test]
@@ -1400,6 +1423,15 @@ mod tests {
     }
 
     #[test]
+    fn a_response_that_filled_the_window_is_replaced_by_the_next_one() {
+        let mut transcript = Transcript::default();
+        transcript.text("Half of");
+        transcript.add(0, &Entry::Compaction { summary: "Summary".into(), first_kept: 0, tokens_before: 1000 });
+        transcript.text("All");
+        assert_eq!(draw(&mut transcript, 20)[..4], ["✓ Compacted the conversation · 1.0k", "  tokens before", "", "• All"]);
+    }
+
+    #[test]
     fn a_running_command_is_laid_out_once_per_frame() {
         let mut transcript = Transcript::default();
         transcript.start_shell("id", "seq 3");
@@ -1427,7 +1459,13 @@ mod tests {
         let mut transcript = Transcript::default();
         transcript.text("I will build it.");
         transcript.start_shell("mine", "sleep 1");
-        let call = ToolCall { id: "call".into(), name: "bash".into(), arguments: Tool::shell_arguments("make"), refusal: None };
+        let call = ToolCall {
+            id: "call".into(),
+            name: "bash".into(),
+            arguments: Tool::shell_arguments("make"),
+            extra_content: None,
+            refusal: None,
+        };
         transcript.finish_response(&Assistant { text: "I will build it.".into(), tool_calls: vec![call], ..Assistant::default() });
         transcript.start_tool("call");
 
@@ -1471,7 +1509,7 @@ mod tests {
             transcript.start_shell(id, "make");
             transcript.set_output(id, "built".into());
         }
-        transcript.finish_tool(shell_result("a", "built", Some(0), 0));
+        transcript.finish_tool(shell_result("a", "built", Some(0), None, 0));
         // The time that it has run stays zero, however slow the computer is.
         transcript.tool("b").unwrap().started = Some(Instant::now() + Duration::from_secs(60));
         transcript.push(Cell::Tool(Box::new(Tool::new("c", "bash", r#"{"command":"ls"}"#, Path::new("")))));
@@ -1490,13 +1528,13 @@ mod tests {
         transcript.push(lines(1));
         transcript.start_shell("a", "make");
         transcript.start_shell("b", "make");
-        transcript.finish_tool(shell_result("a", "built", Some(0), 0));
+        transcript.finish_tool(shell_result("a", "built", Some(0), None, 0));
         assert_eq!(draw(&mut transcript, 20)[2..7], ["✓ ! make", "│ built", "╰ Took 0.0s", "", "● ! make"]);
         transcript.push(Cell::answer("Done."));
 
         let entry = |id: &str, output: &str, exit_code| {
             let (id, command, output) = (id.into(), "make".into(), output.into());
-            Entry::Message { message: Message::Shell { id, command, cwd: "/".into(), output, exit_code, duration_ms: 0 } }
+            Entry::Message { message: Message::Shell { id, command, cwd: "/".into(), output, exit_code, moved_to: None, duration_ms: 0 } }
         };
         let mut loaded = Transcript::default();
         loaded.push(lines(1));
@@ -1622,6 +1660,7 @@ mod tests {
             id: format!("call-{index}"),
             name: "mcp__notes__add".into(),
             arguments: arguments.clone(),
+            extra_content: None,
             refusal: None,
         });
         let reasoning = Some(Reasoning { field: "reasoning".into(), text: "First\nthought\nidea 1".into() });
@@ -1639,10 +1678,17 @@ mod tests {
         let parts = ["First.\n\nText.\n\n".to_string(), (0..30).map(|number| format!("Paragraph {number}\n\n")).collect()];
         let output = (0..30).map(|line| format!("line-{line}\n")).collect::<String>();
         let reasoning = Some(Reasoning { field: "reasoning".into(), text: "One\n\nTwo".into() });
-        let call = ToolCall { id: "call".into(), name: "bash".into(), arguments: Tool::shell_arguments("make"), refusal: None };
+        let call = ToolCall {
+            id: "call".into(),
+            name: "bash".into(),
+            arguments: Tool::shell_arguments("make"),
+            extra_content: None,
+            refusal: None,
+        };
         let message = Assistant { text: parts.concat(), reasoning, tool_calls: vec![call], ..Assistant::default() };
         let (id, command) = ("id".into(), "seq 30".into());
-        let shell = Message::Shell { id, command, cwd: "/".into(), output: output.clone(), exit_code: Some(0), duration_ms: 0 };
+        let shell =
+            Message::Shell { id, command, cwd: "/".into(), output: output.clone(), exit_code: Some(0), moved_to: None, duration_ms: 0 };
 
         let first_rows = |scrolled: isize| {
             let mut transcript = Transcript::default();

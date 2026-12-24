@@ -28,7 +28,7 @@ use crate::tui::draft::{Image, Prompt};
 use crate::tui::history;
 use crate::tui::panel::SPLIT_WIDTH;
 use crate::tui::provider::Setup;
-use crate::tui::theme::{ALT, ANSWER_KEYS, accent, bold, dim, hints};
+use crate::tui::theme::{ALT, ANSWER_KEYS, EDIT_KEYS, accent, bold, dim, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::tui::tree::Tree;
 use crate::tui::usage;
@@ -285,8 +285,8 @@ impl App {
     pub fn set_model(&mut self, name: &str) -> Result<()> {
         let model = self.shared.find_model(name).with_context(|| self.shared.unknown_model(name))?;
         let name = model.name();
-        let level = start::default_level(&self.shared, &self.shared.state.read().unwrap(), &model);
-        self.agent.set_choice(Choice { model, level });
+        let level = start::level(&self.shared, &self.agent.session(), &model);
+        self.agent.set_choice(Choice { model, level, is_fallback: false });
         self.settled.cancel();
         self.show_limits();
         self.save(|state| state.model = Some(name.clone()));
@@ -310,7 +310,7 @@ impl App {
     }
 
     fn levels(&self) -> Vec<Item> {
-        let Some(Choice { model, level }) = self.agent.choice() else { return Vec::new() };
+        let Some(Choice { model, level, .. }) = self.agent.choice() else { return Vec::new() };
         model.config.effort.levels().into_iter().map(|name| Item::new(name, name, "").current(name == level)).collect()
     }
 
@@ -471,7 +471,12 @@ impl App {
         self.check_unused()?;
         let (_, path) = unquote(argument);
         let path = resolve(path, &self.agent.cwd()).canonicalize().with_context(|| format!("Cannot open {path}"))?;
+        start::check_folder(&path)?;
         std::fs::read_dir(&path).with_context(|| format!("Cannot open {}", display_path(&path)))?;
+        if path == self.agent.cwd() {
+            self.notify("This is already the working directory.");
+            return Ok(());
+        }
         self.agent.change_dir(&path);
         self.enter_folder(true);
         Ok(())
@@ -670,7 +675,7 @@ impl App {
         self.set_pin(Some(index));
         self.agent.push(Entry::Pin { entry: Some(index) });
         if crossterm::terminal::size().is_ok_and(|(width, _)| width < SPLIT_WIDTH) {
-            self.notify(format!("The pinned message shows in windows of at least {SPLIT_WIDTH} columns."));
+            self.notify(format!("The pinned message needs a window of {SPLIT_WIDTH} columns."));
         } else if self.panel.shows_side() {
             self.notify("The pinned message shows when the side chat is closed.");
         }
@@ -775,7 +780,7 @@ impl App {
         };
         lines.extend(spec.instruction.iter().flat_map(|text| field("Instruction", text)));
         lines.extend(field("Folder", &display_path(&spec.cwd)));
-        lines.extend(field("Log", &display_path(&log)));
+        lines.extend(log.iter().flat_map(|path| field("Log", &display_path(path))));
         lines.extend(error.iter().flat_map(|text| field("Error", text)));
         if !output.trim().is_empty() {
             lines.push(Line::default());
@@ -792,10 +797,11 @@ impl App {
         }
         let agent = self.agent.clone();
         let label = self.tasks().into_iter().find(|item| item.id == id).map(|item| item.label).unwrap_or_default();
-        let text = format!("The user stopped the background task {id}: {label}");
+        let mut text = format!("The user stopped the background task {id}: {label}");
         if let Ok(job) = background.job(id) {
             tokio::spawn(async move {
                 if background.stop_process(&job.id).await.is_ok() {
+                    text.extend(job.view().error.map(|error| format!("\n{error}")));
                     agent.note(Message::Note { text });
                 }
             });
@@ -837,7 +843,7 @@ impl App {
     }
 
     fn open_help(&mut self) {
-        let (send, edit, background) = (format!("{ALT}+s"), format!("{ALT}+↑"), format!("{ALT}+b"));
+        let (send, background) = (format!("{ALT}+s"), format!("{ALT}+b"));
         let line = format!("add a line, also {ALT}+enter, in some terminals shift+enter");
         let keys = [
             ("enter", "send, or queue while the agent works"),
@@ -851,8 +857,8 @@ impl App {
             ("ctrl+d", "close the panel on the right, or quit"),
             ("tab", "switch queued messages between steering and follow-up"),
             (send.as_str(), "interrupt and send queued messages now"),
-            (edit.as_str(), "edit queued messages"),
-            (background.as_str(), "send the running command to the background"),
+            (EDIT_KEYS, "edit queued messages"),
+            (background.as_str(), "send the running command to the background, when the input is empty"),
             ("↓", "select a subagent or the background tasks"),
             ("shift+tab", "change the effort"),
             ("ctrl+l", "choose the model"),
@@ -1048,6 +1054,20 @@ impl App {
         self.dialog = Some(dialog);
     }
 
+    /// Whether the dialog shows something that changes without an event, such as the time that a running task has taken.
+    pub fn is_dialog_live(&self) -> bool {
+        match &self.dialog {
+            // The items are those of the last frame, so the end of the last active one is still drawn.
+            Some(Dialog::List { kind: Kind::Agents | Kind::Tasks | Kind::Servers, list, .. }) => list.has_active(),
+            Some(Dialog::Text { source: Some(Source::Task(id)), .. }) => self.agent.background.is_active(id),
+            // `Done::Servers` arrives only when the slowest one has connected or failed.
+            Some(Dialog::Text { source: Some(Source::Server(_)), .. }) => {
+                self.shared.mcp.servers().iter().any(|server| server.status == mcp::Status::Connecting)
+            }
+            _ => false,
+        }
+    }
+
     pub fn dialog_height(&mut self, width: u16) -> u16 {
         match &mut self.dialog {
             Some(Dialog::List { list, .. }) => list.rows() + frame_rows(1),
@@ -1072,20 +1092,19 @@ impl App {
                 let selected = list.selected();
                 let id = selected.map(|item| item.id.as_str());
                 let is_failed = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Failed)));
-                let is_active = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Running | Icon::Waiting)));
+                let is_active = selected.is_some_and(Item::is_active);
                 let mut keys = Vec::new();
                 if list.count() > 0 {
                     keys.push(("↑/↓", "select"));
                 }
                 match kind {
                     _ if id.is_none() => {}
-                    Kind::Help if !selected.is_some_and(is_command) => keys.push(("enter", "details")),
-                    Kind::Skills if is_failed => keys.push(("enter", "details")),
+                    Kind::Help if !selected.is_some_and(is_command) => keys.push(("enter", "view")),
+                    Kind::Skills if is_failed => keys.push(("enter", "view")),
                     Kind::Skills | Kind::Help => keys.push(("enter", "use")),
                     Kind::Pins if id == pinned.as_deref() => keys.push(("x", "unpin")),
                     Kind::Pins => keys.push(("enter", "pin")),
-                    Kind::Agents => keys.push(("enter", "view")),
-                    Kind::Tasks | Kind::Servers => keys.push(("enter", "details")),
+                    Kind::Agents | Kind::Tasks | Kind::Servers => keys.push(("enter", "view")),
                     Kind::Sessions { .. } => keys.push(("enter", "resume")),
                     Kind::Tree => keys.push(("enter", "continue")),
                     _ => keys.push(("enter", "choose")),
@@ -1097,7 +1116,7 @@ impl App {
                     keys.push(("r", "reconnect"));
                 }
                 if let Kind::Sessions { all } = kind {
-                    keys.push(("tab", if *all { "this folder" } else { "all folders" }));
+                    keys.push(("tab", if *all { "show fewer" } else { "show all" }));
                 }
                 keys.push(("esc", if *kind == Kind::Classifier { "back" } else { "close" }));
                 draw_frame(frame, area, list.title(name), vec![lines], hints(keys));

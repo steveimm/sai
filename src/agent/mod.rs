@@ -34,8 +34,11 @@ use crate::process::background::Background;
 use crate::session::{self, Entry, Session};
 use crate::start;
 use crate::text::{first_names, format_duration, millis, new_id, tokens};
-use crate::tools;
 use crate::tools::web::Web;
+use crate::tools::{self, ShellEnd};
+
+/// What a branch hears about its background tasks when none runs. A crash leaves processes that sai does not know.
+const NONE_RUNS: &str = "No background task runs any longer. If sai has crashed, processes of earlier ones may still run.";
 
 /// What all agents of a running sai share.
 pub struct Shared {
@@ -83,18 +86,24 @@ impl Shared {
         self.limits.lock().unwrap().iter().filter(|limit| limit.is_current()).cloned().collect()
     }
 
-    /// Finds a model by its full name, or by its ID or label when only one model has it.
+    /// Finds a model by its full name, which is what sai stores. An ID of another provider can look the same.
+    pub fn model_named(&self, name: &str) -> Option<Arc<Model>> {
+        self.models.read().unwrap().iter().find(|model| model.name() == name).cloned()
+    }
+
+    /// Finds a model that the user names: by its full name, or by its ID or label alone when only one model has it.
     pub fn find_model(&self, name: &str) -> Option<Arc<Model>> {
-        let models = self.models.read().unwrap();
-        let mut similar = models.iter().filter(|model| model.is_named(name));
-        let only = similar.next().filter(|_| similar.next().is_none());
-        models.iter().find(|model| model.name() == name).or(only).cloned()
+        self.model_named(name).or_else(|| {
+            let models = self.models.read().unwrap();
+            let mut similar = models.iter().filter(|model| model.is_named(name));
+            similar.next().filter(|_| similar.next().is_none()).cloned()
+        })
     }
 
     /// Whether the model that checks calls in auto mode is known, if the user has chosen one.
     pub fn knows_classifier(&self) -> bool {
         let name = self.state.read().unwrap().classifier.clone();
-        name.is_none_or(|name| self.find_model(&name).is_some())
+        name.is_none_or(|name| self.model_named(&name).is_some())
     }
 
     /// Says why `find_model` finds nothing, and which models there are.
@@ -202,9 +211,9 @@ pub enum Summary {
 pub struct Queue {
     pub messages: VecDeque<Vec<Part>>,
     pub delivery: Delivery,
-    /// Send everything as one message as soon as the interrupted run ends.
+    /// Send everything as soon as the interrupted run ends.
     force: bool,
-    /// After an interruption, everything waits for the user's next message.
+    /// After an interruption or going back, everything waits for the user's next message.
     pub hold: bool,
     summaries: VecDeque<Summary>,
     /// Messages for the model that do not start a run.
@@ -215,12 +224,18 @@ pub struct Queue {
 pub struct Choice {
     pub model: Arc<Model>,
     pub level: String,
+    /// Whether the model takes the place of the wanted one, which is not available.
+    pub is_fallback: bool,
 }
 
 impl Choice {
-    /// The level for the session file.
-    pub fn saved_level(&self) -> &str {
-        self.model.config.effort.chosen(&self.level)
+    /// What the session has to record. A fallback is not recorded, so that the next start looks for the wanted model again.
+    pub fn entry(&self, session: &Session) -> Option<Entry> {
+        if self.is_fallback {
+            return None;
+        }
+        let (model, level) = (self.model.name(), self.model.config.effort.chosen(&self.level));
+        (session.last_model() != Some((&model, level))).then(|| Entry::Model { model, level: level.into() })
     }
 }
 
@@ -241,13 +256,15 @@ pub struct Agent {
     /// The window reported by the server in an overflow error, when it is smaller than configured.
     window: AtomicU64,
     context_tokens: AtomicU64,
+    /// What the session has cost so far in dollars. Its subagents and side chats have the same one.
+    pub cost: Arc<Mutex<f64>>,
     /// Tokens the model has generated in this session, including an estimate for the current response.
     pub generated: AtomicU64,
     closed: AtomicBool,
     pub repeats: Mutex<Repeats>,
     pub claude: Arc<Worker>,
-    /// What the session has cost so far in dollars. Its subagents and side chats add to the same sum.
-    pub cost: Arc<Mutex<f64>>,
+    /// Why the session cannot be saved, as the user was last told.
+    save_error: Mutex<String>,
 }
 
 /// What an agent does. All others name the main agent.
@@ -295,11 +312,12 @@ impl Agent {
             run: Mutex::default(),
             window: AtomicU64::new(u64::MAX),
             context_tokens: AtomicU64::new(0),
+            cost,
             generated: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             repeats: Mutex::default(),
             claude: Arc::default(),
-            cost,
+            save_error: Mutex::default(),
         };
         let agent = Arc::new(agent);
         agent.update_context();
@@ -325,14 +343,12 @@ impl Agent {
     pub fn change_dir(&self, cwd: &Path) {
         let old = self.cwd();
         self.enter(cwd);
-        let (needs_note, result) = {
-            let mut session = self.session();
-            // After going back, the next message comes with the folder.
-            (session.is_saved() && session.moved().is_none(), session.set_cwd(cwd))
-        };
-        if let Err(error) = result {
-            self.emit(Event::Warning(format!("The session is not being saved: {error:#}")));
-        }
+        let mut session = self.session();
+        // After going back, the next message comes with the folder.
+        let needs_note = session.is_saved() && session.moved().is_none();
+        let result = session.set_cwd(cwd);
+        self.check_saved(&session, result);
+        drop(session);
         if needs_note {
             self.note(Message::folder_changed(&old, cwd));
         }
@@ -369,13 +385,16 @@ impl Agent {
     }
 
     pub fn set_choice(&self, choice: Choice) {
-        let (model, level) = (choice.model.name(), choice.saved_level().to_string());
-        *self.choice.lock().unwrap() = Some(choice);
+        let entry = choice.entry(&self.session());
+        let new = choice.model.clone();
+        let old = self.choice.lock().unwrap().replace(choice);
         self.shared.asked.lock().unwrap().take();
-        self.window.store(u64::MAX, Ordering::Relaxed);
-        let is_new = self.session().last_model() != Some((&model, &level));
-        if is_new {
-            self.push(Entry::Model { model, level });
+        // Another level leaves the limit of the server as it is.
+        if old.is_none_or(|old| !Arc::ptr_eq(&old.model, &new)) {
+            self.window.store(u64::MAX, Ordering::Relaxed);
+        }
+        if let Some(entry) = entry {
+            self.push(entry);
         }
         self.emit(Event::Changed);
     }
@@ -393,6 +412,11 @@ impl Agent {
         self.run.lock().unwrap().is_some()
     }
 
+    /// Whether the run was interrupted and has not ended yet.
+    pub fn is_stopping(&self) -> bool {
+        self.run.lock().unwrap().as_ref().is_some_and(CancellationToken::is_cancelled)
+    }
+
     /// Tokens in use and the size of the context window.
     pub fn context(&self) -> (u64, u64) {
         (self.context_tokens.load(Ordering::Relaxed), self.window())
@@ -403,41 +427,39 @@ impl Agent {
         configured.min(self.window.load(Ordering::Relaxed))
     }
 
-    /// Continues after another entry, which can be in any branch.
+    /// Continues after another entry, which can be in any branch. Results of background work wait for the user's next message.
     pub fn go_to(&self, after: usize) {
+        self.queue().hold = true;
         self.push(Entry::Branch { after });
         self.update_context();
     }
 
     /// What is no longer as it was at the point from which the user continued. Empty once something was said there.
     fn changes(&self) -> Vec<Message> {
-        let (folder, has_work, results, was_closed) = {
+        let (folder, has_work, may_have_ended, results) = {
             let session = self.session();
-            let Some((after, moved)) = session.moved() else { return Vec::new() };
+            let Some(after) = session.moved() else { return Vec::new() };
             let folder = session.entries()[..=after].iter().rev().find_map(|entry| match entry {
                 Entry::Session { cwd, .. } | Entry::Cwd { cwd } => Some(cwd.clone()),
                 _ => None,
             });
-            let later = &session.entries()[after + 1..moved];
+            let later = &session.entries()[after + 1..];
             let has_work = later.iter().any(Entry::is_work);
-            let was_closed = later.iter().any(|entry| matches!(entry, Entry::Closed))
-                && session.visible().iter().any(
-                    |(_, entry)| matches!(entry, Entry::Message { message: Message::Tool(result) } if tools::starts_tasks(&result.name)),
-                );
-            (folder.filter(|folder| *folder != session.cwd), has_work, session.missed_results(later), was_closed)
+            let may_have_ended = later.iter().any(|entry| entry.is_said() || matches!(entry, Entry::Closed))
+                && session.visible().iter().any(|(_, entry)| entry.is_work());
+            (folder.filter(|folder| *folder != session.cwd), has_work, may_have_ended, session.missed_results(later))
         };
 
         let mut notes = Vec::new();
         if has_work {
             let text = "The user continued from an earlier point. Files that were changed after it stay as they are, so read them again.";
             notes.push(text.to_string());
-            let tasks = self.task_labels();
-            if !tasks.is_empty() {
-                notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
-            }
         }
-        if was_closed {
-            notes.push("sai was closed since then, which ended the background tasks from before.".into());
+        let tasks = self.task_labels();
+        if !tasks.is_empty() && (has_work || may_have_ended) {
+            notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
+        } else if may_have_ended {
+            notes.push(NONE_RUNS.into());
         }
         let folder = folder.map(|folder| Message::folder_changed(&folder, &self.cwd()));
         let note = (!notes.is_empty()).then(|| Message::Note { text: notes.join("\n") });
@@ -472,16 +494,29 @@ impl Agent {
     fn store(&self, entry: Entry) -> usize {
         let index = {
             let mut session = self.session();
-            match session.push(entry.clone()) {
-                Ok(index) => index,
-                Err(error) => {
-                    self.emit(Event::Warning(format!("The session is not being saved: {error:#}")));
-                    session.entries().len() - 1
-                }
-            }
+            let result = session.push(entry.clone());
+            self.check_saved(&session, result);
+            session.entries().len() - 1
         };
         self.emit(Event::Entry(index, entry));
         index
+    }
+
+    /// Warns when an entry could not be saved, once for each reason.
+    fn check_saved(&self, session: &Session, result: anyhow::Result<()>) {
+        let mut reported = self.save_error.lock().unwrap();
+        match result {
+            Err(error) => {
+                let error = format!("{error:#}");
+                if *reported != error {
+                    self.emit(Event::Warning(format!("The session is not being saved: {error}")));
+                    *reported = error;
+                }
+            }
+            // Without a file, nothing was written.
+            Ok(()) if session.is_saved() => reported.clear(),
+            Ok(()) => {}
+        }
     }
 
     pub fn submit(&self, content: Vec<Part>) {
@@ -507,38 +542,38 @@ impl Agent {
         true
     }
 
-    /// Interrupts the run and sends all unsent messages as one.
+    /// Interrupts the run and sends all unsent messages.
     pub fn force_send(&self) -> bool {
-        {
-            let mut queue = self.queue();
-            if queue.messages.is_empty() || queue.force {
-                return false;
-            }
-            queue.force = true;
-            queue.hold = false;
+        let mut queue = self.queue();
+        if queue.messages.is_empty() || queue.force {
+            return false;
         }
+        queue.force = true;
+        queue.hold = false;
+        queue.delivery = Delivery::Steer;
         self.cancel();
         self.wake.notify_one();
         true
     }
 
     /// Takes the unsent messages back, for editing.
-    pub fn take_queue(&self) -> Vec<Part> {
+    pub fn take_queue(&self) -> VecDeque<Vec<Part>> {
         let mut queue = self.queue();
         queue.force = false;
         queue.delivery = Delivery::Steer;
-        join_messages(queue.messages.drain(..))
+        std::mem::take(&mut queue.messages)
     }
 
     /// Stops the current run. Nothing starts again until the user sends something.
-    pub fn interrupt(&self) {
-        // The agent takes messages under the same lock, so a message is either sent or still in the queue.
+    /// Returns whether this also cancelled a summary that was waiting.
+    pub fn interrupt(&self) -> bool {
         let mut queue = self.queue();
         queue.hold = true;
-        queue.summaries.clear();
         self.cancel();
+        !std::mem::take(&mut queue.summaries).is_empty()
     }
 
+    /// While the queue is locked, the agent takes no messages. So each one is either sent or still in the queue.
     fn cancel(&self) {
         if let Some(run) = &*self.run.lock().unwrap() {
             run.cancel();
@@ -571,10 +606,11 @@ impl Agent {
         let cwd = self.cwd();
         let context = self.tool_context(&id, cancel);
         let outcome = tools::shell(&command, &context).await;
-        let (output, exit_code) = outcome.unwrap_or_else(|error| (format!("{error:#}"), Some(1)));
+        let failed = |error| ShellEnd { output: format!("{error:#}"), exit_code: Some(1), moved_to: None };
+        let ShellEnd { output, exit_code, moved_to } = outcome.unwrap_or_else(failed);
         let duration_ms = millis(started.elapsed());
-        self.emit(Event::ToolFinished(shell_result(&id, &output, exit_code, duration_ms)));
-        self.note(Message::Shell { id, command, cwd, output, exit_code, duration_ms });
+        self.emit(Event::ToolFinished(shell_result(&id, &output, exit_code, moved_to.as_deref(), duration_ms)));
+        self.note(Message::Shell { id, command, cwd, output, exit_code, moved_to, duration_ms });
     }
 
     pub fn tool_context(self: &Arc<Self>, id: &str, cancel: CancellationToken) -> tools::Context {
@@ -606,13 +642,16 @@ impl Agent {
                     },
                     Summary::Recap => self.recap(&cancel).await,
                 };
-                if let Err(error) = result
-                    && !cancel.is_cancelled()
-                {
-                    self.emit(Event::Warning(error));
-                }
+                let outcome = match result {
+                    Ok(()) => Outcome::Done,
+                    Err(_) if cancel.is_cancelled() => Outcome::Interrupted,
+                    Err(error) => {
+                        self.emit(Event::Warning(error.clone()));
+                        Outcome::Failed(error)
+                    }
+                };
                 self.end();
-                self.emit(Event::RunEnded { outcome: Outcome::Done });
+                self.emit(Event::RunEnded { outcome });
             } else if self.has_work() {
                 self.run().await;
             } else {
@@ -635,6 +674,7 @@ impl Agent {
     /// Ends all background work and records it, so that a resumed session does not wait for it.
     async fn stop_tasks(&self) {
         let lost = self.task_labels();
+        let jobs = self.background.running_jobs();
         self.subagents.close().await;
         self.background.shutdown().await;
         // They add their output after the command has ended.
@@ -642,7 +682,8 @@ impl Agent {
         while shells.join_next().await.is_some() {}
         self.push_waiting();
         if !lost.is_empty() {
-            let text = format!("sai was closed. These background tasks ended with it:\n- {}", lost.join("\n- "));
+            let mut text = format!("The session was closed. These background tasks ended with it:\n- {}", lost.join("\n- "));
+            text.extend(jobs.iter().filter_map(|job| Some(format!("\n{}: {}", job.id, job.view().error?))));
             self.push(Entry::Message { message: Message::Note { text } });
         }
         if self.session().may_have_tasks() {
@@ -695,12 +736,17 @@ impl Agent {
 
     /// Adds what the model gets with the next message of the user.
     fn push_notes(&self) {
-        let notes = std::mem::take(&mut self.queue().notes);
-        self.push_all(notes);
+        let mut messages = std::mem::take(&mut self.queue().notes);
         let updates = self.background.take_user_updates();
         if !updates.is_empty() {
-            self.push(Entry::Message { message: Message::Updates { updates } });
+            messages.push(Message::Updates { updates });
         }
+        if messages.is_empty() {
+            return;
+        }
+        self.push_all(messages);
+        self.update_context();
+        self.emit(Event::Changed);
     }
 
     pub fn push_all(&self, messages: impl IntoIterator<Item = Message>) {
@@ -747,9 +793,14 @@ impl Agent {
         let outcome = self.steps(&cancel).await;
         self.claude.stop_alone().await;
         let interrupted = matches!(outcome, Outcome::Interrupted | Outcome::Rejected);
-        if !matches!(outcome, Outcome::Done | Outcome::Cut) {
+        {
             let mut queue = self.queue();
-            queue.hold |= !queue.force;
+            queue.hold |= match outcome {
+                Outcome::Done | Outcome::Cut => false,
+                // A message that was sent after the interruption starts the next run.
+                Outcome::Interrupted => queue.messages.is_empty(),
+                Outcome::Rejected | Outcome::Failed(_) => !queue.force,
+            };
         }
         let was_sent = self.session().entries()[start..].iter().any(|entry| matches!(entry, Entry::Message { .. }));
         self.push(Entry::Timing { duration_ms: millis(started.elapsed()), finished: Local::now(), interrupted });
@@ -912,16 +963,13 @@ impl Agent {
             inputs.extend(self.take_notices());
         }
 
-        if std::mem::take(&mut queue.force) {
-            inputs.push(Message::User { content: join_messages(queue.messages.drain(..)) });
-        } else {
-            let count = match queue.delivery {
-                Delivery::Steer => queue.messages.len(),
-                Delivery::FollowUp if moment == Moment::AfterTools => 0,
-                Delivery::FollowUp => queue.messages.len().min(1),
-            };
-            inputs.extend(queue.messages.drain(..count).map(|content| Message::User { content }));
-        }
+        queue.force = false;
+        let count = match queue.delivery {
+            Delivery::Steer => queue.messages.len(),
+            Delivery::FollowUp if moment == Moment::AfterTools => 0,
+            Delivery::FollowUp => queue.messages.len().min(1),
+        };
+        inputs.extend(queue.messages.drain(..count).map(|content| Message::User { content }));
         if queue.messages.is_empty() {
             queue.delivery = Delivery::Steer;
         }
@@ -1111,18 +1159,6 @@ fn response_text((_, entry): (usize, &Entry)) -> Option<&str> {
     }
 }
 
-/// One message from several, with the parts in their original order.
-fn join_messages(messages: impl Iterator<Item = Vec<Part>>) -> Vec<Part> {
-    let mut joined: Vec<Part> = Vec::new();
-    for part in messages.flat_map(|message| message.into_iter().enumerate()) {
-        match (joined.last_mut(), part) {
-            (Some(Part::Text { text }), (0, Part::Text { text: more })) => text.push_str(&format!("\n\n{more}")),
-            (_, (_, part)) => joined.push(part),
-        }
-    }
-    joined
-}
-
 #[cfg(test)]
 impl Shared {
     /// Without a config and servers.
@@ -1146,6 +1182,8 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{ModelConfig, Provider};
+    use crate::process::background::{CommandSpec, WatchMode};
 
     #[test]
     fn limits_stay_until_there_are_new_ones() {
@@ -1186,6 +1224,26 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    #[tokio::test]
+    async fn the_model_knows_what_became_of_a_command_of_the_user() {
+        let (agent, events, folder) = agent("shell", System::default());
+        let told = async || {
+            let mut shells = std::mem::take(&mut *agent.shells.lock().unwrap());
+            shells.join_next().await.unwrap().unwrap();
+            agent.queue().notes.pop().unwrap().user_text().unwrap()
+        };
+        agent.shell("echo part; sleep 300".into(), "a".into(), CancellationToken::new());
+        while !matches!(events.recv().await, (_, Event::ToolProgress { .. })) {}
+        agent.background.move_latest();
+        let moved = r#"{"command":"echo part; sleep 300","moved_to_background_as":"process-1","output_so_far":"part"}"#;
+        assert!(told().await.ends_with(moved));
+        agent.shell("sleep 300 &".into(), "b".into(), CancellationToken::new());
+        assert!(told().await.contains("were stopped when it ended."));
+
+        agent.background.shutdown().await;
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn changed_servers_are_told_once_wherever_the_model_does_not_know_them() {
         let (agent, _, folder) = agent("servers", System { servers: vec!["notes".into()], ..System::default() });
@@ -1204,6 +1262,138 @@ mod tests {
         agent.push(Entry::Compaction { summary: "Hello.".into(), first_kept, tokens_before: 9 });
         assert_eq!([tell(), tell()], [true, false]);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A command that the user ran.
+    fn shell(output: &str) -> Message {
+        let (id, command) = ("a".into(), "b".into());
+        Message::Shell { id, command, cwd: "/".into(), output: output.into(), exit_code: Some(0), moved_to: None, duration_ms: 1 }
+    }
+
+    #[tokio::test]
+    async fn a_branch_with_background_work_hears_whether_its_tasks_still_run() {
+        let said = |message| Entry::Message { message };
+        let moved = said(shell("Moved to the background as process-1."));
+        let stopped = said(Message::Note { text: "The user stopped the background task process-1: b".into() });
+        let back = Entry::Branch { after: 1 };
+        let agent = |entries: &[&Entry]| {
+            let session = Session::of(entries.iter().map(|entry| (*entry).clone()));
+            Agent::new(Shared::in_memory(), session, System::default(), None, Role::Main)
+        };
+        let told = |entries: &[&Entry]| agent(entries).changes().iter().filter_map(Message::user_text).collect::<String>();
+
+        assert_eq!(told(&[&moved, &stopped, &back]), NONE_RUNS);
+        // The session was left before or after going back.
+        assert_eq!(told(&[&moved, &Entry::Closed, &back]), NONE_RUNS);
+        assert_eq!(told(&[&moved, &back, &Entry::Closed]), NONE_RUNS);
+        // This branch has done no work.
+        assert_eq!(told(&[&stopped, &stopped, &Entry::Closed, &back]), "");
+
+        let agent = agent(&[&moved, &stopped, &back]);
+        let spec = CommandSpec { command: "true".into(), cwd: "/".into(), label: None, instruction: None, timeout: None, by_user: true };
+        agent.background.watch(WatchMode::Interval, Duration::from_secs(600), spec);
+        let told = agent.changes().iter().filter_map(Message::user_text).collect::<String>();
+        assert!(told.starts_with("These background tasks still run:\n- watch-1"), "{told}");
+    }
+
+    #[test]
+    fn the_output_of_a_command_of_the_user_counts_at_once() {
+        let (agent, _, folder) = agent("counted", System::default());
+        let before = agent.context().0;
+        agent.note(shell(&"word ".repeat(1000)));
+        agent.push_notes();
+        assert!(agent.context().0 > before + 1000);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_limit_that_a_server_has_named_stays_until_another_model_is_chosen() {
+        let (agent, ..) = agent("limit", System::default());
+        let models = "{ id = \"m\", context_window = 9, effort = [\"low\", \"high\"] }, { id = \"n\", context_window = 9 }";
+        agent.shared.set_config(toml::from_str(&format!("[providers.p]\nbase_url = \"http://a\"\nmodels = [{models}]")).unwrap());
+        let window_with = |name: &str, level: &str| {
+            agent.set_choice(Choice { model: agent.shared.find_model(name).unwrap(), level: level.into(), is_fallback: false });
+            agent.context().1
+        };
+        assert_eq!(window_with("p/m", "low"), 9);
+        agent.window.store(5, Ordering::Relaxed);
+        assert_eq!((window_with("p/m", "high"), window_with("p/n", "high")), (5, 9));
+    }
+
+    #[tokio::test]
+    async fn only_what_the_user_sends_after_an_interruption_starts_the_next_run() {
+        let (agent, events, folder) = agent("interrupted", System::default());
+        // It never answers, so the run goes on until it is interrupted.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let provider = Provider { base_url: format!("http://{}/v1", server.local_addr().unwrap()), ..Provider::default() };
+        let model = Arc::new(Model::new("p", &provider, ModelConfig::named("m")));
+        agent.set_choice(Choice { model, level: String::new(), is_fallback: false });
+
+        let send = |text: &str| agent.submit(vec![Part::text(text)]);
+        let sent = async || while !matches!(events.recv().await, (_, Event::Entry(_, Entry::Message { .. }))) {};
+        send("Build it.");
+        let correct = async {
+            sent().await;
+            agent.interrupt();
+            send("Test it instead.");
+        };
+        assert_eq!(tokio::join!(agent.run(), correct).0, Outcome::Interrupted);
+        assert!(agent.has_work());
+
+        let take_back = async {
+            sent().await;
+            send("Then ship it.");
+            agent.force_send();
+            agent.take_queue();
+        };
+        assert_eq!(tokio::join!(agent.run(), take_back).0, Outcome::Interrupted);
+        assert!(agent.queue().hold);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn messages_that_are_sent_now_go_together_and_stay_apart() {
+        let (agent, ..) = agent("forced", System::default());
+        agent.submit(vec![Part::text("One.")]);
+        agent.submit(vec![Part::text("Two.")]);
+        agent.toggle_delivery();
+        agent.force_send();
+        let inputs = agent.take_inputs(Moment::Start, &CancellationToken::new());
+        let texts: Vec<_> = inputs.iter().filter_map(Message::user_text).collect();
+        assert_eq!(texts, ["One.", "Two."]);
+    }
+
+    #[tokio::test]
+    async fn after_going_back_a_result_waits_for_the_user() {
+        let (agent, _, folder) = agent("back", System::default());
+        agent.push_all([Message::User { content: vec![Part::text("Hello.")] }]);
+        let mut changes = agent.background.subscribe();
+        let cwd = std::env::temp_dir();
+        let nap = CommandSpec { command: "true".into(), cwd, label: None, instruction: None, timeout: None, by_user: false };
+        agent.background.start(nap, true).unwrap();
+        agent.go_to(0);
+        while !agent.background.has_updates() {
+            changes.changed().await.unwrap();
+        }
+        assert!(!agent.has_work());
+        agent.submit(vec![Part::text("Hi.")]);
+        assert!(agent.has_work());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_summary_that_fails_does_not_end_as_done() {
+        let (agent, events, _) = agent("no-summary", System::default());
+        let driver = tokio::spawn(agent.clone().drive());
+        agent.request_summary(Summary::Recap);
+        let outcome = loop {
+            if let (_, Event::RunEnded { outcome }) = events.recv().await {
+                break outcome;
+            }
+        };
+        agent.close();
+        driver.await.unwrap();
+        assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
     }
 
     #[tokio::test]

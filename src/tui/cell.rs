@@ -144,6 +144,7 @@ impl Tool {
         match (&self.result, self.started) {
             (Some(result), _) => match result.status {
                 ToolStatus::Completed => Icon::Done,
+                ToolStatus::InBackground => Icon::Running,
                 ToolStatus::Stopped | ToolStatus::NotRun => Icon::Stopped,
                 ToolStatus::Failed | ToolStatus::Rejected => Icon::Failed,
             },
@@ -224,8 +225,8 @@ impl Tool {
         let output = plain(&text_of(&result.content));
         let output = output.trim_matches('\n');
         let failed = result.status != ToolStatus::Completed;
-        // The status line already says who rejected the call.
-        if result.status == ToolStatus::Rejected && result.note.is_some() {
+        // The status line already says why the call did not run.
+        if matches!(result.status, ToolStatus::NotRun | ToolStatus::Rejected) && result.note.is_some() {
             return Vec::new();
         }
         // Files are on disk and tasks have a list of their own, so these are only shown on demand.
@@ -241,11 +242,12 @@ impl Tool {
 
     fn diff_rows(&self, lines: &[DiffLine], width: usize, expanded: bool) -> Vec<Row> {
         let path = argument(&self.arguments, "path").unwrap_or_default();
-        let shown = if expanded { lines } else { &lines[..lines.len().min(DIFF_ROWS)] };
-        let mut rows = diff::render(shown, &path, width);
-        if shown.len() < lines.len() {
-            rows.push(more("", &format!("{} more lines", lines.len() - shown.len())));
+        if expanded {
+            return diff::render(lines, &path, width);
         }
+        let mut rows = diff::render(&lines[..lines.len().min(DIFF_ROWS)], &path, width);
+        let shown = rows.iter().take(DIFF_ROWS).filter(|row| row.join == Join::Newline).count();
+        cut(&mut rows, DIFF_ROWS, lines.len() - shown);
         rows
     }
 
@@ -425,12 +427,17 @@ fn head_rows(text: &str, width: usize, limit: usize, style: Style) -> Vec<Row> {
         rows.extend(text_rows(line, width, style));
         left -= 1;
     }
+    cut(&mut rows, limit, left);
+    rows
+}
+
+/// Keeps the first rows and says what is missing, where `left` lines have no row in them.
+fn cut(rows: &mut Vec<Row>, limit: usize, left: usize) {
     if rows.len() > limit || left > 0 {
         rows.truncate(limit);
         let what = if left > 0 { plural(left, "more line", "more lines") } else { "rest of the line".into() };
         rows.push(more("", &what));
     }
-    rows
 }
 
 /// The last rows of an output, because that is where commands report their result.
@@ -625,6 +632,17 @@ mod tests {
         let shown = |path: &str| short_path(path, Path::new("/work/app"));
         assert_eq!([shown("/work/app/src/a.rs"), shown("/work/app"), shown("src/a.rs")], ["src/a.rs", ".", "src/a.rs"]);
         assert_eq!([shown("/work/app2/a.rs"), shown("../b")], ["/work/app2/a.rs", "../b"]);
+    }
+
+    #[test]
+    fn a_collapsed_diff_has_few_rows_and_says_what_is_missing() {
+        let shown = |new: &str| {
+            let tool = Tool::new("", "write", "{}", Path::new("/"));
+            let rows = tool.diff_rows(&crate::diff::diff("", new, 3), 50, false);
+            (rows.len(), rows.last().unwrap().line.to_string())
+        };
+        assert_eq!(shown(&"a\n".repeat(41)), (41, "… 1 more line · ctrl+o expand".into()));
+        assert_eq!(shown(&"word ".repeat(1000)), (41, "… rest of the line · ctrl+o expand".into()));
     }
 
     #[test]
