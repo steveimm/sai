@@ -13,8 +13,6 @@ use crate::session::{Entry, Session};
 use crate::text::{head_str, millis};
 use crate::tools::MAX_BYTES;
 
-const MAX_RUNNING: usize = 4;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -246,8 +244,8 @@ pub fn start(parent: &Arc<Agent>, title: String, task: String, choice: Choice) -
     child
 }
 
-/// Starts waiting subagents while fewer than the limit are running.
-fn start_queued(parent: &Arc<Agent>) {
+/// Starts waiting subagents while fewer than the limit are running. When it was lowered, more can still run.
+pub fn start_queued(parent: &Arc<Agent>) {
     // Held to the end, because several subagents can end at the same moment.
     let mut inner = parent.subagents.inner();
     if inner.is_closed {
@@ -255,10 +253,11 @@ fn start_queued(parent: &Arc<Agent>) {
     }
     while inner.runs.try_join_next().is_some() {}
 
+    let most = parent.shared.max_subagents();
     let agents = inner.agents.clone();
     let mut running = agents.iter().filter(|child| child.progress().since.is_some()).count();
     for child in agents {
-        if running == MAX_RUNNING {
+        if running >= most {
             return;
         }
         {

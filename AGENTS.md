@@ -457,9 +457,10 @@ Ask before you change one.
   Images that the model has not seen yet go last.
 - A rejected call stops the run, because the user usually wants to say something.
   In print mode it does not.
-- Subagents cannot start subagents, and up to four run at once.
+- Subagents cannot start subagents, and up to four run at once unless the user chooses another number.
   A paused one takes no place, and nothing waits for it.
   Those of an earlier run of sai can only be read.
+  The description of the tool does not name the number, because a change would make the server process everything again.
 - The default permission mode is yolo, as in pi.
   A damaged `state.json` leads to manual mode.
 - `/tree` does not restore files.

@@ -9,7 +9,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
 use crate::agent::prompt::{self, SKILL_COMMAND};
-use crate::agent::subagent::Subagent;
+use crate::agent::subagent::{self, Subagent};
 use crate::agent::{Choice, Summary};
 use crate::config::{Config, Mode, State};
 use crate::llm::message::Message;
@@ -759,6 +759,16 @@ impl App {
         }
     }
 
+    /// Changes how many subagents run at once. None that runs is stopped.
+    fn set_max_subagents(&mut self, count: usize) {
+        // The number of the config counts until it is changed here.
+        if count == self.shared.max_subagents() {
+            return;
+        }
+        self.save(|state| state.max_subagents = Some(count));
+        subagent::start_queued(&self.agent);
+    }
+
     // Background tasks.
 
     fn tasks(&self) -> Vec<Item> {
@@ -953,6 +963,8 @@ impl App {
                         self.reconnect_server(item.id);
                     }
                 }
+                KeyCode::Char('+') if *kind == Kind::Agents => self.set_max_subagents(self.shared.max_subagents().saturating_add(1)),
+                KeyCode::Char('-') if *kind == Kind::Agents => self.set_max_subagents((self.shared.max_subagents() - 1).max(1)),
                 _ if is_x && matches!(kind, Kind::Pins | Kind::Tasks | Kind::Agents) => {
                     if let Some(item) = list.selected() {
                         self.remove(*kind, &item.id.clone());
@@ -1110,6 +1122,7 @@ impl App {
                 let id = selected.map(|item| item.id.as_str());
                 let is_failed = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Failed)));
                 let is_active = selected.is_some_and(Item::is_active);
+                let at_once = format!("{} at once", self.shared.max_subagents());
                 let mut keys = Vec::new();
                 if list.count() > 0 {
                     keys.push(("↑/↓", "select"));
@@ -1128,6 +1141,9 @@ impl App {
                 }
                 if matches!(kind, Kind::Tasks | Kind::Agents) && is_active {
                     keys.push(("x", "stop"));
+                }
+                if *kind == Kind::Agents {
+                    keys.push(("+/-", &at_once));
                 }
                 if *kind == Kind::Servers && selected.is_some_and(|item| matches!(item.icon, Some(Icon::Done | Icon::Failed))) {
                     keys.push(("r", "reconnect"));

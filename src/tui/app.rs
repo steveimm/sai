@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::prompt;
-use crate::agent::subagent::{Status, Subagent};
+use crate::agent::subagent::{self, Status, Subagent};
 use crate::agent::{Agent, Delivery, Event, Outcome, Shared};
 use crate::config::{Config, Mode};
 use crate::llm::claude::{self, Limit};
@@ -495,6 +495,8 @@ impl App {
         self.list_problem.clear();
         self.list_models();
         self.settle();
+        // The new config can have room for more.
+        subagent::start_queued(&self.agent);
     }
 
     /// Starts and stops MCP servers as the files for the working directory say. Problems are shown once they are known.

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::sandbox::{Sandbox, calls, last, text};
+use crate::sandbox::{Sandbox, calls, last, text, wait_until};
 
 const COLUMNS: u16 = 80;
 const ROWS: u16 = 24;
@@ -213,6 +213,57 @@ fn an_agent_that_was_chosen_keeps_the_focus_until_something_is_typed() {
     sandbox.write("work/go", "");
     terminal.read_until("Bye.");
     assert_eq!(sandbox.requests().iter().filter(|request| last(request) == "xml is fine").count(), 1);
+    terminal.close();
+}
+
+#[test]
+fn the_number_of_subagents_that_run_at_once_changes_while_they_run() {
+    let sandbox = Sandbox::new("at-once", |_, request| {
+        let start = |name: &str| ("subagent", json!({ "action": "start", "title": name, "task": format!("Wait for {name}") }));
+        let content = last(request);
+        let task = content.strip_prefix("<task>\nWait for ").and_then(|rest| rest.strip_suffix("\n</task>"));
+        match content {
+            "Go" => calls(&[start("one"), start("two"), start("three")]),
+            _ if task.is_some() => calls(&[("bash", json!({ "command": format!("until [ -e {} ]; do sleep 0.05; done", task.unwrap()) }))]),
+            _ if content.starts_with("Started subagent") => text("Started."),
+            _ if content.contains("three") => text("Bye."),
+            _ => text("Noted."),
+        }
+    });
+    let has_started = |name: &str| sandbox.requests().iter().any(|request| last(request).contains(&format!("Wait for {name}")));
+    let state = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(sandbox.path("home/state.json")).unwrap()).unwrap();
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("/agents\r");
+    terminal.read_until("+/- 4 at once");
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    sandbox.write("home/config.toml", &format!("max_subagents = 1\n{config}"));
+    terminal.write("\x03/reload\r");
+    terminal.read_until("Reloaded");
+    terminal.write("Go\r");
+    terminal.read_until("Started.");
+    terminal.write("/agents\r");
+    terminal.read_until("+/- 1 at once");
+    // It stays at one, which is still the number of the config and no choice of the user.
+    terminal.write("-\x03");
+    terminal.read_until("Main");
+    assert!(has_started("one") && !has_started("two") && state()["max_subagents"].is_null());
+
+    terminal.write("/agents\r+");
+    terminal.read_until("+/- 2 at once");
+    wait_until(&mut terminal.sai, || has_started("two"));
+    terminal.write("-");
+    terminal.read_until("+/- 1 at once");
+    assert_eq!(state()["max_subagents"], 1);
+
+    // Both still run, so the end of the first one leaves no room.
+    sandbox.write("work/one", "");
+    terminal.read_until("one · m · completed");
+    assert!(!has_started("three"));
+    sandbox.write("work/two", "");
+    terminal.read_until("two · m · completed");
+    wait_until(&mut terminal.sai, || has_started("three"));
+    sandbox.write("work/three", "");
+    terminal.read_until("three · m · completed");
     terminal.close();
 }
 

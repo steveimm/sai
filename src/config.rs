@@ -50,6 +50,8 @@ pub struct Config {
     pub model: Option<String>,
     /// Default effort level.
     pub effort: Option<String>,
+    /// How many subagents run at once by default.
+    pub max_subagents: Option<usize>,
     pub compaction: Compaction,
     pub providers: BTreeMap<String, Provider>,
     /// Extra folders to search for skills.
@@ -335,6 +337,9 @@ impl Config {
         if let Some(level) = self.effort.as_deref().filter(|level| !known(level)) {
             bail!("Unknown effort level `{level}`. Use one of {}.", LEVELS.join(", "));
         }
+        if self.max_subagents == Some(0) {
+            bail!("max_subagents must be 1 or more.");
+        }
         Ok(())
     }
 
@@ -407,6 +412,8 @@ pub struct State {
     pub permissions: Mode,
     /// Model that judges tool calls in auto mode. The session model when unset.
     pub classifier: Option<String>,
+    /// How many subagents run at once.
+    pub max_subagents: Option<usize>,
     /// The part of the window that the panel on the right takes.
     pub panel: Option<f32>,
     /// Whether the text of all thoughts is shown.
@@ -492,6 +499,13 @@ mod tests {
         let twice = Config::parse(&provider("a", &format!("{fast}, {creative}"))).unwrap_err().root_cause().to_string();
         assert_eq!(twice, "The model a/m is described twice. Remove one, or put it under another provider.");
         assert!(Config::parse(&(provider("a", fast) + &provider("b", creative))).is_ok());
+    }
+
+    #[test]
+    fn at_least_one_subagent_can_run() {
+        let error = Config::parse("max_subagents = 0").unwrap_err().root_cause().to_string();
+        assert_eq!(error, "max_subagents must be 1 or more.");
+        assert_eq!(Config::parse("max_subagents = 1").unwrap().max_subagents, Some(1));
     }
 
     #[test]

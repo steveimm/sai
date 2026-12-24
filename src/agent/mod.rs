@@ -43,6 +43,9 @@ const WINDOW_FULL: &str = "The context window was full before this response was 
 /// What a branch hears about its background tasks when none runs. A crash leaves processes that sai does not know.
 const NONE_RUNS: &str = "No background task runs any longer. If sai has crashed, processes of earlier ones may still run.";
 
+/// How many subagents run at once when the user has not chosen a number.
+const MAX_SUBAGENTS: usize = 4;
+
 /// What all agents of a running sai share.
 #[derive(Default)]
 pub struct Shared {
@@ -75,6 +78,13 @@ impl Shared {
         *models = config.models().into_iter().map(Arc::new).collect();
         *self.config.write().unwrap() = Arc::new(config);
         self.without_schema.lock().unwrap().clear();
+    }
+
+    /// How many subagents run at once: the number chosen in the interface, or that of the config.
+    pub fn max_subagents(&self) -> usize {
+        let chosen = self.state.read().unwrap().max_subagents;
+        // With none, those that wait would never start.
+        chosen.or(self.config().max_subagents).unwrap_or(MAX_SUBAGENTS).max(1)
     }
 
     /// Finds a model by its full name, which is what sai stores. An ID of another provider can look the same.

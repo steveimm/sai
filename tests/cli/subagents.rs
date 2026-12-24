@@ -44,6 +44,35 @@ fn a_subagent_that_is_stopped_before_its_turn_says_so() {
 }
 
 #[test]
+fn the_number_that_runs_at_once_comes_from_the_config_until_the_user_has_chosen_one() {
+    let start = ("subagent", json!({ "action": "start", "title": "Wait", "task": "Wait" }));
+    let sandbox = Sandbox::new("limit", move |_, request| match last(request) {
+        "Go" => calls(&[start.clone(), start.clone(), start.clone(), ("subagent", json!({ "action": "list" }))]),
+        "<task>\nWait\n</task>" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),
+        content if content.contains("max_running") => calls(&[("bash", json!({ "command": "touch go" }))]),
+        _ => text("Done."),
+    });
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    sandbox.write("home/config.toml", &format!("max_subagents = 2\n{config}"));
+
+    let mut seen = 0;
+    let mut running = || {
+        let _ = std::fs::remove_file(sandbox.path("work/go"));
+        assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+        let requests = sandbox.requests().split_off(seen);
+        seen += requests.len();
+        let completed = results(&requests).concat().matches("status=\"completed\"").count();
+        let list = requests.iter().map(last).find(|content| content.contains("max_running")).unwrap();
+        let list: Value = serde_json::from_str(list).unwrap();
+        let statuses = list["subagents"].as_array().unwrap().iter().filter(|subagent| subagent["status"] == "running");
+        (list["max_running"].as_u64().unwrap(), statuses.count(), completed)
+    };
+    assert_eq!(running(), (2, 2, 3));
+    sandbox.write("home/state.json", "{ \"max_subagents\": 1 }");
+    assert_eq!(running(), (1, 1, 3));
+}
+
+#[test]
 fn a_failed_run_does_not_wait_for_subagents() {
     let sandbox = Sandbox::new("failed", |_, request| match last(request) {
         "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Wait", "task": "Wait" }))]),

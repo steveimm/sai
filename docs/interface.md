@@ -54,7 +54,8 @@ There are no themes and no options for keys.
 | `/usage` | Show what fills the context window, the requests, tokens and cost of this session by model, and the limits of the Claude plan. |
 | `/compact [focus]` | Summarize the conversation to free context. |
 | `/recap` | Show a short summary of the session. |
-| `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
+| `/agents` | View subagents. **x** stops one, and **+** and **-** change how many run at once. |
+| `/bg` | View background tasks. **x** stops one. |
 | `/btw [question]` | Ask a side question in the panel on the right, also while the agent works. |
 | `/pin` | Choose a message from a list to keep it in view in the panel on the right. **x** in the list removes it. |
 | `/reload` | Read `config.toml`, `AGENTS.md`, skills and `mcp.json` again, see [configuration.md](configuration.md). |
