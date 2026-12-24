@@ -137,6 +137,7 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
         })?),
     };
     let mut attempt = 0;
+    let mut refused = None;
     loop {
         let mut usage = Usage::default();
         let mut has_begun = false;
@@ -168,13 +169,16 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
                 continue;
             }
             // Many servers count the room for the answer too.
-            Err(Attempt::Final(Failure::Overflow { limit: Some(window), .. }))
+            Err(Attempt::Final(Failure::Overflow { message, limit: Some(window) }))
                 if !has_begun && window < request.window && post.as_mut().is_some_and(|post| request.leave_less_room(post, window)) =>
             {
                 request.window = window;
                 on(Delta::Window(window));
+                refused = Some(Failure::Overflow { message, limit: Some(window) });
                 continue;
             }
+            // With less room, it can break another limit of the server, such as one for thoughts.
+            Err(Attempt::Final(failure @ Failure::Fatal { .. })) => return Err(refused.unwrap_or(failure)),
             Err(Attempt::Final(failure)) => return Err(failure),
             Err(Attempt::Again { status, error, after }) => (status, error, after),
         };

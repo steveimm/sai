@@ -80,8 +80,8 @@ impl Agent {
         let mut message = match self.stream(request, cancel).await {
             Ok(message) => message,
             Err(Failure::Aborted(partial)) => return self.interrupted(*partial),
-            // Compaction does not help against a large question, such as a pasted log or an image.
-            Err(Failure::Overflow { message, .. }) if has_image || asked > used => {
+            // Compaction does not help against a large question, such as a pasted log, or an image that has too many bytes.
+            Err(Failure::Overflow { message, limit }) if asked > used || has_image && limit.is_none() => {
                 return self.fail(format!("The question is too large.\n{message}"));
             }
             Err(Failure::Overflow { message, .. }) => {

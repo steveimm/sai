@@ -38,7 +38,7 @@ impl Agent {
             cuts.extend([cut_point(context, 0, most / 2), context.len()]);
         }
         // A summary would lose images that the model has not seen yet, so they go last.
-        let end = if self.choice().is_some_and(|choice| choice.model.config.images) { last_cut(context) } else { context.len() };
+        let end = last_cut(context);
         let mut all: Vec<usize> = cuts.iter().map(|cut| end.min(*cut)).collect();
         if goes_on_without_images {
             all.extend(cuts);
@@ -238,12 +238,8 @@ fn cut(message: &Value, limit: usize) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
-    use crate::agent::Choice;
     use crate::agent::prompt::System;
-    use crate::config::{Model, ModelConfig, Provider};
     use crate::llm::message::{Assistant, Part, ToolCall, ToolResult, ToolStatus};
 
     #[tokio::test]
@@ -256,19 +252,12 @@ mod tests {
             result("a", Part::Image { mime: "image/png".into(), data: "QQ==".into() }),
             result("b", Part::text("word".repeat(8_000))),
         ];
-        let after =
-            |first: Message| -> Vec<_> { [first].into_iter().chain(step.clone()).map(|message| (0, Cow::Owned(message))).collect() };
-        let old = after(Message::User { content: vec![Part::text("Look.")] });
-        let summarized = after(Message::Summary { text: "Earlier.".into() });
-
-        let cuts = |images| {
-            let config = ModelConfig { images, context_window: Some(10_000), ..ModelConfig::named("m") };
-            let model = Arc::new(Model::new("p", &Provider::default(), config));
-            agent.set_choice(Choice { model, level: "off".into(), is_fallback: false });
-            [(&old, false), (&summarized, false), (&summarized, true)].map(|(context, last)| agent.cut(context, true, last))
+        let cut = |first: Message, goes_on_without_images| {
+            let context: Vec<_> = [first].iter().chain(&step).map(|message| (0, Cow::Owned(message.clone()))).collect();
+            agent.cut(&context, true, goes_on_without_images)
         };
-        assert_eq!(cuts(true), [Some(1), None, Some(4)]);
-        // This model never gets them.
-        assert_eq!(cuts(false), [Some(4), Some(4), Some(4)]);
+        let [prompt, summary] = [Message::User { content: vec![Part::text("Look.")] }, Message::Summary { text: "Earlier.".into() }];
+        assert_eq!(cut(prompt, true), Some(1));
+        assert_eq!([cut(summary.clone(), false), cut(summary, true)], [None, Some(4)]);
     }
 }

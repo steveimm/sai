@@ -860,7 +860,7 @@ impl Agent {
 
     /// Compacts after the window was full. With the error of a refused request, something has to be compacted.
     async fn make_room(&self, refused: Option<String>, cancel: &CancellationToken) -> Result<(), Outcome> {
-        // `request` has tried it without the new images too.
+        // After a refusal, the new images go too when nothing else is left, or the session would be stuck.
         match (self.compact(None, refused.is_some(), cancel).await, refused) {
             (Ok(false), Some(message)) => Err(self.fail(message)),
             (Ok(_), _) => Ok(()),
@@ -968,7 +968,7 @@ impl Agent {
         let mut reply = self.send(choice, self.conversation(&choice.model), cancel).await;
         if matches!(reply, Err(Failure::Overflow { .. })) {
             self.remember_refusal();
-            // Before a summary takes the place of what the user has just said, the answer gets what is left of the window.
+            // Nothing older than the prompt can make room, so the answer gets what the named window leaves.
             let has_only_prompt = || first_unseen(&self.session().context()) == 0;
             if choice.model.config.max_tokens.is_some() && self.window() < window && has_only_prompt() {
                 let second = self.send(choice, self.conversation(&choice.model), cancel).await;
@@ -985,6 +985,7 @@ impl Agent {
             }
             Err(failure) => failure,
         };
+        let is_too_long = matches!(refused, Failure::Overflow { .. });
         let may_be_images = match &refused {
             // Some servers answer 500 for an image that they cannot read. A busy one or a missing connection says nothing about it.
             Failure::Fatal { status, .. } => matches!(status, Some(400 | 404 | 413 | 415 | 422 | 500)),
@@ -998,6 +999,8 @@ impl Agent {
         match &mut reply {
             Ok(message) => message.without_images = true,
             Err(Failure::Aborted(partial)) => partial.without_images = true,
+            // A server that is only busy now says nothing about the length without the images.
+            Err(Failure::Fatal { .. }) if is_too_long => return reply,
             // The images were not the reason.
             Err(_) => return Err(refused),
         }
