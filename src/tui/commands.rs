@@ -17,9 +17,7 @@ use crate::mcp;
 use crate::process::background::{Status, WatchMode};
 use crate::session::{self, Entry, Session};
 use crate::start;
-use crate::text::{
-    clip, count_tokens, display_path, first_names, format_duration, format_interval, format_tokens, plain, plural, single_line,
-};
+use crate::text::{clip, display_path, first_names, format_duration, format_interval, format_tokens, plain, plural, single_line};
 use crate::tui::app::{App, Focus, Request, View};
 use crate::tui::cell::{Cell, Icon, status_icon};
 use crate::tui::complete::{Command, typed_path};
@@ -717,9 +715,8 @@ impl App {
         let (status, elapsed) = (progress.status.name(), progress.elapsed());
         let mut facts: Vec<String> = child.agent.choice().iter().map(Choice::label).collect();
         facts.push(if elapsed.is_zero() { status.into() } else { format!("{status} {}", format_duration(elapsed)) });
-        let tokens = child.agent.generated.load(std::sync::atomic::Ordering::Relaxed);
-        if tokens > 0 {
-            facts.push(count_tokens(tokens));
+        if child.agent.has_answered() {
+            facts.extend(usage::context(&child.agent).map(|parts| parts.map(|part| part.content).concat()));
         }
         Item::new(child.id(), &child.title, facts.join(" · ")).icon(status_icon(progress.status))
     }

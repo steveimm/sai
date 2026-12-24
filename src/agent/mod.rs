@@ -883,6 +883,8 @@ impl Agent {
             };
             recovered = false;
             self.push(Entry::Message { message: Message::Assistant(message.clone()) });
+            // The interface shows it, and the calls can take long.
+            self.update_context();
 
             if message.tool_calls.is_empty() {
                 ended = if message.stop == Stop::Length { Outcome::Cut } else { Outcome::Done };
@@ -1217,6 +1219,15 @@ impl Agent {
         }
         let queued: u64 = self.queue().messages.iter().map(|content| Message::User { content: content.clone() }.estimate()).sum();
         self.update_context() + queued > window - settings.reserve(window)
+    }
+
+    /// Whether the model has given a whole answer. Before that, the tokens in use are only an estimate.
+    pub fn has_answered(&self) -> bool {
+        let is_answer = |entry: &Entry| match entry {
+            Entry::Message { message: Message::Assistant(message) } => !matches!(message.stop, Stop::Aborted | Stop::Error),
+            _ => false,
+        };
+        self.session().entries().iter().any(is_answer)
     }
 
     /// Without this check, a window that is too small for the prompt would be compacted before every request.

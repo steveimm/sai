@@ -27,7 +27,7 @@ use crate::config::{Config, Mode};
 use crate::llm::claude::{self, Limit};
 use crate::llm::message::Part;
 use crate::session::{Entry, Session};
-use crate::text::{count_tokens, display_path, format_cost, format_duration, format_tokens, new_id, plural, single_line};
+use crate::text::{count_tokens, display_path, format_cost, format_duration, new_id, plural, single_line};
 use crate::tui::cell::Cell;
 use crate::tui::clipboard::{self, Copied, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
@@ -41,7 +41,7 @@ use crate::tui::panel::{MIN_PANEL_ROWS, Panel};
 use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
-use crate::tui::theme::{ALT, EDIT_KEYS, accent, bold, dim, hint, hints, success, theme, urgency, warning};
+use crate::tui::theme::{ALT, EDIT_KEYS, accent, bold, dim, hint, hints, success, theme, warning};
 use crate::tui::transcript::{DOUBLE_CLICK, Transcript, prompt_text};
 use crate::tui::usage;
 use crate::{Open, Options, start};
@@ -1653,11 +1653,7 @@ impl App {
             None => "connecting".into(),
         };
         let mut parts = vec![vec![Span::styled(model, accent().patch(bold()))]];
-        let (used, window) = self.agent.context();
-        if let Some(percent) = (used * 100).checked_div(window) {
-            let used = Span::styled(format_tokens(used), urgency(percent));
-            parts.push(vec![used, Span::styled(format!("/{}", format_tokens(window)), dim())]);
-        }
+        parts.extend(usage::context(&self.agent).map(Vec::from));
         let cost = *self.agent.cost.lock().unwrap();
         if cost > 0.0 {
             parts.push(vec![Span::styled(format_cost(cost), Style::new().fg(theme().cost))]);

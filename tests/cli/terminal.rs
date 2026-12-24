@@ -5,11 +5,13 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::ptr::null_mut;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::sandbox::{Sandbox, calls, last, text, wait_until};
+use crate::sandbox::{Reply, Sandbox, calls, last, text, wait_until};
 
 const COLUMNS: u16 = 80;
 const ROWS: u16 = 24;
@@ -264,6 +266,36 @@ fn the_number_of_subagents_that_run_at_once_changes_while_they_run() {
     wait_until(&mut terminal.sai, || has_started("three"));
     sandbox.write("work/three", "");
     terminal.read_until("three · m · completed");
+    terminal.close();
+}
+
+#[test]
+fn a_subagent_shows_its_context_once_the_server_has_counted_it() {
+    let can_answer = Arc::new(AtomicBool::new(false));
+    let answers = can_answer.clone();
+    let sandbox = Sandbox::new("context", move |_, request| match last(request) {
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Find it" }))]),
+        "<task>\nFind it\n</task>" => {
+            while !answers.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let call = json!({ "id": "a", "function": { "name": "bash", "arguments": "{\"command\": \"sleep 300\"}" } });
+            let usage = json!({ "prompt_tokens": 11_980, "completion_tokens": 20 });
+            let choice = json!({ "message": { "tool_calls": [call] }, "finish_reason": "tool_calls" });
+            Reply::Raw("application/json", json!({ "choices": [choice], "usage": usage }).to_string())
+        }
+        _ => text("Started."),
+    });
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("Go\r");
+    terminal.read_until("Look · m · running 1s");
+    let row = |terminal: &Terminal| terminal.screen[22].iter().collect::<String>();
+    assert!(row(&terminal).trim_end().ends_with('s'), "{}", row(&terminal));
+
+    // Its first command still runs.
+    can_answer.store(true, Ordering::Relaxed);
+    terminal.read_until("s · 12k/128k");
+    assert!(row(&terminal).trim_end().ends_with("s · 12k/128k"), "{}", row(&terminal));
     terminal.close();
 }
 
