@@ -293,14 +293,17 @@ mod tests {
         let keys = |input| {
             let name = |key: &KeyEvent| match key.code {
                 KeyCode::Char(c) if key.modifiers.is_empty() => c.to_string(),
-                code => format!("<{}{code}>", key.modifiers),
+                KeyCode::Char(c) => format!("<ctrl+{c}>"),
+                // Its own name is another one on macOS.
+                KeyCode::Backspace => "<backspace>".into(),
+                code => format!("<{code}>"),
             };
             typed_keys(input).iter().map(name).collect::<String>()
         };
         assert_eq!(keys("fix\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\ thé\x1b[?62;22c b\x1b[Dug\r"), "fix thé bug");
         assert_eq!(keys("\x1b]11;rgb:f/0/8\x07\x1b[?62;c\r\r"), "");
         assert_eq!(keys("esc\x1b\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b\x1b[?62;22c"), "esc");
-        assert_eq!(keys("fixx\x7f\x15a\rb"), "fixx<Backspace><Controlu>a<Controlj>b");
+        assert_eq!(keys("fixx\x7f\x15a\rb"), "fixx<backspace><ctrl+u>a<ctrl+j>b");
     }
 
     #[test]
