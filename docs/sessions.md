@@ -33,6 +33,7 @@ Choose a message to continue from there:
 What came later stays in the session as another branch.
 To return to it, choose its last message.
 The model only sees the current branch.
+Subagents and background tasks go on, and their results wait for your next message.
 
 Files stay as they are, so use git to restore them.
 

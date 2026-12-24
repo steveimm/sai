@@ -16,7 +16,8 @@ use crate::text::{new_id, tokens};
 /// Rough size of an image in tokens, since servers do not report it.
 const IMAGE_TOKENS: u64 = 1200;
 pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
-const INTERRUPTED: &str = "The user interrupted the work here. What was running was stopped and may be partly done.";
+const INTERRUPTED: &str = "The user interrupted the work here. The calls that were running were stopped and may be partly done. \
+    Background tasks and subagents were not stopped.";
 /// The name of commands that the user runs with `!`.
 pub const SHELL: &str = "!";
 pub const NO_RESULT: &str = "The call was interrupted and has no result.";

@@ -19,6 +19,8 @@ Answer them from what you know. You cannot use tools here, so do not call any, a
 The main conversation does not get these questions and answers.";
 /// Results are stored in the order of the calls, so a finished call can wait for an earlier one.
 const UNFINISHED: &str = "The result of this call is not here yet. The call may be waiting, running or already finished.";
+/// `Message::Interrupted` speaks of stopped calls, but the only ones here are those of the main agent, which go on.
+const INTERRUPTED: &str = "The user interrupted your answer here.";
 
 /// Messages with their entries, see `Session::context`.
 type Context<'a> = [(usize, Cow<'a, Message>)];
@@ -105,9 +107,13 @@ impl Agent {
 fn to_ask(system: &str, conversation: &Context, is_running: bool, questions: &Context, model: &Model) -> Vec<Value> {
     // Without the main agent, a call that has no result was interrupted.
     let open = if is_running { open_calls(conversation) } else { Vec::new() };
-    let note = Message::Note { text: NOTE.into() };
+    let [note, interrupted] = [NOTE, INTERRUPTED].map(|text| Message::Note { text: text.into() });
     let before = conversation.iter().map(|(_, message)| message.as_ref()).chain(&open);
-    to_wire(system, before.chain([&note]).chain(questions.iter().map(|(_, message)| message.as_ref())), model)
+    let questions = questions.iter().map(|(_, message)| match message.as_ref() {
+        Message::Interrupted => &interrupted,
+        message => message,
+    });
+    to_wire(system, before.chain([&note]).chain(questions), model)
 }
 
 /// Results for the calls of the last response that have none yet.
@@ -154,13 +160,17 @@ mod tests {
         let conversation = [user("Build it."), response, result("a")];
 
         let context = |messages: &[Message]| messages.iter().cloned().map(|message| (0, Cow::Owned(message))).collect::<Vec<_>>();
-        let ask = |is_running| to_ask("Be brief.", &context(&conversation), is_running, &context(&[user("Why?")]), &model);
-        let running = ask(true);
+        let ask = |is_running, questions: &[Message]| to_ask("Be brief.", &context(&conversation), is_running, &context(questions), &model);
+        let running = ask(true, &[user("Why?")]);
         assert_eq!(running[..4], to_wire("Be brief.", &conversation, &model)[..4]);
         assert_eq!((running[4]["tool_call_id"].as_str(), running[4]["content"].as_str()), (Some("b"), Some(UNFINISHED)));
         assert_eq!(running[5]["content"], format!("{NOTE}\n\nWhy?"));
 
         // The call was lost when sai was killed.
-        assert_ne!(ask(false)[4]["content"], UNFINISHED);
+        assert_ne!(ask(false, &[user("Why?")])[4]["content"], UNFINISHED);
+
+        // The user stopped an answer here, and the calls of the main agent went on.
+        let stopped = ask(true, &[user("How long?"), Message::Interrupted, user("Why?")]);
+        assert_eq!(stopped[5]["content"], format!("{NOTE}\n\nHow long?\n\n{INTERRUPTED}\n\nWhy?"));
     }
 }
