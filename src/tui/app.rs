@@ -42,7 +42,7 @@ use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, EDIT_KEYS, accent, bold, dim, hint, hints, success, theme, warning};
-use crate::tui::transcript::{DOUBLE_CLICK, Transcript, prompt_text};
+use crate::tui::transcript::{DOUBLE_CLICK, Skills, Transcript, prompt_text};
 use crate::tui::usage;
 use crate::{Open, Options, start};
 
@@ -179,6 +179,7 @@ pub struct App {
 
     pub composer: Composer,
     pub skills: Vec<prompt::Skill>,
+    pub skill_files: Skills,
     /// Skills that cannot be used, with the reason.
     pub skipped: Vec<(PathBuf, String)>,
     pub dialog: Option<Dialog>,
@@ -358,6 +359,7 @@ impl App {
             panel: Panel::default(),
             composer: Composer::new(),
             skills: Vec::new(),
+            skill_files: Skills::default(),
             skipped: Vec::new(),
             dialog: None,
             setup: None,
@@ -1532,6 +1534,7 @@ impl App {
         for view in self.views.values_mut() {
             view.transcript.set_blink(is_icon_off);
             view.transcript.set_thoughts(shows_thoughts);
+            view.transcript.set_skills(&self.skill_files);
         }
 
         let conversation = self.draw_panel(frame, area);

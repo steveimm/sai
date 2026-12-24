@@ -585,12 +585,15 @@ impl Composer {
         if before.starts_with('/') && !before.contains(char::is_whitespace) {
             return Some((Source::Commands, 0..space.min(self.next_label())));
         }
-        // More skills can follow the first one. Another word with a slash there is a path.
-        let word = before.rfind(char::is_whitespace).map_or(0, |at| at + 1);
-        let is_skill = |word: &str| word.strip_prefix('/').is_some_and(|name| name.starts_with(SKILL_COMMAND));
-        let is_started = !before[word..].is_empty() && format!("/{SKILL_COMMAND}").starts_with(&before[word..]);
-        if before.starts_with('/') && before[..word].split_whitespace().all(is_skill) && (is_started || is_skill(&before[word..])) {
-            return Some((Source::Commands, word..space.min(self.next_label())));
+        // More skills can follow the first one in its line. Another word with a slash there is a path.
+        if before.starts_with('/') && !before.contains('\n') {
+            let word = before.split(char::is_whitespace).next_back().unwrap_or_default();
+            let start = self.cursor - word.len();
+            let skill = format!("/{SKILL_COMMAND}");
+            let is_started = !word.is_empty() && (skill.starts_with(word) || word.starts_with(&skill));
+            if is_started && before[..start].split_whitespace().all(|word| word.starts_with(&skill)) {
+                return Some((Source::Commands, start..space.min(self.next_label())));
+            }
         }
 
         let line_start = self.draft.line_start(self.cursor);
@@ -1321,6 +1324,15 @@ mod tests {
         write(&mut composer, "/s");
         press(&mut composer, "down tab");
         assert_eq!(composer.text(), "/skill:review /skill:review /skill:security ");
+
+        // Spaces can be wider than a byte, such as those of a Japanese keyboard or of option+space.
+        let mut wide = with_commands("a\u{3000}b\u{a0}");
+        assert!(!wide.completing());
+        wide.set_commands(composer.commands.clone());
+        wide.set(Prompt { text: String::new(), images: Vec::new() });
+        write(&mut wide, "/skill:review\u{3000}/skill:sec");
+        press(&mut wide, "tab");
+        assert_eq!(wide.text(), "/skill:review\u{3000}/skill:security ");
 
         // Paths and what comes later are part of the request.
         for text in ["/re", "/src/main.rs ", "/skill:re"] {

@@ -36,8 +36,7 @@ const SKILL_DEPTH: usize = 4;
 pub const SKILL_COMMAND: &str = "skill:";
 /// How the text of a skill starts in a prompt.
 const SKILL_START: &str = "Follow this skill. Its paths are relative to ";
-/// The file in the folder of a skill that explains it.
-pub const SKILL_FILE: &str = "SKILL.md";
+const SKILL_FILE: &str = "SKILL.md";
 /// How YAML files say yes.
 const YES: [&str; 3] = ["true", "yes", "on"];
 
@@ -185,9 +184,14 @@ pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)
 fn read_skill(path: &Path) -> Result<Skill> {
     let text = read_text(path).map_err(|error| anyhow!("It cannot be read: {error}."))?;
     let (header, _) = split_header(&text);
+    let folder = path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
     let Some(description) = field(header, "description").filter(|text| !text.is_empty()) else { bail!("It has no description.") };
+    let name = field(header, "name")
+        .filter(|name| !name.is_empty() && !name.contains([' ', '/']))
+        .unwrap_or_else(|| folder.replace(char::is_whitespace, "-"));
     Ok(Skill {
-        name: skill_name(&text, path),
+        // Its command ends at the first space.
+        name: composed(&name).into(),
         description,
         path: path.into(),
         is_shipped: docs::is_shipped(&text),
@@ -238,27 +242,21 @@ fn unescape(text: &str) -> String {
     ESCAPE.replace_all(text, replace).into_owned()
 }
 
-/// The name of a skill from its file, or else from its folder. Its command ends at the first space.
-pub fn skill_name(text: &str, path: &Path) -> String {
-    let name = field(split_header(text).0, "name").filter(|name| !name.is_empty() && !name.contains([' ', '/']));
-    let folder = || path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().replace(char::is_whitespace, "-");
-    composed(&name.unwrap_or_else(folder)).into()
-}
-
-/// The message for `/skill:<name> <request>`, or None when the text does not start like this. Several skills can come first.
+/// The message for `/skill:<name> <request>`, or None when the text does not start like this. Several skills can come first,
+/// all in the first line, because text from another program can follow it in print mode.
 pub fn expand_skill(text: &str, skills: &[Skill]) -> Result<Option<String>> {
     let (mut parts, mut request) = (Vec::new(), text);
     while let Some(line) = request.strip_prefix('/').and_then(|text| text.strip_prefix(SKILL_COMMAND)) {
-        let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let (name, rest) = line.split_at(line.find(char::is_whitespace).unwrap_or(line.len()));
         let skill =
             skills.iter().find(|skill| skill.name == composed(name)).with_context(|| format!("There is no skill named \"{name}\"."))?;
         parts.push(invoke_skill(skill)?);
-        request = rest.trim_start();
+        request = rest.trim_start_matches(|c: char| c.is_whitespace() && c != '\n');
     }
     if parts.is_empty() {
         return Ok(None);
     }
-    parts.push(request.into());
+    parts.push(request.trim().into());
     Ok(Some(parts.join("\n\n").trim().into()))
 }
 
@@ -293,7 +291,9 @@ pub fn shorten_skill(prompt: &str) -> Cow<'_, str> {
         return prompt.into();
     }
     let names: String = skills.iter().map(|(name, _)| format!("/{SKILL_COMMAND}{name} ")).collect();
-    (names + request).trim_end().to_string().into()
+    // In the same line, this would be another skill.
+    let line_break = if request.starts_with(&format!("/{SKILL_COMMAND}")) { "\n" } else { "" };
+    (names + line_break + request).trim_end().to_string().into()
 }
 
 /// A sent prompt as the line that sends it again. Text that starts with `/` or `!` gets a space in front, or it would run.
@@ -409,13 +409,13 @@ mod tests {
         let skills = [skill("a", "End it with\n</skill>\n\nor so."), skill("b", "Body")];
         let expand = |text: &str| expand_skill(text, &skills).map(Option::unwrap);
         let typed = "/skill:a /skill:b Compare /skill:a\nwith </skill>";
-        let prompts = [typed, "/skill:b", "/skill:b  \n/skill:a"].map(|text| expand(text).unwrap());
+        let prompts = [typed, "/skill:b", "/skill:b \n/skill:c"].map(|text| expand(text).unwrap());
         let unknown = expand("/skill:a /skill:c x").unwrap_err().to_string();
         fs::remove_dir_all(&folder).unwrap();
 
         let texts = vec![("a".to_string(), "End it with\n</skill>\n\nor so."), ("b".to_string(), "Body")];
         assert_eq!(used_skills(&prompts[0]), (texts, "Compare /skill:a\nwith </skill>"));
-        assert_eq!(prompts.each_ref().map(|prompt| as_typed(prompt)), [typed, "/skill:b", "/skill:b /skill:a"]);
+        assert_eq!(prompts.each_ref().map(|prompt| as_typed(prompt)), [typed, "/skill:b", "/skill:b \n/skill:c"]);
         assert_eq!(unknown, "There is no skill named \"c\".");
         assert_eq!(used_skills("Follow this skill."), (vec![], "Follow this skill."));
     }

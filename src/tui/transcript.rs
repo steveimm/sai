@@ -1,6 +1,7 @@
 use std::mem::{Discriminant, discriminant};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
@@ -16,7 +17,7 @@ use crate::llm::message::{
 use crate::process::background::Update;
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, format_duration, plain, single_line};
-use crate::tui::cell::{self, Cell, Icon, Tool};
+use crate::tui::cell::{self, Cell, Icon, Tool, skill_title};
 use crate::tui::markdown::Stream;
 use crate::tui::row::{self, Join, Row};
 use crate::tui::scrollbar::ScrollBar;
@@ -131,6 +132,9 @@ impl Block {
     }
 }
 
+/// The file and the name of each skill.
+pub type Skills = Arc<Vec<(PathBuf, String)>>;
+
 /// A scrollable list of cells. Only the cells on screen are laid out.
 #[derive(Default)]
 pub struct Transcript {
@@ -141,6 +145,8 @@ pub struct Transcript {
     next: usize,
     /// Paths in it are shown without it.
     cwd: PathBuf,
+    /// The files of all skills, to tell the use of one from other calls.
+    skills: Skills,
     details: Details,
     /// Whether the icons of what runs are left out in this frame, so that they blink.
     is_icon_off: bool,
@@ -166,6 +172,29 @@ impl Transcript {
 
     pub fn set_cwd(&mut self, cwd: &Path) {
         self.cwd = cwd.into();
+    }
+
+    pub fn set_skills(&mut self, skills: &Skills) {
+        if Arc::ptr_eq(&self.skills, skills) {
+            return;
+        }
+        self.skills = skills.clone();
+        for block in &mut self.blocks {
+            if let Cell::Tool(tool) = &mut block.cell {
+                let skill = skill_of(tool, skills);
+                if skill != tool.skill {
+                    // `fold` leaves alone what is not in a group any more.
+                    (tool.skill, block.fold, block.layout, block.height) = (skill, Fold::None, None, None);
+                }
+            }
+        }
+        self.fold();
+    }
+
+    fn call(&self, id: &str, name: &str, arguments: &str) -> Cell {
+        let mut tool = Tool::new(id, name, arguments, &self.cwd);
+        tool.skill = skill_of(&tool, &self.skills);
+        Cell::Tool(Box::new(tool))
     }
 
     pub fn load(session: &Session) -> Self {
@@ -232,7 +261,7 @@ impl Transcript {
         match message {
             Message::User { content } => {
                 self.push(Cell::Prompt(prompt_text(content)));
-                used_skills(&text_of(content)).0.iter().for_each(|(name, text)| self.push(Cell::skill(name, text)));
+                used_skills(&text_of(content)).0.iter().for_each(|(name, text)| self.push(Cell::skill(skill_title(name), text)));
             }
             Message::Task { text } => self.push(Cell::Prompt(text.clone())),
             Message::Assistant(message) => self.finish_response(message),
@@ -242,7 +271,7 @@ impl Transcript {
             Message::Shell { id, command, output, exit_code, moved_to, duration_ms, .. } => {
                 match self.blocks.iter().rposition(|block| matches!(&block.cell, Cell::Tool(tool) if tool.id == *id)) {
                     Some(index) => self.move_to_end(index),
-                    None => self.push(Cell::Tool(Box::new(Tool::new(id, SHELL, &Tool::shell_arguments(command), &self.cwd)))),
+                    None => self.push(self.call(id, SHELL, &Tool::shell_arguments(command))),
                 }
                 self.finish_tool(shell_result(id, output, *exit_code, moved_to.as_deref(), *duration_ms));
             }
@@ -299,13 +328,14 @@ impl Transcript {
 
     pub fn draft(&mut self, index: usize, name: &str, arguments: &str) {
         let id = format!("draft-{index}");
+        let cell = self.call(&id, name, arguments);
         let draft = self.blocks.iter_mut().rfind(|block| block.live && matches!(&block.cell, Cell::Tool(tool) if tool.id == id));
         match draft {
             Some(block) => {
-                block.cell = Cell::Tool(Box::new(Tool::new(&id, name, arguments, &self.cwd)));
+                block.cell = cell;
                 block.layout = None;
             }
-            None => self.push_live(Cell::Tool(Box::new(Tool::new(&id, name, arguments, &self.cwd)))),
+            None => self.push_live(cell),
         }
     }
 
@@ -345,9 +375,7 @@ impl Transcript {
         if !message.text.trim().is_empty() {
             cells.push(Cell::answer(message.text.trim()));
         }
-        cells.extend(
-            message.tool_calls.iter().map(|call| Cell::Tool(Box::new(Tool::new(&call.id, &call.name, &call.arguments, &self.cwd)))),
-        );
+        cells.extend(message.tool_calls.iter().map(|call| self.call(&call.id, &call.name, &call.arguments)));
         if let Some(error) = &message.error {
             cells.push(Cell::Problem { text: error.clone(), severe: true });
         }
@@ -447,7 +475,7 @@ impl Transcript {
     }
 
     pub fn start_shell(&mut self, id: &str, command: &str) {
-        self.push(Cell::Tool(Box::new(Tool::new(id, SHELL, &Tool::shell_arguments(command), &self.cwd))));
+        self.push(self.call(id, SHELL, &Tool::shell_arguments(command)));
         self.start_tool(id);
     }
 
@@ -1032,6 +1060,12 @@ fn columns(row: &Row, at: Position, start: Point, end: Point) -> Option<(usize, 
 }
 
 /// What the user typed. Images are named by labels in the text.
+/// The name of the skill whose file a call reads.
+fn skill_of(tool: &Tool, skills: &Skills) -> Option<String> {
+    let path = tool.read_path()?;
+    skills.iter().find(|(file, _)| *file == path).map(|(_, name)| name.clone())
+}
+
 pub fn prompt_text(content: &[Part]) -> String {
     shorten_skill(&text_of(content)).into_owned()
 }
@@ -1625,26 +1659,34 @@ mod tests {
             transcript.finish_tool(ToolResult::new(id, "read", ToolStatus::Completed, vec![Part::text(text)]));
         };
         let mut transcript = Transcript::default();
+        let known =
+            |names: &[&str]| Arc::new(names.iter().map(|name| (format!("/skills/{name}/SKILL.md").into(), format!("my-{name}"))).collect());
+        transcript.set_skills(&known(&["c"]));
         let used = |name: &str| {
             format!("Follow this skill. Its paths are relative to /{name}.\n\n<skill name=\"{name}\">\nBe {name}.\n</skill>\n\n")
         };
         transcript.add_message(&Message::User { content: vec![Part::text(used("a") + &used("b") + "Sort it.")] });
-        read(&mut transcript, "1", "/skills/c/SKILL.md", "---\nname: brief\n---\nBe brief.");
+        read(&mut transcript, "1", "/skills/c/SKILL.md", "---\ndescription: Brief\n---\nBe brief.");
         read(&mut transcript, "2", "notes.md", "Text");
         read(&mut transcript, "3", "/skills/d/SKILL.md", "Be d.");
         transcript.push(Cell::answer("Done."));
 
         let shown = draw(&mut transcript, 40);
         let rows: Vec<&str> = shown.iter().map(|row| row.trim()).filter(|row| !row.is_empty()).collect();
-        let expected = ["› /skill:a /skill:b Sort it.", "✓ skill a", "✓ skill b", "✓ skill brief", "Read 1 file", "✓ skill d", "• Done."];
+        let expected = ["› /skill:a /skill:b Sort it.", "✓ skill a", "✓ skill b", "✓ skill my-c", "Read 2 files", "• Done."];
         assert_eq!(rows, expected);
-        for (name, text) in [("skill b", "│ Be b."), ("skill brief", "│ Be brief.")] {
+        for (name, text) in [("skill b", "│ Be b."), ("skill my-c", "│ Be brief.")] {
             click(&mut transcript, &shown, name);
             let open = draw(&mut transcript, 40);
             assert!(open.contains(&text.to_string()), "{name}: {open:#?}");
             click(&mut transcript, &open, name);
             assert_eq!(draw(&mut transcript, 40), shown);
         }
+
+        // The list of skills can change, or arrive after an old session was loaded.
+        transcript.set_skills(&known(&["c", "d"]));
+        let shown = draw(&mut transcript, 40);
+        assert!(shown.contains(&"✓ skill my-d".into()) && shown.contains(&"  Read 1 file".into()), "{shown:#?}");
     }
 
     #[test]
