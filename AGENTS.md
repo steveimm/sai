@@ -432,6 +432,7 @@ Ask before you change one.
 - Alternate screen instead of terminal scrollback: only an application-owned transcript can fold cells, pin messages and redraw on resize.
 - Compaction keeps recent messages as they are and replaces the rest by one summary.
   It replaces the recent ones too when the server has refused the conversation and nothing older is left.
+  Images that the model has not seen yet always stay.
 - A rejected call stops the run, because the user usually wants to say something.
   In print mode it does not.
 - Subagents cannot start subagents, and up to four run at once.

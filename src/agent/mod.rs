@@ -955,16 +955,28 @@ impl Agent {
     /// because one that the server cannot read would make every later request fail too.
     async fn request(&self, choice: &Choice, compacted: bool, cancel: &CancellationToken) -> Result<Assistant, Failure> {
         tools::ready(self, cancel).await;
-        let refused = match self.send(choice, self.conversation(&choice.model), cancel).await {
+        let window = self.window();
+        let mut reply = self.send(choice, self.conversation(&choice.model), cancel).await;
+        if let Err(Failure::Overflow { limit, .. }) = &reply {
+            self.remember_refusal(*limit);
+            // Many servers count `max_tokens` too, which is smaller as soon as the real window is known.
+            if choice.model.config.max_tokens.is_some() && self.window() < window && !self.is_full(0) {
+                reply = self.send(choice, self.conversation(&choice.model), cancel).await;
+            }
+        }
+        let refused = match reply {
+            Ok(message) => {
+                self.refused.store(false, Ordering::Relaxed);
+                return Ok(message);
+            }
             Err(failure) => failure,
-            reply => return reply,
         };
         let may_be_images = match &refused {
             // Some servers answer 500 for an image that they cannot read. A busy one or a missing connection says nothing about it.
             Failure::Fatal { status, .. } => matches!(status, Some(400 | 404 | 413 | 415 | 422 | 500)),
             Failure::Overflow { limit, .. } => {
                 self.remember_refusal(*limit);
-                compacted || !self.can_compact(&choice.model)
+                compacted || !self.can_compact()
             }
             Failure::Aborted(_) => false,
         };
@@ -1136,14 +1148,17 @@ impl Agent {
     }
 
     fn needs_compaction(&self) -> bool {
-        let config = self.shared.config();
-        let settings = &config.compaction;
-        let window = self.window();
-        if !settings.auto || window == 0 || !self.answered_since_compaction() {
+        if !self.shared.config().compaction.auto || self.window() == 0 || !self.answered_since_compaction() {
             return false;
         }
         let queued: u64 = self.queue().messages.iter().map(|content| Message::User { content: content.clone() }.estimate()).sum();
-        self.update_context() + queued > window - settings.reserve(window)
+        self.is_full(queued)
+    }
+
+    /// Whether the conversation leaves less room in the window than an answer should have.
+    fn is_full(&self, queued: u64) -> bool {
+        let window = self.window();
+        self.update_context() + queued > window - self.shared.config().compaction.reserve(window)
     }
 
     /// Without this check, a window that is too small for the prompt would be compacted before every request.
