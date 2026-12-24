@@ -165,6 +165,26 @@ fn print_mode_does_not_wait_for_a_paused_subagent() {
 }
 
 #[test]
+fn the_main_agent_can_look_at_what_a_subagent_does() {
+    let sandbox = Sandbox::new("transcript", |_, request| match last(request) {
+        "Go" => calls(&[
+            ("subagent", json!({ "action": "start", "title": "Look", "task": "Look" })),
+            ("bash", json!({ "command": WAIT_FOR_START })),
+            ("subagent", json!({ "action": "list" })),
+        ]),
+        "<task>\nLook\n</task>" => calls(&[("bash", json!({ "command": "touch looking; until [ -e go ]; do sleep 0.05; done" }))]),
+        content if content.contains("\"transcript\"") => {
+            let list: Value = serde_json::from_str(content).unwrap();
+            calls(&[("grep", json!({ "pattern": "touch looking", "path": list["subagents"][0]["transcript"] }))])
+        }
+        content if content.contains(".jsonl") => calls(&[("bash", json!({ "command": "echo It looks.; touch go" }))]),
+        "It looks." => text("Waiting."),
+        _ => text("Done."),
+    });
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+}
+
+#[test]
 fn a_subagent_uses_the_model_and_the_effort_that_it_was_started_with() {
     let start = |more: Value| {
         let mut arguments = json!({ "action": "start", "title": "Look", "task": "Look" });

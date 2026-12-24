@@ -24,7 +24,9 @@ pub fn definition() -> Value {
          It has the same tools except subagents and background tasks.\n\
          Actions:\n\
          - start: needs title and task. Returns an ID at once. The answer arrives by itself in a later message.\n\
-         - list: shows your subagents and the models that they can use.\n\
+         - list: shows your subagents and the models that they can use. \
+         `transcript` is the file with the whole conversation of one, also while it runs. \
+         It has a JSON object in each line and can be long, so search in it or read only its end.\n\
          - pause: needs id. Interrupts it without an answer. It keeps its conversation.\n\
          - resume: needs id. Continues a paused subagent, or one that has ended, with all it knows. \
          The answer arrives as after start.\n\
@@ -129,10 +131,12 @@ fn list(parent: &Agent) -> Value {
     let subagent = |child: &Arc<Subagent>| {
         let progress = child.progress();
         let choice = child.agent.choice();
+        // Before its first message, there is no file.
+        let transcript = Some(child.agent.session().path.clone()).filter(|path| path.exists()).map(|path| path.display().to_string());
         let level = choice.as_ref().map(|choice| choice.model.config.effort.chosen(&choice.level)).filter(|level| !level.is_empty());
         json!({
             "id": child.id(), "title": child.title, "model": choice.as_ref().map(|choice| choice.model.name()), "effort": level,
-            "status": progress.status, "elapsed_seconds": progress.elapsed().as_secs(),
+            "status": progress.status, "elapsed_seconds": progress.elapsed().as_secs(), "transcript": transcript,
         })
     };
     // One line for each model, because JSON would need one for each level.
