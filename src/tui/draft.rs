@@ -77,6 +77,11 @@ pub fn clean_paste(text: &str) -> String {
     text::clean(&text::unix_lines(text))
 }
 
+/// Pasted text for what has one line, such as the filter of a list.
+pub fn paste_line(text: &str) -> String {
+    text::single_line(&clean_paste(text))
+}
+
 /// Reads the image when the pasted text is the path of one, as terminals send it for dropped files.
 pub fn pasted_image(text: &str, cwd: &Path) -> Option<Image> {
     let (quote, path) = complete::unquote(text.trim());
@@ -300,9 +305,9 @@ impl Draft {
         glyphs
     }
 
-    pub fn rows(&self, width: usize) -> Vec<TextRow> {
+    pub fn rows(&self, from: usize, width: usize) -> Vec<TextRow> {
         let mut rows = Vec::new();
-        let mut start = 0;
+        let mut start = from;
         loop {
             let line_end = self.line_end(start);
             let glyphs = self.glyphs(start..line_end);
