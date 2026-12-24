@@ -268,6 +268,11 @@ impl Session {
         self.file.is_some()
     }
 
+    /// Closes the file of a session that has ended and gets no more entries. A process can have only a few hundred open files.
+    pub fn close(&mut self) {
+        self.file = None;
+    }
+
     /// Folder for everything that belongs to this session: subagent transcripts and command logs.
     pub fn folder(&self) -> PathBuf {
         self.path.parent().unwrap_or(Path::new(".")).into()

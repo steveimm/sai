@@ -201,6 +201,7 @@ fn finish(parent: &Arc<Agent>, child: &Arc<Subagent>, outcome: Outcome) {
         duration_ms: millis(duration),
         answer: answer(&child.agent, status, &outcome),
     };
+    child.agent.session().close();
     // The result comes first, so that a subagent that is no longer active always has one.
     parent.subagents.inner().results.push(result);
     *child.state.lock().unwrap() = Progress { status, duration: Some(duration), ..progress };

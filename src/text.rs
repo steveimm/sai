@@ -201,12 +201,14 @@ pub fn clean(text: &str) -> String {
 }
 
 /// Skips the rest of an escape sequence. Another escape character starts the next one.
+/// One that was cut, for example by a program that shortens lines, ends with its line.
 /// Returns whether the sequence erases what is before the cursor in its line, and what follows it.
 pub fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> (bool, bool) {
-    match chars.next_if(|&c| c != '\u{1b}') {
+    match chars.next_if(|c| !['\u{1b}', '\n', '\r'].contains(c)) {
         Some('[') => {
             let mode = chars.peek().copied();
-            return match chars.find(|c| ('\u{40}'..='\u{7e}').contains(c)) {
+            while chars.next_if(|c| ('\u{20}'..='\u{3f}').contains(c)).is_some() {}
+            return match chars.next_if(|c| ('\u{40}'..='\u{7e}').contains(c)) {
                 Some('K') => (matches!(mode, Some('1' | '2')), mode != Some('1')),
                 Some('J') => (false, true),
                 _ => (false, false),
@@ -260,6 +262,18 @@ mod tests {
         assert_eq!(clean("50%\r\u{1b}[?25h\n"), "50%\n");
         assert_eq!(clean("Read  5%\u{8}\u{8}\u{8}10%\u{8}\u{8}\u{8}\n"), "Read 10%\n");
         assert_eq!(clean("N\u{8}NO\u{8}O _\u{8}x\n\u{8}"), "NO x\n");
+    }
+
+    #[test]
+    fn a_color_code_that_was_cut_takes_nothing_of_the_next_line() {
+        // As with `git log --color | cut -c1-14`, at different places in the code.
+        for code in ["\u{1b}", "\u{1b}[", "\u{1b}[3", "\u{1b}[1;3"] {
+            for line_end in ["\n", "\r\n"] {
+                let output = format!("\u{1b}[33mfix{code}{line_end}10 failed{code}{line_end}\u{1b}[33mdone\u{1b}[0m");
+                assert_eq!(clean(&output), "fix\n10 failed\ndone", "{code:?}");
+            }
+        }
+        assert_eq!(clean("\u{1b}[3é \u{1b}[?25lb"), "é b");
     }
 
     #[test]
