@@ -79,7 +79,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 A message that you send while the agent works waits in the queue above the input.
 By default it is a steering message, which reaches the model after its current tool calls.
 Follow-ups are sent one at a time, each when the agent is done with everything before it.
-**tab** switches all waiting messages between the two, **shift+←** or **alt+↑** takes them back to the input, and **alt+s** interrupts and sends them now as one message.
+**tab** switches all waiting messages between the two, **shift+←** or **alt+↑** takes them back to the input, and **alt+s** interrupts and sends all of them now.
 
 **esc** does not stop subagents and background tasks.
 Their results wait for your next message.

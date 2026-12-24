@@ -747,12 +747,7 @@ impl App {
 
     /// Moves the queued messages to the input box. Returns whether there were any.
     fn restore_queue(&mut self) -> bool {
-        let content = self.agent.take_queue();
-        if content.is_empty() {
-            return false;
-        }
-        self.composer.prepend(to_prompt(content));
-        true
+        take_back(&self.agent, &mut self.composer)
     }
 
     /// Continues in the input box with the queued messages. Returns whether there were any.
@@ -934,7 +929,15 @@ impl App {
 
     fn interrupt(&mut self) -> bool {
         if self.agent.is_running() {
-            self.agent.interrupt();
+            // It can promise a summary, which does not come any more. After the first press, it can say that one was cancelled.
+            if !self.agent.is_stopping() {
+                self.notice = None;
+            }
+            if self.agent.interrupt() {
+                self.notify("The waiting summary was cancelled.");
+            }
+            // At once, because the user can send the next message before the run has ended.
+            self.restore_queue();
         } else if self.is_connecting() {
             self.restore_queue();
         } else if let Some(shell) = self.shells.last() {
@@ -1623,7 +1626,17 @@ pub fn to_content(prompt: Prompt) -> Vec<Part> {
     std::iter::once(Part::text(prompt.text.trim())).chain(images).collect()
 }
 
-/// Puts messages back into the form that the input box edits.
+/// Moves the messages that an agent has not received yet to an input box. Returns whether there were any.
+pub fn take_back(agent: &Agent, composer: &mut Composer) -> bool {
+    let messages = agent.take_queue();
+    let had_messages = !messages.is_empty();
+    for content in messages.into_iter().rev() {
+        composer.prepend(to_prompt(content));
+    }
+    had_messages
+}
+
+/// Puts a message back into the form that the input box edits.
 pub fn to_prompt(content: Vec<Part>) -> Prompt {
     let mut prompt = Prompt { text: prompt::as_typed(&text_of(&content)), images: Vec::new() };
     for part in content {
@@ -1637,6 +1650,8 @@ pub fn to_prompt(content: Vec<Part>) -> Prompt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::Role;
+    use crate::agent::prompt::System;
 
     #[test]
     fn an_esc_in_front_of_an_arrow_key_is_alt() {
@@ -1651,5 +1666,25 @@ mod tests {
         for keys in ["\x1b", "\x1b[", "\x1b[Z", "\x1bab"] {
             assert_eq!(join_alt_arrow(typed(keys)), typed(keys));
         }
+    }
+
+    #[test]
+    fn queued_messages_return_as_they_were_typed() {
+        let session = Session::child(&std::env::temp_dir(), &std::env::temp_dir().join("sai-test-queued"), "Test");
+        let agent = Agent::new(Shared::in_memory(), session, System::default(), None, Role::Main);
+        let skill = |name: &str, request: &str| {
+            Part::text(format!("Follow this skill. Its paths are relative to /a.\n\n<skill name=\"{name}\">\nBody\n</skill>\n\n{request}"))
+        };
+        let image = |data: &str| Part::Image { mime: "image/png".into(), data: data.into() };
+        agent.submit(vec![skill("review", "[Image 1]"), image("a")]);
+        agent.submit(vec![Part::text("Look at [Image 1]."), image("b")]);
+        agent.submit(vec![skill("coding", "Fix it.")]);
+
+        let mut composer = Composer::new();
+        composer.prepend(Prompt { text: "My draft".into(), images: Vec::new() });
+        assert!(take_back(&agent, &mut composer) && !take_back(&agent, &mut composer));
+        let input = composer.input();
+        assert_eq!(input.text, "/skill:review [Image 1]\n\nLook at [Image 2].\n\n/skill:coding Fix it.\n\nMy draft");
+        assert_eq!(input.images.iter().map(|image| image.data.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     }
 }
