@@ -1240,7 +1240,7 @@ mod tests {
             key == Key::Submit(Delivery::FollowUp)
         };
         let messages =
-            ["fix it", "me@example.com", "two\nlines", "/skill:review", "/skill:review the diff", "/home/me is full", " !ls", " /mcp"];
+            ["fix it", "me@example.com", "two\nlines", "/skill:review", "/skill:review the diff", "/tmp is full", " !ls", " /mcp"];
         for text in messages {
             assert!(send(text, "home tab"), "{text}");
         }
