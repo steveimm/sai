@@ -59,7 +59,7 @@ impl Terminal {
         self.write(&format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m"));
     }
 
-    /// Waits until sai has written this text.
+    /// Waits until sai has written this text. It skips each character that is already in its place, often a space.
     fn read_until(&mut self, text: &str) {
         let mut written = String::new();
         let mut buffer = [0; 4096];
@@ -141,7 +141,7 @@ fn an_agent_that_was_chosen_keeps_the_focus_until_something_is_typed() {
     let sandbox = Sandbox::new("agents", |_, request| match last(request) {
         "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Find it" }))]),
         "Find it" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),
-        content if content.contains("status=\"completed\"") => text("Reported."),
+        content if content.contains("status=\"completed\"") => text("Bye."),
         content if content.starts_with("Started subagent") => text("Started."),
         "xml is fine" => text("Understood."),
         _ => text("Done."),
@@ -164,7 +164,7 @@ fn an_agent_that_was_chosen_keeps_the_focus_until_something_is_typed() {
     terminal.write("\r");
     terminal.read_until("Understood.");
     sandbox.write("work/go", "");
-    terminal.read_until("Reported.");
+    terminal.read_until("Bye.");
     assert_eq!(sandbox.requests().iter().filter(|request| last(request) == "xml is fine").count(), 1);
     terminal.close();
 }
@@ -172,7 +172,10 @@ fn an_agent_that_was_chosen_keeps_the_focus_until_something_is_typed() {
 #[test]
 fn a_click_opens_background_tasks_and_what_a_dialog_lists() {
     let sandbox = Sandbox::new("clicks", |_, request| match last(request) {
-        "Go" => calls(&[("bg_process", json!({ "action": "start", "command": "echo output; sleep 60" }))]),
+        "Go" => calls(&[
+            ("bg_process", json!({ "action": "start", "command": "sleep 60" })),
+            ("bg_process", json!({ "action": "start", "command": "sleep 61", "instruction": "Read it" })),
+        ]),
         _ => text("Started."),
     });
     let mut terminal = Terminal::start(sandbox.command(&[]), "");
@@ -180,13 +183,31 @@ fn a_click_opens_background_tasks_and_what_a_dialog_lists() {
     terminal.read_until("Started.");
     terminal.click(50, 24);
     terminal.read_until("Background tasks");
-    // The hint line and the frame are not items, and the footer is behind the dialog.
-    for row in [17, 18, 22, 23, 24] {
+    // The frame, the title and the hints are not items, and the footer is behind the dialog. None of them opens the first task.
+    for row in [16, 17, 18, 21, 22, 23, 24] {
         terminal.click(50, row);
     }
+    // Only the second task has an instruction.
     terminal.click(10, 20);
-    terminal.read_until("Folder");
+    terminal.read_until("Instruction");
     terminal.write("x");
     terminal.read_until("stopped");
+    terminal.close();
+}
+
+#[test]
+fn quick_clicks_choose_nothing_in_the_list_that_the_first_one_has_opened() {
+    let sandbox = Sandbox::new("quick", |_, _| text("Hello."));
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("/permissions\r");
+    terminal.read_until("classifier");
+    terminal.click(10, 20);
+    terminal.read_until("filter");
+    // A model is there now.
+    terminal.click(10, 20);
+    terminal.click(10, 20);
+    // The list is still open and takes a filter.
+    terminal.write("nothing");
+    terminal.read_until("No match.");
     terminal.close();
 }

@@ -1321,9 +1321,10 @@ impl App {
 
     /// Does what enter does on an item in a dialog or below the input box. Returns whether the click was on one.
     fn press_item(&mut self, at: (u16, u16)) -> bool {
-        // The second click of a double click is not for what the first one has brought there.
-        let is_second = self.clicked.take().is_some_and(|(place, time)| place == at && time.elapsed() < DOUBLE_CLICK);
-        if is_second {
+        // Quick clicks at the same place are not for what the first one has brought there.
+        let is_repeated = self.clicked.take().is_some_and(|(place, time)| place == at && time.elapsed() < DOUBLE_CLICK);
+        if is_repeated {
+            self.clicked = Some((at, Instant::now()));
             return true;
         }
         let enter = KeyEvent::from(KeyCode::Enter);
