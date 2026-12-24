@@ -121,6 +121,11 @@ impl Item {
     pub fn current(self, current: bool) -> Self {
         self.icon(if current { Icon::Running } else { Icon::Waiting })
     }
+
+    /// Whether the icon of a task, subagent or server says that it runs or waits.
+    pub fn is_active(&self) -> bool {
+        matches!(self.icon, Some(Icon::Running | Icon::Waiting))
+    }
 }
 
 /// Items with a cursor. It stays on its item when the list changes.
@@ -265,6 +270,10 @@ impl List {
         if self.selected().is_none() {
             self.restart();
         }
+    }
+
+    pub fn has_active(&self) -> bool {
+        self.items.iter().any(Item::is_active)
     }
 
     /// The title of the dialog, with the number of items when they do not all fit.

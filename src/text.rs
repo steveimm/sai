@@ -53,7 +53,7 @@ pub fn format_duration(duration: Duration) -> String {
     }
 }
 
-/// How often something happens. Without the seconds or minutes when they are zero.
+/// A length of time without its seconds or minutes when they are zero.
 pub fn format_interval(duration: Duration) -> String {
     let text = format_duration(duration);
     text.strip_suffix(" 0s").or(text.strip_suffix(" 0m")).unwrap_or(&text).into()
@@ -216,23 +216,49 @@ pub fn plain(text: &str) -> String {
 pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
+    // Text after a carriage return or a backspace replaces what is there, as in progress bars and the bold text of man.
+    let (mut line, mut cursor) = (0, 0);
     while let Some(c) = chars.next() {
         match c {
-            '\u{1b}' => skip_escape(&mut chars),
-            '\r' if chars.peek() == Some(&'\n') => {}
-            // A lone carriage return redraws the line, as progress bars do.
-            '\r' => out.truncate(out.rfind('\n').map_or(0, |index| index + 1)),
-            '\t' | '\n' => out.push(c),
-            c if c.is_control() => {}
-            c => out.push(c),
+            '\u{1b}' => {
+                let (before, after) = skip_escape(&mut chars);
+                if after {
+                    out.truncate(cursor);
+                }
+                if before {
+                    out.drain(line..cursor);
+                    cursor = line;
+                }
+            }
+            '\r' => cursor = line,
+            '\u{8}' => cursor -= out[line..cursor].chars().next_back().map_or(0, char::len_utf8),
+            '\n' => {
+                out.push(c);
+                line = out.len();
+                cursor = line;
+            }
+            c if c == '\t' || !c.is_control() => {
+                out.truncate(cursor);
+                out.push(c);
+                cursor = out.len();
+            }
+            _ => {}
         }
     }
     out
 }
 
-fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) {
+/// Returns whether the sequence erases what is before the cursor in its line, and what follows it.
+fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> (bool, bool) {
     match chars.next() {
-        Some('[') => while chars.next().is_some_and(|c| !('\u{40}'..='\u{7e}').contains(&c)) {},
+        Some('[') => {
+            let mode = chars.peek().copied();
+            return match chars.find(|c| ('\u{40}'..='\u{7e}').contains(c)) {
+                Some('K') => (matches!(mode, Some('1' | '2')), mode != Some('1')),
+                Some('J') => (false, true),
+                _ => (false, false),
+            };
+        }
         Some(']' | 'P' | '_' | '^') => {
             while let Some(c) = chars.next() {
                 if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
@@ -243,6 +269,7 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) {
         Some('(' | ')') => drop(chars.next()),
         _ => {}
     }
+    (false, false)
 }
 
 /// One line with runs of whitespace collapsed.
@@ -271,6 +298,15 @@ mod tests {
         let output = "all:\r\n\t\u{1b}[1mcc\u{1b}[0m\n10%\r20%\r100%\n\u{1b}]0;title\u{7}done";
         assert_eq!(clean(output), "all:\n\tcc\n100%\ndone");
         assert_eq!(plain("\ta"), "    a");
+        // A carriage return and a backspace only move the cursor. Bold and underlined text of man has backspaces.
+        assert_eq!(clean("1%\r2%\r"), "2%");
+        assert_eq!(clean("a\r\r\nb\r\r\n"), "a\nb\n");
+        assert_eq!(clean("a\n50%\r\u{1b}[K"), "a\n");
+        assert_eq!(clean("a\n50%\u{1b}[2K\r"), "a\n");
+        assert_eq!(clean("a\n50%\u{1b}[1K\rb"), "a\nb");
+        assert_eq!(clean("50%\r\u{1b}[?25h\n"), "50%\n");
+        assert_eq!(clean("Read  5%\u{8}\u{8}\u{8}10%\u{8}\u{8}\u{8}\n"), "Read 10%\n");
+        assert_eq!(clean("N\u{8}NO\u{8}O _\u{8}x\n\u{8}"), "NO x\n");
     }
 
     #[test]

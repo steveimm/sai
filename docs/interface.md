@@ -20,8 +20,8 @@ All keys and commands, the input box, the message queue and the status line.
 | **ctrl+z** | Suspend sai. `fg` brings it back. |
 | **tab** | Switch queued messages between steering and follow-up, when the input is empty. |
 | **alt+s** | Interrupt and send the queued messages now. |
-| **alt+↑** | Edit the queued messages. |
-| **alt+b** | Move the running command to the background. |
+| **shift+←**, **alt+↑** | Edit the queued messages. Some terminals use one of these keys themselves. |
+| **alt+b** | Move the running command to the background, when the input is empty. |
 | **↓** | Select a subagent or the background tasks below the input. |
 | **shift+tab** | Change the effort. |
 | **ctrl+l** | Choose the model. |
@@ -79,7 +79,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 A message that you send while the agent works waits in the queue above the input.
 By default it is a steering message, which reaches the model after its current tool calls.
 Follow-ups are sent one at a time, each when the agent is done with everything before it.
-**tab** switches all waiting messages between the two, **alt+↑** takes them back to the input, and **alt+s** interrupts and sends all of them now.
+**tab** switches all waiting messages between the two, **shift+←** or **alt+↑** takes them back to the input, and **alt+s** interrupts and sends all of them now.
 
 **esc** does not stop subagents and background tasks.
 Their results wait for your next message.
