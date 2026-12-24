@@ -8,8 +8,9 @@ use ratatui::style::Style;
 use regex::Regex;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::agent::prompt::as_typed;
 use crate::llm::message::{MAX_IMAGE_BYTES, image_mime};
-use crate::text::{self, resolve};
+use crate::text;
 use crate::tui::complete;
 use crate::tui::row::{self, Glyph};
 use crate::tui::theme::accent;
@@ -18,6 +19,8 @@ use crate::tui::theme::accent;
 const PASTE_LINES: usize = 10;
 const PASTE_CHARS: usize = 1000;
 pub const TAB: &str = "    ";
+
+static IMAGE_LABEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[Image (\d+)\]").unwrap());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
@@ -38,6 +41,23 @@ impl Image {
 pub struct Prompt {
     pub text: String,
     pub images: Vec<Image>,
+}
+
+impl Prompt {
+    /// The text for a history without images, so without their labels.
+    pub fn text_only(&self) -> String {
+        let mut text = self.text.clone();
+        if self.images.is_empty() {
+            return text;
+        }
+        for _ in &self.images {
+            let Some(label) = IMAGE_LABEL.find(&text).map(|label| label.range()) else { break };
+            let space = usize::from(text[label.end..].starts_with(' '));
+            text.replace_range(label.start..label.end + space, "");
+        }
+        // Behind a label, a `/` or `!` was only text.
+        if self.text.starts_with(['/', '!']) { text } else { as_typed(&text) }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -82,9 +102,10 @@ pub fn paste_line(text: &str) -> String {
     text::single_line(&clean_paste(text))
 }
 
-/// Reads the image when the pasted text is the path of one, as terminals send it for dropped files.
-pub fn pasted_image(text: &str, cwd: &Path) -> Option<Image> {
-    let (quote, path) = complete::unquote(text.trim());
+/// Reads the image when the pasted text is the path of one, as terminals send it for dropped files. The error is for the user.
+pub fn pasted_image(text: &str, cwd: &Path) -> Option<Result<Image, &'static str>> {
+    let text = text.trim();
+    let path = complete::unquote(text).1;
     if path.contains('\n') {
         return None;
     }
@@ -93,12 +114,12 @@ pub fn pasted_image(text: &str, cwd: &Path) -> Option<Image> {
         return None;
     }
 
-    let unescaped = path.replace("\\ ", " ").replace("\\(", "(").replace("\\)", ")");
-    let path = resolve(if quote.is_some() { path } else { &unescaped }, cwd);
-    if !path.metadata().is_ok_and(|file| file.is_file() && file.len() <= MAX_IMAGE_BYTES) {
-        return None;
+    let path = complete::typed_path(text, cwd);
+    let size = path.metadata().ok().filter(|file| file.is_file())?.len();
+    if size > MAX_IMAGE_BYTES {
+        return Some(Err("The image is larger than 10 MB, so its path was inserted."));
     }
-    Image::new(&std::fs::read(path).ok()?)
+    Image::new(&std::fs::read(path).ok()?).map(Ok)
 }
 
 impl Draft {
@@ -130,11 +151,10 @@ impl Draft {
     /// Images belong to the labels in their order, because joined messages repeat numbers.
     /// Images without a label in the text get one at the end.
     pub fn from_prompt(prompt: Prompt) -> Self {
-        static LABEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[Image \d+\]").unwrap());
         let mut draft = Self::plain(clean_paste(&prompt.text));
         let mut at = 0;
         for (number, image) in (1..).zip(prompt.images) {
-            let label = LABEL.find_at(&draft.text, at).map(|label| label.range());
+            let label = IMAGE_LABEL.find_at(&draft.text, at).map(|label| label.range());
             let range = label.unwrap_or_else(|| {
                 if !draft.text.is_empty() {
                     draft.text.push(' ');
@@ -145,6 +165,18 @@ impl Draft {
             });
             at = range.end;
             draft.elements.push(Element { range, content: Arc::new(Content::Image(image)) });
+        }
+        draft
+    }
+
+    /// A text that was edited outside of the input box. Each label keeps the image with its number, and an image without a label is gone.
+    pub fn from_edited(text: &str, images: &[Image]) -> Self {
+        let mut draft = Self::plain(clean_paste(text));
+        for label in IMAGE_LABEL.captures_iter(&draft.text) {
+            let number = label[1].parse::<usize>().ok().and_then(|number| number.checked_sub(1));
+            if let Some(image) = number.and_then(|index| images.get(index)) {
+                draft.elements.push(Element { range: label.get_match().range(), content: Arc::new(Content::Image(image.clone())) });
+            }
         }
         draft
     }

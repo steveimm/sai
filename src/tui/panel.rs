@@ -210,7 +210,7 @@ impl App {
     // Side chat.
 
     /// Opens the side chat and asks, or lets the user type when there is no question.
-    pub fn ask_aside(&mut self, question: Prompt) -> Result<()> {
+    pub fn ask_aside(&mut self, mut question: Prompt) -> Result<()> {
         if !self.has_provider() {
             bail!("Add a provider first, with /provider.");
         }
@@ -228,7 +228,8 @@ impl App {
 
         if let Some(side) = self.panel.side.as_ref().filter(|_| !question.text.trim().is_empty()) {
             // Recalled as it is, a question such as `/new does what?` would run.
-            self.remember(&as_typed(&question.text));
+            question.text = as_typed(&question.text);
+            self.remember(&question);
             side.agent.submit(to_content(question));
             self.panel_transcript().into_iter().for_each(Transcript::follow);
         }
@@ -244,7 +245,7 @@ impl App {
     pub fn end_side(&mut self) {
         self.panel.is_side_open = false;
         if let Some(side) = self.panel.side.take() {
-            self.remember(&side.composer.input().text);
+            self.remember(&side.composer.input());
             side.agent.close();
             self.closing.push(side.driver);
         }
@@ -282,9 +283,9 @@ impl App {
 
     /// Clears, interrupts or closes, whichever comes first.
     pub fn cancel_side(&mut self) {
-        let draft = self.typing().take().text;
+        let draft = self.typing().take();
         self.remember(&draft);
-        if draft.is_empty() && !self.interrupt_side() {
+        if draft.text.is_empty() && !self.interrupt_side() {
             self.close_side();
         }
     }
