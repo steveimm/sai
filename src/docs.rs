@@ -86,15 +86,15 @@ fn write(folder: &Path) -> Result<()> {
 }
 
 /// Tells the model where to look when the user asks about sai.
+/// It does not name the version, or a saved session would get all instructions again after each update.
 pub fn section() -> String {
     let guide = |(name, text): (&str, &str)| format!("- {name}: {}", text.lines().nth(2).unwrap_or_default());
     format!(
         "# Questions about sai\n\
-         You are sai {}. Its documentation is in {}, and the user's config is {}. \
+         The documentation of sai is in {}, and the user's config is {}. \
          MCP servers are in {} for the user and in .sai/mcp.json for a project. \
          When the user asks about sai or wants to change its setup, read the files that fit before you answer or change anything.\n{}\n\
          - config.example.toml: Every option of config.toml. CHANGELOG.md: What each version changed.",
-        env!("CARGO_PKG_VERSION"),
         folder().display(),
         Config::path().display(),
         sai_dir().join("mcp.json").display(),
