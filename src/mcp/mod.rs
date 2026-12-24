@@ -818,7 +818,8 @@ impl Http {
             let body = response.text().await.unwrap_or_default();
             let error = anyhow!(error_text(Some(status), &body, 300));
             // The specification asks for 404, but many servers answer with 400.
-            let is_expired = status == 404 || status == 400 && body.to_lowercase().contains("session");
+            let body = body.to_lowercase();
+            let is_expired = status == 404 || status == 400 && ["session", "not initialized"].iter().any(|text| body.contains(text));
             if !(has_session && is_expired) {
                 return Err(error);
             }
@@ -1003,8 +1004,11 @@ mod tests {
                 }
                 _ if session == 0 => return response(400, 0, "a session is needed"),
                 _ if session <= state.dropped.load(Ordering::Relaxed) => {
-                    let status = if session == 1 { 404 } else { 400 };
-                    return response(status, 0, "Bad Request: No valid session ID provided");
+                    return match session {
+                        1 => response(404, 0, "Not Found"),
+                        2 => response(400, 0, "Bad Request: No valid session ID provided"),
+                        _ => response(400, 0, "Bad Request: Server not initialized"),
+                    };
                 }
                 "tools/list" => json!({ "tools": [{ "name": "add" }] }),
                 _ => json!({ "content": [{ "type": "text", "text": "added" }] }),
@@ -1032,9 +1036,12 @@ mod tests {
         sessions.is_down.store(false, Ordering::Relaxed);
         assert_eq!(call().await.unwrap(), added);
 
+        sessions.dropped.store(3, Ordering::Relaxed);
+        assert_eq!(call().await.unwrap(), added);
+
         // The user can also start one again that works.
         mcp.reconnect("notes").await;
-        assert_eq!(sessions.started.load(Ordering::Relaxed), 4);
+        assert_eq!(sessions.started.load(Ordering::Relaxed), 5);
         assert_eq!(call().await.unwrap(), added);
     }
 
