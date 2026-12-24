@@ -22,7 +22,7 @@ All keys and commands, the input box, the message queue and the status line.
 | **alt+s** | Interrupt and send the queued messages now. |
 | **shift+←**, **alt+↑** | Edit the queued messages. Some terminals use one of these keys themselves. |
 | **alt+b** | Move the running command to the background, when the input is empty. |
-| **↓** | Select a subagent or the background tasks below the input. |
+| **↓** | Select a subagent or the background tasks below the input. **enter** opens them, **ctrl+x** stops a subagent, and **esc** or typing goes back to the input. |
 | **shift+tab** | Change the effort. |
 | **ctrl+l** | Choose the model. |
 | **ctrl+o** | Show or hide the details of all tool calls and thoughts, also while sai asks for approval. |
@@ -96,11 +96,15 @@ Their results wait for your next message.
 - The line below the input shows the model, its effort, the folder, the tokens in the context window with its size, what the session has cost, and the permission mode.
   The cost needs the prices of the model, see [models.md](models.md).
   With a model of Claude Code, it also shows how much of the plan is used up: of the session of 5 hours, of the week, and of a model with a limit of its own.
+- Subagents that run, wait or are paused are listed below the input, with `●` for the conversation on screen.
+  A click on one shows it, and a click on "… more" lists all.
+- A click on the number of background processes and watchers at the bottom lists them.
 - `●` marks a tool call that runs, and `○` one that waits.
 - Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command".
   A click on it shows the calls.
 - A click on the first or last row of a call or thought shows its details, and a click anywhere in them closes them.
   **ctrl+o** shows or hides the details of all.
+- A click on an item of a list in a dialog does the same as **enter**.
 
 ## The panel on the right
 

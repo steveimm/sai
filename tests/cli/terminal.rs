@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -6,12 +7,21 @@ use std::process::{Child, Command};
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
-use crate::sandbox::{Sandbox, last, text};
+use serde_json::json;
+
+use crate::sandbox::{Sandbox, calls, last, text};
+
+const COLUMNS: u16 = 80;
+const ROWS: u16 = 24;
 
 /// The interface of sai, seen from the side of the terminal.
 struct Terminal {
     sai: Child,
     side: File,
+    /// The characters of each row.
+    screen: Vec<Vec<char>>,
+    /// The row and the column of the cursor.
+    cursor: (usize, usize),
 }
 
 impl Terminal {
@@ -30,16 +40,17 @@ impl Terminal {
             (File::from_raw_fd(ours), File::from_raw_fd(its))
         };
         command.stdin(its.try_clone().unwrap()).stdout(its.try_clone().unwrap()).stderr(its);
-        let mut terminal = Self { sai: command.spawn().unwrap(), side: ours };
+        let screen = vec![vec![' '; COLUMNS.into()]; ROWS.into()];
+        let mut terminal = Self { sai: command.spawn().unwrap(), side: ours, screen, cursor: (0, 0) };
 
         // The first frame has no rows.
-        terminal.resize(80, 0);
+        terminal.resize(COLUMNS, 0);
         terminal.write(typed);
         terminal.read_until("\x1b[c");
         std::thread::sleep(Duration::from_millis(300));
         terminal.write("\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b[?62c");
         terminal.read_until("\x1b[?1049h");
-        terminal.resize(80, 24);
+        terminal.resize(COLUMNS, ROWS);
         terminal
     }
 
@@ -52,12 +63,18 @@ impl Terminal {
         self.side.write_all(keys.as_bytes()).unwrap();
     }
 
-    /// Waits until sai has written this text.
+    /// Clicks with the left button. Columns and rows count from 1.
+    fn click(&mut self, column: u16, row: u16) {
+        self.write(&format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m"));
+    }
+
+    /// Waits until sai has written this text, or until a row that it has changed has it.
+    /// sai skips each character that is already in its place.
     fn read_until(&mut self, text: &str) {
         let mut written = String::new();
         let mut buffer = [0; 4096];
         let started = Instant::now();
-        while !written.contains(text) {
+        while !written.contains(text) && !self.show(&written).iter().any(|row| row.contains(text)) {
             // An open dialog is drawn twice a second, so there is always something to read.
             assert!(started.elapsed() < Duration::from_secs(10), "No {text:?} in {written:?}");
             let mut poll = libc::pollfd { fd: self.side.as_raw_fd(), events: libc::POLLIN, revents: 0 };
@@ -68,6 +85,32 @@ impl Terminal {
             assert_ne!(count, 0, "sai has ended: {written}");
             written += &String::from_utf8_lossy(&buffer[..count]);
         }
+    }
+
+    /// Puts what sai has written on the screen and returns the rows with it.
+    fn show(&mut self, written: &str) -> Vec<String> {
+        let mut changed = BTreeSet::new();
+        let mut parts = written.split('\x1b');
+        let start = parts.next().unwrap_or_default();
+        for part in std::iter::once(format!("m{start}")).chain(parts.map(String::from)) {
+            // Colors, titles and questions to the terminal move nothing.
+            let end = part.find(|char: char| char.is_ascii_alphabetic() || char == '\x07').map_or(part.len(), |end| end + 1);
+            let (code, text) = part.split_at(end);
+            if let Some(place) = code.strip_prefix('[').and_then(|code| code.strip_suffix('H')) {
+                let number = |text: Option<&str>| text.and_then(|text| text.parse::<usize>().ok()).unwrap_or(1) - 1;
+                let mut numbers = place.split(';');
+                self.cursor = (number(numbers.next()), number(numbers.next()));
+            }
+            for char in text.chars().filter(|char| !char.is_control()) {
+                let (row, column) = self.cursor;
+                if let Some(cell) = self.screen.get_mut(row).and_then(|row| row.get_mut(column)) {
+                    *cell = char;
+                    changed.insert(row);
+                }
+                self.cursor.1 += 1;
+            }
+        }
+        changed.into_iter().map(|row| self.screen[row].iter().collect()).collect()
     }
 
     /// Closes the terminal and returns the exit code of sai, unless it goes on without one.
@@ -126,5 +169,81 @@ fn text_is_still_bold_without_colors() {
     let mut terminal = Terminal::start(command, "");
     terminal.write("\x0c");
     terminal.read_until("\x1b[1mModel");
+    terminal.close();
+}
+
+#[test]
+fn an_agent_that_was_chosen_keeps_the_focus_until_something_is_typed() {
+    let sandbox = Sandbox::new("agents", |_, request| match last(request) {
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Find it" }))]),
+        "Find it" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),
+        content if content.contains("status=\"completed\"") => text("Bye."),
+        content if content.starts_with("Started subagent") => text("Started."),
+        "xml is fine" => text("Understood."),
+        _ => text("Done."),
+    });
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("Go\r");
+    terminal.read_until("Started.");
+
+    // The list has Main in row 22 and the subagent in row 23.
+    terminal.click(6, 23);
+    terminal.read_until("ctrl+x");
+    // Without the focus on the list, this key would bring back the last prompt.
+    terminal.write("\x1b[A");
+    terminal.read_until("enter");
+    terminal.write("\x1b[B\r");
+    terminal.read_until("ctrl+x");
+    // The first letter is not the key that stops the subagent, and none is lost.
+    terminal.write("xml is fine");
+    terminal.read_until("back to main");
+    terminal.write("\r");
+    terminal.read_until("Understood.");
+    sandbox.write("work/go", "");
+    terminal.read_until("Bye.");
+    assert_eq!(sandbox.requests().iter().filter(|request| last(request) == "xml is fine").count(), 1);
+    terminal.close();
+}
+
+#[test]
+fn a_click_opens_background_tasks_and_what_a_dialog_lists() {
+    let sandbox = Sandbox::new("clicks", |_, request| match last(request) {
+        "Go" => calls(&[
+            ("bg_process", json!({ "action": "start", "command": "sleep 60" })),
+            ("bg_process", json!({ "action": "start", "command": "sleep 61", "instruction": "Read it" })),
+        ]),
+        _ => text("Started."),
+    });
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("Go\r");
+    terminal.read_until("Started.");
+    terminal.click(50, 24);
+    terminal.read_until("Background tasks");
+    // The frame, the title and the hints are not items, and the footer is behind the dialog. None of them opens the first task.
+    for row in [16, 17, 18, 21, 22, 23, 24] {
+        terminal.click(50, row);
+    }
+    // Only the second task has an instruction.
+    terminal.click(10, 20);
+    terminal.read_until("Instruction");
+    terminal.write("x");
+    terminal.read_until("stopped");
+    terminal.close();
+}
+
+#[test]
+fn quick_clicks_choose_nothing_in_the_list_that_the_first_one_has_opened() {
+    let sandbox = Sandbox::new("quick", |_, _| text("Hello."));
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("/permissions\r");
+    terminal.read_until("classifier");
+    terminal.click(10, 20);
+    terminal.read_until("filter");
+    // A model is there now.
+    terminal.click(10, 20);
+    terminal.click(10, 20);
+    // The list is still open and takes a filter.
+    terminal.write("nothing");
+    terminal.read_until("No match.");
     terminal.close();
 }

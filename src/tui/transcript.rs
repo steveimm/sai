@@ -22,7 +22,7 @@ use crate::tui::row::{self, Join, Row};
 use crate::tui::scrollbar::ScrollBar;
 use crate::tui::theme::{bold, dim, theme};
 
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+pub const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// A row of the transcript, counted inside its block so that it stays valid while other blocks change.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
