@@ -620,6 +620,13 @@ mod tests {
         assert_eq!(roles(Kind::OpenaiChatCompletions), ["tool false", "user true"]);
         assert_eq!(roles(Kind::ClaudeCode), ["tool true", "user false", "user false", "user false"]);
 
+        // During a call, Claude Code would present reports as messages of the user. But a task in a result would look like
+        // text of a file that gives orders, and models ignore that.
+        let provider = Provider { kind: Kind::ClaudeCode, ..Provider::default() };
+        let messages = [Message::Task { text: "Look.".into() }, Message::Subagents { results: Vec::new() }, messages[3].clone()];
+        let wire = to_wire("", &messages, &Model::new("p", &provider, ModelConfig::named("m")));
+        assert_eq!(wire[1..].iter().map(|message| message["is_data"] == true).collect::<Vec<_>>(), [false, true, false]);
+
         // Templates put nothing between two parts.
         let mut wire = Vec::new();
         push_user(&mut wire, json!("Note."));

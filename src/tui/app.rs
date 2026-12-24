@@ -28,7 +28,7 @@ use crate::llm::claude::{self, Limit};
 use crate::llm::message::{Message, Part};
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, new_id, plural, single_line};
-use crate::tui::cell::Cell;
+use crate::tui::cell::{Cell, FROM_MAIN};
 use crate::tui::clipboard::{self, Copied, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
@@ -742,7 +742,8 @@ impl App {
         let Some(view) = self.views.get_mut(id) else { return };
 
         match event {
-            Event::Task(text) => view.transcript.push_live(Cell::Prompt(text)),
+            Event::Task(text) => view.transcript.push_live(Cell::Task(text)),
+            Event::TasksDropped => view.transcript.discard_live(),
             Event::RunStarted => {
                 let generated = view.agent.generated.load(Ordering::Relaxed);
                 view.run = Some(Run { started: Instant::now(), generated, activity: None, retry: None });
@@ -1553,7 +1554,7 @@ impl App {
             _ if is_connecting => Some("cancel"),
             _ if is_main && (view.run.is_some() || !self.shells.is_empty()) => Some("interrupt"),
             _ if scrolled => Some("back to the end"),
-            _ => (!is_main).then_some("back to main"),
+            _ => (!is_main).then_some("back to Main"),
         };
         let has_keys = !self.is_covered() && self.focus == Focus::Input && !self.composer.completing();
         let is_shell = self.composer.is_shell();
@@ -1602,12 +1603,18 @@ impl App {
         let agent = self.shown();
         let queue = agent.queue();
         let is_running = agent.is_running();
+        // When a subagent does not run, its tasks are already in the conversation.
+        let tasks = queue.tasks().filter(|_| is_running).map(|text| vec![Part::text(text)]).collect();
+        let mut lines = waiting_lines(FROM_MAIN, &tasks);
         // Between sending and the start of the run, the queue would only flash up.
         if queue.messages.is_empty() || (!is_running && is_starting) {
-            return Vec::new();
+            if !lines.is_empty() {
+                lines.push(Line::default());
+            }
+            return lines;
         }
         let name = if queue.delivery == Delivery::Steer { "steering" } else { "follow-up" };
-        let mut lines = waiting_lines(name, &queue.messages);
+        lines.extend(waiting_lines(name, &queue.messages));
         if !self.is_covered() {
             let force = format!("{ALT}+s");
             let other = if queue.delivery == Delivery::Steer { "follow up" } else { "steer" };

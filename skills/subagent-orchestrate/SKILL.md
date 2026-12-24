@@ -38,7 +38,7 @@ Rules:
 - Finish your turn after you have started a stage. Their answers arrive by themselves. Several can arrive at different times, so start the next stage only when the last one of the stage is there.
 - When an answer reports a problem or its file is missing, resume the same subagent with what it should correct. It still knows its work.
 - Resume a subagent also for a question about its results, instead of starting a new one.
-- Pause a subagent that goes in a wrong direction, and resume it with a correction.
+- When a subagent goes in a wrong direction, resume it with a correction as the task, also while it runs. Pause it only when it does damage.
 
 # End
 - Read the last file yourself and check a few results at their source.

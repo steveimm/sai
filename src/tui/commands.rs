@@ -460,7 +460,7 @@ impl App {
 
     /// How to stop the work of the main agent. With a subagent on screen, esc goes back first.
     fn interrupt_hint(&self) -> &'static str {
-        if self.is_main() { "Press esc to interrupt it first." } else { "Go back to main with esc and interrupt it there first." }
+        if self.is_main() { "Press esc to interrupt it first." } else { "Go back to Main with esc and interrupt it there first." }
     }
 
     /// Asks first when running commands or background work would end.
