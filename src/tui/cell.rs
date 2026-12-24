@@ -622,7 +622,8 @@ fn prompt_rows(text: &str, width: usize, author: Option<&str>) -> Vec<Row> {
         rows.extend(wrap(&Line::raw(line.to_string()), width.saturating_sub(1).max(1), gutter, &rest));
     }
     if let Some(author) = author {
-        rows.insert(0, Row::decoration(Line::styled(format!("  {author}"), dim())));
+        // The style of the line is that of the block, so the text has its own.
+        rows.insert(0, Row::decoration(Span::styled(format!("  {author}"), dim())));
     }
     if theme().prompt_bg.is_some() {
         rows.insert(0, Row::decoration(Line::default()));
