@@ -121,6 +121,8 @@ impl Update {
 struct Log {
     path: PathBuf,
     file: Option<File>,
+    /// Whether there is a file to read, also after it was closed.
+    has_file: bool,
     written: usize,
     received: usize,
     line_breaks: usize,
@@ -140,13 +142,16 @@ impl Log {
         let room = MAX_LOG_BYTES.saturating_sub(self.written).min(data.len());
         match self.file.as_mut().map(|file| file.write_all(&data[..room])) {
             Some(Ok(())) => self.written += room,
-            _ => self.file = None,
+            _ => {
+                self.file = None;
+                self.has_file = self.written > 0;
+            }
         }
     }
 
     /// The file, unless it could not be written at all.
     fn path(&self) -> Option<PathBuf> {
-        (self.file.is_some() || self.written > 0).then(|| self.path.clone())
+        self.has_file.then(|| self.path.clone())
     }
 
     fn path_text(&self) -> Option<String> {
@@ -437,7 +442,8 @@ impl Tasks {
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 file => file.ok(),
             };
-            return (self.next, id, Log { path, file, written: 0, received: 0, line_breaks: 0, tail: Vec::new() });
+            let has_file = file.is_some();
+            return (self.next, id, Log { path, file, has_file, written: 0, received: 0, line_breaks: 0, tail: Vec::new() });
         }
     }
 }
@@ -536,6 +542,8 @@ impl Background {
                 state.status = status;
             }
             state.finished = Some(Local::now());
+            // The job stays in the list, and a process can have only a few hundred open files.
+            state.log.file = None;
             let (output, output_truncated) = state.log.tail(NOTICE_BYTES);
             (state.background && state.status != Status::Stopped).then(|| Update {
                 id: job.id.clone(),
@@ -622,7 +630,8 @@ impl Background {
 
     /// Running processes and the last finished ones.
     pub fn list_processes(&self) -> Value {
-        let (running, finished): (Vec<_>, Vec<_>) = self.jobs().into_iter().partition(|job| job.state().status == Status::Running);
+        let (running, mut finished): (Vec<_>, Vec<_>) = self.jobs().into_iter().partition(|job| job.state().status == Status::Running);
+        finished.sort_by_key(|job| job.state().finished);
         let skipped = finished.len().saturating_sub(LISTED_FINISHED);
         finished.iter().skip(skipped).chain(&running).map(|job| job.info()).collect()
     }
@@ -809,6 +818,25 @@ mod tests {
 
         assert_eq!((job.view().output.as_str(), job.view().log_path), ("a\n", None));
         assert!(!serde_json::to_string(&background.take_user_updates()).unwrap().contains("log"));
+    }
+
+    #[tokio::test]
+    async fn a_finished_process_stays_in_the_list_without_an_open_file() {
+        let folder = std::env::temp_dir().join(format!("sai-finished-{}", new_id()));
+        let background = Background::new(folder.clone());
+        let first = background.start(spec("sleep 300"), true).unwrap();
+        for _ in 0..LISTED_FINISHED {
+            background.start(spec("true"), true).unwrap().done.cancelled().await;
+        }
+        first.stop();
+        first.done.cancelled().await;
+
+        assert!(background.jobs().iter().all(|job| job.state().log.file.is_none() && job.view().log_path.is_some()));
+        // It started first and ended last.
+        let list = background.list_processes();
+        let ids: Vec<&str> = list.as_array().unwrap().iter().map(|job| job["id"].as_str().unwrap()).collect();
+        assert_eq!((ids.len(), ids.last()), (LISTED_FINISHED, Some(&"process-1")));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[tokio::test]
