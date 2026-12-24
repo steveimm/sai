@@ -55,6 +55,8 @@ const NOTICE: Duration = Duration::from_secs(4);
 const REST_OF_KEY: Duration = Duration::from_millis(1);
 /// How long the second press of a key counts.
 const TWICE: Duration = Duration::from_secs(2);
+/// A second tab this soon after one that has sent a message is an accident.
+const DOUBLE_TAB: Duration = Duration::from_millis(500);
 /// How long what the user types waits for the clipboard. A tool that hangs may not block it for longer.
 const PASTE_TIME: Duration = Duration::from_secs(3);
 /// Without input for this long, the user may be elsewhere.
@@ -152,6 +154,8 @@ pub enum Request {
 enum Twice {
     Quit,
     Back,
+    /// Tab has sent a message.
+    Sent,
 }
 
 pub struct App {
@@ -237,7 +241,12 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         app.submit(Delivery::Steer);
     }
     for key in typed {
-        app.key(key);
+        // A tab can be part of a pasted text. It completes, but sends nothing, like enter.
+        if key.code == KeyCode::Tab && app.dialog.is_none() {
+            app.composer.key(key);
+        } else {
+            app.key(key);
+        }
     }
 
     let mut input = EventStream::new();
@@ -915,7 +924,11 @@ impl App {
     fn key(&mut self, pressed: KeyEvent) {
         let key = plain_key(pressed);
         let ctrl = |c| key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c);
-        let again = self.pressed.take().map(|(twice, _)| twice);
+        let last = self.pressed.take();
+        if key.code == KeyCode::Tab && last.as_ref().is_some_and(|(twice, sent)| *twice == Twice::Sent && sent.elapsed() < DOUBLE_TAB) {
+            return;
+        }
+        let again = last.map(|(twice, _)| twice);
         if ctrl('z') {
             return self.requests.push(Request::Suspend);
         }
@@ -962,11 +975,20 @@ impl App {
         if key.code == KeyCode::Char('/') && self.composer.is_empty() {
             self.load_skills();
         }
-        match self.composer.key(key) {
+        match self.input_key(key) {
             Key::Submit(delivery) => self.submit(delivery),
             Key::Ignored if pressed.code == KeyCode::Down => self.focus_below(),
             _ => {}
         }
+    }
+
+    /// Gives a key to the input box and remembers when tab sends its text.
+    pub fn input_key(&mut self, key: KeyEvent) -> Key {
+        let result = self.typing().key(key);
+        if result == Key::Submit(Delivery::FollowUp) {
+            self.pressed = Some((Twice::Sent, Instant::now()));
+        }
+        result
     }
 
     /// What the user types while a question is open goes to the draft.
@@ -1696,8 +1718,8 @@ impl App {
         let notice = match (&self.pressed, &self.notice) {
             (Some((Twice::Quit, _)), _) => hints([("ctrl+c again", "quit")]),
             (Some((Twice::Back, _)), _) => hints([("esc again", "go back")]),
-            (None, Some((notice, _))) => Line::styled(notice.clone(), dim()),
-            (None, None) => return,
+            (_, Some((notice, _))) => Line::styled(notice.clone(), dim()),
+            (_, None) => return,
         };
         let Some(y) = input.y.checked_sub(1) else { return };
         let input = inset(input);

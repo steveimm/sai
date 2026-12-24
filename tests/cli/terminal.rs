@@ -166,11 +166,12 @@ impl Terminal {
 fn text_typed_during_the_start_is_in_the_input_box() {
     let sandbox = Sandbox::new("typed", |_, _| text("Understood."));
     // The last key before the answer is esc, which also starts the answer.
-    let mut terminal = Terminal::start(sandbox.command(&[]), "earlt\x7fy\x1b");
+    // Neither enter nor tab sends a part of it.
+    let mut terminal = Terminal::start(sandbox.command(&[]), "very\r\tearlt\x7fy\x1b");
     terminal.read_until("early");
     terminal.write(" and late\r");
     terminal.read_until("Understood.");
-    assert_eq!(last(&sandbox.requests()[0]), "early and late");
+    assert_eq!(last(&sandbox.requests()[0]), "very\nearly and late");
     assert_eq!(terminal.close(), Some(129));
 }
 
@@ -282,10 +283,12 @@ fn tab_sends_a_follow_up_that_waits_until_the_agent_is_done() {
     // Nothing runs, so it is sent at once.
     terminal.write("Go\t");
     terminal.wait_for("Elapsed");
-    terminal.write("one\t");
+    // A double press switches nothing.
+    terminal.write("one\t\t");
     terminal.wait_for("follow-up one");
     terminal.write("two\t");
     terminal.wait_for("follow-up two");
+    assert!(terminal.rows().iter().any(|row| row.contains("follow-up one")));
     terminal.write("now\r");
     terminal.wait_for("steering now");
     terminal.wait_for("tab follow up");
@@ -330,14 +333,16 @@ fn tab_sends_nothing_behind_a_question() {
     terminal.write("Go\r");
     terminal.wait_for("Waiting for approval");
     std::thread::sleep(Duration::from_millis(600));
-    terminal.write("half\t\t");
+    // A message that was sent would return in a line of its own, before the rest.
+    terminal.write("half\t\t of it");
     std::thread::sleep(Duration::from_millis(600));
     terminal.write("\x03");
-    terminal.wait_for("› half");
+    terminal.wait_for("Interrupted after");
+    terminal.wait_for("› half of it");
     assert_eq!(sandbox.requests().len(), 1);
     terminal.write("\t");
     terminal.wait_for("Understood.");
-    assert_eq!(last(&sandbox.requests()[1]), "half");
+    assert_eq!(last(&sandbox.requests()[1]), "half of it");
     terminal.close();
 }
 

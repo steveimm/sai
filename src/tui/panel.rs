@@ -269,7 +269,7 @@ impl App {
             return;
         }
         // Questions wait one after the other anyway.
-        if let Key::Submit(_) = self.typing().key(key) {
+        if let Key::Submit(_) = self.input_key(key) {
             let question = self.typing().take();
             // A command means the same in both inputs.
             let result = match split_command(&question.text) {

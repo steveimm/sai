@@ -133,10 +133,9 @@ pub enum Outcome {
     Failed(String),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {
     /// After the tool calls of the current response.
-    #[default]
     Steer,
     /// When the agent would stop.
     FollowUp,
@@ -555,6 +554,9 @@ impl Agent {
     pub fn submit(&self, content: Vec<Part>, delivery: Delivery) {
         {
             let mut queue = self.queue();
+            // A follow-up has nothing to wait for then, and a later steering message must not overtake it.
+            let starts_run = queue.messages.is_empty() && (!self.is_running() || self.is_stopping());
+            let delivery = if starts_run { Delivery::Steer } else { delivery };
             let place = if delivery == Delivery::Steer { queue.steering() } else { queue.messages.len() };
             queue.messages.insert(place, Waiting { content, delivery });
             queue.hold = false;
@@ -1499,9 +1501,10 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    /// An agent for which these messages wait, all of them follow-ups except for those that start with "Now".
+    /// An agent that works while these messages wait, all of them follow-ups except for those that start with "Now".
     fn waiting(name: &str, texts: &[&str]) -> Arc<Agent> {
         let (agent, ..) = agent(name, System::default());
+        agent.begin();
         write(&agent, texts);
         agent
     }
@@ -1526,11 +1529,20 @@ mod tests {
         assert!(taken(&agent, Moment::AfterTools).is_empty());
         write(&agent, &["Now c."]);
         assert_eq!([(); 3].map(|()| taken(&agent, Moment::AtStop)), [["Now c."], ["One."], ["Two."]]);
-        // Nothing runs, so the first one starts a run and the next waits for its end.
-        write(&agent, &["Three.", "Four."]);
-        assert!(agent.has_work());
-        assert_eq!(taken(&agent, Moment::Start), ["Three."]);
-        assert!(agent.has_work());
+    }
+
+    #[test]
+    fn a_follow_up_that_starts_a_run_is_not_overtaken() {
+        let agent = waiting("first", &[]);
+        // First, the interrupted run has not ended yet.
+        agent.interrupt();
+        for _ in 0..2 {
+            write(&agent, &["One.", "Two.", "Now a."]);
+            assert!(agent.has_work());
+            assert_eq!(taken(&agent, Moment::Start), ["One.", "Now a."]);
+            assert_eq!(taken(&agent, Moment::AtStop), ["Two."]);
+            agent.end();
+        }
     }
 
     #[test]

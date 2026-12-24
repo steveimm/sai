@@ -106,6 +106,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   Everything else changes the queue and wakes it.
 - Each message of the user in the queue has its own `Delivery`.
   The queue is in the order in which its messages are sent, so a steering message goes in front of the follow-ups, see `Agent::submit`.
+  A follow-up that starts a run has nothing to wait for, so it becomes a steering message, and none can overtake it.
 - A subagent can run many times.
   `Subagent::send` and `Subagent::submit` are the only ways to write to one, for the main agent and for the user.
   Both start it again when it does not run, see `Subagent::go_on`.
@@ -323,6 +324,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Tab completes, moves between fields or switches something in many places, and only then sends a follow-up, see `Composer::tab`.
   It sends nothing where the user can expect a completion, also when there is none, and nothing right after one.
   Otherwise, pressing it once too often would send half a message.
+  For the same reason, a second tab right after one that has sent does nothing, see `App::input_key`,
+  and one from before the start only completes, because it can be part of a pasted text.
   From a row below the input box, it only goes back to the draft.
 - A click on an item does what enter does, with the same code, see `App::press_item`.
   Lists of dialogs are drawn with `List::draw`, which remembers where each item is.
