@@ -266,8 +266,9 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   The animation tick runs only while something runs, so an idle sai uses no CPU.
 - Lay out only what is on screen.
   `Transcript::rows` caches the rows of each block by width.
-- Use `row::wrap`, `row::truncate` and `row::width`.
+- Use `row::wrap`, `row::truncate` and `row::width`, which count as ratatui draws.
   Never count characters or bytes for columns.
+  `Line::width` and `Span::width` count some characters differently, so they are only for text that sai itself has written.
 - Text from outside goes through `text::plain` before it is drawn.
   In approvals, hidden characters are shown with `reveal`.
 - Text starts one column from the left edge, see `row::inset`, because the scroll bar takes one at the right.

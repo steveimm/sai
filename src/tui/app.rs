@@ -1473,7 +1473,7 @@ impl App {
         if let Some(run) = &view.run {
             let tokens = agent.generated.load(Ordering::Relaxed).saturating_sub(run.generated);
             let count = vec![Span::styled(count_tokens(tokens), dim())];
-            if tokens > 0 && label.width() + taken(&facts) + 3 + count[0].width() <= width {
+            if tokens > 0 && row::line_width(&label) + taken(&facts) + 3 + count[0].width() <= width {
                 facts.insert(1, count);
             }
         }
@@ -1579,7 +1579,7 @@ impl App {
         let input = inset(input);
         let room = input.width.saturating_sub(1);
         let notice = truncate(&notice, room.into());
-        frame.buffer_mut().set_line(input.x + room - notice.width() as u16, y, &notice, room);
+        frame.buffer_mut().set_line(input.x + room - row::line_width(&notice) as u16, y, &notice, room);
     }
 
     /// The model and what it uses, and the folder, which is cut at its start or left out when there is not enough room.

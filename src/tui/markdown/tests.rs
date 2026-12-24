@@ -40,6 +40,18 @@ fn streaming_ends_with_the_same_rows_as_a_full_render() {
 }
 
 #[test]
+fn a_carriage_return_repeats_nothing_while_text_arrives() {
+    let source = "The steps are:\r- open the file\r\n- save it\n\nDone.\n";
+    let mut stream = Stream::new();
+    for character in source.chars() {
+        stream.push(&character.to_string());
+        let shown = text(stream.rows(40)).join("\n");
+        assert!(shown.matches("The steps are:").count() <= 1, "{shown}");
+    }
+    assert_eq!(text(stream.rows(40)), text(&render(source, 40)));
+}
+
+#[test]
 fn code_that_is_rendered_again_keeps_the_right_colors() {
     let list = "1. One\n   ```sh\n   echo \"a\n   b\"\n   ```\n\
                 2. Two\n   ```rust\n   let a = 1; /* one\n   two */ let b = 2;\n   ```\n\n";

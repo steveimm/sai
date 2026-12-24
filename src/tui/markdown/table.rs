@@ -118,7 +118,7 @@ impl Table {
             let mut record = Vec::new();
             for (name, value) in self.head.iter().zip(cells) {
                 let mut line = name.clone();
-                if name.width() > 0 {
+                if line_width(name) > 0 {
                     line.spans.push(Span::styled(": ", dim()));
                 }
                 line.spans.extend(value.spans.iter().cloned());
