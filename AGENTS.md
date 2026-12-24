@@ -146,7 +146,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   An answer without the images is marked with `without_images`, and `Session::context` leaves these images out from then on.
   The server never accepted them, so this changes no message that it knows.
 - The system prompt changes only with the folder or the model, and with `/reload`.
-  It has the date and no time.
+  It has the date, but no time and no version of sai.
 - The list of tools stands in front of the conversation, so each change of it makes the server process everything again.
   Only `tool_search`, a change of the servers in `mcp.json` and the restart of a server by the user may change it.
   Loaded tools go to its end.
