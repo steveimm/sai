@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag of a draft release, such as v0.2.0. Empty to only test the build.
+        description: Tag of a draft release, such as v1.0.0. Empty to only test the build.
         type: string
 
 permissions:

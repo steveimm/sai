@@ -34,8 +34,11 @@ struct Position {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Point {
     at: Position,
+    /// `BELOW` when the pointer was below the last row.
     column: usize,
 }
+
+const BELOW: usize = usize::MAX;
 
 /// Selected text between two points. The end is not included.
 #[derive(Debug, Clone, Copy)]
@@ -817,7 +820,7 @@ impl Transcript {
         match self.visible.get(index) {
             Some(&at) if y >= self.area.y => Some(Point { at, column }),
             Some(&at) => Some(Point { at, column: 0 }),
-            None => self.visible.last().map(|&at| Point { at, column: usize::MAX }),
+            None => self.visible.last().map(|&at| Point { at, column: BELOW }),
         }
     }
 
@@ -837,11 +840,14 @@ impl Transcript {
                 self.visible.clear();
                 Some(point)
             }
+            // The prompt that stays in view hides the row that is there.
+            _ if self.is_covered && y == self.area.y => None,
             _ => self.point(x, y),
         };
         let Some(point) = point else { return };
         self.click = Some(Click { time: Instant::now(), place: (x, y), point, count, before: None });
         self.selection = match count {
+            _ if point.column == BELOW => None,
             2 => self.word_at(point),
             3 => self.line_at(point),
             _ => None,
@@ -855,14 +861,15 @@ impl Transcript {
             }
             return;
         }
+        let Some(Click { place, point: anchor, count, .. }) = self.click else { return };
         // The transcript can start at the top of the window, where the pointer cannot go above it.
-        let began_below = self.click.is_some_and(|click| self.visible.first().is_some_and(|first| click.point.at > *first));
+        let began_below = self.visible.first().is_some_and(|first| anchor.at > *first);
         if y < self.area.y || (y == self.area.y && began_below) {
             self.scroll(-1);
         } else if y >= self.area.bottom() {
             self.scroll(1);
         }
-        let (Some(head), Some(Click { place, point: anchor, count, .. })) = (self.point(x, y), self.click) else { return };
+        let Some(head) = self.point(x, y) else { return };
         // While the pointer stays, a selected word or line does too, also when new text moves the rows.
         if place != (x, y) || (count == 1 && self.selection.is_some()) {
             // The character under the pointer is part of the selection in both directions.
@@ -880,10 +887,9 @@ impl Transcript {
         if self.selection.is_some() {
             return self.selected_text().filter(|text| !text.is_empty());
         }
-        let Click { place, point: Point { at, .. }, count, .. } = self.click?;
-        let is_on_prompt = self.is_covered && place.1 == self.area.y;
+        let Click { point: Point { at, column }, count, .. } = self.click?;
         // The second click of a double click only takes back what the first one did.
-        if count > 1 || is_on_prompt || !self.row(at)?.toggles {
+        if count > 1 || column == BELOW || !self.row(at)?.toggles {
             return None;
         }
         let before = Before { top: self.top, open: self.blocks[at.block].open };
@@ -958,25 +964,37 @@ impl Transcript {
         Some(text.trim_end().into())
     }
 
+    /// The word under the pointer, also when it was wrapped.
     fn word_at(&mut self, point: Point) -> Option<Selection> {
-        let row = self.row(point.at)?;
-        let text = row.line.to_string();
+        self.row(point.at)?;
+        let rows = self.rows(point.at.block);
         let is_word = |letter: &str| letter.chars().all(|c| c.is_alphanumeric() || "_-./~:@+%#=?&".contains(c));
-        let mut column = 0;
-        let mut start = 0;
-        for letter in text.graphemes(true) {
-            let next = column + row::width(letter);
-            if !is_word(letter) {
-                if column > point.column {
-                    break;
+        let first = (0..=point.at.row).rev().find(|&row| rows[row].join != Join::Nothing)?;
+        let end = (point.at.row + 1..rows.len()).find(|&row| rows[row].join != Join::Nothing).unwrap_or(rows.len());
+
+        let mut word: Option<Selection> = None;
+        let mut is_hit = false;
+        for (index, row) in (first..).zip(&rows[first..end]) {
+            let mut column = 0;
+            for letter in row.line.to_string().graphemes(true) {
+                let select = |column| Point { at: Position { row: index, ..point.at }, column };
+                let start = select(column);
+                column += row::width(letter);
+                let end = select(column);
+                if start.column < row.gutter {
+                    continue;
                 }
-                start = next;
+                if is_word(letter) {
+                    word.get_or_insert(Selection { anchor: start, head: end }).head = end;
+                    is_hit |= (start..end).contains(&point);
+                } else if is_hit {
+                    return word;
+                } else {
+                    word = None;
+                }
             }
-            column = next;
         }
-        let select = |column| Point { at: point.at, column };
-        let end = if start > point.column { start } else { column };
-        (start <= point.column && end > start).then(|| Selection { anchor: select(start), head: select(end) })
+        word.filter(|_| is_hit)
     }
 
     /// The whole line of the source, also when it was wrapped.
@@ -1000,7 +1018,7 @@ fn columns(row: &Row, at: Position, start: Point, end: Point) -> Option<(usize, 
     if at < start.at || at > end.at || row.join == Join::Decoration {
         return None;
     }
-    let from = if at == start.at { start.column.max(row.gutter) } else { row.gutter };
+    let from = if at == start.at { row::glyph_start(&row.line, start.column).max(row.gutter) } else { row.gutter };
     let to = if at == end.at { end.column } else { usize::MAX };
     Some((from, to.max(from)))
 }
@@ -1250,6 +1268,104 @@ mod tests {
         transcript.press(5, 1);
         transcript.release();
         assert_eq!(draw(&mut transcript, 20)[1], "│ line-0");
+    }
+
+    /// Presses the button this many times at one place and returns what the last release copies.
+    fn clicks(transcript: &mut Transcript, count: usize, (x, y): (u16, u16)) -> Option<String> {
+        transcript.click = None;
+        let mut copied = None;
+        for _ in 0..count {
+            transcript.press(x, y);
+            copied = transcript.release();
+        }
+        copied
+    }
+
+    /// Presses at the first place, moves to the second one and returns what the release copies.
+    fn dragged(transcript: &mut Transcript, from: (u16, u16), to: (u16, u16)) -> Option<String> {
+        transcript.click = None;
+        transcript.press(from.0, from.1);
+        transcript.drag(to.0, to.1);
+        transcript.release()
+    }
+
+    #[test]
+    fn a_double_click_selects_the_word_under_the_pointer_also_when_it_was_wrapped() {
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::answer("See https://example.com/a/path/that/does/not/fit/one/row/of/the/window, or (日本語) here"));
+        let shown = draw(&mut transcript, 10);
+        assert_eq!(shown[1..4], ["  https://example.com/a/path/that/does/", "  not/fit/one/row/of/the/window, or (日", "  本 語 ) here"]);
+
+        let address = Some("https://example.com/a/path/that/does/not/fit/one/row/of/the/window");
+        for place in [(3, 1), (39, 1), (3, 2), (31, 2)] {
+            assert_eq!(clicks(&mut transcript, 2, place).as_deref(), address);
+        }
+        assert_eq!(clicks(&mut transcript, 2, (34, 2)).as_deref(), Some("or"));
+        for place in [(38, 2), (3, 3), (6, 3)] {
+            assert_eq!(clicks(&mut transcript, 2, place).as_deref(), Some("日本語"));
+        }
+        // Beside a word there is nothing to select.
+        for place in [(1, 0), (20, 0), (1, 2), (32, 2), (33, 2), (7, 3), (20, 3)] {
+            assert_eq!(clicks(&mut transcript, 2, place), None);
+        }
+
+        // A row can also end early inside a word.
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::answer("設定はhttps://example.com/a/path/that/ok/"));
+        assert_eq!(draw(&mut transcript, 10)[..2], ["• 設 定", "  は https://example.com/a/path/that/ok/"]);
+        assert_eq!(clicks(&mut transcript, 2, (6, 0)).as_deref(), Some("設定はhttps://example.com/a/path/that/ok/"));
+        for place in [(7, 0), (30, 0), (1, 1), (2, 1)] {
+            assert_eq!(clicks(&mut transcript, 2, place), None);
+        }
+    }
+
+    #[test]
+    fn the_whole_character_under_the_pointer_is_selected() {
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::answer("日本語テキスト"));
+        draw(&mut transcript, 5);
+        for (from, to) in [(3, 8), (4, 8), (8, 4), (8, 3)] {
+            assert_eq!(dragged(&mut transcript, (from, 0), (to, 0)).as_deref(), Some("日本語"));
+        }
+    }
+
+    #[test]
+    fn a_line_that_is_cut_at_its_start_is_not_joined_to_the_title() {
+        let mut transcript = Transcript::default();
+        transcript.start_shell("id", "words");
+        transcript.set_output("id", (0..200).map(|word| format!("word{word} ")).collect());
+        let shown = draw(&mut transcript, 20);
+        let first = shown[2].trim_start_matches("│ ");
+        assert_eq!(shown[1], "│ … start of the line · ctrl+o expand");
+        assert!(clicks(&mut transcript, 3, (5, 4)).unwrap().starts_with(first));
+        assert_eq!(dragged(&mut transcript, (5, 0), (40, 2)), Some(format!("words\n{first}")));
+    }
+
+    #[test]
+    fn a_click_on_the_prompt_at_the_top_or_below_the_text_does_not_reach_what_is_there() {
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::Prompt("Count".into()));
+        transcript.start_shell("id", "seq 30");
+        transcript.set_output("id", (0..30).map(|line| format!("line-{line}\n")).collect());
+        let shown = draw(&mut transcript, 24);
+        let last = shown.iter().rposition(|row| !row.is_empty()).unwrap() as u16;
+        for count in 1..=3 {
+            assert_eq!(clicks(&mut transcript, count, (5, last + 3)), None);
+            assert_eq!(draw(&mut transcript, 24), shown);
+        }
+        // A drag can still start there.
+        assert!(dragged(&mut transcript, (5, last + 3), (3, last - 1)).unwrap().starts_with("line-29\n"));
+
+        transcript.follow();
+        draw(&mut transcript, 8);
+        transcript.scroll(-1);
+        let shown = draw(&mut transcript, 8);
+        assert_eq!((shown[0].as_str(), shown[1].as_str()), ("› Count", "│ line-23"));
+        for count in 1..=3 {
+            assert_eq!(clicks(&mut transcript, count, (5, 0)), None);
+        }
+        assert_eq!(dragged(&mut transcript, (3, 0), (8, 0)), None);
+        assert_eq!(draw(&mut transcript, 8), shown);
     }
 
     fn finished(id: &str, name: &str, status: ToolStatus) -> ToolResult {

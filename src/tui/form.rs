@@ -3,9 +3,10 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::text::single_line;
+use crate::text::{plain, single_line};
 use crate::tui::cell::Icon;
-use crate::tui::draft::{Draft, clean_paste};
+use crate::tui::composer::is_system_key;
+use crate::tui::draft::{Draft, paste_line};
 use crate::tui::row::{self, truncate, wrap};
 use crate::tui::theme::{accent, dim};
 
@@ -80,12 +81,12 @@ impl Field {
                 }
                 // The start gives way, so that the cursor and what was typed last stay in view.
                 let room = width.saturating_sub(1);
-                let mut start = before.as_str();
-                while row::width(start) > room {
-                    let mut letters = start.graphemes(true);
-                    letters.next();
-                    start = letters.as_str();
-                }
+                let mut used = 0;
+                let fitting = before.grapheme_indices(true).rev().take_while(|(_, letter)| {
+                    used += row::width(letter);
+                    used <= room
+                });
+                let start = &before[fitting.last().map_or(before.len(), |(index, _)| index)..];
                 (Line::raw(format!("{start}{after}")), Some(row::width(start)))
             }
             Input::Options { names, on, at } => {
@@ -123,6 +124,7 @@ fn edit(draft: &mut Draft, cursor: &mut usize, key: KeyEvent) -> bool {
         KeyCode::Delete => at..draft.next(at),
         KeyCode::Char('w') if ctrl => draft.word(at, Draft::previous)..at,
         KeyCode::Char('d') if ctrl => at..draft.next(at),
+        KeyCode::Char('d') if by_word => at..draft.word(at, Draft::next),
         KeyCode::Char('u') if ctrl => 0..at,
         KeyCode::Char('k') if ctrl => at..end,
         code => {
@@ -205,7 +207,7 @@ impl Form {
     }
 
     pub fn tell(&mut self, icon: Icon, text: impl Into<String>) {
-        self.note = Some((icon, text.into()));
+        self.note = Some((icon, plain(&text.into())));
     }
 
     /// What kind of text replaces the help now.
@@ -220,6 +222,9 @@ impl Form {
 
     /// Returns whether a value has changed.
     pub fn key(&mut self, key: KeyEvent) -> bool {
+        if is_system_key(key) {
+            return false;
+        }
         let count = self.fields.len();
         match key.code {
             KeyCode::Tab | KeyCode::Down => self.go_to((self.focus + 1) % count),
@@ -235,7 +240,7 @@ impl Form {
 
     pub fn paste(&mut self, text: &str) -> bool {
         let Input::Text { draft, cursor, .. } = &mut self.fields[self.focus].input else { return false };
-        let text = single_line(&clean_paste(text));
+        let text = paste_line(text);
         draft.insert(*cursor, Draft::plain(text.as_str()));
         *cursor += text.len();
         self.note = None;
@@ -269,7 +274,14 @@ impl Form {
     pub fn lines(&self, width: usize, height: usize) -> ([Vec<Line<'static>>; 2], Option<(u16, u16)>) {
         let least = usize::from(height > 1 || self.note.is_none());
         let mut note = self.note(width);
-        note.truncate(height.saturating_sub(least));
+        let hidden = note.split_off(note.len().min(height.saturating_sub(least)));
+        // The empty rows that keep the height are not missing.
+        if hidden.iter().any(|line| line.width() > 0)
+            && let Some(last) = note.last_mut()
+        {
+            last.push_span(Span::styled("…", dim()));
+            *last = truncate(last, width);
+        }
         let shown = (height - note.len()).min(self.fields.len());
         let first = (self.focus + 1).saturating_sub(shown);
 
@@ -326,6 +338,11 @@ mod tests {
         write(&mut form, "a é");
         assert!(form.paste("b\r\nc\u{7}") && press(&mut form, KeyCode::Backspace) && !press(&mut form, KeyCode::Left));
         assert_eq!((form.text(0), shown(&form, 40, 9).1), ("a éb", Some((14, 0))));
+        assert!(!form.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::SUPER)), "it is a shortcut of the system");
+        form.key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        assert!(form.key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT)));
+        assert_eq!(form.text(0), "a");
+        form.set_text(0, "a éb");
 
         press(&mut form, KeyCode::Tab);
         write(&mut form, "sk-1");
@@ -352,6 +369,8 @@ mod tests {
         let mut form = form();
         write(&mut form, "0123456789");
         assert_eq!((shown(&form, 16, 9).0[0].as_str(), shown(&form, 16, 9).1), ("› One     56789", Some((15, 0))));
+        form.set_text(0, "0日本語");
+        assert_eq!((shown(&form, 16, 9).0[0].as_str(), shown(&form, 16, 9).1), ("› One     本語", Some((14, 0))));
         press(&mut form, KeyCode::Home);
         assert_eq!(shown(&form, 16, 9).1, Some((10, 0)));
 
@@ -359,10 +378,10 @@ mod tests {
         form.go_to(2);
         press(&mut form, KeyCode::Right);
         press(&mut form, KeyCode::Right);
-        form.tell(Icon::Failed, "One two three four five\nsix");
+        form.tell(Icon::Failed, "One two \u{1b}[31mthree\u{1b}[0m four five\nsix");
         assert_eq!(shown(&form, 23, 4).0, ["› Levels  ○ mid  ○ high", "✗ One two three four", "  five", "  six"]);
-        assert_eq!(shown(&form, 23, 2).0, ["› Levels  ○ mid  ○ high", "✗ One two three four"]);
-        assert_eq!(shown(&form, 23, 1).0, ["✗ One two three four"]);
+        assert_eq!(shown(&form, 23, 2).0, ["› Levels  ○ mid  ○ high", "✗ One two three four…"]);
+        assert_eq!(shown(&form, 23, 1).0, ["✗ One two three four…"]);
         form.go_to(0);
         assert_eq!((shown(&form, 23, 1).0.len(), shown(&form, 23, 1).1), (1, Some((10, 0))));
         assert_eq!(shown(&form, 23, 0), (Vec::new(), None));

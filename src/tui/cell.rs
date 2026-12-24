@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::agent::subagent::Status;
 use crate::diff::{DiffLine, counts};
 use crate::llm::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
-use crate::text::{count_tokens, display_path, format_seconds, head_str, plain, plural, single_line, tokens};
+use crate::text::{clip, count_tokens, display_path, format_seconds, plain, plural, single_line, tokens};
 use crate::tools::{MAX_LINES, given};
 use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};
@@ -196,13 +196,13 @@ impl Tool {
         for (index, (line, style)) in lines.iter().enumerate().take(if expanded { usize::MAX } else { COMMAND_ROWS }) {
             let line = Span::styled(plain(line), *style);
             let (line, first) = match index {
-                0 => (Line::from(vec![Span::styled(self.name.clone(), bold()), Span::raw(" "), line]), gutter.as_slice()),
+                0 => (Line::from(vec![Span::styled(single_line(&self.name), bold()), Span::raw(" "), line]), gutter.as_slice()),
                 _ => (Line::from(line), &[Span::raw("  ")][..]),
             };
             rows.extend(wrap(&line, width, first, &[Span::raw("  ")]));
         }
         if rows.is_empty() {
-            rows.push(Row::new(Line::from(vec![gutter[0].clone(), Span::raw(" "), Span::styled(self.name.clone(), bold())])));
+            rows.push(Row::new(Line::from(vec![gutter[0].clone(), Span::raw(" "), Span::styled(single_line(&self.name), bold())])));
         }
         let shown = if expanded { rows.len() } else { rows.len().min(COMMAND_ROWS) };
         if shown < rows.len() || (!expanded && lines.len() > COMMAND_ROWS) {
@@ -344,7 +344,7 @@ pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> Strin
                 false => format!("{name}={}", single_line(&value(field))),
             });
             let text = pairs.collect::<Vec<_>>().join(if expanded { "" } else { " " });
-            if expanded || text.len() <= 200 { text } else { format!("{}…", head_str(&text, 200)) }
+            if expanded { text } else { clip(&text, 200) }
         }
     }
 }
@@ -446,6 +446,10 @@ fn tail_rows(text: &str, width: usize, limit: usize, style: Style) -> Vec<Row> {
     }
     let cut = rows.len() > limit;
     rows.truncate(limit);
+    // Also when the start of its line is cut off, so that copied text does not go on from the title.
+    if let Some(first) = rows.last_mut() {
+        first.join = Join::Newline;
+    }
     if cut || left > 0 {
         let what = if left > 0 { plural(left, "earlier line", "earlier lines") } else { "start of the line".into() };
         rows.push(more("", &what));

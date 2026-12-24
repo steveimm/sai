@@ -18,8 +18,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{INTERRUPTED, Output, given, parse, tool};
 use crate::http::{self, describe, header};
-use crate::mcp::Connection;
-use crate::text::{clean, head_str, single_line};
+use crate::mcp::{Connection, call_tool};
+use crate::text::{clean, clip, head_str, single_line};
 
 const EXA_URL: &str = "https://mcp.exa.ai/mcp?tools=web_search_advanced_exa";
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -131,16 +131,15 @@ impl Web {
             params["endPublishedDate"] = json!(format!("{}T23:59:59.999Z", date("published_before", day)?));
         }
 
-        let connection = cancel.run_until_cancelled(self.exa()).await.context(INTERRUPTED)?.map_err(rate_limit)?;
         let request = json!({ "name": "web_search_advanced_exa", "arguments": params });
-        let response = connection.request("tools/call", request, SEARCH_TIMEOUT, cancel).await.map_err(rate_limit)?;
+        let response = call_tool(|| self.exa(), request, SEARCH_TIMEOUT, cancel).await.map_err(rate_limit)?;
         if response["_meta"]["ai.exa/rateLimited"] == true {
             return Err(rate_limit(anyhow!("HTTP 429")));
         }
         let blocks = response["content"].as_array().into_iter().flatten();
         let text = blocks.filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n");
         if response["isError"] == true {
-            bail!("The search failed: {}", head_str(&text, 500));
+            bail!("The search failed: {}", clip(&text, 500));
         }
         let data: Value = serde_json::from_str(&text).context("The search service sent an unreadable response")?;
         let results = data["results"].as_array().context("The search service sent no result list.")?;
@@ -149,7 +148,7 @@ impl Web {
 
     async fn exa(&self) -> Result<Arc<Connection>> {
         let mut slot = self.exa.lock().await;
-        if let Some(connection) = &*slot {
+        if let Some(connection) = slot.as_ref().filter(|connection| connection.is_open()) {
             return Ok(connection.clone());
         }
         let headers: BTreeMap<String, String> = exa_key().map(|key| ("x-api-key".to_string(), key)).into_iter().collect();
@@ -238,7 +237,7 @@ fn format_results(results: &[Value], count: usize) -> String {
         let title = single_line(item["title"].as_str().unwrap_or(url));
         let date = item["publishedDate"].as_str().map(|date| format!("\nPublished: {}", head_str(date, 10))).unwrap_or_default();
         let number = rows.len() + 1;
-        rows.push(format!("{number}. {}\n{url}{date}\n{}", head_str(&title, 300), head_str(clean(snippet).trim(), 2400)));
+        rows.push(format!("{number}. {}\n{url}{date}\n{}", clip(&title, 300), clip(clean(snippet).trim(), 2400)));
         if rows.len() == count {
             break;
         }
