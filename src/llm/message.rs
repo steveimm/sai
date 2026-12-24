@@ -375,10 +375,6 @@ impl Message {
         })
     }
 
-    fn has_image(&self) -> bool {
-        matches!(self, Self::User { content } | Self::Tool(ToolResult { content, .. }) if has_image(content))
-    }
-
     /// Puts a note in the place of the images.
     fn leave_out_images(&mut self) {
         if let Self::User { content } | Self::Tool(ToolResult { content, .. }) = self {
@@ -407,6 +403,10 @@ impl Message {
             other => tokens(other.user_text().unwrap_or_default().len()),
         };
         size + 4
+    }
+
+    pub fn has_image(&self) -> bool {
+        matches!(self, Self::User { content } | Self::Tool(ToolResult { content, .. }) if has_image(content))
     }
 
     /// Whether the history can be cut in front of this message without separating a call from its result.

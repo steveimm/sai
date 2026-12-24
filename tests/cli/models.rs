@@ -171,30 +171,28 @@ fn a_failed_request_keeps_the_text_of_an_earlier_attempt() {
     };
     assert!(!sandbox.sai(&["-p", "Hello"]).status.success());
     assert_eq!(answers(), ["Half of", ""]);
-    assert!(!sandbox.sai(&["-c", "-p", "Hello"]).status.success());
-    assert_eq!(answers(), ["Half of", "", "Half of", ""]);
+    // The conversation is compacted when it does not fit, and then the answer comes.
+    assert_eq!(sandbox.answer(&["-c", "-p", "Hello"]), "Done.");
+    assert_eq!(answers(), ["Half of", "", "Half of", "Done."]);
 
     // The model does not get it again.
-    sandbox.answer(&["-c", "-p", "Hello"]);
-    assert_eq!(messages(&sandbox.requests()[4]).len(), 2);
+    let requests = sandbox.requests();
+    assert!(requests.len() == 6 && requests.iter().all(|request| !request.to_string().contains("Half of")));
 }
 
 #[test]
-fn an_image_can_be_refused_with_any_error() {
+fn an_image_can_be_refused_with_other_errors() {
     let sandbox = Sandbox::new("refused-image-status", |number, request| match number {
-        0 | 3 | 6 => calls(&[("read", json!({ "path": "cut.png" }))]),
+        0 | 3 => calls(&[("read", json!({ "path": "cut.png" }))]),
         _ if !request.to_string().contains("image_url") => text("Done."),
         1 => Reply::Error(413, "Request Entity Too Large"),
-        4 => Reply::Error(404, "No endpoints found that support image input"),
-        _ => Reply::Error(500, "Failed to create new sequence"),
+        _ => Reply::Error(404, "No endpoints found that support image input"),
     });
     sandbox.configure("images = true");
     std::fs::write(sandbox.path("work/cut.png"), b"\x89PNG\r\n").unwrap();
-    for args in [&["-p", "Look"][..], &["-c", "-p", "Look"], &["-c", "-p", "Look"]] {
-        assert_eq!(sandbox.answer(args), "Done.");
-    }
-    // A 500 is often temporary, so it is tried again first.
-    assert_eq!(sandbox.requests().len(), 14);
+    assert_eq!(sandbox.answer(&["-p", "Look"]), "Done.");
+    assert_eq!(sandbox.answer(&["-c", "-p", "Look"]), "Done.");
+    assert_eq!(sandbox.requests().len(), 6);
 }
 
 #[test]

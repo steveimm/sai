@@ -10,6 +10,9 @@ use super::{Change, regular_file, tool};
 use crate::diff::{DiffLine, cut_unchanged, diff};
 use crate::text::resolve;
 
+/// The search needs up to 19 times the size of the file in memory.
+const MAX_FILE_BYTES: u64 = 20_000_000;
+
 #[derive(Deserialize)]
 struct Args {
     path: String,
@@ -63,7 +66,9 @@ fn repair(mut args: Value) -> Value {
 pub fn plan(args: Value, cwd: &Path) -> Result<Change> {
     let args: Args = super::parse("edit", repair(args))?;
     let path = resolve(&args.path, cwd);
-    regular_file(&path, &args.path)?;
+    if regular_file(&path, &args.path)?.len() > MAX_FILE_BYTES {
+        bail!("{} is larger than 20 MB. Change it with a command, such as sed.", args.path);
+    }
     let original = fs::read_to_string(&path).with_context(|| format!("Cannot read {}", args.path))?;
     let (content, diff) = apply(&original, &args.edits, &args.path)?;
     Ok(Change::new(args.path, path, Some(original.into()), content, diff))

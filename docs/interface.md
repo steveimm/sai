@@ -10,7 +10,7 @@ All keys and commands, the input box, the message queue and the status line.
 | **ctrl+j**, **alt+enter**, **shift+enter** | Add a line. A `\` before **enter** does the same. |
 | **↑**, **↓** | Go through what you typed before in this folder, starting from an empty input. |
 | **ctrl+p**, **ctrl+n** | Same as **↑** and **↓** in the input and in lists. |
-| **ctrl+a**, **ctrl+e** | Go to the start or end of the line. **ctrl+←** and **ctrl+→** go by word. |
+| **ctrl+a**, **ctrl+e** | Go to the start or end of the line. **ctrl+←** and **ctrl+→** go by word, on macOS **option+←** and **option+→**. |
 | **ctrl+w**, **ctrl+u**, **ctrl+k** | Delete a word or to the start or end of the line. **ctrl+y** inserts it again. |
 | **ctrl+_** | Undo. |
 | **esc** | Close a list, leave shell mode or interrupt the agent. Queued messages return to the input. |
@@ -38,6 +38,8 @@ Use **ctrl+j** there.
 On macOS, **alt** is **option**.
 It works as a key only when the terminal sends it as Meta, such as with "Use Option as Meta key" in Terminal.
 
+There are no themes and no options for keys.
+
 ## Commands
 
 | Command | Action |
@@ -54,7 +56,7 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 | `/recap` | Show a short summary of the session. |
 | `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
 | `/btw [question]` | Ask a side question in the panel on the right, also while the agent works. |
-| `/pin` | Keep a message in view in the same panel. **x** in the same list removes it. |
+| `/pin` | Choose a message from a list to keep it in view in the panel on the right. **x** in the list removes it. |
 | `/reload` | Read `config.toml`, `AGENTS.md`, skills and `mcp.json` again, see [configuration.md](configuration.md). |
 | `/mcp` | Read the `mcp.json` files again and show the MCP servers with their state, see [mcp.md](mcp.md). |
 | `/skills` | Show the skills and why one was not loaded. |
@@ -66,13 +68,18 @@ It works as a key only when the terminal sends it as Meta, such as with "Use Opt
 
 ## Input
 
-- `@` completes the path of a file or a folder. **tab** opens a folder. Files that `.gitignore` ignores are not listed, but you can type their path.
+- `@` completes the path of a file or a folder.
+  **tab** opens a folder.
+  Files that `.gitignore` ignores are not listed, but you can type their path.
 - **tab** after `/cd ` completes folders.
-- `!` at the start turns on shell mode, in which you run a command yourself, such as `!git status`. The model sees the command and its output with your next message, or after its current tool calls when it is working.
+- `!` at the start turns on shell mode, in which you run a command yourself, such as `!git status`.
+  The model sees the command and its output with your next message, or after its current tool calls when it is working.
   **esc**, or **backspace** at the start of the command, leaves shell mode and keeps the command as text.
 - Put a space first to send a message that starts with `/` or `!`.
-- A long paste is shown as a label such as `[Pasted 120 lines]` and sent in full. Paste the same text again right after the label to see the text itself.
-- To attach an image, paste it with **ctrl+v**, or paste its path or drop the file into the terminal. The model needs `images = true`, see [models.md](models.md).
+- A long paste is shown as a label such as `[Pasted 120 lines]` and sent in full.
+  Paste the same text again right after the label to see the text itself.
+- To attach an image, paste it with **ctrl+v**, or paste its path or drop the file into the terminal.
+  The model needs `images = true`, see [models.md](models.md).
 
 ## Messages while the agent works
 
@@ -90,8 +97,10 @@ Their results wait for your next message.
   The cost needs the prices of the model, see [models.md](models.md).
   With a model of Claude Code, it also shows how much of the plan is used up: of the session of 5 hours, of the week, and of a model with a limit of its own.
 - `●` marks a tool call that runs, and `○` one that waits.
-- Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command". A click on it shows the calls.
-- A click on the first or last row of a call or thought shows its details, and a click anywhere in them closes them. **ctrl+o** shows or hides the details of all.
+- Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command".
+  A click on it shows the calls.
+- A click on the first or last row of a call or thought shows its details, and a click anywhere in them closes them.
+  **ctrl+o** shows or hides the details of all.
 
 ## The panel on the right
 
@@ -101,8 +110,10 @@ Drag the line on its left to change the width.
 
 `/btw why this file?` asks a question about the conversation, and `/btw` alone opens the panel or goes back to it.
 The model answers from the conversation so far, without tools, and the main conversation stays as it is.
+Commands such as `/model` work there too, but `!` and `/skill:<name>` are sent as text.
 
-These keys work while the cursor is in the panel. A click on an input moves the cursor there.
+These keys work while the cursor is in the panel.
+A click on an input moves the cursor there.
 
 | Key | Action |
 | --- | --- |
@@ -121,7 +132,8 @@ A double click selects a word and a triple click a line.
 Hold **shift** while you drag to select with the terminal itself, or **option** in iTerm2 and **fn** in macOS Terminal.
 
 Copying uses `wl-copy`, `xclip` or `xsel` on Linux.
-Over SSH, or without one of them, it depends on the terminal. GNOME Terminal does not support it.
+Over SSH, or without one of them, it depends on the terminal.
+GNOME Terminal and macOS Terminal do not support it.
 Pasting with **ctrl+v** needs `wl-paste` or `xclip` on Linux.
 On macOS, images need `pngpaste`.
 Over SSH, **ctrl+v** cannot read the clipboard of your computer, so paste text with the key of the terminal, such as **ctrl+shift+v**.
@@ -131,5 +143,3 @@ Over SSH, **ctrl+v** cannot read the clipboard of your computer, so paste text w
 sai notifies you through the terminal when it needs an answer or is done and you are elsewhere.
 In tmux, `set -g focus-events on` lets sai know whether you are looking.
 Detach and attach again after you set it.
-
-There are no themes and no options for keys.

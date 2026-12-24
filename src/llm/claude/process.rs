@@ -6,10 +6,11 @@ use std::mem::ManuallyDrop;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use regex::{Captures, Regex};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -130,7 +131,7 @@ impl Process {
         tokio::spawn(async move {
             while let Ok(Some(line)) = lines.next_line().await {
                 // Everything else is not for programs.
-                let Ok(event) = serde_json::from_str(&line) else { continue };
+                let Some(event) = parse(&line) else { continue };
                 if sender.send(event).is_err() {
                     break;
                 }
@@ -316,6 +317,16 @@ impl Process {
     }
 }
 
+/// Reads a line of its output. JavaScript also writes half of a surrogate pair as an escape, which `serde_json` refuses.
+fn parse(line: &str) -> Option<Value> {
+    // An escaped backslash, a whole pair, or a half.
+    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\\\\|\\u[dD][89abAB][[:xdigit:]]{2}\\u[dD][c-fC-F][[:xdigit:]]{2}|(?<half>\\u[dD][89a-fA-F][[:xdigit:]]{2})").unwrap()
+    });
+    let repaired = |escape: &Captures| if escape.name("half").is_some() { r"\ufffd".into() } else { escape[0].to_string() };
+    serde_json::from_str(line).or_else(|_| serde_json::from_str(&ESCAPE.replace_all(line, repaired))).ok()
+}
+
 fn usage_request() -> Value {
     json!({ "subtype": "get_usage", "skip_behaviors": true })
 }
@@ -432,5 +443,17 @@ impl SystemFile {
 impl Drop for SystemFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_with_half_of_an_emoji_is_read() {
+        let line = r#"["\ud83d hi", "\ud83d\ude00", "\\ud83d", "\ude00\ud83d\ude00", "\n"]"#;
+        assert_eq!(parse(line), Some(json!(["\u{fffd} hi", "😀", "\\ud83d", "\u{fffd}😀", "\n"])));
+        assert_eq!(parse("Not for programs"), None);
     }
 }

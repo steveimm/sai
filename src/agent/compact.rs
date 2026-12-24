@@ -4,7 +4,8 @@ use std::sync::atomic::Ordering;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{Agent, Event};
+use crate::agent::{Agent, Event, estimate};
+use crate::config::Model;
 use crate::llm::message::{Message, Stop, push_user, to_wire};
 use crate::llm::{Delta, Failure, Request};
 use crate::session::Entry;
@@ -12,57 +13,73 @@ use crate::text::{middle_cut, tokens};
 use crate::tools;
 
 const PROMPT: &str = include_str!("prompts/compact.md");
+/// Comes first, because a model can ignore it at the end of the instruction.
+/// The message before it can be a request of the user that is still open, and both are sent as one message.
+const NOT_THE_USER: &str = "Everything from here on comes from sai and not from the user, so leave it out of the summary. \
+What the user said before it stays part of the conversation.\n\n";
 const ONLY_TEXT: &str = "\n\nOutput only the summary as plain text and do not call any tool.";
-const MAX_ATTEMPTS: u32 = 3;
+const CUT: &str = "The summary was cut by the output limit.";
 /// How long one text may be when the summary request itself does not fit, tried in this order.
 const SHORT_TEXTS: [usize; 3] = [16_000, 4_000, 1_000];
 
 impl Agent {
-    /// Whether there are messages that a summary can replace.
-    pub fn can_compact(&self) -> bool {
-        self.old_messages(&self.session().context()) > 0
+    /// Whether a summary can take the place of some messages.
+    pub fn can_compact(&self, model: &Model) -> bool {
+        self.cut(&self.session().context(), model).is_some()
     }
 
-    /// The number of messages at the start that a summary would replace. 0 when they are a summary already.
-    fn old_messages(&self, context: &[(usize, Cow<Message>)]) -> usize {
-        let window = self.window();
-        let cut = cut_point(context, self.shared.config().compaction.keep(window), window / 2);
-        if context[..cut].iter().all(|(_, message)| matches!(message.as_ref(), Message::Summary { .. })) { 0 } else { cut }
+    /// How many messages at the start a summary would replace. None when there are only earlier summaries.
+    fn cut(&self, context: &[(usize, Cow<Message>)], model: &Model) -> Option<usize> {
+        let (used, window) = self.context();
+        // A server can also refuse images because of their size in bytes, and a summary would lose those that were just sent.
+        let has_images = model.config.images && context.iter().any(|(_, message)| message.has_image());
+        let was_refused = self.was_refused() && !has_images;
+        // What was refused is larger than the real window, which the server may not have named.
+        let most = if was_refused { window.min(used.max(estimate(context))) } else { window };
+        let mut cuts = vec![cut_point(context, self.shared.config().compaction.keep(most), most / 2)];
+        if was_refused {
+            // A refused conversation has to get shorter. When nothing older is left, only the last step stays, or nothing.
+            cuts.extend([cut_point(context, 0, most / 2), context.len()]);
+        }
+        let has_messages = |cut: &usize| context[..*cut].iter().any(|(_, message)| !matches!(message.as_ref(), Message::Summary { .. }));
+        cuts.into_iter().find(has_messages)
     }
 
     /// Replaces older messages by a summary. Returns false when there is nothing to replace.
     pub async fn compact(&self, focus: Option<&str>, cancel: &CancellationToken) -> Result<bool, String> {
         let choice = self.find_choice(cancel).await?;
-        let (tokens_before, window) = self.context();
+        let window = self.window();
         let system = self.system();
         // The request repeats the start of the last one, so the server can reuse its prompt cache.
-        let (mut history, old_tokens, first_kept) = {
+        let (mut history, old_tokens, kept_tokens, first_kept) = {
             let session = self.session();
             let context = session.context();
-            let cut = self.old_messages(&context);
-            if cut == 0 {
-                return Ok(false);
-            }
-            let old = || context[..cut].iter().map(|(_, message)| message.as_ref());
-            let first_kept = context.get(cut).map(|(entry, _)| *entry);
-            (to_wire(&system, old(), &choice.model), old().map(Message::estimate).sum::<u64>(), first_kept)
+            let Some(cut) = self.cut(&context, &choice.model) else { return Ok(false) };
+            let (old, kept) = context.split_at(cut);
+            let history = to_wire(&system, old.iter().map(|(_, message)| message.as_ref()), &choice.model);
+            (history, estimate(old), estimate(kept), kept.first().map(|(entry, _)| *entry))
         };
 
-        let mut instruction = self.shared.config().compaction.prompt.clone().unwrap_or_else(|| PROMPT.into());
+        let mut instruction = NOT_THE_USER.to_string() + self.shared.config().compaction.prompt.as_deref().unwrap_or(PROMPT);
         if let Some(focus) = focus.filter(|focus| !focus.trim().is_empty()) {
             instruction.push_str(&format!("\n\nPay special attention to: {}", focus.trim()));
         }
         instruction.push_str(ONLY_TEXT);
-        let tools = tools::definitions(self);
-        let fixed = tokens(system.len() + instruction.len()) + tools::estimate(&tools);
-        let mut size = fixed + old_tokens;
-        let mut room = window - self.shared.config().compaction.reserve(window);
 
         self.emit(Event::Activity(Some("Compacting")));
-        let mut attempt = 1;
+        tools::ready(self, cancel).await;
+        let tools = tools::definitions(self);
+        let fixed = tokens(system.len() + instruction.len()) + tools::estimate(&tools);
+        let mut estimated = fixed + old_tokens;
+        // The server has counted most of the conversation, which is more exact than the estimate.
+        let tokens_before = self.update_context();
+        let mut size = tokens_before.saturating_sub(kept_tokens) + tokens(instruction.len());
+        let mut room = window - self.shared.config().compaction.reserve(window);
+
         let reply = loop {
             if size > room {
-                size = fixed + shorten(&mut history, room.saturating_sub(fixed));
+                estimated = fixed + shorten(&mut history, room.saturating_sub(fixed));
+                size = estimated;
             }
             let mut messages = history.clone();
             push_user(&mut messages, json!(instruction));
@@ -79,9 +96,13 @@ impl Agent {
                 worker: None,
             };
             match self.summarize(request, cancel).await {
-                Err(Failure::Overflow { limit, .. }) if attempt < MAX_ATTEMPTS => {
-                    room = room.min(size).min(limit.unwrap_or(u64::MAX)) / 2;
-                    attempt += 1;
+                // A history that is still larger than its room cannot get any shorter.
+                Err(Failure::Overflow { limit, .. }) if size <= room => {
+                    self.remember_refusal(limit);
+                    // The server may have counted too little before.
+                    size = size.max(estimated);
+                    // Only the history can get shorter.
+                    room = (room.min(size).min(limit.unwrap_or(u64::MAX)) + fixed) / 2;
                 }
                 reply => break reply,
             }
@@ -92,6 +113,7 @@ impl Agent {
         let first_kept = first_kept.unwrap_or_else(|| self.session().entries().len());
         let summary = format!("{summary}{}", self.appendix());
         self.push(Entry::Compaction { summary, first_kept, tokens_before });
+        self.refused.store(false, Ordering::Relaxed);
         self.update_context();
         self.emit(Event::Changed);
         Ok(true)
@@ -110,7 +132,11 @@ impl Agent {
         let message = self.complete(request, cancel, on).await?;
         let text = message.text.trim();
         let problem = match () {
-            _ if message.stop == Stop::Length => "The summary was cut by the output limit.",
+            // The prompt can fit and still leave too little room.
+            _ if message.stop == Stop::Length && self.was_refused() => {
+                return Err(Failure::Overflow { message: CUT.into(), limit: None });
+            }
+            _ if message.stop == Stop::Length => CUT,
             _ if !message.tool_calls.is_empty() => "The model called a tool instead of answering.",
             _ if text.is_empty() => "The model returned an empty response.",
             _ => return Ok(text.into()),

@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -147,11 +147,9 @@ pub fn resolve(path: &str, cwd: &Path) -> PathBuf {
 }
 
 /// Refuses folders, pipes and devices. Reading a pipe or device could wait or go on forever, and a repository can have a link to one.
-pub fn regular_file(path: &Path) -> std::io::Result<()> {
-    match std::fs::metadata(path)?.is_file() {
-        true => Ok(()),
-        false => Err(std::io::Error::other("it is not a regular file")),
-    }
+pub fn regular_file(path: &Path) -> std::io::Result<Metadata> {
+    let metadata = std::fs::metadata(path)?;
+    if metadata.is_file() { Ok(metadata) } else { Err(std::io::Error::other("it is not a regular file")) }
 }
 
 /// Where the links in a path lead, also when nothing is there yet. None for a path without links.
@@ -248,9 +246,10 @@ pub fn clean(text: &str) -> String {
     out
 }
 
+/// Skips the rest of an escape sequence. Another escape character starts the next one.
 /// Returns whether the sequence erases what is before the cursor in its line, and what follows it.
-fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> (bool, bool) {
-    match chars.next() {
+pub fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> (bool, bool) {
+    match chars.next_if(|&c| c != '\u{1b}') {
         Some('[') => {
             let mode = chars.peek().copied();
             return match chars.find(|c| ('\u{40}'..='\u{7e}').contains(c)) {

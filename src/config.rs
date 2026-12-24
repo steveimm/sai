@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::http::has_scheme;
 use crate::llm::message::Usage;
-use crate::text::{env_var, expand_env, home, resolve};
+use crate::text::{display_path, env_var, expand_env, home, resolve};
 
 pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -326,6 +326,8 @@ impl Config {
     fn validate(&self) -> Result<()> {
         let known = |level: &str| LEVELS.contains(&level);
         for (name, provider) in &self.providers {
+            // Claude Code ignores a level that it does not have.
+            let levels: Vec<&str> = LEVELS.into_iter().filter(|level| provider.kind != Kind::ClaudeCode || *level != "minimal").collect();
             if provider.kind == Kind::ClaudeCode {
                 let has_access = provider.api_key.is_some() || provider.api_key_env.is_some() || !provider.headers.is_empty();
                 if has_access || !provider.base_url.is_empty() {
@@ -336,13 +338,17 @@ impl Config {
             } else if let Err(error) = Url::parse(&provider.base_url) {
                 bail!("The base_url of {name} is not an address: {error}.");
             }
+            let mut described = HashSet::new();
             for model in &provider.models {
+                if !described.insert(&model.id) {
+                    bail!("The model {name}/{} is described twice. Remove one, or put it under another provider.", model.id);
+                }
                 let bad = match &model.effort {
-                    Effort::Names(names) => names.iter().find(|level| !known(level)),
-                    Effort::Values(values) => values.keys().find(|level| !known(level)),
+                    Effort::Names(names) => names.iter().find(|level| !levels.contains(&level.as_str())),
+                    Effort::Values(values) => values.keys().find(|level| !levels.contains(&level.as_str())),
                 };
                 if let Some(level) = bad {
-                    bail!("Unknown effort level `{level}` for {name}/{}. Use one of {}.", model.id, LEVELS.join(", "));
+                    bail!("Unknown effort level `{level}` for {name}/{}. Use one of {}.", model.id, levels.join(", "));
                 }
                 let Price { input, output, cached_input, cache_write } = model.price;
                 if [input, output, cached_input, cache_write].iter().any(|price| !price.is_finite() || *price < 0.0) {
@@ -457,7 +463,7 @@ impl State {
 
     /// Saves one change on top of what other running sai processes saved. Their choices do not apply to this process.
     pub fn update(change: impl FnOnce(&mut Self)) -> Result<()> {
-        create_private_dir(&sai_dir())?;
+        create_private_dir(&sai_dir()).with_context(|| format!("Cannot create {}", display_path(&sai_dir())))?;
         Self::update_file(&Self::path(), change)
     }
 
@@ -465,7 +471,8 @@ impl State {
     fn update_file(path: &Path, change: impl FnOnce(&mut Self)) -> Result<()> {
         let mut state = serde_json::from_slice(&Self::read(path)?).unwrap_or_else(|_| Self::cautious());
         change(&mut state);
-        Ok(replace_file(path, serde_json::to_string_pretty(&state)?)?)
+        let text = serde_json::to_string_pretty(&state)?;
+        replace_file(path, text).with_context(|| format!("Cannot write {}", display_path(path)))
     }
 }
 
@@ -489,6 +496,26 @@ mod tests {
         };
         assert_eq!(error("localhost:8000/v1"), "The base_url of local must start with http:// or https://.");
         assert_eq!(error("http://localhost:80800/v1"), "The base_url of local is not an address: invalid port number.");
+    }
+
+    #[test]
+    fn claude_code_has_no_minimal_effort() {
+        let error = |provider: &str| {
+            let text = format!("[providers.a]\n{provider}\nmodels = [{{ id = \"m\", effort = [\"minimal\", \"low\"] }}]");
+            Config::parse(&text).err().map(|error| error.root_cause().to_string())
+        };
+        assert_eq!(error("base_url = \"http://a\""), None);
+        let expected = "Unknown effort level `minimal` for a/m. Use one of off, low, medium, high, xhigh, max.";
+        assert_eq!(error("type = \"claude-code\"").as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn a_provider_describes_each_model_once() {
+        let provider = |name: &str, models: &str| format!("[providers.{name}]\nbase_url = \"http://a\"\nmodels = [{models}]\n");
+        let (fast, creative) = ("{ id = \"m\", name = \"Fast\" }", "{ id = \"m\", name = \"Creative\" }");
+        let twice = Config::parse(&provider("a", &format!("{fast}, {creative}"))).unwrap_err().root_cause().to_string();
+        assert_eq!(twice, "The model a/m is described twice. Remove one, or put it under another provider.");
+        assert!(Config::parse(&(provider("a", fast) + &provider("b", creative))).is_ok());
     }
 
     #[test]

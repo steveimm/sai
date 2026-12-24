@@ -86,6 +86,12 @@ impl Group {
             unsafe { libc::killpg(group, signal) };
         }
     }
+
+    /// Kills what is left after the first process was collected. Then the system can give its ID to another program.
+    pub fn end(&mut self) {
+        self.signal(libc::SIGKILL);
+        self.id = None;
+    }
 }
 
 impl Drop for Group {
@@ -141,7 +147,10 @@ pub async fn run(
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
         .stderr(writer);
-    let (mut child, mut group) = Group::spawn(&mut shell)?;
+    let (mut child, mut group) = Group::spawn(&mut shell).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound if cwd.is_dir() => io::Error::new(error.kind(), "bash is not installed or not in PATH."),
+        _ => error,
+    })?;
     // The pipe must close when the command ends, so sai keeps no writing end.
     drop(shell);
     let mut reader = pipe::Receiver::from_owned_fd(OwnedFd::from(reader))?;

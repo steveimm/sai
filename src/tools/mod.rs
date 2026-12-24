@@ -8,7 +8,7 @@ mod tool_search;
 pub mod web;
 mod write;
 
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
 use std::os::fd::IntoRawFd;
 use std::path::{Path, PathBuf};
@@ -123,11 +123,6 @@ pub fn exists(agent: &Agent, name: &str) -> bool {
 /// Whether a call can run at the same time as its neighbours. All others run alone and in order.
 pub fn can_overlap(agent: &Agent, name: &str) -> bool {
     matches!(name, "read" | "grep" | "find" | "bash" | "web_search" | "web_fetch") || agent.shared.mcp.is_read_only(name)
-}
-
-/// Whether the calls of a tool can leave something that runs in the background.
-pub fn starts_tasks(name: &str) -> bool {
-    matches!(name, "subagent" | "bg_process" | "bg_watch")
 }
 
 /// Whether manual and auto mode check a call. Each call of a subagent is checked on its own.
@@ -247,7 +242,8 @@ pub async fn run(name: &str, args: Value, context: &Context) -> Result<Output> {
         "bg_process" => background::process(args, context).await,
         "bg_watch" => background::watch(args, context),
         _ => {
-            let mut output = shared.mcp.call(name, args, &context.cancel).await?;
+            let result = shared.mcp.call(name, args, &context.cancel).await;
+            let mut output = result.unwrap_or_else(|error| Output::error(format!("{error:#}")));
             let folder = context.agent.session().folder();
             for part in &mut output.content {
                 if let Part::Text { text } = part {
@@ -293,12 +289,8 @@ pub fn tool(name: &str, description: &str, properties: Value, required: &[&str])
     })
 }
 
-pub fn parse<T: DeserializeOwned>(name: &str, mut args: Value) -> Result<T> {
+pub fn parse<T: DeserializeOwned>(name: &str, args: Value) -> Result<T> {
     let received = args.to_string();
-    // Many models send null for what they leave out.
-    if let Some(args) = args.as_object_mut() {
-        args.retain(|_, value| !value.is_null());
-    }
     match serde_json::from_value(args) {
         Ok(parsed) => Ok(parsed),
         Err(error) => bail!("Invalid arguments for {name}: {error}. Received: {}", clip(&received, 500)),
@@ -307,7 +299,7 @@ pub fn parse<T: DeserializeOwned>(name: &str, mut args: Value) -> Result<T> {
 
 /// Corrects values that do not have the type of the definition, as far as it is certain what the model wrote.
 /// Models write numbers and lists as text, and some servers turn text such as 404 into a number.
-pub fn fit(value: &mut Value, schema: &Value) {
+fn fit(value: &mut Value, schema: &Value) {
     let fitted = match (schema["type"].as_str().unwrap_or_default(), &*value) {
         // The text of a fraction is lost: 3.10 has become 3.1.
         ("string", Value::Number(number)) if !number.is_f64() => Some(number.to_string().into()),
@@ -319,7 +311,7 @@ pub fn fit(value: &mut Value, schema: &Value) {
             Some(Value::Null)
         }
         ("integer", Value::Number(number)) => whole(number),
-        ("integer", Value::String(text)) if text.trim().is_empty() => Some(Value::Null),
+        ("integer" | "number" | "boolean", Value::String(text)) if text.trim().is_empty() => Some(Value::Null),
         ("integer", Value::String(text)) => serde_json::from_str(text.trim()).ok().and_then(|number| whole(&number)),
         ("array", Value::String(text)) => serde_json::from_str(text).ok().filter(Value::is_array),
         ("object", Value::String(text)) => serde_json::from_str(text).ok().filter(Value::is_object),
@@ -331,10 +323,20 @@ pub fn fit(value: &mut Value, schema: &Value) {
         *value = fitted;
     }
     match value {
-        Value::Object(fields) => fields.iter_mut().for_each(|(name, value)| fit(value, &schema["properties"][name.as_str()])),
+        Value::Object(fields) => fit_fields(fields, schema),
         Value::Array(items) => items.iter_mut().for_each(|item| fit(item, &schema["items"])),
         _ => {}
     }
+}
+
+/// Fits each field. Removes null where the definition does not allow it, because many models send it for what they leave out.
+pub fn fit_fields(fields: &mut Map<String, Value>, schema: &Value) {
+    fields.retain(|name, value| {
+        let schema = &schema["properties"][name.as_str()];
+        fit(value, schema);
+        let refuses_null = schema["type"].as_str().is_some_and(|kind| kind != "null") && schema["nullable"] != true;
+        !(value.is_null() && refuses_null)
+    });
 }
 
 /// A number without a fraction as an integer.
@@ -360,7 +362,7 @@ pub fn time_limit(seconds: Option<u64>) -> Option<Duration> {
 }
 
 /// Refuses what is not a regular file, with the name that the model gave.
-pub fn regular_file(path: &Path, name: &str) -> Result<()> {
+pub fn regular_file(path: &Path, name: &str) -> Result<Metadata> {
     text::regular_file(path).with_context(|| format!("Cannot read {name}"))
 }
 
@@ -405,8 +407,18 @@ mod tests {
         // Large numbers keep every digit.
         assert_eq!(fitted(read::definition(), json!({ "limit": "9007199254740993" }))["limit"], 9_007_199_254_740_993_i64);
         let watcher = json!({ "action": "list", "mode": "", "command": "", "interval_seconds": "" });
-        let expected = json!({ "action": "list", "mode": null, "command": "", "interval_seconds": null });
+        let expected = json!({ "action": "list", "command": "" });
         assert_eq!(fitted(background::watch_definition(), watcher), expected);
+
+        // Null can have a meaning for an MCP server that allows it.
+        let count = json!({ "type": "number" });
+        let properties = json!({
+            "count": count, "text": { "type": "string" }, "inner": { "type": "object", "properties": { "count": count } },
+            "either": { "type": ["string", "null"] }, "any": {}, "old": { "type": "string", "nullable": true },
+        });
+        let args = json!({ "count": "", "text": null, "inner": { "count": "" }, "either": null, "any": null, "old": null });
+        let expected = json!({ "inner": {}, "either": null, "any": null, "old": null });
+        assert_eq!(fitted(tool("", "", properties, &[]), args), expected);
 
         // What cannot be corrected stays, so that the error shows it.
         for (definition, args) in [

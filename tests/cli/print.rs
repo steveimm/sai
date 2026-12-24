@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::sandbox::{Reply, Sandbox, calls, end_when, last, messages, text};
+use crate::sandbox::{Reply, Sandbox, calls, end_when, last, messages, text, wait_until};
 
 #[test]
 fn print_mode_waits_only_for_lists_of_models_that_it_needs() {
@@ -29,11 +29,11 @@ fn print_mode_waits_only_for_lists_of_models_that_it_needs() {
         requests.lock().unwrap().is_empty()
     });
     let output = sandbox.sai(&["-p", "-m", "mock/m", "Hello"]);
-    assert!(!has_waited.join().unwrap());
-    assert_eq!(output.stdout, b"Done.\n");
     // Its problem is named all the same.
     let error = String::from_utf8(output.stderr).unwrap();
-    assert!(error.contains("Cannot list the models of other."), "{error}");
+    assert!(output.stdout == b"Done.\n" && error.contains("Cannot list the models of other."), "{error}");
+    // Only now it is certain that sai has asked the other server, which the thread waits for.
+    assert!(!has_waited.join().unwrap());
 }
 
 #[test]
@@ -125,10 +125,8 @@ fn a_signal_that_was_ignored_at_the_start_does_not_end_print_mode() {
             Ok(())
         })
     };
-    let child = command.stdout(Stdio::piped()).spawn().unwrap();
-    while sandbox.requests().is_empty() {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+    wait_until(&mut child, || !sandbox.requests().is_empty());
     assert!(Command::new("kill").args(["-HUP", &child.id().to_string()]).status().unwrap().success());
     assert_eq!(child.wait_with_output().unwrap().stdout, b"Hello.\n");
 }
@@ -158,4 +156,24 @@ fn an_empty_answer_is_not_replaced_by_an_earlier_one() {
 
     assert_eq!(sandbox.answer(&["-p", "Go"]), "Reported.");
     assert!(last(sandbox.requests().last().unwrap()).contains("status=\"incomplete\""));
+}
+
+/// macOS does not allow such names.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_folder_whose_path_is_not_text_is_refused_unless_the_session_has_another_one() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let sandbox = Sandbox::new("latin", |_, _| text("Hello."));
+    let folder = sandbox.path("work").join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    std::fs::create_dir(&folder).unwrap();
+    let output = sandbox.command(&["-p", "Hello"]).current_dir(&folder).output().unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("not valid UTF-8") && sandbox.requests().is_empty(), "{error}");
+
+    sandbox.answer(&["-p", "Hello"]);
+    let session = sandbox.session_file();
+    let (_, id) = session.parent().unwrap().to_str().unwrap().rsplit_once('_').unwrap();
+    let output = sandbox.command(&["-p", "Hello", "--resume", id]).current_dir(&folder).output().unwrap();
+    assert_eq!(output.stdout, b"Hello.\n", "{}", String::from_utf8_lossy(&output.stderr));
 }

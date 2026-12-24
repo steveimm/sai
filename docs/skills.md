@@ -8,7 +8,8 @@ sai puts these files into the system prompt.
 It reads `AGENTS.md`, or `CLAUDE.md` where there is none:
 
 1. `~/.sai/AGENTS.md`, your instructions for every project.
-2. The files of every folder from the root of the disk to the working directory. Later files take precedence.
+2. The files of every folder from the root of the disk to the working directory.
+   Later files take precedence.
 
 A shared folder with the sticky bit, such as `/tmp`, is skipped.
 Files in folders below the working directory are not loaded, but the model reads them before it changes files there.
@@ -56,14 +57,18 @@ A shared folder with the sticky bit, such as `/tmp`, is skipped.
 
 sai comes with the skill `coding`, which the model reads before it writes code.
 It is `~/.sai/skills/coding/SKILL.md`.
-Change it to use your own rules, or delete it. An update of sai leaves it like that.
+Change it to use your own rules, or delete it.
+An update of sai leaves it like that.
 A skill with the same name in any other folder is used instead of it, as long as you have not changed it.
 
 ## Use a skill
 
 - The model uses a skill by itself when its description matches the task.
-- `/skill:review src/main.rs` uses it directly. What follows the name is added after the text of the skill, and placeholders such as `$ARGUMENTS` are not replaced. This also works in `sai -p "/skill:review src/main.rs"`.
-- `/skills` lists all skills and says why one was not loaded.
+- `/skill:review src/main.rs` uses it directly.
+  What follows the name is added after the text of the skill, and placeholders such as `$ARGUMENTS` are not replaced.
+  This also works in `sai -p "/skill:review src/main.rs"`.
+- `/skills` lists the skills in use and says why one was not loaded.
+  A skill that one from another folder replaces is not listed.
 
 A skill that you add while sai runs works with `/skill:<name>` at once.
 The model learns of it after `/reload`.

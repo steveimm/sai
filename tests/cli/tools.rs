@@ -1,9 +1,10 @@
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::sandbox::{Reply, Sandbox, calls, last, messages, text};
+use crate::sandbox::{Reply, Sandbox, calls, last, messages, text, wait_until};
 
 #[test]
 fn text_that_a_server_turned_into_json_does_not_spoil_a_file() {
@@ -49,6 +50,21 @@ fn a_file_keeps_its_content_when_a_change_cannot_be_written() {
     let requests = sandbox.requests();
     assert!(last(&requests[1]).starts_with("Cannot write notes: "), "{}", last(&requests[1]));
     assert!(std::fs::read_to_string(sandbox.path("work/notes")).unwrap() == old);
+}
+
+#[test]
+fn results_do_not_claim_what_did_not_happen() {
+    let redraw = "for i in $(seq 20000); do printf 'progress %s\\r' $i; done; echo; echo done";
+    let sandbox = Sandbox::new("claims", move |number, _| match number {
+        0 => calls(&[("write", json!({ "path": "new/", "content": "x" })), ("bash", json!({ "command": redraw }))]),
+        _ => text("Done."),
+    });
+    sandbox.answer(&["-p", "Go"]);
+
+    let requests = sandbox.requests();
+    let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
+    assert!(results[0].starts_with("new/ is a folder.") && !sandbox.path("work/new").exists(), "{}", results[0]);
+    assert!(results[1].starts_with("progress 20000\ndone\n\n[Only the end of the output is shown. Full output: "), "{}", results[1]);
 }
 
 #[test]
@@ -139,7 +155,9 @@ fn background_children_end_with_their_command() {
 
     for name in ["same", "own", "late"] {
         let pid = std::fs::read_to_string(sandbox.path("work").join(name)).unwrap();
-        assert!(!Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success(), "{name}");
+        // In a container, an ended process can stay as a zombie.
+        let state = Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap().stdout;
+        assert!(state.is_empty() || state.starts_with(b"Z"), "{name}: {}", String::from_utf8_lossy(&state));
     }
     let requests = sandbox.requests();
     let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
@@ -151,9 +169,7 @@ fn background_children_end_with_their_command() {
 fn an_interrupted_call_is_stored_as_stopped() {
     let sandbox = Sandbox::new("interrupted", |_, _| calls(&[("bash", json!({ "command": "touch started; sleep 60" }))]));
     let mut child = sandbox.command(&["-p", "Wait"]).stderr(Stdio::null()).spawn().unwrap();
-    while !sandbox.path("work/started").exists() {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait_until(&mut child, || sandbox.path("work/started").exists());
     assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
     child.wait().unwrap();
     let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
@@ -238,13 +254,35 @@ fn subagents_answer_to_the_main_agent() {
 }
 
 #[test]
+fn a_subagent_that_is_stopped_before_its_turn_says_so() {
+    let start = ("subagent", json!({ "action": "start", "title": "Wait", "task": "Wait" }));
+    let sandbox = Sandbox::new("queued", move |_, request| match last(request) {
+        "Go" => calls(&vec![start.clone(); 5]),
+        "Wait" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),
+        content if content.starts_with("Started subagent") => {
+            let id = content.split_once(" with ID ").unwrap().1.split_once('.').unwrap().0;
+            calls(&[("subagent", json!({ "action": "stop", "id": id })), ("bash", json!({ "command": "echo stopped; touch go" }))])
+        }
+        _ => text("Done."),
+    });
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+
+    let requests = sandbox.requests();
+    let results: String = requests.iter().map(last).filter(|content| content.starts_with("Results of subagents")).collect();
+    assert_eq!(results.matches("status=\"completed\"").count(), 4, "{results}");
+    assert!(results.contains("status=\"stopped\">\nIt was stopped before it started.\n</subagent>"), "{results}");
+}
+
+#[test]
 fn a_failed_run_does_not_wait_for_subagents() {
     let sandbox = Sandbox::new("failed", |_, request| match last(request) {
         "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Wait", "task": "Wait" }))]),
         "Wait" => calls(&[("bash", json!({ "command": "sleep 300" }))]),
         _ => Reply::Error(400, "No such option"),
     });
+    let start = Instant::now();
     let output = sandbox.sai(&["-p", "Go"]);
+    assert!(start.elapsed() < Duration::from_secs(60));
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("No such option"));
 }

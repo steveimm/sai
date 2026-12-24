@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::prompt::as_typed;
 use crate::config::{create_private_dir, replace_file, sai_dir};
-use crate::llm::message::{Message, Usage, leave_out_new_images, text_of};
+use crate::llm::message::{Message, SubagentResult, Usage, leave_out_new_images, text_of};
+use crate::process::background::Update;
 use crate::text::{clip, new_id, single_line};
 
 const VERSION: u32 = 1;
@@ -112,6 +113,14 @@ impl Entry {
         }
     }
 
+    fn updates(&self) -> &[Update] {
+        if let Self::Message { message: Message::Updates { updates } } = self { updates } else { &[] }
+    }
+
+    fn results(&self) -> &[SubagentResult] {
+        if let Self::Message { message: Message::Subagents { results } } = self { results } else { &[] }
+    }
+
     /// Part of the conversation, and so of one branch. All other entries are facts that count on every branch.
     pub fn is_said(&self) -> bool {
         matches!(self, Self::Message { .. } | Self::Compaction { .. } | Self::Recap { .. } | Self::Timing { .. } | Self::Loaded { .. })
@@ -127,6 +136,8 @@ pub struct Session {
     file: Option<File>,
     /// How many entries the file holds. Entries that could not be written are written with the next one.
     saved: usize,
+    /// Whether meta.json still has to be written.
+    is_meta_old: bool,
 }
 
 /// Kept next to the session file, so listing sessions does not read their content.
@@ -186,7 +197,7 @@ impl Session {
 
     fn create(id: String, cwd: &Path, path: PathBuf, created: DateTime<Local>, title: Option<String>) -> Self {
         let header = Entry::Session { version: VERSION, id: id.clone(), cwd: cwd.into(), created, title };
-        Self { id, cwd: cwd.into(), path, entries: vec![header], file: None, saved: 0 }
+        Self { id, cwd: cwd.into(), path, entries: vec![header], file: None, saved: 0, is_meta_old: true }
     }
 
     /// Reads a session without the intent to continue it.
@@ -208,12 +219,21 @@ impl Session {
             Entry::Cwd { cwd } => Some(cwd),
             _ => None,
         });
-        Ok(Self { id: id.clone(), cwd: last_cwd.unwrap_or(cwd).clone(), path: path.into(), saved: entries.len(), entries, file: None })
+        Ok(Self {
+            id: id.clone(),
+            cwd: last_cwd.unwrap_or(cwd).clone(),
+            path: path.into(),
+            saved: entries.len(),
+            entries,
+            file: None,
+            is_meta_old: false,
+        })
     }
 
     pub fn open(path: &Path) -> Result<Self> {
         let file = File::options().read(true).append(true).open(path).with_context(|| format!("Cannot open {}", path.display()))?;
-        if file.try_lock().is_err() {
+        // Some network file systems have no locks, which is no reason to refuse.
+        if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
             bail!("This session is open in another sai process.");
         }
 
@@ -252,25 +272,26 @@ impl Session {
         self.path.parent().unwrap_or(Path::new(".")).into()
     }
 
-    /// Stores an entry and returns its index.
-    pub fn push(&mut self, entry: Entry) -> Result<usize> {
+    /// Stores an entry.
+    pub fn push(&mut self, entry: Entry) -> Result<()> {
         self.entries.push(entry);
         let index = self.entries.len() - 1;
-        let is_first = self.file.is_none();
-        if is_first && matches!(self.entries[index], Entry::Message { .. }) {
-            self.file = Some(self.create_file()?);
-        }
-        self.write_entries()?;
-        let changes_meta = match &self.entries[index] {
+        self.is_meta_old |= match &self.entries[index] {
             // The first prompt is the title, and a session can start with something else.
             Entry::Message { message: Message::User { .. } } => self.prompts().len() == 1,
             Entry::Cwd { .. } | Entry::Name { .. } => true,
             _ => false,
         };
-        if self.is_saved() && (is_first || changes_meta) {
-            self.write_meta()?;
+
+        if self.file.is_none() && matches!(self.entries[index], Entry::Message { .. }) {
+            self.file = Some(self.create_file()?);
         }
-        Ok(index)
+        self.write_entries()?;
+        if self.is_saved() && self.is_meta_old {
+            self.write_meta()?;
+            self.is_meta_old = false;
+        }
+        Ok(())
     }
 
     fn write_entries(&mut self) -> Result<()> {
@@ -282,7 +303,7 @@ impl Session {
             if let Err(error) = file.write_all(&line) {
                 // Entries refer to each other by line number, so half a line must not stay.
                 let _ = file.set_len(length);
-                return Err(error).context("Cannot write the session file");
+                return Err(error).with_context(|| format!("Cannot write {}", self.path.display()));
             }
             self.saved += 1;
         }
@@ -308,7 +329,8 @@ impl Session {
         }
         let title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| clip(&single_line(prompt), 300));
         let meta = Meta { id: self.id.clone(), cwd: self.cwd.clone(), title, name: self.name().map(String::from) };
-        Ok(replace_file(&self.folder().join(META), serde_json::to_vec(&meta)?)?)
+        let path = self.folder().join(META);
+        replace_file(&path, serde_json::to_vec(&meta)?).with_context(|| format!("Cannot write {}", path.display()))
     }
 
     /// The title of a subagent.
@@ -322,7 +344,7 @@ impl Session {
     /// Continues the session in another directory. Its files stay where they are.
     pub fn set_cwd(&mut self, cwd: &Path) -> Result<()> {
         self.cwd = cwd.into();
-        self.push(Entry::Cwd { cwd: cwd.into() }).map(drop)
+        self.push(Entry::Cwd { cwd: cwd.into() })
     }
 
     /// The entry that each one follows, and the one where the conversation is now. Entry 0 is the start.
@@ -367,31 +389,29 @@ impl Session {
         self.entries.iter().enumerate().filter(is_visible).collect()
     }
 
-    /// The entry after which the user continued and that of the change, until something is said there.
-    pub fn moved(&self) -> Option<(usize, usize)> {
+    /// The entry after which the user continued, until something is said there.
+    pub fn moved(&self) -> Option<usize> {
         let latest = self.entries.iter().enumerate().rfind(|(_, entry)| matches!(entry, Entry::Branch { .. }) || entry.is_said());
         match latest? {
-            (index, Entry::Branch { after }) if *after < index => Some((*after, index)),
+            (index, Entry::Branch { after }) if after < &index => Some(*after),
             _ => None,
         }
     }
 
-    /// The results among entries of other branches that belong to background tasks of the current one.
+    /// The results among entries of other branches that belong to background tasks of the current one, unless it has them already.
     pub fn missed_results(&self, others: &[Entry]) -> Vec<Message> {
         let visible = self.visible();
         let is_known = |id: &str| visible.iter().any(|(_, entry)| entry.names_task(id));
-        let missed = others.iter().filter_map(|entry| match entry {
-            Entry::Message { message: Message::Updates { updates } } => {
-                let updates: Vec<_> = updates.iter().filter(|update| is_known(&update.id)).cloned().collect();
-                (!updates.is_empty()).then_some(Message::Updates { updates })
-            }
-            Entry::Message { message: Message::Subagents { results } } => {
-                let results: Vec<_> = results.iter().filter(|result| is_known(&result.id)).cloned().collect();
-                (!results.is_empty()).then_some(Message::Subagents { results })
-            }
-            _ => None,
-        });
-        missed.collect()
+        let current = || visible.iter().map(|(_, entry)| *entry);
+
+        let mut updates = missing(current().flat_map(Entry::updates), others.iter().flat_map(Entry::updates));
+        updates.retain(|update| is_known(&update.id));
+        let mut results = missing(current().flat_map(Entry::results), others.iter().flat_map(Entry::results));
+        results.retain(|result| is_known(&result.id));
+
+        let updates = (!updates.is_empty()).then_some(Message::Updates { updates });
+        let results = (!results.is_empty()).then_some(Message::Subagents { results });
+        updates.into_iter().chain(results).collect()
     }
 
     /// The messages the model should see, with the entry each one came from.
@@ -464,6 +484,13 @@ impl Session {
         };
         self.entries.iter().filter_map(prompt).filter(|text| !text.trim().is_empty()).collect()
     }
+}
+
+/// The items that are not among the known ones. Several branches can have the same one, and only the last is taken.
+fn missing<'a, T: PartialEq + Clone + 'a>(known: impl Iterator<Item = &'a T>, items: impl Iterator<Item = &'a T>) -> Vec<T> {
+    let (known, items): (Vec<_>, Vec<_>) = (known.collect(), items.collect());
+    let is_missing = |(index, item): &(usize, &&T)| !known.contains(item) && !items[index + 1..].contains(item);
+    items.iter().enumerate().filter(is_missing).map(|(_, item)| (*item).clone()).collect()
 }
 
 fn info(folder: &Path) -> Option<Info> {
@@ -554,7 +581,7 @@ impl Session {
 mod tests {
     use super::*;
     use crate::agent::subagent::Status;
-    use crate::llm::message::{Assistant, Part, SubagentResult, shell_result};
+    use crate::llm::message::{Assistant, Part, shell_result};
 
     fn prompt(text: &str) -> Entry {
         Entry::Message { message: Message::User { content: vec![Part::text(text)] } }
@@ -656,7 +683,7 @@ mod tests {
         let mut session = Session::of([prompt("a"), answer("b")]);
         assert_eq!(session.moved(), None);
         session.entries.extend([Entry::Branch { after: 0 }, Entry::Closed]);
-        assert_eq!(session.moved(), Some((0, 3)));
+        assert_eq!(session.moved(), Some(0));
         session.entries.push(Entry::Message { message: Message::Note { text: "n".into() } });
         assert_eq!(session.moved(), None);
     }
@@ -674,9 +701,15 @@ mod tests {
         let mut session = Session::of([prompt("a"), started("Started subagent \"Look\" with ID ab-1. Its answer will arrive.")]);
         let results = vec![result("ab-1"), result("ab-12")];
         let later = [started("Started ab-12."), Entry::Message { message: Message::Subagents { results } }];
-        let missed = session.missed_results(&later);
-        assert!(matches!(&missed[..], [Message::Subagents { results }] if results[..] == [result("ab-1")]), "{missed:?}");
+        // Another branch got them too.
+        let twice = [later.clone(), later.clone()].concat();
+        for others in [&later[..], &twice] {
+            let missed = session.missed_results(others);
+            assert!(matches!(&missed[..], [Message::Subagents { results }] if results[..] == [result("ab-1")]), "{missed:?}");
+        }
         session.entries.push(Entry::Branch { after: 1 });
+        assert!(session.missed_results(&later).is_empty());
+        session.entries.extend([Entry::Branch { after: 2 }, later[1].clone()]);
         assert!(session.missed_results(&later).is_empty());
 
         let (id, command, moved_to) = ("b".into(), "make".into(), Some("process-1".into()));
@@ -708,6 +741,30 @@ mod tests {
 
         fs::write(folder.join(META), r#"{"id":"ab12","cwd":"/","title":"a"}"#).unwrap();
         assert_eq!(listed(), expected("", "/"));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_a_full_disk_kept_out_of_the_list_gets_there_with_the_next_entry() {
+        let folder = std::env::temp_dir().join(format!("sai-full-{}", std::process::id()));
+        let mut session = Session::create("ab12".into(), Path::new("/"), folder.join(FILE), Local::now(), None);
+        let listed = || info(&folder).map(|info| (info.title, info.name));
+
+        // It is in the way of the new meta.json.
+        let blocked = folder.join(META).with_extension(format!("tmp-{}", std::process::id()));
+        fs::create_dir_all(&blocked).unwrap();
+        session.push(prompt("a")).unwrap_err();
+        fs::remove_dir(&blocked).unwrap();
+        assert_eq!(listed(), None);
+        session.push(answer("b")).unwrap();
+        assert_eq!(listed(), Some(("a".into(), None)));
+
+        let read_only = File::open(&session.path).unwrap();
+        let file = session.file.replace(read_only);
+        session.push(Entry::Name { name: "late".into() }).unwrap_err();
+        session.file = file;
+        session.push(answer("c")).unwrap();
+        assert_eq!(listed(), Some(("a".into(), Some("late".into()))));
         fs::remove_dir_all(folder).unwrap();
     }
 

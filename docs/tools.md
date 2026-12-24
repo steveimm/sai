@@ -28,7 +28,9 @@ Each stops after 30 seconds and returns what it has found.
 ## Commands
 
 Every command runs in a new `bash` in the working directory, without terminal input.
-It has the environment that sai was started with and does not read `~/.bashrc`, so aliases do not work.
+It has the environment that sai was started with, but `TERM`, `PAGER`, `GIT_PAGER`, `GIT_EDITOR` and `GIT_TERMINAL_PROMPT` are set
+so that no pager, editor or password prompt opens.
+It does not read `~/.bashrc`, so aliases do not work.
 A program that needs a password or a menu fails instead of waiting.
 There is no time limit unless the model sets one.
 **esc** stops a command, and **alt+b** with an empty input moves it to the background, so that the agent can go on.
@@ -60,5 +62,6 @@ To use one, say so in your message, for example "Let a subagent review the diff"
 Set the environment variable `EXA_API_KEY` to use your account.
 Behind a proxy or over IPv6, Exa requires a key.
 `web_fetch` loads public pages of up to 5 MB, without a proxy, and turns them into Markdown.
-It does not run JavaScript, does not read PDF files, and does not open addresses of this computer or the local network.
+It does not run JavaScript.
+It also does not read PDF files or open addresses of this computer or the local network.
 For these, the model can use `curl` with `bash`.

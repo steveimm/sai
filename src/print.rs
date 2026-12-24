@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::io::{ErrorKind, IsTerminal, Read, Write};
 use std::pin::pin;
@@ -34,7 +35,10 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         bail!("--print needs a prompt.");
     }
 
-    let result = answer(&options, &prompt, &shared, events).await;
+    let result = tokio::select! {
+        result = answer(&options, &prompt, &shared, events) => result,
+        () = start::panicked() => Err(anyhow!("A part of sai crashed, so the run ended.")),
+    };
     shared.mcp.close().await;
     result
 }
@@ -44,11 +48,11 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     let session = start::open_session(&options.open, &start::current_dir()?)?;
     shared.mcp.load(&session.cwd, false);
 
-    // Only a model that is not known yet has to wait for the lists of the servers.
+    // Only a model or a classifier that is not known yet has to wait for the lists of the servers.
     let lists = shared.clone();
     let mut listed = tokio::spawn(async move { start::discover_models(&lists).await });
     let mut failed = Vec::new();
-    let is_ready = start::is_settled(shared, &session) && shared.knows_classifier();
+    let is_ready = start::is_settled(shared, &session);
     if !is_ready {
         failed = tokio::select! {
             failed = &mut listed => failed?,
@@ -77,9 +81,15 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     let work = async {
         agent.submit(vec![Part::text(prompt)]);
         let mut outcome = None;
+        let mut warned = HashSet::new();
         loop {
             match events.recv().await {
-                (_, Event::Warning(text)) => warn(text),
+                // Subagents use the same servers and the same folder, so they can report the same problem.
+                (_, Event::Warning(text)) => {
+                    if warned.insert(text.clone()) {
+                        warn(text);
+                    }
+                }
                 (_, Event::Retry { attempt, error, .. }) => warn(format!("Retry {attempt}: {error}")),
                 (id, Event::RunEnded { outcome: ended }) if id == agent.id => match ended {
                     // The answers of subagents start another run.

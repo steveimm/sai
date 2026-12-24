@@ -1,0 +1,130 @@
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command};
+use std::ptr::null_mut;
+use std::time::{Duration, Instant};
+
+use crate::sandbox::{Sandbox, last, text};
+
+/// The interface of sai, seen from the side of the terminal.
+struct Terminal {
+    sai: Child,
+    side: File,
+}
+
+impl Terminal {
+    /// Starts sai when this text was already typed. The answer about the colors comes as late as over a slow connection.
+    fn start(mut command: Command, typed: &str) -> Self {
+        let (mut ours, mut its) = (0, 0);
+        let (ours, its) = unsafe {
+            assert_eq!(libc::openpty(&mut ours, &mut its, null_mut(), null_mut(), null_mut()), 0);
+            // sai must not have our side too, or the terminal stays open.
+            libc::fcntl(ours, libc::F_SETFD, libc::FD_CLOEXEC);
+            command.pre_exec(|| {
+                libc::setsid();
+                libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+                Ok(())
+            });
+            (File::from_raw_fd(ours), File::from_raw_fd(its))
+        };
+        command.stdin(its.try_clone().unwrap()).stdout(its.try_clone().unwrap()).stderr(its);
+        let mut terminal = Self { sai: command.spawn().unwrap(), side: ours };
+
+        // The first frame has no rows.
+        terminal.resize(80, 0);
+        terminal.write(typed);
+        terminal.read_until("\x1b[c");
+        std::thread::sleep(Duration::from_millis(300));
+        terminal.write("\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b[?62c");
+        terminal.read_until("\x1b[?1049h");
+        terminal.resize(80, 24);
+        terminal
+    }
+
+    fn resize(&self, columns: u16, rows: u16) {
+        let size = libc::winsize { ws_row: rows, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0 };
+        assert_eq!(unsafe { libc::ioctl(self.side.as_raw_fd(), libc::TIOCSWINSZ as _, &size) }, 0);
+    }
+
+    fn write(&mut self, keys: &str) {
+        self.side.write_all(keys.as_bytes()).unwrap();
+    }
+
+    /// Waits until sai has written this text.
+    fn read_until(&mut self, text: &str) {
+        let mut written = String::new();
+        let mut buffer = [0; 4096];
+        let started = Instant::now();
+        while !written.contains(text) {
+            // An open dialog is drawn twice a second, so there is always something to read.
+            assert!(started.elapsed() < Duration::from_secs(10), "No {text:?} in {written:?}");
+            let mut poll = libc::pollfd { fd: self.side.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            if unsafe { libc::poll(&mut poll, 1, 1000) } == 0 {
+                continue;
+            }
+            let count = self.side.read(&mut buffer).unwrap_or(0);
+            assert_ne!(count, 0, "sai has ended: {written}");
+            written += &String::from_utf8_lossy(&buffer[..count]);
+        }
+    }
+
+    /// Closes the terminal and returns the exit code of sai, unless it goes on without one.
+    fn close(mut self) -> Option<i32> {
+        drop(self.side);
+        for _ in 0..1000 {
+            if let Some(status) = self.sai.try_wait().unwrap() {
+                return status.code();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.sai.kill().unwrap();
+        None
+    }
+}
+
+#[test]
+fn text_typed_during_the_start_is_in_the_input_box() {
+    let sandbox = Sandbox::new("typed", |_, _| text("Understood."));
+    // The last key before the answer is esc, which also starts the answer.
+    let mut terminal = Terminal::start(sandbox.command(&[]), "earlt\x7fy\x1b");
+    terminal.read_until("early");
+    terminal.write(" and late\r");
+    terminal.read_until("Understood.");
+    assert_eq!(last(&sandbox.requests()[0]), "early and late");
+    assert_eq!(terminal.close(), Some(129));
+}
+
+#[test]
+fn text_typed_before_a_list_opens_is_its_filter() {
+    let sandbox = Sandbox::new("filter", |_, _| text("Understood."));
+    let mut terminal = Terminal::start(sandbox.command(&["--resume"]), "login");
+    terminal.read_until("login");
+    terminal.write("\x03hello\r");
+    terminal.read_until("Understood.");
+    assert_eq!(last(&sandbox.requests()[0]), "hello");
+    terminal.close();
+}
+
+#[test]
+fn a_draft_is_kept_when_the_terminal_closes_while_a_dialog_is_open() {
+    let sandbox = Sandbox::new("closed", |_, _| text("Hello."));
+    let mut terminal = Terminal::start(sandbox.command(&[]), "unfinished");
+    terminal.read_until("unfinished");
+    terminal.write("\x0c");
+    terminal.read_until("Model");
+    assert_eq!(terminal.close(), Some(129));
+    assert!(std::fs::read_to_string(sandbox.path("home/history.jsonl")).unwrap().contains("unfinished"));
+}
+
+#[test]
+fn text_is_still_bold_without_colors() {
+    let sandbox = Sandbox::new("colors", |_, _| text("Hello."));
+    let mut command = sandbox.command(&[]);
+    command.env("NO_COLOR", "1");
+    let mut terminal = Terminal::start(command, "");
+    terminal.write("\x0c");
+    terminal.read_until("\x1b[1mModel");
+    terminal.close();
+}
