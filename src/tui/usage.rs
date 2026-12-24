@@ -14,7 +14,7 @@ use crate::text::{clip, count_tokens, format_cost, format_tokens, plural, single
 use crate::tools;
 use crate::tui::cell::summary;
 use crate::tui::row;
-use crate::tui::theme::{bold, dim, error, success, warning};
+use crate::tui::theme::{bold, dim, urgency};
 use crate::tui::transcript::prompt_text;
 
 /// How much of a message or call is enough to recognize it.
@@ -72,12 +72,7 @@ fn limit_lines(shared: &Shared) -> Vec<Line<'static>> {
 
 /// How much of a limit is used up, in the color of its urgency.
 pub fn percent(limit: &Limit) -> Span<'static> {
-    let style = match limit.percent {
-        0..50 => success(),
-        50..80 => warning(),
-        _ => error(),
-    };
-    Span::styled(format!("{}%", limit.percent), style)
+    Span::styled(format!("{}%", limit.percent), urgency(limit.percent))
 }
 
 /// The end of a line with the cost, when there is one.
