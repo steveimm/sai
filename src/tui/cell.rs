@@ -12,9 +12,10 @@ use crate::agent::subagent::Status;
 use crate::diff::{DiffLine, counts};
 use crate::llm::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
 use crate::text::{clip, count_tokens, display_path, format_seconds, plain, plural, single_line, tokens};
+use crate::tools::{MAX_LINES, given};
 use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};
-use crate::tui::row::{Join, Row, truncate, wrap};
+use crate::tui::row::{Join, Row, wrap};
 use crate::tui::theme::{ALT, accent, bold, dim, error, hint, success, theme, warning};
 
 /// Rows of output in a collapsed cell.
@@ -36,8 +37,6 @@ const LOGO_WIDTH: usize = 26;
 const MIN_BESIDE: usize = 30;
 /// How many columns of a row the lines of a text fill on average, because many are short.
 const FILLED: usize = 50;
-/// Longer lines are cut before wrapping, because one line can hold a whole file.
-const MAX_LINE: usize = 4000;
 
 /// One block of the transcript.
 pub enum Cell {
@@ -159,7 +158,7 @@ impl Tool {
         let status = self.status();
         let closed = !status.spans.is_empty();
         if closed {
-            body.push(Row::new(truncate(&status, width.saturating_sub(2))).toggling());
+            body.push(Row::new(status).toggling());
         }
         let last = body.len().saturating_sub(1);
         rows.extend(body.into_iter().enumerate().map(|(index, row)| {
@@ -195,7 +194,7 @@ impl Tool {
         let gutter = [self.icon().span(), Span::raw(" ")];
         let mut rows = Vec::new();
         for (index, (line, style)) in lines.iter().enumerate().take(if expanded { usize::MAX } else { COMMAND_ROWS }) {
-            let line = Span::styled(plain(&clip(line, MAX_LINE)), *style);
+            let line = Span::styled(plain(line), *style);
             let (line, first) = match index {
                 0 => (Line::from(vec![Span::styled(single_line(&self.name), bold()), Span::raw(" "), line]), gutter.as_slice()),
                 _ => (Line::from(line), &[Span::raw("  ")][..]),
@@ -258,8 +257,12 @@ impl Tool {
                 if !result.diff.is_empty() {
                     let (added, removed) = counts(&result.diff);
                     text(format!("+{added} -{removed}"));
-                } else if self.name == "read" && result.status == ToolStatus::Completed {
-                    text(plural(text_of(&result.content).lines().count(), "line", "lines"));
+                } else if self.name == "read"
+                    && result.status == ToolStatus::Completed
+                    && let [Part::Text { text: read }, notes @ ..] = result.content.as_slice()
+                    && !notes.iter().any(|part| matches!(part, Part::Image { .. }))
+                {
+                    text(plural(read.split('\n').count(), "line", "lines"));
                 }
                 if !matches!(result.status, ToolStatus::NotRun | ToolStatus::Rejected) {
                     text(format!("Took {}", format_seconds(Duration::from_millis(result.duration_ms))));
@@ -268,7 +271,8 @@ impl Tool {
             (None, Some(started)) => text(format!("Elapsed {}", format_seconds(started.elapsed()))),
             (None, None) => {}
         }
-        if let Some(note) = self.result.as_ref().and_then(|result| result.note.as_ref()).or(self.note.as_ref()) {
+        // An approved call that did not run has a result without the note.
+        if let Some(note) = self.result.as_ref().map_or(self.note.as_ref(), |result| result.note.as_ref()) {
             text(note.clone());
         }
         if self.can_move && self.result.is_none() {
@@ -303,7 +307,7 @@ pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> Strin
     let get = |name: &str| argument(arguments, name);
     let path = || get("path").map(|path| short_path(&path, cwd));
     let parsed: Map<String, Value> = serde_json::from_str(arguments).unwrap_or_default();
-    let number = |name: &str| parsed.get(name).and_then(Value::as_u64);
+    let number = |name: &str| given(parsed.get(name).and_then(Value::as_u64));
     match name {
         "bash" | SHELL => {
             let timeout = number("timeout").map(|seconds| format!(" (timeout {seconds}s)")).unwrap_or_default();
@@ -312,7 +316,7 @@ pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> Strin
         "read" => {
             let start = number("offset").unwrap_or(1);
             let range = match number("limit") {
-                Some(limit) => format!(":{start}-{}", start + limit.saturating_sub(1)),
+                Some(limit) => format!(":{start}-{}", start.saturating_add(limit.min(MAX_LINES as u64) - 1)),
                 None if start > 1 => format!(":{start}"),
                 None => String::new(),
             };
@@ -360,7 +364,7 @@ fn counted(name: &str) -> Option<[&'static str; 3]> {
 }
 
 /// One line for a group of finished calls, such as "Read 2 files, ran 1 command".
-pub fn fold_row<'a>(cells: impl Iterator<Item = &'a Cell>, width: usize) -> Row {
+pub fn fold_row<'a>(cells: impl Iterator<Item = &'a Cell>) -> Row {
     let mut kinds: Vec<([&str; 3], HashSet<String>)> = Vec::new();
     let mut failed = 0;
     for cell in cells {
@@ -392,7 +396,7 @@ pub fn fold_row<'a>(cells: impl Iterator<Item = &'a Cell>, width: usize) -> Row 
     if failed > 0 {
         spans.extend([Span::styled(" · ", dim()), Span::styled(format!("{failed} failed"), error())]);
     }
-    Row { gutter: 2, ..Row::new(truncate(&spans.into(), width)).toggling() }
+    Row { gutter: 2, ..Row::new(spans).toggling() }
 }
 
 fn more(indent: &str, what: &str) -> Row {
@@ -407,7 +411,7 @@ fn estimate(length: usize, width: usize) -> usize {
 }
 
 fn text_rows(line: &str, width: usize, style: Style) -> Vec<Row> {
-    wrap(&Line::styled(clip(line, MAX_LINE), style), width, &[], &[])
+    wrap(&Line::styled(line.to_string(), style), width, &[], &[])
 }
 
 /// The first rows of an output.
@@ -583,10 +587,9 @@ impl Cell {
                 indented(rows, Span::raw("  "))
             }
             Self::Problem { text, severe } => {
-                let style = if *severe { error() } else { warning() };
-                let text = plain(text);
-                let rows = text.lines().flat_map(|line| text_rows(line, inner, style)).collect();
-                indented(rows, Span::styled("■ ", style))
+                let icon = if *severe { Icon::Failed } else { Icon::Stopped }.span();
+                let rows = plain(text).lines().flat_map(|line| text_rows(line, inner, icon.style)).collect();
+                indented(rows, Span::styled(format!("{} ", icon.content), icon.style))
             }
             Self::Timing(text) => vec![Row { gutter: 2, ..Row::new(Span::styled(format!("  {text}"), dim())) }],
         }
@@ -639,6 +642,46 @@ mod tests {
         assert_eq!(shown(1, 60)[1..], [1, 2, 3, 4, 5].map(logo));
         assert_eq!(shown(1, 40)[5..], [logo(5), String::new(), "  line 0".into()]);
         assert_eq!(shown(1, 20), ["", "  line 0"]);
+    }
+
+    #[test]
+    fn long_lines_are_complete_when_open_and_show_their_end_in_a_preview() {
+        let shown =
+            |cell: &mut Cell, expanded| cell.rows(60, expanded).iter().map(|row| row.line.to_string()).collect::<Vec<_>>().join("\n");
+        let long = |start: &str, end: &str| format!("{start}{}{end}", "word ".repeat(2000));
+
+        let mut tool = Tool::new("1", "bash", &Tool::shell_arguments(&long("echo ", ";LAST")), Path::new(""));
+        tool.output = long("START ", "END");
+        let mut command = Cell::Tool(Box::new(tool));
+        let preview = shown(&mut command, false);
+        assert!(preview.contains("more of the call") && preview.contains("start of the line") && preview.ends_with("END"));
+        let open = shown(&mut command, true);
+        assert!(open.contains(";LAST") && open.contains("START") && open.ends_with("END"));
+
+        let mut thought = Cell::Thinking { text: long("START ", "END"), live: true };
+        assert!(shown(&mut thought, false).ends_with("END") && shown(&mut thought, true).contains("START"));
+    }
+
+    #[test]
+    fn a_read_call_shows_the_lines_that_were_read() {
+        let read = |offset: u64, limit: u64| {
+            let arguments = json!({ "path": "Cargo.toml", "offset": offset, "limit": limit });
+            let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let content = crate::tools::read::run(arguments.clone(), cwd).unwrap().content;
+            let mut tool = Tool::new("1", "read", &arguments.to_string(), cwd);
+            let (call_id, name) = ("1".into(), "read".into());
+            tool.result =
+                Some(ToolResult { call_id, name, content, status: ToolStatus::Completed, diff: Vec::new(), duration_ms: 0, note: None });
+            tool.rows(80, false).iter().map(|row| row.line.to_string()).collect::<Vec<_>>()
+        };
+        // The last of these lines is blank, and a note follows it.
+        assert_eq!(read(0, 9), ["✓ read Cargo.toml:1-9", "╰ 9 lines · Took 0.0s"]);
+        assert_eq!(read(3, 2), ["✓ read Cargo.toml:3-4", "╰ 2 lines · Took 0.0s"]);
+        assert_eq!(read(0, 0)[0], "✓ read Cargo.toml");
+        assert_eq!(read(2, u64::MAX)[0], "✓ read Cargo.toml:2-2001");
+
+        let bash = json!({ "command": "ls", "timeout": 0 }).to_string();
+        assert_eq!(summary("bash", &bash, Path::new(""), true), "ls");
     }
 
     #[test]
