@@ -106,8 +106,9 @@ fn a_response_that_breaks_off_is_requested_again() {
 #[test]
 fn answers_and_errors_can_come_without_a_stream() {
     let sandbox = Sandbox::new("json", |number, _| {
+        let parts = json!([{ "type": "thinking", "thinking": [] }, { "type": "text", "text": "Hel" }, { "type": "text", "text": "lo." }]);
         let reply = match number {
-            0 => json!({ "choices": [{ "message": { "content": "Hello." }, "finish_reason": "stop" }] }),
+            0 => json!({ "choices": [{ "message": { "content": parts }, "finish_reason": "stop" }] }),
             1 => json!({ "choices": [{ "message": { "content": null, "refusal": "I cannot." }, "finish_reason": "stop" }] }),
             2 => json!({ "error": { "message": "No such model", "code": 404 } }),
             _ => json!({ "message": "No such path" }),
@@ -120,6 +121,82 @@ fn answers_and_errors_can_come_without_a_stream() {
     assert!(error().contains("No such model"));
     assert_eq!(error(), "sai: HTTP 200: No such path\n");
     assert_eq!(sandbox.requests().len(), 4);
+}
+
+#[test]
+fn a_server_can_refuse_to_report_the_usage() {
+    let sandbox = Sandbox::new("no-usage", |number, request| match request.get("stream_options") {
+        Some(_) => Reply::Error(400, "Unrecognized request argument supplied: stream_options"),
+        None if number == 1 => calls(&[("bash", json!({ "command": "true" }))]),
+        None => text("Done."),
+    });
+    let output = sandbox.sai(&["-p", "Hello"]);
+    assert_eq!((output.stdout.as_slice(), output.stderr.as_slice()), (b"Done.\n".as_slice(), b"".as_slice()));
+    // Only the first request has the field.
+    assert_eq!(sandbox.requests().len(), 3);
+
+    sandbox.configure("extra_body = { stream_options = {} }");
+    assert!(!sandbox.sai(&["-p", "Hello"]).status.success());
+    assert_eq!(sandbox.requests().len(), 4);
+}
+
+#[test]
+fn an_answer_that_ends_too_early_is_no_success_and_keeps_its_text() {
+    let sandbox = Sandbox::new("early", |number, _| {
+        Reply::Stream(vec![json!({ "content": "Half of" })], if number == 0 { "content_filter" } else { "model_length" })
+    });
+    let end = |args: &[&str]| {
+        let output = sandbox.sai(args);
+        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+    };
+    assert_eq!(end(&["-p", "Hello"]), (Some(1), "sai: The server's content filter stopped the response.\n".into()));
+    assert!(std::fs::read_to_string(sandbox.session_file()).unwrap().contains("Half of"));
+    assert_eq!(end(&["-c", "-p", "Hello"]), (Some(1), "sai: The answer was cut by the output limit.\n".into()));
+    assert_eq!(messages(&sandbox.requests()[1]).len(), 2);
+}
+
+#[test]
+fn images_that_the_server_refuses_do_not_block_the_session() {
+    let sandbox = Sandbox::new("refused-image", |number, request| match number {
+        0 | 3 => calls(&[("read", json!({ "path": "cut.png" }))]),
+        _ if request.to_string().contains("image_url") => Reply::Error(400, "cannot identify image file"),
+        5 => Reply::Error(400, "No such option"),
+        _ => text("Done."),
+    });
+    sandbox.configure("images = true");
+    std::fs::write(sandbox.path("work/cut.png"), b"\x89PNG\r\n").unwrap();
+    let output = sandbox.sai(&["-p", "Look"]);
+    assert_eq!(output.stdout, b"Done.\n");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.ends_with("the model did not get them.\nHTTP 400: cannot identify image file\n"), "{error}");
+
+    // When the request fails without the images too, they were not the reason, and they stay.
+    assert!(!sandbox.sai(&["-c", "-p", "Again"]).status.success());
+    sandbox.answer(&["-c", "-p", "Go on"]);
+    let requests = sandbox.requests();
+    let has_image = |request: &Value| request.to_string().contains("image_url");
+    assert_eq!(requests.iter().map(has_image).collect::<Vec<_>>(), [false, true, false, false, true, false, true, false]);
+    let note = "Read image cut.png\n(image left out: the model server refused it)";
+    assert_eq!([&messages(&requests[2])[3]["content"], &messages(&requests[7])[3]["content"]], [note, note]);
+}
+
+#[test]
+fn a_server_on_this_computer_needs_no_proxy_and_no_certificates() {
+    let sandbox = Sandbox::new("direct", |_, _| text("Hello."));
+    let run = || {
+        let mut command = sandbox.command(&["-p", "Hello"]);
+        command.env("http_proxy", "http://127.0.0.1:1").env("SSL_CERT_FILE", "/nonexistent").env("SSL_CERT_DIR", "/nonexistent");
+        command.output().unwrap()
+    };
+    assert_eq!(run().stdout, b"Hello.\n");
+}
+
+#[test]
+fn a_redirect_that_loses_the_prompt_is_named() {
+    let sandbox = Sandbox::new("moved", |_, _| Reply::Moved("https://example.com/v2/chat/completions?from=old"));
+    let error = String::from_utf8(sandbox.sai(&["-p", "Hello"]).stderr).unwrap();
+    assert!(error.ends_with("/v1 redirects to https://example.com/v2. Change base_url in config.toml.\n"), "{error}");
+    assert_eq!(sandbox.requests().len(), 1);
 }
 
 #[test]

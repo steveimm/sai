@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail};
 use reqwest::Url;
@@ -271,11 +273,13 @@ pub struct Model {
     /// The settings of the provider, without its list of models.
     pub server: Provider,
     pub config: ModelConfig,
+    /// Whether the server has refused `stream_options`, with which sai asks for the usage.
+    pub without_usage: Arc<AtomicBool>,
 }
 
 impl Model {
     pub fn new(name: &str, provider: &Provider, config: ModelConfig) -> Self {
-        Self { provider: name.into(), server: Provider { models: Vec::new(), ..provider.clone() }, config }
+        Self { provider: name.into(), server: Provider { models: Vec::new(), ..provider.clone() }, config, without_usage: Arc::default() }
     }
 
     /// What identifies it, in the interface, the config and the sessions.

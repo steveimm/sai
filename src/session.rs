@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::prompt::as_typed;
 use crate::config::{create_private_dir, replace_file, sai_dir};
-use crate::llm::message::{Message, SubagentResult, Usage, text_of};
+use crate::llm::message::{Message, SubagentResult, Usage, leave_out_new_images, text_of};
 use crate::process::background::Update;
 use crate::text::{clip, new_id, single_line};
 
@@ -427,7 +427,13 @@ impl Session {
             Entry::Message { message } => Some((*index, Cow::Borrowed(message))),
             _ => None,
         });
-        summary.into_iter().chain(messages).collect()
+        let mut context: Vec<_> = summary.into_iter().chain(messages).collect();
+        for at in 0..context.len() {
+            if matches!(context[at].1.as_ref(), Message::Assistant(answer) if answer.without_images) {
+                leave_out_new_images(&mut context[..at]);
+            }
+        }
+        context
     }
 
     /// The names of the tools that were loaded on the current branch after an entry, in this order. Entry 0 is the start.
