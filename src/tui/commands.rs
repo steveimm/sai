@@ -287,7 +287,7 @@ impl App {
         let name = model.name();
         let level = start::default_level(&self.shared, &self.shared.state.read().unwrap(), &model);
         self.agent.set_choice(Choice { model, level });
-        self.settled.cancel();
+        self.settle();
         self.show_limits();
         self.save(|state| state.model = Some(name.clone()));
         Ok(())

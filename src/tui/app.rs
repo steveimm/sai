@@ -418,7 +418,7 @@ impl App {
     }
 
     /// Chooses a model when there is none, once it is certain which one is wanted and the classifier is known.
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         if !self.is_listed && !start::is_settled(&self.shared, &self.agent.session()) {
             return;
         }

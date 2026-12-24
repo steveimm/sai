@@ -45,7 +45,9 @@ The variable must be exported in the shell that starts sai.
   The agent cannot run it, so it asks you to after it has changed one of these files.
   When `config.toml` has an error, sai shows it and reloads nothing.
 - Without `/reload`, `config.toml` is read when sai starts, and the other files also when you open a session or use `/cd`.
-- An open session keeps its model and effort, also after `/reload` and `/new`. `model` and `effort` in `config.toml` count when sai starts.
+- An open session keeps its model and effort, also after `/reload` and `/new`.
+  A changed `model` in `config.toml` counts when sai starts.
+  A changed `effort` also counts after `/reload`, for a model that you switch to or that had no effort levels before.
 - Choices made in the interface apply at once and to sessions that you start later.
   The agent cannot make them, so it asks you to.
   A change of `state.json` by hand has no effect on a sai that is running, also not with `/reload`.

@@ -160,7 +160,8 @@ pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)
                 Some(other) if other.is_shipped => *other = skill,
                 // One in a nearer folder is meant to replace it, but two in the same folder are a mistake.
                 Some(other) if other.path.starts_with(&folder) && !skill.is_shipped => {
-                    skipped.push((path, format!("{} has the same name and is used instead.", display_path(&other.path))));
+                    let used = other.path.parent().unwrap_or(&other.path);
+                    skipped.push((path, format!("It has the same name as {}, which is used.", display_path(used))));
                 }
                 Some(_) => {}
                 None => skills.push(skill),
@@ -334,7 +335,7 @@ mod tests {
 
         assert_eq!(skills.iter().find(|skill| skill.name == "same").unwrap().path, root.join("near/one/SKILL.md"));
         let skipped: Vec<_> = skipped.into_iter().filter(|(path, _)| path.starts_with(&root)).collect();
-        let reason = format!("{} has the same name and is used instead.", display_path(&root.join("near/one/SKILL.md")));
+        let reason = format!("It has the same name as {}, which is used.", display_path(&root.join("near/one")));
         assert_eq!(skipped, [(root.join("near/two/SKILL.md"), reason)]);
     }
 
