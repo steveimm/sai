@@ -202,7 +202,9 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   So sai does not make it either, see `ToolCall::refusal`.
   Claude Code knows a tool only by its full name with `mcp__sai__`, so the name counts as the model wrote it.
 - During a call, Claude Code presents each message as one of the user.
-  So what tasks and subagents report, and what the main agent writes to a subagent, goes into the last result that it asks for, see `convert::news`.
+  So what tasks and subagents report goes into the last result that it asks for, see `convert::news`.
+  What the main agent writes to a subagent stays a message, with its `<task>` tags.
+  In a result, haiku took it for an order in the file that it had read, and ignored it.
 - Other sessions of Claude Code on the same computer can write to each other.
   `SETTINGS` turns that off, or their messages get into the conversation.
 - A process ends with SIGTERM and in the background, as soon as its `Process` is dropped.

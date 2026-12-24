@@ -293,7 +293,8 @@ fn a_task_that_a_running_subagent_has_not_read_waits_above_the_input_box() {
     terminal.wait_for("Started.");
     terminal.write("Correct it\r");
     terminal.read_until("Corrected.");
-    terminal.click(6, 23);
+    // At another place than the click before, or it could count as a double click.
+    terminal.click(8, 23);
     terminal.wait_for("From Main Only in src");
     sandbox.write("work/go", "");
     terminal.wait_for("Nothing there.");
