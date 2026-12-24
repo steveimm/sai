@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -10,10 +11,17 @@ use serde_json::json;
 
 use crate::sandbox::{Sandbox, calls, last, text};
 
+const COLUMNS: u16 = 80;
+const ROWS: u16 = 24;
+
 /// The interface of sai, seen from the side of the terminal.
 struct Terminal {
     sai: Child,
     side: File,
+    /// The characters of each row.
+    screen: Vec<Vec<char>>,
+    /// The row and the column of the cursor.
+    cursor: (usize, usize),
 }
 
 impl Terminal {
@@ -32,16 +40,17 @@ impl Terminal {
             (File::from_raw_fd(ours), File::from_raw_fd(its))
         };
         command.stdin(its.try_clone().unwrap()).stdout(its.try_clone().unwrap()).stderr(its);
-        let mut terminal = Self { sai: command.spawn().unwrap(), side: ours };
+        let screen = vec![vec![' '; COLUMNS.into()]; ROWS.into()];
+        let mut terminal = Self { sai: command.spawn().unwrap(), side: ours, screen, cursor: (0, 0) };
 
         // The first frame has no rows.
-        terminal.resize(80, 0);
+        terminal.resize(COLUMNS, 0);
         terminal.write(typed);
         terminal.read_until("\x1b[c");
         std::thread::sleep(Duration::from_millis(300));
         terminal.write("\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b[?62c");
         terminal.read_until("\x1b[?1049h");
-        terminal.resize(80, 24);
+        terminal.resize(COLUMNS, ROWS);
         terminal
     }
 
@@ -59,12 +68,13 @@ impl Terminal {
         self.write(&format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m"));
     }
 
-    /// Waits until sai has written this text. It skips each character that is already in its place, often a space.
+    /// Waits until sai has written this text, or until a row that it has changed has it.
+    /// sai skips each character that is already in its place.
     fn read_until(&mut self, text: &str) {
         let mut written = String::new();
         let mut buffer = [0; 4096];
         let started = Instant::now();
-        while !written.contains(text) {
+        while !written.contains(text) && !self.show(&written).iter().any(|row| row.contains(text)) {
             // An open dialog is drawn twice a second, so there is always something to read.
             assert!(started.elapsed() < Duration::from_secs(10), "No {text:?} in {written:?}");
             let mut poll = libc::pollfd { fd: self.side.as_raw_fd(), events: libc::POLLIN, revents: 0 };
@@ -75,6 +85,32 @@ impl Terminal {
             assert_ne!(count, 0, "sai has ended: {written}");
             written += &String::from_utf8_lossy(&buffer[..count]);
         }
+    }
+
+    /// Puts what sai has written on the screen and returns the rows with it.
+    fn show(&mut self, written: &str) -> Vec<String> {
+        let mut changed = BTreeSet::new();
+        let mut parts = written.split('\x1b');
+        let start = parts.next().unwrap_or_default();
+        for part in std::iter::once(format!("m{start}")).chain(parts.map(String::from)) {
+            // Colors, titles and questions to the terminal move nothing.
+            let end = part.find(|char: char| char.is_ascii_alphabetic() || char == '\x07').map_or(part.len(), |end| end + 1);
+            let (code, text) = part.split_at(end);
+            if let Some(place) = code.strip_prefix('[').and_then(|code| code.strip_suffix('H')) {
+                let number = |text: Option<&str>| text.and_then(|text| text.parse::<usize>().ok()).unwrap_or(1) - 1;
+                let mut numbers = place.split(';');
+                self.cursor = (number(numbers.next()), number(numbers.next()));
+            }
+            for char in text.chars().filter(|char| !char.is_control()) {
+                let (row, column) = self.cursor;
+                if let Some(cell) = self.screen.get_mut(row).and_then(|row| row.get_mut(column)) {
+                    *cell = char;
+                    changed.insert(row);
+                }
+                self.cursor.1 += 1;
+            }
+        }
+        changed.into_iter().map(|row| self.screen[row].iter().collect()).collect()
     }
 
     /// Closes the terminal and returns the exit code of sai, unless it goes on without one.
