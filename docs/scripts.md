@@ -29,13 +29,18 @@ sai -p "/skill:review src/main.rs" < /dev/null
 sai -c -p "And now the tests." < /dev/null
 ```
 
-- The final answer goes to standard output when the run is done. Warnings and errors go to standard error. Tool calls are not shown.
+- The final answer goes to standard output when the run is done.
+  Warnings and errors go to standard error.
+  Tool calls are not shown.
 - Put `--` before a prompt that starts with `-`, such as `sai -p -- "- fix the list"`.
-- Standard input is added to the prompt and read to its end. In a script without input, add `< /dev/null`.
-- The exit code is 0 when the model has answered. It is 1 after an error or when the answer was cut by the output limit, and 130 after **ctrl+c**.
+- Standard input is added to the prompt and read to its end.
+  In a script without input, add `< /dev/null`.
+- The exit code is 0 when the model has answered.
+  It is 1 after an error or when the answer was cut by the output limit, and 130 after **ctrl+c**.
 - The run is saved as a session, so `-c` continues it, also in the interface.
-- A call that needs approval is refused, see [permissions.md](permissions.md).
-- sai waits for its subagents. Background tasks are not available.
+- A call that needs approval is rejected, see [permissions.md](permissions.md).
+- sai waits for its subagents.
+  Background tasks are not available.
 
 ## Update
 

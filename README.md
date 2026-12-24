@@ -19,7 +19,8 @@ cargo install --locked --git https://github.com/steveimm/sai
 ```
 
 `sai update` installs the latest version.
-To uninstall, delete `~/.local/bin/sai` and `~/.sai`, which holds the config and all sessions.
+To uninstall, delete `~/.local/bin/sai`, or run `cargo uninstall sai` if you built it.
+`~/.sai` holds the config and all sessions, so delete it too.
 
 ## Set up
 
