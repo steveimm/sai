@@ -756,7 +756,7 @@ impl Transcript {
             if let Some((start, end)) = selected
                 && let Some((from, to)) = columns(row, at, start, end)
             {
-                let to = to.min(row.line.width()).min(text.width.into()) as u16;
+                let to = to.min(row::line_width(&row.line)).min(text.width.into()) as u16;
                 let from = (from as u16).min(to);
                 let marked = Rect { x: text.x + from, y, width: to - from, height: 1 };
                 buffer.set_style(marked, Style::new().add_modifier(Modifier::REVERSED));
@@ -1478,7 +1478,7 @@ mod tests {
         transcript.set_note("1", "approved by user".into());
         assert_eq!(draw(&mut transcript, 5)[1], "╰ approved by user");
         transcript.finish_tool(finished("1", "bash", ToolStatus::NotRun));
-        assert_eq!(draw(&mut transcript, 5)[..3], ["■ bash ls", "│ output", ""]);
+        assert_eq!(draw(&mut transcript, 5)[..3], ["■ bash ls", "╰ output", ""]);
     }
 
     #[test]

@@ -218,7 +218,8 @@ impl Composer {
     }
 
     /// Pasting the same text again replaces its label by the text itself. Returns what the user should know.
-    pub fn paste(&mut self, text: &str) -> Option<&'static str> {
+    /// The path of an image becomes the image, when the model can get one.
+    pub fn paste(&mut self, text: &str, takes_images: bool) -> Option<&'static str> {
         let text = clean_paste(text);
         let label = self.draft.label_before(self.cursor, &text);
         // Pasted text is a message. Only a typed `!` runs a command.
@@ -233,6 +234,7 @@ impl Composer {
         // A command needs the path itself.
         let image = if self.is_shell() { None } else { pasted_image(&text, self.files.cwd()) };
         let notice = match image {
+            Some(Ok(_)) if !takes_images => Some("Without images = true in the config, the path of an image stays text."),
             Some(Ok(image)) => {
                 self.attach(image);
                 return None;
@@ -977,19 +979,19 @@ mod tests {
         let long = "line\r\n".repeat(12);
         let expanded = "line\n".repeat(12);
         let mut composer = typed("see ");
-        composer.paste(&"item\r\n".repeat(12));
-        composer.paste(&long);
+        composer.paste(&"item\r\n".repeat(12), true);
+        composer.paste(&long, true);
         assert_eq!(composer.draft.text, "see [Pasted 12 lines][Pasted 12 lines #2]");
         press(&mut composer, "left backspace");
         assert_eq!(composer.draft.text, "see [Pasted 12 lines #2]");
         press(&mut composer, "end ctrl+w ctrl+y");
         assert_eq!(composer.take().text, format!("see {expanded}"));
 
-        composer.paste("\u{1b}[31mred\u{1b}[0m\ta\rb\u{7}");
+        composer.paste("\u{1b}[31mred\u{1b}[0m\ta\rb\u{7}", true);
         assert_eq!(composer.text(), "red\ta\nb");
         composer.take();
-        composer.paste(&format!("!{long}"));
-        composer.paste("!");
+        composer.paste(&format!("!{long}"), true);
+        composer.paste("!", true);
         assert_eq!(composer.text(), format!(" !{expanded}!"));
     }
 
@@ -997,15 +999,15 @@ mod tests {
     fn pasting_the_same_text_again_shows_it() {
         let long = format!("!{}", "line\n".repeat(12));
         let mut composer = Composer::new();
-        composer.paste(&long);
-        composer.paste(&long.replace('\n', "\r"));
+        composer.paste(&long, true);
+        composer.paste(&long.replace('\n', "\r"), true);
         assert_eq!(composer.draft, Draft::plain(format!(" {long}")));
         press(&mut composer, "ctrl+_");
         assert_eq!(composer.draft.text, " [Pasted 12 lines]");
 
         // Only the label right before the cursor counts.
         write(&mut composer, " ");
-        composer.paste(&long);
+        composer.paste(&long, true);
         assert_eq!(composer.draft.text, " [Pasted 12 lines] [Pasted 12 lines #2]");
         assert_eq!(composer.text(), format!(" {long} {long}"));
     }
@@ -1063,7 +1065,7 @@ mod tests {
     #[test]
     fn the_cursor_stays_out_of_a_label_behind_a_joining_character() {
         let mut composer = Composer::new();
-        composer.paste(&"line\n".repeat(12));
+        composer.paste(&"line\n".repeat(12), true);
         press(&mut composer, "home \u{6dd} x");
         assert_eq!(composer.text(), format!("\u{6dd}x{}", "line\n".repeat(12)));
     }
@@ -1071,7 +1073,7 @@ mod tests {
     #[test]
     fn a_draft_that_was_not_sent_returns_unchanged() {
         let mut composer = typed("see ");
-        composer.paste(&"line\n".repeat(12));
+        composer.paste(&"line\n".repeat(12), true);
         composer.take();
         composer.put_back();
         assert_eq!(composer.draft.text, "see [Pasted 12 lines]");
@@ -1089,7 +1091,7 @@ mod tests {
         fs::File::create(root.join("large.png")).unwrap().set_len(crate::llm::message::MAX_IMAGE_BYTES + 1).unwrap();
         let mut composer = with_commands("!ls ");
         composer.set_cwd(root.clone());
-        composer.paste("'my shot.PNG'");
+        composer.paste("'my shot.PNG'", true);
         assert_eq!(composer.take().text, "!ls 'my shot.PNG'");
 
         // Terminals escape a dropped path in different ways.
@@ -1097,16 +1099,18 @@ mod tests {
             fs::write(root.join(name), b"\xff\xd8\xff").unwrap();
         }
         for path in [r"it\'s\ \[1\]\ \&\ \$x.png", r"'it'\''s [1] & $x.png'", "it's [1] & $x.png", r"back\slash.png", r"back\\slash.png"] {
-            composer.paste(path);
+            composer.paste(path, true);
             assert_eq!(composer.take().text, "[Image 1]", "{path}");
         }
 
-        assert!(composer.paste("large.png").is_some());
-        assert_eq!(composer.take().text, "large.png");
-        composer.paste(&format!("'{}'", root.join("my shot.PNG").display()));
-        composer.paste("my\\ shot.PNG ");
-        composer.paste("missing.png");
-        composer.paste("notes.png");
+        for (path, takes_images) in [("large.png", true), (r"my\ shot.PNG", false)] {
+            assert!(composer.paste(path, takes_images).is_some());
+            assert_eq!(composer.take().text, path);
+        }
+        composer.paste(&format!("'{}'", root.join("my shot.PNG").display()), true);
+        composer.paste("my\\ shot.PNG ", true);
+        composer.paste("missing.png", true);
+        composer.paste("notes.png", true);
         let input = composer.take();
         assert_eq!(input.text, "[Image 1][Image 2]missing.pngnotes.png");
         assert_eq!(input.images[1], Image { mime: "image/jpeg".into(), data: "/9j/".into() });
@@ -1243,7 +1247,7 @@ mod tests {
         assert!(composer.is_empty());
 
         // A space in front makes a message of it, until it is deleted.
-        composer.paste("!!");
+        composer.paste("!!", true);
         press(&mut composer, "home delete");
         assert_eq!(shown(&mut composer), (" ! !".into(), 3));
         assert!(composer.leave_shell());
@@ -1264,12 +1268,12 @@ mod tests {
         let long = format!("!{}", "line\n".repeat(12));
         for (text, keys) in [("!", "home backspace"), ("", "home delete"), ("a", "home delete")] {
             let mut composer = with_commands(text);
-            composer.paste(&long);
+            composer.paste(&long, true);
             assert_eq!(press(&mut composer, keys), Key::Handled);
             assert_eq!(composer.draft.text, "[Pasted 12 lines]");
             assert_eq!(composer.input().text, format!(" {long}"));
             press(&mut composer, "end");
-            composer.paste(&long);
+            composer.paste(&long, true);
             assert_eq!(composer.take().text, format!(" {long}"));
         }
     }
@@ -1389,7 +1393,7 @@ mod tests {
         let complete = |text: &str, keys: &[&str]| {
             let mut composer = Composer::new();
             composer.set_cwd(root.clone());
-            composer.paste(text);
+            composer.paste(text, true);
             for key in keys {
                 press(&mut composer, key);
                 wait(&mut composer);
@@ -1414,7 +1418,7 @@ mod tests {
     #[test]
     fn draws_inside_its_area_at_any_size() {
         let mut composer = typed("wide 日本語 👨‍👩‍👧 text that wraps");
-        composer.paste(&"x\n".repeat(20));
+        composer.paste(&"x\n".repeat(20), true);
         write(&mut composer, "\tend   ");
         for width in 0..20 {
             for height in 0..8 {

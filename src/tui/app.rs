@@ -646,8 +646,8 @@ impl App {
         self.panel.tick();
         self.notice.take_if(|(_, shown)| shown.elapsed() > NOTICE);
         self.pressed.take_if(|(_, pressed)| pressed.elapsed() > TWICE);
-        if self.pasting.take_if(|since| since.elapsed() > PASTE_TIME).is_some() {
-            self.notify("Nothing was pasted, because the clipboard did not answer in time.");
+        if self.pasting.is_some_and(|since| since.elapsed() > PASTE_TIME) {
+            self.pasted(Err("Nothing was pasted, because the clipboard did not answer in time."));
         }
         if let Some((x, y)) = self.dragging {
             self.pane(None).drag(x, y);
@@ -808,7 +808,8 @@ impl App {
             Some(_) => {}
             None => {
                 self.leave_list();
-                if let Some(notice) = self.typing().paste(text) {
+                let takes_images = self.agent.choice().is_none_or(|choice| choice.model.config.images);
+                if let Some(notice) = self.typing().paste(text, takes_images) {
                     self.notify(notice);
                 }
                 if let Some(question) = self.question() {
@@ -827,9 +828,18 @@ impl App {
 
     fn pasted(&mut self, pasted: Result<Pasted, &'static str>) {
         self.pasting = None;
+        // What was typed meanwhile comes now, and a question that has opened since is not what it was for.
+        if let Some(question) = self.question() {
+            question.settle();
+        }
         match pasted {
             Ok(Pasted::Image(_)) if matches!(self.dialog, Some(Dialog::Setup(_))) => self.notify("Only text can be pasted here."),
-            Ok(Pasted::Image(image)) => self.typing().attach(image),
+            Ok(Pasted::Image(image)) => {
+                self.typing().attach(image);
+                if let Some(question) = self.question() {
+                    question.typed();
+                }
+            }
             Ok(Pasted::Text(text)) => self.paste(&text),
             Err(error) => self.notify(error),
         }
@@ -911,6 +921,9 @@ impl App {
 
     /// What the user types while a question is open goes to the draft.
     fn type_behind_question(&mut self, key: KeyEvent) {
+        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('v') {
+            return self.paste_clipboard();
+        }
         if !self.scroll_key(key)
             && self.typing().key(key) == Key::Handled
             && let Some(question) = self.question()

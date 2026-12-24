@@ -12,6 +12,7 @@ use crate::agent::subagent::Status;
 use crate::diff::{DiffLine, counts};
 use crate::llm::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
 use crate::text::{clip, count_tokens, display_path, format_seconds, plain, plural, single_line, tokens};
+use crate::tools::read::{EMPTY_FILE, EMPTY_FOLDER};
 use crate::tools::{MAX_LINES, given};
 use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};
@@ -157,13 +158,12 @@ impl Tool {
         let mut rows: Vec<Row> = self.header(width, expanded).into_iter().map(Row::toggling).collect();
         let mut body = self.body(width.saturating_sub(2).max(1), expanded);
         let status = self.status();
-        let closed = !status.spans.is_empty();
-        if closed {
+        if !status.spans.is_empty() {
             body.push(Row::new(status).toggling());
         }
         let last = body.len().saturating_sub(1);
         rows.extend(body.into_iter().enumerate().map(|(index, row)| {
-            let bar = if index == last && closed { "╰ " } else { "│ " };
+            let bar = if index == last { "╰ " } else { "│ " };
             row.prefixed(Span::styled(bar, dim()))
         }));
         rows
@@ -263,6 +263,7 @@ impl Tool {
                     && result.status == ToolStatus::Completed
                     && let [Part::Text { text: read }, notes @ ..] = result.content.as_slice()
                     && !notes.iter().any(|part| matches!(part, Part::Image { .. }))
+                    && ![EMPTY_FILE, EMPTY_FOLDER].contains(&read.as_str())
                 {
                     text(plural(read.split('\n').count(), "line", "lines"));
                 }
@@ -695,6 +696,15 @@ mod tests {
         assert_eq!(read(3, 2), ["✓ read Cargo.toml:3-4", "╰ 2 lines · Took 0.0s"]);
         assert_eq!(read(0, 0)[0], "✓ read Cargo.toml");
         assert_eq!(read(2, u64::MAX)[0], "✓ read Cargo.toml:2-2001");
+
+        let shown = |status, text: &str| {
+            let mut tool = Tool::new("1", "read", r#"{"path":"a"}"#, Path::new(""));
+            tool.result = Some(ToolResult::new("1", "read", status, vec![Part::text(text)]));
+            tool.rows(80, true).iter().map(|row| row.line.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(ToolStatus::Completed, EMPTY_FILE), ["✓ read a", "│ (empty file)", "╰ Took 0.0s"]);
+        // Without a status, the frame ends with the output.
+        assert_eq!(shown(ToolStatus::NotRun, "Not run."), ["■ read a", "╰ Not run."]);
 
         let bash = json!({ "command": "ls", "timeout": 0 }).to_string();
         assert_eq!(summary("bash", &bash, Path::new(""), true), "ls");
