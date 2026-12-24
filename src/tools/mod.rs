@@ -310,6 +310,11 @@ fn given(number: Option<u64>) -> Option<u64> {
     number.filter(|number| *number > 0)
 }
 
+/// An optional text, where models also write an empty one for none.
+fn filled(text: Option<String>) -> Option<String> {
+    text.map(|text| text.trim().to_string()).filter(|text| !text.is_empty())
+}
+
 /// A time limit in seconds.
 pub fn time_limit(seconds: Option<u64>) -> Option<Duration> {
     given(seconds).map(Duration::from_secs)

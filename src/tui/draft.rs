@@ -74,7 +74,7 @@ fn image_label(number: usize) -> String {
 
 /// Pasted text without escape sequences and control characters. Terminals send line breaks as carriage returns.
 pub fn clean_paste(text: &str) -> String {
-    text::clean(&text.replace("\r\n", "\n").replace('\r', "\n"))
+    text::clean(&text::unix_lines(text))
 }
 
 /// Pasted text for what has one line, such as the filter of a list.
