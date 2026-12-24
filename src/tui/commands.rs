@@ -111,6 +111,17 @@ pub enum Dialog {
     Setup(Box<Setup>),
 }
 
+impl Dialog {
+    /// The list on screen, if the dialog shows one.
+    pub fn list(&mut self) -> Option<&mut List> {
+        match self {
+            Self::List { list, .. } => Some(list),
+            Self::Setup(setup) => setup.list.as_mut(),
+            Self::Text { .. } | Self::Confirm { .. } => None,
+        }
+    }
+}
+
 /// A background task by its ID, or an MCP server by its name.
 pub enum Source {
     Task(String),
@@ -720,7 +731,7 @@ impl App {
     }
 
     /// Subagents of an earlier run are only known from their transcripts, which are read once.
-    fn open_agents(&mut self) {
+    pub fn open_agents(&mut self) {
         let live = self.agent.subagents.list();
         let folder = self.agent.session().folder();
         let id = |path: &PathBuf| path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -877,7 +888,7 @@ impl App {
             (send.as_str(), "interrupt and send queued messages now"),
             (EDIT_KEYS, "edit queued messages"),
             (background.as_str(), "send the running command to the background, when the input is empty"),
-            ("↓", "select a subagent or the background tasks"),
+            ("↓", "select a subagent or the background tasks, also with a click"),
             ("shift+tab", "change the effort"),
             ("ctrl+l", "choose the model"),
             ("ctrl+o", "show or hide details"),
@@ -1094,11 +1105,8 @@ impl App {
     pub fn draw_dialog(&mut self, frame: &mut Frame, area: Rect) {
         let pinned = self.panel.pin.as_ref().map(|(index, _)| index.to_string());
         let Some(dialog) = &mut self.dialog else { return };
-        let height = usize::from(area.height.saturating_sub(frame_rows(1)));
-        let width = inner_width(area.width);
         match dialog {
             Dialog::List { kind, title: name, list } => {
-                let lines = list.lines(width, height);
                 let selected = list.selected();
                 let id = selected.map(|item| item.id.as_str());
                 let is_failed = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Failed)));
@@ -1129,10 +1137,10 @@ impl App {
                     keys.push(("tab", if *all { "show fewer" } else { "show all" }));
                 }
                 keys.push(("esc", if *kind == Kind::Classifier { "back" } else { "close" }));
-                draw_frame(frame, area, list.title(name), vec![lines], hints(keys));
+                list.draw(frame, area, name, hints(keys));
             }
             Dialog::Text { title: name, pager, list, source } => {
-                let body = pager.view(width, height);
+                let body = pager.view(inner_width(area.width), area.height.saturating_sub(frame_rows(1)).into());
                 let mut keys = Vec::new();
                 if pager.is_scrollable() {
                     keys.push(("↑/↓", "scroll"));

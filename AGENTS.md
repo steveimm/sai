@@ -293,11 +293,17 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   `theme::ALT` shows `option` on macOS.
 - Icons: `○` waiting, `●` running or on, `✓` success, `✗` error, `■` stopped or warning.
   Use `cell::Icon`.
+  In lists with a current choice, `●` marks it and `○` all others, see `Item::current`.
+  The agents below the input box are such a list, so there the icon does not say whether one runs.
 - In the transcript, the `●` of a running tool call and the `•` of a thought that is arriving blink: they are left out every other half second.
   All use one clock, see `Transcript::set_blink`.
   Icons in lists and `○` do not blink.
   The blink attribute of terminals is not used, because many ignore it.
   A command that was moved to the background keeps a still `●`, because its end gets a line of its own.
+- A row below the input box keeps the focus after enter and while the user scrolls.
+  Any key that is not for the list goes to the input box, so a letter cannot be a key of that list.
+- A click on an item does what enter does, with the same code, see `App::press_item`.
+  Lists of dialogs are drawn with `List::draw`, which remembers where each item is.
 - `›` marks the cursor of a list and the input.
   In shell mode, the `!` that starts the draft is drawn in its place, see `Composer::start`.
   `│` and `╰` frame the output of a tool.
