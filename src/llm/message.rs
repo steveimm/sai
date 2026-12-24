@@ -183,8 +183,12 @@ pub enum Stop {
     Error,
 }
 
+/// The text and the calls come first, because a search in the session file shows only the start of a line, and reasoning can be long.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Assistant {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<Reasoning>,
     /// Where Claude Code has this message, together with its reasoning. sai has only a summary of that.
@@ -193,9 +197,6 @@ pub struct Assistant {
     /// OpenRouter's structured reasoning, sent back as received.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_details: Vec<Value>,
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tool_calls: Vec<ToolCall>,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
