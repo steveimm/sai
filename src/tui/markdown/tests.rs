@@ -73,6 +73,39 @@ fn wide_tables_shrink_and_narrow_ones_become_lists() {
         ["id  text", "────────────────────────", " 7  some words that need", "    more than one row", "12  short"]
     );
     assert_eq!(text(&render("| name | text |\n|---|---|\n| a | b |", 8)), ["name: a", "text: b"]);
+    assert_eq!(text(&render("|  | text |\n|---|---|\n| name | a |\n|  | b |", 8)), ["name", "text: a", "", "text: b"]);
+    assert_eq!(text(&render("|  |  |\n|---|---|\n| first | second |\n|  |  |\n| a | b |", 8)), ["first", "second", "", "a", "b"]);
+}
+
+#[test]
+fn table_columns_are_as_wide_as_their_text() {
+    // The parser splits an emoji at `*` and at each entity. Some pairs of Arabic letters count as one column, but are drawn in two.
+    for (cell, width) in [("*\u{fe0f}\u{20e3}", 2), ("&#x26a0;&#xfe0f;", 2), ("\u{627}\u{644}\u{627}\u{633}\u{645}", 5)] {
+        for alignment in [":--", ":-:", "--:"] {
+            let rows = render(&format!("| {cell} | b |\n|{alignment}|---|\n| x | y |"), 40);
+            let column = |text: &str| crate::tui::row::width(text.split(['b', 'y']).next().unwrap_or_default());
+            assert_eq!(
+                text(&rows).iter().map(|row| column(row)).collect::<Vec<_>>(),
+                [width + 2, width + 3, width + 2],
+                "{cell} {alignment}"
+            );
+        }
+    }
+}
+
+#[test]
+fn endless_nesting_is_drawn() {
+    for marker in [">", "- ", "1. "] {
+        let source = format!("{}text", marker.repeat(20_000));
+        let mut stream = Stream::new();
+        stream.push(&source);
+        for rows in [&render(&source, 80), stream.rows(80)] {
+            assert!(text(rows).concat().ends_with("text"), "{marker:?}");
+        }
+    }
+
+    let items: String = (0..60).map(|level| format!("{}- item\n", "  ".repeat(level))).collect();
+    assert_eq!(render(&items, 200).len(), 60);
 }
 
 #[test]
@@ -107,14 +140,51 @@ fn unfinished_markers_are_never_shown() {
         ("see [the lab", "see the lab"),
         ("see [the **lab](http://exa", "see the **lab"),
         ("see [the docs](http://exa", "see the docs"),
+        ("an _ital", "an ital"),
+        ("a __bold_", "a bold"),
+        ("_one_ and two", "one and two"),
+        ("a_name and b_", "a_name and b_"),
         ("2 * 3 and items[0", "2 * 3 and items[0"),
+        ("5*3 = 15 and 2**8", "5*3 = 15 and 2**8"),
+        ("**5*3 = 15", "5*3 = 15"),
+        ("(a+b)*c = 15", "(a+b)*c = 15"),
+        ("π*r² = 15", "π*r² = 15"),
+        ("`rows`*`cols` and 20%*150 = 30", "rows*cols and 20%*150 = 30"),
+        ("so |a|*|b| = 15", "so |a|*|b| = 15"),
+        ("x₁*w = 15", "x₁*w = 15"),
+        ("the optimum $x^*$ is", "the optimum $x^*$ is"),
+        ("SELECT COUNT(*) FROM", "SELECT COUNT(*) FROM"),
+        ("stop—*now", "stop—now"),
+        ("l'**API", "l'API"),
+        ("ال**API", "الAPI"),
+        ("ภาษา**Py", "ภาษาPy"),
+        ("$\\mathbf{x}_i$, |x|_2 or /_app", "$\\mathbf{x}_i$, |x|_2 or /_app"),
+        ("C**sharp**—not Java", "Csharp—not Java"),
+        ("这是**重要", "这是重要"),
         ("text\n-", "text"),
+        ("text\n->", "text\n->"),
+        ("> text\n> 1", "│ text"),
+        ("> ```\n> code\n> ``", "│   code"),
         ("text\n\n| a | b |\n|--", "text"),
+        ("|x| is short.\n|y", "|x| is short.\n|y"),
         ("| a | b |\n|---|---|\n| 1 | 2 |\n| 3 ", "a  b\n────\n1  2"),
+        ("- | a | b |\n  |---|---|\n  | 1 | 2 |\n  | 3 ", "• a  b\n  ────\n  1  2"),
+        ("a | b\n---|---\n| 1 | 2 |\n| 3 | 4 |\n|", "a  b\n────\n1  2\n3  4"),
         ("- one\n- [ ", "• one\n•"),
         ("text\n\n```ru", "text"),
         ("```rust\nlet a = 1;\n``", "  let a = 1;"),
     ] {
         assert_eq!(shown(source), expected, "{source:?}");
     }
+
+    for paragraph in [
+        "|x| is the size of x and its distance from zero on the number line, and |y|",
+        "|a| is the absolute value of a, |b| is the absolute value of b, and |a + b| is that of the sum, so |a + b| ≤ |a| + |b|",
+    ] {
+        for more in ["", "\n|"] {
+            assert_eq!(shown(&format!("{paragraph}{more}")).replace('\n', " "), paragraph);
+        }
+    }
+    let padding = " ".repeat(50);
+    assert_eq!(shown(&format!("| name {padding}| text {padding}|")), "");
 }
