@@ -143,8 +143,8 @@ fn composed_path(path: &Path) -> PathBuf {
     path.to_str().map_or_else(|| path.into(), |path| composed(path).into_owned().into())
 }
 
-/// Files below a folder in sorted order, with an optional glob.
-fn walk(root: &Path, glob: Option<&str>, limit: &Limit) -> Result<impl Iterator<Item = PathBuf>> {
+/// Files below a folder in sorted order, with an optional glob. A folder that the user may not read is an error with its path.
+fn walk(root: &Path, glob: Option<&str>, limit: &Limit) -> Result<impl Iterator<Item = Result<PathBuf, PathBuf>>> {
     let composed_root = composed_path(root);
     let mut globs = OverrideBuilder::new(&composed_root);
     if let Some(glob) = glob.map(composed) {
@@ -169,8 +169,31 @@ fn walk(root: &Path, glob: Option<&str>, limit: &Limit) -> Result<impl Iterator<
         let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
         !limit.is_reached() && entry.file_name() != ".git" && !globs.matched(composed_path(entry.path()), is_folder).is_ignore()
     });
-    let files = builder.build().flatten().filter(|entry| entry.file_type().is_some_and(|kind| !kind.is_dir()));
-    Ok(files.map(|entry| entry.into_path()))
+    Ok(builder.build().filter_map(|entry| match entry {
+        Ok(entry) => entry.file_type().is_some_and(|kind| !kind.is_dir()).then(|| Ok(entry.into_path())),
+        // Everything else, such as a file that is gone by now, has nothing to find.
+        Err(error) if error.io_error().is_some_and(is_denied) => path_of(error).map(Err),
+        Err(_) => None,
+    }))
+}
+
+fn is_denied(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
+}
+
+fn path_of(error: ignore::Error) -> Option<PathBuf> {
+    match error {
+        ignore::Error::WithDepth { err, .. } => path_of(*err),
+        ignore::Error::WithPath { path, .. } => Some(path),
+        _ => None,
+    }
+}
+
+/// Says what a search has left out, so that nobody takes it for searched.
+fn add_denied(text: &mut String, denied: &[String]) {
+    if !denied.is_empty() {
+        text.push_str(&format!("\n\n[No permission to read: {}]", first_names(denied)));
+    }
 }
 
 fn relative(path: &Path, root: &Path) -> String {
@@ -246,18 +269,30 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
     let mut searcher = searcher.heap_limit(Some(MAX_BUFFER)).build();
     let max = given(args.limit).unwrap_or(MAX_MATCHES as u64).min(1000) as usize;
     let mut matches = Matches { file: String::new(), rows: String::new(), leading: String::new(), count: 0, limit: max, more: false };
-    let mut partial = Vec::new();
+    let (mut partial, mut denied) = (Vec::new(), Vec::new());
 
     for path in walk(&root, args.glob.as_deref(), limit)? {
         if limit.is_reached() || matches.more {
             break;
         }
+        let path = match path {
+            Ok(path) => path,
+            Err(folder) => {
+                denied.push(relative(&folder, cwd));
+                continue;
+            }
+        };
         // Reading a pipe would never end.
         if !path.is_file() {
             continue;
         }
-        // A file that cannot be read has no matches.
-        let Ok(file) = File::open(&path) else { continue };
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) => {
+                denied.extend(is_denied(&error).then(|| relative(&path, cwd)));
+                continue;
+            }
+        };
         matches.file = relative(&path, cwd);
         matches.leading = if around > 0 && matches.count > 0 { "--\n".into() } else { String::new() };
         let result = searcher.search_reader(&pattern, Limited { file, limit }, &mut matches);
@@ -274,6 +309,7 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
         let names = first_names(&partial);
         text.push_str(&format!("\n\n[Not searched to the end, because of a very long line or a read error: {names}]"));
     }
+    add_denied(&mut text, &denied);
     Ok(limit.finish(text))
 }
 
@@ -284,19 +320,56 @@ pub fn find(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
         bail!("{} is not a folder.", root.display());
     }
 
-    // The folder itself is listed when it is a link.
-    let files = walk(&root, Some(&args.pattern), limit)?.filter(|path| *path != root);
-    let mut files = files.map(|path| relative(&path, cwd));
-    let mut paths: Vec<String> = files.by_ref().take(MAX_FILES).collect();
-    if files.next().is_some() {
-        paths.push("\n[More files were left out. Narrow the pattern or path.]".into());
+    let (mut paths, mut denied) = (Vec::new(), Vec::new());
+    for path in walk(&root, Some(&args.pattern), limit)? {
+        match path {
+            Err(folder) => denied.push(relative(&folder, cwd)),
+            // The folder itself is listed when it is a link.
+            Ok(path) if path == root => {}
+            Ok(_) if paths.len() == MAX_FILES => {
+                paths.push("\n[More files were left out. Narrow the pattern or path.]".into());
+                break;
+            }
+            Ok(path) => paths.push(relative(&path, cwd)),
+        }
     }
-    Ok(limit.finish(if paths.is_empty() { "No files found.".into() } else { paths.join("\n") }))
+    let mut text = if paths.is_empty() { "No files found.".into() } else { paths.join("\n") };
+    add_denied(&mut text, &denied);
+    Ok(limit.finish(text))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
+
+    #[test]
+    fn what_may_not_be_read_is_named() {
+        let root = std::env::temp_dir().join(format!("sai-denied-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("closed")).unwrap();
+        std::fs::write(root.join("open.txt"), "word").unwrap();
+        std::fs::write(root.join("secret.txt"), "word").unwrap();
+        let set_mode = |mode| {
+            for name in ["closed", "secret.txt"] {
+                std::fs::set_permissions(root.join(name), Permissions::from_mode(mode)).unwrap();
+            }
+        };
+        set_mode(0);
+        // Nothing stops root.
+        let is_root = std::fs::read_dir(root.join("closed")).is_ok();
+        let text = |output: Result<Output>| crate::llm::message::text_of(&output.unwrap().content);
+        let limit = Limit::new(CancellationToken::new());
+        let found = text(grep(json!({ "pattern": "word" }), &root, &limit));
+        let listed = text(find(json!({ "pattern": "*.md" }), &root, &limit));
+        set_mode(0o700);
+        std::fs::remove_dir_all(&root).unwrap();
+        if !is_root {
+            assert_eq!(found, "open.txt:1:word\n\n[No permission to read: closed, secret.txt]");
+            assert_eq!(listed, "No files found.\n\n[No permission to read: closed]");
+        }
+    }
 
     #[test]
     fn searches_end_in_time_and_show_context() {

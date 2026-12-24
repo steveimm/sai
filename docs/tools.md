@@ -28,8 +28,8 @@ Each stops after 30 seconds and returns what it has found.
 ## Commands
 
 Every command runs in a new `bash` in the working directory, without terminal input.
-It has the environment that sai was started with, but `TERM`, `PAGER`, `GIT_PAGER`, `GIT_EDITOR` and `GIT_TERMINAL_PROMPT` are set
-so that no pager, editor or password prompt opens.
+It has the environment that sai was started with.
+Only `TERM`, `PAGER`, `GIT_PAGER`, `GIT_EDITOR` and `GIT_TERMINAL_PROMPT` are set, so that no pager, editor or password prompt opens.
 It does not read `~/.bashrc`, so aliases do not work.
 A program that needs a password or a menu fails instead of waiting.
 There is no time limit unless the model sets one.

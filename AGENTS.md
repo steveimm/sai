@@ -97,7 +97,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 - `Agent` owns the conversation.
   The interface calls its methods and never changes the session itself, except through `Agent::push`.
-- An agent reports through `Event`s in one queue, tagged with its ID. Subagents are agents too and use the same queue.
+- An agent reports through `Event`s in one queue, tagged with its ID.
+  Subagents are agents too and use the same queue.
   An event has only what is new, or replaces the unread one before it.
   So the queue stays small while nobody reads it.
   See `Events::send`.
@@ -107,7 +108,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   It reads the conversation of the main agent and never changes it.
 - `Shared` holds what all agents have in common.
   It never holds the state of one agent.
-- A panic in any thread ends sai, see `start::watch_panics`. tokio only ends the task, and everything that waits for it would wait forever.
+- A panic in any thread ends sai, see `start::watch_panics`.
+  tokio only ends the task, and everything that waits for it would wait forever.
 - The interface builds each transcript from session entries, live or loaded, with the same code.
   Text that streams in is shown in live cells, which the finished entry replaces.
 
@@ -442,7 +444,8 @@ Ask before you change one.
   Git does that, and a wrong restore loses work.
 - `/tree` is the only way to go back and to branch, always in the same session.
   No command copies a session.
-- Leaving a branch asks no question and calls no model. pi can summarize the branch that is left, sai does not.
+- Leaving a branch asks no question and calls no model.
+  pi can summarize the branch that is left, sai does not.
 - `/cd` keeps the session and its files where they are and records the new folder.
 - One lock for all file changes instead of the lock per file of pi.
   Only subagents change files at the same time, and a change is quick.
