@@ -98,7 +98,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Never change or reorder earlier messages. Changing facts, such as finished tasks or a new folder, are new messages.
 - The system prompt changes only with the folder or the model, and with `/reload`. It has the date and no time.
 - The list of tools stands in front of the conversation, so each change of it makes the server process everything again.
-  Only `tool_search` and a change of the servers in `mcp.json` may change it. Loaded tools go to its end. See `tools::definitions`.
+  Only `tool_search`, a change of the servers in `mcp.json` and the restart of a server by the user may change it.
+  Loaded tools go to its end. See `tools::definitions`.
 - The system prompt names the servers with tools on demand, and never whether they work.
   When they change, the model gets a message, see `Agent::changed_servers`.
 - A request waits only for the servers of tools that it declares, see `Mcp::ready`. `tool_search` gives all others the same time, and waits longer only when nothing fits.

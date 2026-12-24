@@ -921,10 +921,17 @@ impl App {
                     }
                 }
                 KeyCode::Char('r') if *kind == Kind::Servers => {
+                    let selected = list.selected().cloned();
+                    // An agent may be using one that works.
+                    if selected.as_ref().is_some_and(|item| matches!(item.icon, Some(Icon::Done)))
+                        && let Err(error) = self.check_unused()
+                    {
+                        return self.report(&error);
+                    }
                     // The files may have changed while the list is open.
                     self.load_servers(false);
-                    if let Some(item) = list.selected() {
-                        self.reconnect_server(item.id.clone());
+                    if let Some(item) = selected {
+                        self.reconnect_server(item.id);
                     }
                 }
                 _ if is_x && matches!(kind, Kind::Pins | Kind::Tasks | Kind::Agents) => {
@@ -1114,7 +1121,7 @@ impl App {
                 if matches!(kind, Kind::Tasks | Kind::Agents) && is_active {
                     keys.push(("x", "stop"));
                 }
-                if *kind == Kind::Servers && is_failed {
+                if *kind == Kind::Servers && selected.is_some_and(|item| matches!(item.icon, Some(Icon::Done | Icon::Failed))) {
                     keys.push(("r", "reconnect"));
                 }
                 if let Kind::Sessions { all } = kind {
