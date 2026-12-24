@@ -1519,11 +1519,8 @@ impl App {
             Focus::Agents(id) => items.iter().position(|item| item.id == *id),
             _ => None,
         };
-        let height = usize::from(area.height);
-        // The last row says how many are left out.
-        let rows = if items.len() > height { height.saturating_sub(1).max(1) } else { height };
         let kept = selected.or_else(|| items.iter().position(|item| item.is_shown)).unwrap_or(0);
-        let first = (kept + 1).saturating_sub(rows);
+        let (first, rows) = visible_rows(items.len(), area.height.into(), kept);
         for (y, (index, item)) in (area.y..area.bottom()).zip(items.iter().enumerate().skip(first).take(rows)) {
             let mut keys = Line::default();
             if selected == Some(index) {
@@ -1535,8 +1532,8 @@ impl App {
             line.spans.extend(keys.spans);
             frame.buffer_mut().set_line(area.x, y, &line, area.width);
         }
-        if rows < height {
-            let more = Line::styled(format!("  … {} more", items.len() - rows), dim());
+        if rows < area.height.into() && first + rows < items.len() {
+            let more = Line::styled(format!("  … {} more", items.len() - first - rows), dim());
             frame.buffer_mut().set_line(area.x, area.bottom() - 1, &more, area.width);
         }
     }
@@ -1666,6 +1663,14 @@ pub fn take_rows(area: &mut Rect, height: usize) -> Rect {
     Rect { y: area.bottom(), height, ..*area }
 }
 
+/// The first item that a list shows and how many it shows, with `kept` among them.
+/// When more follow, the last row is left to say how many, unless it is the only one.
+fn visible_rows(count: usize, height: usize, kept: usize) -> (usize, usize) {
+    let rows = if height > 1 { height - 1 } else { height };
+    let first = (kept + 1).saturating_sub(rows);
+    if first + height >= count { (count.saturating_sub(height), height) } else { (first, rows) }
+}
+
 /// The first messages that wait to be sent, one in each row.
 pub fn waiting_lines(name: &str, messages: &VecDeque<Vec<Part>>) -> Vec<Line<'static>> {
     let line = |content: &Vec<Part>| {
@@ -1707,6 +1712,20 @@ mod tests {
         for keys in ["\x1b", "\x1b[", "\x1b[Z", "\x1bab"] {
             assert_eq!(join_alt_arrow(typed(keys)), typed(keys));
         }
+    }
+
+    #[test]
+    fn a_list_says_only_how_many_follow() {
+        // The first item, how many are shown, and how many follow.
+        let shown = |count: usize, height: usize, kept: usize| {
+            let (first, rows) = visible_rows(count, height, kept);
+            assert!(count <= rows || (first..first + rows).contains(&kept));
+            (first, rows, count.saturating_sub(first + rows))
+        };
+        assert_eq!([0, 4, 5, 6].map(|kept| shown(9, 6, kept)), [(0, 5, 4), (0, 5, 4), (1, 5, 3), (2, 5, 2)]);
+        assert_eq!([7, 8].map(|kept| shown(9, 6, kept)), [(3, 6, 0), (3, 6, 0)]);
+        assert_eq!([shown(6, 6, 0), shown(2, 6, 1)], [(0, 6, 0), (0, 6, 0)]);
+        assert_eq!([0, 1, 2].map(|kept| shown(3, 1, kept).0), [0, 1, 2]);
     }
 
     #[test]
