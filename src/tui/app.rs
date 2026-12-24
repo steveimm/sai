@@ -43,7 +43,7 @@ use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, accent, bold, dim, hint, hints, warning};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::tui::usage;
-use crate::{Open, Options, print, start};
+use crate::{Open, Options, start};
 
 const FRAME: Duration = Duration::from_millis(16);
 const ANIMATION: Duration = Duration::from_millis(100);
@@ -394,7 +394,6 @@ impl App {
             self.shared.mcp.close().await;
         };
         let _ = tokio::time::timeout(Duration::from_secs(5), ended).await;
-        self.shared.events.take_warnings().into_iter().for_each(print::warn);
         // The last command of the user can be the first entry that is saved.
         if self.agent.session().is_saved() && code != LOST {
             println!("To resume this session:\nsai --resume {}", self.agent.id);
@@ -660,12 +659,7 @@ impl App {
         let is_main = id == self.agent.id;
         self.prepare_view(id);
         // Sessions that were left still send events while they end.
-        let Some(view) = self.views.get_mut(id) else {
-            if let Event::Warning(text) = event {
-                self.warn(text);
-            }
-            return;
-        };
+        let Some(view) = self.views.get_mut(id) else { return };
 
         match event {
             Event::RunStarted => {

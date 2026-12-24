@@ -112,12 +112,7 @@ pub async fn process(args: Value, context: &Context) -> Result<Output> {
         }
         "list" => background.list_processes(),
         "read" => background.read_process(args.id()?)?,
-        "stop" => {
-            let job = background.job(args.id()?)?;
-            let info = background.stop_process(&job.id).await?;
-            context.agent.warn_survivors(&job);
-            info
-        }
+        "stop" => background.stop_process(args.id()?).await?,
         other => bail!("Unknown action: {other}. Use start, list, read, or stop."),
     };
     Ok(Output::json(&value))

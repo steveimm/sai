@@ -147,8 +147,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Time limits and interruption also apply while children still write after the shell has ended. They get at most two seconds.
 - Nothing started by sai survives it, except clipboard tools, and Claude Code for the second that it needs to end.
   A program that starts a session of its own, such as a daemon, is out of reach and goes on. See `Group`.
-  So does one that sai may not stop, because it runs as another user, such as with sudo.
-  The error of the command says so to the model, and a warning to the user, see `Agent::warn_survivors`.
+  So does one that sai may not stop, because it runs as another user, such as with sudo. The error of the command says so, see `End`.
 
 ### Sessions
 

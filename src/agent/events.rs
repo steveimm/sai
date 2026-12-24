@@ -38,12 +38,6 @@ impl Events {
         self.queue().pop_front()
     }
 
-    /// The warnings that nobody has read, for the end of sai.
-    pub fn take_warnings(&self) -> Vec<String> {
-        let warning = |(_, event)| if let Event::Warning(text) = event { Some(text) } else { None };
-        self.queue().drain(..).filter_map(warning).collect()
-    }
-
     pub async fn recv(&self) -> (String, Event) {
         loop {
             if let Some(event) = self.try_recv() {

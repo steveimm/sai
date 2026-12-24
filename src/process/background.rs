@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::create_private_dir;
 use crate::process::exec::{self, Outcome};
-use crate::text::{clean, head_str, plural, single_line, tail_str};
+use crate::text::{clean, head_str, plural, tail_str};
 
 const MAX_LOG_BYTES: usize = 50 * 1024 * 1024;
 /// Large enough for the bash tool's own output limit.
@@ -28,6 +28,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 const GIVE_UP_AFTER: Duration = Duration::from_secs(30 * 60);
 const LISTED_FINISHED: usize = 10;
 const LISTED_COMMAND: usize = 200;
+const SURVIVORS: &str = "Some processes of this command could not be stopped, for example because they run as another user.";
 
 #[derive(Debug, Clone)]
 pub struct CommandSpec {
@@ -169,14 +170,10 @@ fn timed_out(seconds: u64) -> String {
     format!("Timed out after {}.", plural(seconds as usize, "second", "seconds"))
 }
 
-fn survivors_of(command: &str) -> String {
-    format!("Some processes of {command} could not be stopped, for example because they run as another user.")
-}
-
 /// Adds to an error that processes of the command go on.
 fn add_survivors(error: &mut Option<String>) {
     let other = error.take().map(|text| text + " ").unwrap_or_default();
-    *error = Some(other + &survivors_of("this command"));
+    *error = Some(other + SURVIVORS);
 }
 
 fn clip(command: &str) -> String {
@@ -191,7 +188,6 @@ struct JobState {
     error: Option<String>,
     finished: Option<DateTime<Local>>,
     stopped_children: bool,
-    has_survivors: bool,
     log: Log,
 }
 
@@ -249,12 +245,6 @@ impl Job {
     /// What the user sees in lists.
     pub fn label(&self) -> String {
         clip(self.spec.label.as_deref().unwrap_or(&self.spec.command))
-    }
-
-    /// What the user has to know when some processes could not be stopped and go on.
-    pub fn survivors(&self) -> Option<String> {
-        let command = clip(&single_line(&self.spec.command));
-        self.state().has_survivors.then(|| survivors_of(&format!("\"{command}\"")))
     }
 
     /// Bytes the command has printed so far.
@@ -419,7 +409,6 @@ impl Background {
                 error: None,
                 finished: None,
                 stopped_children: false,
-                has_survivors: false,
                 log,
             };
             let job = Arc::new(Job {
@@ -472,7 +461,6 @@ impl Background {
                     Status::Failed
                 }
             };
-            state.has_survivors = has_survivors;
             if has_survivors {
                 add_survivors(&mut state.error);
             }
@@ -774,13 +762,12 @@ impl Background {
     }
 
     /// Stops everything and waits until the processes are gone. Updates that were not delivered yet stay.
-    /// Returns the commands that had not ended before.
-    pub async fn shutdown(&self) -> Vec<Arc<Job>> {
+    pub async fn shutdown(&self) {
         let jobs: Vec<Arc<Job>> = {
             let mut tasks = self.tasks();
             tasks.watchers.values().for_each(|watcher| watcher.cancel.cancel());
             tasks.watchers.clear();
-            tasks.jobs.values().filter(|job| !job.done.is_cancelled()).cloned().collect()
+            tasks.jobs.values().cloned().collect()
         };
         for job in &jobs {
             job.stop();
@@ -788,7 +775,6 @@ impl Background {
         for job in &jobs {
             job.done.cancelled().await;
         }
-        jobs
     }
 }
 
