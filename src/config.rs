@@ -207,6 +207,11 @@ impl Effort {
         }
     }
 
+    /// The level as a choice of the user. Without levels to choose from, it is empty.
+    pub fn chosen<'a>(&self, level: &'a str) -> &'a str {
+        if self.levels().is_empty() { "" } else { level }
+    }
+
     /// The value sent to the server. A listed `off` without a value sends nothing.
     pub fn value(&self, level: &str) -> Option<Value> {
         match self {
