@@ -86,18 +86,24 @@ impl Shared {
         self.limits.lock().unwrap().iter().filter(|limit| limit.is_current()).cloned().collect()
     }
 
-    /// Finds a model by its full name, or by its ID or label when only one model has it.
+    /// Finds a model by its full name, which is what sai stores. An ID of another provider can look the same.
+    pub fn model_named(&self, name: &str) -> Option<Arc<Model>> {
+        self.models.read().unwrap().iter().find(|model| model.name() == name).cloned()
+    }
+
+    /// Finds a model that the user names: by its full name, or by its ID or label alone when only one model has it.
     pub fn find_model(&self, name: &str) -> Option<Arc<Model>> {
-        let models = self.models.read().unwrap();
-        let mut similar = models.iter().filter(|model| model.is_named(name));
-        let only = similar.next().filter(|_| similar.next().is_none());
-        models.iter().find(|model| model.name() == name).or(only).cloned()
+        self.model_named(name).or_else(|| {
+            let models = self.models.read().unwrap();
+            let mut similar = models.iter().filter(|model| model.is_named(name));
+            similar.next().filter(|_| similar.next().is_none()).cloned()
+        })
     }
 
     /// Whether the model that checks calls in auto mode is known, if the user has chosen one.
     pub fn knows_classifier(&self) -> bool {
         let name = self.state.read().unwrap().classifier.clone();
-        name.is_none_or(|name| self.find_model(&name).is_some())
+        name.is_none_or(|name| self.model_named(&name).is_some())
     }
 
     /// Says why `find_model` finds nothing, and which models there are.
@@ -218,12 +224,18 @@ pub struct Queue {
 pub struct Choice {
     pub model: Arc<Model>,
     pub level: String,
+    /// Whether the model takes the place of the wanted one, which is not available.
+    pub is_fallback: bool,
 }
 
 impl Choice {
-    /// The level for the session file.
-    pub fn saved_level(&self) -> &str {
-        self.model.config.effort.chosen(&self.level)
+    /// What the session has to record. A fallback is not recorded, so that the next start looks for the wanted model again.
+    pub fn entry(&self, session: &Session) -> Option<Entry> {
+        if self.is_fallback {
+            return None;
+        }
+        let (model, level) = (self.model.name(), self.model.config.effort.chosen(&self.level));
+        (session.last_model() != Some((&model, level))).then(|| Entry::Model { model, level: level.into() })
     }
 }
 
@@ -244,6 +256,8 @@ pub struct Agent {
     /// The window reported by the server in an overflow error, when it is smaller than configured.
     window: AtomicU64,
     context_tokens: AtomicU64,
+    /// What the session has cost so far in dollars. Its subagents and side chats have the same one.
+    pub cost: Arc<Mutex<f64>>,
     /// Tokens the model has generated in this session, including an estimate for the current response.
     pub generated: AtomicU64,
     closed: AtomicBool,
@@ -251,8 +265,6 @@ pub struct Agent {
     pub claude: Arc<Worker>,
     /// Why the session cannot be saved, as the user was last told.
     save_error: Mutex<String>,
-    /// What the session has cost so far in dollars. Its subagents and side chats add to the same sum.
-    pub cost: Arc<Mutex<f64>>,
 }
 
 /// What an agent does. All others name the main agent.
@@ -300,12 +312,12 @@ impl Agent {
             run: Mutex::default(),
             window: AtomicU64::new(u64::MAX),
             context_tokens: AtomicU64::new(0),
+            cost,
             generated: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             repeats: Mutex::default(),
             claude: Arc::default(),
             save_error: Mutex::default(),
-            cost,
         };
         let agent = Arc::new(agent);
         agent.update_context();
@@ -373,7 +385,7 @@ impl Agent {
     }
 
     pub fn set_choice(&self, choice: Choice) {
-        let (model, level) = (choice.model.name(), choice.saved_level().to_string());
+        let entry = choice.entry(&self.session());
         let new = choice.model.clone();
         let old = self.choice.lock().unwrap().replace(choice);
         self.shared.asked.lock().unwrap().take();
@@ -381,9 +393,8 @@ impl Agent {
         if old.is_none_or(|old| !Arc::ptr_eq(&old.model, &new)) {
             self.window.store(u64::MAX, Ordering::Relaxed);
         }
-        let is_new = self.session().last_model() != Some((&model, &level));
-        if is_new {
-            self.push(Entry::Model { model, level });
+        if let Some(entry) = entry {
+            self.push(entry);
         }
         self.emit(Event::Changed);
     }
@@ -1301,7 +1312,7 @@ mod tests {
         let models = "{ id = \"m\", context_window = 9, effort = [\"low\", \"high\"] }, { id = \"n\", context_window = 9 }";
         agent.shared.set_config(toml::from_str(&format!("[providers.p]\nbase_url = \"http://a\"\nmodels = [{models}]")).unwrap());
         let window_with = |name: &str, level: &str| {
-            agent.set_choice(Choice { model: agent.shared.find_model(name).unwrap(), level: level.into() });
+            agent.set_choice(Choice { model: agent.shared.find_model(name).unwrap(), level: level.into(), is_fallback: false });
             agent.context().1
         };
         assert_eq!(window_with("p/m", "low"), 9);
@@ -1316,7 +1327,7 @@ mod tests {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let provider = Provider { base_url: format!("http://{}/v1", server.local_addr().unwrap()), ..Provider::default() };
         let model = Arc::new(Model::new("p", &provider, ModelConfig::named("m")));
-        agent.set_choice(Choice { model, level: String::new() });
+        agent.set_choice(Choice { model, level: String::new(), is_fallback: false });
 
         let send = |text: &str| agent.submit(vec![Part::text(text)]);
         let sent = async || while !matches!(events.recv().await, (_, Event::Entry(_, Entry::Message { .. }))) {};

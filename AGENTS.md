@@ -166,6 +166,10 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   Results of background tasks that arrived in another branch are repeated only for a branch that knows the task and does not have them.
   A branch with calls or commands also hears which background tasks still run, or that none does, also when it knows that already.
   `Agent::push` adds these messages. Code that uses `Session::push` stores no message while `Session::moved` is set.
+- A `Model` entry is what the user wants. A model that takes the place of a missing one is not stored,
+  so the next start looks for the wanted one again, see `Choice::entry`.
+  Stored names are full names and are found only with `Shared::model_named`, because an ID of another provider can look the same.
+- Entries, requests and updates have the working directory as text, so sai refuses one that is not valid UTF-8, see `start::check_folder`.
 - A request stores what it cost, because prices can change later. The total of a session has its subagents and side chats, see `session::usages`.
 - `Rewind` is how 1.0.0 went back. It is still read and never written.
 - For now, a new version does not have to read the files of an old one, because the owner deletes `~/.sai`. Do not write code that converts or removes old files.

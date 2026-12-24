@@ -285,8 +285,8 @@ impl App {
     pub fn set_model(&mut self, name: &str) -> Result<()> {
         let model = self.shared.find_model(name).with_context(|| self.shared.unknown_model(name))?;
         let name = model.name();
-        let level = start::default_level(&self.shared, &self.shared.state.read().unwrap(), &model);
-        self.agent.set_choice(Choice { model, level });
+        let level = start::level(&self.shared, &self.agent.session(), &model);
+        self.agent.set_choice(Choice { model, level, is_fallback: false });
         self.settled.cancel();
         self.show_limits();
         self.save(|state| state.model = Some(name.clone()));
@@ -310,7 +310,7 @@ impl App {
     }
 
     fn levels(&self) -> Vec<Item> {
-        let Some(Choice { model, level }) = self.agent.choice() else { return Vec::new() };
+        let Some(Choice { model, level, .. }) = self.agent.choice() else { return Vec::new() };
         model.config.effort.levels().into_iter().map(|name| Item::new(name, name, "").current(name == level)).collect()
     }
 
@@ -471,6 +471,7 @@ impl App {
         self.check_unused()?;
         let (_, path) = unquote(argument);
         let path = resolve(path, &self.agent.cwd()).canonicalize().with_context(|| format!("Cannot open {path}"))?;
+        start::check_folder(&path)?;
         std::fs::read_dir(&path).with_context(|| format!("Cannot open {}", display_path(&path)))?;
         if path == self.agent.cwd() {
             self.notify("This is already the working directory.");

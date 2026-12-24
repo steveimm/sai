@@ -135,6 +135,8 @@ impl Block {
 #[derive(Default)]
 pub struct Transcript {
     blocks: Vec<Block>,
+    /// Whether some of them are live. Looking for these in every response would make a long session slow to load.
+    has_live: bool,
     /// Entries before this index are already shown.
     next: usize,
     /// Paths in it are shown without it.
@@ -316,6 +318,7 @@ impl Transcript {
             }
         }
         self.blocks.insert(at, Block::new(cell, true));
+        self.has_live = true;
     }
 
     /// Removes the unfinished response, for example before a retry.
@@ -353,6 +356,11 @@ impl Transcript {
 
     /// Puts cells in the place of the response that is arriving. What the user reads stays at the top.
     fn replace_live(&mut self, cells: Vec<Cell>) {
+        if !std::mem::take(&mut self.has_live) {
+            self.blocks.extend(cells.into_iter().map(|cell| Block::new(cell, false)));
+            return;
+        }
+
         let start = self.blocks.iter().position(|block| block.live).unwrap_or(self.blocks.len());
         let end = self.blocks.iter().rposition(|block| block.live).map_or(start, |last| last + 1);
         let new_end = start + cells.len();
