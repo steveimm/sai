@@ -1512,7 +1512,7 @@ impl App {
             let style = if used * 100 >= window * 85 { warning() } else { dim() };
             parts.push(vec![Span::styled(format!("{}/{}", format_tokens(used), format_tokens(window)), style)]);
         }
-        let cost = *self.shared.cost.lock().unwrap();
+        let cost = *self.agent.cost.lock().unwrap();
         if cost > 0.0 {
             parts.push(vec![Span::styled(format_cost(cost), dim())]);
         }

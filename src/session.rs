@@ -65,6 +65,9 @@ pub enum Entry {
         model: String,
         #[serde(flatten)]
         usage: Usage,
+        /// Whether this is only the cost of an earlier request, which Claude Code named when no other one followed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        late: bool,
     },
     /// The conversation continues after another entry, which can be in any branch. Entry 0 is the start.
     Branch {
@@ -485,9 +488,10 @@ pub fn children(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// What the requests of a session, its subagents and its side chats have used, each with the name of the model.
-pub fn usages(session: &Session) -> Vec<(String, Usage)> {
+/// The last value says whether it is only a late cost.
+pub fn usages(session: &Session) -> Vec<(String, Usage, bool)> {
     let own = session.entries.iter().filter_map(|entry| match entry {
-        Entry::Usage { model, usage } => Some((model.clone(), *usage)),
+        Entry::Usage { model, usage, late } => Some((model.clone(), *usage, *late)),
         _ => None,
     });
     let of_children = children(&session.folder()).into_iter().flat_map(|path| {
@@ -495,7 +499,7 @@ pub fn usages(session: &Session) -> Vec<(String, Usage)> {
         // Reading only these lines is much faster, and the tag is always in front.
         let lines = data.split(|byte| *byte == b'\n').filter(|line| line.starts_with(br#"{"type":"usage""#));
         let usage = |line: &[u8]| match serde_json::from_slice(line) {
-            Ok(Entry::Usage { model, usage }) => Some((model, usage)),
+            Ok(Entry::Usage { model, usage, late }) => Some((model, usage, late)),
             _ => None,
         };
         lines.filter_map(usage).collect::<Vec<_>>()
