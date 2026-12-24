@@ -93,6 +93,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 ### Model requests
 
 - Past reasoning goes back in the field it arrived in, byte for byte. See `Reasoning` and `to_wire`.
+  So does the `extra_content` of a tool call, without which Gemini rejects the next request.
 - Never change or reorder earlier messages. Changing facts, such as finished tasks or a new folder, are new messages.
 - The system prompt changes only with the folder or the model, and with `/reload`. It has the date and no time.
 - The list of tools stands in front of the conversation, so each change of it makes the server process everything again.

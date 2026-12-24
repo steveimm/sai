@@ -148,7 +148,7 @@ mod tests {
         let provider = Provider::default();
         let model = Model::new("p", &provider, ModelConfig::named("m"));
         let user = |text: &str| Message::User { content: vec![Part::text(text)] };
-        let call = |id: &str| ToolCall { id: id.into(), name: "bash".into(), arguments: "{}".into(), refusal: None };
+        let call = |id: &str| ToolCall { id: id.into(), name: "bash".into(), arguments: "{}".into(), extra_content: None, refusal: None };
         let result = |id: &str| {
             let content = vec![Part::text("built")];
             let (call_id, name, status) = (id.into(), "bash".into(), ToolStatus::Completed);
