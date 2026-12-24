@@ -2,7 +2,7 @@ use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Context, Output, parse, tool};
+use super::{Context, Output, filled, parse, tool};
 use crate::agent::subagent::{self, Subagent};
 use crate::text::{clip, single_line};
 
@@ -43,7 +43,6 @@ pub fn run(args: Value, context: &Context) -> Result<Output> {
     let parent = &context.agent;
     match args.action.as_str() {
         "start" => {
-            let filled = |text: Option<String>| text.map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
             let task = filled(args.task).context("Provide a task.")?;
             let title = filled(args.title).unwrap_or_else(|| task.lines().next().unwrap_or_default().into());
             let child = subagent::start(parent, clip(&single_line(&title), MAX_TITLE), task)?;

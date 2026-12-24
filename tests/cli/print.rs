@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::sandbox::{Reply, Sandbox, calls, last, messages, text};
+use crate::sandbox::{Reply, Sandbox, calls, end_when, last, messages, text};
 
 #[test]
 fn print_mode_waits_only_for_lists_of_models_that_it_needs() {
@@ -85,12 +85,8 @@ fn a_closed_pipe_and_a_signal_end_print_mode_quietly() {
         assert_eq!((output.status.code(), String::from_utf8(output.stderr).unwrap()), (Some(0), String::new()));
     }
 
-    let mut child = sandbox.command(&["-p", "Wait"]).stderr(Stdio::null()).spawn().unwrap();
-    while sandbox.requests().len() < 2 {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
-    assert_eq!(child.wait().unwrap().code(), Some(143));
+    let status = end_when(sandbox.command(&["-p", "Wait"]), || sandbox.requests().len() == 2);
+    assert_eq!(status.code(), Some(143));
 }
 
 #[test]

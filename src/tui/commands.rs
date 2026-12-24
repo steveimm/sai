@@ -23,7 +23,7 @@ use crate::text::{
 use crate::tui::app::{App, Focus, Request, View, to_prompt};
 use crate::tui::cell::{Cell, Icon, status_icon};
 use crate::tui::complete::{Command, unquote};
-use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, title};
+use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, inner_width, title};
 use crate::tui::draft::{Image, Prompt};
 use crate::tui::history;
 use crate::tui::panel::SPLIT_WIDTH;
@@ -845,7 +845,7 @@ impl App {
             ("↑", "earlier prompts"),
             ("ctrl+_", "undo"),
             ("ctrl+w/u/k", "delete a word or to the start or end of the line"),
-            ("esc", "interrupt, or close"),
+            ("esc", "interrupt, close, or leave shell mode"),
             ("esc esc", "go back to a message or another branch"),
             ("ctrl+c", "clear the input, twice to quit"),
             ("ctrl+d", "close the panel on the right, or quit"),
@@ -863,7 +863,7 @@ impl App {
             ("pgup/pgdn", "scroll"),
             (ANSWER_KEYS, "previous or next answer"),
             ("@", "complete a file"),
-            ("!", "run a command and show its output to the model"),
+            ("!", "shell mode: run a command and show its output to the model"),
         ];
         let config = display_path(&Config::path());
         let keys = keys.into_iter().map(|(key, action)| Item::new(key, key, action));
@@ -1045,7 +1045,7 @@ impl App {
         match &mut self.dialog {
             Some(Dialog::List { list, .. }) => list.rows() + frame_rows(1),
             Some(Dialog::Text { pager, .. }) => {
-                let rows = pager.rows(width.saturating_sub(4).into());
+                let rows = pager.rows(inner_width(width));
                 u16::try_from(rows).unwrap_or(u16::MAX).min(PAGER_ROWS) + frame_rows(1)
             }
             Some(Dialog::Confirm { lines, .. }) => lines.len() as u16 + frame_rows(1),
@@ -1058,7 +1058,7 @@ impl App {
         let pinned = self.panel.pin.as_ref().map(|(index, _)| index.to_string());
         let Some(dialog) = &mut self.dialog else { return };
         let height = usize::from(area.height.saturating_sub(frame_rows(1)));
-        let width = usize::from(area.width.saturating_sub(4));
+        let width = inner_width(area.width);
         match dialog {
             Dialog::List { kind, title: name, list } => {
                 let lines = list.lines(width, height);
@@ -1093,11 +1093,7 @@ impl App {
                     keys.push(("tab", if *all { "this folder" } else { "all folders" }));
                 }
                 keys.push(("esc", if *kind == Kind::Classifier { "back" } else { "close" }));
-                let mut heading = title(name);
-                if list.is_scrollable() {
-                    heading.push_span(Span::styled(format!(" · {}", list.count()), dim()));
-                }
-                draw_frame(frame, area, heading, vec![lines], hints(keys));
+                draw_frame(frame, area, list.title(name), vec![lines], hints(keys));
             }
             Dialog::Text { title: name, pager, list, source } => {
                 let body = pager.view(width, height);

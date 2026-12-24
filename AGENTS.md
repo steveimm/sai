@@ -129,13 +129,18 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   and says so.
   A call of a tool that it does not have, or whose arguments it cannot read, it refuses itself and goes on. So sai does not make it either,
   see `ToolCall::refusal`.
-- During a call, Claude Code presents each message as one of the user. So what tasks and subagents report goes into the last result, see `is_data`.
+- During a call, Claude Code presents each message as one of the user.
+  So what tasks and subagents report goes into the last result that it asks for, see `convert::news`.
 - Other sessions of Claude Code on the same computer can write to each other. `SETTINGS` turns that off, or their messages get into the conversation.
-- A process ends with SIGTERM and in the background, see `Process::finish`. When it is killed, it leaves files and a socket behind.
+- A process ends with SIGTERM and in the background, as soon as its `Process` is dropped.
+  When it is killed, it leaves files and a socket behind.
 - The cost and the limits of the plan come from `get_usage`, which asks no model. sai asks for them with every request.
-  The cost counts over all processes of a session, so sai adds what is new, see `Running::add_cost`.
+  The cost counts over all processes of a session, so sai adds what is new, see `Running::new_cost`.
+  That of an answer with calls comes with the next request, or when its process ends, see `State::finish`.
+  When the agent ends before another request, it is an entry marked as `late` in the session file, see `Agent::stop_claude`.
 - sai runs the `claude` that is installed, and never reads or sends its credentials.
   Variables that start with `ANTHROPIC_` are removed. With the address of another service, that would get the login of the user.
+  Those of Bedrock, Vertex and similar services stay, because some users have them in place of an account, see `SERVICES`.
 - To see its requests, start sai with `CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOGS_EXPORTER=otlp OTEL_EXPORTER_OTLP_PROTOCOL=http/json
   OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9 OTEL_LOG_RAW_API_BODIES=file:/absolute/folder`.
   `input_transformations` in a response names what the server has dropped, so it has to be missing or empty.
@@ -167,7 +172,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Full screen only. All drawing goes through `Terminal::draw`, which makes one synchronized frame.
 - Finished calls fold into one line once something else follows them, see `Transcript::fold`. Changes of files and rejected calls stay in view.
 - What the user opened or closed stays like that until ctrl+o. A block that takes the place of another one keeps its state,
-  see `Transcript::finish_response`.
+  see `Transcript::replace_live`.
 - Draw only on events. The animation tick runs only while something runs, so an idle sai uses no CPU.
 - Lay out only what is on screen. `Transcript::rows` caches the rows of each block by width.
 - Use `row::wrap`, `row::truncate` and `row::width`. Never count characters or bytes for columns.
@@ -186,7 +191,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Icons: `○` waiting, `●` running or on, `✓` success, `✗` error, `■` stopped or warning. Use `cell::Icon`.
 - In the transcript, the `●` of a running tool call and the `•` of a thought that is arriving blink: they are left out every other half second.
   All use one clock, see `Transcript::set_blink`. Icons in lists and `○` do not blink. The blink attribute of terminals is not used, because many ignore it.
-- `›` marks the cursor of a list and the input. `│` and `╰` frame the output of a tool.
+- `›` marks the cursor of a list and the input. In shell mode, the `!` that starts the draft is drawn in its place, see `Composer::start`.
+  `│` and `╰` frame the output of a tool.
 - Dialogs have a rounded frame, an accent title, dim dividers and a hint line. `esc` closes them or goes back.
 - Full sentences end with a period. Messages that end in a value do not, such as `Config: ~/.sai/config.toml`.
 - Write "approved" and "rejected". Titles in sentences are in double quotes.
@@ -288,6 +294,7 @@ These were considered and decided. Ask before you change one.
 - Claude Code is used only through its own program. sai has no login for it, and no proxy that offers its models to other programs,
   because the terms of Anthropic do not allow that.
 - MCP servers are set up only in `mcp.json`, in the format of other programs. A folder with one starts its servers without a question.
+  Only a shared folder with the sticky bit, such as `/tmp`, is skipped, see `project_folders`.
 - No `rmcp`: the client that sai needs is one file, and the crate would add many dependencies.
 - Alternate screen instead of terminal scrollback: only an application-owned transcript can fold cells, pin messages and redraw on resize.
 - Compaction keeps recent messages as they are and replaces the rest by one summary.

@@ -55,6 +55,10 @@ pub fn text_of(parts: &[Part]) -> String {
     texts.collect::<Vec<_>>().join("\n")
 }
 
+fn has_image(parts: &[Part]) -> bool {
+    parts.iter().any(|part| matches!(part, Part::Image { .. }))
+}
+
 /// Thinking text with the name of the field it arrived in, because it has to go back in the same field.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reasoning {
@@ -361,6 +365,10 @@ impl Message {
         size + 4
     }
 
+    pub fn has_image(&self) -> bool {
+        matches!(self, Self::User { content } | Self::Tool(ToolResult { content, .. }) if has_image(content))
+    }
+
     /// Whether the history can be cut in front of this message without separating a call from its result.
     pub fn starts_step(&self) -> bool {
         !matches!(self, Self::Tool(_))
@@ -389,7 +397,7 @@ pub fn to_wire<'a>(system: &str, messages: impl IntoIterator<Item = &'a Message>
     for message in messages {
         if let Message::Tool(result) = message {
             open_calls.retain(|id| *id != result.call_id);
-            let has_image = result.content.iter().any(|part| matches!(part, Part::Image { .. }));
+            let has_image = has_image(&result.content);
             let mut text = text_of(&result.content);
             if text.trim().is_empty() {
                 text = if has_image { "(see the attached image)".into() } else { "(no output)".into() };
@@ -419,7 +427,7 @@ pub fn to_wire<'a>(system: &str, messages: impl IntoIterator<Item = &'a Message>
                 open_calls = message.tool_calls.iter().map(|call| call.id.clone()).collect();
                 wire.push(assistant_wire(message, model));
             }
-            Message::User { content } if model.config.images && content.iter().any(|part| matches!(part, Part::Image { .. })) => {
+            Message::User { content } if model.config.images && has_image(content) => {
                 push_user(&mut wire, parts_wire(content));
             }
             // Claude Code announces a message during a call as one of the user.

@@ -95,7 +95,7 @@ mod tests {
     fn agent(name: &str, base_url: String) -> (Arc<Agent>, PathBuf) {
         let provider = Provider { base_url, ..Provider::default() };
         let shared = Shared::in_memory();
-        shared.models.write().unwrap().push(Arc::new(Model::new("p", &provider, ModelConfig::named("m"))));
+        shared.models.write().unwrap().push(Arc::new(Model::new("p", &provider, ModelConfig { images: true, ..ModelConfig::named("m") })));
         let folder = std::env::temp_dir().join(format!("sai-test-{}-{name}", std::process::id()));
         // The session of a subagent, because it can be in any folder.
         let session = Session::child(&std::env::temp_dir(), &folder, "Test");
@@ -135,6 +135,19 @@ mod tests {
             assert_eq!(agent.compact(None, &cancel).await, Ok(compacted));
             assert_eq!(agent.session().context().len(), messages);
         }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn images_that_a_server_refuses_are_not_replaced_by_a_summary() {
+        let (base_url, requests) = serve(&[("decoded body exceeds 100 bytes", "error"), ("You sent an image.", "stop")]);
+        let (agent, folder) = agent("recap-image", base_url);
+        let cancel = CancellationToken::new();
+        let image = Part::Image { mime: "image/png".into(), data: "QQ==".into() };
+        agent.push_all([vec![Part::text("Hello.")], vec![image]].map(|content| Message::User { content }));
+        assert!(agent.recap(&cancel).await.is_err());
+        assert_eq!(agent.compact(None, &cancel).await, Ok(false));
+        assert_eq!(requests.lock().unwrap().len(), 1);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

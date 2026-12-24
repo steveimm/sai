@@ -176,7 +176,7 @@ fn start_queued(parent: &Arc<Agent>) {
         tokio::spawn(async move {
             let outcome = child.agent.run().await;
             child.agent.background.shutdown().await;
-            child.agent.claude.stop().await;
+            child.agent.stop_claude().await;
             finish(&parent, &child, outcome);
             child.ended.cancel();
         });

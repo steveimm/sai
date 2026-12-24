@@ -32,7 +32,7 @@ use crate::tui::clipboard::{self, Copied, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Answer, Item, LEAST_ROWS, Pager, Question, Reply, item_line};
-use crate::tui::draft::{Image, Prompt};
+use crate::tui::draft::{Image, Prompt, paste_line};
 use crate::tui::editor;
 use crate::tui::highlight;
 use crate::tui::history;
@@ -654,6 +654,9 @@ impl App {
                     self.warn(problem);
                 }
             }
+            Done::Pasted(Ok(Pasted::Image(_))) if matches!(self.dialog, Some(Dialog::Setup(_))) => {
+                self.notify("Only text can be pasted here.");
+            }
             Done::Pasted(Ok(Pasted::Image(image))) => self.typing().attach(image),
             Done::Pasted(Ok(Pasted::Text(text))) => self.paste(&text),
             Done::Pasted(Err(error)) => self.notify(error),
@@ -775,7 +778,7 @@ impl App {
 
     fn paste(&mut self, text: &str) {
         match &mut self.dialog {
-            Some(Dialog::List { list, .. }) => list.type_filter(&single_line(text)),
+            Some(Dialog::List { list, .. }) => list.type_filter(&paste_line(text)),
             Some(Dialog::Setup(setup)) => setup.paste(text),
             Some(_) => {}
             None => {
@@ -933,7 +936,7 @@ impl App {
     /// Closes or stops the nearest thing. Returns false when there was nothing.
     fn escape(&mut self) -> bool {
         let is_main = self.is_main();
-        if self.composer.close_popup() {
+        if self.composer.close_popup() || self.composer.leave_shell() {
             return true;
         }
         let deselected = self.clear_selections();
@@ -1366,7 +1369,8 @@ impl App {
             _ => (!is_main).then_some("back to the main session"),
         };
         let has_keys = !is_asked && self.dialog.is_none() && self.focus != Focus::Side;
-        let escape = escape.filter(|_| has_keys).map(|action| hint("esc", action).to_vec());
+        let is_shell = self.composer.is_shell();
+        let escape = escape.filter(|_| has_keys).map(|action| hint("esc", if is_shell { "leave shell mode" } else { action }).to_vec());
 
         let label = match view.activity() {
             _ if is_asked => "Waiting for approval".into(),
@@ -1504,7 +1508,7 @@ impl App {
             let style = if used * 100 >= window * 85 { warning() } else { dim() };
             parts.push(vec![Span::styled(format!("{}/{}", format_tokens(used), format_tokens(window)), style)]);
         }
-        let cost = *self.shared.cost.lock().unwrap();
+        let cost = *self.agent.cost.lock().unwrap();
         if cost > 0.0 {
             parts.push(vec![Span::styled(format_cost(cost), dim())]);
         }

@@ -31,10 +31,13 @@ impl Agent {
         let (mut history, old_tokens, kept_tokens, first_kept) = {
             let session = self.session();
             let context = session.context();
+            // A server can also refuse images because of their size in bytes, and a summary would lose those that were just sent.
+            let has_images = choice.model.config.images && context.iter().any(|(_, message)| message.has_image());
+            let was_refused = self.was_refused() && !has_images;
             // What was refused is larger than the real window, which the server may not have named.
-            let most = if self.was_refused() { window.min(used.max(estimate(&context))) } else { window };
+            let most = if was_refused { window.min(used.max(estimate(&context))) } else { window };
             let mut cuts = vec![cut_point(&context, self.shared.config().compaction.keep(most), most / 2)];
-            if self.was_refused() {
+            if was_refused {
                 // A refused conversation has to get shorter. When nothing older is left, only the last step stays, or nothing.
                 cuts.extend([cut_point(&context, 0, most / 2), context.len()]);
             }
