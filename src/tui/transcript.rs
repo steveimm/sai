@@ -147,6 +147,8 @@ pub struct Transcript {
     cwd: PathBuf,
     /// The files of all skills, to tell the use of one from other calls.
     skills: Skills,
+    /// The ID and the title of each subagent, to name the one that a call is about.
+    titles: Vec<(String, String)>,
     details: Details,
     /// Whether the icons of what runs are left out in this frame, so that they blink.
     is_icon_off: bool,
@@ -191,9 +193,26 @@ impl Transcript {
         }
     }
 
+    /// Shows the title of a subagent in the calls that have only its ID.
+    pub fn set_titles(&mut self, titles: Vec<(String, String)>) {
+        if self.titles == titles {
+            return;
+        }
+        self.titles = titles;
+        for block in &mut self.blocks {
+            if let Cell::Tool(tool) = &mut block.cell
+                && tool.subagent.is_none()
+                && let Some(title) = title_of(tool, &self.titles)
+            {
+                (tool.subagent, block.layout, block.height) = (Some(title), None, None);
+            }
+        }
+    }
+
     fn call(&self, id: &str, name: &str, arguments: &str) -> Cell {
         let mut tool = Tool::new(id, name, arguments, &self.cwd);
         tool.skill = skill_of(&tool, &self.skills);
+        tool.subagent = title_of(&tool, &self.titles);
         Cell::Tool(Box::new(tool))
     }
 
@@ -1067,6 +1086,12 @@ fn skill_of(tool: &Tool, skills: &Skills) -> Option<String> {
     skills.iter().find(|(file, _)| *file == path).map(|(_, name)| name.clone())
 }
 
+/// The title of the subagent that a call resumes, pauses or stops.
+fn title_of(tool: &Tool, titles: &[(String, String)]) -> Option<String> {
+    let (_, id) = tool.subagent_call()?;
+    titles.iter().find(|(known, _)| *known == id).map(|(_, title)| title.clone())
+}
+
 /// What the user typed. Images are named by labels in the text.
 pub fn prompt_text(content: &[Part]) -> String {
     shorten_skill(&text_of(content)).into_owned()
@@ -1103,7 +1128,7 @@ fn subagent_cell(result: &SubagentResult) -> Cell {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::llm::message::{Reasoning, ToolCall};
@@ -1710,6 +1735,83 @@ mod tests {
         let shown = draw(&mut transcript, 40);
         for row in ["✓ skill my-c", "✓ skill my-d", "  Read 1 file"] {
             assert!(shown.contains(&row.to_string()), "{shown:#?}");
+        }
+    }
+
+    #[test]
+    fn a_call_about_a_subagent_has_its_title_and_the_start_of_what_it_is_told() {
+        let rows = |transcript: &mut Transcript| {
+            let shown = draw(transcript, 60);
+            let end = shown.iter().position(|row| row == "• Done.").unwrap();
+            shown[..end].to_vec()
+        };
+        let calls = |arguments: Value| {
+            let mut transcript = Transcript::default();
+            transcript.push(Cell::Tool(Box::new(Tool::new("1", "subagent", &arguments.to_string(), Path::new("")))));
+            transcript.push(Cell::answer("Done."));
+            transcript
+        };
+        let titles = || vec![("2e364683".to_string(), "Review the parser".to_string())];
+        let finish = |transcript: &mut Transcript, status, text: &str| {
+            transcript.finish_tool(ToolResult::new("1", "subagent", status, vec![Part::text(text)]));
+        };
+
+        // The title can become known after the call was drawn. The task is there before the call runs.
+        let task = (1..=14).map(|line| format!("step {line}\n")).collect::<String>();
+        let mut transcript = calls(json!({ "action": "resume", "id": "2e364683", "task": task }));
+        assert_eq!(rows(&mut transcript)[..2], ["○ subagent resume 2e364683", "│ step 1"]);
+        transcript.set_titles(titles());
+        let waiting = rows(&mut transcript);
+        assert_eq!(waiting[..2], ["○ subagent resume Review the parser", "│ step 1"]);
+        assert_eq!(waiting[10..], ["│ step 10", "╰ … 4 more lines · ctrl+o expand", ""]);
+
+        // It stays in view when something follows, and opens in its place.
+        finish(&mut transcript, ToolStatus::Completed, "It goes on.");
+        let closed = rows(&mut transcript);
+        assert_eq!(closed[10..], ["│ step 10", "│ … 4 more lines · ctrl+o expand", "╰ Took 0.0s", ""]);
+        click(&mut transcript, &closed, "more lines");
+        let open = rows(&mut transcript);
+        assert_eq!(open[..3], ["✓ subagent resume Review the parser", "  id: 2e364683", "│ step 1"]);
+        assert_eq!(open[14..], ["│ step 13", "│ step 14", "│ It goes on.", "╰ Took 0.0s", ""]);
+        click(&mut transcript, &open, "step 12");
+        assert_eq!(rows(&mut transcript), closed);
+
+        // An unknown ID stays as it is, and its error is below the task.
+        let mut transcript = calls(json!({ "action": "resume", "id": "abc", "task": "Go on.", "title": "" }));
+        transcript.set_titles(titles());
+        finish(&mut transcript, ToolStatus::Failed, "Unknown subagent: abc");
+        assert_eq!(rows(&mut transcript), ["✗ subagent resume abc", "│ Go on.", "│ Unknown subagent: abc", "╰ Took 0.0s", ""]);
+
+        // Without a task there is only the call. What the others do not use is not lost in the open one.
+        for (action, task) in [("resume", " "), ("pause", "Wait"), ("stop", "End")] {
+            let mut transcript = calls(json!({ "action": action, "id": "2e364683", "task": task }));
+            transcript.set_titles(titles());
+            finish(&mut transcript, ToolStatus::Completed, "Understood.");
+            let title = format!("✓ subagent {action} Review the parser");
+            let closed = rows(&mut transcript);
+            assert_eq!(closed, [title.as_str(), "╰ Took 0.0s", ""]);
+            click(&mut transcript, &closed, "Took");
+            let open = rows(&mut transcript).iter().map(|row| row.trim_end().to_string()).collect::<Vec<_>>();
+            let task = format!("  task: {task}").trim_end().to_string();
+            assert_eq!(open, [title.as_str(), "  id: 2e364683", &task, "│ Understood.", "╰ Took 0.0s", ""]);
+        }
+    }
+
+    #[test]
+    fn the_estimate_of_a_call_fits_what_is_shown_of_it() {
+        let task = "Some words of a task that has several lines.\n".repeat(30);
+        let resume = json!({ "action": "resume", "id": "2e364683", "task": task });
+        let read = json!({ "path": "a" });
+        for (name, arguments, output) in [("subagent", resume, "It goes on."), ("read", read, task.as_str())] {
+            for has_result in [false, true] {
+                let mut tool = Tool::new("1", name, &arguments.to_string(), Path::new(""));
+                tool.result = has_result.then(|| ToolResult::new("1", name, ToolStatus::Completed, vec![Part::text(output)]));
+                let mut cell = Cell::Tool(Box::new(tool));
+                for expanded in [false, true] {
+                    let (estimate, rows) = (cell.estimate(60, expanded), cell.rows(60, expanded).len());
+                    assert!(estimate.abs_diff(rows) <= 4, "{name}, {has_result}, {expanded}: {estimate} for {rows}");
+                }
+            }
         }
     }
 

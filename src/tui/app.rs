@@ -1550,6 +1550,8 @@ impl App {
     fn draw_transcripts(&mut self, frame: &mut Frame, area: Rect) {
         let movable = !self.is_covered() && self.typing().is_empty() && self.agent.background.latest_foreground().is_some();
         self.main().set_movable(movable);
+        let titles = self.agent.subagents.list().iter().map(|child| (child.id().into(), child.title.clone())).collect();
+        self.main().set_titles(titles);
         let is_icon_off = self.started.elapsed().as_millis() / BLINK.as_millis() % 2 == 1;
         let shows_thoughts = self.shared.state.read().unwrap().thoughts;
         for view in self.views.values_mut() {

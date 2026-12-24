@@ -120,6 +120,8 @@ pub struct Tool {
     pub can_move: bool,
     /// The name of the skill whose file this call reads.
     pub skill: Option<String>,
+    /// The title of the subagent that this call resumes, pauses or stops.
+    pub subagent: Option<String>,
 }
 
 impl Tool {
@@ -135,6 +137,7 @@ impl Tool {
             note: None,
             can_move: false,
             skill: None,
+            subagent: None,
         }
     }
 
@@ -153,6 +156,21 @@ impl Tool {
     /// Whether a call of read asks for line numbers.
     fn is_numbered(&self) -> bool {
         serde_json::from_str::<Value>(&self.arguments).is_ok_and(|arguments| arguments["line_numbers"] == true)
+    }
+
+    /// The action and the ID of a call about a subagent that is already there.
+    pub fn subagent_call(&self) -> Option<(String, String)> {
+        if self.name != "subagent" {
+            return None;
+        }
+        let action = argument(&self.arguments, "action").filter(|action| matches!(action.as_str(), "resume" | "pause" | "stop"))?;
+        Some((action, argument(&self.arguments, "id").unwrap_or_default().trim().into()))
+    }
+
+    /// What the main agent writes to a subagent that is already there.
+    fn task(&self) -> Option<String> {
+        let (action, _) = self.subagent_call()?;
+        argument(&self.arguments, "task").filter(|task| action == "resume" && !task.trim().is_empty())
     }
 
     pub fn shell_arguments(command: &str) -> String {
@@ -201,9 +219,18 @@ impl Tool {
         rows
     }
 
-    /// One row for the call, one for its status, and the output between them.
+    /// Whether the text of the result is in view.
+    fn shows_output(&self, result: &ToolResult, expanded: bool) -> bool {
+        // Files are on disk and tasks have a list of their own, so these are only shown on demand.
+        let on_demand = matches!(self.name.as_str(), "read" | "subagent" | "bg_process" | "bg_watch");
+        expanded || !on_demand || result.status != ToolStatus::Completed
+    }
+
+    /// One row for the call, one for its status, and the task and the output between them.
     fn estimate(&self, width: usize, expanded: bool) -> usize {
-        let Some(result) = &self.result else { return 2 };
+        let shown = |rows: usize, limit: usize| if expanded { rows } else { rows.min(limit) };
+        let task = self.task().map_or(0, |task| shown(estimate(task.len(), width), PREVIEW_ROWS));
+        let Some(result) = self.result.as_ref().filter(|result| self.shows_output(result, expanded)) else { return 2 + task };
         let length = |part: &Part| match part {
             Part::Text { text } => text.len(),
             Part::Image { .. } => 0,
@@ -212,14 +239,29 @@ impl Tool {
             0 => (estimate(result.content.iter().map(length).sum(), width), PREVIEW_ROWS),
             lines => (lines, DIFF_ROWS),
         };
-        2 + if expanded { rows } else { rows.min(limit) }
+        2 + task + shown(rows, limit)
+    }
+
+    /// What the call does. A subagent has its title there, and what it is told is in the body.
+    fn summary(&self, expanded: bool) -> String {
+        let Some((action, id)) = self.subagent_call() else {
+            return summary(&self.name, &self.arguments, &self.cwd, expanded);
+        };
+        let title = format!("{action} {}", single_line(self.subagent.as_ref().unwrap_or(&id)));
+        if !expanded {
+            return title;
+        }
+        let has_task = self.task().is_some();
+        let mut others: Map<String, Value> = serde_json::from_str(&self.arguments).unwrap_or_default();
+        others.retain(|name, _| name != "action" && !(name == "task" && has_task));
+        title + &argument_lines(&others)
     }
 
     fn header(&self, width: usize, expanded: bool) -> Vec<Row> {
         if let Some(title) = self.skill_title() {
             return wrap(&title, width, &[self.icon().span(), Span::raw(" ")], &[Span::raw("  ")]);
         }
-        let summary = summary(&self.name, &self.arguments, &self.cwd, expanded);
+        let summary = self.summary(expanded);
         // What a command is for comes first, and the command itself below it.
         let purpose = argument(&self.arguments, "description").filter(|text| self.is_command() && !text.trim().is_empty());
         let style = if purpose.is_some() { dim() } else { Style::new() };
@@ -249,8 +291,15 @@ impl Tool {
     }
 
     fn body(&self, width: usize, expanded: bool) -> Vec<Row> {
+        let limit = if expanded { usize::MAX } else { PREVIEW_ROWS };
+        let task = self.task().map(|task| head_rows(plain(&task).trim_matches('\n'), width, limit, Style::new()));
+        let mut rows = task.unwrap_or_default();
+        rows.extend(self.output(width, limit, expanded));
+        rows
+    }
+
+    fn output(&self, width: usize, limit: usize, expanded: bool) -> Vec<Row> {
         let Some(result) = &self.result else {
-            let limit = if expanded { usize::MAX } else { PREVIEW_ROWS };
             return tail_rows(&plain(&self.output), width, limit, Style::new());
         };
         if !result.diff.is_empty() {
@@ -264,14 +313,16 @@ impl Tool {
         if matches!(result.status, ToolStatus::NotRun | ToolStatus::Rejected) && result.note.is_some() {
             return Vec::new();
         }
-        // Files are on disk and tasks have a list of their own, so these are only shown on demand.
-        let on_demand = matches!(self.name.as_str(), "read" | "subagent" | "bg_process" | "bg_watch");
-        if output.is_empty() || (on_demand && !expanded && !failed) {
+        if output.is_empty() || !self.shows_output(result, expanded) {
             return Vec::new();
         }
-        let limit = if expanded { usize::MAX } else { PREVIEW_ROWS };
-        // Failures of tools are one sentence. A failed command has output of its own.
-        let style = if failed && !self.is_command() { error() } else { Style::new() };
+        let style = match () {
+            // Failures of tools are one sentence. A failed command has output of its own.
+            _ if failed && !self.is_command() => error(),
+            // Tells it from the task above it.
+            _ if self.task().is_some() => dim(),
+            _ => Style::new(),
+        };
         if self.is_command() { tail_rows(output, width, limit, style) } else { head_rows(output, width, limit, style) }
     }
 
@@ -351,6 +402,15 @@ fn line_range(arguments: &Map<String, Value>) -> String {
     }
 }
 
+/// Each argument in a line of its own.
+fn argument_lines(arguments: &Map<String, Value>) -> String {
+    arguments.iter().map(|(name, value)| format!("\n{name}: {}", argument_text(value))).collect()
+}
+
+fn argument_text(value: &Value) -> String {
+    value.as_str().map_or_else(|| value.to_string(), String::from)
+}
+
 /// What a call does, in the words of its main argument.
 pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> String {
     let get = |name: &str| argument(arguments, name);
@@ -378,14 +438,10 @@ pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> Strin
             let what = ["title", "label", "command", "instruction", "id"].iter().find_map(|name| get(name));
             format!("{} {}", get("action").unwrap_or_default(), single_line(&what.unwrap_or_default()))
         }
+        _ if expanded => argument_lines(&parsed),
         _ => {
-            let value = |value: &Value| value.as_str().map_or_else(|| value.to_string(), String::from);
-            let pairs = parsed.iter().map(|(name, field)| match expanded {
-                true => format!("\n{name}: {}", value(field)),
-                false => format!("{name}={}", single_line(&value(field))),
-            });
-            let text = pairs.collect::<Vec<_>>().join(if expanded { "" } else { " " });
-            if expanded { text } else { clip(&text, 200) }
+            let pairs = parsed.iter().map(|(name, value)| format!("{name}={}", single_line(&argument_text(value))));
+            clip(&pairs.collect::<Vec<_>>().join(" "), 200)
         }
     }
 }
