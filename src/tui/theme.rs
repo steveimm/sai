@@ -32,7 +32,8 @@ impl Theme {
     pub fn new(background: Option<Rgb>, truecolor: bool) -> Self {
         let luma = |(r, g, b): Rgb| 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
         let dark = background.is_none_or(|color| luma(color) <= 128.0);
-        if !truecolor {
+        // With an unknown background, only the colors of the terminal are certain to be readable.
+        let Some(background) = background.filter(|_| truecolor) else {
             return Self {
                 dark,
                 accent: Color::Cyan,
@@ -43,10 +44,10 @@ impl Theme {
                 removed_bg: None,
                 logo: None,
             };
-        }
+        };
 
         let tint = |on_dark: f32, on_light: f32| {
-            background.map(|color| if dark { blend((255, 255, 255), color, on_dark) } else { blend((0, 0, 0), color, on_light) })
+            Some(if dark { blend((255, 255, 255), background, on_dark) } else { blend((0, 0, 0), background, on_light) })
         };
         let rgb = |on_dark: Rgb, on_light: Rgb| {
             let (r, g, b) = if dark { on_dark } else { on_light };
@@ -133,3 +134,15 @@ pub const EDIT_KEYS: &str = if cfg!(target_os = "macos") { "shift+←/option+↑
 
 /// The keys that go between answers. On macOS, ctrl+↑ belongs to the system.
 pub const ANSWER_KEYS: &str = if cfg!(target_os = "macos") { "ctrl+option+↑/↓" } else { "ctrl+↑/↓" };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_known_background_gets_tints() {
+        let tints = |theme: Theme| [theme.input_bg, theme.prompt_bg, theme.added_bg, theme.removed_bg].map(|tint| tint.is_some());
+        assert_eq!(tints(Theme::new(Some((255, 255, 255)), true)), [true; 4]);
+        assert_eq!(tints(Theme::new(None, true)), [false; 4]);
+    }
+}

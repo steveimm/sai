@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::http::has_scheme;
 use crate::llm::message::Usage;
-use crate::text::{env_var, expand_env, home, resolve};
+use crate::text::{display_path, env_var, expand_env, home, resolve};
 
 pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -453,7 +453,7 @@ impl State {
 
     /// Saves one change on top of what other running sai processes saved. Their choices do not apply to this process.
     pub fn update(change: impl FnOnce(&mut Self)) -> Result<()> {
-        create_private_dir(&sai_dir())?;
+        create_private_dir(&sai_dir()).with_context(|| format!("Cannot create {}", display_path(&sai_dir())))?;
         Self::update_file(&Self::path(), change)
     }
 
@@ -461,7 +461,8 @@ impl State {
     fn update_file(path: &Path, change: impl FnOnce(&mut Self)) -> Result<()> {
         let mut state = serde_json::from_slice(&Self::read(path)?).unwrap_or_else(|_| Self::cautious());
         change(&mut state);
-        Ok(replace_file(path, serde_json::to_string_pretty(&state)?)?)
+        let text = serde_json::to_string_pretty(&state)?;
+        replace_file(path, text).with_context(|| format!("Cannot write {}", display_path(path)))
     }
 }
 

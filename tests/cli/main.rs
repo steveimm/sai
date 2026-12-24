@@ -7,5 +7,6 @@ mod models;
 mod print;
 mod sandbox;
 mod sessions;
+mod terminal;
 mod tools;
 mod update;
