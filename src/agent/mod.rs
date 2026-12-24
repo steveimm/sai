@@ -7,6 +7,7 @@ mod recap;
 mod side;
 pub mod subagent;
 
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::mem::discriminant;
 use std::path::{Path, PathBuf};
@@ -255,6 +256,8 @@ pub struct Agent {
     run: Mutex<Option<CancellationToken>>,
     /// The window reported by the server in an overflow error, when it is smaller than configured.
     window: AtomicU64,
+    /// Whether the server has refused the conversation because of its length, until it is compacted.
+    refused: AtomicBool,
     context_tokens: AtomicU64,
     /// What the session has cost so far in dollars. Its subagents and side chats have the same one.
     pub cost: Arc<Mutex<f64>>,
@@ -311,6 +314,7 @@ impl Agent {
             wake: Notify::new(),
             run: Mutex::default(),
             window: AtomicU64::new(u64::MAX),
+            refused: AtomicBool::new(false),
             context_tokens: AtomicU64::new(0),
             cost,
             generated: AtomicU64::new(0),
@@ -392,6 +396,7 @@ impl Agent {
         // Another level leaves the limit of the server as it is.
         if old.is_none_or(|old| !Arc::ptr_eq(&old.model, &new)) {
             self.window.store(u64::MAX, Ordering::Relaxed);
+            self.refused.store(false, Ordering::Relaxed);
         }
         if let Some(entry) = entry {
             self.push(entry);
@@ -425,6 +430,18 @@ impl Agent {
     fn window(&self) -> u64 {
         let configured = self.choice().map_or(0, |choice| choice.model.config.window());
         configured.min(self.window.load(Ordering::Relaxed))
+    }
+
+    /// The next compaction then makes the conversation smaller than it was, also when the server has named no limit.
+    fn remember_refusal(&self, limit: Option<u64>) {
+        if let Some(limit) = limit {
+            self.window.store(limit, Ordering::Relaxed);
+        }
+        self.refused.store(true, Ordering::Relaxed);
+    }
+
+    fn was_refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
     }
 
     /// Continues after another entry, which can be in any branch. Results of background work wait for the user's next message.
@@ -637,7 +654,7 @@ impl Agent {
                 let cancel = self.begin();
                 let result = match summary {
                     Summary::Compaction { focus } => match self.compact(Some(&focus), &cancel).await {
-                        Ok(false) => Err("There is nothing to compact yet.".into()),
+                        Ok(false) => Err("There is nothing to compact yet. The recent messages stay as they are.".into()),
                         result => result.map(drop),
                     },
                     Summary::Recap => self.recap(&cancel).await,
@@ -872,15 +889,14 @@ impl Agent {
                     }
                     return Outcome::Interrupted;
                 }
-                Err(Failure::Overflow { message, limit }) => {
-                    if let Some(limit) = limit {
-                        self.window.store(limit, Ordering::Relaxed);
-                    }
+                Err(Failure::Overflow { mut message, limit }) => {
+                    self.remember_refusal(limit);
                     if recovered {
-                        return self.fail(format!("{message}\nThe conversation does not fit even after compaction."));
+                        message.push_str("\nThe conversation does not fit even after compaction.");
                     }
                     recovered = true;
                     moment = Moment::AfterTools;
+                    // The window can be much smaller than what was refused, so this goes on until only a summary is left.
                     match self.make_room(Some(message), cancel).await {
                         Ok(()) => continue,
                         Err(outcome) => return outcome,
@@ -1114,7 +1130,7 @@ impl Agent {
                 _ => None,
             });
             let from = measured.as_ref().map_or(0, |(from, ..)| *from);
-            (measured, context[from..].iter().map(|(_, message)| message.estimate()).sum::<u64>())
+            (measured, estimate(&context[from..]))
         };
         match measured {
             Some((_, counted, new_tools)) => (counted, messages + tools::estimate(&self.shared.mcp.loaded(&new_tools))),
@@ -1159,6 +1175,10 @@ fn response_text((_, entry): (usize, &Entry)) -> Option<&str> {
     }
 }
 
+/// The tokens of messages with their entries, see `Session::context`.
+fn estimate(messages: &[(usize, Cow<Message>)]) -> u64 {
+    messages.iter().map(|(_, message)| message.estimate()).sum()
+}
 #[cfg(test)]
 impl Shared {
     /// Without a config and servers.

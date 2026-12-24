@@ -552,11 +552,10 @@ impl App {
 
     /// Shows the session as it is now. The views of subagents stay.
     pub fn load_transcript(&mut self) {
-        let (mut transcript, pinned) = {
+        let (transcript, pinned) = {
             let session = self.agent.session();
             (Transcript::load(&session), session.pinned())
         };
-        transcript.end_open_calls();
         self.views.insert(self.agent.id.clone(), View::new(transcript));
         self.set_pin(pinned);
     }
