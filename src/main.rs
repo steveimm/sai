@@ -20,7 +20,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use crate::config::Mode;
+use crate::config::{Config, Mode};
+use crate::text::display_path;
 
 const HELP: &str = "\
 sai, a lean coding agent for the terminal
@@ -34,9 +35,7 @@ Usage: sai [options] [prompt]
   -p, --print            print the answer without opening the interface
   --permissions <mode>   use this mode for one run: yolo, manual or auto
   -h, --help             show this help
-  -V, --version          show the version
-
-Config: ~/.sai/config.toml";
+  -V, --version          show the version";
 
 /// Which session to open.
 #[derive(Debug, Default, PartialEq)]
@@ -117,12 +116,15 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode> {
     let options = match parse_args()? {
         Command::Run(options) => options,
-        Command::Help => return print::show(HELP).map(|()| ExitCode::SUCCESS),
+        Command::Help => {
+            let help = format!("{HELP}\n\nConfig: {}", display_path(&Config::path()));
+            return print::show(&help).map(|()| ExitCode::SUCCESS);
+        }
         Command::Version => return print::show(concat!("sai ", env!("CARGO_PKG_VERSION"))).map(|()| ExitCode::SUCCESS),
         Command::Update => return update::run(),
     };
     if options.print && options.open == Open::Choose {
-        bail!("--print needs the ID or the name of a session after --resume.");
+        bail!("No ID or name of a saved session follows --resume, and --print needs one.");
     }
     start::watch_panics();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("Cannot start the async runtime")?;

@@ -145,7 +145,7 @@ pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)
     // Folders can be links to each other.
     let mut seen = HashSet::new();
     for folder in config.skill_dirs(cwd).into_iter().filter(|folder| folder.is_dir()) {
-        let files = WalkBuilder::new(folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();
+        let files = WalkBuilder::new(&folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();
         let mut paths: Vec<PathBuf> = files.flatten().map(|entry| entry.into_path()).filter(|path| path.ends_with("SKILL.md")).collect();
         paths.sort();
         for path in paths.into_iter().filter(|path| seen.insert(path.canonicalize().ok())) {
@@ -158,6 +158,11 @@ pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)
             };
             match skills.iter_mut().find(|other| other.name == skill.name) {
                 Some(other) if other.is_shipped => *other = skill,
+                // One in a nearer folder is meant to replace it, but two in the same folder are a mistake.
+                Some(other) if other.path.starts_with(&folder) && !skill.is_shipped => {
+                    let used = other.path.parent().unwrap_or(&other.path);
+                    skipped.push((path, format!("It has the same name as {}, which is used.", display_path(used))));
+                }
                 Some(_) => {}
                 None => skills.push(skill),
             }
@@ -315,6 +320,23 @@ mod tests {
 
         assert!(skill.name.starts_with("sai-skill-") && skill.description == "caf\u{fffd}" && skill.hidden);
         assert!(message.contains("\nBody\n</skill>"));
+    }
+
+    #[test]
+    fn a_skill_is_reported_when_another_one_in_the_same_folder_has_its_name() {
+        let root = std::env::temp_dir().join(format!("sai-same-name-{}", std::process::id()));
+        for path in ["near/one", "near/two", "far/one"] {
+            fs::create_dir_all(root.join(path)).unwrap();
+            fs::write(root.join(path).join("SKILL.md"), "---\nname: same\ndescription: Works.\n---\n").unwrap();
+        }
+        let config = Config { skills: ["near", "far"].map(|name| root.join(name).display().to_string()).into(), ..Config::default() };
+        let (skills, skipped) = skills(&config, Path::new("/"));
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(skills.iter().find(|skill| skill.name == "same").unwrap().path, root.join("near/one/SKILL.md"));
+        let skipped: Vec<_> = skipped.into_iter().filter(|(path, _)| path.starts_with(&root)).collect();
+        let reason = format!("It has the same name as {}, which is used.", display_path(&root.join("near/one")));
+        assert_eq!(skipped, [(root.join("near/two/SKILL.md"), reason)]);
     }
 
     #[test]
