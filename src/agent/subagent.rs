@@ -203,7 +203,12 @@ impl Subagent {
             let mut state = self.state();
             match message {
                 Message::User { content } => self.agent.submit(content),
-                message => self.agent.note(message),
+                message => {
+                    if let Message::Task { text } = &message {
+                        self.agent.emit(Event::Task(text.clone()));
+                    }
+                    self.agent.note(message);
+                }
             }
             self.agent.queue().hold = false;
             state.is_stopping = false;
@@ -288,8 +293,11 @@ async fn run(parent: Arc<Agent>, child: Arc<Subagent>) {
 fn finish(parent: &Agent, child: &Subagent, outcome: &Outcome) -> bool {
     let mut inner = parent.subagents.inner();
     let mut state = child.state();
-    let is_paused = state.status == Status::Paused;
-    if !is_paused && !state.is_stopping && !inner.is_closed && child.agent.queue().has_messages() {
+    let has_messages = child.agent.queue().has_messages();
+    let has_answer = *outcome == Outcome::Done && child.agent.final_answer(state.delivered).is_some();
+    // A pause can come too late for the last response. The answer is then complete, unless a message still waits.
+    let is_paused = state.status == Status::Paused && (has_messages || !has_answer);
+    if has_messages && !is_paused && !state.is_stopping && !inner.is_closed {
         child.agent.queue().hold = false;
         return false;
     }
@@ -298,7 +306,7 @@ fn finish(parent: &Agent, child: &Subagent, outcome: &Outcome) -> bool {
     if !is_paused {
         let status = match outcome {
             _ if state.is_stopping => Status::Stopped,
-            Outcome::Done if child.agent.final_answer(state.delivered).is_some() => Status::Completed,
+            Outcome::Done if has_answer => Status::Completed,
             Outcome::Done | Outcome::Cut => Status::Incomplete,
             Outcome::Rejected => Status::Rejected,
             Outcome::Interrupted => Status::Stopped,
@@ -418,6 +426,10 @@ mod tests {
         assert!(finish(&parent, &child, &Outcome::Done));
         child.send(&parent, task());
         assert_eq!((child.progress().status, parent.subagents.inner().runs.len()), (Status::Queued, 0));
+
+        // The interface hears of each task when it is sent, also when no run starts.
+        let events = std::iter::from_fn(|| parent.shared.events.try_recv());
+        assert_eq!(events.filter(|(id, event)| id == child.id() && matches!(event, Event::Task(_))).count(), 5);
     }
 
     #[tokio::test]
@@ -445,6 +457,19 @@ mod tests {
         child.stop(&parent);
         assert!(answer().starts_with("It was stopped before it finished.\n\nIts last message:\nHalf."));
         assert!(child.progress().elapsed() > elapsed);
+
+        // The pause was too late for the last response, unless a message still needs an answer.
+        begin(&child);
+        say("All.");
+        child.send(&parent, by_user());
+        child.pause(&parent);
+        assert!(finish(&parent, &child, &Outcome::Done));
+        assert_eq!((child.progress().status, parent.subagents.has_results()), (Status::Paused, false));
+        read(&child);
+        begin(&child);
+        child.pause(&parent);
+        assert!(finish(&parent, &child, &Outcome::Done));
+        assert_eq!((child.progress().status, answer()), (Status::Completed, "All.".into()));
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

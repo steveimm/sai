@@ -707,6 +707,7 @@ impl App {
         let Some(view) = self.views.get_mut(id) else { return };
 
         match event {
+            Event::Task(text) => view.transcript.push_live(Cell::Prompt(text)),
             Event::RunStarted => {
                 let child = self.agent.subagents.find(id).ok();
                 let side = self.panel.side.as_ref().filter(|_| !is_main).map(|side| &side.agent);
@@ -1149,17 +1150,13 @@ impl App {
         self.agent.subagents.find(id).ok()
     }
 
-    /// Adds the view of a subagent. Until its run starts, the task is all there is to show.
+    /// Adds the view of a subagent.
     fn prepare_view(&mut self, id: &str) {
         if self.views.contains_key(id) {
             return;
         }
         let Some(child) = self.child(id) else { return };
-        let mut transcript = Transcript::in_folder(&child.agent.cwd());
-        if let Some(task) = child.agent.queue().task() {
-            transcript.push_live(Cell::Prompt(task.into()));
-        }
-        self.views.insert(id.into(), View::new(transcript));
+        self.views.insert(id.into(), View::new(Transcript::in_folder(&child.agent.cwd())));
     }
 
     pub fn view(&mut self, id: &str) {

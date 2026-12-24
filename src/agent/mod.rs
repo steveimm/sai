@@ -155,17 +155,9 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// The first message of the main agent that waits here.
-    pub fn task(&self) -> Option<&str> {
-        self.notes.iter().find_map(|note| match note {
-            Message::Task { text } => Some(text.as_str()),
-            _ => None,
-        })
-    }
-
     /// Whether the user or the main agent has written something that the agent has not received yet.
     fn has_messages(&self) -> bool {
-        !self.messages.is_empty() || self.task().is_some()
+        !self.messages.is_empty() || self.notes.iter().any(|note| matches!(note, Message::Task { .. }))
     }
 }
 
@@ -361,9 +353,11 @@ impl Agent {
 
     /// Continues with the model as the config describes it now. It may have been loaded again since the last run.
     fn refresh_model(&self) {
-        let mut choice = self.choice.lock().unwrap();
-        if let Some(choice) = &mut *choice
-            && let Some(model) = self.shared.model_named(&choice.model.name())
+        // The choice is not locked while this waits for the models, because others ask for a choice while they hold the models.
+        let model = self.choice().and_then(|choice| self.shared.model_named(&choice.model.name()));
+        if let Some(model) = model
+            && let Some(choice) = &mut *self.choice.lock().unwrap()
+            && choice.model.name() == model.name()
         {
             choice.level = model.config.effort.nearest(&choice.level).unwrap_or("off").into();
             choice.model = model;
@@ -1391,6 +1385,29 @@ mod tests {
         assert_eq!(window_with("p/m", "low"), 9);
         agent.window.store(5, Ordering::Relaxed);
         assert_eq!((window_with("p/m", "high"), window_with("p/n", "high")), (5, 9));
+    }
+
+    #[test]
+    fn a_choice_can_be_read_while_a_run_waits_for_the_models() {
+        let (agent, ..) = agent("models", System::default());
+        let config = |window: u64| {
+            let models = format!("[{{ id = \"m\", context_window = {window} }}]");
+            toml::from_str(&format!("[providers.p]\nbase_url = \"http://a\"\nmodels = {models}")).unwrap()
+        };
+        agent.shared.set_config(config(5));
+        let model = agent.shared.find_model("p/m").unwrap();
+        agent.set_choice(Choice { model, level: String::new(), is_fallback: false });
+        agent.shared.set_config(config(9));
+
+        std::thread::scope(|scope| {
+            let models = agent.shared.models.write().unwrap();
+            scope.spawn(|| agent.refresh_model());
+            std::thread::sleep(Duration::from_millis(50));
+            let is_free = agent.choice.try_lock().is_ok();
+            drop(models);
+            assert!(is_free);
+        });
+        assert_eq!(agent.context().1, 9);
     }
 
     #[tokio::test]

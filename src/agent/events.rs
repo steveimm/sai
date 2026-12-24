@@ -12,6 +12,8 @@ use crate::llm::message::ToolResult;
 use crate::session::Entry;
 
 pub enum Event {
+    /// What the main agent has written to a subagent. Its entry follows when the subagent runs and reads it.
+    Task(String),
     RunStarted,
     RunEnded {
         outcome: Outcome,
