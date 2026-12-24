@@ -29,6 +29,8 @@ pub struct Reply {
     names: HashMap<String, String>,
     /// The call that each block of the current message belongs to.
     calls: HashMap<u64, usize>,
+    /// The name of each call as the model wrote it.
+    written: Vec<String>,
     /// The IDs of calls whose arguments Claude Code cannot read.
     unread: Vec<String>,
     /// Lengths of the text, the reasoning and the calls that Claude Code keeps. It asks for everything else again.
@@ -110,9 +112,14 @@ impl Reply {
     }
 
     /// Marks the calls that Claude Code, which has these tools, does not accept. It answers them itself, so nobody makes them.
+    /// It knows a tool only by its full name.
     pub fn refuse(&mut self, tools: &[Value]) {
-        for call in &mut self.message.tool_calls {
-            if tools.iter().all(|tool| tool["name"] != short_name(&call.name)) {
+        let has = |name: &str| name.strip_prefix(PREFIX).is_some_and(|name| tools.iter().any(|tool| tool["name"] == name));
+        for (call, written) in self.message.tool_calls.iter_mut().zip(&self.written) {
+            let right = format!("{PREFIX}{}", short_name(&call.name));
+            if !has(written) && has(&right) {
+                call.refusal = Some(format!("Not run: Claude Code has no tool named {written}, only {right}."));
+            } else if !has(written) {
                 call.refusal = Some(format!("There is no tool named {}.", call.name));
             } else if self.unread.contains(&call.id) {
                 let is_cut = self.message.stop == Stop::Length;
@@ -169,6 +176,7 @@ impl Reply {
         let (text, reasoning, calls) = self.kept;
         self.message.text.truncate(text);
         self.message.tool_calls.truncate(calls);
+        self.written.truncate(calls);
         if let Some(stored) = &mut self.message.reasoning {
             stored.text.truncate(reasoning);
         }
@@ -194,6 +202,7 @@ impl Reply {
             },
             Some("tool_use") => {
                 let name = block["name"].as_str().unwrap_or_default();
+                self.written.push(name.into());
                 let name = self.names.get(name).cloned().unwrap_or_else(|| name.strip_prefix(PREFIX).unwrap_or(name).into());
                 let index = self.message.tool_calls.len();
                 self.calls.insert(event["index"].as_u64().unwrap_or_default(), index);
@@ -325,8 +334,12 @@ mod tests {
     }
 
     fn echo(parts: &[&str]) -> Vec<Value> {
+        call("mcp__sai__demo__echo", parts)
+    }
+
+    fn call(name: &str, parts: &[&str]) -> Vec<Value> {
         let parts: Vec<Value> = parts.iter().map(|part| json!({ "type": "input_json_delta", "partial_json": part })).collect();
-        block(json!({ "type": "tool_use", "id": "t", "name": "mcp__sai__demo__echo" }), &parts)
+        block(json!({ "type": "tool_use", "id": "t", "name": name }), &parts)
     }
 
     /// Claude Code has everything up to here.
@@ -367,6 +380,21 @@ mod tests {
         // A tool that Claude Code does not have, such as one that is new to the session.
         reply.refuse(&[json!({ "name": "read" })]);
         assert_eq!(reply.message.tool_calls[0].refusal.as_deref(), Some("There is no tool named mcp__demo__echo."));
+    }
+
+    #[test]
+    fn a_call_is_made_only_when_the_model_wrote_the_full_name_of_the_tool() {
+        let mut reply = reply();
+        // This one breaks off, so it is asked for again.
+        let broken = [vec![begin()], call("demo__echo", &["{"]), vec![json!({ "type": "message_stop" })]].concat();
+        let names = ["mcp__sai__demo__echo", "demo__echo", "mcp__demo__echo", "mcp__sai__mcp__demo__echo"];
+        let calls = names.map(|name| [call(name, &["{}"]), kept_call(name, true)].concat()).concat();
+        read(&mut reply, &[broken, vec![begin()], calls, end("tool_use").to_vec()].concat());
+
+        reply.refuse(&[json!({ "name": "demo__echo" })]);
+        let refusals: Vec<_> = reply.message.tool_calls.iter().map(|call| call.refusal.clone()).collect();
+        let refused = |name| Some(format!("Not run: Claude Code has no tool named {name}, only mcp__sai__demo__echo."));
+        assert_eq!(refusals, [None, refused(names[1]), refused(names[2]), refused(names[3])]);
     }
 
     #[test]
