@@ -80,6 +80,14 @@ impl Agent {
         let mut size = tokens_before.saturating_sub(kept_tokens) + tokens(instruction.len());
         let window = self.window();
         let mut room = window - config.compaction.reserve(window);
+        let on = |delta: Delta| match delta {
+            Delta::Text(text) | Delta::Reasoning(text) => {
+                self.generated.fetch_add(tokens(text.len()), Ordering::Relaxed);
+            }
+            Delta::Retry { attempt, delay, error } => self.emit(Event::Retry { attempt, delay, error: error.into() }),
+            // The next request of the conversation says it too.
+            Delta::Notice(_) | Delta::Tool { .. } | Delta::Usage(_) | Delta::Limits(_) | Delta::Window(_) => {}
+        };
 
         let reply = loop {
             if size > room {
@@ -101,7 +109,7 @@ impl Agent {
                 cwd: self.cwd(),
                 worker: None,
             };
-            match self.summarize(request, cancel).await {
+            match self.summarize(request, cancel, on).await {
                 // A history that is still larger than its room cannot get any shorter.
                 Err(Failure::Overflow { limit, .. }) if size <= room => {
                     self.remember_refusal();
@@ -126,18 +134,13 @@ impl Agent {
     }
 
     /// Sends a request for a summary and returns its text, which is never empty or cut.
-    pub async fn summarize(&self, request: Request<'_>, cancel: &CancellationToken) -> Result<String, Failure> {
+    pub async fn summarize(&self, request: Request<'_>, cancel: &CancellationToken, mut on: impl FnMut(Delta)) -> Result<String, Failure> {
         let mut has_less_room = false;
-        let on = |delta: Delta| match delta {
-            Delta::Text(text) | Delta::Reasoning(text) => {
-                self.generated.fetch_add(tokens(text.len()), Ordering::Relaxed);
-            }
-            Delta::Window(_) => has_less_room = true,
-            Delta::Retry { attempt, delay, error } => self.emit(Event::Retry { attempt, delay, error: error.into() }),
-            // The next request of the conversation says it too.
-            Delta::Notice(_) | Delta::Tool { .. } | Delta::Usage(_) | Delta::Limits(_) => {}
+        let watch = |delta: Delta| {
+            has_less_room |= matches!(delta, Delta::Window(_));
+            on(delta);
         };
-        let message = self.complete(request, cancel, on).await?;
+        let message = self.complete(request, cancel, watch).await?;
         let text = message.text.trim();
         let problem = match () {
             // The prompt can fit and still leave too little room.

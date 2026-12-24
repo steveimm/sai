@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span};
 
 use crate::agent::prompt::{self, SKILL_COMMAND};
 use crate::agent::subagent::{self, Subagent};
-use crate::agent::{Choice, Role, Summary};
+use crate::agent::{Choice, Role};
 use crate::config::{Config, Mode, State};
 use crate::llm::message::Message;
 use crate::mcp;
@@ -204,7 +204,7 @@ impl App {
             "bg" => self.open_tasks(),
             "btw" => return Some(self.ask_aside(Prompt { text: argument.into(), images: images.to_vec() })),
             "cd" => return Some(self.change_dir(argument)),
-            "compact" => self.summarize(Summary::Compaction { focus: argument.into() }, "Compacts when the agent is done."),
+            "compact" => self.compact(argument),
             "effort" if argument.is_empty() => return Some(self.open_effort()),
             "effort" => return Some(self.set_level(argument)),
             "help" => self.open_help(),
@@ -221,7 +221,7 @@ impl App {
             "pin" => self.open_pins(),
             "provider" => return Some(self.add_provider(argument)),
             "quit" => return Some(self.leave(Next::Quit)),
-            "recap" => self.summarize(Summary::Recap, "The recap comes when the agent is done."),
+            "recap" => self.make_recap(),
             "reload" => return Some(self.reload()),
             "rename" => return Some(self.rename(argument)),
             "resume" if !argument.is_empty() => return Some(self.resume(argument)),
@@ -243,12 +243,19 @@ impl App {
         Some(Ok(()))
     }
 
-    fn summarize(&mut self, summary: Summary, notice: &str) {
+    fn compact(&mut self, focus: &str) {
         self.view(&self.agent.id.clone());
         if self.agent.is_running() {
-            self.notify(notice);
+            self.notify("Compacts when the agent is done.");
         }
-        self.agent.request_summary(summary);
+        self.agent.request_compaction(focus.into());
+    }
+
+    fn make_recap(&mut self) {
+        self.view(&self.agent.id.clone());
+        if !self.agent.start_recap(self.settled.clone()) {
+            self.notify("A recap is already being made.");
+        }
     }
 
     pub fn open_list(&mut self, kind: Kind, title: &'static str, list: List) {

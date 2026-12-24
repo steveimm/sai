@@ -65,12 +65,12 @@ impl<'a> Tree<'a> {
     }
 
     /// The last entry that belongs to a row: the results of its calls and what they loaded,
-    /// its timing, recaps and the mark of an interruption.
+    /// its timing and the mark of an interruption.
     fn end_of(&self, row: usize) -> usize {
         let entries = self.session.entries();
         let belongs = |entry: &Entry| match entry {
             Entry::Message { message } => matches!(message, Message::Tool(_) | Message::Interrupted),
-            entry => matches!(entry, Entry::Timing { .. } | Entry::Recap { .. } | Entry::Loaded { .. }),
+            entry => matches!(entry, Entry::Timing { .. } | Entry::Loaded { .. }),
         };
         (row..entries.len()).fold(row, |end, index| if self.parents[index] == end && belongs(&entries[index]) { index } else { end })
     }
@@ -243,11 +243,18 @@ mod tests {
     }
 
     #[test]
-    fn a_recap_goes_along_without_a_row_of_its_own() {
-        let recap = Entry::Recap { text: "4".into() };
-        let session = Session::of([prompt("1"), answer("2"), timing(), recap, prompt("5")]);
-        assert_eq!(drawn(&session), "● You: 1\n● Assistant: 2\n● You: 5\n");
-        assert_eq!([2, 5].map(|row| Tree::new(&session).place(row)), [4, 4]);
+    fn a_recap_changes_no_row_wherever_it_arrives() {
+        let recap = |after| Entry::Recap { text: "Recap".into(), after };
+        let [response, result] = work("2");
+        let session = Session::of([prompt("1"), response, recap(2), result, answer("5"), timing(), recap(6), prompt("8")]);
+        assert_eq!(drawn(&session), "● You: 1\n● Assistant: 2\n● Assistant: 5\n● You: 8\n");
+        assert_eq!([2, 5, 8].map(|row| Tree::new(&session).place(row)), [4, 6, 6]);
+
+        // Calls without a word can still be reached when it came last.
+        let [response, result] = work("");
+        let session = Session::of([prompt("1"), response, result, recap(3)]);
+        assert_eq!(drawn(&session), "● You: 1\n● Assistant: 1 tool call\n");
+        assert_eq!(Tree::new(&session).place(3), 3);
     }
 
     #[test]

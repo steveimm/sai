@@ -110,8 +110,7 @@ impl Agent {
 
 /// Starts like the last request of the main agent, so that the server can reuse its prompt cache.
 fn to_ask(system: &str, conversation: &Context, is_running: bool, questions: &Context, model: &Model) -> Vec<Value> {
-    // Without the main agent, a call that has no result was interrupted.
-    let open = if is_running { open_calls(conversation) } else { Vec::new() };
+    let open = open_calls(conversation, is_running);
     let [note, interrupted] = [NOTE, INTERRUPTED].map(|text| Message::Note { text: text.into() });
     let before = conversation.iter().map(|(_, message)| message.as_ref()).chain(&open);
     let questions = questions.iter().map(|(_, message)| match message.as_ref() {
@@ -121,8 +120,11 @@ fn to_ask(system: &str, conversation: &Context, is_running: bool, questions: &Co
     to_wire(system, before.chain([&note]).chain(questions), model)
 }
 
-/// Results for the calls of the last response that have none yet.
-fn open_calls(conversation: &Context) -> Vec<Message> {
+/// Results for the calls of the last response that have none yet. When the main agent does not run, such a call was interrupted.
+pub(super) fn open_calls(conversation: &Context, is_running: bool) -> Vec<Message> {
+    if !is_running {
+        return Vec::new();
+    }
     let results = conversation.iter().rev().map_while(|(_, message)| match message.as_ref() {
         Message::Tool(result) => Some(result.call_id.as_str()),
         _ => None,

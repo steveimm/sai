@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 use tokio::sync::{Notify, oneshot};
@@ -18,6 +18,10 @@ pub enum Event {
     TasksDropped,
     RunStarted,
     RunEnded {
+        outcome: Outcome,
+    },
+    /// The recap has ended, which is no run and can happen during one.
+    RecapEnded {
         outcome: Outcome,
     },
     /// Nothing is left to do, and no subagent is running that could change this.
@@ -58,6 +62,9 @@ pub enum Event {
     Changed,
     Warning(String),
 }
+
+/// The attempt that comes next, when it starts and why the last one has failed.
+pub type Retry = (u32, Instant, String);
 
 /// A question for the user. Dropping `reply` counts as cancelled.
 pub struct Approval {

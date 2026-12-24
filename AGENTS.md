@@ -44,7 +44,7 @@ src/text.rs            small text helpers, always look here first
 src/agent/mod.rs       the agent loop, message queue, interruption
 src/agent/calls.rs     approves and runs the tool calls of a response
 src/agent/compact.rs   compaction
-src/agent/recap.rs     the summary of /recap
+src/agent/recap.rs     the summary of /recap, which is made next to a run
 src/agent/permissions.rs  permission modes and the classifier
 src/agent/subagent.rs  runs, pauses and resumes subagents and delivers their answers
 src/agent/side.rs      answers the side questions of /btw
@@ -124,6 +124,10 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   The model and the classifier have to tell them apart, because only the user can give permission.
 - The side chat is an agent too, with a session of its own.
   It reads the conversation of the main agent and never changes it.
+- A recap is no run, and neither waits for the other, see `Agent::start_recap`.
+  It changes nothing that belongs to the run: its retries are in `Recap`, its end is `Event::RecapEnded`, and its tokens are not counted live.
+  `esc` stops the run first, then a command with `!`, and only then the recap.
+  So a recap does not change what `esc` does to the others, and the status line shows the key where it acts.
 - `Shared` holds what all agents have in common.
   It never holds the state of one agent.
 - A panic in any thread ends sai, see `start::watch_panics`.
@@ -170,6 +174,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - The files in `docs` are read by users and by the agent, which configures sai with them.
   Change them together with the behavior they describe.
 - A side question and a recap send the main conversation unchanged and add to its end, for the same reason.
+  While the main agent runs, its calls without a result get one that says so, see `side::open_calls`.
 - When a request finally fails or is stopped, the text of the last attempt that brought some is stored, see `Agent::stream`.
   After a failure it is an answer of its own with `Stop::Error`, which no request has.
 - A redirect with 301, 302 or 303 makes a GET of a POST, so `http::client` stops there and the error names the new address.
@@ -274,8 +279,13 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   A new message follows the one where the conversation is, and a `Branch` entry moves that place to any other entry.
   Nothing stores the parents, see `Session::tree`.
   Code that needs the conversation uses `Session::visible`, which has only the current branch.
-- Messages, compactions, recaps, timings and loaded tools belong to a branch.
+- Messages, compactions, timings and loaded tools belong to a branch.
   All other entries are facts, such as the model or the folder, and count on every branch.
+- A recap can arrive between a call and its result, or when the user has gone to another branch.
+  So the conversation never goes on after it, and `after` names the last entry that it is about.
+  `Session::visible` has it on every branch with this entry.
+- Entries can come from several tasks at once.
+  `Agent::store` sends the event of each one before the next one can be added, because the transcript skips an older one.
 - What is said first after a `Branch` comes after messages that tell the model what has changed, see `Agent::changes`.
   So going back and forth in `/tree` adds none.
   Results of background tasks that arrived in another branch are repeated only for a branch that knows the task and does not have them.
@@ -305,6 +315,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   So a row with one is cleared and printed as a whole when it changes, see `take_uncertain_rows`.
 - Finished calls fold into one line once something else follows them, see `Transcript::fold`.
   Changes of files, rejected calls and the reading of a skill stay in view.
+- A recap that arrives during a response is shown below it, because it could be off the screen above a long one.
+  A loaded session shows it above, where its entry is.
 - What the user opened or closed stays like that until ctrl+o, or ctrl+t for thoughts.
   A block that takes the place of another one keeps its state, see `Transcript::replace_live`.
 - Draw only on events.

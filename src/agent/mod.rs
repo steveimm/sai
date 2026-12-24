@@ -9,7 +9,6 @@ pub mod subagent;
 
 use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
-use std::mem::discriminant;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
@@ -23,8 +22,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::calls::Repeats;
 use crate::agent::events::Events;
-pub use crate::agent::events::{Approval, Event};
+pub use crate::agent::events::{Approval, Event, Retry};
 use crate::agent::prompt::System;
+use crate::agent::recap::Recap;
 use crate::agent::subagent::Subagents;
 use crate::config::{Config, Kind, Mode, Model, State};
 use crate::llm::claude::{Limits, Worker};
@@ -156,14 +156,6 @@ pub struct Waiting {
     pub delivery: Delivery,
 }
 
-/// A summary that the user asked for. It is made between two runs.
-pub enum Summary {
-    /// Takes the place of older messages. The focus says what matters most.
-    Compaction { focus: String },
-    /// Only the user sees it.
-    Recap,
-}
-
 /// User messages that the agent has not received yet, and what may start the next run.
 #[derive(Default)]
 pub struct Queue {
@@ -173,7 +165,8 @@ pub struct Queue {
     force: bool,
     /// After an interruption or going back, everything waits for the user's next message.
     pub hold: bool,
-    summaries: VecDeque<Summary>,
+    /// The user wants the conversation to be compacted, which happens between two runs. Says what matters most.
+    compaction: Option<String>,
     /// Messages for the model that do not start a run, and what the main agent writes to a subagent.
     notes: Vec<Message>,
     /// Whether the agent has received something since it was started as a subagent.
@@ -259,8 +252,10 @@ pub struct Agent {
     pub shared: Arc<Shared>,
     pub background: Arc<Background>,
     pub subagents: Subagents,
-    /// Commands of the user that run or have ended.
-    shells: Mutex<JoinSet<()>>,
+    /// Commands of the user and recaps that run or have ended.
+    by_user: Mutex<JoinSet<()>>,
+    /// The recap that is being made.
+    recap: Mutex<Option<Recap>>,
     pub role: Role,
     place: RwLock<Place>,
     session: Mutex<Session>,
@@ -322,7 +317,8 @@ impl Agent {
             shared,
             background,
             subagents: Subagents::default(),
-            shells: Mutex::default(),
+            by_user: Mutex::default(),
+            recap: Mutex::default(),
             role,
             place: RwLock::new(Place { cwd: session.cwd.clone(), system }),
             session: Mutex::new(session),
@@ -564,12 +560,11 @@ impl Agent {
     }
 
     fn store(&self, entry: Entry) -> usize {
-        let index = {
-            let mut session = self.session();
-            let result = session.push(entry.clone());
-            self.check_saved(&session, result);
-            session.entries().len() - 1
-        };
+        let mut session = self.session();
+        let result = session.push(entry.clone());
+        self.check_saved(&session, result);
+        let index = session.entries().len() - 1;
+        // The session is still locked, because the interface skips an entry that comes after a later one.
         self.emit(Event::Entry(index, entry));
         index
     }
@@ -638,12 +633,12 @@ impl Agent {
     }
 
     /// Stops the current run. Nothing starts again until the user sends something.
-    /// Returns whether this also cancelled a summary that was waiting.
+    /// Returns whether this also cancelled a compaction that was waiting.
     pub fn interrupt(&self) -> bool {
         let mut queue = self.queue();
         queue.hold = true;
         self.cancel();
-        !std::mem::take(&mut queue.summaries).is_empty()
+        queue.compaction.take().is_some()
     }
 
     /// While the queue is locked, the agent takes no messages. So each one is either sent or still in the queue.
@@ -653,12 +648,9 @@ impl Agent {
         }
     }
 
-    /// Makes a summary once nothing runs. The same kind is made once, however often the user asks until then.
-    pub fn request_summary(&self, summary: Summary) {
-        let mut queue = self.queue();
-        queue.summaries.retain(|other| discriminant(other) != discriminant(&summary));
-        queue.summaries.push_back(summary);
-        drop(queue);
+    /// Compacts the conversation once nothing runs, and only once, however often the user asks until then.
+    pub fn request_compaction(&self, focus: String) {
+        self.queue().compaction = Some(focus);
         self.wake.notify_one();
     }
 
@@ -671,7 +663,7 @@ impl Agent {
     /// Runs a command for the user and adds its output to the conversation.
     pub fn shell(self: &Arc<Self>, command: String, id: String, cancel: CancellationToken) {
         let agent = self.clone();
-        self.shells.lock().unwrap().spawn(async move { agent.run_shell(command, id, cancel).await });
+        self.by_user.lock().unwrap().spawn(async move { agent.run_shell(command, id, cancel).await });
     }
 
     async fn run_shell(self: Arc<Self>, command: String, id: String, cancel: CancellationToken) {
@@ -698,6 +690,7 @@ impl Agent {
     pub fn close(&self) {
         self.closed.store(true, Ordering::Relaxed);
         self.cancel();
+        self.stop_recap();
         self.wake.notify_one();
     }
 
@@ -706,23 +699,13 @@ impl Agent {
         let mut background = self.background.subscribe();
         while !self.closed.load(Ordering::Relaxed) {
             self.push_notes();
-            if let Some(summary) = self.take_summary() {
+            if let Some(focus) = self.take_compaction() {
                 let cancel = self.begin();
-                let result = match summary {
-                    Summary::Compaction { focus } => match self.compact(Some(&focus), false, &cancel).await {
-                        Ok(false) => Err("There is nothing to compact yet. The recent messages stay as they are.".into()),
-                        result => result.map(drop),
-                    },
-                    Summary::Recap => self.recap(&cancel).await,
+                let result = match self.compact(Some(&focus), false, &cancel).await {
+                    Ok(false) => Err("There is nothing to compact yet. The recent messages stay as they are.".into()),
+                    result => result.map(drop),
                 };
-                let outcome = match result {
-                    Ok(()) => Outcome::Done,
-                    Err(_) if cancel.is_cancelled() => Outcome::Interrupted,
-                    Err(error) => {
-                        self.emit(Event::Warning(error.clone()));
-                        Outcome::Failed(error)
-                    }
-                };
+                let outcome = self.summary_outcome(result, &cancel);
                 self.end();
                 self.emit(Event::RunEnded { outcome });
             } else if self.has_work() {
@@ -751,9 +734,9 @@ impl Agent {
         let had_active = self.subagents.has_active();
         self.subagents.close().await;
         self.background.shutdown().await;
-        // They add their output after the command has ended.
-        let mut shells = std::mem::take(&mut *self.shells.lock().unwrap());
-        while shells.join_next().await.is_some() {}
+        // Commands add their output after they have ended, and recaps what they have cost.
+        let mut by_user = std::mem::take(&mut *self.by_user.lock().unwrap());
+        while by_user.join_next().await.is_some() {}
         self.push_waiting();
         let mut notes = Vec::new();
         if !lost.is_empty() {
@@ -857,10 +840,22 @@ impl Agent {
         }
     }
 
-    /// The next summary to make. A message that is to be sent now goes first.
-    fn take_summary(&self) -> Option<Summary> {
+    /// The focus of a compaction that the user wants. A message that is to be sent now goes first.
+    fn take_compaction(&self) -> Option<String> {
         let mut queue = self.queue();
-        if queue.force { None } else { queue.summaries.pop_front() }
+        if queue.force { None } else { queue.compaction.take() }
+    }
+
+    /// What became of a compaction or a recap that the user has asked for. Shows an error.
+    fn summary_outcome(&self, result: Result<(), String>, cancel: &CancellationToken) -> Outcome {
+        match result {
+            Ok(()) => Outcome::Done,
+            Err(_) if cancel.is_cancelled() => Outcome::Interrupted,
+            Err(error) => {
+                self.emit(Event::Warning(error.clone()));
+                Outcome::Failed(error)
+            }
+        }
     }
 
     fn has_work(&self) -> bool {
@@ -1430,8 +1425,8 @@ mod tests {
     async fn the_model_knows_what_became_of_a_command_of_the_user() {
         let (agent, events, folder) = agent("shell", System::default());
         let told = async || {
-            let mut shells = std::mem::take(&mut *agent.shells.lock().unwrap());
-            shells.join_next().await.unwrap().unwrap();
+            let mut commands = std::mem::take(&mut *agent.by_user.lock().unwrap());
+            commands.join_next().await.unwrap().unwrap();
             agent.queue().notes.pop().unwrap().user_text().unwrap()
         };
         agent.shell("echo part; sleep 300".into(), "a".into(), CancellationToken::new());
@@ -1679,11 +1674,21 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    #[test]
+    fn a_message_that_is_sent_now_goes_before_a_compaction() {
+        let agent = waiting("before-compaction", &["Now a."]);
+        agent.request_compaction(String::new());
+        agent.force_send();
+        assert_eq!(agent.take_compaction(), None);
+        assert_eq!(taken(&agent, Moment::Start), ["Now a."]);
+        assert_eq!(agent.take_compaction(), Some(String::new()));
+    }
+
     #[tokio::test]
-    async fn a_summary_that_fails_does_not_end_as_done() {
+    async fn a_compaction_that_fails_does_not_end_as_done() {
         let (agent, events, _) = agent("no-summary", System::default());
         let driver = tokio::spawn(agent.clone().drive());
-        agent.request_summary(Summary::Recap);
+        agent.request_compaction(String::new());
         let outcome = loop {
             if let (_, Event::RunEnded { outcome }) = events.recv().await {
                 break outcome;

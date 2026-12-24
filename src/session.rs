@@ -46,9 +46,12 @@ pub enum Entry {
         first_kept: usize,
         tokens_before: u64,
     },
-    /// A summary for the user, which model requests leave out.
+    /// A summary for the user, which model requests leave out. It can arrive at any time, so the conversation does not go on after it.
     Recap {
         text: String,
+        /// The last entry that it is about. It is shown on every branch that has this one.
+        #[serde(default)]
+        after: usize,
     },
     /// How long a run took, shown below its last response.
     Timing {
@@ -135,9 +138,9 @@ impl Entry {
         matches!(self, Self::Message { message } if !matches!(message, Message::Note { .. } | Message::Servers { .. }))
     }
 
-    /// Part of the conversation, and so of one branch. All other entries are facts that count on every branch.
+    /// Part of the conversation, and so of one branch. All other entries are facts that count on every branch, except for a recap.
     pub fn is_said(&self) -> bool {
-        matches!(self, Self::Message { .. } | Self::Compaction { .. } | Self::Recap { .. } | Self::Timing { .. } | Self::Loaded { .. })
+        matches!(self, Self::Message { .. } | Self::Compaction { .. } | Self::Timing { .. } | Self::Loaded { .. })
     }
 }
 
@@ -419,6 +422,7 @@ impl Session {
     pub fn visible(&self) -> Vec<(usize, &Entry)> {
         let (parents, mut end) = self.tree();
         let mut is_current = vec![false; self.entries.len()];
+        is_current[0] = true;
         while end > 0 {
             is_current[end] = true;
             end = parents[end];
@@ -426,9 +430,15 @@ impl Session {
 
         let is_visible = |(index, entry): &(usize, &Entry)| match entry {
             Entry::Branch { .. } | Entry::Rewind { .. } => false,
+            Entry::Recap { after, .. } => is_current.get(*after) == Some(&true),
             entry => is_current[*index] || !entry.is_said(),
         };
         self.entries.iter().enumerate().filter(is_visible).collect()
+    }
+
+    /// Whether `visible` has this entry.
+    pub fn is_visible(&self, index: usize) -> bool {
+        self.visible().binary_search_by_key(&index, |(index, _)| *index).is_ok()
     }
 
     /// The entry after which the user continued, until something is said there.
@@ -745,6 +755,25 @@ mod tests {
         session.entries.push(Entry::Branch { after: 5 });
         assert_eq!((texts(&session).concat().as_str(), session.pinned()), ("[ab]cd", Some(3)));
         assert_eq!(session.last_model(), Some(("p/m", "low")));
+    }
+
+    #[test]
+    fn a_recap_is_shown_where_its_conversation_is_and_never_moves_it() {
+        let recap = |after| Entry::Recap { text: "r".into(), after };
+        let mut session = Session::of([prompt("a"), answer("b"), prompt("c"), Entry::Branch { after: 2 }, recap(3)]);
+        let recaps = |session: &Session| {
+            let recaps = session.visible().into_iter().filter(|(_, entry)| matches!(entry, Entry::Recap { .. }));
+            recaps.map(|(index, _)| index).collect::<Vec<_>>()
+        };
+        // It was asked for in the branch that was left, so the next message still comes with what has changed.
+        assert_eq!((recaps(&session), session.end(), session.moved()), (vec![], 2, Some(2)));
+        session.entries.extend([recap(2), prompt("d")]);
+        assert_eq!((recaps(&session), texts(&session).concat().as_str()), (vec![6], "abd"));
+        session.entries.push(Entry::Branch { after: 3 });
+        assert_eq!((recaps(&session), texts(&session).concat().as_str()), (vec![5, 6], "abc"));
+        // A damaged file.
+        session.entries.push(recap(99));
+        assert_eq!(recaps(&session), [5, 6]);
     }
 
     #[test]
