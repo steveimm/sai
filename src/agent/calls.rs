@@ -11,7 +11,7 @@ use crate::agent::permissions::{self, Decision};
 use crate::agent::{Agent, Event, Outcome};
 use crate::llm::message::{Assistant, Message, Part, Stop, ToolCall, ToolResult, ToolStatus};
 use crate::session::Entry;
-use crate::text::{head_str, millis};
+use crate::text::{clip, millis};
 use crate::tools;
 
 /// Equal calls in a row after which the run ends. The model was reminded three times by then.
@@ -80,7 +80,7 @@ impl Agent {
                 }
                 Plan::Run(arguments, None)
             }
-            Err(error) => refuse(format!("The arguments are not valid JSON: {error}. Received: {}", head_str(&call.arguments, 500))),
+            Err(error) => refuse(format!("The arguments are not valid JSON: {error}. Received: {}", clip(&call.arguments, 500))),
         }
     }
 

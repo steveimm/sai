@@ -7,3 +7,4 @@ mod print;
 mod sandbox;
 mod sessions;
 mod tools;
+mod update;

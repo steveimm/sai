@@ -4,14 +4,15 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use serde_json::Map;
 
-use crate::config::{self, Config, LEVELS, Model, Price, Provider};
-use crate::llm::{claude, list_models};
+use crate::config::{Config, LEVELS, Model, Price};
 use crate::setup::{self, Entry, addresses, find_models, has};
-use crate::text::{display_path, format_tokens, new_id};
+use crate::text::{display_path, format_tokens, new_id, plain};
 use crate::tui::app::{App, Done};
 use crate::tui::cell::Icon;
 use crate::tui::commands::{Dialog, Kind};
-use crate::tui::dialog::{Item, List, draw_frame, frame_rows, title};
+use crate::tui::composer::is_system_key;
+use crate::tui::dialog::{Item, List, SIDE_COLUMNS, TOP_ROWS, draw_frame, frame_rows, inner_width, title};
+use crate::tui::draft::paste_line;
 use crate::tui::form::{Field, Form};
 use crate::tui::theme::hints;
 
@@ -87,8 +88,8 @@ impl Setup {
             Field::options("Effort", &LEVELS, "The levels of reasoning that the model supports. Leave all off when it has none."),
             Field::text(
                 "Template kwargs",
-                r#"none, or such as {"enable_thinking": "$thinking"}"#,
-                "Optional chat_template_kwargs as JSON. $thinking becomes false for the level off and true for the others, and $effort becomes the level.",
+                r#"none, or for example {"enable_thinking": "$thinking"}"#,
+                "Optional chat_template_kwargs as JSON. $thinking is true, or false for off. $effort is the level. For off, it is none, or left out if $thinking is used.",
             ),
             Field::text("Context window", "as the server says", "In tokens."),
             Field::options("Images", &["supported"], "Whether the model can read images."),
@@ -220,7 +221,8 @@ impl Setup {
 
         let (models, error) = match models {
             Ok(models) => (Some(models), None),
-            Err(error) => (None, Some(format!("{error:#}"))),
+            // An unfinished escape sequence would take away what is added below.
+            Err(error) => (None, Some(plain(&format!("{error:#}")))),
         };
         if models.is_some() {
             self.form.set_text(ADDRESS, &address);
@@ -242,7 +244,7 @@ impl Setup {
     /// Returns whether the server has to be asked, because the user has come to the field for the ID.
     fn key(&mut self, key: KeyEvent) -> bool {
         let (entered, field) = (self.entered(), self.form.focus());
-        if self.form.key(key) {
+        if self.form.key(key) || self.form.focus() != field {
             self.changed(&entered);
         }
         let has_come = self.form.focus() == ID && field != ID;
@@ -252,7 +254,7 @@ impl Setup {
         has_come && self.models().is_none() && addresses(self.form.text(ADDRESS)).is_ok()
     }
 
-    /// After a change the user has to press enter again. An answer about another address or key is worth nothing.
+    /// After a change or in another field, the user has to press enter again. An answer about another address or key is worth nothing.
     fn changed(&mut self, before: &[String; 2]) {
         let is_same = self.entered() == *before;
         self.asked = self.asked.take().filter(|_| is_same).map(|question| Question { is_submitted: false, ..question });
@@ -260,7 +262,7 @@ impl Setup {
 
     pub fn paste(&mut self, text: &str) {
         match &mut self.list {
-            Some(list) => list.type_filter(text.trim()),
+            Some(list) => list.type_filter(&paste_line(text)),
             None => {
                 let entered = self.entered();
                 if self.form.paste(text) {
@@ -279,39 +281,32 @@ impl Setup {
     pub fn height(&self, width: u16) -> u16 {
         match &self.list {
             Some(list) => list.rows() + frame_rows(1),
-            None => self.form.rows(width.saturating_sub(4).into()) + frame_rows(2),
+            None => self.form.rows(inner_width(width)) + frame_rows(2),
         }
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
-        let width = usize::from(area.width.saturating_sub(4));
+        let width = inner_width(area.width);
         if let Some(list) = &mut self.list {
             let lines = list.lines(width, area.height.saturating_sub(frame_rows(1)).into());
-            let keys = hints([("↑/↓", "select"), ("enter", "choose"), ("esc", "back")]);
-            return draw_frame(frame, area, title("Model ID"), vec![lines], keys);
+            let found = (list.count() > 0).then_some([("↑/↓", "select"), ("enter", "choose")]);
+            let keys = hints(found.into_iter().flatten().chain([("esc", "back")]));
+            return draw_frame(frame, area, list.title("Model ID"), vec![lines], keys);
         }
 
         // In a very low window, the text gets the row of the divider above it.
         let is_low = area.height < frame_rows(2) + 2;
         let height = area.height.saturating_sub(frame_rows(if is_low { 1 } else { 2 }));
         let ([fields, note], cursor) = self.form.lines(width, height.into());
-        let sections = if is_low { vec![[fields, note].concat()] } else { vec![fields, note] };
         let options = self.form.is_on_options().then_some([("←/→", "select"), ("space", "on or off")]);
         let is_choosing = self.form.focus() == ID && self.form.text(ID).is_empty();
         let keys =
             options.into_iter().flatten().chain([("tab", "next"), ("enter", if is_choosing { "choose" } else { "add" }), ("esc", "close")]);
-        draw_frame(frame, area, title("Add a provider"), sections, hints(keys));
+        draw_frame(frame, area, title("Add a provider"), vec![fields, note], hints(keys));
         if let Some((x, y)) = cursor {
-            // Behind the border and its space, and below the border, the title and a divider.
-            frame.set_cursor_position((area.x + 2 + x, area.y + 3 + y));
+            frame.set_cursor_position((area.x + SIDE_COLUMNS + x, area.y + TOP_ROWS + y));
         }
     }
-}
-
-/// Whether somebody is signed in, and whether this version works with sai.
-async fn try_claude_code() -> Result<()> {
-    claude::check_login().await?;
-    list_models(CLAUDE_CODE, &Provider { kind: config::Kind::ClaudeCode, ..Provider::default() }).await.map(drop)
 }
 
 impl App {
@@ -327,13 +322,11 @@ impl App {
                 let setup = self.setup.take().map_or_else(|| Box::new(Setup::new()), Setup::reopen);
                 self.dialog = Some(Dialog::Setup(setup));
             }
-            CLAUDE_CODE if self.shared.config().providers.values().any(|provider| provider.kind == config::Kind::ClaudeCode) => {
-                self.open_models();
-            }
+            CLAUDE_CODE if self.shared.config().has_claude_code() => self.open_models(),
             CLAUDE_CODE => {
                 let done = self.done.clone();
                 self.notify("Asking Claude Code for its models.");
-                tokio::spawn(async move { done.send(Done::ClaudeCode(try_claude_code().await)) });
+                tokio::spawn(async move { done.send(Done::ClaudeCode(setup::check_claude_code().await)) });
             }
             _ => bail!("There is no provider {kind}. sai knows {}.", KINDS.map(|(name, _)| name).join(" and ")),
         }
@@ -378,7 +371,7 @@ impl App {
             (Some(list), _) => list.key(key),
             // What was entered is still there when the form opens again.
             (None, KeyCode::Esc) => return self.setup = Some(setup),
-            (None, KeyCode::Enter) => return self.submit_setup(setup),
+            (None, KeyCode::Enter) if !is_system_key(key) => return self.submit_setup(setup),
             (None, KeyCode::Char('v')) if key.modifiers == KeyModifiers::CONTROL => self.paste_clipboard(),
             (None, _) => {
                 if setup.key(key) {
@@ -449,7 +442,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ModelConfig;
+    use crate::config::{ModelConfig, Provider};
 
     fn models(ids: &[&str]) -> Found {
         found("http://a/v1", ids)
@@ -470,8 +463,9 @@ mod tests {
         note.iter().map(|line| line.to_string()).collect::<String>()
     }
 
+    /// The answer of the server ends inside an escape sequence, as when a long one is cut.
     fn failed(address: &str) -> Found {
-        (address.into(), Err(anyhow::anyhow!("Down.")))
+        (address.into(), Err(anyhow::anyhow!("Down.\u{1b}]8;;http://a")))
     }
 
     /// The form after the server was asked, by enter or because the user has come to the field for the ID.
@@ -491,6 +485,8 @@ mod tests {
         let mut setup = asked("", false);
         assert!(!setup.answer(models(&["one", "two"])) && setup.list.is_some());
         assert_eq!(setup.form.text(ADDRESS), "http://a/v1");
+        setup.paste("\u{1b}[1mtwo\u{1b}[0m\r");
+        assert_eq!(setup.list.as_ref().and_then(List::selected).unwrap().id, "two");
         // It is known now, so coming back does not ask again.
         setup.list = None;
         press(&mut setup, KeyCode::Tab);
@@ -549,6 +545,14 @@ mod tests {
         let mut setup = asked("", true);
         assert!(!setup.answer(failed("http://a")) && setup.form.focus() == ADDRESS);
         assert!(matches!(setup.submit(), Step::Ask));
+    }
+
+    #[test]
+    fn enter_counts_only_until_the_user_goes_to_another_field() {
+        let mut setup = asked("one", true);
+        press(&mut setup, KeyCode::Tab);
+        assert!(!setup.answer(models(&["one"])));
+        assert!(matches!(setup.submit(), Step::Add(_)), "the answer is not lost");
     }
 
     #[test]
