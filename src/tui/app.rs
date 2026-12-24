@@ -54,6 +54,8 @@ const NOTICE: Duration = Duration::from_secs(4);
 const REST_OF_KEY: Duration = Duration::from_millis(1);
 /// How long the second press of a key counts.
 const TWICE: Duration = Duration::from_secs(2);
+/// How long what the user types waits for the clipboard. A tool that hangs may not block it for longer.
+const PASTE_TIME: Duration = Duration::from_secs(3);
 /// Without input for this long, the user may be elsewhere.
 const AWAY: Duration = Duration::from_secs(20);
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -62,6 +64,8 @@ const QUEUE_ROWS: usize = 3;
 const AGENT_ROWS: usize = 6;
 /// Ends the process with the code of a lost terminal.
 const LOST: u8 = 129;
+/// Ends it with the code of a panic.
+const CRASHED: u8 = 101;
 
 /// What a transcript belongs to and what its agent is doing.
 pub struct View {
@@ -120,7 +124,8 @@ pub enum Done {
     /// The config whose servers were asked for their models, and what failed.
     Models(Arc<Config>, Vec<String>),
     Servers,
-    Pasted(Result<Pasted, &'static str>),
+    /// What was on the clipboard, with the time when the user pasted it.
+    Pasted(Instant, Result<Pasted, &'static str>),
     /// The answer to a question of the form of /provider, with its ID.
     Setup(String, Found),
     /// Whether Claude Code can be used.
@@ -184,6 +189,8 @@ pub struct App {
     /// Not known until the focus changes. Some terminals never report it.
     terminal_focused: Option<bool>,
     last_input: Instant,
+    /// Since when input waits for the clipboard.
+    pasting: Option<Instant>,
     dragging: Option<(u16, u16)>,
     drag_on_panel: bool,
     /// Where the input box was in the last frame.
@@ -203,7 +210,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let session = start::open_session(&options.open, &cwd)?;
     let (done, mut finished) = unbounded_channel();
 
-    let mut terminal = Terminal::new()?;
+    let (mut terminal, typed) = Terminal::new()?;
     // Uses the colors that the terminal has just reported.
     highlight::warm();
     let mut app = App::new(shared, session, done);
@@ -216,6 +223,9 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         app.open_sessions(false);
     } else {
         app.submit();
+    }
+    for key in typed {
+        app.key(key);
     }
 
     let mut input = EventStream::new();
@@ -254,7 +264,8 @@ pub async fn run(options: Options) -> Result<ExitCode> {
             _ => app.idle_time().saturating_sub(ticked.elapsed()),
         };
         tokio::select! {
-            event = input.next() => match event {
+            // What is typed after ctrl+v comes after what it pastes.
+            event = input.next(), if app.pasting.is_none() => match event {
                 Some(Ok(Input::Mouse(mouse))) if mouse.kind == MouseEventKind::Moved => {
                     // No button is down. tmux does not report that it was released in another pane.
                     let was_held = app.release();
@@ -276,6 +287,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
             Some(done) = finished.recv() => app.work_done(done),
             _ = hangup.recv() => app.exit = Some(LOST),
             _ = terminate.recv() => app.exit = Some(143),
+            () = start::panicked() => app.exit = Some(CRASHED),
             _ = tokio::time::sleep(wait) => continue,
         }
         dirty = true;
@@ -344,6 +356,7 @@ impl App {
             pressed: None,
             terminal_focused: None,
             last_input: Instant::now(),
+            pasting: None,
             dragging: None,
             drag_on_panel: false,
             input_area: Rect::default(),
@@ -387,13 +400,16 @@ impl App {
         self.leave_list();
         let prompt = self.typing().input();
         let text = editor::edit(&prompt.text)?.trim_end().to_string();
-        self.typing().set(Prompt { text, images: prompt.images });
+        // Without a change, labels of long pastes stay labels. Editors add a line break at the end.
+        if text != prompt.text.trim_end() {
+            self.typing().set_edited(&text, &prompt.images);
+        }
         Ok(())
     }
 
     /// Stops all work once the terminal is free, and returns the exit code.
     async fn end(mut self) -> ExitCode {
-        self.remember(&self.composer.input().text);
+        self.remember(&self.composer.input());
         let code = self.exit.unwrap_or_default();
         self.end_side();
         self.agent.close();
@@ -476,7 +492,7 @@ impl App {
         });
     }
 
-    /// Starts a failed server again.
+    /// Starts a server again.
     pub fn reconnect_server(&self, name: String) {
         // Without the agent itself, which would keep its session open.
         let (shared, done) = (self.shared.clone(), self.done.clone());
@@ -489,7 +505,9 @@ impl App {
     /// Leaves the current session and continues with another one.
     pub fn switch(&mut self, mut session: Session) {
         // A new session continues with the current model, also while the servers are asked whether they still have it.
-        if session.last_model().is_none()
+        // With a fallback, it starts like any other new session.
+        if !session.is_saved()
+            && self.agent.choice().is_none_or(|choice| !choice.is_fallback)
             && let Some((model, level)) = self.agent.session().last_model()
         {
             let _ = session.push(Entry::Model { model: model.into(), level: level.into() });
@@ -534,11 +552,10 @@ impl App {
 
     /// Shows the session as it is now. The views of subagents stay.
     pub fn load_transcript(&mut self) {
-        let (mut transcript, pinned) = {
+        let (transcript, pinned) = {
             let session = self.agent.session();
             (Transcript::load(&session), session.pinned())
         };
-        transcript.end_open_calls();
         self.views.insert(self.agent.id.clone(), View::new(transcript));
         self.set_pin(pinned);
     }
@@ -614,7 +631,7 @@ impl App {
     fn idle_time(&self) -> Duration {
         let is_connecting = self.is_connecting() || self.is_side_connecting();
         let running = self.views.values().any(|view| view.run.is_some()) || !self.shells.is_empty() || is_connecting;
-        if running || self.dragging.is_some() || self.composer.scanning() || self.panel.is_scanning() {
+        if running || self.dragging.is_some() || self.composer.scanning() || self.panel.is_scanning() || self.pasting.is_some() {
             ANIMATION
         } else if self.notice.is_some() || self.pressed.is_some() || self.is_dialog_live() {
             Duration::from_millis(500)
@@ -628,6 +645,9 @@ impl App {
         self.panel.tick();
         self.notice.take_if(|(_, shown)| shown.elapsed() > NOTICE);
         self.pressed.take_if(|(_, pressed)| pressed.elapsed() > TWICE);
+        if self.pasting.take_if(|since| since.elapsed() > PASTE_TIME).is_some() {
+            self.notify("Nothing was pasted, because the clipboard did not answer in time.");
+        }
         if let Some((x, y)) = self.dragging {
             self.pane(None).drag(x, y);
         }
@@ -635,6 +655,9 @@ impl App {
 
     fn work_done(&mut self, done: Done) {
         match done {
+            // The user has gone on without this one.
+            Done::Pasted(since, _) if self.pasting != Some(since) => {}
+            Done::Pasted(_, pasted) => self.pasted(pasted),
             // The config was loaded again in the meantime. The answer for the new one follows.
             Done::Models(config, _) if !Arc::ptr_eq(&config, &self.shared.config()) => {}
             Done::Models(_, failed) => {
@@ -657,12 +680,6 @@ impl App {
                     self.warn(problem);
                 }
             }
-            Done::Pasted(Ok(Pasted::Image(_))) if matches!(self.dialog, Some(Dialog::Setup(_))) => {
-                self.notify("Only text can be pasted here.");
-            }
-            Done::Pasted(Ok(Pasted::Image(image))) => self.typing().attach(image),
-            Done::Pasted(Ok(Pasted::Text(text))) => self.paste(&text),
-            Done::Pasted(Err(error)) => self.notify(error),
             Done::Setup(id, found) => self.setup_answered(&id, found),
             Done::ClaudeCode(tried) => self.claude_code_answered(tried),
             Done::Limits => {
@@ -790,7 +807,9 @@ impl App {
             Some(_) => {}
             None => {
                 self.leave_list();
-                self.typing().paste(text);
+                if let Some(notice) = self.typing().paste(text) {
+                    self.notify(notice);
+                }
                 if let Some(question) = self.question() {
                     question.typed();
                 }
@@ -798,9 +817,21 @@ impl App {
         }
     }
 
-    pub fn paste_clipboard(&self) {
+    pub fn paste_clipboard(&mut self) {
+        let since = Instant::now();
+        self.pasting = Some(since);
         let done = self.done.clone();
-        tokio::task::spawn_blocking(move || done.send(Done::Pasted(clipboard::paste())));
+        tokio::task::spawn_blocking(move || done.send(Done::Pasted(since, clipboard::paste())));
+    }
+
+    fn pasted(&mut self, pasted: Result<Pasted, &'static str>) {
+        self.pasting = None;
+        match pasted {
+            Ok(Pasted::Image(_)) if matches!(self.dialog, Some(Dialog::Setup(_))) => self.notify("Only text can be pasted here."),
+            Ok(Pasted::Image(image)) => self.typing().attach(image),
+            Ok(Pasted::Text(text)) => self.paste(&text),
+            Err(error) => self.notify(error),
+        }
     }
 
     /// The question on screen. A dialog that the user has opened is finished first.
@@ -915,15 +946,15 @@ impl App {
     }
 
     fn clear_input(&mut self) -> bool {
-        let draft = self.composer.take().text;
+        let draft = self.composer.take();
         self.remember(&draft);
-        !draft.is_empty()
+        !draft.text.is_empty()
     }
 
     /// Keeps what was typed for later sessions. Built-in commands would only be in the way there.
-    pub fn remember(&self, text: &str) {
-        if !is_builtin(text) {
-            history::add(&self.agent.cwd(), text);
+    pub fn remember(&self, prompt: &Prompt) {
+        if !is_builtin(&prompt.text) {
+            history::add(&self.agent.cwd(), &prompt.text_only());
         }
     }
 
@@ -1122,10 +1153,13 @@ impl App {
         // A session that is opened after the first list was closed keeps its own model.
         self.asked = None;
         let draft = self.composer.take();
-        self.remember(&draft.text);
+        self.remember(&draft);
         // A space in front of `/` or `!` makes a message of it.
         let text = draft.text.trim_end();
         if let Some(command) = text.strip_prefix('!').map(str::trim).filter(|command| !command.is_empty()) {
+            if !draft.images.is_empty() {
+                return self.give_back(&anyhow!("A shell command cannot use an image."));
+            }
             return self.run_shell(command.into());
         }
         if let Some((name, argument)) = split_command(text) {
@@ -1286,6 +1320,9 @@ impl App {
     // Drawing.
 
     fn draw(&mut self, frame: &mut Frame) {
+        if frame.area().is_empty() {
+            return;
+        }
         let mut rest = frame.area();
         let mut take = |height: usize| take_rows(&mut rest, height);
         let width = frame.area().width;
@@ -1532,7 +1569,7 @@ impl App {
     /// In a narrow window, the end of the line is cut too.
     fn footer_facts(&self, room: usize) -> Line<'static> {
         let model = match self.agent.choice() {
-            Some(Choice { model, level }) if model.config.effort.levels().len() > 1 => format!("{} {level}", model.label()),
+            Some(Choice { model, level, .. }) if model.config.effort.levels().len() > 1 => format!("{} {level}", model.label()),
             Some(Choice { model, .. }) => model.label().into(),
             None if self.is_listed => "no model".into(),
             None => "connecting".into(),

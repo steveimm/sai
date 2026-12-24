@@ -1,24 +1,31 @@
 use std::io::{self, BufWriter, Read, Stdout, Write};
+use std::mem::ManuallyDrop;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::event::{
-    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, KeyCode,
+    KeyEvent, KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
-use crossterm::style::Print;
+use crossterm::style::{Colored, Print};
 use crossterm::terminal::{
-    BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    BeginSynchronizedUpdate, Clear, ClearType, DisableLineWrap, EnableLineWrap, EndSynchronizedUpdate, EnterAlternateScreen,
+    LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use crossterm::{cursor, execute, queue};
 use ratatui::Frame;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, CrosstermBackend};
+use ratatui::buffer::{Buffer, Cell, CellDiffOption};
+use ratatui::layout::Rect;
+use ratatui::style::Color;
 
+use crate::text::skip_escape;
 use crate::tui::theme::Theme;
 
-const QUERY_TIMEOUT: Duration = Duration::from_millis(200);
+/// A later answer would be read as keys. Over a slow connection, it can take a second.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long input must be quiet before the shell gets the terminal back.
 const DRAIN_QUIET: i32 = 30;
 
@@ -36,7 +43,10 @@ fn blank() -> io::Result<Inner> {
 
 /// The full-screen terminal. The shell's screen comes back when it is dropped, also after a panic.
 pub struct Terminal {
-    inner: Inner,
+    /// Not dropped at the end, because ratatui then shows the cursor and panics when the terminal is gone.
+    inner: ManuallyDrop<Inner>,
+    /// The last frame.
+    shown: Buffer,
     title: String,
 }
 
@@ -47,6 +57,8 @@ fn enter() -> io::Result<()> {
         io::stdout(),
         Print(SAVE_TITLE),
         EnterAlternateScreen,
+        // A row that the terminal draws wider than expected must not go on in the next one.
+        DisableLineWrap,
         EnableBracketedPaste,
         EnableFocusChange,
         EnableMouseCapture,
@@ -56,6 +68,7 @@ fn enter() -> io::Result<()> {
 }
 
 pub fn restore() {
+    let _output = io::stdout().lock();
     if !ACTIVE.swap(false, Ordering::SeqCst) {
         return;
     }
@@ -68,6 +81,7 @@ pub fn restore() {
         EndSynchronizedUpdate,
         cursor::SetCursorStyle::DefaultUserShape,
         cursor::Show,
+        EnableLineWrap,
         LeaveAlternateScreen,
         Print(RESTORE_TITLE)
     );
@@ -88,7 +102,8 @@ fn wait_for_input(millis: i32) -> bool {
 }
 
 impl Terminal {
-    pub fn new() -> Result<Self> {
+    /// Also returns the keys that the user has pressed so far.
+    pub fn new() -> Result<(Self, Vec<KeyEvent>)> {
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             restore();
@@ -97,18 +112,43 @@ impl Terminal {
 
         enable_raw_mode()?;
         let truecolor = std::env::var("COLORTERM").is_ok_and(|value| value == "truecolor" || value == "24bit")
-            && !std::env::var("TERM").is_ok_and(|term| term.starts_with("screen"));
-        Theme::new(background_color(), truecolor).install();
+            && !std::env::var("TERM").is_ok_and(|term| term.starts_with("screen"))
+            && !Colored::ansi_color_disabled_memoized();
+        let input = ask_for_color();
+        Theme::new(parse_color(&input), truecolor).install();
         enter()?;
-        Ok(Self { inner: blank()?, title: String::new() })
+        Ok((Self { inner: ManuallyDrop::new(blank()?), shown: Buffer::default(), title: String::new() }, typed_keys(&input)))
     }
 
     /// Draws one frame. The terminal shows it at once, so no half-drawn state is visible.
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> io::Result<()> {
+        // After a panic in a task, the shell has its screen back. `restore` waits for this lock, so it never comes in the middle of a frame.
+        let _output = io::stdout().lock();
+        if !ACTIVE.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         queue!(self.inner.backend_mut(), BeginSynchronizedUpdate)?;
-        self.inner.draw(render)?;
-        queue!(self.inner.backend_mut(), EndSynchronizedUpdate)?;
-        io::Write::flush(self.inner.backend_mut())
+        let mut rows = Vec::new();
+        self.inner.draw(|frame| {
+            render(frame);
+            if Colored::ansi_color_disabled_memoized() {
+                remove_colors(frame.buffer_mut());
+            }
+            rows = take_uncertain_rows(&mut self.shown, frame.buffer_mut());
+        })?;
+
+        let backend = self.inner.backend_mut();
+        for row in &rows {
+            let mut blank = row.clone();
+            blank.content.iter_mut().for_each(|cell| _ = cell.set_symbol(" "));
+            queue!(backend, cursor::SavePosition, cursor::MoveTo(0, row.area.y), Clear(ClearType::CurrentLine))?;
+            // The background comes first, or a blank would cover the end of a word that is wider than expected.
+            backend.draw(Buffer::empty(row.area).diff_iter(&blank))?;
+            backend.draw(blank.diff_iter(row))?;
+            queue!(backend, cursor::RestorePosition)?;
+        }
+        queue!(backend, EndSynchronizedUpdate)?;
+        io::Write::flush(backend)
     }
 
     /// Gives the terminal to another program and takes it back afterwards.
@@ -116,7 +156,8 @@ impl Terminal {
         restore();
         let result = work();
         enter()?;
-        self.inner = blank()?;
+        *self.inner = blank()?;
+        self.shown = Buffer::default();
         self.show_title()?;
         Ok(result)
     }
@@ -148,14 +189,49 @@ impl Drop for Terminal {
     }
 }
 
+/// Takes the changed rows with symbols of several characters, such as emoji and letters with vowel signs, out of the frame.
+/// Terminals disagree about their width, so ratatui cannot know what is left of them. Such a row is cleared and printed as a whole.
+fn take_uncertain_rows(before: &mut Buffer, now: &mut Buffer) -> Vec<Buffer> {
+    let area = now.area;
+    // ratatui has cleared the screen.
+    if before.area != area {
+        *before = Buffer::empty(area);
+    }
+    let before = std::mem::replace(before, now.clone());
+    let is_uncertain = |cell: &Cell| cell.symbol().chars().nth(1).is_some();
+
+    let width = usize::from(area.width).max(1);
+    let mut rows = Vec::new();
+    for (y, (before, now)) in (area.y..).zip(before.content.chunks(width).zip(now.content.chunks_mut(width))) {
+        if !before.iter().chain(&*now).any(is_uncertain) {
+            continue;
+        }
+        if before != now {
+            rows.push(Buffer { area: Rect { y, height: 1, ..area }, content: now.to_vec() });
+        }
+        for cell in now {
+            cell.set_diff_option(CellDiffOption::Skip);
+        }
+    }
+    rows
+}
+
+/// With NO_COLOR, crossterm writes a change of color as a reset, which would also end bold, dim and reversed text.
+fn remove_colors(buffer: &mut Buffer) {
+    for cell in &mut buffer.content {
+        (cell.fg, cell.bg) = (Color::Reset, Color::Reset);
+    }
+}
+
 /// Asks the terminal for its background color. Every terminal answers the second question, which ends the wait.
-fn background_color() -> Option<(u8, u8, u8)> {
+/// Returns all input until then, because the user may already be typing.
+fn ask_for_color() -> String {
     let mut stdout = io::stdout();
-    stdout.write_all(b"\x1b]11;?\x1b\\\x1b[c").ok()?;
-    stdout.flush().ok()?;
+    let _ = stdout.write_all(b"\x1b]11;?\x1b\\\x1b[c").and_then(|()| stdout.flush());
 
     let mut reply = Vec::new();
-    let mut buffer = [0; 256];
+    // As large as the buffer of `stdin`, which would keep the rest of a longer input.
+    let mut buffer = [0; 8 * 1024];
     let started = Instant::now();
     let answered = |reply: &[u8]| reply.windows(3).position(|bytes| bytes == b"\x1b[?").is_some_and(|at| reply[at..].contains(&b'c'));
     while !answered(&reply) {
@@ -163,10 +239,31 @@ fn background_color() -> Option<(u8, u8, u8)> {
         if left == 0 || !wait_for_input(left) {
             break;
         }
-        let count = io::stdin().read(&mut buffer).ok().filter(|&count| count > 0)?;
+        let Ok(count @ 1..) = io::stdin().read(&mut buffer) else { break };
         reply.extend_from_slice(&buffer[..count]);
     }
-    parse_color(&String::from_utf8_lossy(&reply))
+    String::from_utf8_lossy(&reply).into_owned()
+}
+
+/// The keys that the user has pressed, without the answers and keys that send a sequence. Enter becomes a line break, so it sends nothing.
+fn typed_keys(input: &str) -> Vec<KeyEvent> {
+    let mut text = String::new();
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => drop(skip_escape(&mut chars)),
+            '\r' => text.push('\n'),
+            c => text.push(c),
+        }
+    }
+
+    let key = |c| match c {
+        '\t' => Some(KeyCode::Tab.into()),
+        '\x7f' => Some(KeyCode::Backspace.into()),
+        '\x01'..='\x1a' => Some(KeyEvent::new(KeyCode::Char((c as u8 + b'`').into()), KeyModifiers::CONTROL)),
+        c => (!c.is_control()).then(|| KeyCode::Char(c).into()),
+    };
+    text.trim_matches('\n').chars().filter_map(key).collect()
 }
 
 /// Reads `rgb:RRRR/GGGG/BBBB` with 1 to 4 digits per channel.
@@ -189,5 +286,42 @@ mod tests {
         assert_eq!(parse_color("\x1b]11;rgb:1e1e/2020/ffff\x1b\\\x1b[?62;c"), Some((30, 32, 255)));
         assert_eq!(parse_color("\x1b]11;rgb:f/0/8\x07"), Some((255, 0, 136)));
         assert_eq!(parse_color("\x1b[?62;c"), None);
+    }
+
+    #[test]
+    fn keys_pressed_around_the_answers_are_kept() {
+        let keys = |input| {
+            let name = |key: &KeyEvent| match key.code {
+                KeyCode::Char(c) if key.modifiers.is_empty() => c.to_string(),
+                KeyCode::Char(c) => format!("<ctrl+{c}>"),
+                // Its own name is another one on macOS.
+                KeyCode::Backspace => "<backspace>".into(),
+                code => format!("<{code}>"),
+            };
+            typed_keys(input).iter().map(name).collect::<String>()
+        };
+        assert_eq!(keys("fix\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\ thé\x1b[?62;22c b\x1b[Dug\r"), "fix thé bug");
+        assert_eq!(keys("\x1b]11;rgb:f/0/8\x07\x1b[?62;c\r\r"), "");
+        assert_eq!(keys("esc\x1b\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b\x1b[?62;22c"), "esc");
+        assert_eq!(keys("fixx\x7f\x15a\rb"), "fixx<backspace><ctrl+u>a<ctrl+j>b");
+    }
+
+    #[test]
+    fn a_row_is_printed_as_a_whole_when_the_width_of_a_symbol_is_uncertain() {
+        let mut shown = Buffer::default();
+        let mut draw = |lines: [&str; 2]| {
+            let mut now = Buffer::empty(Rect::new(0, 0, 9, 2));
+            lines.iter().zip(0..).for_each(|(line, y)| now.set_string(0, y, line, Color::Reset));
+            let rows = take_uncertain_rows(&mut shown, &mut now);
+            // ratatui must print these rows neither now nor in part.
+            assert!(rows.iter().all(|row| Buffer::empty(now.area).diff_iter(&now).all(|(_, y, _)| y != row.area.y)));
+            let text = |row: &Buffer| row.content.iter().map(Cell::symbol).collect::<String>().trim_end().to_string();
+            rows.iter().map(|row| (row.area.y, text(row))).collect::<Vec<_>>()
+        };
+        assert_eq!(draw(["நான் ab", "한한한"]), [(0, "நான் ab".into())]);
+        assert_eq!(draw(["நான் ab", "한 한"]), []);
+        assert_eq!(draw(["நான் ac", "⚠️ 한"]), [(0, "நான் ac".into()), (1, "⚠️  한".into())]);
+        assert_eq!(draw(["     ac", "⚠️ 한"]), [(0, "     ac".into())]);
+        assert_eq!(draw(["     ad", "⚠️ 한"]), []);
     }
 }

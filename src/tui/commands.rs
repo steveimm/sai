@@ -18,11 +18,11 @@ use crate::process::background::{Status, WatchMode};
 use crate::session::{self, Entry, Session};
 use crate::start;
 use crate::text::{
-    clip, count_tokens, display_path, first_names, format_duration, format_interval, format_tokens, plain, plural, resolve, single_line,
+    clip, count_tokens, display_path, first_names, format_duration, format_interval, format_tokens, plain, plural, single_line,
 };
 use crate::tui::app::{App, Focus, Request, View, to_prompt};
 use crate::tui::cell::{Cell, Icon, status_icon};
-use crate::tui::complete::{Command, unquote};
+use crate::tui::complete::{Command, typed_path};
 use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, inner_width, title};
 use crate::tui::draft::{Image, Prompt};
 use crate::tui::history;
@@ -151,6 +151,10 @@ pub fn is_builtin(text: &str) -> bool {
     names.into_iter().any(|command| Some(command) == name)
 }
 
+pub fn is_alias(name: &str) -> bool {
+    ALIASES.iter().any(|(alias, _)| *alias == name)
+}
+
 /// What happens once the user accepts that background work ends.
 pub enum Next {
     New,
@@ -166,6 +170,14 @@ fn ago(time: SystemTime) -> String {
         3600..86_400 => format!("{}h ago", seconds / 3600),
         86_400..2_592_000 => format!("{}d ago", seconds / 86_400),
         _ => DateTime::<Local>::from(time).format("%Y-%m-%d").to_string(),
+    }
+}
+
+/// What the user typed, when the entry is a message of the user.
+fn typed_prompt(entry: &Entry) -> Option<Prompt> {
+    match entry {
+        Entry::Message { message: Message::User { content } } => Some(to_prompt(content.clone())),
+        _ => None,
     }
 }
 
@@ -285,8 +297,8 @@ impl App {
     pub fn set_model(&mut self, name: &str) -> Result<()> {
         let model = self.shared.find_model(name).with_context(|| self.shared.unknown_model(name))?;
         let name = model.name();
-        let level = start::default_level(&self.shared, &self.shared.state.read().unwrap(), &model);
-        self.agent.set_choice(Choice { model, level });
+        let level = start::level(&self.shared, &self.agent.session(), &model);
+        self.agent.set_choice(Choice { model, level, is_fallback: false });
         self.settled.cancel();
         self.show_limits();
         self.save(|state| state.model = Some(name.clone()));
@@ -310,7 +322,7 @@ impl App {
     }
 
     fn levels(&self) -> Vec<Item> {
-        let Some(Choice { model, level }) = self.agent.choice() else { return Vec::new() };
+        let Some(Choice { model, level, .. }) = self.agent.choice() else { return Vec::new() };
         model.config.effort.levels().into_iter().map(|name| Item::new(name, name, "").current(name == level)).collect()
     }
 
@@ -469,9 +481,14 @@ impl App {
             bail!("Name a folder, such as /cd src.");
         }
         self.check_unused()?;
-        let (_, path) = unquote(argument);
-        let path = resolve(path, &self.agent.cwd()).canonicalize().with_context(|| format!("Cannot open {path}"))?;
+        let path = typed_path(argument, &self.agent.cwd());
+        let path = path.canonicalize().with_context(|| format!("Cannot open {}", display_path(&path)))?;
+        start::check_folder(&path)?;
         std::fs::read_dir(&path).with_context(|| format!("Cannot open {}", display_path(&path)))?;
+        if path == self.agent.cwd() {
+            self.notify("This is already the working directory.");
+            return Ok(());
+        }
         self.agent.change_dir(&path);
         self.enter_folder(true);
         Ok(())
@@ -503,7 +520,8 @@ impl App {
         let cwd = self.agent.cwd();
         self.show_title();
 
-        let mut prompts = self.agent.session().prompts();
+        let mut prompts: Vec<String> =
+            self.agent.session().entries().iter().filter_map(typed_prompt).map(|prompt| prompt.text_only()).collect();
         prompts.extend(history::load(&cwd));
         self.composer.set_history(prompts);
         let (files, failed) = prompt::context_files(&cwd);
@@ -605,11 +623,7 @@ impl App {
         let (after, is_here, prompt) = {
             let session = self.agent.session();
             let after = Tree::new(&session).place(row);
-            let prompt = match &session.entries()[row] {
-                Entry::Message { message: Message::User { content } } => Some(to_prompt(content.clone())),
-                _ => None,
-            };
-            (after, after == session.end(), prompt)
+            (after, after == session.end(), typed_prompt(&session.entries()[row]))
         };
 
         if !is_here {
@@ -907,10 +921,17 @@ impl App {
                     }
                 }
                 KeyCode::Char('r') if *kind == Kind::Servers => {
+                    let selected = list.selected().cloned();
+                    // An agent may be using one that works.
+                    if selected.as_ref().is_some_and(|item| matches!(item.icon, Some(Icon::Done)))
+                        && let Err(error) = self.check_unused()
+                    {
+                        return self.report(&error);
+                    }
                     // The files may have changed while the list is open.
                     self.load_servers(false);
-                    if let Some(item) = list.selected() {
-                        self.reconnect_server(item.id.clone());
+                    if let Some(item) = selected {
+                        self.reconnect_server(item.id);
                     }
                 }
                 _ if is_x && matches!(kind, Kind::Pins | Kind::Tasks | Kind::Agents) => {
@@ -955,7 +976,7 @@ impl App {
             }
             Kind::Effort => self.set_level(&item.id)?,
             // A command means the same in the side chat, where the help can be opened too.
-            Kind::Help if is_command(&item) => self.typing().paste(&format!("{} ", item.id)),
+            Kind::Help if is_command(&item) => drop(self.typing().paste(&format!("{} ", item.id))),
             Kind::Help => {
                 let pager = Pager::new(text_lines(&item.detail));
                 self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, source: None });
@@ -1100,7 +1121,7 @@ impl App {
                 if matches!(kind, Kind::Tasks | Kind::Agents) && is_active {
                     keys.push(("x", "stop"));
                 }
-                if *kind == Kind::Servers && is_failed {
+                if *kind == Kind::Servers && selected.is_some_and(|item| matches!(item.icon, Some(Icon::Done | Icon::Failed))) {
                     keys.push(("r", "reconnect"));
                 }
                 if let Kind::Sessions { all } = kind {

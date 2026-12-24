@@ -7,6 +7,7 @@ mod recap;
 mod side;
 pub mod subagent;
 
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::mem::discriminant;
 use std::path::{Path, PathBuf};
@@ -36,6 +37,9 @@ use crate::start;
 use crate::text::{first_names, format_duration, millis, new_id, tokens};
 use crate::tools::web::Web;
 use crate::tools::{self, ShellEnd};
+
+/// What a branch hears about its background tasks when none runs. A crash leaves processes that sai does not know.
+const NONE_RUNS: &str = "No background task runs any longer. If sai has crashed, processes of earlier ones may still run.";
 
 /// What all agents of a running sai share.
 pub struct Shared {
@@ -83,18 +87,24 @@ impl Shared {
         self.limits.lock().unwrap().iter().filter(|limit| limit.is_current()).cloned().collect()
     }
 
-    /// Finds a model by its full name, or by its ID or label when only one model has it.
+    /// Finds a model by its full name, which is what sai stores. An ID of another provider can look the same.
+    pub fn model_named(&self, name: &str) -> Option<Arc<Model>> {
+        self.models.read().unwrap().iter().find(|model| model.name() == name).cloned()
+    }
+
+    /// Finds a model that the user names: by its full name, or by its ID or label alone when only one model has it.
     pub fn find_model(&self, name: &str) -> Option<Arc<Model>> {
-        let models = self.models.read().unwrap();
-        let mut similar = models.iter().filter(|model| model.is_named(name));
-        let only = similar.next().filter(|_| similar.next().is_none());
-        models.iter().find(|model| model.name() == name).or(only).cloned()
+        self.model_named(name).or_else(|| {
+            let models = self.models.read().unwrap();
+            let mut similar = models.iter().filter(|model| model.is_named(name));
+            similar.next().filter(|_| similar.next().is_none()).cloned()
+        })
     }
 
     /// Whether the model that checks calls in auto mode is known, if the user has chosen one.
     pub fn knows_classifier(&self) -> bool {
         let name = self.state.read().unwrap().classifier.clone();
-        name.is_none_or(|name| self.find_model(&name).is_some())
+        name.is_none_or(|name| self.model_named(&name).is_some())
     }
 
     /// Says why `find_model` finds nothing, and which models there are.
@@ -215,12 +225,18 @@ pub struct Queue {
 pub struct Choice {
     pub model: Arc<Model>,
     pub level: String,
+    /// Whether the model takes the place of the wanted one, which is not available.
+    pub is_fallback: bool,
 }
 
 impl Choice {
-    /// The level for the session file.
-    pub fn saved_level(&self) -> &str {
-        self.model.config.effort.chosen(&self.level)
+    /// What the session has to record. A fallback is not recorded, so that the next start looks for the wanted model again.
+    pub fn entry(&self, session: &Session) -> Option<Entry> {
+        if self.is_fallback {
+            return None;
+        }
+        let (model, level) = (self.model.name(), self.model.config.effort.chosen(&self.level));
+        (session.last_model() != Some((&model, level))).then(|| Entry::Model { model, level: level.into() })
     }
 }
 
@@ -240,14 +256,18 @@ pub struct Agent {
     run: Mutex<Option<CancellationToken>>,
     /// The window reported by the server in an overflow error, when it is smaller than configured.
     window: AtomicU64,
+    /// Whether the server has refused the conversation because of its length, until it is compacted.
+    refused: AtomicBool,
     context_tokens: AtomicU64,
+    /// What the session has cost so far in dollars. Its subagents and side chats have the same one.
+    pub cost: Arc<Mutex<f64>>,
     /// Tokens the model has generated in this session, including an estimate for the current response.
     pub generated: AtomicU64,
     closed: AtomicBool,
     pub repeats: Mutex<Repeats>,
     pub claude: Arc<Worker>,
-    /// What the session has cost so far in dollars. Its subagents and side chats add to the same sum.
-    pub cost: Arc<Mutex<f64>>,
+    /// Why the session cannot be saved, as the user was last told.
+    save_error: Mutex<String>,
 }
 
 /// What an agent does. All others name the main agent.
@@ -294,12 +314,14 @@ impl Agent {
             wake: Notify::new(),
             run: Mutex::default(),
             window: AtomicU64::new(u64::MAX),
+            refused: AtomicBool::new(false),
             context_tokens: AtomicU64::new(0),
+            cost,
             generated: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             repeats: Mutex::default(),
             claude: Arc::default(),
-            cost,
+            save_error: Mutex::default(),
         };
         let agent = Arc::new(agent);
         agent.update_context();
@@ -325,14 +347,12 @@ impl Agent {
     pub fn change_dir(&self, cwd: &Path) {
         let old = self.cwd();
         self.enter(cwd);
-        let (needs_note, result) = {
-            let mut session = self.session();
-            // After going back, the next message comes with the folder.
-            (session.is_saved() && session.moved().is_none(), session.set_cwd(cwd))
-        };
-        if let Err(error) = result {
-            self.emit(Event::Warning(format!("The session is not being saved: {error:#}")));
-        }
+        let mut session = self.session();
+        // After going back, the next message comes with the folder.
+        let needs_note = session.is_saved() && session.moved().is_none();
+        let result = session.set_cwd(cwd);
+        self.check_saved(&session, result);
+        drop(session);
         if needs_note {
             self.note(Message::folder_changed(&old, cwd));
         }
@@ -369,13 +389,17 @@ impl Agent {
     }
 
     pub fn set_choice(&self, choice: Choice) {
-        let (model, level) = (choice.model.name(), choice.saved_level().to_string());
-        *self.choice.lock().unwrap() = Some(choice);
+        let entry = choice.entry(&self.session());
+        let new = choice.model.clone();
+        let old = self.choice.lock().unwrap().replace(choice);
         self.shared.asked.lock().unwrap().take();
-        self.window.store(u64::MAX, Ordering::Relaxed);
-        let is_new = self.session().last_model() != Some((&model, &level));
-        if is_new {
-            self.push(Entry::Model { model, level });
+        // Another level leaves the limit of the server as it is.
+        if old.is_none_or(|old| !Arc::ptr_eq(&old.model, &new)) {
+            self.window.store(u64::MAX, Ordering::Relaxed);
+            self.refused.store(false, Ordering::Relaxed);
+        }
+        if let Some(entry) = entry {
+            self.push(entry);
         }
         self.emit(Event::Changed);
     }
@@ -408,6 +432,18 @@ impl Agent {
         configured.min(self.window.load(Ordering::Relaxed))
     }
 
+    /// The next compaction then makes the conversation smaller than it was, also when the server has named no limit.
+    fn remember_refusal(&self, limit: Option<u64>) {
+        if let Some(limit) = limit {
+            self.window.store(limit, Ordering::Relaxed);
+        }
+        self.refused.store(true, Ordering::Relaxed);
+    }
+
+    fn was_refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
+    }
+
     /// Continues after another entry, which can be in any branch. Results of background work wait for the user's next message.
     pub fn go_to(&self, after: usize) {
         self.queue().hold = true;
@@ -417,33 +453,30 @@ impl Agent {
 
     /// What is no longer as it was at the point from which the user continued. Empty once something was said there.
     fn changes(&self) -> Vec<Message> {
-        let (folder, has_work, results, was_closed) = {
+        let (folder, has_work, may_have_ended, results) = {
             let session = self.session();
-            let Some((after, moved)) = session.moved() else { return Vec::new() };
+            let Some(after) = session.moved() else { return Vec::new() };
             let folder = session.entries()[..=after].iter().rev().find_map(|entry| match entry {
                 Entry::Session { cwd, .. } | Entry::Cwd { cwd } => Some(cwd.clone()),
                 _ => None,
             });
-            let later = &session.entries()[after + 1..moved];
+            let later = &session.entries()[after + 1..];
             let has_work = later.iter().any(Entry::is_work);
-            let was_closed = later.iter().any(|entry| matches!(entry, Entry::Closed))
-                && session.visible().iter().any(
-                    |(_, entry)| matches!(entry, Entry::Message { message: Message::Tool(result) } if tools::starts_tasks(&result.name)),
-                );
-            (folder.filter(|folder| *folder != session.cwd), has_work, session.missed_results(later), was_closed)
+            let may_have_ended = later.iter().any(|entry| entry.is_said() || matches!(entry, Entry::Closed))
+                && session.visible().iter().any(|(_, entry)| entry.is_work());
+            (folder.filter(|folder| *folder != session.cwd), has_work, may_have_ended, session.missed_results(later))
         };
 
         let mut notes = Vec::new();
         if has_work {
             let text = "The user continued from an earlier point. Files that were changed after it stay as they are, so read them again.";
             notes.push(text.to_string());
-            let tasks = self.task_labels();
-            if !tasks.is_empty() {
-                notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
-            }
         }
-        if was_closed {
-            notes.push("sai was closed since then, which ended the background tasks from before.".into());
+        let tasks = self.task_labels();
+        if !tasks.is_empty() && (has_work || may_have_ended) {
+            notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
+        } else if may_have_ended {
+            notes.push(NONE_RUNS.into());
         }
         let folder = folder.map(|folder| Message::folder_changed(&folder, &self.cwd()));
         let note = (!notes.is_empty()).then(|| Message::Note { text: notes.join("\n") });
@@ -478,16 +511,29 @@ impl Agent {
     fn store(&self, entry: Entry) -> usize {
         let index = {
             let mut session = self.session();
-            match session.push(entry.clone()) {
-                Ok(index) => index,
-                Err(error) => {
-                    self.emit(Event::Warning(format!("The session is not being saved: {error:#}")));
-                    session.entries().len() - 1
-                }
-            }
+            let result = session.push(entry.clone());
+            self.check_saved(&session, result);
+            session.entries().len() - 1
         };
         self.emit(Event::Entry(index, entry));
         index
+    }
+
+    /// Warns when an entry could not be saved, once for each reason.
+    fn check_saved(&self, session: &Session, result: anyhow::Result<()>) {
+        let mut reported = self.save_error.lock().unwrap();
+        match result {
+            Err(error) => {
+                let error = format!("{error:#}");
+                if *reported != error {
+                    self.emit(Event::Warning(format!("The session is not being saved: {error}")));
+                    *reported = error;
+                }
+            }
+            // Without a file, nothing was written.
+            Ok(()) if session.is_saved() => reported.clear(),
+            Ok(()) => {}
+        }
     }
 
     pub fn submit(&self, content: Vec<Part>) {
@@ -608,7 +654,7 @@ impl Agent {
                 let cancel = self.begin();
                 let result = match summary {
                     Summary::Compaction { focus } => match self.compact(Some(&focus), &cancel).await {
-                        Ok(false) => Err("There is nothing to compact yet.".into()),
+                        Ok(false) => Err("There is nothing to compact yet. The recent messages stay as they are.".into()),
                         result => result.map(drop),
                     },
                     Summary::Recap => self.recap(&cancel).await,
@@ -653,7 +699,7 @@ impl Agent {
         while shells.join_next().await.is_some() {}
         self.push_waiting();
         if !lost.is_empty() {
-            let mut text = format!("sai was closed and stopped these background tasks:\n- {}", lost.join("\n- "));
+            let mut text = format!("The session was closed. These background tasks ended with it:\n- {}", lost.join("\n- "));
             text.extend(jobs.iter().filter_map(|job| Some(format!("\n{}: {}", job.id, job.view().error?))));
             self.push(Entry::Message { message: Message::Note { text } });
         }
@@ -707,12 +753,17 @@ impl Agent {
 
     /// Adds what the model gets with the next message of the user.
     fn push_notes(&self) {
-        let notes = std::mem::take(&mut self.queue().notes);
-        self.push_all(notes);
+        let mut messages = std::mem::take(&mut self.queue().notes);
         let updates = self.background.take_user_updates();
         if !updates.is_empty() {
-            self.push(Entry::Message { message: Message::Updates { updates } });
+            messages.push(Message::Updates { updates });
         }
+        if messages.is_empty() {
+            return;
+        }
+        self.push_all(messages);
+        self.update_context();
+        self.emit(Event::Changed);
     }
 
     pub fn push_all(&self, messages: impl IntoIterator<Item = Message>) {
@@ -838,15 +889,14 @@ impl Agent {
                     }
                     return Outcome::Interrupted;
                 }
-                Err(Failure::Overflow { message, limit }) => {
-                    if let Some(limit) = limit {
-                        self.window.store(limit, Ordering::Relaxed);
-                    }
+                Err(Failure::Overflow { mut message, limit }) => {
+                    self.remember_refusal(limit);
                     if recovered {
-                        return self.fail(format!("{message}\nThe conversation does not fit even after compaction."));
+                        message.push_str("\nThe conversation does not fit even after compaction.");
                     }
                     recovered = true;
                     moment = Moment::AfterTools;
+                    // The window can be much smaller than what was refused, so this goes on until only a summary is left.
                     match self.make_room(Some(message), cancel).await {
                         Ok(()) => continue,
                         Err(outcome) => return outcome,
@@ -1080,7 +1130,7 @@ impl Agent {
                 _ => None,
             });
             let from = measured.as_ref().map_or(0, |(from, ..)| *from);
-            (measured, context[from..].iter().map(|(_, message)| message.estimate()).sum::<u64>())
+            (measured, estimate(&context[from..]))
         };
         match measured {
             Some((_, counted, new_tools)) => (counted, messages + tools::estimate(&self.shared.mcp.loaded(&new_tools))),
@@ -1125,6 +1175,10 @@ fn response_text((_, entry): (usize, &Entry)) -> Option<&str> {
     }
 }
 
+/// The tokens of messages with their entries, see `Session::context`.
+fn estimate(messages: &[(usize, Cow<Message>)]) -> u64 {
+    messages.iter().map(|(_, message)| message.estimate()).sum()
+}
 #[cfg(test)]
 impl Shared {
     /// Without a config and servers.
@@ -1149,7 +1203,7 @@ impl Shared {
 mod tests {
     use super::*;
     use crate::config::{ModelConfig, Provider};
-    use crate::process::background::CommandSpec;
+    use crate::process::background::{CommandSpec, WatchMode};
 
     #[test]
     fn limits_stay_until_there_are_new_ones() {
@@ -1230,6 +1284,62 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    /// A command that the user ran.
+    fn shell(output: &str) -> Message {
+        let (id, command) = ("a".into(), "b".into());
+        Message::Shell { id, command, cwd: "/".into(), output: output.into(), exit_code: Some(0), moved_to: None, duration_ms: 1 }
+    }
+
+    #[tokio::test]
+    async fn a_branch_with_background_work_hears_whether_its_tasks_still_run() {
+        let said = |message| Entry::Message { message };
+        let moved = said(shell("Moved to the background as process-1."));
+        let stopped = said(Message::Note { text: "The user stopped the background task process-1: b".into() });
+        let back = Entry::Branch { after: 1 };
+        let agent = |entries: &[&Entry]| {
+            let session = Session::of(entries.iter().map(|entry| (*entry).clone()));
+            Agent::new(Shared::in_memory(), session, System::default(), None, Role::Main)
+        };
+        let told = |entries: &[&Entry]| agent(entries).changes().iter().filter_map(Message::user_text).collect::<String>();
+
+        assert_eq!(told(&[&moved, &stopped, &back]), NONE_RUNS);
+        // The session was left before or after going back.
+        assert_eq!(told(&[&moved, &Entry::Closed, &back]), NONE_RUNS);
+        assert_eq!(told(&[&moved, &back, &Entry::Closed]), NONE_RUNS);
+        // This branch has done no work.
+        assert_eq!(told(&[&stopped, &stopped, &Entry::Closed, &back]), "");
+
+        let agent = agent(&[&moved, &stopped, &back]);
+        let spec = CommandSpec { command: "true".into(), cwd: "/".into(), label: None, instruction: None, timeout: None, by_user: true };
+        agent.background.watch(WatchMode::Interval, Duration::from_secs(600), spec);
+        let told = agent.changes().iter().filter_map(Message::user_text).collect::<String>();
+        assert!(told.starts_with("These background tasks still run:\n- watch-1"), "{told}");
+    }
+
+    #[test]
+    fn the_output_of_a_command_of_the_user_counts_at_once() {
+        let (agent, _, folder) = agent("counted", System::default());
+        let before = agent.context().0;
+        agent.note(shell(&"word ".repeat(1000)));
+        agent.push_notes();
+        assert!(agent.context().0 > before + 1000);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_limit_that_a_server_has_named_stays_until_another_model_is_chosen() {
+        let (agent, ..) = agent("limit", System::default());
+        let models = "{ id = \"m\", context_window = 9, effort = [\"low\", \"high\"] }, { id = \"n\", context_window = 9 }";
+        agent.shared.set_config(toml::from_str(&format!("[providers.p]\nbase_url = \"http://a\"\nmodels = [{models}]")).unwrap());
+        let window_with = |name: &str, level: &str| {
+            agent.set_choice(Choice { model: agent.shared.find_model(name).unwrap(), level: level.into(), is_fallback: false });
+            agent.context().1
+        };
+        assert_eq!(window_with("p/m", "low"), 9);
+        agent.window.store(5, Ordering::Relaxed);
+        assert_eq!((window_with("p/m", "high"), window_with("p/n", "high")), (5, 9));
+    }
+
     #[tokio::test]
     async fn only_what_the_user_sends_after_an_interruption_starts_the_next_run() {
         let (agent, events, folder) = agent("interrupted", System::default());
@@ -1237,7 +1347,7 @@ mod tests {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let provider = Provider { base_url: format!("http://{}/v1", server.local_addr().unwrap()), ..Provider::default() };
         let model = Arc::new(Model::new("p", &provider, ModelConfig::named("m")));
-        agent.set_choice(Choice { model, level: String::new() });
+        agent.set_choice(Choice { model, level: String::new(), is_fallback: false });
 
         let send = |text: &str| agent.submit(vec![Part::text(text)]);
         let sent = async || while !matches!(events.recv().await, (_, Event::Entry(_, Entry::Message { .. }))) {};

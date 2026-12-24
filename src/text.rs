@@ -246,9 +246,10 @@ pub fn clean(text: &str) -> String {
     out
 }
 
+/// Skips the rest of an escape sequence. Another escape character starts the next one.
 /// Returns whether the sequence erases what is before the cursor in its line, and what follows it.
-fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> (bool, bool) {
-    match chars.next() {
+pub fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> (bool, bool) {
+    match chars.next_if(|&c| c != '\u{1b}') {
         Some('[') => {
             let mode = chars.peek().copied();
             return match chars.find(|c| ('\u{40}'..='\u{7e}').contains(c)) {

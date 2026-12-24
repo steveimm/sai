@@ -34,6 +34,32 @@ fn effort_that_was_never_chosen_does_not_stick_to_a_session() {
 }
 
 #[test]
+fn a_session_returns_to_its_model_after_another_one_took_its_place() {
+    let sandbox = Sandbox::new("fallback", |_, _| text("Hello."));
+    let config = format!("model = \"m\"\n{}", std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap());
+    // The ID of the other model is the full name of the wanted one.
+    let [other, both] =
+        ["{ id = \"mock/m\" }", "{ id = \"mock/m\" }, { id = \"m\" }"].map(|models| config.replace("{ id = \"m\" }", models));
+
+    // First a new session, which wants the model of the config, then one that has a model.
+    for (args, wanted) in [(&["-p", "Hello"][..], "m"), (&["-c", "-p", "Hello"], "mock/m")] {
+        sandbox.write("home/config.toml", &other);
+        let warning = String::from_utf8(sandbox.sai(args).stderr).unwrap();
+        assert_eq!(warning, format!("sai: The model {wanted} is not available. Using mock/mock/m.\n"));
+        sandbox.write("home/config.toml", &both);
+        sandbox.answer(&["-c", "-p", "Hello"]);
+        // What is chosen in another session does not count for one that has a model.
+        sandbox.write("home/state.json", "{ \"model\": \"mock/mock/m\" }");
+    }
+
+    // One that the user names stays.
+    sandbox.answer(&["-c", "-m", "mock/mock/m", "-p", "Hello"]);
+    sandbox.answer(&["-c", "-p", "Hello"]);
+    let models: Vec<Value> = sandbox.requests().iter().map(|request| request["model"].clone()).collect();
+    assert_eq!(models, ["mock/m", "m", "mock/m", "m", "mock/m", "mock/m"]);
+}
+
+#[test]
 fn each_branch_repeats_its_own_requests_and_hears_once_what_has_changed() {
     let sandbox = Sandbox::new("branches", |_, request| match last(request) {
         "second" => calls(&[("bash", json!({ "command": "echo ran" }))]),
@@ -54,9 +80,10 @@ fn each_branch_repeats_its_own_requests_and_hears_once_what_has_changed() {
     assert_eq!(messages(other)[..3], messages(second)[..3]);
     assert!(last(other).starts_with("The user continued from an earlier point.") && last(other).ends_with("\n\nother"), "{}", last(other));
     assert!(messages(more).starts_with(messages(other)));
-    // The other branch did no work, so nothing is new here.
+    // The other branch did no work, so no file has changed. A command has run here, so tasks may have ended.
     assert!(messages(third).starts_with(messages(worked)));
-    assert_eq!((last(more), last(third)), ("more", "third"));
+    assert_eq!(last(more), "more");
+    assert!(last(third).starts_with("No background task runs any longer.") && last(third).ends_with("\n\nthird"), "{}", last(third));
 }
 
 #[test]
@@ -87,10 +114,60 @@ fn only_after_a_crash_the_model_hears_that_tasks_were_lost() {
     assert!(!is_told(sandbox.requests().last().unwrap()));
 }
 
+#[test]
+fn after_going_back_a_crash_and_a_missing_folder_hide_nothing_that_has_changed() {
+    let sandbox = Sandbox::new("back", |_, request| match last(request) {
+        "second" => calls(&[("bash", json!({ "command": "echo ran" }))]),
+        _ => text("Yes."),
+    });
+    sandbox.answer(&["-p", "first"]);
+    let place = std::fs::read_to_string(sandbox.session_file()).unwrap().lines().count() - 1;
+    sandbox.answer(&["-c", "-p", "second"]);
+
+    // As if the user had gone to another folder, which is gone now, and the computer went down after /tree.
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    let session = session.replace("{\"type\":\"closed\"}\n", "{\"type\":\"cwd\",\"cwd\":\"/no/folder\"}\n");
+    std::fs::write(sandbox.session_file(), session).unwrap();
+    sandbox.go_to(place);
+    sandbox.answer(&["-c", "-p", "other"]);
+
+    let expected =
+        "The user continued from an earlier point. Files that were changed after it stay as they are, so read them again.\n\nother";
+    assert_eq!(last(sandbox.requests().last().unwrap()), expected);
+}
+
+#[test]
+fn a_session_that_cannot_be_saved_is_reported_once_with_its_folder() {
+    let sandbox = Sandbox::new("unsaved", |_, request| match last(request) {
+        "Go" => calls(&[
+            ("bash", json!({ "command": "echo ran" })),
+            ("subagent", json!({ "action": "start", "title": "Look", "task": "Look" })),
+        ]),
+        _ => text("Done."),
+    });
+    sandbox.write("home/sessions", "");
+    let output = sandbox.sai(&["-p", "Go"]);
+    assert_eq!(output.stdout, b"Done.\n");
+    let error = String::from_utf8(output.stderr).unwrap();
+    let expected = format!("sai: The session is not being saved: Cannot create {}/", sandbox.path("home/sessions").display());
+    assert!(error.starts_with(&expected) && error.lines().count() == 1, "{error}");
+}
+
 /// Refuses requests that do not fit the window, as a real server does.
 fn within(window: usize, request: &Value, reply: Reply) -> Reply {
     let size = request["messages"].to_string().len() / 4 + request["max_tokens"].as_u64().unwrap_or(0) as usize;
     if size > window { Reply::Error(400, "The prompt is longer than the context length of this model") } else { reply }
+}
+
+fn starts_with_summary(request: &Value) -> bool {
+    messages(request)[1]["content"].as_str().unwrap().contains("Summary of the work.")
+}
+
+/// Whether the first request for a summary starts like the request before it.
+fn repeats_the_conversation(requests: &[Value]) -> bool {
+    let at = requests.iter().position(|request| request["tool_choice"] == "none").unwrap();
+    let (_, history) = messages(&requests[at]).split_last().unwrap();
+    messages(&requests[at - 1]).starts_with(history)
 }
 
 #[test]
@@ -114,7 +191,7 @@ fn a_full_context_is_compacted_and_the_request_sent_again() {
     let (compaction, retried) = (&requests[3], &requests[4]);
     let shared = messages(&requests[2]).len() - 1;
     assert_eq!(messages(compaction)[..shared], messages(&requests[2])[..shared]);
-    assert!(messages(retried)[1..].iter().any(|message| message["content"].as_str().unwrap().contains("Summary of the work.")));
+    assert!(starts_with_summary(retried));
     assert!(messages(retried).len() < messages(&requests[2]).len());
     assert!(last(retried).ends_with("Third"));
     // The refused request and the summary count too.
@@ -126,29 +203,110 @@ fn compaction_leaves_room_for_the_summary() {
     let sandbox = Sandbox::new("room", |number, request| {
         let reply = match number {
             _ if request["tool_choice"] == "none" => match request["max_tokens"].as_u64() {
-                Some(limit) if limit < 1000 => Reply::Stream(vec![json!({ "content": "Cut" })], "length"),
+                Some(limit) if limit < 2000 => Reply::Stream(vec![json!({ "content": "Cut" })], "length"),
                 _ => text("Summary of the work."),
             },
-            0..3 => calls(&[("bash", json!({ "command": format!("yes 'some words' | head -c 45000 # {number}") }))]),
+            // One step that is too large to stay, so the whole conversation is summarized.
+            0 => calls(&vec![("bash", json!({ "command": "yes 'some words' | head -c 45000" })); 4]),
             _ => text("Done."),
         };
         within(32_000, request, reply)
     });
     sandbox.configure("context_window = 32000, max_tokens = 8192");
     assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+    assert!(starts_with_summary(sandbox.requests().last().unwrap()));
+}
+
+#[test]
+fn a_history_that_fits_by_the_count_of_the_server_is_not_shortened() {
+    let sandbox = Sandbox::new("counted", |number, request| {
+        let message = match number {
+            _ if request["tool_choice"] == "none" => json!({ "content": "Summary of the work." }),
+            0..5 => {
+                let arguments = json!({ "command": format!("yes 'some words' | head -c 45000 # {number}") }).to_string();
+                json!({ "reasoning_content": "More.", "tool_calls": [{ "id": "a", "function": { "name": "bash", "arguments": arguments } }] })
+            }
+            _ => json!({ "content": "Done." }),
+        };
+        // Fewer tokens than sai estimates for the same text.
+        let usage = json!({ "prompt_tokens": request.to_string().len() / 6, "completion_tokens": 10 });
+        Reply::Raw("application/json", json!({ "choices": [{ "message": message, "finish_reason": "stop" }], "usage": usage }).to_string())
+    });
+    sandbox.configure("context_window = 32000");
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+
+    assert!(repeats_the_conversation(&sandbox.requests()));
 }
 
 #[test]
 fn a_history_that_does_not_fit_is_shortened_for_the_summary() {
     let sandbox = Sandbox::new("shorten", |_, request| {
         let compacting = request["tool_choice"] == "none";
-        within(20_000, request, text(if compacting { "Summary of the log." } else { "Here." }))
+        within(20_000, request, text(if compacting { "Summary of the work." } else { "Here." }))
     });
     // The server has less room than the config says.
     sandbox.configure("context_window = 32000");
     assert_eq!(sandbox.answer(&["-p", &"error at line; ".repeat(8000)]), "Here.");
     assert_eq!(sandbox.answer(&["-c", "-p", "Hello?"]), "Here.");
-    assert!(messages(sandbox.requests().last().unwrap())[1]["content"].as_str().unwrap().contains("Summary of the log."));
+    assert!(starts_with_summary(sandbox.requests().last().unwrap()));
+}
+
+#[test]
+fn a_short_conversation_that_the_server_refuses_is_compacted_too() {
+    // Neither the model list nor the error says how small the window is.
+    let sandbox = Sandbox::new("refused", |_, request| {
+        let compacting = request["tool_choice"] == "none";
+        within(12_000, request, text(if compacting { "Summary of the work." } else { "Here." }))
+    });
+    let prompt = "error at line; ".repeat(800);
+    sandbox.answer(&["-p", &prompt]);
+    for _ in 0..4 {
+        assert_eq!(sandbox.answer(&["-c", "-p", &prompt]), "Here.");
+    }
+    let requests = sandbox.requests();
+    assert!(starts_with_summary(requests.last().unwrap()));
+    assert!(repeats_the_conversation(&requests));
+}
+
+#[test]
+fn a_step_that_goes_far_over_an_unknown_window_does_not_end_the_run() {
+    const WINDOW: usize = 13_500;
+    // A summary that has too little room, and a last file that does not fit even after compaction, by itself or with long instructions.
+    for (instructions, files) in [(0, &[24, 20, 24][..]), (0, &[14, 14, 14, 46]), (28, &[12, 20])] {
+        let sandbox = Sandbox::new(&format!("far-{}", files.len()), move |number, request| {
+            let size = request["messages"].to_string().len() / 4;
+            let reply = match files.get(number) {
+                _ if request["tool_choice"] == "none" && size + 1000 > WINDOW => Reply::Stream(vec![json!({ "content": "Cut" })], "length"),
+                _ if request["tool_choice"] == "none" => text(&format!("Summary of the work.{}", " More.".repeat(600))),
+                Some(file) => calls(&[("read", json!({ "path": format!("{file}.txt") }))]),
+                None => text("Done."),
+            };
+            within(WINDOW, request, reply)
+        });
+        let lines = |size: usize| "nine words that fill one line of the file\n".repeat(size * 1000 / 42);
+        sandbox.write("work/AGENTS.md", &lines(instructions));
+        for file in files {
+            sandbox.write(&format!("work/{file}.txt"), &lines(*file));
+        }
+        assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+
+        let requests = sandbox.requests();
+        assert!(starts_with_summary(requests.last().unwrap()));
+        let has_results = |request: &Value| messages(request).iter().any(|message| message["role"] == "tool");
+        assert!(requests.iter().filter(|request| request["tool_choice"] == "none").all(has_results));
+    }
+}
+
+#[test]
+fn a_session_goes_on_when_it_is_many_times_longer_than_an_unknown_window() {
+    let sandbox = Sandbox::new("many", |number, request| match number {
+        0..60 => calls(&[("bash", json!({ "command": format!("yes 'some words' | head -c 1500 # {number}") }))]),
+        60 => text("Done."),
+        _ => within(4_500, request, text(if request["tool_choice"] == "none" { "Summary of the work." } else { "Here." })),
+    });
+    sandbox.answer(&["-p", "Go"]);
+    assert_eq!(sandbox.answer(&["-c", "-p", "Hello?"]), "Here.");
+    assert!(starts_with_summary(sandbox.requests().last().unwrap()));
 }
 
 #[test]

@@ -75,9 +75,7 @@ impl Agent {
         };
         match call.parsed() {
             Ok(mut arguments) => {
-                for (name, value) in &mut arguments {
-                    tools::fit(value, &tool["function"]["parameters"]["properties"][name.as_str()]);
-                }
+                tools::fit_fields(&mut arguments, &tool["function"]["parameters"]);
                 Plan::Run(arguments, None)
             }
             Err(error) => refuse(format!("The arguments are not valid JSON: {error}. Received: {}", clip(&call.arguments, 500))),

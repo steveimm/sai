@@ -11,6 +11,7 @@ while read -r line; do
   case "$line" in
     *initialize\"*) result='{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"demo","version":"1"}}' ;;
     *tools/list*) result='{"tools":[{"name":"echo","description":"Echo.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},{"name":"shout","description":"Say it loudly.\nAnnoys people."},{"name":"odd","inputSchema":{"properties":{"bad name!":{}}}}],"nextCursor":""}' ;;
+    *broken*) printf '{"id":%s,"error":{"message":"'$(printf '%030000d' 0)'"}}\n' "$id"; continue ;;
     *long*) result='{"content":[{"type":"text","text":"start'$(printf '%030000d' 0)'end"}]}' ;;
     *tools/call*) result='{"content":[{"type":"text","text":"heard: over here"}]}' ;;
   esac
@@ -21,7 +22,11 @@ done
 #[test]
 fn mcp_tools_are_offered_and_called() {
     let sandbox = Sandbox::new("mcp", |number, _| match number {
-        0 => calls(&[("mcp__demo__echo", json!({ "text": "over here" })), ("mcp__demo__echo", json!({ "text": "long" }))]),
+        0 => calls(&[
+            ("mcp__demo__echo", json!({ "text": "over here" })),
+            ("mcp__demo__echo", json!({ "text": "long" })),
+            ("mcp__demo__echo", json!({ "text": "broken" })),
+        ]),
         _ => text("Echoed."),
     });
     // The server of the project is used and not the one of the user with the same name.
@@ -45,9 +50,11 @@ fn mcp_tools_are_offered_and_called() {
     assert_eq!(messages(&requests[1])[3]["content"], "heard: over here");
 
     // A long result is cut, and the rest can be read from a file.
-    let (cut, path) = last(&requests[1]).split_once("[Full result: ").unwrap();
+    let (cut, path) = messages(&requests[1])[4]["content"].as_str().unwrap().split_once("[Full result: ").unwrap();
     assert!(cut.len() < 21_000 && cut.starts_with("start0") && cut.trim_end().ends_with("0end"));
     assert_eq!(std::fs::read_to_string(path.trim_end_matches(']')).unwrap().len(), 30_008);
+    // An error too.
+    assert!(last(&requests[1]).len() < 21_000 && last(&requests[1]).contains("[Full result: "));
 }
 
 #[test]
@@ -116,12 +123,30 @@ fn mcp_tools_on_demand_are_declared_once_they_were_searched() {
 }
 
 #[test]
+fn compaction_waits_for_the_servers_of_its_tools() {
+    let sandbox = Sandbox::new("mcp-compact", |_, _| text("Hello."));
+    let server =
+        json!({ "command": "sh", "args": ["-c", "sleep 0.5; exec sh server.sh"], "exposure": "direct", "cwd": sandbox.path("work") });
+    sandbox.write("home/mcp.json", &json!({ "mcpServers": { "demo": server } }).to_string());
+    sandbox.write("work/server.sh", MCP_SERVER);
+    sandbox.configure("context_window = 32000");
+    sandbox.answer(&["-p", &"some words ".repeat(5000)]);
+    // The conversation is compacted before the message is sent.
+    sandbox.answer(&["-c", "-p", &"some words ".repeat(3000)]);
+
+    let requests = sandbox.requests();
+    assert_eq!((requests.len(), &requests[1]["tool_choice"]), (3, &json!("none")));
+    assert!(requests[1]["tools"] == requests[0]["tools"]);
+}
+
+#[test]
 fn a_failed_mcp_server_is_named_with_its_last_words() {
     let sandbox = Sandbox::new("mcp-failed", |_, _| text("Hello."));
     sandbox.write(
         "home/mcp.json",
         r#"{ "mcpServers": {
             "demo": { "command": "sh", "args": ["-c", "sleep 0.3; echo No token. >&2; exit 3"] },
+            "late": { "command": "sh", "args": ["-c", "read x; echo '{\"id\":1,\"result\":{}}'; echo No license. >&2; sleep 60 & exit 3"] },
             "web": { "url": "localhost:1/mcp?key=secret" }
         } }"#,
     );
@@ -137,5 +162,7 @@ fn a_failed_mcp_server_is_named_with_its_last_words() {
     assert_eq!((output.status.code(), output.stdout.as_slice()), (Some(0), b"Hello.\n".as_slice()));
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.starts_with("sai: The MCP server demo in ~/mcp.json is not available. It ended at start.\nNo token.\nLog: "), "{error}");
+    // One that ends after the handshake, and leaves a child that has its output.
+    assert!(error.contains("The MCP server late in ~/mcp.json is not available. It ended at start.\nNo license.\nLog: "), "{error}");
     assert!(error.contains("The MCP server web in ~/mcp.json is not available. Its url must start with http:// or https://.\n"), "{error}");
 }
