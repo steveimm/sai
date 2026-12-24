@@ -38,6 +38,9 @@ use crate::text::{first_names, format_duration, millis, new_id, tokens};
 use crate::tools::web::Web;
 use crate::tools::{self, ShellEnd};
 
+/// What a branch hears about its background tasks when none runs. A crash leaves processes that sai does not know.
+const NONE_RUNS: &str = "No background task runs any longer. If sai has crashed, processes of earlier ones may still run.";
+
 /// What all agents of a running sai share.
 pub struct Shared {
     pub config: RwLock<Arc<Config>>,
@@ -263,6 +266,8 @@ pub struct Agent {
     closed: AtomicBool,
     pub repeats: Mutex<Repeats>,
     pub claude: Arc<Worker>,
+    /// Why the session cannot be saved, as the user was last told.
+    save_error: Mutex<String>,
 }
 
 /// What an agent does. All others name the main agent.
@@ -316,6 +321,7 @@ impl Agent {
             closed: AtomicBool::new(false),
             repeats: Mutex::default(),
             claude: Arc::default(),
+            save_error: Mutex::default(),
         };
         let agent = Arc::new(agent);
         agent.update_context();
@@ -341,14 +347,12 @@ impl Agent {
     pub fn change_dir(&self, cwd: &Path) {
         let old = self.cwd();
         self.enter(cwd);
-        let (needs_note, result) = {
-            let mut session = self.session();
-            // After going back, the next message comes with the folder.
-            (session.is_saved() && session.moved().is_none(), session.set_cwd(cwd))
-        };
-        if let Err(error) = result {
-            self.emit(Event::Warning(format!("The session is not being saved: {error:#}")));
-        }
+        let mut session = self.session();
+        // After going back, the next message comes with the folder.
+        let needs_note = session.is_saved() && session.moved().is_none();
+        let result = session.set_cwd(cwd);
+        self.check_saved(&session, result);
+        drop(session);
         if needs_note {
             self.note(Message::folder_changed(&old, cwd));
         }
@@ -386,10 +390,14 @@ impl Agent {
 
     pub fn set_choice(&self, choice: Choice) {
         let entry = choice.entry(&self.session());
-        *self.choice.lock().unwrap() = Some(choice);
+        let new = choice.model.clone();
+        let old = self.choice.lock().unwrap().replace(choice);
         self.shared.asked.lock().unwrap().take();
-        self.window.store(u64::MAX, Ordering::Relaxed);
-        self.refused.store(false, Ordering::Relaxed);
+        // Another level leaves the limit of the server as it is.
+        if old.is_none_or(|old| !Arc::ptr_eq(&old.model, &new)) {
+            self.window.store(u64::MAX, Ordering::Relaxed);
+            self.refused.store(false, Ordering::Relaxed);
+        }
         if let Some(entry) = entry {
             self.push(entry);
         }
@@ -445,33 +453,30 @@ impl Agent {
 
     /// What is no longer as it was at the point from which the user continued. Empty once something was said there.
     fn changes(&self) -> Vec<Message> {
-        let (folder, has_work, results, was_closed) = {
+        let (folder, has_work, may_have_ended, results) = {
             let session = self.session();
-            let Some((after, moved)) = session.moved() else { return Vec::new() };
+            let Some(after) = session.moved() else { return Vec::new() };
             let folder = session.entries()[..=after].iter().rev().find_map(|entry| match entry {
                 Entry::Session { cwd, .. } | Entry::Cwd { cwd } => Some(cwd.clone()),
                 _ => None,
             });
-            let later = &session.entries()[after + 1..moved];
+            let later = &session.entries()[after + 1..];
             let has_work = later.iter().any(Entry::is_work);
-            let was_closed = later.iter().any(|entry| matches!(entry, Entry::Closed))
-                && session.visible().iter().any(
-                    |(_, entry)| matches!(entry, Entry::Message { message: Message::Tool(result) } if tools::starts_tasks(&result.name)),
-                );
-            (folder.filter(|folder| *folder != session.cwd), has_work, session.missed_results(later), was_closed)
+            let may_have_ended = later.iter().any(|entry| entry.is_said() || matches!(entry, Entry::Closed))
+                && session.visible().iter().any(|(_, entry)| entry.is_work());
+            (folder.filter(|folder| *folder != session.cwd), has_work, may_have_ended, session.missed_results(later))
         };
 
         let mut notes = Vec::new();
         if has_work {
             let text = "The user continued from an earlier point. Files that were changed after it stay as they are, so read them again.";
             notes.push(text.to_string());
-            let tasks = self.task_labels();
-            if !tasks.is_empty() {
-                notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
-            }
         }
-        if was_closed {
-            notes.push("sai was closed since then, which ended the background tasks from before.".into());
+        let tasks = self.task_labels();
+        if !tasks.is_empty() && (has_work || may_have_ended) {
+            notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
+        } else if may_have_ended {
+            notes.push(NONE_RUNS.into());
         }
         let folder = folder.map(|folder| Message::folder_changed(&folder, &self.cwd()));
         let note = (!notes.is_empty()).then(|| Message::Note { text: notes.join("\n") });
@@ -506,16 +511,29 @@ impl Agent {
     fn store(&self, entry: Entry) -> usize {
         let index = {
             let mut session = self.session();
-            match session.push(entry.clone()) {
-                Ok(index) => index,
-                Err(error) => {
-                    self.emit(Event::Warning(format!("The session is not being saved: {error:#}")));
-                    session.entries().len() - 1
-                }
-            }
+            let result = session.push(entry.clone());
+            self.check_saved(&session, result);
+            session.entries().len() - 1
         };
         self.emit(Event::Entry(index, entry));
         index
+    }
+
+    /// Warns when an entry could not be saved, once for each reason.
+    fn check_saved(&self, session: &Session, result: anyhow::Result<()>) {
+        let mut reported = self.save_error.lock().unwrap();
+        match result {
+            Err(error) => {
+                let error = format!("{error:#}");
+                if *reported != error {
+                    self.emit(Event::Warning(format!("The session is not being saved: {error}")));
+                    *reported = error;
+                }
+            }
+            // Without a file, nothing was written.
+            Ok(()) if session.is_saved() => reported.clear(),
+            Ok(()) => {}
+        }
     }
 
     pub fn submit(&self, content: Vec<Part>) {
@@ -681,7 +699,7 @@ impl Agent {
         while shells.join_next().await.is_some() {}
         self.push_waiting();
         if !lost.is_empty() {
-            let mut text = format!("sai was closed and stopped these background tasks:\n- {}", lost.join("\n- "));
+            let mut text = format!("The session was closed. These background tasks ended with it:\n- {}", lost.join("\n- "));
             text.extend(jobs.iter().filter_map(|job| Some(format!("\n{}: {}", job.id, job.view().error?))));
             self.push(Entry::Message { message: Message::Note { text } });
         }
@@ -735,12 +753,17 @@ impl Agent {
 
     /// Adds what the model gets with the next message of the user.
     fn push_notes(&self) {
-        let notes = std::mem::take(&mut self.queue().notes);
-        self.push_all(notes);
+        let mut messages = std::mem::take(&mut self.queue().notes);
         let updates = self.background.take_user_updates();
         if !updates.is_empty() {
-            self.push(Entry::Message { message: Message::Updates { updates } });
+            messages.push(Message::Updates { updates });
         }
+        if messages.is_empty() {
+            return;
+        }
+        self.push_all(messages);
+        self.update_context();
+        self.emit(Event::Changed);
     }
 
     pub fn push_all(&self, messages: impl IntoIterator<Item = Message>) {
@@ -1180,7 +1203,7 @@ impl Shared {
 mod tests {
     use super::*;
     use crate::config::{ModelConfig, Provider};
-    use crate::process::background::CommandSpec;
+    use crate::process::background::{CommandSpec, WatchMode};
 
     #[test]
     fn limits_stay_until_there_are_new_ones() {
@@ -1259,6 +1282,62 @@ mod tests {
         agent.push(Entry::Compaction { summary: "Hello.".into(), first_kept, tokens_before: 9 });
         assert_eq!([tell(), tell()], [true, false]);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A command that the user ran.
+    fn shell(output: &str) -> Message {
+        let (id, command) = ("a".into(), "b".into());
+        Message::Shell { id, command, cwd: "/".into(), output: output.into(), exit_code: Some(0), moved_to: None, duration_ms: 1 }
+    }
+
+    #[tokio::test]
+    async fn a_branch_with_background_work_hears_whether_its_tasks_still_run() {
+        let said = |message| Entry::Message { message };
+        let moved = said(shell("Moved to the background as process-1."));
+        let stopped = said(Message::Note { text: "The user stopped the background task process-1: b".into() });
+        let back = Entry::Branch { after: 1 };
+        let agent = |entries: &[&Entry]| {
+            let session = Session::of(entries.iter().map(|entry| (*entry).clone()));
+            Agent::new(Shared::in_memory(), session, System::default(), None, Role::Main)
+        };
+        let told = |entries: &[&Entry]| agent(entries).changes().iter().filter_map(Message::user_text).collect::<String>();
+
+        assert_eq!(told(&[&moved, &stopped, &back]), NONE_RUNS);
+        // The session was left before or after going back.
+        assert_eq!(told(&[&moved, &Entry::Closed, &back]), NONE_RUNS);
+        assert_eq!(told(&[&moved, &back, &Entry::Closed]), NONE_RUNS);
+        // This branch has done no work.
+        assert_eq!(told(&[&stopped, &stopped, &Entry::Closed, &back]), "");
+
+        let agent = agent(&[&moved, &stopped, &back]);
+        let spec = CommandSpec { command: "true".into(), cwd: "/".into(), label: None, instruction: None, timeout: None, by_user: true };
+        agent.background.watch(WatchMode::Interval, Duration::from_secs(600), spec);
+        let told = agent.changes().iter().filter_map(Message::user_text).collect::<String>();
+        assert!(told.starts_with("These background tasks still run:\n- watch-1"), "{told}");
+    }
+
+    #[test]
+    fn the_output_of_a_command_of_the_user_counts_at_once() {
+        let (agent, _, folder) = agent("counted", System::default());
+        let before = agent.context().0;
+        agent.note(shell(&"word ".repeat(1000)));
+        agent.push_notes();
+        assert!(agent.context().0 > before + 1000);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_limit_that_a_server_has_named_stays_until_another_model_is_chosen() {
+        let (agent, ..) = agent("limit", System::default());
+        let models = "{ id = \"m\", context_window = 9, effort = [\"low\", \"high\"] }, { id = \"n\", context_window = 9 }";
+        agent.shared.set_config(toml::from_str(&format!("[providers.p]\nbase_url = \"http://a\"\nmodels = [{models}]")).unwrap());
+        let window_with = |name: &str, level: &str| {
+            agent.set_choice(Choice { model: agent.shared.find_model(name).unwrap(), level: level.into(), is_fallback: false });
+            agent.context().1
+        };
+        assert_eq!(window_with("p/m", "low"), 9);
+        agent.window.store(5, Ordering::Relaxed);
+        assert_eq!((window_with("p/m", "high"), window_with("p/n", "high")), (5, 9));
     }
 
     #[tokio::test]

@@ -125,11 +125,6 @@ pub fn can_overlap(agent: &Agent, name: &str) -> bool {
     matches!(name, "read" | "grep" | "find" | "bash" | "web_search" | "web_fetch") || agent.shared.mcp.is_read_only(name)
 }
 
-/// Whether the calls of a tool can leave something that runs in the background.
-pub fn starts_tasks(name: &str) -> bool {
-    matches!(name, "subagent" | "bg_process" | "bg_watch")
-}
-
 /// Whether manual and auto mode check a call. Each call of a subagent is checked on its own.
 pub fn needs_approval(name: &str, arguments: &Map<String, Value>) -> bool {
     let text = |name: &str| arguments.get(name).and_then(Value::as_str).unwrap_or_default();
