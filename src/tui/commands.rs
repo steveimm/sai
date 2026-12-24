@@ -375,6 +375,7 @@ impl App {
 
     fn set_mode(&mut self, mode: Mode) {
         self.save(|state| state.permissions = mode);
+        self.settle();
     }
 
     fn open_classifier(&mut self) {
@@ -976,6 +977,7 @@ impl App {
             Kind::Models => self.set_model(&item.id)?,
             Kind::Classifier => {
                 self.save(|state| state.classifier = Some(item.id.clone()).filter(|id| id != SESSION_MODEL));
+                self.settle();
                 self.open_permissions();
             }
             Kind::Effort => self.set_level(&item.id)?,

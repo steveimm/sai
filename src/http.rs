@@ -18,7 +18,8 @@ static NO_CERTIFICATES: AtomicBool = AtomicBool::new(false);
 /// Builds a client with what all of them have in common, and with what `add` adds.
 pub fn build(add: impl Fn(ClientBuilder) -> ClientBuilder) -> Client {
     let agent = concat!("sai/", env!("CARGO_PKG_VERSION"));
-    let builder = || add(Client::builder().user_agent(agent).connect_timeout(Duration::from_secs(10)));
+    // An address can have a key, so a redirect does not tell the new server the old one.
+    let builder = || add(Client::builder().user_agent(agent).connect_timeout(Duration::from_secs(10)).referer(false));
     builder().build().unwrap_or_else(|_| {
         // This fails without CA certificates, which http servers do not need.
         NO_CERTIFICATES.store(true, Ordering::Relaxed);

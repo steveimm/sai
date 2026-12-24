@@ -866,7 +866,7 @@ impl Agent {
         if let Some(choice) = self.choice() {
             return Ok(choice);
         }
-        let failed = cancel.run_until_cancelled(start::discover_models(&self.shared)).await.ok_or("Interrupted.")?;
+        let failed = cancel.run_until_cancelled(start::discover_models(&self.shared, || ())).await.ok_or("Interrupted.")?;
         // The user may have chosen one in the meantime.
         if let Some(choice) = self.choice() {
             return Ok(choice);
