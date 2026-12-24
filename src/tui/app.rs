@@ -48,8 +48,8 @@ use crate::{Open, Options, start};
 
 const FRAME: Duration = Duration::from_millis(16);
 const ANIMATION: Duration = Duration::from_millis(100);
-/// How long the icon of what runs is shown, and then left out.
-const BLINK: Duration = Duration::from_millis(500);
+/// For how many steps of the animation the icon of what runs is shown, and then left out.
+const BLINK: usize = 5;
 const NOTICE: Duration = Duration::from_secs(4);
 /// The wait for the rest of a key. crossterm gives out nothing without a wait, not even what it has already read.
 const REST_OF_KEY: Duration = Duration::from_millis(1);
@@ -199,7 +199,8 @@ pub struct App {
     pub focus: Focus,
     pub shells: Vec<Shell>,
 
-    started: Instant,
+    /// The step of the animation. Only `tick` changes it, so a frame between two ticks shows no step too early.
+    step: usize,
     notice: Option<(String, Instant)>,
     /// A key that does something when it is pressed again.
     pressed: Option<(Twice, Instant)>,
@@ -380,7 +381,7 @@ impl App {
             questions: VecDeque::new(),
             focus: Focus::Input,
             shells: Vec::new(),
-            started: Instant::now(),
+            step: 0,
             notice: None,
             pressed: None,
             terminal_focused: None,
@@ -689,6 +690,7 @@ impl App {
     }
 
     fn tick(&mut self) {
+        self.step += 1;
         self.composer.tick();
         self.panel.tick();
         self.notice.take_if(|(_, shown)| shown.elapsed() > NOTICE);
@@ -1557,7 +1559,7 @@ impl App {
         self.main().set_movable(movable);
         let titles = self.agent.subagents.list().iter().map(|child| (child.id().into(), child.title.clone())).collect();
         self.main().set_titles(titles);
-        let is_icon_off = self.started.elapsed().as_millis() / BLINK.as_millis() % 2 == 1;
+        let is_icon_off = self.step / BLINK % 2 == 1;
         let shows_thoughts = self.shared.state.read().unwrap().thoughts;
         for view in self.views.values_mut() {
             view.transcript.set_blink(is_icon_off);
@@ -1632,8 +1634,7 @@ impl App {
             }
         }
         let label = truncate(&label, width.saturating_sub(taken(&facts)));
-        let step = (self.started.elapsed().as_millis() / ANIMATION.as_millis()) as usize % SPINNER.len();
-        let mut first = vec![Span::styled(SPINNER[step], accent()), Span::raw(" ")];
+        let mut first = vec![Span::styled(SPINNER[self.step % SPINNER.len()], accent()), Span::raw(" ")];
         first.extend(label.spans);
         facts.insert(0, first);
         Line::from(facts.join(&Span::styled(" · ", dim())))
@@ -1900,6 +1901,18 @@ mod tests {
         for keys in ["\x1b", "\x1b[", "\x1b[Z", "\x1bab"] {
             assert_eq!(join_alt_arrow(typed(keys)), typed(keys));
         }
+    }
+
+    #[tokio::test]
+    async fn a_frame_between_two_ticks_shows_the_same_step() {
+        let session = Session::child(&std::env::temp_dir(), &std::env::temp_dir().join("sai-test-step"), "Test");
+        let mut app = App::new(Shared::in_memory(), session, unbounded_channel().0);
+        let line = |app: &App| app.progress_line("Working".into(), None, None, 40).to_string();
+        let before = line(&app);
+        std::thread::sleep(ANIMATION);
+        assert_eq!(line(&app), before);
+        app.tick();
+        assert_ne!(line(&app), before);
     }
 
     #[test]
