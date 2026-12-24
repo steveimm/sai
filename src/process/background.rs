@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::create_private_dir;
 use crate::process::exec::{self, Outcome};
-use crate::text::{clean, head_str, plural, tail_str};
+use crate::text::{clean, clip, plural, tail_str};
 
 const MAX_LOG_BYTES: usize = 50 * 1024 * 1024;
 /// Large enough for the bash tool's own output limit.
@@ -50,11 +50,12 @@ pub enum WatchMode {
 }
 
 impl WatchMode {
+    /// How it is shown, such as "on change every 5s".
     pub fn name(self) -> &'static str {
         match self {
-            WatchMode::UntilSuccess => "until_success",
-            WatchMode::OnChange => "on_change",
-            WatchMode::Interval => "interval",
+            WatchMode::UntilSuccess => "until success",
+            WatchMode::OnChange => "on change",
+            WatchMode::Interval => "reminder",
         }
     }
 }
@@ -91,7 +92,8 @@ pub struct Update {
     pub active: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    pub cwd: PathBuf,
+    /// This and `log_path` are text, because JSON takes no path that is not UTF-8.
+    pub cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,7 +106,7 @@ pub struct Update {
     /// Whether `output` is only the end of what was printed.
     pub output_truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub log_path: Option<PathBuf>,
+    pub log_path: Option<String>,
     #[serde(skip)]
     pub by_user: bool,
 }
@@ -147,6 +149,10 @@ impl Log {
         (self.file.is_some() || self.written > 0).then(|| self.path.clone())
     }
 
+    fn path_text(&self) -> Option<String> {
+        self.path().map(|path| path.display().to_string())
+    }
+
     /// The last line often ends without a line break.
     fn count_lines(&self) -> usize {
         self.line_breaks + usize::from(self.tail.last().is_some_and(|&byte| byte != b'\n'))
@@ -175,12 +181,6 @@ fn add_survivors(error: &mut Option<String>) {
     let other = error.take().map(|text| text + " ").unwrap_or_default();
     *error = Some(other + SURVIVORS);
 }
-
-fn clip(command: &str) -> String {
-    let short = head_str(command, LISTED_COMMAND);
-    if short.len() < command.len() { format!("{short}…") } else { command.into() }
-}
-
 struct JobState {
     status: Status,
     background: bool,
@@ -244,7 +244,7 @@ impl Job {
 
     /// What the user sees in lists.
     pub fn label(&self) -> String {
-        clip(self.spec.label.as_deref().unwrap_or(&self.spec.command))
+        clip(self.spec.label.as_deref().unwrap_or(&self.spec.command), LISTED_COMMAND)
     }
 
     /// Bytes the command has printed so far.
@@ -263,10 +263,10 @@ impl Job {
     pub fn info(&self) -> Value {
         let state = self.state();
         json!({
-            "id": self.id, "status": state.status, "command": clip(&self.spec.command), "cwd": self.spec.cwd, "label": self.spec.label,
-            "exit_code": state.exit_code, "error": state.error,
+            "id": self.id, "status": state.status, "command": clip(&self.spec.command, LISTED_COMMAND),
+            "cwd": self.spec.cwd.display().to_string(), "label": self.spec.label, "exit_code": state.exit_code, "error": state.error,
             "started_at": self.started.to_rfc3339(), "finished_at": state.finished.map(|time| time.to_rfc3339()),
-            "log_path": state.log.path(), "log_truncated": state.log.truncated(),
+            "log_path": state.log.path_text(), "log_truncated": state.log.truncated(),
         })
     }
 }
@@ -318,7 +318,7 @@ impl Watcher {
     /// What the user sees in lists.
     pub fn label(&self) -> String {
         let text = self.spec.label.as_deref().or(self.command()).or(self.spec.instruction.as_deref());
-        clip(text.unwrap_or_default())
+        clip(text.unwrap_or_default(), LISTED_COMMAND)
     }
 
     /// Interval reminders run no command.
@@ -340,10 +340,11 @@ impl Watcher {
     pub fn info(&self) -> Value {
         let state = self.state();
         json!({
-            "id": self.id, "mode": self.mode, "interval_seconds": self.interval.as_secs(), "command": self.command().map(clip), "cwd": self.spec.cwd,
-            "label": self.spec.label, "instruction": self.spec.instruction,
+            "id": self.id, "mode": self.mode, "interval_seconds": self.interval.as_secs(),
+            "command": self.command().map(|command| clip(command, LISTED_COMMAND)),
+            "cwd": self.spec.cwd.display().to_string(), "label": self.spec.label, "instruction": self.spec.instruction,
             "last_check": state.last_check.map(|time| time.to_rfc3339()), "last_exit_code": state.exit_code, "last_error": state.error,
-            "output": tail_str(&state.output, NOTICE_BYTES), "log_path": state.log.path(),
+            "output": tail_str(&state.output, NOTICE_BYTES), "log_path": state.log.path_text(),
         })
     }
 }
@@ -475,15 +476,15 @@ impl Background {
                 event: state.status.name().into(),
                 mode: None,
                 active: None,
-                command: Some(clip(&job.spec.command)),
-                cwd: job.spec.cwd.clone(),
+                command: Some(clip(&job.spec.command, LISTED_COMMAND)),
+                cwd: job.spec.cwd.display().to_string(),
                 label: job.spec.label.clone(),
                 instruction: job.spec.instruction.clone(),
                 exit_code: state.exit_code,
                 error: state.error.clone(),
                 output,
                 output_truncated,
-                log_path: state.log.path(),
+                log_path: state.log.path_text(),
                 by_user: job.spec.by_user,
             })
         };
@@ -701,15 +702,15 @@ impl Background {
             event: event.into(),
             mode: Some(watcher.mode),
             active: Some(true),
-            command: watcher.command().map(clip),
-            cwd: watcher.spec.cwd.clone(),
+            command: watcher.command().map(|command| clip(command, LISTED_COMMAND)),
+            cwd: watcher.spec.cwd.display().to_string(),
             label: watcher.spec.label.clone(),
             instruction: watcher.spec.instruction.clone(),
             exit_code: state.exit_code,
             error: state.error.clone(),
             output: tail_str(&state.output, NOTICE_BYTES).to_string(),
             output_truncated: state.output.len() > NOTICE_BYTES,
-            log_path: state.log.path(),
+            log_path: state.log.path_text(),
             by_user: false,
         }
     }
@@ -780,6 +781,9 @@ impl Background {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
     use super::*;
     use crate::text::new_id;
 
@@ -806,5 +810,21 @@ mod tests {
 
         assert_eq!((job.view().output.as_str(), job.view().log_path), ("a\n", None));
         assert!(!serde_json::to_string(&background.take_user_updates()).unwrap().contains("log"));
+    }
+
+    #[tokio::test]
+    async fn the_folders_of_a_task_can_have_any_name() {
+        let folder = std::env::temp_dir().join(OsString::from_vec([b"sai-\xe9-", new_id().as_bytes()].concat()));
+        let background = Background::new(folder.clone());
+        let spec =
+            CommandSpec { command: "true".into(), cwd: folder.clone(), label: None, instruction: None, timeout: None, by_user: false };
+        let job = background.start(spec.clone(), true).unwrap();
+        job.done.cancelled().await;
+
+        for value in [job.info(), json!(background.take_updates()), background.watch(WatchMode::OnChange, Duration::from_secs(60), spec)] {
+            assert!(value.to_string().contains("sai-\u{fffd}-"), "{value}");
+        }
+        // macOS does not create such a folder.
+        let _ = fs::remove_dir_all(folder);
     }
 }

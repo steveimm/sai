@@ -28,15 +28,15 @@ use crate::llm::message::{Part, text_of};
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, format_tokens, new_id, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
-use crate::tui::clipboard::{self, Pasted};
+use crate::tui::clipboard::{self, Copied, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
-use crate::tui::dialog::{Answer, Item, Pager, Question, Reply, item_line};
-use crate::tui::draft::{Image, Prompt};
+use crate::tui::dialog::{Answer, Item, LEAST_ROWS, Pager, Question, Reply, item_line};
+use crate::tui::draft::{Image, Prompt, paste_line};
 use crate::tui::editor;
 use crate::tui::highlight;
 use crate::tui::history;
-use crate::tui::panel::Panel;
+use crate::tui::panel::{MIN_PANEL_ROWS, Panel};
 use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
@@ -144,6 +144,8 @@ enum Twice {
 pub struct App {
     pub shared: Arc<Shared>,
     pub agent: Arc<Agent>,
+    /// The model named on the command line, for a session from the list that sai has started with.
+    asked: Option<String>,
     driver: JoinHandle<()>,
     /// Drivers of sessions that were left and are still ending their tasks.
     pub closing: Vec<JoinHandle<()>>,
@@ -184,6 +186,8 @@ pub struct App {
     drag_on_panel: bool,
     /// Where the input box was in the last frame.
     input_area: Rect,
+    /// Where the list above an input was in the last frame. Empty when there was none.
+    pub popup_area: Rect,
     pub requests: Vec<Request>,
     pub exit: Option<u8>,
 }
@@ -206,6 +210,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     }
     app.composer.set(Prompt { text: options.prompt, images: Vec::new() });
     if options.open == Open::Choose {
+        app.asked = options.model;
         app.open_sessions(false);
     } else {
         app.submit();
@@ -249,8 +254,10 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         tokio::select! {
             event = input.next() => match event {
                 Some(Ok(Input::Mouse(mouse))) if mouse.kind == MouseEventKind::Moved => {
+                    // No button is down. tmux does not report that it was released in another pane.
+                    let was_held = app.release();
                     // Most of the screen looks the same under the pointer, so nothing is drawn.
-                    if !app.panel.point((mouse.column, mouse.row)) {
+                    if !app.panel.point((mouse.column, mouse.row)) && !was_held {
                         continue;
                     }
                 }
@@ -312,6 +319,7 @@ impl App {
     fn new(shared: Arc<Shared>, session: Session, done: UnboundedSender<Done>) -> Self {
         let Started { agent, settled, driver, .. } = start_agent(&shared, session, false);
         let mut app = Self {
+            asked: None,
             driver,
             closing: Vec::new(),
             settled,
@@ -337,6 +345,7 @@ impl App {
             dragging: None,
             drag_on_panel: false,
             input_area: Rect::default(),
+            popup_area: Rect::default(),
             requests: Vec::new(),
             exit: None,
             shared,
@@ -487,6 +496,10 @@ impl App {
         self.agent.close();
         self.settled.cancel();
         self.shells.drain(..).for_each(|shell| shell.cancel.cancel());
+        if self.asked.is_some() {
+            // The session behind the list has already used it up.
+            *self.shared.asked.lock().unwrap() = self.asked.take();
+        }
         let Started { agent, settled, driver, warning } = start_agent(&self.shared, session, self.is_listed);
         self.agent = agent;
         self.settled = settled;
@@ -581,13 +594,15 @@ impl App {
 
     fn copy(&mut self, text: &str) {
         match clipboard::copy(text) {
-            Ok(sequence) => {
+            Ok(copied) => {
                 let count = plural(text.chars().count(), "character", "characters");
-                self.notify(match sequence {
-                    Some(_) => format!("Asked the terminal to copy {count}. Some ignore this."),
-                    None => format!("Copied {count}."),
-                });
-                self.requests.extend(sequence.map(Request::Write));
+                match copied {
+                    Copied::ByTool => self.notify(format!("Copied {count}.")),
+                    Copied::ByTerminal(sequence) => {
+                        self.notify(format!("Asked the terminal to copy {count}. Some terminals ignore this."));
+                        self.requests.extend(sequence.map(Request::Write));
+                    }
+                }
             }
             Err(error) => self.notify(error),
         }
@@ -639,6 +654,9 @@ impl App {
                 for problem in self.shared.mcp.problems() {
                     self.warn(problem);
                 }
+            }
+            Done::Pasted(Ok(Pasted::Image(_))) if matches!(self.dialog, Some(Dialog::Setup(_))) => {
+                self.notify("Only text can be pasted here.");
             }
             Done::Pasted(Ok(Pasted::Image(image))) => self.typing().attach(image),
             Done::Pasted(Ok(Pasted::Text(text))) => self.paste(&text),
@@ -761,7 +779,7 @@ impl App {
 
     fn paste(&mut self, text: &str) {
         match &mut self.dialog {
-            Some(Dialog::List { list, .. }) => list.type_filter(&single_line(text)),
+            Some(Dialog::List { list, .. }) => list.type_filter(&paste_line(text)),
             Some(Dialog::Setup(setup)) => setup.paste(text),
             Some(_) => {}
             None => {
@@ -919,10 +937,10 @@ impl App {
     /// Closes or stops the nearest thing. Returns false when there was nothing.
     fn escape(&mut self) -> bool {
         let is_main = self.is_main();
-        if self.composer.close_popup() {
+        if self.composer.close_popup() || self.composer.leave_shell() {
             return true;
         }
-        let deselected = self.current().clear_selection();
+        let deselected = self.clear_selections();
         if (is_main && self.interrupt()) || deselected {
             return true;
         }
@@ -1081,6 +1099,8 @@ impl App {
     // Sending.
 
     fn submit(&mut self) {
+        // A session that is opened after the first list was closed keeps its own model.
+        self.asked = None;
         let draft = self.composer.take();
         self.remember(&draft.text);
         // A space in front of `/` or `!` makes a message of it.
@@ -1187,9 +1207,26 @@ impl App {
         self.pager().is_some_and(|pager| match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => pager.press(mouse.column, mouse.row),
             MouseEventKind::Drag(MouseButton::Left) => pager.drag(mouse.row),
-            MouseEventKind::Up(MouseButton::Left) => pager.release(),
             _ => false,
         })
+    }
+
+    /// Removes the selection in the conversation or the panel. Returns whether there was one.
+    fn clear_selections(&mut self) -> bool {
+        let on_panel = self.panel_transcript().is_some_and(Transcript::clear_selection);
+        self.current().clear_selection() || on_panel
+    }
+
+    /// Ends what the mouse button holds. Returns whether there was something.
+    fn release(&mut self) -> bool {
+        if self.pager().is_some_and(Pager::release) || self.release_panel() {
+            return true;
+        }
+        let was_dragging = self.dragging.take().is_some();
+        if was_dragging && let Some(text) = self.pane(None).release() {
+            self.copy(&text);
+        }
+        was_dragging
     }
 
     fn mouse(&mut self, mouse: MouseEvent) {
@@ -1199,14 +1236,12 @@ impl App {
             _ if self.is_on_pager(mouse) => {}
             MouseEventKind::ScrollUp => self.wheel(at, -1),
             MouseEventKind::ScrollDown => self.wheel(at, 1),
+            // The list above an input covers what is behind it.
+            MouseEventKind::Down(MouseButton::Left) if self.popup_area.contains(at.into()) => {}
             MouseEventKind::Down(MouseButton::Left) if self.press_panel(at) => {}
             MouseEventKind::Drag(MouseButton::Left) if self.drag_panel(at.0) => {}
-            MouseEventKind::Up(MouseButton::Left) if self.release_panel() => {}
             MouseEventKind::Down(MouseButton::Left) => {
-                self.current().clear_selection();
-                if let Some(transcript) = self.panel_transcript() {
-                    transcript.clear_selection();
-                }
+                self.clear_selections();
                 self.drag_on_panel = self.panel.contains(at);
                 if self.input_area.contains(at.into()) {
                     self.focus = Focus::Input;
@@ -1223,11 +1258,7 @@ impl App {
                 self.dragging = Some(at);
                 self.pane(None).drag(at.0, at.1);
             }
-            MouseEventKind::Up(MouseButton::Left) if self.dragging.take().is_some() => {
-                if let Some(text) = self.pane(None).release() {
-                    self.copy(&text);
-                }
-            }
+            MouseEventKind::Up(MouseButton::Left) => drop(self.release()),
             _ => {}
         }
     }
@@ -1259,8 +1290,12 @@ impl App {
         let agents = take(listed.len().min(AGENT_ROWS));
         self.draw_agents(frame, inset(agents), &listed);
 
+        let queue = self.queue_lines();
+        let status = self.status_line(text.width.into());
+        let status_rows = if status.is_some() { 3 } else { 1 };
+
         let most = height.saturating_sub(4);
-        self.input_area = Rect::default();
+        (self.input_area, self.popup_area) = Default::default();
         let input = match (self.question(), has_dialog) {
             (Some(question), _) => {
                 let wanted = question.height(width, most);
@@ -1269,12 +1304,17 @@ impl App {
                 area
             }
             (None, true) => {
-                let area = take(self.dialog_height(width).min(most).into());
+                let area = take(self.dialog_height(width).min(most.max(LEAST_ROWS)).into());
                 self.draw_dialog(frame, area);
                 area
             }
             (None, false) => {
                 let area = take(self.composer.height(width, (height / 2).max(3)).into());
+                // Otherwise the user would type into a side chat that is not on screen.
+                if self.focus == Focus::Side && usize::from(area.y) < MIN_PANEL_ROWS + queue.len() + status_rows {
+                    self.focus = Focus::Input;
+                    self.notify("The window is too low for the side chat.");
+                }
                 let placeholder = if self.agent.is_running() { "Add to the queue" } else { "Ask anything" };
                 self.composer.draw(frame, area, self.focus == Focus::Input, placeholder);
                 self.input_area = area;
@@ -1282,13 +1322,11 @@ impl App {
             }
         };
 
-        let queue = self.queue_lines();
         let queue_area = take(queue.len());
         for (y, line) in (queue_area.y..queue_area.bottom()).zip(queue) {
             frame.buffer_mut().set_line(text.x, y, &truncate(&line, text.width.into()), text.width);
         }
-        let status = self.status_line(text.width.into());
-        let status_area = take(if status.is_some() { 3 } else { 1 });
+        let status_area = take(status_rows);
         if let Some(line) = status
             && status_area.height == 3
         {
@@ -1298,7 +1336,7 @@ impl App {
         self.draw_transcripts(frame, rest);
         self.draw_notice(frame, input);
         if !has_dialog && self.focus == Focus::Input {
-            self.composer.draw_popup(frame, Rect { y: 0, height: input.y, ..input });
+            self.popup_area = self.composer.draw_popup(frame, Rect { y: 0, height: input.y, ..input });
         }
     }
 
@@ -1332,7 +1370,8 @@ impl App {
             _ => (!is_main).then_some("back to the main session"),
         };
         let has_keys = !is_asked && self.dialog.is_none() && self.focus != Focus::Side;
-        let escape = escape.filter(|_| has_keys).map(|action| hint("esc", action).to_vec());
+        let is_shell = self.composer.is_shell();
+        let escape = escape.filter(|_| has_keys).map(|action| hint("esc", if is_shell { "leave shell mode" } else { action }).to_vec());
 
         let label = match view.activity() {
             _ if is_asked => "Waiting for approval".into(),
@@ -1470,7 +1509,7 @@ impl App {
             let style = if used * 100 >= window * 85 { warning() } else { dim() };
             parts.push(vec![Span::styled(format!("{}/{}", format_tokens(used), format_tokens(window)), style)]);
         }
-        let cost = *self.shared.cost.lock().unwrap();
+        let cost = *self.agent.cost.lock().unwrap();
         if cost > 0.0 {
             parts.push(vec![Span::styled(format_cost(cost), dim())]);
         }

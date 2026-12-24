@@ -10,6 +10,7 @@ It reads `AGENTS.md`, or `CLAUDE.md` where there is none:
 1. `~/.sai/AGENTS.md`, your instructions for every project.
 2. The files of every folder from the root of the disk to the working directory. Later files take precedence.
 
+A shared folder with the sticky bit, such as `/tmp`, is skipped.
 Files in folders below the working directory are not loaded, but the model reads them before it changes files there.
 After a change, run `/reload`.
 
@@ -34,7 +35,7 @@ Read the diff of the working tree and list bugs first, then style.
 | Field | Meaning |
 | --- | --- |
 | `description` | Required. Says what the skill does and when to use it, because the model decides by this text. |
-| `name` | Name, without spaces. Left out, it is the name of the folder. |
+| `name` | Name, without spaces. Left out, it is the name of the folder, with `-` for spaces. |
 | `disable-model-invocation` | `true` hides the skill from the model. Only you can use it, so it works as a saved prompt. |
 
 Other fields are ignored.
@@ -49,6 +50,7 @@ sai looks for skills in this order, and the first one with a name is used:
 3. The folders of `skills` in `config.toml`, such as `skills = ["~/.claude/skills", ".claude/skills"]`.
 
 Skills can be in subfolders of these, up to three folders deep.
+A shared folder with the sticky bit, such as `/tmp`, is skipped.
 
 ## The skill coding
 

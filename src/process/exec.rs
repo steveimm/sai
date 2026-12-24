@@ -52,7 +52,13 @@ impl Group {
     /// Without sai's terminal, a program such as sudo cannot write over the screen or wait for keys.
     pub fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
         let new_session = || if unsafe { libc::setsid() } == -1 { Err(io::Error::last_os_error()) } else { Ok(()) };
-        let child = unsafe { command.pre_exec(new_session) }.spawn()?;
+        let child = unsafe { command.pre_exec(new_session) }.spawn().map_err(|error| match command.as_std().get_current_dir() {
+            // The error would look as if the program did not exist.
+            Some(folder) if error.kind() == io::ErrorKind::NotFound && !folder.is_dir() => {
+                io::Error::new(error.kind(), format!("The folder {} does not exist.", folder.display()))
+            }
+            _ => error,
+        })?;
         let group = Self { id: child.id().map(|id| id as i32) };
         Ok((child, group))
     }

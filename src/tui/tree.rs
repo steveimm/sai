@@ -1,6 +1,6 @@
 use crate::llm::message::Message;
 use crate::session::{Entry, Session};
-use crate::text::{count_tokens, head_str, plural};
+use crate::text::{clip, count_tokens, plural};
 use crate::tui::commands::{ASSISTANT, message_label};
 use crate::tui::dialog::Item;
 
@@ -130,7 +130,7 @@ fn silent_ends(session: &Session, parents: &[usize], items: &[Option<Item>]) -> 
 /// The row of an entry. Nothing for work, notes and other things that the user does not go to.
 fn item(index: usize, entry: &Entry) -> Option<Item> {
     let (label, detail) = match entry {
-        Entry::Message { message: Message::Shell { command, .. } } => (format!("You: !{}", head_str(command, 300)), String::new()),
+        Entry::Message { message: Message::Shell { command, .. } } => (format!("You: !{}", clip(command, 300)), String::new()),
         Entry::Compaction { tokens_before, .. } => {
             ("Compacted the conversation".into(), format!("{} before", count_tokens(*tokens_before)))
         }

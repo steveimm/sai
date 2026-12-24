@@ -22,6 +22,7 @@ sai continues with the new model.
 | Input price, output price, cached input price, cache write price | In dollars per million tokens, 0 by default. With them, sai shows what a session costs. |
 
 The level `off` is sent as `none`, unless the template kwargs have `$thinking`.
+Then a key with `$effort` is left out for `off`.
 To change or remove a model, edit the file.
 
 ## Add a server to config.toml

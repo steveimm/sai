@@ -10,9 +10,9 @@ use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::prompt::as_typed;
-use crate::config::{create_private_dir, sai_dir};
+use crate::config::{create_private_dir, replace_file, sai_dir};
 use crate::llm::message::{Message, Usage, text_of};
-use crate::text::{head_str, new_id, single_line};
+use crate::text::{clip, new_id, single_line};
 
 const VERSION: u32 = 1;
 const FILE: &str = "session.jsonl";
@@ -65,6 +65,9 @@ pub enum Entry {
         model: String,
         #[serde(flatten)]
         usage: Usage,
+        /// Whether this is only the cost of an earlier request, which Claude Code named when no other one followed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        late: bool,
     },
     /// The conversation continues after another entry, which can be in any branch. Entry 0 is the start.
     Branch {
@@ -287,7 +290,8 @@ impl Session {
     }
 
     fn create_file(&self) -> Result<File> {
-        create_private_dir(&self.folder())?;
+        let folder = self.folder();
+        create_private_dir(&folder).with_context(|| format!("Cannot create {}", folder.display()))?;
         let file = File::options()
             .append(true)
             .create_new(true)
@@ -302,11 +306,9 @@ impl Session {
         if self.title().is_some() {
             return Ok(());
         }
-        let title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| single_line(head_str(prompt, 300)));
+        let title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| clip(&single_line(prompt), 300));
         let meta = Meta { id: self.id.clone(), cwd: self.cwd.clone(), title, name: self.name().map(String::from) };
-        let temporary = self.folder().join(format!("{META}.tmp"));
-        fs::write(&temporary, serde_json::to_vec(&meta)?)?;
-        Ok(fs::rename(&temporary, self.folder().join(META))?)
+        Ok(replace_file(&self.folder().join(META), serde_json::to_vec(&meta)?)?)
     }
 
     /// The title of a subagent.
@@ -484,9 +486,10 @@ pub fn children(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// What the requests of a session, its subagents and its side chats have used, each with the name of the model.
-pub fn usages(session: &Session) -> Vec<(String, Usage)> {
+/// The last value says whether it is only a late cost.
+pub fn usages(session: &Session) -> Vec<(String, Usage, bool)> {
     let own = session.entries.iter().filter_map(|entry| match entry {
-        Entry::Usage { model, usage } => Some((model.clone(), *usage)),
+        Entry::Usage { model, usage, late } => Some((model.clone(), *usage, *late)),
         _ => None,
     });
     let of_children = children(&session.folder()).into_iter().flat_map(|path| {
@@ -494,7 +497,7 @@ pub fn usages(session: &Session) -> Vec<(String, Usage)> {
         // Reading only these lines is much faster, and the tag is always in front.
         let lines = data.split(|byte| *byte == b'\n').filter(|line| line.starts_with(br#"{"type":"usage""#));
         let usage = |line: &[u8]| match serde_json::from_slice(line) {
-            Ok(Entry::Usage { model, usage }) => Some((model, usage)),
+            Ok(Entry::Usage { model, usage, late }) => Some((model, usage, late)),
             _ => None,
         };
         lines.filter_map(usage).collect::<Vec<_>>()
