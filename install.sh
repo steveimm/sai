@@ -59,7 +59,7 @@ main() {
 	# Some shells skip the line above when a signal ends them.
 	trap 'exit 130' HUP INT TERM
 	archive="sai-$target.tar.gz"
-	echo "Downloading sai $version."
+	echo "Downloading sai $version"
 	fetch "$archive"
 	fetch "$archive.sha256"
 	(cd "$folder" && verify "$archive.sha256") || fail "The checksum of $archive does not match."
@@ -75,7 +75,7 @@ main() {
 		fail "sai $version does not run on this system. Build it instead: $SOURCE"
 	fi
 	mv -f "$bin/.sai-new" "$bin/sai"
-	echo "Installed sai $version in $bin."
+	echo "Installed sai $version in $bin"
 	echo "Changes: https://github.com/$REPO/blob/main/CHANGELOG.md"
 	# An update gets the folder without links, so PATH can have it under another name.
 	if [ -n "${SAI_CURRENT:-}" ]; then return; fi
