@@ -73,9 +73,8 @@ pub enum Delta<'a> {
         delay: Duration,
         error: &'a str,
     },
-    /// The server refused the length of the request, and it is sent again with less room for the answer.
-    /// Has the window that the server has named.
-    LessRoom(Option<u64>),
+    /// The server has named a window that is smaller than that of the request, which is sent again with less room for the answer.
+    Window(u64),
     /// Comes once for each request that was sent, with zeros when the server reported nothing.
     Usage(Usage),
     /// Something that the user has to know, but that does not end the request.
@@ -167,10 +166,11 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
                 continue;
             }
             // Many servers count the room for the answer too.
-            Err(Attempt::Final(Failure::Overflow { limit, .. }))
-                if !has_begun && post.as_mut().is_some_and(|post| request.leave_less_room(post, limit)) =>
+            Err(Attempt::Final(Failure::Overflow { limit: Some(window), .. }))
+                if !has_begun && window < request.window && post.as_mut().is_some_and(|post| request.leave_less_room(post, window)) =>
             {
-                on(Delta::LessRoom(limit));
+                request.window = window;
+                on(Delta::Window(window));
                 continue;
             }
             Err(Attempt::Final(failure)) => return Err(failure),
@@ -212,19 +212,17 @@ impl Request<'_> {
         is_changed
     }
 
-    /// Lowers `max_tokens` to what the named window leaves free, and at least by half, because the size of the prompt is an estimate.
-    /// False when that cannot help, or when the user has set the field in `extra_body`.
-    fn leave_less_room(&self, post: &mut reqwest::Request, window: Option<u64>) -> bool {
+    /// Lowers `max_tokens` to what a window leaves free. False when the prompt takes so much of it that it has to get shorter instead,
+    /// or when the user has set the field in `extra_body`.
+    fn leave_less_room(&self, post: &mut reqwest::Request, window: u64) -> bool {
         let config = &self.model.config;
-        let is_ours = config.max_tokens.is_some() && !config.extra_body.contains_key("max_tokens");
-        if !is_ours || window.is_some_and(|window| window <= self.prompt_tokens) {
+        if config.max_tokens.is_none() || config.extra_body.contains_key("max_tokens") || self.prompt_tokens > window / 4 * 3 {
             return false;
         }
-        let free = window.map_or(u64::MAX, |window| room_for_answer(window, self.prompt_tokens));
+        let room = room_for_answer(window, self.prompt_tokens);
         change_body(post, |body| {
-            let Some(room) = body.get("max_tokens").and_then(Value::as_u64).filter(|room| *room > MIN_OUTPUT) else { return false };
-            body.insert("max_tokens".into(), json!((room / 2).min(free).max(MIN_OUTPUT)));
-            true
+            let is_less = body.get("max_tokens").and_then(Value::as_u64).is_some_and(|before| room < before);
+            is_less && body.insert("max_tokens".into(), json!(room)).is_some()
         })
     }
 
@@ -265,7 +263,8 @@ impl Request<'_> {
     }
 }
 
-fn room_for_answer(window: u64, prompt: u64) -> u64 {
+/// The most that `max_tokens` can be. The margin is there because the size of the prompt is an estimate.
+pub fn room_for_answer(window: u64, prompt: u64) -> u64 {
     let free = window.saturating_sub(prompt);
     let margin = MIN_MARGIN.max(prompt * 15 / 100).min(free / 2);
     (free - margin).max(MIN_OUTPUT)

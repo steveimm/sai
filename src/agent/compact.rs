@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Event, estimate};
-use crate::config::Model;
 use crate::llm::message::{Message, Stop, first_unseen, push_user, to_wire};
 use crate::llm::{Delta, Failure, Request};
 use crate::session::Entry;
@@ -24,27 +23,24 @@ const SHORT_TEXTS: [usize; 3] = [16_000, 4_000, 1_000];
 
 impl Agent {
     /// Whether there are messages that are old enough for a summary.
-    pub fn can_compact(&self, model: &Model) -> bool {
-        self.cut(&self.session().context(), model, false).is_some()
+    pub fn can_compact(&self) -> bool {
+        self.cut(&self.session().context(), false).is_some()
     }
 
     /// How many messages at the start a summary would replace. None when there are only earlier summaries.
-    fn cut(&self, context: &[(usize, Cow<Message>)], model: &Model, was_refused: bool) -> Option<usize> {
+    fn cut(&self, context: &[(usize, Cow<Message>)], was_refused: bool) -> Option<usize> {
         let (used, window) = self.context();
         // What was refused is larger than the real window, which the server may not have named.
         let most = if was_refused { window.min(used.max(estimate(context))) } else { window };
         let mut cuts = vec![cut_point(context, self.shared.config().compaction.keep(most), most / 2)];
         if was_refused {
-            // When nothing older is left, only the last step stays.
-            cuts.push(cut_point(context, 0, most / 2));
-        }
-        let images = new_images(context);
-        if model.config.images && estimate(&context[images..]) <= most / 2 {
-            cuts.iter_mut().for_each(|cut| *cut = images.min(*cut));
-        }
-        if was_refused {
-            // The session must not get stuck, so in the end everything goes.
-            cuts.push(context.len());
+            // It has to get shorter. When nothing older is left, only the last step stays, and in the end nothing.
+            cuts.extend([cut_point(context, 0, most / 2), context.len()]);
+            // What the model has not seen yet goes after all the rest, unless it is too long by itself.
+            let new = unseen_step(context);
+            if used.saturating_sub(estimate(&context[..new])) < window {
+                cuts = cuts.iter().map(|cut| new.min(*cut)).chain(cuts.clone()).collect();
+            }
         }
         let has_messages = |cut: &usize| context[..*cut].iter().any(|(_, message)| !matches!(message.as_ref(), Message::Summary { .. }));
         cuts.into_iter().find(has_messages)
@@ -58,7 +54,7 @@ impl Agent {
         let (mut history, old_tokens, kept_tokens, first_kept) = {
             let session = self.session();
             let context = session.context();
-            let Some(cut) = self.cut(&context, &choice.model, self.was_refused()) else { return Ok(false) };
+            let Some(cut) = self.cut(&context, self.was_refused()) else { return Ok(false) };
             let (old, kept) = context.split_at(cut);
             let history = to_wire(&system, old.iter().map(|(_, message)| message.as_ref()), &choice.model);
             (history, estimate(old), estimate(kept), kept.first().map(|(entry, _)| *entry))
@@ -103,7 +99,7 @@ impl Agent {
             match self.summarize(request, cancel).await {
                 // A history that is still larger than its room cannot get any shorter.
                 Err(Failure::Overflow { limit, .. }) if size <= room => {
-                    self.remember_refusal(limit);
+                    self.remember_refusal();
                     // The server may have counted too little before.
                     size = size.max(estimated);
                     // Only the history can get shorter.
@@ -131,7 +127,7 @@ impl Agent {
             Delta::Text(text) | Delta::Reasoning(text) => {
                 self.generated.fetch_add(tokens(text.len()), Ordering::Relaxed);
             }
-            Delta::LessRoom(_) => has_less_room = true,
+            Delta::Window(_) => has_less_room = true,
             Delta::Retry { attempt, delay, error } => self.emit(Event::Retry { attempt, delay, error: error.into() }),
             // The next request of the conversation says it too.
             Delta::Notice(_) | Delta::Tool { .. } | Delta::Usage(_) | Delta::Limits(_) => {}
@@ -178,14 +174,11 @@ fn cut_point(context: &[(usize, Cow<Message>)], keep: u64, most: u64) -> usize {
     cut
 }
 
-/// Where the messages start that the model has not seen yet, when there are images among them. A summary would lose these.
-fn new_images(context: &[(usize, Cow<Message>)]) -> usize {
+/// Where the messages start that the model has not seen yet. Results of calls stay with the answer that made them.
+fn unseen_step(context: &[(usize, Cow<Message>)]) -> usize {
     let new = first_unseen(context);
-    if !context[new..].iter().any(|(_, message)| message.has_image()) {
-        return context.len();
-    }
-    // Results of calls stay with the answer that made them.
-    if context[new].1.starts_step() { new } else { new.saturating_sub(1) }
+    let has_calls = context.get(new).is_some_and(|(_, message)| !message.starts_step());
+    new.saturating_sub(usize::from(has_calls))
 }
 
 /// Cuts long texts, then leaves out the oldest steps, until the messages after the system prompt fit. Returns their size.
@@ -243,51 +236,40 @@ mod tests {
     use super::*;
     use crate::agent::Choice;
     use crate::agent::prompt::System;
-    use crate::config::{ModelConfig, Provider};
+    use crate::config::{Model, ModelConfig, Provider};
     use crate::llm::message::{Assistant, Part, ToolCall, ToolResult, ToolStatus};
 
     #[tokio::test]
-    async fn images_that_the_model_has_not_seen_stay_as_long_as_there_is_room() {
+    async fn what_the_model_has_not_seen_yet_is_replaced_last() {
         let (agent, _) = Agent::in_folder("cut", System::default());
-        let config = |images| ModelConfig { images, context_window: Some(10_000), ..ModelConfig::named("m") };
-        let [sees, reads] = [true, false].map(|images| Arc::new(Model::new("p", &Provider::default(), config(images))));
-        agent.set_choice(Choice { model: sees.clone(), level: "off".into(), is_fallback: false });
-        agent.context_tokens.store(6_000, Ordering::Relaxed);
+        let config = ModelConfig { context_window: Some(10_000), ..ModelConfig::named("m") };
+        let model = Arc::new(Model::new("p", &Provider::default(), config));
+        agent.set_choice(Choice { model, level: "off".into(), is_fallback: false });
 
-        let user = |part: Part| Message::User { content: vec![part] };
-        let image = || Part::Image { mime: "image/png".into(), data: "QQ==".into() };
-        let answer = |text: &str, calls: &[&str]| {
-            let call = |id: &&str| ToolCall {
-                id: id.to_string(),
-                name: "read".into(),
-                arguments: "{}".into(),
-                extra_content: None,
-                refusal: None,
-            };
-            Message::Assistant(Assistant { text: text.into(), tool_calls: calls.iter().map(call).collect(), ..Assistant::default() })
+        let long = |tokens: usize| vec![Part::text("word".repeat(tokens))];
+        let user = |tokens| Message::User { content: long(tokens) };
+        let answer = Message::Assistant(Assistant { text: "Hello.".into(), ..Assistant::default() });
+        let step = |tokens| {
+            let call = ToolCall { id: "a".into(), name: "read".into(), arguments: "{}".into(), extra_content: None, refusal: None };
+            let result = ToolResult::new("a", "read", ToolStatus::Completed, long(tokens));
+            [Message::Assistant(Assistant { tool_calls: vec![call], ..Assistant::default() }), Message::Tool(result)]
         };
-        let result = |id: &str, part| Message::Tool(ToolResult::new(id, "read", ToolStatus::Completed, vec![part]));
-        let long = |tokens: usize| Part::text("word".repeat(tokens));
-        let cut = |messages: &[Message], model: &Model, was_refused| {
+        // Before and after the server has refused a conversation with this many tokens.
+        let cuts = |used: u64, messages: &[&[Message]]| {
+            agent.context_tokens.store(used, Ordering::Relaxed);
+            let messages = messages.concat();
             let context: Vec<_> = messages.iter().map(|message| (0, Cow::Borrowed(message))).collect();
-            agent.cut(&context, model, was_refused)
+            [false, true].map(|was_refused| agent.cut(&context, was_refused))
         };
 
-        let start = [user(long(50)), answer("Hello.", &[])];
-        let seen = [&start[..], &[user(image()), answer("Red.", &[]), user(long(1_000))]].concat();
-        assert_eq!(cut(&seen, &sees, true), Some(3));
-
-        // A step with an image stays, and nothing is left to replace after that.
-        let step = |tokens| [answer("", &["1", "2"]), result("1", image()), result("2", long(tokens))];
-        let small = [&start[..], &step(1_000)].concat();
-        assert_eq!([cut(&small, &sees, false), cut(&small, &sees, true)], [None, Some(2)]);
-        // A large one goes too, also before it was refused.
-        let large = [&start[..], &step(8_000)].concat();
-        assert_eq!([cut(&large, &sees, false), cut(&large, &sees, true)], [Some(5), Some(5)]);
-        assert_eq!(cut(&large, &reads, true), Some(5));
-
-        // When there is nothing else, the session must not get stuck.
-        let last = [Message::Summary { text: "Earlier.".into() }, user(image())];
-        assert_eq!([cut(&last, &sees, false), cut(&last, &sees, true)], [None, Some(2)]);
+        let start = [user(50), answer.clone()];
+        assert_eq!(cuts(6_000, &[&start, &step(1_000)]), [None, Some(2)]);
+        assert_eq!(cuts(9_000, &[&start, &step(6_000)]), [Some(4), Some(2)]);
+        assert_eq!(cuts(9_000, &[&start, &[user(6_000)]]), [Some(3), Some(2)]);
+        // It is too long by itself.
+        assert_eq!(cuts(14_000, &[&start, &step(8_000)]), [Some(4), Some(4)]);
+        // Nothing else is left, and the session must not get stuck.
+        assert_eq!(cuts(9_000, &[&[Message::Summary { text: "Earlier.".into() }, user(1_000)]]), [None, Some(2)]);
+        assert_eq!(cuts(9_000, &[&start]), [None, Some(1)]);
     }
 }

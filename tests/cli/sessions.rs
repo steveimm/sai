@@ -328,20 +328,35 @@ fn only_images_that_the_model_has_seen_become_part_of_a_summary() {
 
 #[test]
 fn a_prompt_is_sent_again_with_less_room_for_the_answer() {
-    for error in
-        ["This model's maximum context length is 14000 tokens. However, you requested 17000 tokens.", "Context size has been exceeded."]
+    const NAMED: &str = "This model's maximum context length is 14000 tokens. However, you requested more.";
+    let nearly_full = "Rename foo. ".repeat(3_400);
+    // Without a named window or with little left of it, the answer gets the least room.
+    for (error, prompt, gets_least) in
+        [(NAMED, "Rename foo.", false), (NAMED, &nearly_full, true), ("Context size has been exceeded.", "Rename foo.", true)]
     {
-        let sandbox = Sandbox::new("answer-room", move |_, request| match request["max_tokens"].as_u64().unwrap() {
-            4_000.. => Reply::Error(400, error),
-            _ => text("Done."),
+        let sandbox = Sandbox::new("answer-room", move |_, request| {
+            let size = request["messages"].to_string().len() as u64 / 4 + request["max_tokens"].as_u64().unwrap();
+            if size > 14_000 { Reply::Error(400, error) } else { text("Done.") }
         });
         sandbox.configure("max_tokens = 14000");
-        assert_eq!(sandbox.answer(&["-p", "Rename foo."]), "Done.");
+        assert_eq!(sandbox.answer(&["-p", prompt]), "Done.");
         let requests = sandbox.requests();
-        let rooms: Vec<u64> = requests.iter().map(|request| request["max_tokens"].as_u64().unwrap()).collect();
-        assert!(rooms.len() == 3 && rooms.is_sorted_by(|before, after| *after <= before / 2), "{rooms:?}");
-        assert!(requests.iter().all(|request| request["messages"] == requests[0]["messages"]));
+        assert!(requests.len() == 2 && requests[0]["messages"] == requests[1]["messages"]);
+        assert_eq!(requests[1]["max_tokens"] == 1024, gets_least, "{}", requests[1]["max_tokens"]);
     }
+}
+
+#[test]
+fn an_answer_that_was_cut_for_lack_of_room_comes_again_after_compaction() {
+    // The model needs 3000 tokens for each answer. There is less room for it before the conversation is long enough to be compacted.
+    let sandbox = Sandbox::new("cut-short", |number, request| match request["max_tokens"].as_u64().unwrap() {
+        _ if request["tool_choice"] == "none" => text("Summary of the work."),
+        ..3_000 => Reply::Stream(vec![json!({ "content": "Cut" })], "length"),
+        _ if number < 40 => calls(&[("bash", json!({ "command": format!("yes 'some words' | head -c 2000 # {number}") }))]),
+        _ => text("Done."),
+    });
+    sandbox.configure("context_window = 16000, max_tokens = 8000");
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
 }
 
 #[test]

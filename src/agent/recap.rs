@@ -37,8 +37,8 @@ impl Agent {
             worker: None,
         };
         let text = self.summarize(request, cancel).await.map_err(|failure| match failure {
-            Failure::Overflow { message, limit } => {
-                self.remember_refusal(limit);
+            Failure::Overflow { message, .. } => {
+                self.remember_refusal();
                 format!("The conversation is too long for a recap. Use /compact first.\n{message}")
             }
             failure => format!("The recap failed. {}", failure.message()),
