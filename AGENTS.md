@@ -152,6 +152,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Every command runs in its own session, so it cannot use sai's terminal. Its children end with it, unless it was moved to the background.
 - Time limits and interruption also apply while children still write after the shell has ended. They get at most two seconds.
 - Nothing started by sai survives it, except clipboard tools, and Claude Code for the second that it needs to end.
+  A program that starts a session of its own, such as a daemon, is out of reach and goes on. See `Group`.
+  So does one that sai may not stop, because it runs as another user, such as with sudo. The error of the command says so, see `End`.
 
 ### Sessions
 
@@ -194,6 +196,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Icons: `○` waiting, `●` running or on, `✓` success, `✗` error, `■` stopped or warning. Use `cell::Icon`.
 - In the transcript, the `●` of a running tool call and the `•` of a thought that is arriving blink: they are left out every other half second.
   All use one clock, see `Transcript::set_blink`. Icons in lists and `○` do not blink. The blink attribute of terminals is not used, because many ignore it.
+  A command that was moved to the background keeps a still `●`, because its end gets a line of its own.
 - `›` marks the cursor of a list and the input. In shell mode, the `!` that starts the draft is drawn in its place, see `Composer::start`.
   `│` and `╰` frame the output of a tool.
 - Dialogs have a rounded frame, an accent title, dim dividers and a hint line. `esc` closes them or goes back.

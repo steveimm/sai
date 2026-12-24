@@ -251,7 +251,7 @@ fn typed_keys(input: &str) -> Vec<KeyEvent> {
     let mut chars = input.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\x1b' => skip_escape(&mut chars),
+            '\x1b' => drop(skip_escape(&mut chars)),
             '\r' => text.push('\n'),
             c => text.push(c),
         }

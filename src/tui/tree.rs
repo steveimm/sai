@@ -160,7 +160,7 @@ mod tests {
     fn work(text: &str) -> [Entry; 2] {
         let call = ToolCall { id: "a".into(), name: "bash".into(), arguments: "{}".into(), refusal: None };
         let response = Assistant { text: text.into(), tool_calls: vec![call], ..Assistant::default() };
-        [said(Message::Assistant(response)), said(Message::Tool(shell_result("a", "", Some(0), 1)))]
+        [said(Message::Assistant(response)), said(Message::Tool(shell_result("a", "", Some(0), None, 1)))]
     }
 
     fn timing() -> Entry {
