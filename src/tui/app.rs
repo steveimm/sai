@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use crossterm::event::{
-    Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind, poll, read,
 };
 use futures_util::StreamExt;
 use ratatui::Frame;
@@ -40,7 +40,7 @@ use crate::tui::panel::{MIN_PANEL_ROWS, Panel};
 use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
-use crate::tui::theme::{ALT, accent, bold, dim, hint, hints, warning};
+use crate::tui::theme::{ALT, EDIT_KEYS, accent, bold, dim, hint, hints, warning};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::tui::usage;
 use crate::{Open, Options, start};
@@ -50,6 +50,8 @@ const ANIMATION: Duration = Duration::from_millis(100);
 /// How long the icon of what runs is shown, and then left out.
 const BLINK: Duration = Duration::from_millis(500);
 const NOTICE: Duration = Duration::from_secs(4);
+/// The wait for the rest of a key. crossterm gives out nothing without a wait, not even what it has already read.
+const REST_OF_KEY: Duration = Duration::from_millis(1);
 /// How long the second press of a key counts.
 const TWICE: Duration = Duration::from_secs(2);
 /// Without input for this long, the user may be elsewhere.
@@ -261,7 +263,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
                         continue;
                     }
                 }
-                Some(Ok(event)) => app.input(event),
+                Some(Ok(event)) => with_rest(event).into_iter().for_each(|event| app.input(event)),
                 _ => app.exit = Some(LOST),
             },
             (id, event) = events.recv() => {
@@ -616,7 +618,7 @@ impl App {
         let running = self.views.values().any(|view| view.run.is_some()) || !self.shells.is_empty() || is_connecting;
         if running || self.dragging.is_some() || self.composer.scanning() || self.panel.is_scanning() {
             ANIMATION
-        } else if self.notice.is_some() || self.pressed.is_some() || self.dialog.is_some() {
+        } else if self.notice.is_some() || self.pressed.is_some() || self.is_dialog_live() {
             Duration::from_millis(500)
         } else {
             Duration::from_secs(3600)
@@ -750,6 +752,15 @@ impl App {
         take_back(&self.agent, &mut self.composer)
     }
 
+    /// Continues in the input box with the queued messages. Returns whether there were any.
+    fn edit_queue(&mut self) -> bool {
+        let has_messages = self.restore_queue();
+        if has_messages {
+            self.focus = Focus::Input;
+        }
+        has_messages
+    }
+
     /// Tells the user through the terminal when its window is not in front. Terminals without notifications ring the bell.
     fn alert(&mut self, text: &str) {
         let is_present = self.terminal_focused.unwrap_or_else(|| self.last_input.elapsed() < AWAY);
@@ -798,6 +809,11 @@ impl App {
     fn question(&mut self) -> Option<&mut Question> {
         self.questions.retain(|question| !question.approval.reply.is_closed());
         if self.dialog.is_some() { None } else { self.questions.front_mut() }
+    }
+
+    /// Whether keys go to a dialog or a question.
+    pub fn is_covered(&self) -> bool {
+        self.dialog.is_some() || !self.questions.is_empty()
     }
 
     fn answer(&mut self, answer: Answer) {
@@ -894,7 +910,7 @@ impl App {
             return;
         }
         if again {
-            self.exit = Some(0);
+            self.leave(Next::Quit).unwrap_or_else(|error| self.report(&error));
         } else {
             self.pressed = Some((Twice::Quit, Instant::now()));
         }
@@ -981,13 +997,12 @@ impl App {
         match key.code {
             KeyCode::BackTab => self.cycle_effort().unwrap_or_else(|error| self.report(&error)),
             KeyCode::Tab if plain && self.typing().is_empty() => return self.agent.toggle_delivery(),
-            KeyCode::Up if alt => {
-                if self.restore_queue() {
-                    self.focus = Focus::Input;
-                }
-            }
+            KeyCode::Up if alt => drop(self.edit_queue()),
+            // Without messages, this key moves the cursor.
+            KeyCode::Left if key.modifiers == KeyModifiers::SHIFT => return self.edit_queue(),
             KeyCode::Char('s') if alt => drop(self.agent.force_send()),
-            KeyCode::Char('b') if alt => {
+            // On macOS, option+← arrives as alt+b too, and goes back a word in a draft.
+            KeyCode::Char('b') if alt && self.typing().is_empty() => {
                 let Some(id) = self.agent.background.move_latest() else { return false };
                 self.notify(format!("Moved to the background as {id}."));
             }
@@ -1045,6 +1060,8 @@ impl App {
         let items = self.listed();
         match (&self.focus, key.code) {
             (_, KeyCode::Esc) => self.focus = Focus::Input,
+            // Takes back the queue, see `shortcut`.
+            (_, KeyCode::Up) if key.modifiers == KeyModifiers::ALT => return false,
             (Focus::Tasks, KeyCode::Up) => {
                 self.focus = items.last().map_or(Focus::Input, |item| Focus::Agents(item.id.clone()));
             }
@@ -1278,20 +1295,20 @@ impl App {
         let text = inset(frame.area());
 
         let footer = take(1);
-        self.draw_footer(frame, inset(footer));
         self.refresh_dialog();
         let has_question = self.question().is_some();
         let has_dialog = has_question || self.dialog.is_some();
         let listed = if has_dialog { Vec::new() } else { self.listed() };
-        // Keys go back to the input box when the focused row is gone.
+        // Keys go back to the input box when the focused row is gone, or when a dialog or a question opens.
         let is_gone = match &self.focus {
             Focus::Input | Focus::Side => false,
             Focus::Agents(id) => !listed.iter().any(|item| item.id == *id),
-            Focus::Tasks => self.task_count().is_empty(),
+            Focus::Tasks => has_dialog || self.task_count().is_empty(),
         };
         if is_gone {
             self.focus = Focus::Input;
         }
+        self.draw_footer(frame, inset(footer));
         let agents = take(listed.len().min(AGENT_ROWS));
         self.draw_agents(frame, inset(agents), &listed);
 
@@ -1346,7 +1363,7 @@ impl App {
     }
 
     fn draw_transcripts(&mut self, frame: &mut Frame, area: Rect) {
-        let movable = self.agent.background.latest_foreground().is_some();
+        let movable = !self.is_covered() && self.typing().is_empty() && self.agent.background.latest_foreground().is_some();
         self.main().set_movable(movable);
         let is_icon_off = self.started.elapsed().as_millis() / BLINK.as_millis() % 2 == 1;
         let shows_thoughts = self.shared.state.read().unwrap().thoughts;
@@ -1374,7 +1391,7 @@ impl App {
             _ if scrolled => Some("back to the end"),
             _ => (!is_main).then_some("back to the main session"),
         };
-        let has_keys = !is_asked && self.dialog.is_none() && self.focus != Focus::Side;
+        let has_keys = !self.is_covered() && self.focus == Focus::Input && !self.composer.completing();
         let is_shell = self.composer.is_shell();
         let escape = escape.filter(|_| has_keys).map(|action| hint("esc", if is_shell { "leave shell mode" } else { action }).to_vec());
 
@@ -1423,20 +1440,21 @@ impl App {
         }
         let name = if queue.delivery == Delivery::Steer { "steering" } else { "follow-up" };
         let mut lines = waiting_lines(name, &queue.messages);
-        let force = format!("{ALT}+s");
-        let edit = format!("{ALT}+↑");
-        let other = if queue.delivery == Delivery::Steer { "switch to follow-up" } else { "switch to steering" };
-        let mut keys = Vec::new();
-        if is_running && is_empty {
-            keys.push(("tab", other));
+        if !self.is_covered() {
+            let force = format!("{ALT}+s");
+            let other = if queue.delivery == Delivery::Steer { "follow up" } else { "steer" };
+            let mut keys = Vec::new();
+            if is_running && is_empty {
+                keys.push(("tab", other));
+            }
+            if is_running {
+                keys.push((force.as_str(), "send now"));
+            }
+            keys.push((EDIT_KEYS, "edit"));
+            let mut hint = hints(keys);
+            hint.spans.insert(0, Span::raw("  "));
+            lines.push(hint);
         }
-        if is_running {
-            keys.push((force.as_str(), "send now"));
-        }
-        keys.push((edit.as_str(), "edit"));
-        let mut hint = hints(keys);
-        hint.spans.insert(0, Span::raw("  "));
-        lines.push(hint);
         lines.push(Line::default());
         lines
     }
@@ -1446,9 +1464,12 @@ impl App {
             Focus::Agents(id) => items.iter().position(|item| item.id == *id),
             _ => None,
         };
-        let rows = usize::from(area.height);
-        let first = selected.map_or(0, |index| (index + 1).saturating_sub(rows));
-        for (y, (index, item)) in (area.y..area.bottom()).zip(items.iter().enumerate().skip(first)) {
+        let height = usize::from(area.height);
+        // The last row says how many are left out.
+        let rows = if items.len() > height { height.saturating_sub(1).max(1) } else { height };
+        let kept = selected.or_else(|| items.iter().position(|item| item.is_shown)).unwrap_or(0);
+        let first = (kept + 1).saturating_sub(rows);
+        for (y, (index, item)) in (area.y..area.bottom()).zip(items.iter().enumerate().skip(first).take(rows)) {
             let mut keys = Line::default();
             if selected == Some(index) {
                 let is_active = self.agent.subagents.active().iter().any(|child| child.id() == item.id);
@@ -1459,15 +1480,23 @@ impl App {
             line.spans.extend(keys.spans);
             frame.buffer_mut().set_line(area.x, y, &line, area.width);
         }
+        if rows < height {
+            let more = Line::styled(format!("  … {} more", items.len() - rows), dim());
+            frame.buffer_mut().set_line(area.x, area.bottom() - 1, &more, area.width);
+        }
     }
 
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
+        let width = usize::from(area.width);
         let mut right = Vec::new();
+        // What has the focus is always shown.
+        let mut kept = 0;
         let tasks = self.task_count();
         if !tasks.is_empty() {
             if self.focus == Focus::Tasks {
                 right.extend([Span::styled(format!("› {tasks}"), accent()), Span::raw(" ")]);
                 right.extend(hints([("enter", "open")]).spans);
+                kept = right.len();
             } else {
                 right.push(Span::styled(tasks, dim()));
             }
@@ -1475,25 +1504,27 @@ impl App {
         }
         let mode = self.shared.state.read().unwrap().permissions;
         right.push(Span::styled(format!("{} mode", mode.name()), dim()));
-        let right = Line::from(right);
-
-        let room = usize::from(area.width).saturating_sub(if right.width() + 20 < area.width.into() { right.width() + 3 } else { 0 });
-        let buffer = frame.buffer_mut();
-        if right.width() + 20 < area.width.into() {
-            buffer.set_line(area.right() - 1 - right.width() as u16, area.y, &right, area.width);
+        if right.iter().map(Span::width).sum::<usize>() + 20 >= width {
+            right.truncate(kept);
         }
+
+        let right = truncate(&Line::from(right), width.saturating_sub(1));
+        let room = if right.spans.is_empty() { width } else { width.saturating_sub(right.width() + 3) };
+        let buffer = frame.buffer_mut();
+        buffer.set_line(area.right().saturating_sub(1 + right.width() as u16), area.y, &right, area.width);
         buffer.set_line(area.x, area.y, &truncate(&self.footer_facts(room), room), area.width);
     }
 
     /// The row above the input box is always empty, so nothing moves when a message appears there.
     fn draw_notice(&self, frame: &mut Frame, input: Rect) {
         let notice = match (&self.pressed, &self.notice) {
-            (Some((Twice::Quit, _)), _) => hints([("ctrl+c", "again to quit")]),
-            (Some((Twice::Back, _)), _) => hints([("esc", "again to go back or to another branch")]),
+            (Some((Twice::Quit, _)), _) => hints([("ctrl+c again", "quit")]),
+            (Some((Twice::Back, _)), _) => hints([("esc again", "go back")]),
             (None, Some((notice, _))) => Line::styled(notice.clone(), dim()),
             (None, None) => return,
         };
         let Some(y) = input.y.checked_sub(1) else { return };
+        let input = inset(input);
         let room = input.width.saturating_sub(1);
         let notice = truncate(&notice, room.into());
         frame.buffer_mut().set_line(input.x + room - notice.width() as u16, y, &notice, room);
@@ -1524,7 +1555,7 @@ impl App {
             parts.push(limits.iter().map(limit).collect::<Vec<_>>().join(&Span::raw(" ")));
         }
 
-        let taken: usize = parts.iter().flatten().map(|span| span.width() + 3).sum();
+        let taken: usize = parts.iter().map(|part| part.iter().map(Span::width).sum::<usize>() + 3).sum();
         let path = display_path(&self.agent.cwd());
         let shorter = path.match_indices('/').map(|(start, _)| format!("…{}", &path[start..]));
         let folder = std::iter::once(path.clone()).chain(shorter).find(|folder| row::width(folder) + taken <= room);
@@ -1544,6 +1575,33 @@ fn plain_key(key: KeyEvent) -> KeyEvent {
         _ => return key,
     };
     if key.modifiers == KeyModifiers::CONTROL { KeyEvent { code, modifiers: KeyModifiers::NONE, ..key } } else { key }
+}
+
+/// An esc with what has arrived together with it, because it can be the start of another key.
+fn with_rest(event: Input) -> Vec<Input> {
+    let is_esc = event.as_key_event().is_some_and(|key| key.code == KeyCode::Esc);
+    let mut events = vec![event];
+    while is_esc
+        && events.len() < 3
+        && poll(REST_OF_KEY).unwrap_or(false)
+        && let Ok(event) = read()
+    {
+        events.push(event);
+    }
+    join_alt_arrow(events)
+}
+
+/// Some terminals put an esc in front of an arrow key for alt. crossterm reads that as esc, `[` or `O`, and a letter.
+fn join_alt_arrow(events: Vec<Input>) -> Vec<Input> {
+    let codes: Vec<KeyCode> = events.iter().filter_map(Input::as_key_event).map(|key| key.code).collect();
+    let arrow = match codes[..] {
+        [KeyCode::Esc, KeyCode::Char('[' | 'O'), KeyCode::Char('A')] => KeyCode::Up,
+        [KeyCode::Esc, KeyCode::Char('[' | 'O'), KeyCode::Char('B')] => KeyCode::Down,
+        [KeyCode::Esc, KeyCode::Char('[' | 'O'), KeyCode::Char('C')] => KeyCode::Right,
+        [KeyCode::Esc, KeyCode::Char('[' | 'O'), KeyCode::Char('D')] => KeyCode::Left,
+        _ => return events,
+    };
+    vec![Input::Key(KeyEvent::new(arrow, KeyModifiers::ALT))]
 }
 
 /// Cuts rows off the end of an area, as far as it has them.
@@ -1596,6 +1654,21 @@ mod tests {
     use super::*;
     use crate::agent::Role;
     use crate::agent::prompt::System;
+
+    #[test]
+    fn an_esc_in_front_of_an_arrow_key_is_alt() {
+        let typed = |keys: &str| -> Vec<Input> {
+            let code = |c| if c == '\x1b' { KeyCode::Esc } else { KeyCode::Char(c) };
+            keys.chars().map(|c| Input::Key(code(c).into())).collect()
+        };
+        let alt = |code| vec![Input::Key(KeyEvent::new(code, KeyModifiers::ALT))];
+        assert_eq!(join_alt_arrow(typed("\x1b[A")), alt(KeyCode::Up));
+        assert_eq!(join_alt_arrow(typed("\x1bOD")), alt(KeyCode::Left));
+        // Everything else stays as it was typed.
+        for keys in ["\x1b", "\x1b[", "\x1b[Z", "\x1bab"] {
+            assert_eq!(join_alt_arrow(typed(keys)), typed(keys));
+        }
+    }
 
     #[test]
     fn queued_messages_return_as_they_were_typed() {

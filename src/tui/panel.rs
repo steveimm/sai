@@ -172,11 +172,6 @@ impl App {
         (!self.is_covered() && self.typing().is_empty()).then_some(("ctrl+d", "close"))
     }
 
-    /// Whether keys go to a dialog or a question.
-    fn is_covered(&self) -> bool {
-        self.dialog.is_some() || !self.questions.is_empty()
-    }
-
     /// Moves the line to the pointer. Returns false when the drag began somewhere else.
     pub fn drag_panel(&mut self, x: u16) -> bool {
         let Some(offset) = self.panel.resizing else { return false };
@@ -339,7 +334,7 @@ impl App {
         }
 
         let keys = match self.focus {
-            _ if is_covered => Line::default(),
+            _ if is_covered || side.composer.completing() => Line::default(),
             Focus::Side => {
                 let escape = if is_busy { "interrupt" } else { "back" };
                 hints([("enter", "ask"), ("esc", escape), close_key.unwrap_or(("ctrl+c", "clear"))])
