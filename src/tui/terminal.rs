@@ -1,6 +1,8 @@
-use std::io::{self, BufWriter, Read, Stdout, Write};
+use std::cell::RefCell;
+use std::io::{self, Read, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::AsRawFd;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -34,17 +36,33 @@ const RESTORE_TITLE: &str = "\x1b[23;0t";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-type Inner = ratatui::Terminal<CrosstermBackend<BufWriter<Stdout>>>;
+type Inner = ratatui::Terminal<CrosstermBackend<Output>>;
+
+/// Collects a frame, because ratatui flushes in the middle of one.
+/// The cursor is then visible behind the last cell that has changed.
+#[derive(Clone, Default)]
+struct Output(Rc<RefCell<Vec<u8>>>);
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 /// Starts with an empty screen, which is what the terminal shows after `enter`.
-fn blank() -> io::Result<Inner> {
-    ratatui::Terminal::new(CrosstermBackend::new(BufWriter::with_capacity(64 * 1024, io::stdout())))
+fn blank(output: &Output) -> io::Result<Inner> {
+    ratatui::Terminal::new(CrosstermBackend::new(output.clone()))
 }
 
 /// The full-screen terminal. The shell's screen comes back when it is dropped, also after a panic.
 pub struct Terminal {
     /// Not dropped at the end, because ratatui then shows the cursor and panics when the terminal is gone.
     inner: ManuallyDrop<Inner>,
+    output: Output,
     /// The last frame.
     shown: Buffer,
     title: String,
@@ -117,10 +135,12 @@ impl Terminal {
         let input = ask_for_color();
         Theme::new(parse_color(&input), truecolor).install();
         enter()?;
-        Ok((Self { inner: ManuallyDrop::new(blank()?), shown: Buffer::default(), title: String::new() }, typed_keys(&input)))
+        let output = Output::default();
+        let inner = ManuallyDrop::new(blank(&output)?);
+        Ok((Self { inner, output, shown: Buffer::default(), title: String::new() }, typed_keys(&input)))
     }
 
-    /// Draws one frame. The terminal shows it at once, so no half-drawn state is visible.
+    /// Draws one frame in a single write, because some terminals ignore synchronized updates, such as GNOME Terminal.
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> io::Result<()> {
         // After a panic in a task, the shell has its screen back.
         // `restore` waits for this lock, so it never comes in the middle of a frame.
@@ -149,7 +169,7 @@ impl Terminal {
             queue!(backend, cursor::RestorePosition)?;
         }
         queue!(backend, EndSynchronizedUpdate)?;
-        io::Write::flush(backend)
+        write(&self.output.0.take())
     }
 
     /// Gives the terminal to another program and takes it back afterwards.
@@ -157,7 +177,7 @@ impl Terminal {
         restore();
         let result = work();
         enter()?;
-        *self.inner = blank()?;
+        *self.inner = blank(&self.output)?;
         self.shown = Buffer::default();
         self.show_title()?;
         Ok(result)
@@ -178,10 +198,14 @@ impl Terminal {
     }
 
     pub fn write(&mut self, sequence: &str) -> io::Result<()> {
-        let backend = self.inner.backend_mut();
-        backend.write_all(sequence.as_bytes())?;
-        io::Write::flush(backend)
+        write(sequence.as_bytes())
     }
+}
+
+fn write(bytes: &[u8]) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(bytes)?;
+    stdout.flush()
 }
 
 impl Drop for Terminal {
