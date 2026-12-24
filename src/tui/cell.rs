@@ -224,8 +224,8 @@ impl Tool {
         let output = plain(&text_of(&result.content));
         let output = output.trim_matches('\n');
         let failed = result.status != ToolStatus::Completed;
-        // The status line already says who rejected the call.
-        if result.status == ToolStatus::Rejected && result.note.is_some() {
+        // The status line already says why the call did not run.
+        if matches!(result.status, ToolStatus::NotRun | ToolStatus::Rejected) && result.note.is_some() {
             return Vec::new();
         }
         // Files are on disk and tasks have a list of their own, so these are only shown on demand.

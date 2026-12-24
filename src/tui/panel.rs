@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent::Agent;
 use crate::agent::prompt::as_typed;
-use crate::tui::app::{App, Focus, View, drive, take_rows, to_content, to_prompt, waiting_lines};
+use crate::tui::app::{App, Focus, View, drive, take_back, take_rows, to_content, waiting_lines};
 use crate::tui::commands::{is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::draft::Prompt;
@@ -298,6 +298,7 @@ impl App {
         let Some(side) = &self.panel.side else { return false };
         if side.agent.is_running() {
             side.agent.interrupt();
+            self.take_questions();
             return true;
         }
         self.is_side_connecting() && self.take_questions()
@@ -310,13 +311,7 @@ impl App {
 
     /// Moves the questions that were not sent to the input of the side chat. Returns whether there were any.
     fn take_questions(&mut self) -> bool {
-        let Some(side) = &mut self.panel.side else { return false };
-        let content = side.agent.take_queue();
-        if content.is_empty() {
-            return false;
-        }
-        side.composer.prepend(to_prompt(content));
-        true
+        self.panel.side.as_mut().is_some_and(|side| take_back(&side.agent, &mut side.composer))
     }
 
     /// Nothing starts by itself after an interruption or an error.

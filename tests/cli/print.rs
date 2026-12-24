@@ -56,6 +56,28 @@ fn print_mode_refuses_calls_that_need_approval() {
 }
 
 #[test]
+fn a_call_that_nobody_has_judged_does_not_count_as_rejected() {
+    let sandbox = Sandbox::new("judged", |_, request| {
+        if messages(request)[0]["content"].as_str().unwrap().starts_with("You are the safety check") {
+            let is_safe = !last(request).rsplit("pending_call\"").next().unwrap().contains("risky");
+            return text(&json!({ "allow": is_safe, "reason": "" }).to_string());
+        }
+        match messages(request).iter().filter(|message| message["role"] == "tool").count() {
+            0 => calls(&[("write", json!({ "path": "codes", "content": "x".repeat(20_000) }))]),
+            1 => calls(&[("bash", json!({ "command": "touch risky" }))]),
+            2 => calls(&[("write", json!({ "path": "codes", "content": "x" }))]),
+            _ => text("Finished."),
+        }
+    });
+    assert_eq!(sandbox.answer(&["-p", "Write the codes", "--permissions", "auto"]), "Finished.");
+    let requests = sandbox.requests();
+    let check = requests.iter().rev().find(|request| request["response_format"].is_object()).unwrap();
+    let outcomes: Vec<_> = last(check).lines().filter_map(|line| line.trim().strip_prefix("\"outcome\": ")).collect();
+    assert_eq!(outcomes, ["\"not_run\"", "\"rejected\""]);
+    assert!(sandbox.path("work/codes").exists() && !sandbox.path("work/risky").exists());
+}
+
+#[test]
 fn the_classifier_learns_where_a_link_leads() {
     let sandbox = Sandbox::new("link", |number, _| match number {
         0 => calls(&[("write", json!({ "path": "notes.md", "content": "a" }))]),
