@@ -512,25 +512,81 @@ fn a_message_that_a_stopped_subagent_has_not_read_returns_to_the_input_box() {
 }
 
 #[test]
-fn a_subagent_of_an_earlier_run_can_only_be_read() {
-    let sandbox = Sandbox::new("earlier", |_, request| start_subagent(request));
+fn a_paused_subagent_is_there_after_a_restart_and_gets_what_the_user_writes() {
+    let sandbox = Sandbox::new("restart", |_, request| match last(request) {
+        content if content.ends_with("Count them") => text("There are 3."),
+        _ => start_subagent(request),
+    });
+    sandbox.configure("effort = [\"low\", \"high\"]");
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    sandbox.write("home/config.toml", &format!("effort = \"low\"\n{config}"));
+    let mut terminal = view_subagent(&sandbox);
+    terminal.write("\x03");
+    terminal.wait_for("· paused");
+    // Its choice changes also while it does not run.
+    terminal.write("\x1b[Z");
+    terminal.wait_for("Look · m high · paused");
+    terminal.close();
+
+    let mut terminal = Terminal::start(sandbox.command(&["--continue"]), "");
+    terminal.wait_for("Look · m high · paused");
+    // Nothing ends with this session, so sai asks nothing. The other one is opened in the same process.
+    terminal.write("/new\r");
+    std::thread::sleep(Duration::from_millis(500));
+    let folder = sandbox.session_file().parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+    terminal.write(&format!("/resume {}\r", folder.rsplit_once('_').unwrap().1));
+    terminal.read_until("Look · m high · paused");
+    terminal.click(6, 23);
+    terminal.wait_for("From Main");
+    terminal.wait_for("Find it");
+    terminal.write("Count them\r");
+    terminal.wait_for("There are 3.");
+    terminal.write("\x1b");
+    terminal.wait_for("Bye.");
+    terminal.write("/agents\r");
+    terminal.wait_for("Look · m high · completed");
+    terminal.close();
+
+    let requests = sandbox.requests();
+    let resumed = requests.iter().find(|request| last(request).ends_with("Count them")).unwrap();
+    let [_, task, call, result, _] = messages(resumed) else { panic!("{resumed}") };
+    assert_eq!((&task["content"], &call["tool_calls"][0]["id"]), (&json!("<task>\nFind it\n</task>"), &result["tool_call_id"]));
+    assert_eq!(resumed["reasoning_effort"], "high");
+    assert!(last(requests.last().unwrap()).contains("status=\"completed\">\nThere are 3."));
+    // Nothing was lost, so there is nothing to say.
+    sandbox.answer(&["-c", "-p", "More?"]);
+    assert_eq!(last(sandbox.requests().last().unwrap()), "More?");
+}
+
+#[test]
+fn after_a_crash_the_main_agent_hears_once_of_a_subagent_that_only_the_user_had_written_to() {
+    let sandbox = Sandbox::new("only-user", |_, request| match last(request) {
+        "Look again" => calls(&[("bash", json!({ "command": "touch again; exec sleep 5" }))]),
+        _ => start_subagent(request),
+    });
     sandbox.write("work/go", "");
-    sandbox.answer(&["-p", "Go"]);
-    let count = sandbox.requests().len();
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Bye.");
 
     let mut terminal = Terminal::start(sandbox.command(&["--continue"]), "");
     terminal.write("/agents\r");
-    terminal.read_until("earlier");
+    terminal.read_until("completed");
     terminal.write("\r");
-    terminal.read_until("Find it");
-    terminal.write("\x1b[1;5H");
-    terminal.wait_for("show keys and commands");
-    terminal.write("Go on\r");
-    terminal.read_until("can only be read");
-    terminal.wait_for("› Go on");
     terminal.wait_for("back to Main");
-    assert_eq!(sandbox.requests().len(), count);
+    terminal.write("Look again\r");
+    wait_until(&mut terminal.sai, || sandbox.path("work/again").exists());
+    terminal.write("And there\r");
+    terminal.wait_for("steering And there");
+    terminal.sai.kill().unwrap();
     terminal.close();
+    for prompt in ["Hello?", "More?"] {
+        sandbox.answer(&["-c", "-p", prompt]);
+    }
+
+    let requests = sandbox.requests();
+    let [.., hello, more] = &requests[..] else { panic!("{}", requests.len()) };
+    let told = last(hello);
+    assert!(told.starts_with("The session was opened again.") && told.contains(": Look\nOne that was working may not have read"), "{told}");
+    assert_eq!(last(more), "More?");
 }
 
 #[test]

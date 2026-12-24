@@ -16,7 +16,8 @@ The list has the sessions of this folder, and **tab** shows those of all folders
 
 A continued session keeps its folder, model and effort.
 It can be open in only one window at a time.
-Background tasks and subagents end when you leave a session.
+Background tasks end when you leave a session.
+Subagents that run or wait are paused, and you can let them go on when you continue it, see [tools.md](tools.md).
 
 `/rename login page` names the session, and a later `/rename` replaces the name.
 Type in the list to find a session by its name or its first message.

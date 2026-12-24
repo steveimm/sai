@@ -279,9 +279,16 @@ pub struct SubagentResult {
     pub status: Status,
     pub duration_ms: u64,
     pub answer: String,
+    /// How many entries its session had then. What comes after them is not part of an answer yet.
+    #[serde(default = "all")]
+    pub entries: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn all() -> usize {
+    usize::MAX
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
 pub enum Message {
     User {

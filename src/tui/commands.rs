@@ -9,9 +9,9 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use crate::agent::prompt::{self, SKILL_COMMAND, System};
+use crate::agent::prompt::{self, SKILL_COMMAND};
 use crate::agent::subagent::{self, Subagent};
-use crate::agent::{Agent, Choice, Role, Summary};
+use crate::agent::{Choice, Role, Summary};
 use crate::config::{Config, Mode, State};
 use crate::llm::message::Message;
 use crate::mcp;
@@ -317,7 +317,6 @@ impl App {
     }
 
     pub fn set_model(&mut self, name: &str) -> Result<()> {
-        self.check_shown()?;
         let model = self.shared.find_model(name).with_context(|| self.shared.unknown_model(name))?;
         let name = model.name();
         let level = start::level(&self.shared, &self.shown().session(), &model);
@@ -328,7 +327,6 @@ impl App {
 
     /// The choice of the agent on screen, when its model has effort levels.
     fn effort_choice(&self) -> Result<Choice> {
-        self.check_shown()?;
         let choice = self.shown().choice().context("No model is selected.")?;
         if choice.model.config.effort.levels().is_empty() {
             let name = choice.model.name();
@@ -472,7 +470,7 @@ impl App {
         if tasks.is_empty() {
             return self.proceed(next);
         }
-        let what = plural(tasks.len(), "unfinished task ends", "unfinished tasks end");
+        let what = plural(tasks.len(), "unfinished task stops", "unfinished tasks stop");
         let more = tasks.len().saturating_sub(MAX_TASKS);
         let mut lines: Vec<Line> = tasks.iter().take(MAX_TASKS).map(|task| Line::raw(single_line(task))).collect();
         if more > 0 {
@@ -482,7 +480,7 @@ impl App {
         Ok(())
     }
 
-    /// What would end together with the session.
+    /// What would stop together with the session.
     fn running_tasks(&self) -> Vec<String> {
         let answer = self.agent.is_running().then(|| "agent: still working".to_string());
         let commands = self.shells.iter().map(|shell| format!("command: {}", shell.command));
@@ -741,37 +739,11 @@ impl App {
     }
 
     fn agents(&self) -> Vec<Item> {
-        let live = self.agent.subagents.list();
-        self.earlier.iter().cloned().chain(live.iter().map(|child| self.agent_item(child))).collect()
+        self.agent.subagents.list().iter().map(|child| self.agent_item(child)).collect()
     }
 
-    /// Subagents of an earlier run are only known from their transcripts, which are read once.
     pub fn open_agents(&mut self) {
-        let live = self.agent.subagents.list();
-        let folder = self.agent.session().folder();
-        let id = |path: &PathBuf| path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let saved = session::subagents(&folder).into_iter().filter(|path| !live.iter().any(|child| child.id() == id(path)));
-        let saved = saved.filter_map(|path| {
-            let session = Session::read(&path).ok()?;
-            Some(Item::new(id(&path), session.title().unwrap_or("(no title)"), "earlier"))
-        });
-        self.earlier = saved.collect();
         self.open_list(Kind::Agents, "Subagents", List::new(self.agents(), "This session has no subagents."));
-    }
-
-    fn view_agent(&mut self, id: &str) -> Result<()> {
-        if self.earlier.iter().any(|item| item.id == id) && !self.views.contains_key(id) {
-            let session = Session::read(&self.agent.session().folder().join(format!("{id}.jsonl")))?;
-            let mut transcript = Transcript::load(&session);
-            transcript.set_header(self.header(&session.cwd));
-            let (choice, role) = (start::last_choice(&self.shared, &session), Role::Subagent(Arc::downgrade(&self.agent)));
-            // It never runs. It has what the status line shows.
-            let agent = Agent::new(self.shared.clone(), session, System::default(), choice, role);
-            self.views.insert(id.into(), View::new(agent, transcript));
-        }
-        self.view(id);
-        self.focus = Focus::Input;
-        Ok(())
     }
 
     pub fn stop_agent(&mut self, id: &str) {
@@ -1020,7 +992,10 @@ impl App {
     /// Enter on an item of a list.
     fn choose(&mut self, kind: Kind, item: Item) -> Result<()> {
         match kind {
-            Kind::Agents => self.view_agent(&item.id)?,
+            Kind::Agents => {
+                self.view(&item.id);
+                self.focus = Focus::Input;
+            }
             Kind::Models => self.set_model(&item.id)?,
             Kind::Classifier => {
                 self.save(|state| state.classifier = Some(item.id.clone()).filter(|id| id != SESSION_MODEL));

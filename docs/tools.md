@@ -72,7 +72,10 @@ With a subagent on screen, you work with this one:
   **esc** goes back to the main agent and stops nothing.
 - Commands with `!` run for the main agent, and all other slash commands are about the session.
 
-Subagents of an earlier run of sai can only be read.
+Subagents stay with their session.
+When you leave it, or when sai crashes, those that run or wait are paused.
+None goes on by itself when you continue the session.
+Write to one or ask the main agent to resume it, and it goes on with all it knows.
 
 ## Web
 

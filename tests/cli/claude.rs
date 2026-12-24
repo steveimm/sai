@@ -335,3 +335,33 @@ fn a_subagent_that_is_resumed_goes_on_in_its_session_of_claude_code() {
     assert!(!first.contains("--resume") && second.contains(" --resume session-") && !second.contains("--fork-session"), "{second}");
     assert!(second.contains("Continue where you stopped.") && !second.contains("Look"), "{second}");
 }
+
+#[test]
+fn a_subagent_that_was_paused_when_sai_ended_goes_on_in_its_session_of_claude_code() {
+    let sandbox = Sandbox::new("claude-restart", |_, request| match last(request) {
+        "Go" => {
+            let start = json!({ "action": "start", "title": "Look", "task": "Take your time", "model": "haiku" });
+            calls(&[("subagent", start)])
+        }
+        content if content.ends_with("Resume it") => {
+            let (_, id) = content.split_once("\n- ").unwrap();
+            calls(&[("subagent", json!({ "action": "resume", "id": &id[..8] }))])
+        }
+        content if content.contains("\nYes.\n</subagent>") => text("Done."),
+        _ => text("Waiting."),
+    });
+    install(&sandbox);
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    sandbox.write("home/config.toml", &format!("model = \"mock/m\"\n{config}{CONFIG}models = [{{ id = \"haiku\" }}]\n"));
+    end_when(command(&sandbox, &["-p", "Go"]), || sandbox.path("work/started").exists());
+    let output = command(&sandbox, &["-c", "-p", "Resume it"]).output().unwrap();
+    assert_eq!(output.stdout, b"Done.\n", "{}", String::from_utf8_lossy(&output.stderr));
+
+    let log = |number: usize| std::fs::read_to_string(sandbox.path(&format!("home/claude-{number}.log"))).unwrap_or_default();
+    let starts: Vec<String> = (0..9).map(log).filter(|log| log.contains("<task>")).collect();
+    let [first, second] = &starts[..] else { panic!("{starts:?}") };
+    assert!(!first.contains("--resume"), "{first}");
+    assert!(second.contains(" --resume session-") && second.contains(" --resume-session-at answer-"), "{second}");
+    assert!(second.contains("\"tool_result\"") && second.contains("Continue where you stopped."), "{second}");
+    assert!(!second.contains("Take your time"), "{second}");
+}

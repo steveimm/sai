@@ -1,8 +1,10 @@
 use std::borrow::Cow;
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Write};
+use std::num::NonZero;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::thread::available_parallelism;
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
@@ -91,6 +93,12 @@ pub enum Entry {
     Name {
         name: String,
     },
+    /// What a subagent has not read, written while it does not run. Counts until it reads something or another one follows.
+    Waiting {
+        messages: Vec<Message>,
+    },
+    /// The user has written to a subagent, which is background work that no call of the main agent shows.
+    Resumed,
     /// No background work from before this can still report. Added when the session is left, or opened again after a crash.
     Closed,
     /// Keeps the position of a line that could not be read.
@@ -122,6 +130,11 @@ impl Entry {
         if let Self::Message { message: Message::Subagents { results } } = self { results } else { &[] }
     }
 
+    /// Whether the work of a subagent went on with it. A note only states a fact, such as another folder.
+    pub fn is_progress(&self) -> bool {
+        matches!(self, Self::Message { message } if !matches!(message, Message::Note { .. } | Message::Servers { .. }))
+    }
+
     /// Part of the conversation, and so of one branch. All other entries are facts that count on every branch.
     pub fn is_said(&self) -> bool {
         matches!(self, Self::Message { .. } | Self::Compaction { .. } | Self::Recap { .. } | Self::Timing { .. } | Self::Loaded { .. })
@@ -135,7 +148,7 @@ pub struct Session {
     entries: Vec<Entry>,
     /// Opened when the first message arrives, so unused sessions leave no file.
     file: Option<File>,
-    /// Whether the file was closed. The next message opens it again.
+    /// Whether the file was closed. The next entry opens it again.
     is_closed: bool,
     /// How many entries the file holds. Entries that could not be written are written with the next one.
     saved: usize,
@@ -205,12 +218,6 @@ impl Session {
         Self { id, cwd: cwd.into(), path, entries: vec![header], file: None, is_closed: false, saved: 0, whole: None, is_meta_old: true }
     }
 
-    /// Reads a session without the intent to continue it.
-    pub fn read(path: &Path) -> Result<Self> {
-        let data = fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
-        Self::parse(path, &data)
-    }
-
     fn parse(path: &Path, data: &[u8]) -> Result<Self> {
         let lines = data.split(|&byte| byte == b'\n').filter(|line| !line.is_empty());
         let entries: Vec<Entry> = lines.map(|line| serde_json::from_slice(line).unwrap_or(Entry::Unknown)).collect();
@@ -243,7 +250,10 @@ impl Session {
         if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
             bail!("This session is open in another sai process.");
         }
+        Self::continue_in(file, path)
+    }
 
+    fn continue_in(file: File, path: &Path) -> Result<Self> {
         // A crash can leave half a line at the end, which would swallow the next entry.
         let data = fs::read(path)?;
         let complete = data.iter().rposition(|&byte| byte == b'\n').map_or(0, |index| index + 1);
@@ -296,13 +306,19 @@ impl Session {
             _ => false,
         };
 
-        if self.file.is_none() && matches!(self.entries[index], Entry::Message { .. }) {
+        let is_message = matches!(self.entries[index], Entry::Message { .. });
+        let was_open = self.is_saved();
+        if !was_open && (is_message || self.is_closed || matches!(self.entries[index], Entry::Waiting { .. })) {
             self.file = Some(if self.is_closed { self.open_file()? } else { self.create_file()? });
         }
         self.write_entries()?;
         if self.is_saved() && self.is_meta_old {
             self.write_meta()?;
             self.is_meta_old = false;
+        }
+        // Only a message starts a run, at whose end the file is closed.
+        if !was_open && !is_message {
+            self.close();
         }
         Ok(())
     }
@@ -471,9 +487,10 @@ impl Session {
         loaded.flatten().cloned().collect()
     }
 
-    /// Whether a call or a command of the user may have started background work since the session was last left.
+    /// Whether a call, a command or a message of the user to a subagent may have started background work since the session was last left.
     pub fn may_have_tasks(&self) -> bool {
-        self.entries.iter().rev().take_while(|entry| !matches!(entry, Entry::Closed)).any(Entry::is_work)
+        let mut entries = self.entries.iter().rev().take_while(|entry| !matches!(entry, Entry::Closed));
+        entries.any(|entry| entry.is_work() || matches!(entry, Entry::Resumed))
     }
 
     /// What its own requests have used, each with the name of the model. The last value says whether it is only a late cost.
@@ -483,6 +500,20 @@ impl Session {
             _ => None,
         };
         self.entries.iter().filter_map(usage).collect()
+    }
+
+    /// What a subagent has not read yet and the entry that says so, see `Entry::Waiting`.
+    pub fn waiting(&self) -> Option<(usize, &[Message])> {
+        let mut entries = self.entries.iter().enumerate();
+        match entries.rfind(|(_, entry)| matches!(entry, Entry::Waiting { .. }) || entry.is_progress())? {
+            (index, Entry::Waiting { messages }) if !messages.is_empty() => Some((index, messages)),
+            _ => None,
+        }
+    }
+
+    /// The last answer that this session has got from a subagent. Another branch can have repeated an earlier one after it.
+    pub fn last_result(&self, id: &str) -> Option<&SubagentResult> {
+        self.entries.iter().flat_map(Entry::results).filter(|result| result.id == id).max_by_key(|result| result.entries)
     }
 
     pub fn last_model(&self) -> Option<(&str, &str)> {
@@ -562,7 +593,18 @@ pub fn children(folder: &Path) -> Vec<PathBuf> {
 
 /// What the requests of a session, its subagents and its side chats have used, see `Session::usages`.
 pub fn usages(session: &Session) -> Vec<(String, Usage, bool)> {
-    let of_children = children(&session.folder()).into_iter().flat_map(|path| {
+    [session.usages(), read_usages(children(&session.folder()))].concat()
+}
+
+/// The same without its subagents, which count their own.
+pub fn usages_without_subagents(session: &Session) -> Vec<(String, Usage, bool)> {
+    let mut files = children(&session.folder());
+    files.retain(|path| is_side(path));
+    [session.usages(), read_usages(files)].concat()
+}
+
+fn read_usages(files: Vec<PathBuf>) -> Vec<(String, Usage, bool)> {
+    let of_file = |path| {
         let data = fs::read(path).unwrap_or_default();
         // Reading only these lines is much faster, and the tag is always in front.
         let lines = data.split(|byte| *byte == b'\n').filter(|line| line.starts_with(br#"{"type":"usage""#));
@@ -571,15 +613,34 @@ pub fn usages(session: &Session) -> Vec<(String, Usage, bool)> {
             _ => None,
         };
         lines.filter_map(usage).collect::<Vec<_>>()
-    });
-    session.usages().into_iter().chain(of_children).collect()
+    };
+    files.into_iter().flat_map(of_file).collect()
 }
 
-/// The transcripts of a session's subagents, oldest first.
-pub fn subagents(folder: &Path) -> Vec<PathBuf> {
+/// The sessions of a session's subagents in the order of their start, without those that cannot be read. Their files are closed.
+/// Several are read at once, because there can be many large ones.
+pub fn subagents(folder: &Path) -> Vec<Session> {
     let mut files = children(folder);
     files.retain(|path| !is_side(path));
-    files
+    // The lock of the session itself counts for them too.
+    let open = |path: &PathBuf| {
+        let file = File::options().read(true).append(true).open(path).ok()?;
+        let mut session = Session::continue_in(file, path).ok()?;
+        session.close();
+        Some(session)
+    };
+    let threads = available_parallelism().map_or(1, NonZero::get);
+    let mut sessions: Vec<Session> = std::thread::scope(|scope| {
+        let parts = files.chunks(files.len().div_ceil(threads).max(1));
+        let parts: Vec<_> = parts.map(|files| scope.spawn(move || files.iter().filter_map(open).collect::<Vec<_>>())).collect();
+        parts.into_iter().flat_map(|part| part.join().unwrap_or_default()).collect()
+    });
+    // Files that were created right after each other can have the same time.
+    sessions.sort_by_key(|session| match session.entries.first() {
+        Some(Entry::Session { created, .. }) => Some(*created),
+        _ => None,
+    });
+    sessions
 }
 
 fn is_side(path: &Path) -> bool {
@@ -606,6 +667,11 @@ fn pick(sessions: &[Info], wanted: &str) -> Result<Info> {
 
 #[cfg(test)]
 impl Session {
+    /// Reads a session without the intent to continue it.
+    pub fn read(path: &Path) -> Result<Self> {
+        Self::parse(path, &fs::read(path)?)
+    }
+
     /// A session in memory with these entries after its header.
     pub fn of(entries: impl IntoIterator<Item = Entry>) -> Self {
         let mut session = Self::new(Path::new("/"));
@@ -734,6 +800,7 @@ mod tests {
             status: Status::Completed,
             duration_ms: 1,
             answer: "Found.".into(),
+            entries: 1,
         };
         let mut session = Session::of([prompt("a"), started("Started subagent \"Look\" with ID ab-1. Its answer will arrive.")]);
         let results = vec![result("ab-1"), result("ab-12")];
@@ -815,6 +882,7 @@ mod tests {
             session.close();
             session.push(Entry::Model { model: "p/m".into(), level: text.into() }).unwrap();
             assert!(!session.is_saved());
+            assert_eq!(Session::read(&session.path).unwrap().last_model(), Some(("p/m", text)));
         }
         session.push(answer("d")).unwrap();
 
