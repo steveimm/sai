@@ -11,6 +11,9 @@ pub struct Theme {
     pub dark: bool,
     pub accent: Color,
     pub code: Color,
+    /// The folder and the cost in the status line.
+    pub folder: Color,
+    pub cost: Color,
     /// Background of the input box and of dialogs.
     pub input_bg: Option<Color>,
     /// Background of submitted prompts.
@@ -38,6 +41,8 @@ impl Theme {
                 dark,
                 accent: Color::Cyan,
                 code: Color::Cyan,
+                folder: Color::Cyan,
+                cost: Color::Magenta,
                 input_bg: None,
                 prompt_bg: None,
                 added_bg: None,
@@ -57,6 +62,8 @@ impl Theme {
             dark,
             accent: rgb((99, 168, 248), (28, 100, 200)),
             code: rgb((137, 190, 250), (28, 100, 200)),
+            folder: rgb((94, 200, 190), (15, 118, 110)),
+            cost: rgb((190, 160, 250), (124, 58, 237)),
             input_bg: tint(0.10, 0.05),
             prompt_bg: tint(0.14, 0.07),
             added_bg: Some(rgb((33, 58, 43), (218, 251, 225))),
@@ -108,6 +115,15 @@ pub fn error() -> Style {
 
 pub fn warning() -> Style {
     Style::new().fg(Color::Yellow)
+}
+
+/// How urgent it is that something runs out, from the percentage that is used up.
+pub fn urgency(percent: u64) -> Style {
+    match percent {
+        0..50 => success(),
+        50..80 => warning(),
+        _ => error(),
+    }
 }
 
 /// A key and what it does. The only way hints are drawn: bold key, dim action.

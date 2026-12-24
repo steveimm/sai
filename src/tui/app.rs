@@ -13,6 +13,7 @@ use crossterm::event::{
 use futures_util::StreamExt;
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -22,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::prompt;
 use crate::agent::subagent::{Status, Subagent};
 use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Shared};
-use crate::config::Config;
+use crate::config::{Config, Mode};
 use crate::llm::claude::{self, Limit};
 use crate::llm::message::Part;
 use crate::session::{Entry, Session};
@@ -40,7 +41,7 @@ use crate::tui::panel::{MIN_PANEL_ROWS, Panel};
 use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
-use crate::tui::theme::{ALT, EDIT_KEYS, accent, bold, dim, hint, hints, warning};
+use crate::tui::theme::{ALT, EDIT_KEYS, accent, bold, dim, hint, hints, success, theme, urgency, warning};
 use crate::tui::transcript::{DOUBLE_CLICK, Transcript, prompt_text};
 use crate::tui::usage;
 use crate::{Open, Options, start};
@@ -1598,7 +1599,7 @@ impl App {
                 right.extend(hints([("enter", "open")]).spans);
                 kept = right.len();
             } else {
-                right.push(Span::styled(tasks, dim()));
+                right.push(Span::styled(tasks, accent()));
             }
         }
         let tasks_width: usize = right.iter().map(Span::width).sum();
@@ -1606,7 +1607,13 @@ impl App {
             right.push(Span::styled(" · ", dim()));
         }
         let mode = self.shared.state.read().unwrap().permissions;
-        right.push(Span::styled(format!("{} mode", mode.name()), dim()));
+        // The more a mode does without a question, the more it stands out.
+        let style = match mode {
+            Mode::Manual => success(),
+            Mode::Auto => accent(),
+            Mode::Yolo => warning(),
+        };
+        right.push(Span::styled(format!("{} mode", mode.name()), style));
         if right.iter().map(Span::width).sum::<usize>() + 20 >= width {
             right.truncate(kept);
         }
@@ -1644,15 +1651,15 @@ impl App {
             None if self.is_listed => "no model".into(),
             None => "connecting".into(),
         };
-        let mut parts = vec![vec![Span::styled(model, dim())]];
+        let mut parts = vec![vec![Span::styled(model, accent().patch(bold()))]];
         let (used, window) = self.agent.context();
-        if window > 0 {
-            let style = if used * 100 >= window * 85 { warning() } else { dim() };
-            parts.push(vec![Span::styled(format!("{}/{}", format_tokens(used), format_tokens(window)), style)]);
+        if let Some(percent) = (used * 100).checked_div(window) {
+            let used = Span::styled(format_tokens(used), urgency(percent));
+            parts.push(vec![used, Span::styled(format!("/{}", format_tokens(window)), dim())]);
         }
         let cost = *self.agent.cost.lock().unwrap();
         if cost > 0.0 {
-            parts.push(vec![Span::styled(format_cost(cost), dim())]);
+            parts.push(vec![Span::styled(format_cost(cost), Style::new().fg(theme().cost))]);
         }
         let limits = if self.agent.uses_claude_code() { self.shared.limits.current() } else { Vec::new() };
         if !limits.is_empty() {
@@ -1665,7 +1672,7 @@ impl App {
         let shorter = path.match_indices('/').map(|(start, _)| format!("…{}", &path[start..]));
         let folder = std::iter::once(path.clone()).chain(shorter).find(|folder| row::width(folder) + taken <= room);
         if let Some(folder) = folder {
-            parts.insert(1, vec![Span::styled(folder, dim())]);
+            parts.insert(1, vec![Span::styled(folder, Style::new().fg(theme().folder))]);
         }
         Line::from(parts.join(&Span::styled(" · ", dim())))
     }
