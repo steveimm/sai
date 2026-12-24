@@ -67,9 +67,15 @@ impl Table {
             widths[column] += spare * (natural[column] - widths[column]) / missing;
         }
 
-        // Rounding leaves fewer columns than there are wide ones. One more can keep a word whole.
-        let left = room - wide.iter().map(|&column| widths[column]).sum::<usize>();
-        wide.sort_by_key(|&column| longest_word[column].checked_sub(widths[column] + 1).unwrap_or(usize::MAX));
+        // Rounding leaves fewer columns than there are wide ones. They first keep as many words whole as possible.
+        let mut left = room - wide.iter().map(|&column| widths[column]).sum::<usize>();
+        wide.sort_by_key(|&column| longest_word[column].saturating_sub(widths[column]));
+        for &column in &wide {
+            let more = longest_word[column].saturating_sub(widths[column]).min(left);
+            widths[column] += more;
+            left -= more;
+        }
+        wide.retain(|&column| widths[column] < natural[column]);
         for &column in wide.iter().take(left) {
             widths[column] += 1;
         }

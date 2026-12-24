@@ -95,13 +95,32 @@ fn wide_tables_shrink_and_narrow_ones_become_lists() {
 #[test]
 fn a_word_in_a_table_stays_whole_while_columns_are_free() {
     let row = |cells: [&str; 11]| format!("| {} |\n", cells.join(" | "));
-    let head = row(["id", "because", "second", "third", "value", "fourth", "name", "fifth", "sixth", "last", "seven"]);
-    let body =
-        row(["1", "three four", "a b c d e", "x y z w v", "one two", "a b c d e", "one two", "a b c d", "three four", "a b c", "one two"]);
-    let rows = text(&render(&format!("{head}{}{body}", row(["---"; 11])), 86));
-    assert!(rows[0].contains("because"), "{rows:#?}");
-    let divider = rows.iter().find(|row| row.starts_with('─')).unwrap();
-    assert_eq!(divider.chars().count(), 86, "{rows:#?}");
+    let because = (
+        ["id", "because", "second", "third", "value", "fourth", "name", "fifth", "sixth", "last", "seven"],
+        ["1", "three four", "a b c d e", "x y z w v", "one two", "a b c d e", "one two", "a b c d", "three four", "a b c", "one two"],
+    );
+    let duration = (
+        ["last", "duration", "first", "a", "value", "a", "name", "and", "two", "the", "third"],
+        [
+            "two an one third",
+            "last",
+            "name",
+            "and for the two",
+            "two first a",
+            "third field value",
+            "last second",
+            "one",
+            "last",
+            "two one",
+            "last and",
+        ],
+    );
+    for (word, (head, body)) in [("because", because), ("duration", duration)] {
+        let rows = text(&render(&format!("{}{}{}", row(head), row(["---"; 11]), row(body)), 86));
+        assert!(rows[0].contains(word), "{rows:#?}");
+        let divider = rows.iter().find(|row| row.starts_with('─')).unwrap();
+        assert_eq!(divider.chars().count(), 86, "{rows:#?}");
+    }
 }
 
 #[test]
