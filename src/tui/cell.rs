@@ -8,10 +8,11 @@ use ratatui::text::{Line, Span};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use crate::agent::prompt::split_header;
 use crate::agent::subagent::Status;
 use crate::diff::{DiffLine, counts};
 use crate::llm::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
-use crate::text::{clip, count_tokens, display_path, format_seconds, plain, plural, single_line, tokens};
+use crate::text::{clip, count_tokens, display_path, format_seconds, plain, plural, resolve, single_line, tokens};
 use crate::tools::read::{EMPTY_FILE, EMPTY_FOLDER};
 use crate::tools::{MAX_LINES, given};
 use crate::tui::diff;
@@ -117,6 +118,8 @@ pub struct Tool {
     pub note: Option<String>,
     /// Whether alt+b would move this command to the background.
     pub can_move: bool,
+    /// The name of the skill whose file this call reads.
+    pub skill: Option<String>,
 }
 
 impl Tool {
@@ -131,7 +134,20 @@ impl Tool {
             output: String::new(),
             note: None,
             can_move: false,
+            skill: None,
         }
+    }
+
+    /// The file that this call reads.
+    pub fn read_path(&self) -> Option<PathBuf> {
+        let path = argument(&self.arguments, "path").filter(|_| self.name == "read")?;
+        Some(resolve(&path, &self.cwd))
+    }
+
+    /// The name of the skill, with the lines when the call does not read all of it.
+    fn skill_title(&self) -> Option<Line<'static>> {
+        let name = self.skill.as_ref()?;
+        Some(skill_title(&format!("{name}{}", line_range(&serde_json::from_str(&self.arguments).unwrap_or_default()))))
     }
 
     pub fn shell_arguments(command: &str) -> String {
@@ -160,6 +176,9 @@ impl Tool {
     }
 
     fn rows(&self, width: usize, expanded: bool) -> Vec<Row> {
+        if let (Some(title), Some(result), Icon::Done) = (self.skill_title(), &self.result, self.icon()) {
+            return Cell::skill(title, &text_of(&result.content)).rows(width, expanded);
+        }
         let mut rows: Vec<Row> = self.header(width, expanded).into_iter().map(Row::toggling).collect();
         let mut body = self.body(width.saturating_sub(2).max(1), expanded);
         let status = self.status();
@@ -189,6 +208,9 @@ impl Tool {
     }
 
     fn header(&self, width: usize, expanded: bool) -> Vec<Row> {
+        if let Some(title) = self.skill_title() {
+            return wrap(&title, width, &[self.icon().span(), Span::raw(" ")], &[Span::raw("  ")]);
+        }
         let summary = summary(&self.name, &self.arguments, &self.cwd, expanded);
         // What a command is for comes first, and the command itself below it.
         let purpose = argument(&self.arguments, "description").filter(|text| self.is_command() && !text.trim().is_empty());
@@ -310,6 +332,17 @@ fn short_path(path: &str, cwd: &Path) -> String {
     }
 }
 
+/// The lines that a call of read asks for, unless these are all.
+fn line_range(arguments: &Map<String, Value>) -> String {
+    let number = |name: &str| given(arguments.get(name).and_then(Value::as_u64));
+    let start = number("offset").unwrap_or(1);
+    match number("limit") {
+        Some(limit) => format!(":{start}-{}", start.saturating_add(limit.min(MAX_LINES as u64) - 1)),
+        None if start > 1 => format!(":{start}"),
+        None => String::new(),
+    }
+}
+
 /// What a call does, in the words of its main argument.
 pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> String {
     let get = |name: &str| argument(arguments, name);
@@ -321,15 +354,7 @@ pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> Strin
             let timeout = number("timeout").map(|seconds| format!(" (timeout {seconds}s)")).unwrap_or_default();
             format!("{}{timeout}", get("command").unwrap_or_default())
         }
-        "read" => {
-            let start = number("offset").unwrap_or(1);
-            let range = match number("limit") {
-                Some(limit) => format!(":{start}-{}", start.saturating_add(limit.min(MAX_LINES as u64) - 1)),
-                None if start > 1 => format!(":{start}"),
-                None => String::new(),
-            };
-            format!("{}{range}", path().unwrap_or_default())
-        }
+        "read" => path().unwrap_or_default() + &line_range(&parsed),
         "edit" | "write" => path().unwrap_or_default(),
         "grep" | "find" => {
             let place = path().map(|path| format!(" in {path}")).unwrap_or_default();
@@ -355,6 +380,11 @@ pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> Strin
             if expanded { text } else { clip(&text, 200) }
         }
     }
+}
+
+pub fn skill_title(name: &str) -> Line<'static> {
+    let style = Style::new().fg(theme().skill);
+    Line::from(vec![Span::styled("skill", style.patch(bold())), Span::styled(format!(" {}", single_line(name)), style)])
 }
 
 /// How finished calls are counted once they are folded. Other calls always stay in view.
@@ -517,12 +547,17 @@ impl Cell {
         Self::Answer { source: source.into(), live: None }
     }
 
+    /// A skill that the user or the agent uses, with its text behind it.
+    pub fn skill(title: Line<'static>, text: &str) -> Self {
+        Self::Event { icon: Icon::Done, title, details: split_header(text.trim_start_matches('\u{feff}')).1.trim().into() }
+    }
+
     /// Whether this is a thought or a call that folds into one line with its neighbours.
     pub fn is_step(&self) -> bool {
         let is_shown = |result: &ToolResult| matches!(result.status, ToolStatus::Rejected | ToolStatus::NotRun);
         match self {
             Self::Thinking { .. } => true,
-            Self::Tool(tool) => counted(&tool.name).is_some() && !tool.result.as_ref().is_some_and(is_shown),
+            Self::Tool(tool) => counted(&tool.name).is_some() && !tool.result.as_ref().is_some_and(is_shown) && tool.skill.is_none(),
             _ => false,
         }
     }

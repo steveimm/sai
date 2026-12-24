@@ -273,6 +273,36 @@ fn an_agent_that_was_chosen_keeps_the_focus_and_gets_what_is_typed() {
 }
 
 #[test]
+fn a_task_that_a_running_subagent_has_not_read_waits_above_the_input_box() {
+    let sandbox = Sandbox::new("steering", |_, request| match last(request) {
+        "Correct it" => {
+            let started = messages(request).iter().filter_map(|message| message["content"].as_str());
+            let started = started.into_iter().find(|content| content.starts_with("Started subagent")).unwrap();
+            let id = &started.split_once("with ID ").unwrap().1[..8];
+            calls(&[("subagent", json!({ "action": "resume", "id": id, "task": "Only in src" }))])
+        }
+        content if content.ends_with("Only in src\n</task>") => text("Nothing there."),
+        content if content.contains("after its current calls") => text("Corrected."),
+        _ => start_subagent(request),
+    });
+    let mut terminal = view_subagent(&sandbox);
+    // From the list to the input box, and then to the main agent.
+    terminal.write("\x1b");
+    terminal.wait_for("back to Main");
+    terminal.write("\x1b");
+    terminal.wait_for("Started.");
+    terminal.write("Correct it\r");
+    terminal.read_until("Corrected.");
+    terminal.click(6, 23);
+    terminal.wait_for("From Main Only in src");
+    sandbox.write("work/go", "");
+    terminal.wait_for("Nothing there.");
+    terminal.wait_for("› Only in src");
+    assert!(!terminal.rows().iter().any(|row| row.contains("From Main Only")));
+    terminal.close();
+}
+
+#[test]
 fn the_effort_and_a_pause_are_for_the_subagent_on_screen() {
     let sandbox = Sandbox::new("shown", |_, request| match last(request) {
         content if content.ends_with("Count them") => text("There are 3."),

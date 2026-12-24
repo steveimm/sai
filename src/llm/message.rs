@@ -496,7 +496,7 @@ pub fn to_wire<'a>(system: &str, messages: impl IntoIterator<Item = &'a Message>
             Message::User { content } if !model.config.images => push_user(&mut wire, json!(text_without_images(content, IMAGE_LEFT_OUT))),
             Message::User { content } if has_image(content) => push_user(&mut wire, parts_wire(content)),
             // Claude Code announces a message during a call as one of the user.
-            Message::Updates { .. } | Message::Subagents { .. } if is_claude_code => {
+            Message::Updates { .. } | Message::Subagents { .. } | Message::Task { .. } if is_claude_code => {
                 wire.push(json!({ "role": "user", "content": message.user_text(), "is_data": true }));
             }
             other => push_user(&mut wire, json!(other.user_text())),
@@ -619,6 +619,12 @@ mod tests {
         // Servers accept images only from the user, and some of them only one message at a time.
         assert_eq!(roles(Kind::OpenaiChatCompletions), ["tool false", "user true"]);
         assert_eq!(roles(Kind::ClaudeCode), ["tool true", "user false", "user false", "user false"]);
+
+        // During a call, Claude Code would present these as messages of the user.
+        let provider = Provider { kind: Kind::ClaudeCode, ..Provider::default() };
+        let messages = [Message::Task { text: "Look.".into() }, Message::Subagents { results: Vec::new() }, messages[3].clone()];
+        let wire = to_wire("", &messages, &Model::new("p", &provider, ModelConfig::named("m")));
+        assert_eq!(wire[1..].iter().map(|message| message["is_data"] == true).collect::<Vec<_>>(), [true, true, false]);
 
         // Templates put nothing between two parts.
         let mut wire = Vec::new();

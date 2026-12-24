@@ -28,7 +28,7 @@ use crate::llm::claude::{self, Limit};
 use crate::llm::message::{Message, Part};
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, new_id, plural, single_line};
-use crate::tui::cell::Cell;
+use crate::tui::cell::{Cell, FROM_MAIN};
 use crate::tui::clipboard::{self, Copied, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
@@ -42,7 +42,7 @@ use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, EDIT_KEYS, accent, bold, dim, hint, hints, success, theme, warning};
-use crate::tui::transcript::{DOUBLE_CLICK, Transcript, prompt_text};
+use crate::tui::transcript::{DOUBLE_CLICK, Skills, Transcript, prompt_text};
 use crate::tui::usage;
 use crate::{Open, Options, start};
 
@@ -179,6 +179,7 @@ pub struct App {
 
     pub composer: Composer,
     pub skills: Vec<prompt::Skill>,
+    pub skill_files: Skills,
     /// Skills that cannot be used, with the reason.
     pub skipped: Vec<(PathBuf, String)>,
     pub dialog: Option<Dialog>,
@@ -358,6 +359,7 @@ impl App {
             panel: Panel::default(),
             composer: Composer::new(),
             skills: Vec::new(),
+            skill_files: Skills::default(),
             skipped: Vec::new(),
             dialog: None,
             setup: None,
@@ -1532,6 +1534,7 @@ impl App {
         for view in self.views.values_mut() {
             view.transcript.set_blink(is_icon_off);
             view.transcript.set_thoughts(shows_thoughts);
+            view.transcript.set_skills(&self.skill_files);
         }
 
         let conversation = self.draw_panel(frame, area);
@@ -1599,12 +1602,18 @@ impl App {
         let agent = self.shown();
         let queue = agent.queue();
         let is_running = agent.is_running();
+        // When a subagent does not run, its tasks are already in the conversation.
+        let tasks = queue.tasks().filter(|_| is_running).map(|text| vec![Part::text(text)]).collect();
+        let mut lines = waiting_lines(FROM_MAIN, &tasks);
         // Between sending and the start of the run, the queue would only flash up.
         if queue.messages.is_empty() || (!is_running && is_starting) {
-            return Vec::new();
+            if !lines.is_empty() {
+                lines.push(Line::default());
+            }
+            return lines;
         }
         let name = if queue.delivery == Delivery::Steer { "steering" } else { "follow-up" };
-        let mut lines = waiting_lines(name, &queue.messages);
+        lines.extend(waiting_lines(name, &queue.messages));
         if !self.is_covered() {
             let force = format!("{ALT}+s");
             let other = if queue.delivery == Delivery::Steer { "follow up" } else { "steer" };

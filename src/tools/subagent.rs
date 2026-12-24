@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Context, Output, filled, parse, tool};
-use crate::agent::subagent::{self, Subagent};
+use crate::agent::subagent::{self, Status, Subagent};
 use crate::agent::{Agent, Choice};
 use crate::config::Model;
 use crate::llm::message::Message;
@@ -81,12 +81,16 @@ pub fn run(args: Value, context: &Context) -> Result<Output> {
         }
         "resume" => {
             let child = find()?;
-            let (task, is_busy) = (filled(task), child.progress().is_busy());
-            if is_busy && task.is_none() {
+            let (task, progress) = (filled(task), child.progress());
+            if progress.is_busy() && task.is_none() {
                 bail!("{} Provide a task to tell it something.", state(&child));
             }
             child.send(parent, Message::Task { text: task.unwrap_or_else(|| CONTINUE.into()) });
-            let what = if is_busy { "gets the task after its current calls" } else { "goes on" };
+            let what = match progress.status {
+                Status::Queued => "gets the task when its turn comes",
+                Status::Running if progress.is_busy() => "gets the task after its current calls",
+                _ => "goes on",
+            };
             format!("Subagent \"{}\" with ID {} {what}. Its answer will arrive in a later message.", child.title, child.id())
         }
         "stop" => {
