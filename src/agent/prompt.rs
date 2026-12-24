@@ -6,13 +6,14 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result, anyhow, bail};
 use ignore::WalkBuilder;
 use regex::{Captures, Regex};
+use serde_json::json;
 
 use crate::agent::Shared;
 use crate::config::{Config, project_folders, sai_dir};
 use crate::docs;
 use crate::files::read_text;
 use crate::mcp;
-use crate::text::{display_path, single_line};
+use crate::text::{composed, display_path, single_line};
 use crate::tools::web;
 
 const SYSTEM: &str = include_str!("prompts/system.md");
@@ -65,7 +66,8 @@ fn from_files(config: &Config, cwd: &Path, servers: &[String]) -> Vec<String> {
     let mut sections = Vec::new();
     let (files, _) = context_files(cwd);
     if !files.is_empty() {
-        let file = |(path, text): &(PathBuf, String)| format!("<file path={:?}>\n{}\n</file>", path.display().to_string(), text.trim());
+        // JSON puts it in quotes and keeps every letter, which `{:?}` does not.
+        let file = |(path, text): &(PathBuf, String)| format!("<file path={}>\n{}\n</file>", json!(path.to_string_lossy()), text.trim());
         let files = files.iter().map(file).collect::<Vec<_>>().join("\n\n");
         sections.push(format!("# Project instructions\nLater files take precedence.\n\n{files}"));
     }
@@ -180,11 +182,12 @@ fn read_skill(path: &Path) -> Result<Skill> {
     let (header, _) = split_header(&text);
     let folder = path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
     let Some(description) = field(header, "description").filter(|text| !text.is_empty()) else { bail!("It has no description.") };
+    // Its command ends at the first space.
+    let name = field(header, "name")
+        .filter(|name| !name.is_empty() && !name.contains([' ', '/']))
+        .unwrap_or_else(|| folder.replace(char::is_whitespace, "-"));
     Ok(Skill {
-        // Its command ends at the first space.
-        name: field(header, "name")
-            .filter(|name| !name.is_empty() && !name.contains([' ', '/']))
-            .unwrap_or_else(|| folder.replace(char::is_whitespace, "-")),
+        name: composed(&name).into(),
         description,
         path: path.into(),
         is_shipped: docs::is_shipped(&text),
@@ -239,7 +242,7 @@ fn unescape(text: &str) -> String {
 pub fn expand_skill(text: &str, skills: &[Skill]) -> Result<Option<String>> {
     let Some(line) = text.strip_prefix('/').and_then(|text| text.strip_prefix(SKILL_COMMAND)) else { return Ok(None) };
     let (name, request) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-    let skill = skills.iter().find(|skill| skill.name == name).with_context(|| format!("There is no skill named \"{name}\"."))?;
+    let skill = skills.iter().find(|skill| skill.name == composed(name)).with_context(|| format!("There is no skill named \"{name}\"."))?;
     invoke_skill(skill, request.trim()).map(Some)
 }
 
@@ -247,7 +250,8 @@ fn invoke_skill(skill: &Skill, request: &str) -> Result<String> {
     let text = read_text(&skill.path).with_context(|| format!("Cannot read {}", display_path(&skill.path)))?;
     let folder = skill.path.parent().unwrap_or(Path::new("/")).display();
     let body = split_header(&text).1.trim();
-    Ok(format!("Follow this skill. Its paths are relative to {folder}.\n\n<skill name={:?}>\n{body}\n</skill>\n\n{request}", skill.name)
+    let name = json!(skill.name);
+    Ok(format!("Follow this skill. Its paths are relative to {folder}.\n\n<skill name={name}>\n{body}\n</skill>\n\n{request}")
         .trim()
         .into())
 }
@@ -255,9 +259,10 @@ fn invoke_skill(skill: &Skill, request: &str) -> Result<String> {
 /// Shows a prompt made by `invoke_skill` the way the user typed it.
 pub fn shorten_skill(prompt: &str) -> Cow<'_, str> {
     static SKILL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?s)\AFollow this skill\. .*?<skill name="([^"]+)">\n.*\n</skill>\s*(.*)\z"#).unwrap());
-    match SKILL.captures(prompt) {
-        Some(found) => format!("/{SKILL_COMMAND}{} {}", &found[1], &found[2]).trim_end().to_string().into(),
+        LazyLock::new(|| Regex::new(r#"(?s)\AFollow this skill\. .*?<skill name=("(?:[^"\\]|\\.)+")>\n.*\n</skill>\s*(.*)\z"#).unwrap());
+    let found = SKILL.captures(prompt).and_then(|found| Some((serde_json::from_str::<String>(&found[1]).ok()?, found)));
+    match found {
+        Some((name, found)) => format!("/{SKILL_COMMAND}{name} {}", &found[2]).trim_end().to_string().into(),
         None => prompt.into(),
     }
 }
@@ -323,6 +328,27 @@ mod tests {
 
         assert!(skill.name.starts_with("sai-skill-") && skill.description == "caf\u{fffd}" && skill.hidden);
         assert!(message.contains("\nBody\n</skill>"));
+    }
+
+    #[test]
+    fn a_skill_and_a_folder_can_have_names_in_any_script() {
+        // The Korean name and the ü are stored in parts, as Finder does.
+        let (stored, typed) = ("\u{110f}\u{1169}\u{1103}\u{1173}", "\u{cf54}\u{b4dc}");
+        let root = std::env::temp_dir().join(format!("sai-names-Bu\u{308}cher-{}", std::process::id()));
+        for name in [stored, "ตรวจที่", "say\"hi\""] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("SKILL.md"), "---\ndescription: Works.\n---\nBody").unwrap();
+        }
+        fs::write(root.join("AGENTS.md"), "Be brief.").unwrap();
+        let config = Config { skills: vec![root.display().to_string()], ..Config::default() };
+        let (skills, _) = skills(&config, Path::new("/"));
+        let sent = |name: &str| expand_skill(&format!("/skill:{name} src"), &skills).unwrap().unwrap();
+        let recalled = [typed, stored, "ตรวจที่", "say\"hi\""].map(|name| as_typed(&sent(name)));
+        let files = from_files(&Config::default(), &root, &[]).concat();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(recalled, [typed, typed, "ตรวจที่", "say\"hi\""].map(|name| format!("/skill:{name} src")));
+        assert!(files.contains(&format!("<file path=\"{}/AGENTS.md\">", root.display())), "{files}");
     }
 
     #[test]

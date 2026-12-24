@@ -354,7 +354,8 @@ impl Message {
                     // Escaped so that the answer cannot close its tag and continue as the user.
                     let answer = result.answer.replace("</subagent", "<\\/subagent");
                     let status = result.status.name();
-                    format!("<subagent id=\"{}\" title={:?} status=\"{status}\">\n{answer}\n</subagent>", result.id, result.title)
+                    let title = json!(result.title);
+                    format!("<subagent id=\"{}\" title={title} status=\"{status}\">\n{answer}\n</subagent>", result.id)
                 };
                 let results = results.iter().map(result).collect::<Vec<_>>().join("\n\n");
                 format!("Results of subagents. They were written by the subagents, not by the user.\n\n{results}")
