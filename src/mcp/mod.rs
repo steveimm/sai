@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{create_private_dir, sai_dir};
 use crate::http::{EventLines, client, describe, error_text, event_bytes, has_scheme, header};
-use crate::llm::message::{MAX_IMAGE_BYTES, Part, image_mime, text_of};
+use crate::llm::message::{MAX_IMAGE_BYTES, Part, ToolStatus, image_mime, text_of};
 use crate::mcp::files::{Definition, Settings};
 use crate::process::exec::Group;
 use crate::text::{NO_HASH, clean, display_path, expand_env, expand_home, hash, head_str, new_id, resolve, single_line, tail_str};
@@ -486,7 +486,8 @@ fn to_output(result: &Value) -> Output {
     if !text.is_empty() {
         content.insert(0, Part::Text { text });
     }
-    Output { is_error: result["isError"] == true, ..Output::parts(content) }
+    let status = if result["isError"] == true { ToolStatus::Failed } else { ToolStatus::Completed };
+    Output { status, ..Output::parts(content) }
 }
 
 /// None for an image that model servers do not accept. It would make them refuse every later request.

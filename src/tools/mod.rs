@@ -24,7 +24,7 @@ use self::search::Limit;
 use crate::agent::{Agent, Event, Role};
 use crate::config::create_private_dir;
 use crate::diff::DiffLine;
-use crate::llm::message::Part;
+use crate::llm::message::{Part, ToolStatus};
 use crate::text::{self, clip, follow_links, middle_cut, new_id, plural, resolve, tokens};
 
 pub const INTERRUPTED: &str = "The user interrupted this call.";
@@ -38,7 +38,7 @@ const MAX_DIFF: usize = 512 * 1024;
 #[derive(Debug, Default)]
 pub struct Output {
     pub content: Vec<Part>,
-    pub is_error: bool,
+    pub status: ToolStatus,
     pub diff: Vec<DiffLine>,
 }
 
@@ -52,7 +52,7 @@ impl Output {
     }
 
     pub fn error(text: impl Into<String>) -> Self {
-        Self { is_error: true, ..Self::text(text) }
+        Self { status: ToolStatus::Failed, ..Self::text(text) }
     }
 
     pub fn json(value: &Value) -> Self {
@@ -218,7 +218,7 @@ pub fn estimate<'a>(definitions: impl IntoIterator<Item = &'a Value>) -> u64 {
     definitions.into_iter().map(|tool| tokens(tool.to_string().len())).sum()
 }
 
-pub use bash::shell;
+pub use bash::{ShellEnd, shell};
 
 pub async fn run(name: &str, args: Value, context: &Context) -> Result<Output> {
     let (cwd, shared) = (context.cwd.clone(), context.agent.shared.clone());

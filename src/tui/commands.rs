@@ -775,7 +775,7 @@ impl App {
         };
         lines.extend(spec.instruction.iter().flat_map(|text| field("Instruction", text)));
         lines.extend(field("Folder", &display_path(&spec.cwd)));
-        lines.extend(field("Log", &display_path(&log)));
+        lines.extend(log.iter().flat_map(|path| field("Log", &display_path(path))));
         lines.extend(error.iter().flat_map(|text| field("Error", text)));
         if !output.trim().is_empty() {
             lines.push(Line::default());
@@ -792,10 +792,11 @@ impl App {
         }
         let agent = self.agent.clone();
         let label = self.tasks().into_iter().find(|item| item.id == id).map(|item| item.label).unwrap_or_default();
-        let text = format!("The user stopped the background task {id}: {label}");
+        let mut text = format!("The user stopped the background task {id}: {label}");
         if let Ok(job) = background.job(id) {
             tokio::spawn(async move {
                 if background.stop_process(&job.id).await.is_ok() {
+                    text.extend(job.view().error.map(|error| format!("\n{error}")));
                     agent.note(Message::Note { text });
                 }
             });
