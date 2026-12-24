@@ -58,6 +58,8 @@ while hear; do
       say '{"type":"control_response","response":{"request_id":"'${id%%'"'*}'","response":{"models":[{"value":"default"},{"value":"haiku"}]}}}' ;;
     *'"request_id":"list"'*) ;;
     *'"subtype":"get_usage"'*)
+      # The answer during a request can take a while, because it has the limits of the plan too.
+      [ -e "$HOME/busy" ] && [ "${id%%'"'*}" = usage ] && continue
       say '{"type":"control_response","response":{"request_id":"'${id%%'"'*}'","response":{"session":{"total_cost_usd":'$(total)'}}}}' ;;
     *tools/list_changed*) request list '"tools/list"' ;;
     *'"shouldQuery":false'*) say '{"type":"result"}' ;;
@@ -70,10 +72,11 @@ while hear; do
     *'Use a wrong tool'*) refuse tool_use ;;
     *'Use a blocked tool'*) refuse refusal ;;
     *'Take your time'*) call bash '{\"command\":\"touch started; sleep 30\"}' ;;
-    *'"mcp_response"'*) message '{"type":"text"}' '{"type":"text_delta","text":"It says walrus."}' end_turn ;;
+    *'"mcp_response"'*) [ -e "$HOME/busy" ] || message '{"type":"text"}' '{"type":"text_delta","text":"It says walrus."}' end_turn ;;
     *'"type":"user"'*'Read a.txt'* | *'Read a.txt'*'"type":"user"'*)
       case "$line" in *'fill the window'*) tokens=990000 ;; esac
-      call read '{\"path\":\"a.txt\"}' ;;
+      call read '{\"path\":\"a.txt\"}'
+      case "$line" in *'until it breaks'*) exit 3 ;; esac ;;
     *'"type":"user"'*) message '{"type":"text"}' '{"type":"text_delta","text":"Yes."}' end_turn ;;
   esac
 done
@@ -251,6 +254,25 @@ fn the_cost_of_a_call_is_counted_when_sai_ends_during_it() {
     // The next process of the session starts with this cost, which counts only once.
     assert!(command(&sandbox, &["-c", "-p", "Sure?"]).output().unwrap().status.success());
     assert_eq!(sandbox.costs(), [0.0, 1.0, 1.0]);
+}
+
+#[test]
+fn the_cost_of_a_call_is_counted_when_the_request_after_it_is_stopped() {
+    let sandbox = sandbox("claude-stop");
+    sandbox.write("home/busy", "");
+    // The process before it only names the models.
+    let log = sandbox.path("home/claude-1.log");
+    end_when(command(&sandbox, &["-p", "Read a.txt"]), || std::fs::read_to_string(&log).is_ok_and(|log| log.contains("walrus")));
+    // The call, the stopped request, and what came after it.
+    assert_eq!(sandbox.costs(), [0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn another_process_goes_on_when_one_has_ended_during_a_call() {
+    let sandbox = sandbox("claude-crash");
+    let output = command(&sandbox, &["-p", "Read a.txt until it breaks"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Yes.\n");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "sai: Retry 1: Claude Code has ended (exit status: 3).\n");
 }
 
 #[test]

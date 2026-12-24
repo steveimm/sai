@@ -302,7 +302,10 @@ impl Process {
     /// Why the process has ended.
     async fn ended(&mut self) -> String {
         let ended = async {
-            let _ = (&mut self.read_errors).await;
+            // Awaiting it again after its end panics, and a process can be asked again after it has ended.
+            if !self.read_errors.is_finished() {
+                let _ = (&mut self.read_errors).await;
+            }
             self.program.child.wait().await
         };
         let status = tokio::time::timeout(EXIT_TIMEOUT, ended).await;

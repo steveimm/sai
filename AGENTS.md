@@ -185,6 +185,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   Only when a safety check stopped the answer, it may not, and says so.
   A call of a tool that it does not have, or whose arguments it cannot read, it refuses itself and goes on.
   So sai does not make it either, see `ToolCall::refusal`.
+  Claude Code knows a tool only by its full name with `mcp__sai__`, so the name counts as the model wrote it.
 - During a call, Claude Code presents each message as one of the user.
   So what tasks and subagents report goes into the last result that it asks for, see `convert::news`.
 - Other sessions of Claude Code on the same computer can write to each other.
@@ -195,6 +196,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   sai asks for them with every request.
   The cost counts over all processes of a session, so sai adds what is new, see `Running::new_cost`.
   That of an answer with calls comes with the next request, or when its process ends, see `State::finish`.
+  When that request is stopped, the process says it in the background, so the user does not wait, see `State::leave`.
   When the agent ends before another request, it is an entry marked as `late` in the session file, see `Agent::stop_claude`.
 - sai runs the `claude` that is installed, and never reads or sends its credentials.
   Variables that start with `ANTHROPIC_` are removed.

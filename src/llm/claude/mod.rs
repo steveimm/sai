@@ -6,6 +6,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::message::Assistant;
@@ -73,6 +74,8 @@ struct State {
     dropped: usize,
     /// The cost of ended processes in dollars that no request has counted yet.
     uncounted: f64,
+    /// The same for processes that still have to say it.
+    ending: JoinSet<f64>,
 }
 
 struct Running {
@@ -81,6 +84,8 @@ struct Running {
     tip: Option<Place>,
     /// When this answer came, if it has calls.
     called: Option<Instant>,
+    /// Whether it still has to say what this answer has cost.
+    owes_cost: bool,
     /// The calls of this answer that Claude Code did not refuse, so it waits for their results.
     accepted: Vec<String>,
     /// How many of its tools the last request had. The model hears of the others with the next one.
@@ -99,7 +104,8 @@ impl Worker {
     pub async fn stop(&self) -> f64 {
         let mut state = self.state.lock().await;
         state.finish().await;
-        std::mem::take(&mut state.uncounted)
+        let ending = std::mem::take(&mut state.ending).join_all().await;
+        std::mem::take(&mut state.uncounted) + ending.iter().sum::<f64>()
     }
 
     /// Ends a process that has asked the model again by itself, when nobody waits for the answer.
@@ -124,21 +130,25 @@ impl Worker {
 impl State {
     /// Ends the process, but not before its last answer is in the session, where the next process needs it.
     async fn stop(&mut self) {
-        let Some(running) = self.running.take() else { return };
-        if let Some(called) = running.called {
-            tokio::time::sleep_until((called + WRITE_TIME).into()).await;
+        if let Some(running) = self.running.take() {
+            running.wait_for_session().await;
         }
-        drop(running);
     }
 
     /// The same, but first asks for the cost of an answer with calls, which otherwise comes with the next request.
     async fn finish(&mut self) {
-        if let Some(running) = self.running.as_mut().filter(|running| running.called.is_some())
-            && let Ok(usage) = within(COST_TIMEOUT, running.process.usage()).await
-        {
-            self.uncounted += running.new_cost(&usage["session"]["total_cost_usd"]);
+        if let Some(running) = &mut self.running {
+            self.uncounted += running.owed_cost().await;
         }
         self.stop().await;
+    }
+
+    /// The same after a request that was stopped or has failed. The user does not wait for the cost,
+    /// so a later request or `Worker::stop` counts it.
+    async fn leave(&mut self) {
+        let Some(mut running) = self.running.take_if(|running| running.owes_cost) else { return self.stop().await };
+        running.wait_for_session().await;
+        self.ending.spawn(async move { running.owed_cost().await });
     }
 }
 
@@ -203,8 +213,11 @@ pub(super) async fn stream(request: &Request<'_>, cancel: &CancellationToken, on
     let answered = cancel.run_until_cancelled(answer(request, &mut state, &mut reply, on)).await;
     state.dropped = reply.dropped;
     if !matches!(answered, Some(Ok(()))) {
-        // This ends the response too.
-        state.stop().await;
+        // This ends the response too, but only after the cost of the answer before is known.
+        state.leave().await;
+    }
+    while let Some(Ok(cost)) = state.ending.try_join_next() {
+        state.uncounted += cost;
     }
     reply.add_cost(std::mem::take(&mut state.uncounted), on);
     drop(state);
@@ -256,6 +269,7 @@ async fn answer(request: &Request<'_>, state: &mut State, reply: &mut Reply, on:
     };
     let has_calls = !reply.message.tool_calls.is_empty();
     running.called = has_calls.then(Instant::now);
+    running.owes_cost = has_calls;
     running.accepted = reply.accepted();
     running.tip = Some(place.clone());
     if !has_calls {
@@ -347,7 +361,24 @@ impl Running {
     /// What the session has cost since the last time. Of an answer with calls, that comes with the next request.
     fn new_cost(&mut self, total: &Value) -> f64 {
         let Some(total) = total.as_f64() else { return 0.0 };
+        self.owes_cost = false;
         (total - self.cost.replace(total).unwrap_or(total)).max(0.0)
+    }
+
+    /// Asks for the cost of an answer with calls, if no request has brought it.
+    async fn owed_cost(&mut self) -> f64 {
+        if !self.owes_cost {
+            return 0.0;
+        }
+        let usage = within(COST_TIMEOUT, self.process.usage()).await.unwrap_or_default();
+        self.new_cost(&usage["session"]["total_cost_usd"])
+    }
+
+    /// Waits until its last answer is in the session.
+    async fn wait_for_session(&self) {
+        if let Some(called) = self.called {
+            tokio::time::sleep_until((called + WRITE_TIME).into()).await;
+        }
     }
 
     async fn go_on(&mut self, request: &Request<'_>, conversation: &Conversation<'_>) -> Result<()> {
@@ -528,8 +559,19 @@ async fn begin(
     // Only a new session has cost nothing yet for sure.
     let cost = known.is_none().then_some(0.0);
     let (tools, new_tools) = (process.tools.len(), tools(request.tools, false));
-    let accepted = Vec::new();
-    let mut running = Running { process, tip: None, called: None, accepted, tools, new_tools, model, level, has_warned: false, cost };
+    let mut running = Running {
+        process,
+        tip: None,
+        called: None,
+        owes_cost: false,
+        accepted: Vec::new(),
+        tools,
+        new_tools,
+        model,
+        level,
+        has_warned: false,
+        cost,
+    };
     running.catch_up(conversation, known).await.map_err(again)?;
     Ok(running)
 }
