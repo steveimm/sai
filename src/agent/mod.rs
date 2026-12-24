@@ -24,7 +24,7 @@ use crate::agent::calls::Repeats;
 use crate::agent::events::Events;
 use crate::agent::prompt::System;
 use crate::agent::subagent::Subagents;
-use crate::config::{Config, Kind, Model, State};
+use crate::config::{Config, Kind, Mode, Model, State};
 use crate::diff::DiffLine;
 use crate::llm::claude::{Limit, Worker};
 use crate::llm::message::{Assistant, Message, Part, Stop, ToolResult, Usage, shell_result, to_wire};
@@ -91,9 +91,10 @@ impl Shared {
         models.iter().find(|model| model.name() == name).or(only).cloned()
     }
 
-    /// Whether the model that checks calls in auto mode is known, if the user has chosen one.
+    /// Whether the model that checks calls is known. Only auto mode needs one, and the user does not have to choose it.
     pub fn knows_classifier(&self) -> bool {
-        let name = self.state.read().unwrap().classifier.clone();
+        let state = self.state.read().unwrap().clone();
+        let name = state.classifier.filter(|_| state.permissions == Mode::Auto);
         name.is_none_or(|name| self.find_model(&name).is_some())
     }
 
