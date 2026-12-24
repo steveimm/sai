@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -8,9 +9,9 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use crate::agent::prompt::{self, SKILL_COMMAND};
+use crate::agent::prompt::{self, SKILL_COMMAND, System};
 use crate::agent::subagent::{self, Subagent};
-use crate::agent::{Choice, Summary};
+use crate::agent::{Agent, Choice, Role, Summary};
 use crate::config::{Config, Mode, State};
 use crate::llm::message::Message;
 use crate::mcp;
@@ -288,7 +289,7 @@ impl App {
     }
 
     fn current_model(&self) -> String {
-        self.agent.choice().map(|choice| choice.model.name()).unwrap_or_default()
+        self.shown().choice().map(|choice| choice.model.name()).unwrap_or_default()
     }
 
     fn models(&self, current: &str) -> Vec<Item> {
@@ -306,20 +307,29 @@ impl App {
         models.iter().map(item).collect()
     }
 
+    /// Applies a choice to the agent on screen. That of the main agent is also the default for later sessions.
+    fn set_choice(&mut self, choice: Choice, default: impl Fn(&mut State)) {
+        self.shown().set_choice(choice);
+        if self.is_main() {
+            self.settle();
+            self.save(default);
+        }
+    }
+
     pub fn set_model(&mut self, name: &str) -> Result<()> {
+        self.check_shown()?;
         let model = self.shared.find_model(name).with_context(|| self.shared.unknown_model(name))?;
         let name = model.name();
-        let level = start::level(&self.shared, &self.agent.session(), &model);
-        self.agent.set_choice(Choice { model, level, is_fallback: false });
-        self.settle();
+        let level = start::level(&self.shared, &self.shown().session(), &model);
+        self.set_choice(Choice { model, level, is_fallback: false }, |state| state.model = Some(name.clone()));
         self.show_limits();
-        self.save(|state| state.model = Some(name.clone()));
         Ok(())
     }
 
-    /// The choice of a model that has effort levels.
+    /// The choice of the agent on screen, when its model has effort levels.
     fn effort_choice(&self) -> Result<Choice> {
-        let choice = self.agent.choice().context("No model is selected.")?;
+        self.check_shown()?;
+        let choice = self.shown().choice().context("No model is selected.")?;
         if choice.model.config.effort.levels().is_empty() {
             let name = choice.model.name();
             bail!("{name} has no effort levels. Add them to the config, such as effort = [\"low\", \"high\"].");
@@ -334,7 +344,7 @@ impl App {
     }
 
     fn levels(&self) -> Vec<Item> {
-        let Some(Choice { model, level, .. }) = self.agent.choice() else { return Vec::new() };
+        let Some(Choice { model, level, .. }) = self.shown().choice() else { return Vec::new() };
         model.config.effort.levels().into_iter().map(|name| Item::new(name, name, "").current(name == level)).collect()
     }
 
@@ -345,10 +355,7 @@ impl App {
         }
         choice.level = level.into();
         let name = choice.model.name();
-        self.agent.set_choice(choice);
-
-        let level = level.to_string();
-        self.save(|state| drop(state.effort.insert(name.clone(), level.clone())));
+        self.set_choice(choice, |state| drop(state.effort.insert(name.clone(), level.into())));
         Ok(())
     }
 
@@ -499,7 +506,7 @@ impl App {
             bail!("Name a folder, such as /cd src.");
         }
         self.check_unused()?;
-        let path = typed_path(argument, &self.agent.cwd());
+        let path = typed_path(argument, &self.shown().cwd());
         let path = path.canonicalize().with_context(|| format!("Cannot open {}", display_path(&path)))?;
         start::check_folder(&path)?;
         std::fs::read_dir(&path).with_context(|| format!("Cannot open {}", display_path(&path)))?;
@@ -508,6 +515,7 @@ impl App {
             return Ok(());
         }
         self.agent.change_dir(&path);
+        self.view(&self.agent.id.clone());
         self.enter_folder(true);
         Ok(())
     }
@@ -542,12 +550,12 @@ impl App {
             self.agent.session().entries().iter().filter_map(typed_prompt).map(|prompt| prompt.text_only()).collect();
         prompts.extend(history::load(&cwd));
         self.composer.set_history(prompts);
-        let (files, failed) = prompt::context_files(&cwd);
         self.panel.set_cwd(&cwd);
         self.main().set_cwd(&cwd);
-        self.composer.set_cwd(cwd);
+        self.composer.set_cwd(self.shown().cwd());
 
-        self.show_header(&files);
+        self.show_header();
+        let (_, failed) = prompt::context_files(&cwd);
         failed.into_iter().for_each(|text| self.warn(text));
     }
 
@@ -559,10 +567,12 @@ impl App {
         self.requests.push(Request::Title(format!("sai · {}", name.replace(char::is_control, " "))));
     }
 
-    /// Shows the header of the conversation as it is now.
-    pub fn show_header(&mut self, files: &[(PathBuf, String)]) {
-        let header = self.header(files);
-        self.main().set_header(header);
+    /// Shows the header of the conversation as it is now, also in the views of its subagents. Those in another folder keep theirs.
+    pub fn show_header(&mut self) {
+        let cwd = self.agent.cwd();
+        let header = self.header(&cwd);
+        let has_it = |view: &&mut View| !matches!(view.agent.role, Role::Side(_)) && view.agent.cwd() == cwd;
+        self.views.values_mut().filter(has_it).for_each(|view| view.transcript.set_header(header.clone()));
     }
 
     /// Finds the skills of the working directory and completes them together with the commands.
@@ -594,16 +604,16 @@ impl App {
         usable.chain(skipped).collect()
     }
 
-    /// What the conversation starts with.
-    fn header(&self, files: &[(PathBuf, String)]) -> Vec<Line<'static>> {
-        let cwd = self.agent.cwd();
-        let mut facts: Vec<String> = files.iter().map(|(path, _)| display_path(path)).collect();
-        let skills: Vec<String> = self.skills.iter().map(|skill| skill.name.clone()).collect();
+    /// What a conversation in this folder starts with.
+    pub fn header(&self, cwd: &Path) -> Vec<Line<'static>> {
+        let mut facts: Vec<String> = prompt::context_files(cwd).0.iter().map(|(path, _)| display_path(path)).collect();
+        let (skills, skipped) = prompt::skills(&self.shared.config(), cwd);
+        let skills: Vec<String> = skills.into_iter().map(|skill| skill.name).collect();
         if !skills.is_empty() {
             facts.push(format!("Skills: {}", first_names(&skills)));
         }
-        if !self.skipped.is_empty() {
-            facts.push(format!("{} not loaded · /skills", plural(self.skipped.len(), "skill", "skills")));
+        if !skipped.is_empty() {
+            facts.push(format!("{} not loaded · /skills", plural(skipped.len(), "skill", "skills")));
         }
         let is_usable = |server: &mcp::ServerInfo| !matches!(server.status, mcp::Status::Failed(_) | mcp::Status::Disabled);
         let servers: Vec<String> = self.shared.mcp.servers().into_iter().filter(is_usable).map(|server| server.name).collect();
@@ -611,7 +621,7 @@ impl App {
             facts.push(format!("MCP servers: {}", first_names(&servers)));
         }
         let version = Line::styled(concat!("v", env!("CARGO_PKG_VERSION")), bold());
-        let mut lines = vec![version, Line::styled(display_path(&cwd), dim()), hints([("/help", "show keys and commands")])];
+        let mut lines = vec![version, Line::styled(display_path(cwd), dim()), hints([("/help", "show keys and commands")])];
         if !facts.is_empty() {
             lines.push(Line::default());
         }
@@ -743,7 +753,12 @@ impl App {
     fn view_agent(&mut self, id: &str) -> Result<()> {
         if self.earlier.iter().any(|item| item.id == id) && !self.views.contains_key(id) {
             let session = Session::read(&self.agent.session().folder().join(format!("{id}.jsonl")))?;
-            self.views.insert(id.into(), View::new(Transcript::load(&session)));
+            let mut transcript = Transcript::load(&session);
+            transcript.set_header(self.header(&session.cwd));
+            let (choice, role) = (start::last_choice(&self.shared, &session), Role::Subagent(Arc::downgrade(&self.agent)));
+            // It never runs. It has what the status line shows.
+            let agent = Agent::new(self.shared.clone(), session, System::default(), choice, role);
+            self.views.insert(id.into(), View::new(agent, transcript));
         }
         self.view(id);
         self.focus = Focus::Input;
@@ -888,7 +903,7 @@ impl App {
             ("ctrl+w/u/k", "delete a word or to the start or end of the line"),
             ("esc", "interrupt, close, or leave shell mode"),
             ("esc esc", "go back to a message or another branch"),
-            ("ctrl+c", "clear the input, twice to quit"),
+            ("ctrl+c", "clear the input, pause the subagent on screen, or twice to quit"),
             ("ctrl+d", "close the panel on the right, or quit"),
             ("tab", "switch queued messages between steering and follow-up"),
             (send.as_str(), "interrupt and send queued messages now"),

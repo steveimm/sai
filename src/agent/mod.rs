@@ -215,8 +215,8 @@ pub struct Agent {
     /// Whether the server has refused the conversation because of its length, until it is compacted.
     refused: AtomicBool,
     context_tokens: AtomicU64,
-    /// What the session has cost so far in dollars. Its subagents and side chats have the same one.
-    pub cost: Arc<Mutex<f64>>,
+    /// What its requests have cost so far in dollars. That of the main agent has those of its subagents and side chats too.
+    cost: Mutex<f64>,
     /// Tokens the model has generated in this session, including an estimate for the current response.
     pub generated: AtomicU64,
     closed: AtomicBool,
@@ -250,12 +250,13 @@ pub enum Moment {
 }
 
 impl Agent {
-    pub fn new(shared: Arc<Shared>, session: Session, system: System, choice: Option<Choice>, role: Role) -> Arc<Self> {
+    pub fn new(shared: Arc<Shared>, mut session: Session, system: System, choice: Option<Choice>, role: Role) -> Arc<Self> {
+        if let Some(entry) = choice.as_ref().and_then(|choice| choice.entry(&session)) {
+            // Kept for resuming. Nothing is written before the first message, so this cannot fail for a new session.
+            let _ = session.push(entry);
+        }
         let background = Background::new(session.folder());
-        let cost = match &role {
-            Role::Main => Arc::new(Mutex::new(session::usages(&session).iter().map(|(_, usage, _)| usage.cost).sum())),
-            Role::Subagent(main) | Role::Side(main) => main.upgrade().map(|main| main.cost.clone()).unwrap_or_default(),
-        };
+        let usages = if matches!(role, Role::Main) { session::usages(&session) } else { session.usages() };
         let is_subagent = matches!(role, Role::Subagent(_));
         let agent = Self {
             id: session.id.clone(),
@@ -273,7 +274,7 @@ impl Agent {
             window: AtomicU64::new(u64::MAX),
             refused: AtomicBool::new(false),
             context_tokens: AtomicU64::new(0),
-            cost,
+            cost: Mutex::new(usages.iter().map(|(_, usage, _)| usage.cost).sum()),
             generated: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             repeats: Mutex::default(),
@@ -395,6 +396,10 @@ impl Agent {
     /// Tokens in use and the size of the context window.
     pub fn context(&self) -> (u64, u64) {
         (self.context_tokens.load(Ordering::Relaxed), self.window())
+    }
+
+    pub fn cost(&self) -> f64 {
+        *self.cost.lock().unwrap()
     }
 
     fn window(&self) -> u64 {
@@ -702,7 +707,13 @@ impl Agent {
     }
 
     fn count(&self, model: String, usage: Usage, late: bool) {
-        *self.cost.lock().unwrap() += usage.cost;
+        let main = match &self.role {
+            Role::Main => None,
+            Role::Subagent(main) | Role::Side(main) => main.upgrade(),
+        };
+        for agent in [Some(self), main.as_deref()].into_iter().flatten() {
+            *agent.cost.lock().unwrap() += usage.cost;
+        }
         self.push(Entry::Usage { model, usage, late });
     }
 

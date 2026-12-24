@@ -476,6 +476,15 @@ impl Session {
         self.entries.iter().rev().take_while(|entry| !matches!(entry, Entry::Closed)).any(Entry::is_work)
     }
 
+    /// What its own requests have used, each with the name of the model. The last value says whether it is only a late cost.
+    pub fn usages(&self) -> Vec<(String, Usage, bool)> {
+        let usage = |entry: &Entry| match entry {
+            Entry::Usage { model, usage, late } => Some((model.clone(), *usage, *late)),
+            _ => None,
+        };
+        self.entries.iter().filter_map(usage).collect()
+    }
+
     pub fn last_model(&self) -> Option<(&str, &str)> {
         self.entries.iter().rev().find_map(|entry| match entry {
             Entry::Model { model, level } => Some((model.as_str(), level.as_str())),
@@ -551,13 +560,8 @@ pub fn children(folder: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// What the requests of a session, its subagents and its side chats have used, each with the name of the model.
-/// The last value says whether it is only a late cost.
+/// What the requests of a session, its subagents and its side chats have used, see `Session::usages`.
 pub fn usages(session: &Session) -> Vec<(String, Usage, bool)> {
-    let own = session.entries.iter().filter_map(|entry| match entry {
-        Entry::Usage { model, usage, late } => Some((model.clone(), *usage, *late)),
-        _ => None,
-    });
     let of_children = children(&session.folder()).into_iter().flat_map(|path| {
         let data = fs::read(path).unwrap_or_default();
         // Reading only these lines is much faster, and the tag is always in front.
@@ -568,7 +572,7 @@ pub fn usages(session: &Session) -> Vec<(String, Usage, bool)> {
         };
         lines.filter_map(usage).collect::<Vec<_>>()
     });
-    own.chain(of_children).collect()
+    session.usages().into_iter().chain(of_children).collect()
 }
 
 /// The transcripts of a session's subagents, oldest first.

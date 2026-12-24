@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -8,7 +9,7 @@ use tokio::task::JoinSet;
 
 use crate::agent::prompt;
 use crate::agent::{Agent, Choice, Event, Outcome, Role};
-use crate::llm::message::{Message, SubagentResult, ToolStatus};
+use crate::llm::message::{Message, Part, SubagentResult, ToolStatus};
 use crate::session::{Entry, Session};
 use crate::text::{head_str, millis};
 use crate::tools::MAX_BYTES;
@@ -64,6 +65,8 @@ pub struct Subagent {
 #[derive(Clone, Copy)]
 pub struct Progress {
     pub status: Status,
+    /// What it was before the message for which it waits.
+    before: Status,
     /// How long its earlier runs took.
     earlier: Duration,
     /// Since when it runs. A run needs a moment to end, also when the subagent is already paused.
@@ -89,6 +92,11 @@ impl Subagent {
 }
 
 impl Progress {
+    fn new() -> Self {
+        let status = Status::Queued;
+        Self { status, before: status, earlier: Duration::ZERO, since: None, is_stopping: false, delivered: 0 }
+    }
+
     /// Whether it works or waits for its turn, and nobody has paused or stopped it.
     pub fn is_busy(&self) -> bool {
         self.status.is_active() && !self.is_stopping
@@ -210,10 +218,28 @@ impl Subagent {
             }
             self.agent.queue().hold = false;
             state.is_stopping = false;
+            if !state.status.is_active() {
+                state.before = state.status;
+            }
             state.status = if state.since.is_some() { Status::Running } else { Status::Queued };
         }
         start_queued(parent);
         parent.emit(Event::Changed);
+    }
+
+    /// Takes back what the user has written and it has not read. It does not go on when it has nothing else to do.
+    pub fn take_queue(&self) -> VecDeque<Vec<Part>> {
+        let mut state = self.state();
+        let messages = self.agent.take_queue();
+        if !messages.is_empty() && !self.agent.queue().has_messages() {
+            if state.status == Status::Queued {
+                state.status = state.before;
+            } else if self.agent.is_stopping() && !state.is_stopping {
+                // Its run was interrupted for this message.
+                state.status = Status::Paused;
+            }
+        }
+        messages
     }
 
     /// Delivers what the subagent has done since its last answer.
@@ -237,8 +263,7 @@ pub fn start(parent: &Arc<Agent>, title: String, task: String, choice: Choice) -
     let system = prompt::system(&parent.shared, &cwd, true);
     let agent = Agent::new(parent.shared.clone(), session, system, Some(choice), Role::Subagent(Arc::downgrade(parent)));
 
-    let state = Progress { status: Status::Queued, earlier: Duration::ZERO, since: None, is_stopping: false, delivered: 0 };
-    let child = Arc::new(Subagent { title, agent, state: Mutex::new(state) });
+    let child = Arc::new(Subagent { title, agent, state: Mutex::new(Progress::new()) });
     parent.subagents.inner().agents.push(child.clone());
     child.send(parent, Message::Task { text: task });
     child
@@ -357,15 +382,14 @@ mod tests {
     use super::*;
     use crate::agent::Moment;
     use crate::agent::prompt::System;
-    use crate::llm::message::{Assistant, Part};
+    use crate::llm::message::{Assistant, Usage};
 
     /// A main agent and a subagent without a model whose run is going on.
     fn running(name: &str) -> (Arc<Agent>, Arc<Subagent>, PathBuf) {
         let (parent, folder) = Agent::in_folder(name, System::default());
         let session = Session::child(&std::env::temp_dir(), &folder, "Look");
         let agent = Agent::new(parent.shared.clone(), session, System::default(), None, Role::Subagent(Arc::downgrade(&parent)));
-        let state = Progress { status: Status::Queued, earlier: Duration::ZERO, since: None, is_stopping: false, delivered: 0 };
-        let child = Arc::new(Subagent { title: "Look".into(), agent, state: Mutex::new(state) });
+        let child = Arc::new(Subagent { title: "Look".into(), agent, state: Mutex::new(Progress::new()) });
         parent.subagents.inner().agents.push(child.clone());
         begin(&child);
         (parent, child, folder)
@@ -429,6 +453,48 @@ mod tests {
         // The interface hears of each task when it is sent, also when no run starts.
         let events = std::iter::from_fn(|| parent.shared.events.try_recv());
         assert_eq!(events.filter(|(id, event)| id == child.id() && matches!(event, Event::Task(_))).count(), 5);
+    }
+
+    #[test]
+    fn a_subagent_does_not_go_on_for_a_message_that_was_taken_back() {
+        let (parent, child, _) = running("unsent");
+        // Nothing starts, as while all places are taken.
+        parent.subagents.inner().is_closed = true;
+        let status = || child.progress().status;
+        assert!(finish(&parent, &child, &Outcome::Rejected));
+        child.send(&parent, by_user());
+        assert_eq!((status(), child.take_queue().len(), status()), (Status::Queued, 1, Status::Rejected));
+
+        // The task of the main agent still waits.
+        child.send(&parent, by_user());
+        child.send(&parent, task());
+        assert_eq!((child.take_queue().len(), status()), (1, Status::Queued));
+
+        // The run was interrupted only for this message.
+        begin(&child);
+        read(&child);
+        child.agent.begin();
+        child.send(&parent, by_user());
+        child.agent.force_send();
+        child.take_queue();
+        parent.subagents.take_results();
+        assert!(finish(&parent, &child, &Outcome::Interrupted));
+        assert_eq!((status(), parent.subagents.has_results()), (Status::Paused, false));
+    }
+
+    #[tokio::test]
+    async fn the_main_agent_counts_the_cost_of_a_subagent_that_counts_only_its_own() {
+        let (parent, child, folder) = running("cost");
+        let usage = |cost| Usage { cost, ..Usage::default() };
+        parent.count("m".into(), usage(2.0), false);
+        child.agent.count("m".into(), usage(1.0), false);
+        assert_eq!((parent.cost(), child.agent.cost()), (3.0, 1.0));
+
+        child.agent.push(Entry::Message { message: task() });
+        let role = Role::Subagent(Arc::downgrade(&parent));
+        let session = Session::read(&child.agent.session().path).unwrap();
+        assert_eq!(Agent::new(parent.shared.clone(), session, System::default(), None, role).cost(), 1.0);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[tokio::test]

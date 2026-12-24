@@ -25,7 +25,7 @@ use crate::agent::subagent::{self, Status, Subagent};
 use crate::agent::{Agent, Delivery, Event, Outcome, Shared};
 use crate::config::{Config, Mode};
 use crate::llm::claude::{self, Limit};
-use crate::llm::message::Part;
+use crate::llm::message::{Message, Part};
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, new_id, plural, single_line};
 use crate::tui::cell::Cell;
@@ -70,8 +70,9 @@ const LOST: u8 = 129;
 /// Ends it with the code of a panic.
 const CRASHED: u8 = 101;
 
-/// What a transcript belongs to and what its agent is doing.
+/// The transcript of an agent and what the agent is doing.
 pub struct View {
+    pub agent: Arc<Agent>,
     pub transcript: Transcript,
     run: Option<Run>,
 }
@@ -86,8 +87,8 @@ struct Run {
 }
 
 impl View {
-    pub fn new(transcript: Transcript) -> Self {
-        Self { transcript, run: None }
+    pub fn new(agent: Arc<Agent>, transcript: Transcript) -> Self {
+        Self { agent, transcript, run: None }
     }
 
     /// What the agent is doing, or nothing.
@@ -471,7 +472,7 @@ impl App {
 
     /// Fills in the limits in the line below the input, which has them only with a model of Claude Code.
     pub fn show_limits(&self) {
-        if self.agent.uses_claude_code() {
+        if self.shown().uses_claude_code() {
             self.ask_limits();
         }
     }
@@ -533,6 +534,7 @@ impl App {
             let _ = session.push(Entry::Model { model: model.into(), level: level.into() });
         }
         self.end_side();
+        self.restore_unread(|_| true);
         self.agent.close();
         self.settled.cancel();
         self.shells.drain(..).for_each(|shell| shell.cancel.cancel());
@@ -576,12 +578,30 @@ impl App {
             let session = self.agent.session();
             (Transcript::load(&session), session.pinned())
         };
-        self.views.insert(self.agent.id.clone(), View::new(transcript));
+        self.views.insert(self.agent.id.clone(), View::new(self.agent.clone(), transcript));
         self.set_pin(pinned);
     }
 
-    fn is_main(&self) -> bool {
+    pub fn is_main(&self) -> bool {
         self.viewing == self.agent.id
+    }
+
+    /// The agent on screen, which gets what the user types and chooses.
+    pub fn shown(&self) -> Arc<Agent> {
+        self.views[&self.viewing].agent.clone()
+    }
+
+    /// The subagent on screen, unless it is from an earlier run of sai.
+    fn shown_child(&self) -> Option<Arc<Subagent>> {
+        self.child(&self.viewing)
+    }
+
+    /// Fails when the agent on screen can only be read.
+    pub fn check_shown(&self) -> Result<()> {
+        if !self.is_main() && self.shown_child().is_none() {
+            bail!("This subagent is from an earlier run of sai, so it can only be read.");
+        }
+        Ok(())
     }
 
     pub fn main(&mut self) -> &mut Transcript {
@@ -589,8 +609,7 @@ impl App {
     }
 
     pub fn current(&mut self) -> &mut Transcript {
-        let id = if self.views.contains_key(&self.viewing) { &self.viewing } else { &self.agent.id };
-        &mut self.views.get_mut(id).expect("the main view always exists").transcript
+        &mut self.views.get_mut(&self.viewing).expect("the view on screen always exists").transcript
     }
 
     /// The transcript that keys scroll. A question is about the conversation, so it is that one then.
@@ -625,10 +644,9 @@ impl App {
 
     /// Shows an error in the transcript that the user reads, where a long one is not cut.
     pub fn report(&mut self, error: &anyhow::Error) {
-        if !self.reads_side() {
-            self.view(&self.agent.id.clone());
-        }
-        self.reading().push(Cell::Problem { text: format!("{error:#}"), severe: false });
+        let transcript = self.reading();
+        transcript.follow();
+        transcript.push(Cell::Problem { text: format!("{error:#}"), severe: false });
     }
 
     fn copy(&mut self, text: &str) {
@@ -696,7 +714,7 @@ impl App {
             }
             Done::Servers => {
                 // Now it is known how many of them work.
-                self.show_header(&prompt::context_files(&self.agent.cwd()).0);
+                self.show_header();
                 for problem in self.shared.mcp.problems() {
                     self.warn(problem);
                 }
@@ -722,10 +740,7 @@ impl App {
         match event {
             Event::Task(text) => view.transcript.push_live(Cell::Prompt(text)),
             Event::RunStarted => {
-                let child = self.agent.subagents.find(id).ok();
-                let side = self.panel.side.as_ref().filter(|_| !is_main).map(|side| &side.agent);
-                let agent = child.as_ref().map(|child| &child.agent).or(side).unwrap_or(&self.agent);
-                let generated = agent.generated.load(Ordering::Relaxed);
+                let generated = view.agent.generated.load(Ordering::Relaxed);
                 view.run = Some(Run { started: Instant::now(), generated, activity: None, retry: None });
                 view.transcript.discard_live();
             }
@@ -768,6 +783,8 @@ impl App {
                 self.alert("Approval needed");
             }
             Event::Warning(text) => view.transcript.push(Cell::Problem { text, severe: false }),
+            // Comes after a subagent has ended too.
+            Event::Changed if is_main => self.restore_unread(|child| !child.progress().status.is_open()),
             Event::Changed | Event::Idle => {}
         }
     }
@@ -784,14 +801,22 @@ impl App {
         }
     }
 
-    /// Moves the queued messages to the input box. Returns whether there were any.
-    fn restore_queue(&mut self) -> bool {
-        take_back(&self.agent, &mut self.composer)
+    /// Moves the queued messages of the main agent to the input box.
+    fn restore_queue(&mut self) {
+        take_back(self.agent.take_queue(), &mut self.composer);
     }
 
-    /// Continues in the input box with the queued messages. Returns whether there were any.
+    /// Moves the messages that these subagents have not read to the input box.
+    fn restore_unread(&mut self, is_meant: impl Fn(&Subagent) -> bool) {
+        for child in self.agent.subagents.list().iter().filter(|child| is_meant(child)) {
+            take_back(child.take_queue(), &mut self.composer);
+        }
+    }
+
+    /// Continues in the input box with the queued messages of the agent on screen. Returns whether there were any.
     fn edit_queue(&mut self) -> bool {
-        let has_messages = self.restore_queue();
+        let messages = self.shown_child().map_or_else(|| self.shown().take_queue(), |child| child.take_queue());
+        let has_messages = take_back(messages, &mut self.composer);
         if has_messages {
             self.focus = Focus::Input;
         }
@@ -829,7 +854,9 @@ impl App {
             Some(_) => {}
             None => {
                 self.leave_list();
-                let takes_images = self.agent.choice().is_none_or(|choice| choice.model.config.images);
+                // The side chat uses the model of the main agent.
+                let agent = if self.focus == Focus::Side { self.agent.clone() } else { self.shown() };
+                let takes_images = agent.choice().is_none_or(|choice| choice.model.config.images);
                 if let Some(notice) = self.typing().paste(text, takes_images) {
                     self.notify(notice);
                 }
@@ -994,7 +1021,14 @@ impl App {
         }
     }
 
+    /// Stops the agent on screen. Returns false when there is nothing to stop.
     fn interrupt(&mut self) -> bool {
+        if let Some(child) = self.shown_child() {
+            return self.pause(&child);
+        }
+        if !self.is_main() {
+            return false;
+        }
         if self.agent.is_running() {
             // It can promise a summary, which does not come any more. After the first press, it can say that one was cancelled.
             if !self.agent.is_stopping() {
@@ -1013,6 +1047,18 @@ impl App {
             return false;
         }
         true
+    }
+
+    /// Pauses a subagent for the user and tells the main agent. Returns false when it does not work.
+    fn pause(&mut self, child: &Subagent) -> bool {
+        let was_busy = child.progress().is_busy();
+        // Without them, one that only waits to read them has nothing to do.
+        let had_messages = take_back(child.take_queue(), &mut self.composer);
+        child.pause(&self.agent);
+        if was_busy && child.progress().status == Status::Paused {
+            self.agent.note(Message::Note { text: format!("The user paused the subagent {}: {}", child.id(), child.title) });
+        }
+        was_busy || had_messages || child.agent.is_running()
     }
 
     /// Whether messages wait because the model is not certain yet.
@@ -1061,11 +1107,11 @@ impl App {
         let plain = key.modifiers.is_empty();
         match key.code {
             KeyCode::BackTab => self.cycle_effort().unwrap_or_else(|error| self.report(&error)),
-            KeyCode::Tab if plain && self.typing().is_empty() => return self.agent.toggle_delivery(),
+            KeyCode::Tab if plain && self.typing().is_empty() => return self.shown().toggle_delivery(),
             KeyCode::Up if alt => drop(self.edit_queue()),
             // Without messages, this key moves the cursor.
             KeyCode::Left if key.modifiers == KeyModifiers::SHIFT => return self.edit_queue(),
-            KeyCode::Char('s') if alt => drop(self.agent.force_send()),
+            KeyCode::Char('s') if alt => drop(self.shown().force_send()),
             // On macOS, option+← arrives as alt+b too, and goes back a word in a draft.
             KeyCode::Char('b') if alt && self.typing().is_empty() => {
                 let Some(id) = self.agent.background.move_latest() else { return false };
@@ -1175,12 +1221,25 @@ impl App {
             return;
         }
         let Some(child) = self.child(id) else { return };
-        self.views.insert(id.into(), View::new(Transcript::in_folder(&child.agent.cwd())));
+        let cwd = child.agent.cwd();
+        let mut transcript = Transcript::in_folder(&cwd);
+        transcript.set_header(self.header(&cwd));
+        self.views.insert(id.into(), View::new(child.agent.clone(), transcript));
     }
 
     pub fn view(&mut self, id: &str) {
         self.prepare_view(id);
-        self.viewing = id.into();
+        if self.viewing != id && self.views.contains_key(id) {
+            let before = self.shown().cwd();
+            self.viewing = id.into();
+            let cwd = self.shown().cwd();
+            if cwd != before {
+                self.composer.set_cwd(cwd);
+            }
+            if self.shared.limits.current().is_empty() {
+                self.show_limits();
+            }
+        }
         self.current().follow();
     }
 
@@ -1229,26 +1288,24 @@ impl App {
         !self.shared.config().providers.is_empty()
     }
 
-    pub fn check_images(&self, prompt: &Prompt) -> Result<()> {
-        let model = self.agent.choice().map(|choice| choice.model);
-        if let Some(model) = model.filter(|model| !prompt.images.is_empty() && !model.config.images) {
-            bail!("{} does not accept images. Set images = true in the config if it does.", model.name());
-        }
-        Ok(())
-    }
-
+    /// Sends a message to the agent on screen.
     pub fn send(&mut self, prompt: Prompt) {
         if !self.has_provider() {
             self.composer.put_back();
             return self.notify("Add a provider first, with /provider.");
         }
-        if let Err(error) = self.check_images(&prompt) {
+        if let Err(error) = self.check_shown().and_then(|()| check_images(&self.shown(), &prompt)) {
             return self.give_back(&error);
         }
-        self.view(&self.agent.id.clone());
-        self.agent.submit(prompt.into_content());
+        let content = prompt.into_content();
+        match self.shown_child() {
+            Some(child) => child.send(&self.agent, Message::User { content }),
+            None => self.agent.submit(content),
+        }
+        self.current().follow();
     }
 
+    /// Runs a command for the main agent. A subagent stores nothing between its runs and stops all commands at the end of one.
     fn run_shell(&mut self, command: String) {
         let id = new_id();
         let cancel = CancellationToken::new();
@@ -1440,7 +1497,7 @@ impl App {
                     self.focus = Focus::Input;
                     self.notify("The window is too low for the side chat.");
                 }
-                let placeholder = if self.agent.is_running() { "Add to the queue" } else { "Ask anything" };
+                let placeholder = if self.shown().is_running() { "Add to the queue" } else { "Ask anything" };
                 self.composer.draw(frame, area, self.focus == Focus::Input, placeholder);
                 self.input_area = area;
                 area
@@ -1484,8 +1541,7 @@ impl App {
     fn status_line(&mut self, width: usize) -> Option<Line<'static>> {
         let scrolled = !self.current().is_following();
         let is_main = self.is_main();
-        let child = self.child(&self.viewing);
-        let view = self.views.get(&self.viewing).or_else(|| self.views.get(&self.agent.id))?;
+        let view = &self.views[&self.viewing];
         let is_asked = !self.questions.is_empty();
         let is_connecting = is_main && self.is_connecting();
         let escape = match () {
@@ -1502,15 +1558,14 @@ impl App {
             _ if is_asked => "Waiting for approval".into(),
             Some(activity) => activity,
             None if is_connecting => "Connecting".into(),
-            None if child.as_ref().is_some_and(|child| child.progress().status == Status::Queued) => "Waiting for a free slot".into(),
+            None if self.shown_child().is_some_and(|child| child.progress().status == Status::Queued) => "Waiting for a free slot".into(),
             None => return escape.map(Line::from),
         };
-        let agent = child.as_ref().map_or(&self.agent, |child| &child.agent);
-        Some(self.progress_line(view, agent, label, escape, width))
+        Some(self.progress_line(view, label, escape, width))
     }
 
     /// What an agent is doing, for how long, how many tokens it has written and the key that acts on it.
-    pub fn progress_line(&self, view: &View, agent: &Agent, label: String, key: Option<Vec<Span<'static>>>, width: usize) -> Line<'static> {
+    pub fn progress_line(&self, view: &View, label: String, key: Option<Vec<Span<'static>>>, width: usize) -> Line<'static> {
         let label = Line::styled(label, bold());
         let taken = |facts: &[Vec<Span>]| 2 + facts.iter().flatten().map(Span::width).sum::<usize>() + 3 * facts.len();
         let mut facts: Vec<Vec<Span>> = Vec::new();
@@ -1519,7 +1574,7 @@ impl App {
 
         // The number of tokens is shown when there is room, and a long label is cut, so that the key stays in view.
         if let Some(run) = &view.run {
-            let tokens = agent.generated.load(Ordering::Relaxed).saturating_sub(run.generated);
+            let tokens = view.agent.generated.load(Ordering::Relaxed).saturating_sub(run.generated);
             let count = vec![Span::styled(count_tokens(tokens), dim())];
             if tokens > 0 && row::line_width(&label) + taken(&facts) + 3 + count[0].width() <= width {
                 facts.insert(1, count);
@@ -1535,10 +1590,15 @@ impl App {
 
     fn queue_lines(&mut self) -> Vec<Line<'static>> {
         let is_empty = self.typing().is_empty();
-        let queue = self.agent.queue();
-        let is_running = self.agent.is_running();
+        let is_starting = match self.shown_child() {
+            Some(child) => child.progress().status == Status::Running,
+            None => self.settled.is_cancelled(),
+        };
+        let agent = self.shown();
+        let queue = agent.queue();
+        let is_running = agent.is_running();
         // Between sending and the start of the run, the queue would only flash up.
-        if queue.messages.is_empty() || (!is_running && self.settled.is_cancelled()) {
+        if queue.messages.is_empty() || (!is_running && is_starting) {
             return Vec::new();
         }
         let name = if queue.delivery == Delivery::Steer { "steering" } else { "follow-up" };
@@ -1647,18 +1707,19 @@ impl App {
     /// The folder is cut at its start or left out when there is not enough room.
     /// In a narrow window, the end of the line is cut too.
     fn footer_facts(&self, room: usize) -> Line<'static> {
-        let model = match self.agent.choice() {
+        let agent = self.shown();
+        let model = match agent.choice() {
             Some(choice) => choice.label(),
             None if self.is_listed => "no model".into(),
             None => "connecting".into(),
         };
         let mut parts = vec![vec![Span::styled(model, accent().patch(bold()))]];
-        parts.extend(usage::context(&self.agent).map(Vec::from));
-        let cost = *self.agent.cost.lock().unwrap();
+        parts.extend(usage::context(&agent).map(Vec::from));
+        let cost = agent.cost();
         if cost > 0.0 {
             parts.push(vec![Span::styled(format_cost(cost), Style::new().fg(theme().cost))]);
         }
-        let limits = if self.agent.uses_claude_code() { self.shared.limits.current() } else { Vec::new() };
+        let limits = if agent.uses_claude_code() { self.shared.limits.current() } else { Vec::new() };
         if !limits.is_empty() {
             let limit = |limit: &Limit| vec![Span::styled(format!("{} ", limit.short), dim()), usage::percent(limit)];
             parts.push(limits.iter().map(limit).collect::<Vec<_>>().join(&Span::raw(" ")));
@@ -1668,7 +1729,7 @@ impl App {
         let name = name.map(|name| truncate(&name, MAX_NAME.min(room / 3)));
         let taken: usize = parts.iter().map(|part| part.iter().map(Span::width).sum::<usize>() + 3).sum();
         let taken = taken + name.as_ref().map_or(0, |name| row::line_width(name) + 3);
-        let path = display_path(&self.agent.cwd());
+        let path = display_path(&agent.cwd());
         let shorter = path.match_indices('/').map(|(start, _)| format!("…{}", &path[start..]));
         let folder = std::iter::once(path.clone()).chain(shorter).find(|folder| row::width(folder) + taken <= room);
         if let Some(folder) = folder {
@@ -1744,9 +1805,17 @@ pub fn waiting_lines(name: &str, messages: &VecDeque<Vec<Part>>) -> Vec<Line<'st
     lines
 }
 
-/// Moves the messages that an agent has not received yet to an input box. Returns whether there were any.
-pub fn take_back(agent: &Agent, composer: &mut Composer) -> bool {
-    let messages = agent.take_queue();
+/// Fails when the model of an agent does not take the images of a prompt.
+pub fn check_images(agent: &Agent, prompt: &Prompt) -> Result<()> {
+    let model = agent.choice().map(|choice| choice.model);
+    if let Some(model) = model.filter(|model| !prompt.images.is_empty() && !model.config.images) {
+        bail!("{} does not accept images. Set images = true in the config if it does.", model.name());
+    }
+    Ok(())
+}
+
+/// Moves messages that an agent has not received to an input box. Returns whether there were any.
+pub fn take_back(messages: VecDeque<Vec<Part>>, composer: &mut Composer) -> bool {
     let had_messages = !messages.is_empty();
     for content in messages.into_iter().rev() {
         composer.prepend(Prompt::from_content(content));
@@ -1803,7 +1872,7 @@ mod tests {
 
         let mut composer = Composer::new();
         composer.prepend(Prompt { text: "My draft".into(), images: Vec::new() });
-        assert!(take_back(&agent, &mut composer) && !take_back(&agent, &mut composer));
+        assert!(take_back(agent.take_queue(), &mut composer) && !take_back(agent.take_queue(), &mut composer));
         let input = composer.input();
         assert_eq!(input.text, "/skill:review [Image 1]\n\nLook at [Image 2].\n\n/skill:coding Fix it.\n\nMy draft");
         assert_eq!(input.images.iter().map(|image| image.data.as_str()).collect::<Vec<_>>(), ["a", "b"]);

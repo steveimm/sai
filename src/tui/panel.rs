@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent::Agent;
 use crate::agent::prompt::as_typed;
-use crate::tui::app::{App, Focus, View, drive, take_back, take_rows, waiting_lines};
+use crate::tui::app::{App, Focus, View, check_images, drive, take_back, take_rows, waiting_lines};
 use crate::tui::commands::{is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::draft::Prompt;
@@ -214,12 +214,12 @@ impl App {
         if !self.has_provider() {
             bail!("Add a provider first, with /provider.");
         }
-        self.check_images(&question)?;
+        check_images(&self.agent, &question)?;
         if self.panel.side.is_none() {
             let agent = self.agent.side_chat();
             let mut composer = Composer::new();
             composer.set_cwd(self.agent.cwd());
-            self.views.insert(agent.id.clone(), View::new(Transcript::in_folder(&self.agent.cwd())));
+            self.views.insert(agent.id.clone(), View::new(agent.clone(), Transcript::in_folder(&self.agent.cwd())));
             let driver = drive(agent.clone(), self.settled.clone());
             self.panel.side = Some(Side { agent, composer, driver });
         }
@@ -317,7 +317,7 @@ impl App {
 
     /// Moves the questions that were not sent to the input of the side chat. Returns whether there were any.
     fn take_questions(&mut self) -> bool {
-        self.panel.side.as_mut().is_some_and(|side| take_back(&side.agent, &mut side.composer))
+        self.panel.side.as_mut().is_some_and(|side| take_back(side.agent.take_queue(), &mut side.composer))
     }
 
     /// Nothing starts by itself after an interruption or an error.
@@ -337,7 +337,7 @@ impl App {
         let text = inset(body);
         let activity = view.activity().or_else(|| self.is_side_connecting().then(|| "Connecting".into()));
         let is_busy = activity.is_some();
-        let status = activity.map(|activity| self.progress_line(view, &side.agent, activity, None, text.width.into()));
+        let status = activity.map(|activity| self.progress_line(view, activity, None, text.width.into()));
         // Between sending and the start of the run, a question would only flash up.
         let mut waiting = if is_busy { waiting_lines("next", &side.agent.queue().messages) } else { Vec::new() };
         if !waiting.is_empty() {

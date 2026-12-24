@@ -15,7 +15,7 @@ All keys and commands, the input box, the message queue and the status line.
 | **ctrl+_** | Undo. |
 | **esc** | Close a list, leave shell mode or interrupt the agent. Queued messages return to the input. |
 | **esc** twice | Go back to a message or another branch, when nothing runs and the input is empty. Same as `/tree`. |
-| **ctrl+c** | Clear the input, or interrupt when it is empty. Twice to quit when nothing runs. |
+| **ctrl+c** | Clear the input, or interrupt when it is empty. With a subagent on screen, pause this one. Twice to quit when nothing runs. |
 | **ctrl+d** | When the input is empty, close the panel on the right, or quit when no panel is on screen. |
 | **ctrl+z** | Suspend sai. `fg` brings it back. |
 | **tab** | Switch queued messages between steering and follow-up, when the input is empty. |
@@ -100,6 +100,7 @@ Their results wait for your next message.
 - Subagents that run, wait or are paused are listed below the input, with `●` for the conversation on screen.
   Each row shows the model of the subagent, how long it has worked, and the tokens in its context window with the size.
   A click on one shows it, and a click on "… more" lists all.
+  With a subagent on screen, the line below the input is about this one, with its own cost, see [tools.md](tools.md).
 - A click on the number of background processes and watchers at the bottom lists them.
 - `●` marks a tool call that runs, and `○` one that waits.
 - Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command".
