@@ -30,7 +30,9 @@ use crate::http::{EventLines, client, describe, error_text, event_bytes, has_sch
 use crate::llm::message::{MAX_IMAGE_BYTES, Part, ToolStatus, image_mime, text_of};
 use crate::mcp::files::{Definition, Settings};
 use crate::process::exec::Group;
-use crate::text::{NO_HASH, clean, display_path, expand_env, expand_home, hash, head_str, new_id, resolve, single_line, tail_str};
+use crate::text::{
+    NO_HASH, clean, display_path, expand_env, expand_home, hash, head_str, new_id, parse_json, resolve, single_line, tail_str,
+};
 use crate::tools::{INTERRUPTED, Output};
 
 const PROTOCOL: &str = "2025-06-18";
@@ -765,7 +767,7 @@ impl Pipes {
                 let mut reader = BufReader::new(stdout);
                 let mut line = Vec::new();
                 while reader.read_until(b'\n', &mut line).await.is_ok_and(|count| count > 0) {
-                    let parsed = serde_json::from_str::<Value>(&String::from_utf8_lossy(&line));
+                    let parsed = parse_json(&String::from_utf8_lossy(&line));
                     line.clear();
                     // Some servers print other text to stdout.
                     let Ok(message) = parsed else { continue };
@@ -867,14 +869,16 @@ impl Http {
         let response = self.post(message).await?;
         let kind = header(&response, "content-type").unwrap_or_default();
         if !kind.starts_with("text/event-stream") {
-            return response.json().await.map_err(|error| anyhow!("The server sent an unreadable reply: {}", describe(&error)));
+            let address = response.url().origin().ascii_serialization();
+            let body = response.text().await.map_err(|error| anyhow!(describe(&error)))?;
+            return parse_json(&body).with_context(|| format!("The server at {address} sent an unreadable reply"));
         }
 
         let mut lines = EventLines::default();
         let mut bytes = event_bytes(response);
         while let Some(data) = bytes.next().await {
             for data in lines.push(data?.as_ref()) {
-                let Ok(event) = serde_json::from_str::<Value>(&data) else { continue };
+                let Ok(event) = parse_json(&data) else { continue };
                 if let Some(answer) = answer(&event) {
                     let _ = self.post(&answer).await;
                 } else if reply_id(&event) == Some(id) {
@@ -1118,6 +1122,37 @@ mod tests {
             let url = serve(move |_, _, _| response(200, 1, &reply.to_string())).await;
             let error = Connection::http(&url, &BTreeMap::new()).await.err().map(|error| format!("{error:#}"));
             assert_eq!(error.as_deref(), expected);
+        }
+    }
+
+    /// A server in JavaScript that shortens a text can cut an emoji in two.
+    #[tokio::test]
+    async fn a_result_with_half_of_an_emoji_arrives_over_every_connection() {
+        let result = |method: &str| match method {
+            "initialize" => "{}",
+            "tools/list" => r#"{"tools":[{"name":"read"}]}"#,
+            _ => r#"{"content":[{"type":"text","text":"Nice \ud83d"}]}"#,
+        };
+        let body = move |id: &Value, method: &str| format!(r#"{{"id":{id},"result":{}}}"#, result(method));
+        let json = serve(move |method, message, _| response(200, 1, &body(&message["id"], method))).await;
+        let events = serve(move |method, message, _| {
+            let head = "HTTP/1.1 200 x\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+            format!("{head}data: {}\n\n", body(&message["id"], method))
+        })
+        .await;
+        let reply = |id: u32, method: &str| format!("read -r line; printf '%s\\n' '{}'\n", body(&json!(id), method));
+        let script = [reply(1, "initialize"), "read -r line\n".into(), reply(2, "tools/list"), reply(3, "tools/call")].concat();
+        let mut pipes = definition("pipes", "");
+        pipes.settings = Ok(Settings { command: Some("sh".into()), args: vec!["-c".into(), script], ..Settings::default() });
+
+        let mcp = Mcp::default();
+        mcp.replace(vec![definition("json", &json), definition("events", &events), pipes], Path::new("/"), false);
+        mcp.settled().await;
+        for name in ["json", "events", "pipes"] {
+            let (tool, cancel) = (exposed_name(name, "read"), CancellationToken::new());
+            let output = tokio::time::timeout(Duration::from_secs(10), mcp.call(&tool, json!({}), &cancel)).await;
+            let output = output.expect(name).unwrap();
+            assert_eq!(output.content, [Part::text("Nice \u{fffd}")], "{name}");
         }
     }
 

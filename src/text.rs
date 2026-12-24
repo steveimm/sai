@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use icu_normalizer::ComposingNormalizerBorrowed;
-use regex::Regex;
+use regex::{Captures, Regex};
+use serde_json::Value;
 
 /// The hash of nothing.
 pub const NO_HASH: u64 = 0xcbf2_9ce4_8422_2325;
@@ -133,6 +134,16 @@ pub fn expand_env(text: &str) -> Result<String> {
         end = start + whole.len();
     }
     Ok(out + &text[end..])
+}
+
+/// Reads what another program wrote as JSON. JavaScript also writes half of a surrogate pair as an escape, which `serde_json` refuses.
+pub fn parse_json(text: &str) -> serde_json::Result<Value> {
+    // An escaped backslash, a whole pair, or a half.
+    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\\\\|\\u[dD][89abAB][[:xdigit:]]{2}\\u[dD][c-fC-F][[:xdigit:]]{2}|(?<half>\\u[dD][89a-fA-F][[:xdigit:]]{2})").unwrap()
+    });
+    let repaired = |escape: &Captures| if escape.name("half").is_some() { r"\ufffd".into() } else { escape[0].to_string() };
+    serde_json::from_str(text).or_else(|_| serde_json::from_str(&ESCAPE.replace_all(text, repaired)))
 }
 
 /// Resolves a path the model or the user wrote against the working directory.
@@ -279,6 +290,14 @@ mod tests {
     #[test]
     fn a_file_keeps_its_lines_with_every_kind_of_line_end() {
         assert_eq!(clean(&unix_lines("a\r\nb\rc\r\r\nd\r")), "a\nb\nc\n\nd\n");
+    }
+
+    #[test]
+    fn json_with_half_of_an_emoji_is_read() {
+        let line = r#"["\ud83d hi", "\ud83d\ude00", "\\ud83d", "\ude00\ud83d\ude00", "\n"]"#;
+        let expected = serde_json::json!(["\u{fffd} hi", "😀", "\\ud83d", "\u{fffd}😀", "\n"]);
+        assert_eq!(parse_json(line).unwrap(), expected);
+        assert!(parse_json("Not for programs").is_err());
     }
 
     #[test]
