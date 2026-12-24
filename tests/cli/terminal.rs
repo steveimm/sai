@@ -414,6 +414,8 @@ fn a_task_that_a_running_subagent_has_not_read_waits_above_the_input_box() {
     terminal.wait_for("Started.");
     terminal.write("Correct it\r");
     terminal.read_until("Corrected.");
+    terminal.wait_for("✓ subagent resume Look");
+    terminal.wait_for("│ Only in src");
     // At another place than the click before, or it could count as a double click.
     terminal.click(8, 23);
     terminal.wait_for("From Main Only in src");
