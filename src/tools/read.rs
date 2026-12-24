@@ -16,7 +16,7 @@ pub const EMPTY_FILE: &str = "(empty file)";
 pub const EMPTY_FOLDER: &str = "(empty folder)";
 const MAX_ENTRIES: usize = 500;
 /// Enough to recognize images and binary files.
-const HEAD_BYTES: u64 = 8000;
+pub const HEAD_BYTES: u64 = 8000;
 
 #[derive(Deserialize)]
 struct Args {

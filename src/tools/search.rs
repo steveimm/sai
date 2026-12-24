@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use super::read::HEAD_BYTES;
 use super::{MAX_BYTES, Output, given, tool};
 use crate::text::{clip, composed, expand_home, first_names, resolve};
 
@@ -202,6 +203,7 @@ fn relative(path: &Path, root: &Path) -> String {
 }
 
 /// The matches of all files as rows, in the format of ripgrep.
+#[derive(Default)]
 struct Matches {
     /// The file that is being searched.
     file: String,
@@ -211,6 +213,8 @@ struct Matches {
     count: usize,
     limit: usize,
     more: bool,
+    /// Where the first NUL byte of the file is. The search of the file ends there.
+    binary_from: Option<u64>,
 }
 
 impl Matches {
@@ -253,6 +257,11 @@ impl Sink for Matches {
         self.leading.push_str("--\n");
         Ok(true)
     }
+
+    fn binary_data(&mut self, _: &Searcher, offset: u64) -> io::Result<bool> {
+        self.binary_from = Some(offset);
+        Ok(true)
+    }
 }
 
 pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
@@ -268,7 +277,7 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
     let searcher = searcher.binary_detection(BinaryDetection::quit(0));
     let mut searcher = searcher.heap_limit(Some(MAX_BUFFER)).build();
     let max = given(args.limit).unwrap_or(MAX_MATCHES as u64).min(1000) as usize;
-    let mut matches = Matches { file: String::new(), rows: String::new(), leading: String::new(), count: 0, limit: max, more: false };
+    let mut matches = Matches { limit: max, ..Default::default() };
     let (mut partial, mut denied) = (Vec::new(), Vec::new());
 
     for path in walk(&root, args.glob.as_deref(), limit)? {
@@ -294,7 +303,9 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
         matches.file = relative(&path, cwd);
         matches.leading = if around > 0 && matches.count > 0 { "--\n".into() } else { String::new() };
         let result = searcher.search_reader(&pattern, Limited { file, limit }, &mut matches);
-        if result.is_err() && !limit.is_reached() {
+        // Pictures and programs in a folder are left out silently, but not what `read` shows as text.
+        let is_cut = matches.binary_from.take().is_some_and(|offset| offset >= HEAD_BYTES || path == root);
+        if is_cut || (result.is_err() && !limit.is_reached()) {
             partial.push(matches.file.clone());
         }
     }
@@ -305,7 +316,7 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
     }
     if !partial.is_empty() {
         let names = first_names(&partial);
-        text.push_str(&format!("\n\n[Not searched to the end, because of a very long line or a read error: {names}]"));
+        text.push_str(&format!("\n\n[Not searched completely, because of binary data, a very long line, or a read error: {names}]"));
     }
     add_denied(&mut text, &denied);
     Ok(limit.finish(text))
@@ -371,6 +382,25 @@ mod tests {
             assert_eq!(found, "open.txt:1:word\n\n[No permission to read: closed, listed/a.txt, secret.txt]");
             assert_eq!(listed, "No files found.\n\n[No permission to read: closed]");
         }
+    }
+
+    #[test]
+    fn a_text_with_a_nul_byte_is_named_and_a_binary_file_is_not() {
+        let root = std::env::temp_dir().join(format!("sai-nul-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let lines = "fine\n".repeat(20_000);
+        std::fs::write(root.join("app.log"), format!("ERROR early\n{lines}\0\n{lines}ERROR late\n")).unwrap();
+        std::fs::write(root.join("picture.bin"), format!("ERROR\0\n{lines}")).unwrap();
+
+        let limit = Limit::new(CancellationToken::new());
+        let search = |path: &str| {
+            let found = grep(json!({ "pattern": "ERROR", "path": path }), &root, &limit);
+            crate::llm::message::text_of(&found.unwrap().content)
+        };
+        let note = "[Not searched completely, because of binary data, a very long line, or a read error:";
+        assert_eq!(search("."), format!("app.log:1:ERROR early\n\n{note} app.log]"));
+        assert_eq!(search("picture.bin"), format!("No matches.\n\n{note} picture.bin]"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
