@@ -391,6 +391,10 @@ impl Message {
         size + 4
     }
 
+    pub fn has_image(&self) -> bool {
+        matches!(self, Self::User { content } | Self::Tool(ToolResult { content, .. }) if has_image(content))
+    }
+
     /// Whether the history can be cut in front of this message without separating a call from its result.
     pub fn starts_step(&self) -> bool {
         !matches!(self, Self::Tool(_))
