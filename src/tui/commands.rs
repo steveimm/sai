@@ -453,9 +453,14 @@ impl App {
 
     pub fn check_idle(&self) -> Result<()> {
         if self.agent.is_running() || !self.agent.queue().messages.is_empty() {
-            bail!("The agent is working. Press esc to interrupt it first.");
+            bail!("The agent is working. {}", self.interrupt_hint());
         }
         Ok(())
+    }
+
+    /// How to stop the work of the main agent. With a subagent on screen, esc goes back first.
+    fn interrupt_hint(&self) -> &'static str {
+        if self.is_main() { "Press esc to interrupt it first." } else { "Go back to main with esc and interrupt it there first." }
     }
 
     /// Asks first when running commands or background work would end.
@@ -575,9 +580,9 @@ impl App {
         self.views.values_mut().filter(has_it).for_each(|view| view.transcript.set_header(header.clone()));
     }
 
-    /// Finds the skills of the working directory and completes them together with the commands.
+    /// Finds the skills for the folder of the agent on screen and completes them together with the commands.
     pub fn load_skills(&mut self) {
-        (self.skills, self.skipped) = prompt::skills(&self.shared.config(), &self.agent.cwd());
+        (self.skills, self.skipped) = prompt::skills(&self.shared.config(), &self.shown().cwd());
 
         let builtin = COMMANDS.map(|(name, description, argument)| Command {
             name: name.into(),
@@ -646,7 +651,7 @@ impl App {
     fn continue_from(&mut self, row: usize) -> Result<()> {
         self.check_idle()?;
         if !self.shells.is_empty() {
-            bail!("A command is running. Press esc to interrupt it first.");
+            bail!("A command is running. {}", self.interrupt_hint());
         }
         let (after, is_here, prompt) = {
             let session = self.agent.session();

@@ -110,6 +110,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   So `subagent::finish` looks for messages under the same lock, and the subagent goes on when there is one.
   Only the answer after that is delivered.
   What the user takes back goes through `Subagent::take_queue`, so one that waited only for this message does not start.
+  When its run has read nothing yet, because it compacts first, the run is interrupted and nothing is delivered.
 - What the main agent writes to a subagent is a `Message::Task`, and what the user writes is a `Message::User`.
   The model and the classifier have to tell them apart, because only the user can give permission.
 - The side chat is an agent too, with a session of its own.
@@ -119,7 +120,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - A panic in any thread ends sai, see `start::watch_panics`.
   tokio only ends the task, and everything that waits for it would wait forever.
 - `App::shown` is the agent on screen.
-  What the user types, the queue, the model, the effort and the status line are about this one, and everything else is about the main agent.
+  What the user types, the skills, the queue, the model, the effort and the status line are about this one, and everything else is about the main agent.
   One from an earlier run of sai is an agent too, which never runs, and `App::check_shown` refuses to change it.
 - A command with `!` always belongs to the main agent.
   A subagent has no `drive` that stores the output between its runs, and the end of a run stops all its commands.

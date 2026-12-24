@@ -455,7 +455,9 @@ impl App {
     }
 
     /// Chooses a model when there is none, once it is certain which one is wanted and the classifier is known.
+    /// Subagents keep theirs, as it is described now.
     pub fn settle(&mut self) {
+        self.agent.subagents.list().iter().for_each(|child| child.agent.refresh_model());
         if !self.is_listed && !start::is_settled(&self.shared, &self.agent.session()) {
             return;
         }
@@ -809,13 +811,13 @@ impl App {
     /// Moves the messages that these subagents have not read to the input box.
     fn restore_unread(&mut self, is_meant: impl Fn(&Subagent) -> bool) {
         for child in self.agent.subagents.list().iter().filter(|child| is_meant(child)) {
-            take_back(child.take_queue(), &mut self.composer);
+            take_back(child.take_queue(&self.agent), &mut self.composer);
         }
     }
 
     /// Continues in the input box with the queued messages of the agent on screen. Returns whether there were any.
     fn edit_queue(&mut self) -> bool {
-        let messages = self.shown_child().map_or_else(|| self.shown().take_queue(), |child| child.take_queue());
+        let messages = self.shown_child().map_or_else(|| self.shown().take_queue(), |child| child.take_queue(&self.agent));
         let has_messages = take_back(messages, &mut self.composer);
         if has_messages {
             self.focus = Focus::Input;
@@ -1053,10 +1055,9 @@ impl App {
     fn pause(&mut self, child: &Subagent) -> bool {
         let was_busy = child.progress().is_busy();
         // Without them, one that only waits to read them has nothing to do.
-        let had_messages = take_back(child.take_queue(), &mut self.composer);
-        child.pause(&self.agent);
-        if was_busy && child.progress().status == Status::Paused {
-            self.agent.note(Message::Note { text: format!("The user paused the subagent {}: {}", child.id(), child.title) });
+        let had_messages = take_back(child.take_queue(&self.agent), &mut self.composer);
+        if child.pause(&self.agent) {
+            child.tell_paused(&self.agent);
         }
         was_busy || had_messages || child.agent.is_running()
     }
@@ -1235,6 +1236,7 @@ impl App {
             let cwd = self.shown().cwd();
             if cwd != before {
                 self.composer.set_cwd(cwd);
+                self.load_skills();
             }
             if self.shared.limits.current().is_empty() {
                 self.show_limits();

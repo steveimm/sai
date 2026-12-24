@@ -162,6 +162,8 @@ pub struct Queue {
     summaries: VecDeque<Summary>,
     /// Messages for the model that do not start a run, and what the main agent writes to a subagent.
     notes: Vec<Message>,
+    /// Whether the agent has received something since it was started as a subagent.
+    has_read: bool,
 }
 
 impl Queue {
@@ -363,7 +365,7 @@ impl Agent {
     }
 
     /// Continues with the model as the config describes it now. It may have been loaded again since the last run.
-    fn refresh_model(&self) {
+    pub fn refresh_model(&self) {
         // The choice is not locked while this waits for the models, because others ask for a choice while they hold the models.
         let model = self.choice().and_then(|choice| self.shared.model_named(&choice.model.name()));
         if let Some(model) = model
@@ -988,6 +990,7 @@ impl Agent {
         if queue.messages.is_empty() {
             queue.delivery = Delivery::Steer;
         }
+        queue.has_read |= !inputs.is_empty();
         drop(queue);
 
         // A watcher can lead to the same call in every run.

@@ -87,6 +87,14 @@ impl Terminal {
         });
     }
 
+    /// Waits until the line below the input box starts with this text.
+    fn wait_for_status(&mut self, text: &str) {
+        self.read_while(text, |terminal, written| {
+            terminal.show(written);
+            !terminal.rows().last().unwrap().trim_start().starts_with(text)
+        });
+    }
+
     fn rows(&self) -> Vec<String> {
         self.screen.iter().map(|row| row.iter().collect()).collect()
     }
@@ -275,7 +283,7 @@ fn the_effort_and_a_pause_are_for_the_subagent_on_screen() {
     sandbox.write("home/config.toml", &format!("effort = \"low\"\n{config}"));
     let mut terminal = view_subagent(&sandbox);
     terminal.write("\x1b[Z");
-    terminal.read_until("m high · /");
+    terminal.wait_for_status("m high · ");
     terminal.write("\x03");
     terminal.read_until("paused");
     // The view stays, so this goes to the subagent, which goes on.
@@ -283,7 +291,7 @@ fn the_effort_and_a_pause_are_for_the_subagent_on_screen() {
     terminal.read_until("There are 3.");
     terminal.write("\x1b");
     terminal.read_until("Bye.");
-    terminal.wait_for("m low · /");
+    terminal.wait_for_status("m low · ");
 
     let requests = sandbox.requests();
     let efforts = |text: &str| {
@@ -296,6 +304,44 @@ fn the_effort_and_a_pause_are_for_the_subagent_on_screen() {
     assert!(told(requests.last().unwrap()));
     // The next session does not start with it.
     assert!(!std::fs::read_to_string(sandbox.path("home/state.json")).unwrap_or_default().contains("high"));
+    terminal.close();
+}
+
+#[test]
+fn a_subagent_on_screen_has_the_new_config_and_the_skills_of_its_folder() {
+    let sandbox = Sandbox::new("folder", |_, request| match last(request) {
+        content if content.ends_with("Now") => text("It is near."),
+        _ => start_subagent(request),
+    });
+    std::fs::create_dir_all(sandbox.path("work/.sai/skills/near")).unwrap();
+    sandbox.write("work/.sai/skills/near/SKILL.md", "---\nname: near\ndescription: Looks near.\n---\nLook near.");
+    std::fs::create_dir(sandbox.path("other")).unwrap();
+    let mut terminal = view_subagent(&sandbox);
+    terminal.write("Look again\r");
+    terminal.read_until("steering Look again");
+    sandbox.write("work/go", "");
+    terminal.wait_for("Done.");
+    terminal.write("\x1b");
+    terminal.wait_for("Bye.");
+    terminal.write("/cd ../other\r");
+    terminal.wait_for_status("m · ");
+    terminal.write("/agents\r");
+    terminal.read_until("completed");
+    terminal.write("\r");
+    terminal.wait_for("back to main");
+
+    sandbox.configure("effort = [\"low\", \"high\"]");
+    terminal.write("/reload\r");
+    terminal.read_until("Reloaded");
+    terminal.write("/effort high\r");
+    terminal.wait_for_status("m high · ");
+    terminal.write("/skill:near Now\r");
+    terminal.wait_for("It is near.");
+
+    let requests = sandbox.requests();
+    let request = requests.iter().find(|request| last(request).ends_with("Now")).unwrap();
+    assert!(last(request).contains("Look near."));
+    assert_eq!(request["reasoning_effort"], "high");
     terminal.close();
 }
 

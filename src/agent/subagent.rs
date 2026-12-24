@@ -89,6 +89,11 @@ impl Subagent {
     pub fn progress(&self) -> Progress {
         *self.state()
     }
+
+    fn begin(&self, state: &mut Progress) {
+        (state.status, state.since) = (Status::Running, Some(Instant::now()));
+        self.agent.queue().has_read = false;
+    }
 }
 
 impl Progress {
@@ -227,17 +232,27 @@ impl Subagent {
         parent.emit(Event::Changed);
     }
 
+    /// Tells the main agent that the user has paused it, so no answer comes by itself.
+    pub fn tell_paused(&self, parent: &Agent) {
+        parent.note(Message::Note { text: format!("The user paused the subagent {}: {}", self.id(), self.title) });
+    }
+
     /// Takes back what the user has written and it has not read. It does not go on when it has nothing else to do.
-    pub fn take_queue(&self) -> VecDeque<Vec<Part>> {
+    pub fn take_queue(&self, parent: &Agent) -> VecDeque<Vec<Part>> {
         let mut state = self.state();
         let messages = self.agent.take_queue();
-        if !messages.is_empty() && !self.agent.queue().has_messages() {
-            if state.status == Status::Queued {
-                state.status = state.before;
-            } else if self.agent.is_stopping() && !state.is_stopping {
-                // Its run was interrupted for this message.
-                state.status = Status::Paused;
-            }
+        if messages.is_empty() || !state.is_busy() || self.agent.queue().has_messages() {
+            return messages;
+        }
+        if state.status == Status::Queued || !self.agent.queue().has_read {
+            state.status = state.before;
+            // Its run can already compact the conversation for this message.
+            self.agent.interrupt();
+        } else if self.agent.is_stopping() {
+            // Its run was interrupted for this message.
+            state.status = Status::Paused;
+            drop(state);
+            self.tell_paused(parent);
         }
         messages
     }
@@ -290,8 +305,7 @@ pub fn start_queued(parent: &Arc<Agent>) {
             if state.status != Status::Queued {
                 continue;
             }
-            state.status = Status::Running;
-            state.since = Some(Instant::now());
+            child.begin(&mut state);
         }
         running += 1;
         inner.runs.spawn(run(parent.clone(), child));
@@ -320,14 +334,15 @@ fn finish(parent: &Agent, child: &Subagent, outcome: &Outcome) -> bool {
     let has_messages = child.agent.queue().has_messages();
     let has_answer = *outcome == Outcome::Done && child.agent.final_answer(state.delivered).is_some();
     // A pause can come too late for the last response. The answer is then complete, unless a message still waits.
-    let is_paused = state.status == Status::Paused && (has_messages || !has_answer);
-    if has_messages && !is_paused && !state.is_stopping && !inner.is_closed {
+    // Without anything read, the subagent is what it was before.
+    let is_left = !state.status.is_active() && (has_messages || !has_answer || !child.agent.queue().has_read);
+    if has_messages && !is_left && !state.is_stopping && !inner.is_closed {
         child.agent.queue().hold = false;
         return false;
     }
 
     (state.earlier, state.since) = (state.elapsed(), None);
-    if !is_paused {
+    if !is_left {
         let status = match outcome {
             _ if state.is_stopping => Status::Stopped,
             Outcome::Done if has_answer => Status::Completed,
@@ -396,8 +411,7 @@ mod tests {
     }
 
     fn begin(child: &Subagent) {
-        let mut state = child.state();
-        (state.status, state.since) = (Status::Running, Some(Instant::now()));
+        child.begin(&mut child.state());
     }
 
     fn read(child: &Subagent) -> usize {
@@ -463,12 +477,12 @@ mod tests {
         let status = || child.progress().status;
         assert!(finish(&parent, &child, &Outcome::Rejected));
         child.send(&parent, by_user());
-        assert_eq!((status(), child.take_queue().len(), status()), (Status::Queued, 1, Status::Rejected));
+        assert_eq!((status(), child.take_queue(&parent).len(), status()), (Status::Queued, 1, Status::Rejected));
 
         // The task of the main agent still waits.
         child.send(&parent, by_user());
         child.send(&parent, task());
-        assert_eq!((child.take_queue().len(), status()), (1, Status::Queued));
+        assert_eq!((child.take_queue(&parent).len(), status()), (1, Status::Queued));
 
         // The run was interrupted only for this message.
         begin(&child);
@@ -476,10 +490,31 @@ mod tests {
         child.agent.begin();
         child.send(&parent, by_user());
         child.agent.force_send();
-        child.take_queue();
+        assert!(parent.queue().notes.is_empty());
+        child.take_queue(&parent);
         parent.subagents.take_results();
         assert!(finish(&parent, &child, &Outcome::Interrupted));
         assert_eq!((status(), parent.subagents.has_results()), (Status::Paused, false));
+        // The main agent would wait for its answer.
+        assert!(matches!(&parent.queue().notes[..], [Message::Note { text }] if text.contains("paused")));
+
+        // The run compacts the conversation before it reads the message, and can end before it is interrupted.
+        let answer = Assistant { text: "Half.".into(), ..Assistant::default() };
+        child.agent.push(Entry::Message { message: Message::Assistant(answer) });
+        for before in [Status::Paused, Status::Stopped] {
+            if before == Status::Stopped {
+                child.stop(&parent);
+                parent.subagents.take_results();
+            }
+            for outcome in [Outcome::Done, Outcome::Interrupted] {
+                child.send(&parent, by_user());
+                begin(&child);
+                child.agent.begin();
+                assert_eq!((child.take_queue(&parent).len(), status(), child.agent.is_stopping()), (1, before, true));
+                assert!(finish(&parent, &child, &outcome));
+                assert_eq!((status(), parent.subagents.has_results(), parent.queue().notes.len()), (before, false, 1));
+            }
+        }
     }
 
     #[tokio::test]
@@ -530,8 +565,8 @@ mod tests {
         child.pause(&parent);
         assert!(finish(&parent, &child, &Outcome::Done));
         assert_eq!((child.progress().status, parent.subagents.has_results()), (Status::Paused, false));
-        read(&child);
         begin(&child);
+        read(&child);
         child.pause(&parent);
         assert!(finish(&parent, &child, &Outcome::Done));
         assert_eq!((child.progress().status, answer()), (Status::Completed, "All.".into()));
