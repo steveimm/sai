@@ -7,8 +7,8 @@ use futures_util::stream::FuturesUnordered;
 use tokio::sync::Notify;
 
 use crate::agent::events::Events;
-use crate::agent::prompt;
 use crate::agent::{Agent, Choice, Role, Shared};
+use crate::agent::{prompt, subagent};
 use crate::config::{Config, Model, Provider, State, sai_dir};
 use crate::docs;
 use crate::llm::list_models;
@@ -81,30 +81,48 @@ pub fn open_session(open: &Open, cwd: &Path) -> Result<Session> {
 }
 
 /// What the model hears when nothing recorded which tasks were lost. A crash leaves their processes running.
-const REOPENED: &str = "The session was opened again. Background tasks and subagents without a result until here will not report one, \
+const REOPENED: &str = "The session was opened again. Background tasks without a result until here will not report one, \
                         but their processes may still run.";
+/// What is written to a subagent that works is not saved until it reads it.
+const UNREAD: &str = "One that was working may not have read the last messages from you or the user.";
 
-/// Opens a saved session. It continues in `cwd` when its own folder no longer exists.
+/// Opens a saved session.
 pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {
     let mut session = Session::open(path)?;
-    // After going back, the next message comes with these notes, see `Agent::changes`.
-    let needs_notes = session.moved().is_none();
-    if !session.cwd.is_dir() {
-        check_folder(cwd)?;
-        let message = Message::folder_changed(&session.cwd, cwd);
-        session.set_cwd(cwd)?;
-        if needs_notes {
-            session.push(Entry::Message { message })?;
-        }
-    }
-    if session.may_have_tasks() {
-        // With a full disk, the session can still be read. The next entry writes them or shows the error.
-        if needs_notes {
-            let _ = session.push(Entry::Message { message: Message::Note { text: REOPENED.into() } });
-        }
-        let _ = session.push(Entry::Closed);
-    }
+    leave_lost_folder(&mut session, cwd)?;
     Ok(session)
+}
+
+/// Continues a saved session in `cwd` when its own folder no longer exists.
+pub fn leave_lost_folder(session: &mut Session, cwd: &Path) -> Result<()> {
+    if session.cwd.is_dir() {
+        return Ok(());
+    }
+    check_folder(cwd)?;
+    // After going back, the next message comes with this note, see `Agent::changes`.
+    let needs_note = session.moved().is_none();
+    let message = Message::folder_changed(&session.cwd, cwd);
+    session.set_cwd(cwd)?;
+    if needs_note {
+        session.push(Entry::Message { message })?;
+    }
+    Ok(())
+}
+
+/// Records that a crash has ended all tasks. When a session is left, `Agent::drive` does that.
+fn record_crash(agent: &Agent) {
+    let paused = agent.paused_note().map(|note| format!("\n{note}\n{UNREAD}")).unwrap_or_default();
+    let mut session = agent.session();
+    if !session.may_have_tasks() {
+        return;
+    }
+    // With a full disk, the session can still be read. The next entry writes them or shows the error.
+    if session.moved().is_none() {
+        let _ = session.push(Entry::Message { message: Message::Note { text: format!("{REOPENED}{paused}") } });
+    }
+    let _ = session.push(Entry::Closed);
+    drop(session);
+    agent.update_context();
 }
 
 /// Asks the servers of providers without configured models what they offer. Returns what failed.
@@ -142,11 +160,11 @@ pub async fn discover_models(shared: &Shared, on_list: impl Fn()) -> Vec<String>
 
 /// The models to start with, the most wanted first: the one asked for, that of the session, the last one used and the configured one.
 /// Each is a name and the model, if it is available.
-fn wanted(shared: &Shared, session: &Session) -> Vec<(String, Option<Arc<Model>>)> {
+fn wanted(shared: &Shared, session: &Session, asked: Option<String>) -> Vec<(String, Option<Arc<Model>>)> {
     let written = |name: String| (name.clone(), shared.find_model(&name));
     let stored = |name: String| (name.clone(), shared.model_named(&name));
 
-    let asked = shared.asked.lock().unwrap().clone().map(written);
+    let asked = asked.map(written);
     let last = session.last_model().map(|(model, _)| stored(model.into()));
     let used = shared.state.read().unwrap().model.clone().map(stored);
     let configured = shared.config().model.clone().map(written);
@@ -156,12 +174,23 @@ fn wanted(shared: &Shared, session: &Session) -> Vec<(String, Option<Arc<Model>>
 /// The first wanted model that is available, or the first of all.
 /// Comes with a warning when the most wanted one is not available.
 pub fn choose(shared: &Shared, session: &Session) -> Option<(Choice, Option<String>)> {
-    let wanted = wanted(shared, session);
+    let asked = shared.asked.lock().unwrap().clone();
+    let found = first_available(shared, session, asked)?;
+    shared.asked.lock().unwrap().take();
+    Some(found)
+}
+
+/// The same for a subagent. The model named on the command line is for the main agent.
+pub fn choose_for_subagent(shared: &Shared, session: &Session) -> Option<(Choice, Option<String>)> {
+    first_available(shared, session, None)
+}
+
+fn first_available(shared: &Shared, session: &Session, asked: Option<String>) -> Option<(Choice, Option<String>)> {
+    let wanted = wanted(shared, session, asked.clone());
     let first = || shared.models.read().unwrap().first().cloned();
     let model = wanted.iter().find_map(|(_, model)| model.clone()).or_else(first)?;
     let level = level(shared, session, &model);
 
-    let asked = shared.asked.lock().unwrap().take();
     let missing = wanted.iter().take_while(|(_, model)| model.is_none()).count();
     let warning = wanted.first().filter(|_| missing > 0).map(|(name, _)| {
         let problem = match asked {
@@ -186,7 +215,8 @@ pub fn is_settled(shared: &Shared, session: &Session) -> bool {
     if !shared.knows_classifier() {
         return false;
     }
-    match wanted(shared, session).first() {
+    let asked = shared.asked.lock().unwrap().clone();
+    match wanted(shared, session, asked).first() {
         // Another server may have a model with the same ID, so an ID alone is not certain yet.
         Some((name, _)) => shared.model_named(name).is_some(),
         // The first of all is certain only when the config names it.
@@ -202,9 +232,13 @@ pub fn level(shared: &Shared, session: &Session, model: &Model) -> String {
     model.config.effort.nearest(wanted.unwrap_or("medium")).unwrap_or("off").into()
 }
 
+/// The main agent of a session, with the subagents that the session already has.
 pub fn agent(shared: &Arc<Shared>, session: Session, choice: Option<Choice>) -> Arc<Agent> {
     let system = prompt::system(shared, &session.cwd, false);
-    Agent::new(shared.clone(), session, system, choice, Role::Main)
+    let agent = Agent::new(shared.clone(), session, system, choice, Role::Main);
+    subagent::reopen(&agent);
+    record_crash(&agent);
+    agent
 }
 
 pub fn no_model(shared: &Shared, failed: &[String]) -> anyhow::Error {
@@ -281,6 +315,22 @@ mod tests {
         *shared.asked.lock().unwrap() = Some("typo".into());
         let (.., warning) = choose_with("{ id = \"other\" }");
         assert_eq!(warning.as_deref(), Some("There is no model named typo. Available: p/other. Using p/other."));
+    }
+
+    #[test]
+    fn a_subagent_does_not_take_the_model_named_on_the_command_line() {
+        let shared = Shared::in_memory();
+        shared.set_config(config("[providers.p]\nbase_url = \"http://a\"\nmodels = [{ id = \"other\" }, { id = \"m\" }]"));
+        *shared.asked.lock().unwrap() = Some("other".into());
+        let mut session = Session::new(Path::new("/"));
+        for (own, expected) in [("p/m", ("p/m", None)), ("p/gone", ("p/other", Some("The model p/gone is not available. Using p/other.")))]
+        {
+            session.push(Entry::Model { model: own.into(), level: String::new() }).unwrap();
+            let (choice, warning) = choose_for_subagent(&shared, &session).unwrap();
+            assert_eq!((choice.model.name().as_str(), warning.as_deref()), expected);
+            assert_eq!(choice.is_fallback, warning.is_some());
+        }
+        assert!(shared.asked.lock().unwrap().is_some());
     }
 
     #[test]

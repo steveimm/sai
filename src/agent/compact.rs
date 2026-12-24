@@ -157,7 +157,8 @@ impl Agent {
         let transcript = self.session().path.display().to_string();
         let running =
             if tasks.is_empty() { String::new() } else { format!("\n\nStill running in the background:\n- {}", tasks.join("\n- ")) };
-        format!("{running}\n\nThe full conversation is in {transcript}, one JSON entry per line.")
+        let paused = self.paused_note().map(|note| format!("\n\n{note}")).unwrap_or_default();
+        format!("{running}{paused}\n\nThe full conversation is in {transcript}, one JSON entry per line.")
     }
 }
 

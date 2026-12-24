@@ -191,6 +191,22 @@ impl Queue {
         self.notes.iter().filter_map(|note| if let Message::Task { text } = note { Some(text.as_str()) } else { None })
     }
 
+    /// All that a subagent has not received yet: what the main agent has written, and then what the user has.
+    fn unread(&self) -> Vec<Message> {
+        let of_user = self.messages.iter().map(|message| Message::User { content: message.content.clone() });
+        self.notes.iter().cloned().chain(of_user).collect()
+    }
+
+    /// Puts back what `unread` has returned.
+    fn put_back(&mut self, unread: &[Message]) {
+        for message in unread {
+            match message.clone() {
+                Message::User { content } => self.messages.push_back(Waiting { content, delivery: Delivery::Steer }),
+                note => self.notes.push(note),
+            }
+        }
+    }
+
     /// Forgets the tasks. Returns whether there were any.
     fn drop_tasks(&mut self) -> bool {
         let before = self.notes.len();
@@ -298,7 +314,8 @@ impl Agent {
             let _ = session.push(entry);
         }
         let background = Background::new(session.folder());
-        let usages = if matches!(role, Role::Main) { session::usages(&session) } else { session.usages() };
+        // Those of its subagents are added when they are opened again, see `subagent::reopen`.
+        let usages = if matches!(role, Role::Main) { session::usages_without_subagents(&session) } else { session.usages() };
         let is_subagent = matches!(role, Role::Subagent(_));
         let agent = Self {
             id: session.id.clone(),
@@ -392,7 +409,9 @@ impl Agent {
         let entry = choice.entry(&self.session());
         let new = choice.model.clone();
         let old = self.choice.lock().unwrap().replace(choice);
-        self.shared.asked.lock().unwrap().take();
+        if !matches!(self.role, Role::Subagent(_)) {
+            self.shared.asked.lock().unwrap().take();
+        }
         // Another level leaves the limit of the server as it is.
         if old.is_none_or(|old| !Arc::ptr_eq(&old.model, &new)) {
             self.window.store(u64::MAX, Ordering::Relaxed);
@@ -405,10 +424,16 @@ impl Agent {
     }
 
     /// Continues with the model as the config describes it now. It may have been loaded again since the last run.
+    /// A subagent of an earlier run of sai gets its model here when the servers had not listed it before.
     pub fn refresh_model(&self) {
         // The choice is not locked while this waits for the models, because others ask for a choice while they hold the models.
-        let model = self.choice().and_then(|choice| self.shared.model_named(&choice.model.name()));
-        if let Some(model) = model
+        let Some(old) = self.choice() else {
+            let own = start::last_choice(&self.shared, &self.session());
+            let mut choice = self.choice.lock().unwrap();
+            *choice = choice.take().or(own);
+            return;
+        };
+        if let Some(model) = self.shared.model_named(&old.model.name())
             && let Some(choice) = &mut *self.choice.lock().unwrap()
             && choice.model.name() == model.name()
         {
@@ -504,6 +529,9 @@ impl Agent {
             notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
         } else if may_have_ended {
             notes.push(NONE_RUNS.into());
+        }
+        if has_work || may_have_ended {
+            notes.extend(self.paused_note());
         }
         let folder = folder.map(|folder| Message::folder_changed(&folder, &self.cwd()));
         let note = (!notes.is_empty()).then(|| Message::Note { text: notes.join("\n") });
@@ -716,19 +744,28 @@ impl Agent {
         }
     }
 
-    /// Ends all background work and records it, so that a resumed session does not wait for it.
+    /// Ends all background tasks, pauses the subagents and records both, so that a resumed session does not wait for them.
     async fn stop_tasks(&self) {
-        let lost = self.task_labels();
+        let lost = self.background_labels();
         let jobs = self.background.running_jobs();
+        let had_active = self.subagents.has_active();
         self.subagents.close().await;
         self.background.shutdown().await;
         // They add their output after the command has ended.
         let mut shells = std::mem::take(&mut *self.shells.lock().unwrap());
         while shells.join_next().await.is_some() {}
         self.push_waiting();
+        let mut notes = Vec::new();
         if !lost.is_empty() {
-            let mut text = format!("The session was closed. These background tasks ended with it:\n- {}", lost.join("\n- "));
-            text.extend(jobs.iter().filter_map(|job| Some(format!("\n{}: {}", job.id, job.view().error?))));
+            notes.push(format!("These background tasks ended with it:\n- {}", lost.join("\n- ")));
+            notes.extend(jobs.iter().filter_map(|job| Some(format!("{}: {}", job.id, job.view().error?))));
+        }
+        // The model knows of those that were paused before. It hears of them again only together with something else.
+        if !lost.is_empty() || had_active {
+            notes.extend(self.paused_note());
+        }
+        if !notes.is_empty() {
+            let text = format!("The session was closed. {}", notes.join("\n"));
             self.push(Entry::Message { message: Message::Note { text } });
         }
         if self.session().may_have_tasks() {
@@ -760,8 +797,25 @@ impl Agent {
         self.push(Entry::Usage { model, usage, late });
     }
 
-    /// One line for each background task that is still running and each subagent that has not ended.
+    /// One line for each background task and each subagent that is still running or waits for its turn.
     pub fn task_labels(&self) -> Vec<String> {
+        let mut labels = self.background_labels();
+        let subagents = self.subagents.list();
+        let active = subagents.iter().filter(|child| child.progress().status.is_active());
+        labels.extend(active.map(|child| format!("subagent {}: {}", child.id(), child.title)));
+        labels
+    }
+
+    /// Names the paused subagents for the model, also those that were paused because the session was left. None without any.
+    pub fn paused_note(&self) -> Option<String> {
+        let subagents = self.subagents.list();
+        let paused = subagents.iter().filter(|child| child.progress().status == subagent::Status::Paused);
+        let labels: Vec<String> = paused.map(|child| format!("{}: {}", child.id(), child.title)).collect();
+        let intro = "These subagents are paused. Resume one with its ID, and it goes on with all it knows:";
+        (!labels.is_empty()).then(|| format!("{intro}\n- {}", labels.join("\n- ")))
+    }
+
+    fn background_labels(&self) -> Vec<String> {
         let mut labels: Vec<String> = Vec::new();
         for job in self.background.running_jobs() {
             let view = job.view();
@@ -769,13 +823,6 @@ impl Agent {
         }
         for watcher in self.background.watchers() {
             labels.push(format!("{} ({}): {}", watcher.id, watcher.mode.name(), watcher.label()));
-        }
-        for child in self.subagents.list() {
-            let status = child.progress().status;
-            if status.is_open() {
-                let paused = if status == subagent::Status::Paused { " (paused)" } else { "" };
-                labels.push(format!("subagent {}{paused}: {}", child.id(), child.title));
-            }
         }
         labels
     }
@@ -977,7 +1024,10 @@ impl Agent {
         if let Some(choice) = self.choice() {
             return Ok(choice);
         }
-        let found = start::choose(&self.shared, &self.session());
+        let found = match self.role {
+            Role::Subagent(_) => start::choose_for_subagent(&self.shared, &self.session()),
+            _ => start::choose(&self.shared, &self.session()),
+        };
         let (choice, warning) = found.ok_or_else(|| start::no_model(&self.shared, &failed).to_string())?;
         self.set_choice(choice.clone());
         warning.into_iter().for_each(|text| self.emit(Event::Warning(text)));

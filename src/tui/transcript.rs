@@ -217,11 +217,16 @@ impl Transcript {
     }
 
     pub fn load(session: &Session) -> Self {
+        Self::load_first(session, session.entries().len())
+    }
+
+    /// Shows only this many entries of a session, because events bring the others.
+    pub fn load_first(session: &Session, count: usize) -> Self {
         let mut transcript = Self::default();
-        for (index, entry) in session.visible() {
+        for (index, entry) in session.visible().into_iter().take_while(|(index, _)| *index < count) {
             transcript.add(index, entry);
         }
-        transcript.next = session.entries().len();
+        transcript.next = count;
         transcript.end_open_calls();
         transcript
     }
@@ -271,8 +276,8 @@ impl Transcript {
                 self.push(Cell::Timing(format!("{word} {duration} · {}", finished.format("%-I:%M %p"))));
             }
             Entry::Session { cwd, .. } | Entry::Cwd { cwd } => self.cwd.clone_from(cwd),
-            Entry::Pin { .. } | Entry::Model { .. } | Entry::Usage { .. } | Entry::Closed | Entry::Unknown => {}
-            Entry::Branch { .. } | Entry::Rewind { .. } | Entry::Name { .. } | Entry::Loaded { .. } => {}
+            Entry::Pin { .. } | Entry::Model { .. } | Entry::Usage { .. } | Entry::Resumed | Entry::Closed | Entry::Unknown => {}
+            Entry::Branch { .. } | Entry::Rewind { .. } | Entry::Name { .. } | Entry::Loaded { .. } | Entry::Waiting { .. } => {}
         }
     }
 

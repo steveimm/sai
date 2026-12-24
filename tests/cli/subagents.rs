@@ -1,8 +1,10 @@
+use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::sandbox::{Reply, Sandbox, calls, last, messages, text};
+use crate::sandbox::{Reply, Sandbox, calls, end_when, last, messages, text, wait_until};
 
 #[test]
 fn subagents_answer_to_the_main_agent() {
@@ -223,9 +225,159 @@ fn print_mode_does_not_wait_for_a_paused_subagent() {
     });
     assert_eq!(sandbox.answer(&["-p", "Go"]), "Paused.");
     assert!(results(&sandbox.requests()).is_empty());
+    // The main agent knows that it is paused, and nothing has ended.
     let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
-    let id = started(sandbox.requests().last().unwrap()).split_once("with ID ").unwrap().1[..8].to_string();
-    assert!(session.contains(&format!("These background tasks ended with it:\\n- subagent {id} (paused): Look")), "{session}");
+    assert!(!session.contains("The session was closed"), "{session}");
+}
+
+#[test]
+fn a_paused_subagent_goes_on_after_a_restart_with_what_it_knows() {
+    let sandbox = Sandbox::new("restarted", |_, request| match last(request) {
+        "Go" => calls(&[
+            ("subagent", json!({ "action": "start", "title": "Look", "task": "Look" })),
+            ("bash", json!({ "command": WAIT_FOR_START })),
+        ]),
+        "<task>\nLook\n</task>" => calls(&[("bash", json!({ "command": "touch looking; sleep 300" }))]),
+        "(no output)" => calls(&[act("pause", started(request))]),
+        content if content.starts_with("Paused subagent") => text("Paused."),
+        "Resume it" => {
+            let (tool, mut arguments) = act("resume", started(request));
+            arguments["task"] = json!("Count them");
+            calls(&[("subagent", json!({ "action": "list" })), (tool, arguments)])
+        }
+        content if content.ends_with("<task>\nCount them\n</task>") => text("There are 3."),
+        content if content.starts_with("Results") => text("Done."),
+        "List" => calls(&[("subagent", json!({ "action": "list" }))]),
+        _ => text("Waiting."),
+    });
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Paused.");
+    assert_eq!(sandbox.answer(&["-c", "-p", "Resume it"]), "Done.");
+    sandbox.answer(&["-c", "-p", "List"]);
+
+    let requests = sandbox.requests();
+    let resumed = requests.iter().find(|request| last(request).contains("Count them")).unwrap();
+    let [_, task, call, result, news] = messages(resumed) else { panic!("{resumed}") };
+    assert_eq!((&task["content"], &call["tool_calls"][0]["id"]), (&json!("<task>\nLook\n</task>"), &result["tool_call_id"]));
+    assert!(news["content"].as_str().unwrap().starts_with("The work was interrupted here on request."), "{news}");
+    let [result] = results(&requests)[..] else { panic!("there is one answer") };
+    assert!(result.contains("status=\"completed\">\nThere are 3.\n</subagent>"), "{result}");
+
+    let lists = requests.iter().flat_map(messages).filter_map(|message| message["content"].as_str());
+    let lists = lists.filter(|content| content.contains("max_running")).map(|list| serde_json::from_str::<Value>(list).unwrap());
+    let lists: Vec<String> =
+        lists.map(|list| ["title", "model", "status"].map(|key| list["subagents"][0][key].to_string()).join(" ")).collect();
+    assert_eq!(lists.first().unwrap(), "\"Look\" \"mock/m\" \"paused\"");
+    assert_eq!(lists.last().unwrap(), "\"Look\" \"mock/m\" \"completed\"");
+    assert_eq!(sandbox.usage().len(), requests.len());
+}
+
+/// Resumes all subagents that a note names as paused.
+fn resume_paused(note: &str) -> Reply {
+    let ids = note.lines().filter_map(|line| line.strip_prefix("- ")?.split_once(": "));
+    calls(&ids.map(|(id, _)| ("subagent", json!({ "action": "resume", "id": id }))).collect::<Vec<_>>())
+}
+
+#[test]
+fn a_crash_before_a_subagent_has_read_its_task_does_not_lose_it() {
+    let compactions = AtomicUsize::new(0);
+    let sandbox = Sandbox::new("unread", move |_, request| match last(request) {
+        // The conversation is compacted before the task is read. The first time, that goes on until sai is killed.
+        _ if request["tool_choice"] == "none" => {
+            if compactions.fetch_add(1, Ordering::Relaxed) == 0 {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            text("Summary of the work.")
+        }
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Look" }))]),
+        "<task>\nLook\n</task>" => {
+            let choice = json!({ "message": { "content": "Found." }, "finish_reason": "stop" });
+            let usage = json!({ "prompt_tokens": 30_000, "completion_tokens": 10 });
+            Reply::Raw("application/json", json!({ "choices": [choice], "usage": usage }).to_string())
+        }
+        content if content.contains("\nFound.\n") => {
+            let (tool, mut arguments) = act("resume", started(request));
+            arguments["task"] = json!("Count them");
+            calls(&[(tool, arguments)])
+        }
+        content if content.starts_with("The session was opened again.") => resume_paused(content),
+        content if content.ends_with("<task>\nContinue where you stopped.\n</task>") => text("There are 3."),
+        content if content.starts_with("Results") => text("Done."),
+        _ => text("Waiting."),
+    });
+    sandbox.configure("context_window = 32000");
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    sandbox.write("home/config.toml", &format!("{config}[compaction]\nkeep_tokens = 1\n"));
+    let mut child = sandbox.command(&["-p", "Go"]).stdout(Stdio::null()).spawn().unwrap();
+    wait_until(&mut child, || {
+        let is_compacting = sandbox.requests().iter().any(|request| request["tool_choice"] == "none");
+        is_compacting && std::fs::read_to_string(sandbox.session_file()).unwrap().contains(" goes on. Its answer will arrive")
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(sandbox.answer(&["-c", "-p", "Hello?"]), "Done.");
+
+    let requests = sandbox.requests();
+    let resumed = requests.iter().find(|request| last(request).ends_with("Continue where you stopped.\n</task>")).unwrap();
+    assert!(last(resumed).contains("<task>\nCount them\n</task>"), "{}", last(resumed));
+    assert!(results(&requests).last().unwrap().contains("status=\"completed\">\nThere are 3."));
+}
+
+#[test]
+fn after_a_crash_subagents_that_worked_or_waited_are_paused() {
+    let start = |title: &str| ("subagent", json!({ "action": "start", "title": title, "task": title }));
+    let sandbox = Sandbox::new("killed", move |_, request| match last(request) {
+        "Go" => calls(&[start("Look"), start("Wait")]),
+        "<task>\nLook\n</task>" => calls(&[("bash", json!({ "command": "touch looking; exec sleep 5" }))]),
+        content if content.starts_with("The session was opened again.") => resume_paused(content),
+        content if content.ends_with("<task>\nContinue where you stopped.\n</task>") => text("Found."),
+        content if content.starts_with("Results") => text("Done."),
+        _ => text("Waiting."),
+    });
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    sandbox.write("home/config.toml", &format!("max_subagents = 1\n{config}"));
+    let mut child = sandbox.command(&["-p", "Go"]).stdout(Stdio::null()).spawn().unwrap();
+    // The main agent has the IDs of both by then.
+    wait_until(&mut child, || sandbox.path("work/looking").exists() && sandbox.requests().len() > 2);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(sandbox.answer(&["-c", "-p", "Hello?"]), "Done.");
+
+    let requests = sandbox.requests();
+    let told = requests.iter().map(last).find(|content| content.starts_with("The session was opened again.")).unwrap();
+    assert!(told.contains(": Look\n- ") && told.contains(": Wait\nOne that was working may not have read"), "{told}");
+    let resumed: Vec<&[Value]> = requests.iter().filter(|request| last(request).contains("Continue where")).map(messages).collect();
+    let [looked, waited] = &resumed[..] else { panic!("{resumed:?}") };
+    assert_eq!((looked.len(), &looked[1]["content"]), (5, &json!("<task>\nLook\n</task>")));
+    assert_eq!(looked[3]["content"], "The call was interrupted and has no result.");
+    // This one had not read its task.
+    assert_eq!((waited.len(), &waited[1]["content"]), (2, &json!("<task>\nWait\n</task>\n\n<task>\nContinue where you stopped.\n</task>")));
+    assert_eq!(results(&requests).concat().matches("status=\"completed\">\nFound.").count(), 2);
+}
+
+#[test]
+fn each_branch_hears_of_a_subagent_that_was_paused_when_the_session_was_left() {
+    let sandbox = Sandbox::new("left-running", |_, request| match last(request) {
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Look" }))]),
+        "<task>\nLook\n</task>" => calls(&[("bash", json!({ "command": "touch looking; sleep 300" }))]),
+        _ => text("Yes."),
+    });
+    let has_answered = || std::fs::read_to_string(sandbox.session_file()).unwrap().contains("Yes.");
+    end_when(sandbox.command(&["-p", "Go"]), || sandbox.path("work/looking").exists() && has_answered());
+    // What was told once is not told again when nothing has changed.
+    sandbox.answer(&["-c", "-p", "Hello?"]);
+    sandbox.answer(&["-c", "-p", "More?"]);
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    sandbox.go_to(session.lines().position(|line| line.contains("Started subagent")).unwrap());
+    sandbox.answer(&["-c", "-p", "Other"]);
+
+    let requests = sandbox.requests();
+    let [.., hello, more, other] = &requests[..] else { panic!("{}", requests.len()) };
+    let id = started(hello).split_once("with ID ").unwrap().1[..8].to_string();
+    let paused = format!("These subagents are paused. Resume one with its ID, and it goes on with all it knows:\n- {id}: Look\n");
+    assert_eq!(last(hello), format!("The session was closed. {paused}\nHello?"));
+    assert_eq!(last(more), "More?");
+    assert!(last(other).starts_with("No background task runs any longer.") && last(other).ends_with(&format!("\n{paused}\nOther")));
+    assert!(results(&requests).is_empty());
 }
 
 #[test]

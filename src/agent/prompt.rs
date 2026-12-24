@@ -52,7 +52,7 @@ pub struct Skill {
 }
 
 /// The system prompt for a folder.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct System {
     pub text: String,
     /// The MCP servers that it names, see `Mcp::on_demand`.

@@ -177,8 +177,6 @@ pub struct App {
     /// The transcripts of the session and its subagents by ID.
     pub views: HashMap<String, View>,
     pub viewing: String,
-    /// Subagents from an earlier run of this session, once their list was opened.
-    pub earlier: Vec<Item>,
     pub panel: Panel,
 
     pub composer: Composer,
@@ -364,7 +362,6 @@ impl App {
             list_problem: String::new(),
             views: HashMap::new(),
             viewing: agent.id.clone(),
-            earlier: Vec::new(),
             panel: Panel::default(),
             composer: Composer::new(),
             skills: Vec::new(),
@@ -569,7 +566,6 @@ impl App {
         self.views.clear();
         self.load_transcript();
         self.viewing = self.agent.id.clone();
-        self.earlier.clear();
         self.questions.clear();
         self.focus = Focus::Input;
         self.list_problem.clear();
@@ -604,17 +600,9 @@ impl App {
         self.views[&self.viewing].agent.clone()
     }
 
-    /// The subagent on screen, unless it is from an earlier run of sai.
+    /// The subagent on screen.
     fn shown_child(&self) -> Option<Arc<Subagent>> {
         self.child(&self.viewing)
-    }
-
-    /// Fails when the agent on screen can only be read.
-    pub fn check_shown(&self) -> Result<()> {
-        if !self.is_main() && self.shown_child().is_none() {
-            bail!("This subagent is from an earlier run of sai, so it can only be read.");
-        }
-        Ok(())
     }
 
     pub fn main(&mut self) -> &mut Transcript {
@@ -1159,9 +1147,6 @@ impl App {
         let mut children = self.agent.subagents.list();
         children.retain(|child| child.progress().status.is_open() || self.viewing == child.id());
         let mut items: Vec<Item> = children.iter().map(|child| self.agent_item(child)).collect();
-        if let Some(item) = self.earlier.iter().find(|item| item.id == self.viewing) {
-            items.push(Item::new(&item.id, &item.label, ""));
-        }
         if !items.is_empty() {
             items.insert(0, Item::new(&self.agent.id, "Main", ""));
         }
@@ -1246,7 +1231,8 @@ impl App {
         }
         let Some(child) = self.child(id) else { return };
         let cwd = child.agent.cwd();
-        let mut transcript = Transcript::in_folder(&cwd);
+        let mut transcript = Transcript::load_first(&child.agent.session(), child.opened);
+        transcript.set_cwd(&cwd);
         transcript.set_header(self.header(&cwd));
         self.views.insert(id.into(), View::new(child.agent.clone(), transcript));
     }
@@ -1319,7 +1305,7 @@ impl App {
             self.composer.put_back();
             return self.notify("Add a provider first, with /provider.");
         }
-        if let Err(error) = self.check_shown().and_then(|()| check_images(&self.shown(), &prompt)) {
+        if let Err(error) = check_images(&self.shown(), &prompt) {
             return self.give_back(&error);
         }
         let content = prompt.into_content();

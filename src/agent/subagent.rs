@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -10,7 +10,8 @@ use tokio::task::JoinSet;
 use crate::agent::prompt;
 use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Role};
 use crate::llm::message::{Message, Part, SubagentResult, ToolStatus};
-use crate::session::{Entry, Session};
+use crate::session::{self, Entry, Session};
+use crate::start;
 use crate::text::{head_str, millis};
 use crate::tools::MAX_BYTES;
 
@@ -58,6 +59,8 @@ impl Status {
 pub struct Subagent {
     pub title: String,
     pub agent: Arc<Agent>,
+    /// The number of entries that its session had when it was opened again. An event has told of every later one.
+    pub opened: usize,
     state: Mutex<Progress>,
 }
 
@@ -100,6 +103,20 @@ impl Progress {
     fn new() -> Self {
         let status = Status::Queued;
         Self { status, before: status, earlier: Duration::ZERO, since: None, is_stopping: false, delivered: 0 }
+    }
+
+    /// What it was when its session was left. `last` is the last of its answers that the main agent has got.
+    /// When it went on after that, or never answered, its work is still to be delivered, so it is paused.
+    fn of_saved(session: &Session, last: Option<&SubagentResult>) -> Self {
+        let entries = session.entries();
+        let delivered = last.map_or(0, |result| result.entries.min(entries.len()));
+        let later = &entries[delivered..];
+        let went_on = later.iter().any(Entry::is_progress) || session.waiting().is_some_and(|(index, _)| index >= delivered);
+        let status = last.filter(|_| !went_on).map_or(Status::Paused, |result| result.status);
+
+        let duration = |entry: &Entry| if let Entry::Timing { duration_ms, .. } = entry { *duration_ms } else { 0 };
+        let worked = last.map_or(0, |result| result.duration_ms) + later.iter().map(duration).sum::<u64>();
+        Self { status, before: status, earlier: Duration::from_millis(worked), delivered, ..Self::new() }
     }
 
     /// Whether it works or waits for its turn, and nobody has paused or stopped it.
@@ -148,12 +165,18 @@ impl Subagents {
         std::mem::take(&mut self.inner().results)
     }
 
-    /// Stops all subagents and waits for them.
+    /// Pauses all subagents, so that they can go on when the session is opened again, and waits until their runs have ended.
     pub async fn close(&self) {
         let mut runs = {
             let mut inner = self.inner();
             inner.is_closed = true;
-            inner.agents.iter().for_each(|child| child.interrupt(&mut child.state()));
+            for child in &inner.agents {
+                let mut state = child.state();
+                if state.is_busy() {
+                    state.status = Status::Paused;
+                }
+                child.interrupt(&mut state);
+            }
             std::mem::take(&mut inner.runs)
         };
         while runs.join_next().await.is_some() {}
@@ -222,6 +245,10 @@ impl Subagent {
 
     /// Sends a message of the user.
     pub fn submit(&self, parent: &Arc<Agent>, content: Vec<Part>, delivery: Delivery) {
+        // No call of the main agent says so, and after a crash it has to hear of it.
+        if !parent.session().may_have_tasks() {
+            parent.push(Entry::Resumed);
+        }
         self.go_on(parent, |_| self.agent.submit(content, delivery));
     }
 
@@ -238,9 +265,22 @@ impl Subagent {
                 state.before = state.status;
             }
             state.status = if state.since.is_some() { Status::Running } else { Status::Queued };
+            // Before it runs, because a run can look for its model and compact the conversation before it reads anything.
+            if state.since.is_none() {
+                self.save_unread();
+            }
         }
         start_queued(parent);
         parent.emit(Event::Changed);
+    }
+
+    /// Stores what it has not read, while it does not run. Otherwise a crash would lose it.
+    fn save_unread(&self) {
+        let messages = self.agent.queue().unread();
+        let is_saved = self.agent.session().waiting().map_or(&[][..], |(_, messages)| messages) == messages;
+        if !is_saved {
+            self.agent.push(Entry::Waiting { messages });
+        }
     }
 
     /// Tells the main agent that the user has paused it, so no answer comes by itself.
@@ -252,6 +292,9 @@ impl Subagent {
     pub fn take_queue(&self, parent: &Agent) -> VecDeque<Vec<Part>> {
         let mut state = self.state();
         let messages = self.agent.take_queue();
+        if !messages.is_empty() && state.since.is_none() {
+            self.save_unread();
+        }
         if messages.is_empty() || !state.is_busy() || self.agent.queue().has_messages() {
             return messages;
         }
@@ -277,6 +320,7 @@ impl Subagent {
             answer.push_str("\n\nIt has not read what you wrote to it last.");
             self.agent.emit(Event::TasksDropped);
         }
+        self.save_unread();
         state.delivered = self.agent.session().entries().len();
         inner.results.push(SubagentResult {
             id: self.id().into(),
@@ -284,6 +328,7 @@ impl Subagent {
             status,
             duration_ms: millis(state.elapsed()),
             answer,
+            entries: state.delivered,
         });
     }
 }
@@ -294,10 +339,34 @@ pub fn start(parent: &Arc<Agent>, title: String, task: String, choice: Choice) -
     let system = prompt::system(&parent.shared, &cwd, true);
     let agent = Agent::new(parent.shared.clone(), session, system, Some(choice), Role::Subagent(Arc::downgrade(parent)));
 
-    let child = Arc::new(Subagent { title, agent, state: Mutex::new(Progress::new()) });
+    let child = Arc::new(Subagent { title, agent, opened: 0, state: Mutex::new(Progress::new()) });
     parent.subagents.inner().agents.push(child.clone());
     child.send(parent, Message::Task { text: task });
     child
+}
+
+/// Adds the subagents of a saved session to its main agent, as they were when it was left. Nothing starts by itself.
+pub fn reopen(parent: &Arc<Agent>) {
+    let (cwd, folder) = (parent.cwd(), parent.session().folder());
+    let mut systems: HashMap<PathBuf, prompt::System> = HashMap::new();
+    for mut session in session::subagents(&folder) {
+        // With a full disk, the next entry writes this or shows the error.
+        let _ = start::leave_lost_folder(&mut session, &cwd);
+        session.close();
+
+        let state = Progress::of_saved(&session, parent.session().last_result(&session.id));
+        let unread = session.waiting().map_or_else(Vec::new, |(_, messages)| messages.to_vec());
+        let (title, opened) = (session.title().unwrap_or("(no title)").to_string(), session.entries().len());
+        // Most have the same folder, whose files are read once.
+        let system = systems.entry(session.cwd.clone()).or_insert_with_key(|own| prompt::system(&parent.shared, own, true)).clone();
+        let choice = start::last_choice(&parent.shared, &session);
+
+        let agent = Agent::new(parent.shared.clone(), session, system, choice, Role::Subagent(Arc::downgrade(parent)));
+        *parent.cost.lock().unwrap() += agent.cost();
+        agent.queue().put_back(&unread);
+        agent.queue().tasks().for_each(|text| agent.emit(Event::Task(text.into())));
+        parent.subagents.inner().agents.push(Arc::new(Subagent { title, agent, opened, state: Mutex::new(state) }));
+    }
 }
 
 /// Starts waiting subagents while fewer than the limit are running. When it was lowered, more can still run.
@@ -375,6 +444,7 @@ fn finish(parent: &Agent, child: &Subagent, outcome: &Outcome) -> bool {
     } else {
         // The run showed them above the input box.
         child.agent.queue().tasks().for_each(|text| child.agent.emit(Event::Task(text.into())));
+        child.save_unread();
     }
     state.is_stopping = false;
     child.agent.session().close();
@@ -423,19 +493,24 @@ fn rejected_call(agent: &Agent) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use chrono::Local;
+    use serde_json::{Value, json};
     use tokio_util::sync::CancellationToken;
 
     use super::*;
-    use crate::agent::Moment;
     use crate::agent::prompt::System;
-    use crate::llm::message::{Assistant, Usage};
+    use crate::agent::{Moment, Shared};
+    use crate::llm::message::{Assistant, Usage, text_of};
+    use crate::tools;
 
     /// A main agent and a subagent without a model whose run is going on.
     fn running(name: &str) -> (Arc<Agent>, Arc<Subagent>, PathBuf) {
         let (parent, folder) = Agent::in_folder(name, System::default());
         let session = Session::child(&std::env::temp_dir(), &folder, "Look");
         let agent = Agent::new(parent.shared.clone(), session, System::default(), None, Role::Subagent(Arc::downgrade(&parent)));
-        let child = Arc::new(Subagent { title: "Look".into(), agent, state: Mutex::new(Progress::new()) });
+        let child = Arc::new(Subagent { title: "Look".into(), agent, opened: 0, state: Mutex::new(Progress::new()) });
         parent.subagents.inner().agents.push(child.clone());
         begin(&child);
         (parent, child, folder)
@@ -460,7 +535,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_message_that_arrives_while_a_run_ends_is_read_and_the_answer_waits_for_it() {
-        let (parent, child, _) = running("ending");
+        let (parent, child, folder) = running("ending");
         let statuses = || parent.subagents.take_results().iter().map(|result| result.status).collect::<Vec<_>>();
         // Too late for the run, however it has ended.
         let follow_up = || child.submit(&parent, vec![Part::text("Then look there.")], Delivery::FollowUp);
@@ -517,6 +592,7 @@ mod tests {
         // The interface hears of a task that waits, also when no run starts. The run that goes on reads the others soon.
         let events = std::iter::from_fn(|| parent.shared.events.try_recv());
         assert_eq!(events.filter(|(id, event)| id == child.id() && matches!(event, Event::Task(_))).count(), 1);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -565,6 +641,96 @@ mod tests {
                 assert_eq!((status(), parent.subagents.has_results(), parent.queue().notes.len()), (before, false, 1));
             }
         }
+    }
+
+    /// The main agent of the saved session in a folder, as when sai starts with it. The models are not known yet.
+    fn open(folder: &Path) -> Arc<Agent> {
+        start::agent(&Shared::in_memory(), Session::open(&folder.join("session.jsonl")).unwrap(), None)
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_each_subagent_is_what_it_was_or_paused() {
+        let folder = std::env::temp_dir().join(format!("sai-test-{}-restart", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let header = Entry::Session { version: 1, id: "a".into(), cwd: "/".into(), created: Local::now(), title: None };
+        std::fs::write(folder.join("session.jsonl"), serde_json::to_string(&header).unwrap() + "\n").unwrap();
+        let models = "[{ id = \"m\", effort = [\"low\", \"high\"] }, { id = \"n\", effort = [\"low\", \"high\"] }]";
+        let config = || toml::from_str(&format!("[providers.p]\nbase_url = \"http://a\"\nmodels = {models}")).unwrap();
+
+        let parent = open(&folder);
+        parent.shared.set_config(config());
+        // Nothing starts by itself, as while all places are taken.
+        parent.subagents.inner().is_closed = true;
+        let choice = |name: &str, level: &str| {
+            let model = parent.shared.model_named(name).unwrap();
+            Choice { model, level: level.into(), is_fallback: false }
+        };
+        let work = |child: &Subagent, text: &str| {
+            begin(child);
+            child.agent.push_all(child.agent.take_inputs(Moment::Start, &CancellationToken::new()));
+            let answer = Assistant { text: text.into(), ..Assistant::default() };
+            child.agent.push(Entry::Message { message: Message::Assistant(answer) });
+        };
+        let end = |child: &Subagent, outcome: Outcome| {
+            child.agent.push(Entry::Timing { duration_ms: 60_000, finished: Local::now(), interrupted: false });
+            assert!(finish(&parent, child, &outcome));
+        };
+        let titles = ["completed", "went on", "taken back", "never ran", "queued", "crashed"];
+        let children = titles.map(|title| start(&parent, title.into(), format!("Task of {title}"), choice("p/m", "low")));
+        let [completed, went_on, taken_back, never_ran, queued, crashed] = &children;
+        for child in [completed, went_on, taken_back] {
+            work(child, "Found.");
+            end(child, Outcome::Done);
+        }
+        went_on.send(&parent, task());
+        work(went_on, "Half.");
+        went_on.pause(&parent);
+        end(went_on, Outcome::Interrupted);
+        went_on.agent.set_choice(choice("p/n", "high"));
+        went_on.agent.count("p/n".into(), Usage { cost: 1.0, ..Usage::default() }, false);
+        write(&parent, taken_back);
+        taken_back.take_queue(&parent);
+        never_ran.stop(&parent);
+        write(&parent, queued);
+        work(crashed, "Half.");
+        parent.push_waiting();
+        let before: Vec<Progress> = children.iter().map(|child| child.progress()).collect();
+        // What a crash leaves. The session itself is still open here, so its file is locked.
+        let copy = folder.with_extension("copy");
+        std::fs::create_dir_all(&copy).unwrap();
+        for file in std::fs::read_dir(&folder).unwrap().flatten() {
+            std::fs::copy(file.path(), copy.join(file.file_name())).unwrap();
+        }
+
+        let parent = open(&copy);
+        let reopened = parent.subagents.list();
+        assert_eq!(reopened.iter().map(|child| child.title.as_str()).collect::<Vec<_>>(), titles);
+        let statuses = reopened.iter().map(|child| child.progress().status).collect::<Vec<_>>();
+        assert_eq!(statuses[..3], [Status::Completed, Status::Paused, Status::Completed]);
+        assert_eq!(statuses[3..], [Status::Stopped, Status::Paused, Status::Paused]);
+        assert_eq!(reopened[1].progress().delivered, before[1].delivered);
+        // An answer has the time of the runs until then, which took no second here.
+        assert_eq!([0, 1].map(|index: usize| reopened[index].progress().elapsed().as_secs()), [0, 60]);
+        assert_eq!((parent.cost(), reopened[1].agent.cost()), (1.0, 1.0));
+        let unread = reopened.iter().map(|child| child.agent.queue().unread().iter().filter_map(Message::user_text).collect::<Vec<_>>());
+        let none = Vec::<String>::new;
+        let task = |title: &str| format!("<task>\nTask of {title}\n</task>");
+        let expected = [none(), none(), none(), vec![task("never ran")], vec![task("queued"), "Also look here.".into()], none()];
+        assert_eq!(unread.collect::<Vec<_>>(), expected);
+
+        // The servers have listed their models by now.
+        assert!(reopened[1].agent.choice().is_none());
+        parent.shared.set_config(config());
+        let context = parent.tool_context("a", CancellationToken::new());
+        let list = tools::run("subagent", json!({ "action": "list" }), &context).await.unwrap();
+        let list: Value = serde_json::from_str(&text_of(&list.content)).unwrap();
+        assert_eq!([&list["subagents"][1]["model"], &list["subagents"][1]["effort"]], ["p/n", "high"]);
+
+        // Only what the main agent has not got yet is delivered.
+        reopened[1].stop(&parent);
+        let answer = parent.subagents.take_results().remove(0).answer;
+        assert!(answer.contains("Its last message:\nHalf.") && !answer.contains("Found."), "{answer}");
+        [folder, copy].iter().for_each(|folder| std::fs::remove_dir_all(folder).unwrap());
     }
 
     #[tokio::test]

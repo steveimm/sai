@@ -137,8 +137,10 @@ fn state(child: &Subagent) -> String {
 fn list(parent: &Agent) -> Value {
     let subagent = |child: &Arc<Subagent>| {
         let progress = child.progress();
+        // One of an earlier run of sai has none until its server has listed the models.
+        child.agent.refresh_model();
         let choice = child.agent.choice();
-        // Before its first message, there is no file.
+        // Without room on the disk, there is no file.
         let transcript = Some(child.agent.session().path.clone()).filter(|path| path.exists()).map(|path| path.display().to_string());
         let level = choice.as_ref().map(|choice| choice.model.config.effort.chosen(&choice.level)).filter(|level| !level.is_empty());
         json!({
@@ -152,9 +154,11 @@ fn list(parent: &Agent) -> Value {
         let effort = if levels.is_empty() { "no effort levels".into() } else { format!("effort {}", levels.join(", ")) };
         (model.name(), Value::String(format!("{}: {effort}", model.label())))
     };
+    // Before the models are locked, because a subagent looks for its model while it holds its session.
+    let subagents: Vec<Value> = parent.subagents.list().iter().map(subagent).collect();
     let models = parent.shared.models.read().unwrap();
     let mut list = json!({
-        "subagents": parent.subagents.list().iter().map(subagent).collect::<Vec<_>>(),
+        "subagents": subagents,
         "max_running": parent.shared.max_subagents(),
         "models": models.iter().take(MAX_MODELS).map(model).collect::<Map<_, _>>(),
     });

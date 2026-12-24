@@ -116,6 +116,10 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   After a rejected call, only a message of the user makes it go on, and what the main agent has written meanwhile is dropped.
   What the user takes back goes through `Subagent::take_queue`, so one that waited only for this message does not start.
   When its run has read nothing yet, because it compacts first, the run is interrupted and nothing is delivered.
+- When a saved session is opened, `subagent::reopen` makes normal subagents of its transcripts, so nothing else has to know that sai was restarted.
+  One that has not delivered its work is paused, and none starts by itself.
+  Its model may not be listed yet, so it gets it later, see `Agent::refresh_model`.
+  The model named with `-m` is only for the main agent, see `start::choose_for_subagent`.
 - What the main agent writes to a subagent is a `Message::Task`, and what the user writes is a `Message::User`.
   The model and the classifier have to tell them apart, because only the user can give permission.
 - The side chat is an agent too, with a session of its own.
@@ -126,7 +130,6 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   tokio only ends the task, and everything that waits for it would wait forever.
 - `App::shown` is the agent on screen.
   What the user types, the skills, the queue, the model, the effort and the status line are about this one, and everything else is about the main agent.
-  One from an earlier run of sai is an agent too, which never runs, and `App::check_shown` refuses to change it.
 - A command with `!` always belongs to the main agent.
   A subagent has no `drive` that stores the output between its runs, and the end of a run stops all its commands.
 - The interface builds each transcript from session entries, live or loaded, with the same code.
@@ -250,6 +253,17 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - A session is a folder with `session.jsonl`, `meta.json`, transcripts of subagents and side chats, and command logs.
 - `session.jsonl` only grows.
   Entries refer to each other by index, so a line is never removed and never half written.
+- What became of a subagent is in the session of the main agent, because only an answer that is there was delivered.
+  `SubagentResult::entries` says how much of the transcript this answer and all before it cover.
+  When the subagent went on after that, or never answered, it is paused after a restart, see `Progress::of_saved`.
+- What a subagent has not read is a `Waiting` entry in its transcript, written before it starts and whenever it does not run.
+  A run can compact the conversation for as long as a request takes before it reads anything.
+  What is written to it while it runs is lost in a crash, and the note after the crash says so, see `start::record_crash`.
+  Right after `/tree`, there is no such note, and the next message only names the subagent as paused.
+- `Session::may_have_tasks` decides whether there is such a note, and a `Closed` entry after it keeps it from being repeated.
+  When only the user writes to a subagent, a `Resumed` entry takes the place of a call, see `Subagent::submit`.
+- The transcript of a subagent is open only while it runs, because a process can have only a few hundred open files.
+  Any entry in between opens it for a moment, see `Session::push`.
 - The conversation is a tree.
   A new message follows the one where the conversation is, and a `Branch` entry moves that place to any other entry.
   Nothing stores the parents, see `Session::tree`.
@@ -259,7 +273,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - What is said first after a `Branch` comes after messages that tell the model what has changed, see `Agent::changes`.
   So going back and forth in `/tree` adds none.
   Results of background tasks that arrived in another branch are repeated only for a branch that knows the task and does not have them.
-  A branch with calls or commands also hears which background tasks still run, or that none does, also when it knows that already.
+  A branch with calls or commands also hears which background tasks still run, or that none does, and which subagents are paused,
+  also when it knows that already.
   `Agent::push` adds these messages.
   Code that uses `Session::push` stores no message while `Session::moved` is set.
 - A `Model` entry is what the user wants.
@@ -483,7 +498,7 @@ Ask before you change one.
   In print mode it does not.
 - Subagents cannot start subagents, and up to four run at once unless the user chooses another number.
   A paused one takes no place, and nothing waits for it.
-  Those of an earlier run of sai can only be read.
+  Leaving a session pauses those that work, and they can be resumed when it is opened again, also after a crash.
   The description of the tool does not name the number, because a change would make the server process everything again.
 - The default permission mode is yolo, as in pi.
   A damaged `state.json` leads to manual mode.
