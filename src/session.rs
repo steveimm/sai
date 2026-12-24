@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::fs::{self, File, TryLockError};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -137,6 +137,8 @@ pub struct Session {
     file: Option<File>,
     /// How many entries the file holds. Entries that could not be written are written with the next one.
     saved: usize,
+    /// The length without half an entry that is still at the end of the file.
+    whole: Option<u64>,
     /// Whether meta.json still has to be written.
     is_meta_old: bool,
 }
@@ -198,7 +200,7 @@ impl Session {
 
     fn create(id: String, cwd: &Path, path: PathBuf, created: DateTime<Local>, title: Option<String>) -> Self {
         let header = Entry::Session { version: VERSION, id: id.clone(), cwd: cwd.into(), created, title };
-        Self { id, cwd: cwd.into(), path, entries: vec![header], file: None, saved: 0, is_meta_old: true }
+        Self { id, cwd: cwd.into(), path, entries: vec![header], file: None, saved: 0, whole: None, is_meta_old: true }
     }
 
     /// Reads a session without the intent to continue it.
@@ -225,6 +227,7 @@ impl Session {
             cwd: last_cwd.unwrap_or(cwd).clone(),
             path: path.into(),
             saved: entries.len(),
+            whole: None,
             entries,
             file: None,
             is_meta_old: false,
@@ -241,10 +244,11 @@ impl Session {
         // A crash can leave half a line at the end, which would swallow the next entry.
         let data = fs::read(path)?;
         let complete = data.iter().rposition(|&byte| byte == b'\n').map_or(0, |index| index + 1);
-        if complete < data.len() {
-            file.set_len(complete as u64)?;
-        }
         let mut session = Self::parse(path, &data[..complete])?;
+        // On a full disk of macOS, a file cannot even get shorter. The session can still be read.
+        if complete < data.len() && file.set_len(complete as u64).is_err() {
+            session.whole = Some(complete as u64);
+        }
         session.file = Some(file);
         Ok(session)
     }
@@ -302,14 +306,19 @@ impl Session {
 
     fn write_entries(&mut self) -> Result<()> {
         let Some(file) = &mut self.file else { return Ok(()) };
+        let context = || format!("Cannot write {}", self.path.display());
+        // Entries refer to each other by line number, so nothing is written behind half a line.
+        if let Some(whole) = self.whole {
+            file.set_len(whole).with_context(context)?;
+            self.whole = None;
+        }
         for entry in &self.entries[self.saved..] {
             let length = file.metadata()?.len();
             let mut line = serde_json::to_vec(entry)?;
             line.push(b'\n');
-            if let Err(error) = file.write_all(&line) {
-                // Entries refer to each other by line number, so half a line must not stay.
-                let _ = file.set_len(length);
-                return Err(error).with_context(|| format!("Cannot write {}", self.path.display()));
+            if let Err(error) = append(file, &line, length) {
+                self.whole = file.set_len(length).is_err().then_some(length);
+                return Err(error).with_context(context);
             }
             self.saved += 1;
         }
@@ -490,6 +499,13 @@ impl Session {
         };
         self.entries.iter().filter_map(prompt).filter(|text| !text.trim().is_empty()).collect()
     }
+}
+
+/// Writes to the end of a file with this length. On a full disk, macOS can report success for bytes that are not in the file.
+fn append(file: &mut File, data: &[u8], length: u64) -> std::io::Result<()> {
+    file.write_all(data)?;
+    let is_whole = file.metadata()?.len() >= length + data.len() as u64;
+    if is_whole { Ok(()) } else { Err(ErrorKind::StorageFull.into()) }
 }
 
 /// The items that are not among the known ones. Several branches can have the same one, and only the last is taken.
@@ -772,6 +788,26 @@ mod tests {
         session.push(answer("c")).unwrap();
         assert_eq!(listed(), Some(("a".into(), Some("late".into()))));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_written_behind_half_an_entry_that_could_not_be_removed() {
+        let folder = std::env::temp_dir().join(format!("sai-half-{}", std::process::id()));
+        let mut session = Session::create("ab12".into(), Path::new("/"), folder.join(FILE), Local::now(), None);
+        session.push(prompt("a")).unwrap();
+
+        // As on a full disk, a part of the entry arrives, and the file cannot get shorter.
+        let read_only = File::open(&session.path).unwrap();
+        let file = session.file.replace(read_only);
+        session.push(answer("b")).unwrap_err();
+        File::options().append(true).open(&session.path).unwrap().write_all(b"{\"type\":\"mess").unwrap();
+        session.push(prompt("c")).unwrap_err();
+        session.file = file;
+        session.push(answer("d")).unwrap();
+
+        let saved = Session::read(&session.path).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+        assert_eq!((texts(&saved).concat().as_str(), saved.entries().len()), ("abcd", 5));
     }
 
     #[test]

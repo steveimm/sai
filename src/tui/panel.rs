@@ -247,7 +247,8 @@ impl App {
         if let Some(side) = self.panel.side.take() {
             self.remember_question(side.composer.input());
             side.agent.close();
-            self.closing.push(side.driver);
+            let path = side.agent.session().path.clone();
+            self.closing.push((path, side.driver));
         }
     }
 
