@@ -971,10 +971,10 @@ impl Agent {
             // Before a summary takes the place of what the user has just said, the answer gets what is left of the window.
             let has_only_prompt = || first_unseen(&self.session().context()) == 0;
             if choice.model.config.max_tokens.is_some() && self.window() < window && has_only_prompt() {
-                match self.send(choice, self.conversation(&choice.model), cancel).await {
-                    // It ended in the middle of its thoughts.
-                    Ok(message) if message.is_empty() => {}
-                    second => reply = second,
+                let second = self.send(choice, self.conversation(&choice.model), cancel).await;
+                // Another error or an answer that ended in the middle of its thoughts does not help.
+                if matches!(second, Err(Failure::Aborted(_))) || second.as_ref().is_ok_and(|message| !message.is_empty()) {
+                    reply = second;
                 }
             }
         }
