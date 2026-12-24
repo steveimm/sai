@@ -77,6 +77,8 @@ main() {
 	mv -f "$bin/.sai-new" "$bin/sai"
 	echo "Installed sai $version in $bin."
 	echo "Changes: https://github.com/$REPO/blob/main/CHANGELOG.md"
+	# An update gets the folder without links, so PATH can have it under another name.
+	if [ -n "${SAI_CURRENT:-}" ]; then return; fi
 	case ":$PATH:" in
 	*":$bin:"*) ;;
 	*) echo "Add $bin to your PATH to run it as sai." ;;
