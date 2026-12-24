@@ -156,6 +156,48 @@ fn an_answer_that_ends_too_early_is_no_success_and_keeps_its_text() {
 }
 
 #[test]
+fn a_failed_request_keeps_the_text_of_an_earlier_attempt() {
+    let sandbox = Sandbox::new("half", |number, _| match number {
+        0 | 2 => Reply::Cut("text/event-stream", format!("data: {}\n\n", json!({ "choices": [{ "delta": { "content": "Half of" } }] }))),
+        1 => Reply::Error(400, "The model has crashed"),
+        3 => Reply::Error(400, "Context size has been exceeded."),
+        _ => text("Done."),
+    });
+    let answers = || {
+        let file = std::fs::read_to_string(sandbox.session_file()).unwrap();
+        let entries: Vec<Value> = file.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let answers = entries.iter().filter(|entry| entry["role"] == "assistant");
+        answers.map(|answer| answer["text"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert!(!sandbox.sai(&["-p", "Hello"]).status.success());
+    assert_eq!(answers(), ["Half of", ""]);
+    assert!(!sandbox.sai(&["-c", "-p", "Hello"]).status.success());
+    assert_eq!(answers(), ["Half of", "", "Half of", ""]);
+
+    // The model does not get it again.
+    sandbox.answer(&["-c", "-p", "Hello"]);
+    assert_eq!(messages(&sandbox.requests()[4]).len(), 2);
+}
+
+#[test]
+fn an_image_can_be_refused_with_any_error() {
+    let sandbox = Sandbox::new("refused-image-status", |number, request| match number {
+        0 | 3 | 6 => calls(&[("read", json!({ "path": "cut.png" }))]),
+        _ if !request.to_string().contains("image_url") => text("Done."),
+        1 => Reply::Error(413, "Request Entity Too Large"),
+        4 => Reply::Error(404, "No endpoints found that support image input"),
+        _ => Reply::Error(500, "Failed to create new sequence"),
+    });
+    sandbox.configure("images = true");
+    std::fs::write(sandbox.path("work/cut.png"), b"\x89PNG\r\n").unwrap();
+    for args in [&["-p", "Look"][..], &["-c", "-p", "Look"], &["-c", "-p", "Look"]] {
+        assert_eq!(sandbox.answer(args), "Done.");
+    }
+    // A 500 is often temporary, so it is tried again first.
+    assert_eq!(sandbox.requests().len(), 14);
+}
+
+#[test]
 fn images_that_the_server_refuses_do_not_block_the_session() {
     let sandbox = Sandbox::new("refused-image", |number, request| match number {
         0 | 3 => calls(&[("read", json!({ "path": "cut.png" }))]),

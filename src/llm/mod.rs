@@ -63,7 +63,7 @@ pub enum Delta<'a> {
         name: &'a str,
         arguments: &'a str,
     },
-    /// The attempt failed. Everything streamed so far is void.
+    /// The attempt failed, and the next one starts from the beginning.
     Retry {
         attempt: u32,
         delay: Duration,
@@ -103,12 +103,12 @@ impl Failure {
 
 enum Attempt {
     Final(Failure),
-    Again { error: String, after: Option<Duration> },
+    Again { status: Option<u16>, error: String, after: Option<Duration> },
 }
 
 impl Attempt {
     fn again(error: impl Into<String>) -> Self {
-        Self::Again { error: error.into(), after: None }
+        Self::Again { status: None, error: error.into(), after: None }
     }
 }
 
@@ -139,9 +139,9 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
             usage.cost = request.model.config.price.of(&usage);
         }
         on(Delta::Usage(usage));
-        let (error, after) = match reply {
+        let (status, error, after) = match reply {
             Ok(message) if message.is_empty() && message.stop != Stop::Length && attempt < 2 => {
-                ("The model returned an empty response.".to_string(), None)
+                (None, "The model returned an empty response.".to_string(), None)
             }
             Ok(message) => return Ok(message),
             Err(Attempt::Final(Failure::Fatal { status: Some(400 | 422), message }))
@@ -150,11 +150,11 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
                 continue;
             }
             Err(Attempt::Final(failure)) => return Err(failure),
-            Err(Attempt::Again { error, after }) => (error, after),
+            Err(Attempt::Again { status, error, after }) => (status, error, after),
         };
         attempt += 1;
         if attempt > MAX_RETRIES {
-            return Err(Failure::Fatal { status: None, message: error });
+            return Err(Failure::Fatal { status, message: error });
         }
 
         let own_delay = Duration::from_millis(500 * (1 << (attempt - 1)));
@@ -603,7 +603,7 @@ fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt
     let long_wait = after.filter(|after| *after > MAX_SERVER_DELAY);
     // Gemini speaks of the quota and of billing also when it only wants a short pause.
     if temporary && long_wait.is_none() && (after.is_some() || !PERMANENT.is_match(body)) {
-        return Attempt::Again { error: message, after };
+        return Attempt::Again { status, error: message, after };
     }
     let wait = long_wait.map(|after| format!("\nThe server asks to wait {}.", format_interval(after)));
     Attempt::Final(Failure::Fatal { status, message: message + &wait.unwrap_or_default() })

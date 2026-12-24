@@ -18,6 +18,18 @@ const MAX_ATTEMPTS: u32 = 3;
 const SHORT_TEXTS: [usize; 3] = [16_000, 4_000, 1_000];
 
 impl Agent {
+    /// Whether there are messages that a summary can replace.
+    pub fn can_compact(&self) -> bool {
+        self.old_messages(&self.session().context()) > 0
+    }
+
+    /// The number of messages at the start that a summary would replace. 0 when they are a summary already.
+    fn old_messages(&self, context: &[(usize, Cow<Message>)]) -> usize {
+        let window = self.window();
+        let cut = cut_point(context, self.shared.config().compaction.keep(window), window / 2);
+        if context[..cut].iter().all(|(_, message)| matches!(message.as_ref(), Message::Summary { .. })) { 0 } else { cut }
+    }
+
     /// Replaces older messages by a summary. Returns false when there is nothing to replace.
     pub async fn compact(&self, focus: Option<&str>, cancel: &CancellationToken) -> Result<bool, String> {
         let choice = self.find_choice(cancel).await?;
@@ -27,11 +39,11 @@ impl Agent {
         let (mut history, old_tokens, first_kept) = {
             let session = self.session();
             let context = session.context();
-            let cut = cut_point(&context, self.shared.config().compaction.keep(window), window / 2);
-            let old = || context[..cut].iter().map(|(_, message)| message.as_ref());
-            if old().all(|message| matches!(message, Message::Summary { .. })) {
+            let cut = self.old_messages(&context);
+            if cut == 0 {
                 return Ok(false);
             }
+            let old = || context[..cut].iter().map(|(_, message)| message.as_ref());
             let first_kept = context.get(cut).map(|(entry, _)| *entry);
             (to_wire(&system, old(), &choice.model), old().map(Message::estimate).sum::<u64>(), first_kept)
         };
