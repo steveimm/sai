@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -33,6 +33,10 @@ pub fn plan(mut args: Value, cwd: &Path) -> Result<Change> {
         *content = serde_json::to_string_pretty(content)?.into();
     }
     let Args { path: name, content } = super::parse("write", args)?;
+    // `resolve` would drop the slash.
+    if name.ends_with('/') {
+        bail!("{name} is a folder. Give the path of a file. Missing folders are created with it.");
+    }
     let path = resolve(&name, cwd);
     let mut old = None;
     if path.exists() {

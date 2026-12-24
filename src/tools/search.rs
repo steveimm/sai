@@ -14,12 +14,14 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::{MAX_BYTES, Output, given, tool};
-use crate::text::{clip, composed, expand_home, resolve};
+use crate::text::{clip, composed, expand_home, first_names, resolve};
 
 const MAX_MATCHES: usize = 100;
 const MAX_FILES: usize = 1000;
 const MAX_LINE: usize = 500;
 const MAX_TIME: Duration = Duration::from_secs(30);
+/// How much of a file is in memory at once, which is at least a whole line.
+const MAX_BUFFER: usize = 64 * 1024 * 1024;
 
 pub fn grep_definition() -> Value {
     tool(
@@ -241,9 +243,10 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
     let mut searcher = SearcherBuilder::new();
     let searcher = searcher.before_context(around).after_context(around).line_terminator(LineTerminator::crlf());
     let searcher = searcher.binary_detection(BinaryDetection::quit(0));
-    let mut searcher = searcher.build();
+    let mut searcher = searcher.heap_limit(Some(MAX_BUFFER)).build();
     let max = given(args.limit).unwrap_or(MAX_MATCHES as u64).min(1000) as usize;
     let mut matches = Matches { file: String::new(), rows: String::new(), leading: String::new(), count: 0, limit: max, more: false };
+    let mut partial = Vec::new();
 
     for path in walk(&root, args.glob.as_deref(), limit)? {
         if limit.is_reached() || matches.more {
@@ -257,16 +260,19 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
         let Ok(file) = File::open(&path) else { continue };
         matches.file = relative(&path, cwd);
         matches.leading = if around > 0 && matches.count > 0 { "--\n".into() } else { String::new() };
-        let _ = searcher.search_reader(&pattern, Limited { file, limit }, &mut matches);
-    }
-    if matches.count == 0 {
-        return Ok(limit.finish("No matches.".into()));
+        let result = searcher.search_reader(&pattern, Limited { file, limit }, &mut matches);
+        if result.is_err() && !limit.is_reached() {
+            partial.push(matches.file.clone());
+        }
     }
 
-    let mut text = matches.rows;
-    text.pop();
+    let mut text = if matches.count == 0 { "No matches.".into() } else { matches.rows.trim_end_matches('\n').to_string() };
     if matches.more {
         text.push_str("\n\n[More matches were left out. Narrow the pattern, path, or glob.]");
+    }
+    if !partial.is_empty() {
+        let names = first_names(&partial);
+        text.push_str(&format!("\n\n[Not searched to the end, because of a very long line or a read error: {names}]"));
     }
     Ok(limit.finish(text))
 }
