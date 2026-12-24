@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use tokio_util::sync::CancellationToken;
+use tokio::task::JoinSet;
 
 use crate::agent::prompt;
-use crate::agent::{Agent, Event, Outcome, Role};
-use crate::llm::message::{Message, Part, SubagentResult, ToolStatus};
+use crate::agent::{Agent, Choice, Event, Outcome, Role};
+use crate::llm::message::{Message, SubagentResult, ToolStatus};
 use crate::session::{Entry, Session};
 use crate::text::{head_str, millis};
 use crate::tools::MAX_BYTES;
@@ -20,6 +20,8 @@ const MAX_RUNNING: usize = 4;
 pub enum Status {
     Queued,
     Running,
+    /// Goes on when it gets a message.
+    Paused,
     Completed,
     /// The last response was cut by the output limit or has no text.
     Incomplete,
@@ -34,6 +36,7 @@ impl Status {
         match self {
             Self::Queued => "queued",
             Self::Running => "running",
+            Self::Paused => "paused",
             Self::Completed => "completed",
             Self::Incomplete => "incomplete",
             Self::Rejected => "rejected",
@@ -42,8 +45,14 @@ impl Status {
         }
     }
 
+    /// Whether an answer will arrive by itself.
     pub fn is_active(self) -> bool {
         matches!(self, Self::Queued | Self::Running)
+    }
+
+    /// Whether it has not delivered an answer. A paused one can still be stopped.
+    pub fn is_open(self) -> bool {
+        self.is_active() || self == Self::Paused
     }
 }
 
@@ -51,15 +60,20 @@ pub struct Subagent {
     pub title: String,
     pub agent: Arc<Agent>,
     state: Mutex<Progress>,
-    ended: CancellationToken,
 }
 
+/// A subagent can run several times.
 #[derive(Clone, Copy)]
 pub struct Progress {
     pub status: Status,
-    pub started: Option<Instant>,
-    pub duration: Option<Duration>,
-    stopped: bool,
+    /// How long its earlier runs took.
+    earlier: Duration,
+    /// Since when it runs. A run needs a moment to end, also when the subagent is already paused.
+    since: Option<Instant>,
+    /// Whether the run is about to end because the subagent was stopped.
+    pub is_stopping: bool,
+    /// The number of its session entries when its last answer was delivered.
+    delivered: usize,
 }
 
 impl Subagent {
@@ -67,18 +81,29 @@ impl Subagent {
         &self.agent.id
     }
 
+    fn state(&self) -> MutexGuard<'_, Progress> {
+        self.state.lock().unwrap()
+    }
+
     pub fn progress(&self) -> Progress {
-        *self.state.lock().unwrap()
+        *self.state()
     }
 }
 
 impl Progress {
+    /// Whether it works or waits for its turn, and nobody has paused or stopped it.
+    pub fn is_busy(&self) -> bool {
+        self.status.is_active() && !self.is_stopping
+    }
+
+    /// How long it has worked in all its runs.
     pub fn elapsed(&self) -> Duration {
-        self.duration.or(self.started.map(|started| started.elapsed())).unwrap_or_default()
+        self.earlier + self.since.map(|since| since.elapsed()).unwrap_or_default()
     }
 }
 
 /// The subagents of one agent and the answers it has not seen yet.
+/// The lock comes before that of a subagent, when both are needed.
 #[derive(Default)]
 pub struct Subagents(Mutex<Inner>);
 
@@ -86,6 +111,9 @@ pub struct Subagents(Mutex<Inner>);
 struct Inner {
     agents: Vec<Arc<Subagent>>,
     results: Vec<SubagentResult>,
+    runs: JoinSet<()>,
+    /// Nothing starts any more.
+    is_closed: bool,
 }
 
 impl Subagents {
@@ -97,8 +125,8 @@ impl Subagents {
         self.inner().agents.clone()
     }
 
-    pub fn active(&self) -> Vec<Arc<Subagent>> {
-        self.list().into_iter().filter(|child| child.progress().status.is_active()).collect()
+    pub fn has_active(&self) -> bool {
+        self.list().iter().any(|child| child.progress().status.is_active())
     }
 
     pub fn has_results(&self) -> bool {
@@ -111,11 +139,13 @@ impl Subagents {
 
     /// Stops all subagents and waits for them.
     pub async fn close(&self) {
-        let active = self.active();
-        active.iter().for_each(|child| child.cancel());
-        for child in active.iter().filter(|child| child.progress().started.is_some()) {
-            child.ended.cancelled().await;
-        }
+        let mut runs = {
+            let mut inner = self.inner();
+            inner.is_closed = true;
+            inner.agents.iter().for_each(|child| child.interrupt(&mut child.state()));
+            std::mem::take(&mut inner.runs)
+        };
+        while runs.join_next().await.is_some() {}
     }
 
     pub fn find(&self, id: &str) -> Result<Arc<Subagent>> {
@@ -124,99 +154,180 @@ impl Subagents {
 }
 
 impl Subagent {
-    fn cancel(&self) {
-        self.state.lock().unwrap().stopped = true;
+    /// Ends its run. A paused subagent stays paused.
+    fn interrupt(&self, state: &mut Progress) {
         self.agent.interrupt();
+        state.is_stopping = state.status == Status::Running;
     }
 
-    /// Ends a queued or running subagent. Its result is still delivered.
-    pub fn stop(self: &Arc<Self>, parent: &Arc<Agent>) {
-        self.cancel();
-        if self.progress().status == Status::Queued {
-            finish(parent, self, Outcome::Interrupted);
+    /// Ends a subagent that has not ended yet. What it has so far is delivered.
+    pub fn stop(&self, parent: &Arc<Agent>) {
+        {
+            let mut inner = parent.subagents.inner();
+            let mut state = self.state();
+            if !state.status.is_open() {
+                return;
+            }
+            if state.since.is_some() {
+                state.status = Status::Running;
+                return self.interrupt(&mut state);
+            }
+            self.agent.interrupt();
+            self.end(&mut inner, &mut state, Status::Stopped, &Outcome::Interrupted);
         }
+        parent.wake();
+        parent.emit(Event::Changed);
+    }
+
+    /// Interrupts a subagent that runs or waits. It keeps its conversation, and nothing is delivered.
+    /// Returns false when there is nothing to pause.
+    pub fn pause(&self, parent: &Arc<Agent>) -> bool {
+        {
+            let mut state = self.state();
+            if !state.is_busy() {
+                return false;
+            }
+            state.status = Status::Paused;
+            self.agent.interrupt();
+        }
+        // It may have been the last one that the main agent waits for.
+        parent.wake();
+        parent.emit(Event::Changed);
+        true
+    }
+
+    /// Sends a message to a subagent, which goes on with it in any state: at once, or when its last run has ended.
+    pub fn send(&self, parent: &Arc<Agent>, message: Message) {
+        {
+            // `finish` holds this lock while it looks for messages, so none stays unread.
+            let mut state = self.state();
+            match message {
+                Message::User { content } => self.agent.submit(content),
+                message => {
+                    if let Message::Task { text } = &message {
+                        self.agent.emit(Event::Task(text.clone()));
+                    }
+                    self.agent.note(message);
+                }
+            }
+            self.agent.queue().hold = false;
+            state.is_stopping = false;
+            state.status = if state.since.is_some() { Status::Running } else { Status::Queued };
+        }
+        start_queued(parent);
+        parent.emit(Event::Changed);
+    }
+
+    /// Delivers what the subagent has done since its last answer.
+    fn end(&self, inner: &mut Inner, state: &mut Progress, status: Status, outcome: &Outcome) {
+        state.status = status;
+        let answer = answer(&self.agent, state.delivered, status, outcome);
+        state.delivered = self.agent.session().entries().len();
+        inner.results.push(SubagentResult {
+            id: self.id().into(),
+            title: self.title.clone(),
+            status,
+            duration_ms: millis(state.elapsed()),
+            answer,
+        });
     }
 }
 
-pub fn start(parent: &Arc<Agent>, title: String, task: String) -> Result<Arc<Subagent>> {
-    let choice = parent.choice().context("Choose a model before starting a subagent.")?;
+pub fn start(parent: &Arc<Agent>, title: String, task: String, choice: Choice) -> Arc<Subagent> {
     let cwd = parent.cwd();
     let session = Session::child(&cwd, &parent.session().folder(), &title);
     let system = prompt::system(&parent.shared, &cwd, true);
     let agent = Agent::new(parent.shared.clone(), session, system, Some(choice), Role::Subagent(Arc::downgrade(parent)));
-    agent.submit(vec![Part::text(task)]);
 
-    let state = Mutex::new(Progress { status: Status::Queued, started: None, duration: None, stopped: false });
-    let child = Arc::new(Subagent { title, agent, state, ended: CancellationToken::new() });
+    let state = Progress { status: Status::Queued, earlier: Duration::ZERO, since: None, is_stopping: false, delivered: 0 };
+    let child = Arc::new(Subagent { title, agent, state: Mutex::new(state) });
     parent.subagents.inner().agents.push(child.clone());
-    start_queued(parent);
-    parent.emit(Event::Changed);
-    Ok(child)
+    child.send(parent, Message::Task { text: task });
+    child
 }
 
 /// Starts waiting subagents while fewer than the limit are running.
 fn start_queued(parent: &Arc<Agent>) {
     // Held to the end, because several subagents can end at the same moment.
-    let inner = parent.subagents.inner();
-    let mut running = inner.agents.iter().filter(|child| child.progress().status == Status::Running).count();
-    for child in &inner.agents {
+    let mut inner = parent.subagents.inner();
+    if inner.is_closed {
+        return;
+    }
+    while inner.runs.try_join_next().is_some() {}
+
+    let agents = inner.agents.clone();
+    let mut running = agents.iter().filter(|child| child.progress().since.is_some()).count();
+    for child in agents {
         if running == MAX_RUNNING {
             return;
         }
         {
-            let mut state = child.state.lock().unwrap();
-            if state.status != Status::Queued || state.stopped {
+            let mut state = child.state();
+            if state.status != Status::Queued {
                 continue;
             }
             state.status = Status::Running;
-            state.started = Some(Instant::now());
+            state.since = Some(Instant::now());
         }
         running += 1;
-        let (parent, child) = (parent.clone(), child.clone());
-        tokio::spawn(async move {
-            let outcome = child.agent.run().await;
-            child.agent.background.shutdown().await;
-            child.agent.stop_claude().await;
-            finish(&parent, &child, outcome);
-            child.ended.cancel();
-        });
+        inner.runs.spawn(run(parent.clone(), child));
     }
 }
 
-fn finish(parent: &Arc<Agent>, child: &Arc<Subagent>, outcome: Outcome) {
-    let progress = child.progress();
-    let status = match &outcome {
-        _ if progress.stopped => Status::Stopped,
-        Outcome::Done if child.agent.final_answer().is_some() => Status::Completed,
-        Outcome::Done | Outcome::Cut => Status::Incomplete,
-        Outcome::Rejected => Status::Rejected,
-        Outcome::Interrupted => Status::Stopped,
-        Outcome::Failed(_) => Status::Failed,
-    };
-    let duration = progress.elapsed();
-    let result = SubagentResult {
-        id: child.id().into(),
-        title: child.title.clone(),
-        status,
-        duration_ms: millis(duration),
-        answer: answer(&child.agent, status, &outcome),
-    };
-    child.agent.session().close();
-    // The result comes first, so that a subagent that is no longer active always has one.
-    parent.subagents.inner().results.push(result);
-    *child.state.lock().unwrap() = Progress { status, duration: Some(duration), ..progress };
-    start_queued(parent);
+async fn run(parent: Arc<Agent>, child: Arc<Subagent>) {
+    loop {
+        child.agent.refresh_model();
+        let outcome = child.agent.run().await;
+        child.agent.background.shutdown().await;
+        child.agent.stop_claude().await;
+        if finish(&parent, &child, &outcome) {
+            break;
+        }
+    }
+    start_queued(&parent);
     parent.wake();
     parent.emit(Event::Changed);
 }
 
+/// Returns false when the subagent goes on, because a message has arrived that the run has not read.
+fn finish(parent: &Agent, child: &Subagent, outcome: &Outcome) -> bool {
+    let mut inner = parent.subagents.inner();
+    let mut state = child.state();
+    let has_messages = child.agent.queue().has_messages();
+    let has_answer = *outcome == Outcome::Done && child.agent.final_answer(state.delivered).is_some();
+    // A pause can come too late for the last response. The answer is then complete, unless a message still waits.
+    let is_paused = state.status == Status::Paused && (has_messages || !has_answer);
+    if has_messages && !is_paused && !state.is_stopping && !inner.is_closed {
+        child.agent.queue().hold = false;
+        return false;
+    }
+
+    (state.earlier, state.since) = (state.elapsed(), None);
+    if !is_paused {
+        let status = match outcome {
+            _ if state.is_stopping => Status::Stopped,
+            Outcome::Done if has_answer => Status::Completed,
+            Outcome::Done | Outcome::Cut => Status::Incomplete,
+            Outcome::Rejected => Status::Rejected,
+            Outcome::Interrupted => Status::Stopped,
+            Outcome::Failed(_) => Status::Failed,
+        };
+        child.end(&mut inner, &mut state, status, outcome);
+    }
+    state.is_stopping = false;
+    child.agent.session().close();
+    true
+}
+
 /// What the main agent gets. Anything but a normal end also names the reason and keeps the work done so far.
-fn answer(agent: &Agent, status: Status, outcome: &Outcome) -> String {
-    if status == Status::Stopped && agent.session().context().is_empty() {
+/// Entries before `from` belong to an earlier answer.
+fn answer(agent: &Agent, from: usize, status: Status, outcome: &Outcome) -> String {
+    let is_message = |entry: &Entry| matches!(entry, Entry::Message { .. });
+    if status == Status::Stopped && !agent.session().entries()[from..].iter().any(is_message) {
         return "It was stopped before it started.".into();
     }
     let transcript: PathBuf = agent.session().path.clone();
-    let mut text = agent.last_answer().unwrap_or_else(|| "It gave no answer.".into());
+    let mut text = agent.last_answer(from).unwrap_or_else(|| "It gave no answer.".into());
     if text.len() > MAX_BYTES {
         text = format!("{}\n\n[Cut. The full answer is in {}.]", head_str(&text, MAX_BYTES), transcript.display());
     }
@@ -238,4 +349,127 @@ fn rejected_call(agent: &Agent) -> String {
         _ => None,
     });
     name.map_or_else(|| "one of its calls".into(), |name| format!("its {name} call"))
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio_util::sync::CancellationToken;
+
+    use super::*;
+    use crate::agent::Moment;
+    use crate::agent::prompt::System;
+    use crate::llm::message::{Assistant, Part};
+
+    /// A main agent and a subagent without a model whose run is going on.
+    fn running(name: &str) -> (Arc<Agent>, Arc<Subagent>, PathBuf) {
+        let (parent, folder) = Agent::in_folder(name, System::default());
+        let session = Session::child(&std::env::temp_dir(), &folder, "Look");
+        let agent = Agent::new(parent.shared.clone(), session, System::default(), None, Role::Subagent(Arc::downgrade(&parent)));
+        let state = Progress { status: Status::Queued, earlier: Duration::ZERO, since: None, is_stopping: false, delivered: 0 };
+        let child = Arc::new(Subagent { title: "Look".into(), agent, state: Mutex::new(state) });
+        parent.subagents.inner().agents.push(child.clone());
+        begin(&child);
+        (parent, child, folder)
+    }
+
+    fn begin(child: &Subagent) {
+        let mut state = child.state();
+        (state.status, state.since) = (Status::Running, Some(Instant::now()));
+    }
+
+    fn read(child: &Subagent) -> usize {
+        child.agent.take_inputs(Moment::Start, &CancellationToken::new()).len()
+    }
+
+    fn by_user() -> Message {
+        Message::User { content: vec![Part::text("Also look here.")] }
+    }
+
+    fn task() -> Message {
+        Message::Task { text: "Go on.".into() }
+    }
+
+    #[tokio::test]
+    async fn a_message_that_arrives_while_a_run_ends_is_read_and_the_answer_waits_for_it() {
+        let (parent, child, _) = running("ending");
+        let statuses = || parent.subagents.take_results().iter().map(|result| result.status).collect::<Vec<_>>();
+        // Too late for the run, however it has ended.
+        for (message, outcome) in [(by_user(), Outcome::Done), (task(), Outcome::Failed("No answer.".into()))] {
+            child.send(&parent, message);
+            assert!(!finish(&parent, &child, &outcome));
+            assert_eq!((read(&child), statuses().len()), (1, 0));
+        }
+
+        // The run needs a moment to end after both.
+        child.pause(&parent);
+        child.send(&parent, task());
+        assert!(!finish(&parent, &child, &Outcome::Interrupted));
+        child.stop(&parent);
+        child.send(&parent, task());
+        assert!(!finish(&parent, &child, &Outcome::Interrupted));
+        assert_eq!((read(&child), child.progress().status), (2, Status::Running));
+
+        // Nothing goes on by itself after them.
+        child.send(&parent, by_user());
+        child.pause(&parent);
+        assert!(finish(&parent, &child, &Outcome::Interrupted));
+        assert_eq!((child.progress().status, statuses()), (Status::Paused, vec![]));
+        child.stop(&parent);
+        assert_eq!((child.progress().status, statuses()), (Status::Stopped, vec![Status::Stopped]));
+        child.stop(&parent);
+        assert!(!child.pause(&parent) && statuses().is_empty());
+
+        // The session is left, so what arrives now starts nothing.
+        begin(&child);
+        parent.subagents.close().await;
+        child.send(&parent, task());
+        assert!(finish(&parent, &child, &Outcome::Done));
+        child.send(&parent, task());
+        assert_eq!((child.progress().status, parent.subagents.inner().runs.len()), (Status::Queued, 0));
+
+        // The interface hears of each task when it is sent, also when no run starts.
+        let events = std::iter::from_fn(|| parent.shared.events.try_recv());
+        assert_eq!(events.filter(|(id, event)| id == child.id() && matches!(event, Event::Task(_))).count(), 5);
+    }
+
+    #[tokio::test]
+    async fn an_answer_has_only_what_came_after_the_one_before() {
+        let (parent, child, folder) = running("answers");
+        let say = |text: &str| {
+            child.agent.push(Entry::Message { message: Message::Assistant(Assistant { text: text.into(), ..Assistant::default() }) })
+        };
+        let answer = || parent.subagents.take_results().remove(0).answer;
+        say("First.");
+        assert!(finish(&parent, &child, &Outcome::Done));
+        assert_eq!(answer(), "First.");
+        let elapsed = child.progress().elapsed();
+        assert_eq!(child.progress().elapsed(), elapsed);
+
+        begin(&child);
+        assert!(finish(&parent, &child, &Outcome::Done));
+        assert!(answer().starts_with("It ended without a final answer.\n\nIts last message:\nIt gave no answer."));
+
+        // What it said before a pause was not delivered yet.
+        begin(&child);
+        say("Half.");
+        child.pause(&parent);
+        assert!(finish(&parent, &child, &Outcome::Interrupted));
+        child.stop(&parent);
+        assert!(answer().starts_with("It was stopped before it finished.\n\nIts last message:\nHalf."));
+        assert!(child.progress().elapsed() > elapsed);
+
+        // The pause was too late for the last response, unless a message still needs an answer.
+        begin(&child);
+        say("All.");
+        child.send(&parent, by_user());
+        child.pause(&parent);
+        assert!(finish(&parent, &child, &Outcome::Done));
+        assert_eq!((child.progress().status, parent.subagents.has_results()), (Status::Paused, false));
+        read(&child);
+        begin(&child);
+        child.pause(&parent);
+        assert!(finish(&parent, &child, &Outcome::Done));
+        assert_eq!((child.progress().status, answer()), (Status::Completed, "All.".into()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

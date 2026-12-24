@@ -91,7 +91,7 @@ impl Icon {
 /// The icon of a subagent.
 pub fn status_icon(status: Status) -> Icon {
     match status {
-        Status::Queued => Icon::Waiting,
+        Status::Queued | Status::Paused => Icon::Waiting,
         Status::Running => Icon::Running,
         Status::Completed => Icon::Done,
         Status::Rejected | Status::Failed => Icon::Failed,

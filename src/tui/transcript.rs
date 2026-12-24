@@ -231,6 +231,7 @@ impl Transcript {
     fn add_message(&mut self, message: &Message) {
         match message {
             Message::User { content } => self.push(Cell::Prompt(prompt_text(content))),
+            Message::Task { text } => self.push(Cell::Prompt(text.clone())),
             Message::Assistant(message) => self.finish_response(message),
             Message::Tool(result) => self.finish_tool(result.clone()),
             Message::Updates { updates } => updates.iter().for_each(|update| self.push(update_cell(update))),

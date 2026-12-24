@@ -18,7 +18,7 @@ use crate::tools;
 const MAX_EQUAL_CALLS: u32 = 12;
 /// Responses in a row whose calls were cut by the output limit, after which the run ends.
 const MAX_CUT_RESPONSES: u32 = 3;
-const NOT_RUN: &str = "Not run: the user interrupted.";
+const NOT_RUN: &str = "Not run: the work was interrupted.";
 
 /// What happens to one tool call.
 enum Plan {

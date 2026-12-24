@@ -1,30 +1,44 @@
+use std::sync::Arc;
+
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{Context, Output, filled, parse, tool};
 use crate::agent::subagent::{self, Subagent};
+use crate::agent::{Agent, Choice};
+use crate::config::Model;
+use crate::llm::message::Message;
+use crate::start;
 use crate::text::{clip, single_line};
 
 const MAX_TITLE: usize = 80;
+/// Some providers have hundreds of models.
+const MAX_MODELS: usize = 40;
+const CONTINUE: &str = "Continue where you stopped.";
 
 pub fn definition() -> Value {
     tool(
         "subagent",
         "Hand a self-contained task to a subagent, such as a broad search or a review, so that only its answer enters your context. \
-         It has the same model and the same tools except subagents and background tasks.\n\
+         It has the same tools except subagents and background tasks.\n\
          Actions:\n\
          - start: needs title and task. Returns an ID at once. The answer arrives by itself in a later message.\n\
-         - list: shows your subagents and their status.\n\
-         - stop: needs id.\n\
+         - list: shows your subagents and the models that they can use.\n\
+         - pause: needs id. Interrupts it without an answer. It keeps its conversation.\n\
+         - resume: needs id. Continues a paused subagent, or one that has ended, with all it knows. \
+         The answer arrives as after start.\n\
+         - stop: needs id. What it has so far arrives in a later message.\n\
          The subagent does not know this conversation, so the task must contain the goal, the relevant files, and all constraints. \
          You can finish your reply while it runs. Do not poll or wait for it. Up to 4 run at once and others wait their turn. \
          They share the working directory, so never let two of them change the same files.",
         json!({
-            "action": { "type": "string", "enum": ["start", "list", "stop"] },
+            "action": { "type": "string", "enum": ["start", "list", "pause", "resume", "stop"] },
             "title": { "type": "string", "description": "For start: 3 to 5 words, shown to the user." },
-            "task": { "type": "string", "description": "For start: the complete task." },
-            "id": { "type": "string", "description": "For stop: the ID returned by start." },
+            "task": { "type": "string", "description": "For start: the complete task. For resume: what to do next, or nothing to continue." },
+            "model": { "type": "string", "description": "For start: a model from list. Leave it out to use your own." },
+            "effort": { "type": "string", "description": "For start: a level from list. Leave it out to use the usual one." },
+            "id": { "type": "string", "description": "For pause, resume and stop: the ID returned by start." },
         }),
         &["action"],
     )
@@ -35,41 +49,105 @@ struct Args {
     action: String,
     title: Option<String>,
     task: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
     id: Option<String>,
 }
 
 pub fn run(args: Value, context: &Context) -> Result<Output> {
-    let args: Args = parse("subagent", args)?;
+    let Args { action, title, task, model, effort, id } = parse("subagent", args)?;
     let parent = &context.agent;
-    match args.action.as_str() {
+    let find = || parent.subagents.find(&filled(id).context("Provide the subagent ID.")?);
+    let text = match action.as_str() {
         "start" => {
-            let task = filled(args.task).context("Provide a task.")?;
-            let title = filled(args.title).unwrap_or_else(|| task.lines().next().unwrap_or_default().into());
-            let child = subagent::start(parent, clip(&single_line(&title), MAX_TITLE), task)?;
-            Ok(Output::text(format!(
-                "Started subagent \"{}\" with ID {}. Its answer will arrive in a later message.",
+            let task = filled(task).context("Provide a task.")?;
+            let title = filled(title).unwrap_or_else(|| task.lines().next().unwrap_or_default().into());
+            let choice = choose(parent, filled(model), filled(effort))?;
+            let label = choice.label();
+            let child = subagent::start(parent, clip(&single_line(&title), MAX_TITLE), task, choice);
+            format!(
+                "Started subagent \"{}\" with ID {} and the model {label}. Its answer will arrive in a later message.",
                 child.title,
                 child.id()
-            )))
+            )
         }
-        "list" => Ok(Output::json(&parent.subagents.list().iter().map(|child| info(child)).collect())),
-        "stop" => {
-            let child = parent.subagents.find(&args.id.context("Provide the subagent ID.")?)?;
-            let status = child.progress().status;
-            if status.is_active() {
-                child.stop(parent);
-                return Ok(Output::text(format!(
-                    "Stopping subagent \"{}\". What it has so far will arrive in a later message.",
-                    child.title
-                )));
+        "list" => return Ok(Output::json(&list(parent))),
+        "pause" => {
+            let child = find()?;
+            if child.pause(parent) { format!("Paused subagent \"{}\". It goes on after resume.", child.title) } else { state(&child) }
+        }
+        "resume" => {
+            let child = find()?;
+            if child.progress().is_busy() {
+                bail!("{} Pause it first, or wait for its answer.", state(&child));
             }
-            Ok(Output::text(format!("Subagent \"{}\" had already ended: {}.", child.title, status.name())))
+            child.send(parent, Message::Task { text: filled(task).unwrap_or_else(|| CONTINUE.into()) });
+            format!("Subagent \"{}\" with ID {} goes on. Its answer will arrive in a later message.", child.title, child.id())
         }
-        other => bail!("Unknown action: {other}. Use start, list, or stop."),
-    }
+        "stop" => {
+            let child = find()?;
+            if child.progress().status.is_open() {
+                child.stop(parent);
+                format!("Stopping subagent \"{}\". What it has so far will arrive in a later message.", child.title)
+            } else {
+                state(&child)
+            }
+        }
+        other => bail!("Unknown action: {other}. Use start, list, pause, resume, or stop."),
+    };
+    Ok(Output::text(text))
 }
 
-fn info(child: &Subagent) -> Value {
+/// The model and effort of a new subagent, which are those of the main agent unless it names others.
+fn choose(parent: &Agent, model: Option<String>, effort: Option<String>) -> Result<Choice> {
+    let mut choice = parent.choice().context("Choose a model before starting a subagent.")?;
+    let shared = &parent.shared;
+    if let Some(name) = model {
+        let model = shared.find_model(&name).with_context(|| shared.unknown_model(&name))?;
+        let level = start::level(shared, &parent.session(), &model);
+        choice = Choice { model, level, is_fallback: false };
+    }
+    if let Some(level) = effort {
+        let (name, levels) = (choice.model.name(), choice.model.config.effort.levels());
+        if levels.is_empty() {
+            bail!("The model {name} has no effort levels.");
+        }
+        if !levels.contains(&level.as_str()) {
+            bail!("The model {name} has no effort {level}. Available: {}.", levels.join(", "));
+        }
+        choice.level = level;
+    }
+    Ok(choice)
+}
+
+fn state(child: &Subagent) -> String {
     let progress = child.progress();
-    json!({ "id": child.id(), "title": child.title, "status": progress.status, "elapsed_seconds": progress.elapsed().as_secs() })
+    format!("Subagent \"{}\" is {}.", child.title, if progress.is_stopping { "stopping" } else { progress.status.name() })
+}
+
+fn list(parent: &Agent) -> Value {
+    let subagent = |child: &Arc<Subagent>| {
+        let progress = child.progress();
+        let choice = child.agent.choice();
+        let level = choice.as_ref().map(|choice| choice.model.config.effort.chosen(&choice.level)).filter(|level| !level.is_empty());
+        json!({
+            "id": child.id(), "title": child.title, "model": choice.as_ref().map(|choice| choice.model.name()), "effort": level,
+            "status": progress.status, "elapsed_seconds": progress.elapsed().as_secs(),
+        })
+    };
+    // One line for each model, because JSON would need one for each level.
+    let model = |model: &Arc<Model>| {
+        let levels = model.config.effort.levels();
+        let effort = if levels.is_empty() { "no effort levels".into() } else { format!("effort {}", levels.join(", ")) };
+        (model.name(), Value::String(format!("{}: {effort}", model.label())))
+    };
+    let models = parent.shared.models.read().unwrap();
+    let mut list = json!({
+        "subagents": parent.subagents.list().iter().map(subagent).collect::<Vec<_>>(),
+        "models": models.iter().take(MAX_MODELS).map(model).collect::<Map<_, _>>(),
+    });
+    if models.len() > MAX_MODELS {
+        list["models_left_out"] = json!(models.len() - MAX_MODELS);
+    }
+    list
 }

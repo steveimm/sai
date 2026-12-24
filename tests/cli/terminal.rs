@@ -176,7 +176,7 @@ fn text_is_still_bold_without_colors() {
 fn an_agent_that_was_chosen_keeps_the_focus_until_something_is_typed() {
     let sandbox = Sandbox::new("agents", |_, request| match last(request) {
         "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Find it" }))]),
-        "Find it" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),
+        "<task>\nFind it\n</task>" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),
         content if content.contains("status=\"completed\"") => text("Bye."),
         content if content.starts_with("Started subagent") => text("Started."),
         "xml is fine" => text("Understood."),

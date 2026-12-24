@@ -150,8 +150,15 @@ pub struct Queue {
     /// After an interruption or going back, everything waits for the user's next message.
     pub hold: bool,
     summaries: VecDeque<Summary>,
-    /// Messages for the model that do not start a run.
+    /// Messages for the model that do not start a run, and what the main agent writes to a subagent.
     notes: Vec<Message>,
+}
+
+impl Queue {
+    /// Whether the user or the main agent has written something that the agent has not received yet.
+    fn has_messages(&self) -> bool {
+        !self.messages.is_empty() || self.notes.iter().any(|note| matches!(note, Message::Task { .. }))
+    }
 }
 
 #[derive(Clone)]
@@ -163,6 +170,12 @@ pub struct Choice {
 }
 
 impl Choice {
+    /// The model and its effort, unless there is only one.
+    pub fn label(&self) -> String {
+        let name = self.model.label();
+        if self.model.config.effort.levels().len() > 1 { format!("{name} {}", self.level) } else { name.into() }
+    }
+
     /// What the session has to record. A fallback is not recorded, so that the next start looks for the wanted model again.
     pub fn entry(&self, session: &Session) -> Option<Entry> {
         if self.is_fallback {
@@ -336,6 +349,19 @@ impl Agent {
             self.push(entry);
         }
         self.emit(Event::Changed);
+    }
+
+    /// Continues with the model as the config describes it now. It may have been loaded again since the last run.
+    fn refresh_model(&self) {
+        // The choice is not locked while this waits for the models, because others ask for a choice while they hold the models.
+        let model = self.choice().and_then(|choice| self.shared.model_named(&choice.model.name()));
+        if let Some(model) = model
+            && let Some(choice) = &mut *self.choice.lock().unwrap()
+            && choice.model.name() == model.name()
+        {
+            choice.level = model.config.effort.nearest(&choice.level).unwrap_or("off").into();
+            choice.model = model;
+        }
     }
 
     /// Leaves the agent without a model, until `set_choice` or the next run finds one.
@@ -617,7 +643,7 @@ impl Agent {
                 self.run().await;
             } else {
                 // The order matters: a subagent leaves its result before it stops being active.
-                if self.subagents.active().is_empty() && !self.has_work() {
+                if !self.subagents.has_active() && !self.has_work() {
                     self.emit(Event::Idle);
                 }
                 tokio::select! {
@@ -670,7 +696,7 @@ impl Agent {
         self.push(Entry::Usage { model, usage, late });
     }
 
-    /// One line for each background task and subagent that is still running.
+    /// One line for each background task that is still running and each subagent that has not ended.
     pub fn task_labels(&self) -> Vec<String> {
         let mut labels: Vec<String> = Vec::new();
         for job in self.background.running_jobs() {
@@ -680,8 +706,12 @@ impl Agent {
         for watcher in self.background.watchers() {
             labels.push(format!("{} ({}): {}", watcher.id, watcher.mode.name(), watcher.label()));
         }
-        for child in self.subagents.active() {
-            labels.push(format!("subagent {}: {}", child.id(), child.title));
+        for child in self.subagents.list() {
+            let status = child.progress().status;
+            if status.is_open() {
+                let paused = if status == subagent::Status::Paused { " (paused)" } else { "" };
+                labels.push(format!("subagent {}{paused}: {}", child.id(), child.title));
+            }
         }
         labels
     }
@@ -1187,21 +1217,24 @@ impl Agent {
         !matches!(newest, Some((_, Entry::Compaction { .. })))
     }
 
-    /// The last text of the model, for subagents that did not finish.
-    pub fn last_answer(&self) -> Option<String> {
-        self.session().visible().into_iter().rev().filter_map(response_text).find(|text| !text.is_empty()).map(String::from)
+    /// The last text of the model since an entry, for subagents that did not finish.
+    pub fn last_answer(&self, from: usize) -> Option<String> {
+        self.responses(from).into_iter().find(|text| !text.is_empty())
     }
 
-    /// The text of the last response. None when that response has only reasoning or calls.
-    pub fn final_answer(&self) -> Option<String> {
-        self.session().visible().into_iter().rev().find_map(response_text).filter(|text| !text.is_empty()).map(String::from)
+    /// The text of the last response since an entry. None when that response has only reasoning or calls.
+    pub fn final_answer(&self, from: usize) -> Option<String> {
+        self.responses(from).into_iter().next().filter(|text| !text.is_empty())
     }
-}
 
-fn response_text((_, entry): (usize, &Entry)) -> Option<&str> {
-    match entry {
-        Entry::Message { message: Message::Assistant(message) } => Some(message.text.trim()),
-        _ => None,
+    /// The texts of the responses since an entry, the latest first.
+    fn responses(&self, from: usize) -> Vec<String> {
+        let session = self.session();
+        let text = |(_, entry): (usize, &Entry)| match entry {
+            Entry::Message { message: Message::Assistant(message) } => Some(message.text.trim().to_string()),
+            _ => None,
+        };
+        session.visible().into_iter().rev().take_while(|(index, _)| *index >= from).filter_map(text).collect()
     }
 }
 
@@ -1352,6 +1385,29 @@ mod tests {
         assert_eq!(window_with("p/m", "low"), 9);
         agent.window.store(5, Ordering::Relaxed);
         assert_eq!((window_with("p/m", "high"), window_with("p/n", "high")), (5, 9));
+    }
+
+    #[test]
+    fn a_choice_can_be_read_while_a_run_waits_for_the_models() {
+        let (agent, ..) = agent("models", System::default());
+        let config = |window: u64| {
+            let models = format!("[{{ id = \"m\", context_window = {window} }}]");
+            toml::from_str(&format!("[providers.p]\nbase_url = \"http://a\"\nmodels = {models}")).unwrap()
+        };
+        agent.shared.set_config(config(5));
+        let model = agent.shared.find_model("p/m").unwrap();
+        agent.set_choice(Choice { model, level: String::new(), is_fallback: false });
+        agent.shared.set_config(config(9));
+
+        std::thread::scope(|scope| {
+            let models = agent.shared.models.write().unwrap();
+            scope.spawn(|| agent.refresh_model());
+            std::thread::sleep(Duration::from_millis(50));
+            let is_free = agent.choice.try_lock().is_ok();
+            drop(models);
+            assert!(is_free);
+        });
+        assert_eq!(agent.context().1, 9);
     }
 
     #[tokio::test]

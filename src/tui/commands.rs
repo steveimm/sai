@@ -462,7 +462,7 @@ impl App {
         if tasks.is_empty() {
             return self.proceed(next);
         }
-        let what = plural(tasks.len(), "running task ends", "running tasks end");
+        let what = plural(tasks.len(), "unfinished task ends", "unfinished tasks end");
         let more = tasks.len().saturating_sub(MAX_TASKS);
         let mut lines: Vec<Line> = tasks.iter().take(MAX_TASKS).map(|task| Line::raw(single_line(task))).collect();
         if more > 0 {
@@ -527,7 +527,7 @@ impl App {
     /// Fails while an agent uses the system prompt and the MCP servers.
     fn check_unused(&self) -> Result<()> {
         self.check_idle()?;
-        if !self.agent.subagents.active().is_empty() {
+        if self.agent.subagents.has_active() {
             bail!("Subagents are running. Wait for them or stop them in /agents.");
         }
         Ok(())
@@ -714,15 +714,14 @@ impl App {
 
     pub fn agent_item(&self, child: &Subagent) -> Item {
         let progress = child.progress();
-        let mut detail = progress.status.name().to_string();
-        if progress.started.is_some() {
-            detail.push_str(&format!(" {}", format_duration(progress.elapsed())));
-        }
+        let (status, elapsed) = (progress.status.name(), progress.elapsed());
+        let mut facts: Vec<String> = child.agent.choice().iter().map(Choice::label).collect();
+        facts.push(if elapsed.is_zero() { status.into() } else { format!("{status} {}", format_duration(elapsed)) });
         let tokens = child.agent.generated.load(std::sync::atomic::Ordering::Relaxed);
         if tokens > 0 {
-            detail.push_str(&format!(" · {}", count_tokens(tokens)));
+            facts.push(count_tokens(tokens));
         }
-        Item::new(child.id(), &child.title, detail).icon(status_icon(progress.status))
+        Item::new(child.id(), &child.title, facts.join(" · ")).icon(status_icon(progress.status))
     }
 
     fn agents(&self) -> Vec<Item> {
@@ -755,7 +754,7 @@ impl App {
     }
 
     pub fn stop_agent(&mut self, id: &str) {
-        if let Some(child) = self.agent.subagents.active().into_iter().find(|child| child.id() == id) {
+        if let Ok(child) = self.agent.subagents.find(id) {
             child.stop(&self.agent);
         }
     }

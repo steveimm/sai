@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::prompt;
 use crate::agent::subagent::{Status, Subagent};
-use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Shared};
+use crate::agent::{Agent, Delivery, Event, Outcome, Shared};
 use crate::config::{Config, Mode};
 use crate::llm::claude::{self, Limit};
 use crate::llm::message::Part;
@@ -716,6 +716,7 @@ impl App {
         let Some(view) = self.views.get_mut(id) else { return };
 
         match event {
+            Event::Task(text) => view.transcript.push_live(Cell::Prompt(text)),
             Event::RunStarted => {
                 let child = self.agent.subagents.find(id).ok();
                 let side = self.panel.side.as_ref().filter(|_| !is_main).map(|side| &side.agent);
@@ -773,7 +774,7 @@ impl App {
             self.restore_queue();
         }
         match outcome {
-            Outcome::Done | Outcome::Cut if self.agent.subagents.active().is_empty() => self.alert("Finished"),
+            Outcome::Done | Outcome::Cut if !self.agent.subagents.has_active() => self.alert("Finished"),
             Outcome::Failed(_) => self.alert("Failed"),
             _ => {}
         }
@@ -1081,10 +1082,10 @@ impl App {
 
     // The list of agents and the task counter below the input box.
 
-    /// The session, its running subagents and the one that is shown, which has the filled icon.
+    /// The session, its subagents that have not ended and the one that is shown, which has the filled icon.
     fn listed(&self) -> Vec<Item> {
         let mut children = self.agent.subagents.list();
-        children.retain(|child| child.progress().status.is_active() || self.viewing == child.id());
+        children.retain(|child| child.progress().status.is_open() || self.viewing == child.id());
         let mut items: Vec<Item> = children.iter().map(|child| self.agent_item(child)).collect();
         if let Some(item) = self.earlier.iter().find(|item| item.id == self.viewing) {
             items.push(Item::new(&item.id, &item.label, ""));
@@ -1164,17 +1165,13 @@ impl App {
         self.agent.subagents.find(id).ok()
     }
 
-    /// Adds the view of a subagent. Until its run starts, the task is all there is to show.
+    /// Adds the view of a subagent.
     fn prepare_view(&mut self, id: &str) {
         if self.views.contains_key(id) {
             return;
         }
         let Some(child) = self.child(id) else { return };
-        let mut transcript = Transcript::in_folder(&child.agent.cwd());
-        if let Some(task) = child.agent.queue().messages.front() {
-            transcript.push_live(Cell::Prompt(prompt_text(task)));
-        }
-        self.views.insert(id.into(), View::new(transcript));
+        self.views.insert(id.into(), View::new(Transcript::in_folder(&child.agent.cwd())));
     }
 
     pub fn view(&mut self, id: &str) {
@@ -1571,8 +1568,8 @@ impl App {
         for (y, (index, item)) in (area.y..area.bottom()).zip(items.iter().enumerate().skip(first).take(rows)) {
             let mut keys = Line::default();
             if selected == Some(index) {
-                let is_active = self.agent.subagents.active().iter().any(|child| child.id() == item.id);
-                keys = hints([("enter", "view")].into_iter().chain(is_active.then_some(("ctrl+x", "stop"))));
+                let is_open = self.child(&item.id).is_some_and(|child| child.progress().status.is_open());
+                keys = hints([("enter", "view")].into_iter().chain(is_open.then_some(("ctrl+x", "stop"))));
                 keys.spans.insert(0, Span::raw("  "));
             }
             let mut line = item_line(item, selected == Some(index), true, usize::from(area.width).saturating_sub(keys.width()));
@@ -1646,8 +1643,7 @@ impl App {
     /// In a narrow window, the end of the line is cut too.
     fn footer_facts(&self, room: usize) -> Line<'static> {
         let model = match self.agent.choice() {
-            Some(Choice { model, level, .. }) if model.config.effort.levels().len() > 1 => format!("{} {level}", model.label()),
-            Some(Choice { model, .. }) => model.label().into(),
+            Some(choice) => choice.label(),
             None if self.is_listed => "no model".into(),
             None => "connecting".into(),
         };

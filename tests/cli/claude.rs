@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::mcp::MCP_SERVER;
-use crate::sandbox::{Sandbox, end_when, text};
+use crate::sandbox::{Sandbox, calls, end_when, last, messages, text};
 
 /// Talks like Claude Code and writes down what it gets.
 const CLAUDE: &str = r#"#!/bin/sh
@@ -83,15 +83,21 @@ while hear; do
 done
 "#;
 
+const CONFIG: &str = "[providers.claude-code]\ntype = \"claude-code\"\n";
+
 /// Has only the models of Claude Code.
 fn sandbox(name: &str) -> Sandbox {
     let sandbox = Sandbox::new(name, |_, _| text("Not asked."));
+    install(&sandbox);
+    sandbox.write("home/config.toml", CONFIG);
+    sandbox.write("work/a.txt", "walrus");
+    sandbox
+}
+
+fn install(sandbox: &Sandbox) {
     std::fs::create_dir_all(sandbox.path("bin")).unwrap();
     sandbox.write("bin/claude", CLAUDE);
     std::fs::set_permissions(sandbox.path("bin/claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    sandbox.write("home/config.toml", "[providers.claude-code]\ntype = \"claude-code\"\n");
-    sandbox.write("work/a.txt", "walrus");
-    sandbox
 }
 
 fn command(sandbox: &Sandbox, args: &[&str]) -> Command {
@@ -250,7 +256,7 @@ fn only_a_conversation_with_the_user_pays_for_a_long_cache() {
         log.lines().next().unwrap().contains(r#""promptCacheTtl":"5m""#)
     };
     // The main agent, its subagent, and a summary.
-    assert_eq!(["Ask a subagent", r#""text":"Look""#, "Write a handoff summary"].map(has_short_cache), [false, true, true]);
+    assert_eq!(["Ask a subagent", r"<task>\nLook", "Write a handoff summary"].map(has_short_cache), [false, true, true]);
 }
 
 #[test]
@@ -304,4 +310,28 @@ fn claude_code_is_not_killed_while_it_starts() {
         sandbox.path("home/ended").exists()
     });
     assert!(has_ended, "It was killed.");
+}
+
+#[test]
+fn a_subagent_that_is_resumed_goes_on_in_its_session_of_claude_code() {
+    let sandbox = Sandbox::new("claude-subagent", |_, request| match last(request) {
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Look", "model": "haiku" }))]),
+        content if content.contains("\nYes.\n</subagent>") && messages(request).len() < 8 => {
+            let id = content.split_once("id=\"").unwrap().1.split_once('"').unwrap().0;
+            calls(&[("subagent", json!({ "action": "resume", "id": id }))])
+        }
+        _ => text("Done."),
+    });
+    install(&sandbox);
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    // With a model in the config, nothing waits for the list.
+    sandbox.write("home/config.toml", &format!("model = \"mock/m\"\n{config}{CONFIG}models = [{{ id = \"haiku\" }}]\n"));
+    let output = command(&sandbox, &["-p", "Go"]).output().unwrap();
+    assert_eq!(output.stdout, b"Done.\n", "{}", String::from_utf8_lossy(&output.stderr));
+
+    let log = |number: usize| std::fs::read_to_string(sandbox.path(&format!("home/claude-{number}.log"))).unwrap_or_default();
+    let starts: Vec<String> = (0..9).map(log).filter(|log| log.contains("<task>")).collect();
+    let [first, second] = &starts[..] else { panic!("{starts:?}") };
+    assert!(!first.contains("--resume") && second.contains(" --resume session-") && !second.contains("--fork-session"), "{second}");
+    assert!(second.contains("Continue where you stopped.") && !second.contains("Look"), "{second}");
 }

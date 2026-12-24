@@ -46,7 +46,7 @@ src/agent/calls.rs     approves and runs the tool calls of a response
 src/agent/compact.rs   compaction
 src/agent/recap.rs     the summary of /recap
 src/agent/permissions.rs  permission modes and the classifier
-src/agent/subagent.rs  runs subagents and delivers their answers
+src/agent/subagent.rs  runs, pauses and resumes subagents and delivers their answers
 src/agent/side.rs      answers the side questions of /btw
 src/agent/events.rs    the events from the agents to the interface, and their queue
 src/agent/prompt.rs    system prompt, AGENTS.md files, skills
@@ -104,6 +104,13 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   See `Events::send`.
 - `Agent::drive` is the only place where runs of the main agent start.
   Everything else changes the queue and wakes it.
+- A subagent can run many times.
+  `Subagent::send` is the only way to write to one, and it starts it again when it does not run.
+  A run needs a moment to end, and a message can arrive in it.
+  So `subagent::finish` looks for messages under the same lock, and the subagent goes on when there is one.
+  Only the answer after that is delivered.
+- What the main agent writes to a subagent is a `Message::Task`, and what the user writes is a `Message::User`.
+  The model and the classifier have to tell them apart, because only the user can give permission.
 - The side chat is an agent too, with a session of its own.
   It reads the conversation of the main agent and never changes it.
 - `Shared` holds what all agents have in common.
@@ -451,6 +458,8 @@ Ask before you change one.
 - A rejected call stops the run, because the user usually wants to say something.
   In print mode it does not.
 - Subagents cannot start subagents, and up to four run at once.
+  A paused one takes no place, and nothing waits for it.
+  Those of an earlier run of sai can only be read.
 - The default permission mode is yolo, as in pi.
   A damaged `state.json` leads to manual mode.
 - `/tree` does not restore files.

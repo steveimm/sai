@@ -11,7 +11,7 @@ What the model can do, with its limits: files, search, commands, web, subagents 
 | `edit`, `write` | Change a part of a file, or create or replace a whole one. |
 | `web_search`, `web_fetch` | Search the web and read a page. |
 | `tool_search` | Finds and loads tools of MCP servers, see [mcp.md](mcp.md). |
-| `subagent` | Gives a task to a subagent. |
+| `subagent` | Gives a task to a subagent, and pauses, resumes or stops it. |
 | `bg_process`, `bg_watch` | Run a command in the background, or repeat a check. |
 
 MCP servers add more, see [mcp.md](mcp.md).
@@ -49,11 +49,13 @@ In `sai -p` there are none.
 ## Subagents
 
 The model gives a self-contained task to a subagent, such as a broad search or a review.
-A subagent has its own context, the same model and the same tools except subagents and background tasks.
+A subagent has its own context and the same tools except subagents and background tasks.
+It uses the model and effort of the main agent unless you ask for others, such as "Let a subagent with low effort look for it".
 Its answer arrives by itself, and you can keep talking to the main agent.
+The main agent can also pause a subagent, and resume one that is paused or has ended, with all it knows.
 Up to 4 run at once and others wait.
 `/agents` lists all of them, **enter** shows what one does and **x** stops it.
-Those that run or wait are also listed below the input, where **↓** or a click selects them and **ctrl+x** stops one.
+Those that run, wait or are paused are also listed below the input, where **↓** or a click selects them and **ctrl+x** stops one.
 To use one, say so in your message, for example "Let a subagent review the diff".
 
 ## Web
