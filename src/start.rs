@@ -62,7 +62,6 @@ pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)
         without_schema: Mutex::default(),
         web: Web::default(),
         files: Default::default(),
-        cost: Mutex::default(),
         limits: Mutex::default(),
         events: events.clone(),
         interactive: !options.print,
@@ -154,9 +153,12 @@ pub fn choose(shared: &Shared, session: &Session) -> Option<(Choice, Option<Stri
 
     let asked = shared.asked.lock().unwrap().take();
     let missing = names.first().filter(|name| shared.find_model(name).is_none());
-    let warning = missing.map(|name| match asked {
-        Some(_) => shared.unknown_model(name),
-        None => format!("The model {name} is not available. Using {}.", model.name()),
+    let warning = missing.map(|name| {
+        let problem = match asked {
+            Some(_) => shared.unknown_model(name),
+            None => format!("The model {name} is not available."),
+        };
+        format!("{problem} Using {}.", model.name())
     });
     Some((Choice { model, level }, warning))
 }
@@ -185,7 +187,6 @@ pub fn agent(shared: &Arc<Shared>, mut session: Session, choice: Option<Choice>)
         // Kept for resuming. Nothing is written before the first message, so this cannot fail for a new session.
         let _ = session.push(Entry::Model { model: choice.model.name(), level: choice.saved_level().into() });
     }
-    *shared.cost.lock().unwrap() = session::usages(&session).iter().map(|(_, usage)| usage.cost).sum();
     let system = prompt::system(shared, &session.cwd, false);
     Agent::new(shared.clone(), session, system, choice, Role::Main)
 }
@@ -231,6 +232,10 @@ mod tests {
         assert_eq!(new, ("p/m".into(), 9, "medium".into(), None));
         let (name, .., warning) = choose_with("{ id = \"other\" }");
         assert_eq!((name.as_str(), warning.as_deref()), ("p/other", Some("The model p/m is not available. Using p/other.")));
+
+        *shared.asked.lock().unwrap() = Some("typo".into());
+        let (.., warning) = choose_with("{ id = \"other\" }");
+        assert_eq!(warning.as_deref(), Some("There is no model named typo. Available: p/other. Using p/other."));
     }
 
     #[tokio::test]

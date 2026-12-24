@@ -47,12 +47,12 @@ pub fn user_message(mut content: Vec<Value>, is_question: bool) -> Value {
 }
 
 /// The content of a message in the format of Claude.
-pub fn blocks(content: &Value) -> Vec<Value> {
+fn blocks(content: &Value) -> Vec<Value> {
     read(content, |mime, data| json!({ "type": "image", "source": { "type": "base64", "media_type": mime, "data": data } }))
 }
 
 /// The content of a result in the format of MCP.
-pub fn mcp_blocks(content: &Value) -> Vec<Value> {
+fn mcp_blocks(content: &Value) -> Vec<Value> {
     read(content, |mime, data| json!({ "type": "image", "mimeType": mime, "data": data }))
 }
 
@@ -67,6 +67,24 @@ fn read(content: &Value, image: impl Fn(&str, &str) -> Value) -> Vec<Value> {
         }
         _ => Vec::new(),
     }
+}
+
+/// New messages for a running process, as the content of a message of the user and the results of its calls with their IDs.
+/// What is data goes into the last result that Claude Code asks for, which is that of an accepted call.
+pub fn news<'a>(messages: &'a [Value], accepted: &[String]) -> (Vec<Value>, Vec<(&'a str, Vec<Value>)>) {
+    let (mut said, mut results) = (Vec::new(), Vec::<(&str, Vec<Value>)>::new());
+    for message in messages {
+        let content = &message["content"];
+        if let Some(id) = message["tool_call_id"].as_str() {
+            results.push((id, mcp_blocks(content)));
+            continue;
+        }
+        match results.iter_mut().rfind(|(id, _)| accepted.iter().any(|call| call == id)) {
+            Some((_, result)) if message["is_data"] == true => result.extend(mcp_blocks(content)),
+            _ => said.extend(blocks(content)),
+        }
+    }
+    (said, results)
 }
 
 /// Messages for a new process, as pairs of a role and content whose roles alternate.
@@ -185,6 +203,18 @@ mod tests {
         messages.insert(4, said("assistant", "Half"));
         let known = shown(frames(&messages[2..], &messages[1]["tool_calls"]));
         assert_eq!(known, ["user: call:1:one | 2:two", "assistant: Half", "user: Look: | image/png"]);
+    }
+
+    #[test]
+    fn a_report_goes_into_a_result_that_is_asked_for() {
+        let result = |id: &str| json!({ "role": "tool", "tool_call_id": id, "content": id });
+        let report = json!({ "role": "user", "content": "process-1 has ended", "is_data": true });
+        let messages = [result("a"), result("b"), result("refused"), report, said("user", "Go on.")];
+        let (said, results) = news(&messages, &["a".into(), "b".into()]);
+        assert_eq!(said, blocks(&json!("Go on.")));
+        let texts = |blocks: &[Value]| blocks.iter().map(|block| block["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let results: Vec<_> = results.iter().map(|(_, content)| texts(content)).collect();
+        assert_eq!(results, [vec!["a"], vec!["b", "process-1 has ended"], vec!["refused"]]);
     }
 
     #[test]

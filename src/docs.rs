@@ -3,7 +3,7 @@ use std::fs;
 use std::io::Result;
 use std::path::{Path, PathBuf};
 
-use crate::config::{Config, State, create_private_dir, sai_dir};
+use crate::config::{Config, State, create_private_dir, replace_file, sai_dir};
 use crate::text;
 
 /// The documentation of this version. In each guide, the line below the title says what it is about.
@@ -54,7 +54,8 @@ fn write_skills(folder: &Path, installed: &mut BTreeMap<String, String>) -> Resu
         let path = folder.join(name).join("SKILL.md");
         if fs::read(&path).ok().map(|text| hash(&text)) == last {
             create_private_dir(path.parent().unwrap_or(folder))?;
-            fs::write(path, text)?;
+            // Half a file would count as one that the user has changed.
+            replace_file(&path, text)?;
         }
     }
     Ok(is_changed)

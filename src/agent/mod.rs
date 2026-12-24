@@ -27,11 +27,11 @@ use crate::agent::subagent::Subagents;
 use crate::config::{Config, Kind, Model, State};
 use crate::diff::DiffLine;
 use crate::llm::claude::{Limit, Worker};
-use crate::llm::message::{Assistant, Message, Part, Stop, ToolResult, shell_result, to_wire};
+use crate::llm::message::{Assistant, Message, Part, Stop, ToolResult, Usage, shell_result, to_wire};
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
 use crate::process::background::Background;
-use crate::session::{Entry, Session};
+use crate::session::{self, Entry, Session};
 use crate::start;
 use crate::text::{first_names, format_duration, millis, new_id, tokens};
 use crate::tools;
@@ -50,8 +50,6 @@ pub struct Shared {
     pub web: Web,
     /// Held while a file is changed, because subagents work at the same time.
     pub files: tokio::sync::Mutex<()>,
-    /// What the session has cost so far in dollars, with its subagents and side chats.
-    pub cost: Mutex<f64>,
     /// Those of the plan of Claude Code, as last reported.
     pub limits: Mutex<Vec<Limit>>,
     pub events: Events,
@@ -85,10 +83,10 @@ impl Shared {
         self.limits.lock().unwrap().iter().filter(|limit| limit.is_current()).cloned().collect()
     }
 
-    /// Finds a model by its full name, or by its ID alone when only one provider has it.
+    /// Finds a model by its full name, or by its ID or label when only one model has it.
     pub fn find_model(&self, name: &str) -> Option<Arc<Model>> {
         let models = self.models.read().unwrap();
-        let mut similar = models.iter().filter(|model| model.config.id == name || model.label() == name);
+        let mut similar = models.iter().filter(|model| model.is_named(name));
         let only = similar.next().filter(|_| similar.next().is_none());
         models.iter().find(|model| model.name() == name).or(only).cloned()
     }
@@ -99,12 +97,17 @@ impl Shared {
         name.is_none_or(|name| self.find_model(&name).is_some())
     }
 
-    /// Says that there is no such model and which ones there are.
+    /// Says why `find_model` finds nothing, and which models there are.
     pub fn unknown_model(&self, name: &str) -> String {
-        let names: Vec<String> = self.models.read().unwrap().iter().map(|model| model.name()).collect();
-        if names.is_empty() {
+        let models = self.models.read().unwrap();
+        if models.is_empty() {
             return format!("The model {name} is not available.");
         }
+        let similar: Vec<String> = models.iter().filter(|model| model.is_named(name)).map(|model| model.name()).collect();
+        if !similar.is_empty() {
+            return format!("Several models are named {name}: {}.", first_names(&similar));
+        }
+        let names: Vec<String> = models.iter().map(|model| model.name()).collect();
         format!("There is no model named {name}. Available: {}.", first_names(&names))
     }
 }
@@ -159,6 +162,8 @@ pub struct Approval {
     pub subagent: Option<String>,
     pub tool: String,
     pub arguments: Map<String, Value>,
+    /// The file that is changed, when the path in the arguments leads to it through a link.
+    pub real_path: Option<PathBuf>,
     /// What a file change would do.
     pub preview: Vec<DiffLine>,
     pub reason: Option<String>,
@@ -213,9 +218,9 @@ pub struct Choice {
 }
 
 impl Choice {
-    /// The level for the session file. Without levels to choose from, it is empty, so that it never counts as a choice.
+    /// The level for the session file.
     pub fn saved_level(&self) -> &str {
-        if self.model.config.effort.levels().is_empty() { "" } else { &self.level }
+        self.model.config.effort.chosen(&self.level)
     }
 }
 
@@ -241,6 +246,8 @@ pub struct Agent {
     closed: AtomicBool,
     pub repeats: Mutex<Repeats>,
     pub claude: Arc<Worker>,
+    /// What the session has cost so far in dollars. Its subagents and side chats add to the same sum.
+    pub cost: Arc<Mutex<f64>>,
 }
 
 /// What an agent does. All others name the main agent.
@@ -269,6 +276,10 @@ pub enum Moment {
 impl Agent {
     pub fn new(shared: Arc<Shared>, session: Session, system: System, choice: Option<Choice>, role: Role) -> Arc<Self> {
         let background = Background::new(session.folder());
+        let cost = match &role {
+            Role::Main => Arc::new(Mutex::new(session::usages(&session).iter().map(|(_, usage, _)| usage.cost).sum())),
+            Role::Subagent(main) | Role::Side(main) => main.upgrade().map(|main| main.cost.clone()).unwrap_or_default(),
+        };
         let agent = Self {
             id: session.id.clone(),
             shared,
@@ -288,6 +299,7 @@ impl Agent {
             closed: AtomicBool::new(false),
             repeats: Mutex::default(),
             claude: Arc::default(),
+            cost,
         };
         let agent = Arc::new(agent);
         agent.update_context();
@@ -625,7 +637,6 @@ impl Agent {
         let lost = self.task_labels();
         self.subagents.close().await;
         self.background.shutdown().await;
-        self.claude.stop().await;
         // They add their output after the command has ended.
         let mut shells = std::mem::take(&mut *self.shells.lock().unwrap());
         while shells.join_next().await.is_some() {}
@@ -637,6 +648,24 @@ impl Agent {
         if self.session().may_have_tasks() {
             self.push(Entry::Closed);
         }
+        self.stop_claude().await;
+    }
+
+    /// Ends Claude Code and stores what no request has counted, because the last answer had calls.
+    async fn stop_claude(&self) {
+        let cost = self.claude.stop().await;
+        let model = self.session().entries().iter().rev().find_map(|entry| match entry {
+            Entry::Message { message: Message::Assistant(answer) } if answer.place.is_some() => Some(answer.model.clone()),
+            _ => None,
+        });
+        if let Some(model) = model.filter(|_| cost > 0.0) {
+            self.count(model, Usage { cost, ..Usage::default() }, true);
+        }
+    }
+
+    fn count(&self, model: String, usage: Usage, late: bool) {
+        *self.cost.lock().unwrap() += usage.cost;
+        self.push(Entry::Usage { model, usage, late });
     }
 
     /// One line for each background task and subagent that is still running.
@@ -943,10 +972,7 @@ impl Agent {
         let model = request.model.name();
         let store = |delta: Delta| {
             match &delta {
-                Delta::Usage(usage) => {
-                    *self.shared.cost.lock().unwrap() += usage.cost;
-                    self.push(Entry::Usage { model: model.clone(), usage: *usage });
-                }
+                Delta::Usage(usage) => self.count(model.clone(), *usage, false),
                 Delta::Limits(limits) => self.shared.set_limits(limits.clone()),
                 _ => {}
             }
@@ -1110,7 +1136,6 @@ impl Shared {
             mcp: Mcp::default(),
             web: Web::default(),
             files: Default::default(),
-            cost: Mutex::default(),
             limits: Mutex::default(),
             events: Events::default(),
             interactive: true,

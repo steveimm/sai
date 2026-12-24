@@ -23,7 +23,7 @@ use anyhow::{Context, Result, bail};
 use crate::config::Mode;
 
 const HELP: &str = "\
-sai, a lean coding agent for any OpenAI-compatible endpoint
+sai, a lean coding agent for the terminal
 
 Usage: sai [options] [prompt]
        sai update             install the latest version
@@ -31,7 +31,7 @@ Usage: sai [options] [prompt]
   -c, --continue         continue the latest session of this folder
   -r, --resume [session] choose a session to continue, or give its ID or name
   -m, --model <name>     use this model, as provider/model or only its ID or name
-  -p, --print <prompt>   print the answer without opening the interface
+  -p, --print            print the answer without opening the interface
   --permissions <mode>   use this mode for one run: yolo, manual or auto
   -h, --help             show this help
   -V, --version          show the version
@@ -68,6 +68,11 @@ enum Command {
 
 fn parse_args() -> Result<Command> {
     use lexopt::prelude::*;
+    // With anything else beside it, the word belongs to a prompt.
+    if std::env::args_os().skip(1).eq(["update"]) {
+        return Ok(Command::Update);
+    }
+
     let mut parser = lexopt::Parser::from_env();
     let mut options = Options::default();
     let mut words: Vec<String> = Vec::new();
@@ -86,9 +91,6 @@ fn parse_args() -> Result<Command> {
             Value(word) => words.push(word.string()?),
             other => return Err(other.unexpected().into()),
         }
-    }
-    if words == ["update"] && !options.print {
-        return Ok(Command::Update);
     }
     options.prompt = words.join(" ");
     Ok(Command::Run(options))
@@ -115,14 +117,8 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode> {
     let options = match parse_args()? {
         Command::Run(options) => options,
-        Command::Help => {
-            println!("{HELP}");
-            return Ok(ExitCode::SUCCESS);
-        }
-        Command::Version => {
-            println!("sai {}", env!("CARGO_PKG_VERSION"));
-            return Ok(ExitCode::SUCCESS);
-        }
+        Command::Help => return print::show(HELP).map(|()| ExitCode::SUCCESS),
+        Command::Version => return print::show(concat!("sai ", env!("CARGO_PKG_VERSION"))).map(|()| ExitCode::SUCCESS),
         Command::Update => return update::run(),
     };
     if options.print && options.open == Open::Choose {

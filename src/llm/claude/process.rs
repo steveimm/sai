@@ -13,6 +13,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
+use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::task::JoinHandle;
 
@@ -29,8 +30,8 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ERROR: usize = 1000;
 /// Without this, other sessions of Claude Code can put messages into the conversation.
 const SETTINGS: &str = r#"{"crossSessionInbound":"refuse"}"#;
-/// What the variables of other services start with, which some users have in place of an account.
-const SERVICES: [&str; 4] = ["ANTHROPIC_VERTEX_", "ANTHROPIC_FOUNDRY_", "ANTHROPIC_BEDROCK_", "ANTHROPIC_AWS_"];
+/// The services that some users have in place of an account. All of their variables have such a name in them.
+const SERVICES: [&str; 6] = ["BEDROCK", "MANTLE", "VERTEX", "FOUNDRY", "AWS", "GOOGLE"];
 /// The most that a result can have, see also `convert::tools`.
 const MAX_RESULT_TOKENS: &str = "200000";
 /// The ID of the requests for the usage, whose answers come as events.
@@ -60,12 +61,9 @@ pub struct Resume<'a> {
 }
 
 /// A running Claude Code that only talks to the model. All tools are those of sai, which runs them itself.
-/// It is killed when this is dropped, and then leaves files behind. `finish` is better where there is time.
+/// It ends when this is dropped, also while it still starts.
 pub struct Process {
-    child: Child,
-    group: Group,
-    input: ChildStdin,
-    events: UnboundedReceiver<Value>,
+    program: ManuallyDrop<Program>,
     /// Events that came while something else was awaited.
     early: VecDeque<Value>,
     errors: Arc<Mutex<String>>,
@@ -76,6 +74,34 @@ pub struct Process {
     calls: HashMap<String, Call>,
     /// Results of calls that it has not made yet.
     results: HashMap<String, Value>,
+}
+
+/// What stays until Claude Code has ended.
+struct Program {
+    child: Child,
+    /// When sai ends first and drops this, it is not killed.
+    group: ManuallyDrop<Group>,
+    input: ChildStdin,
+    events: UnboundedReceiver<Value>,
+}
+
+impl Program {
+    async fn wait(mut self) {
+        let _ = tokio::time::timeout(EXIT_TIMEOUT, self.child.wait()).await;
+        drop(ManuallyDrop::into_inner(self.group));
+    }
+}
+
+impl Drop for Process {
+    /// Lets it write everything to its session and end by itself, which takes about a second. When it is killed, it leaves files behind.
+    fn drop(&mut self) {
+        // SAFETY: Nothing uses it after this.
+        let program = unsafe { ManuallyDrop::take(&mut self.program) };
+        program.group.signal(libc::SIGTERM);
+        if let Ok(runtime) = Handle::try_current() {
+            runtime.spawn(program.wait());
+        }
+    }
 }
 
 /// The two IDs that the answer to a call needs.
@@ -122,23 +148,15 @@ impl Process {
         });
 
         let (early, calls, results) = Default::default();
-        let mut process = Self { child, group, input, events, early, errors, read_errors, tools: launch.tools, calls, results };
+        let program = ManuallyDrop::new(Program { child, group: ManuallyDrop::new(group), input, events });
+        let mut process = Self { program, early, errors, read_errors, tools: launch.tools, calls, results };
         let answer = process.control(json!({ "subtype": "initialize", "hooks": null }), START_TIMEOUT).await?;
         Ok((process, answer))
     }
 
-    /// Lets it write everything to its session and end by itself, which takes about a second.
-    pub async fn finish(mut self) {
-        // It also ends when sai does so in the meantime and drops this.
-        let group = ManuallyDrop::new(self.group);
-        group.signal(libc::SIGTERM);
-        let _ = tokio::time::timeout(EXIT_TIMEOUT, self.child.wait()).await;
-        drop(ManuallyDrop::into_inner(group));
-    }
-
     pub async fn write(&mut self, message: &Value) -> Result<()> {
-        let written = self.input.write_all(format!("{message}\n").as_bytes()).await;
-        if written.is_err() || self.input.flush().await.is_err() {
+        let written = self.program.input.write_all(format!("{message}\n").as_bytes()).await;
+        if written.is_err() || self.program.input.flush().await.is_err() {
             bail!(self.ended().await);
         }
         Ok(())
@@ -159,7 +177,7 @@ impl Process {
 
     /// Whether another answer has begun since the last one. Nobody asked for that, so its session has more than sai knows.
     pub async fn has_gone_on(&mut self) -> Result<bool> {
-        while let Ok(event) = self.events.try_recv() {
+        while let Ok(event) = self.program.events.try_recv() {
             if event["type"] == "control_request" {
                 self.serve(&event).await?;
             }
@@ -170,7 +188,7 @@ impl Process {
 
     /// The next event of any kind. Requests of Claude Code are answered at once.
     async fn receive(&mut self) -> Result<Value> {
-        let Some(event) = self.events.recv().await else { bail!(self.ended().await) };
+        let Some(event) = self.program.events.recv().await else { bail!(self.ended().await) };
         if event["type"] == "control_request" {
             self.serve(&event).await?;
         }
@@ -192,8 +210,12 @@ impl Process {
 
     /// Asks for what the session has cost. No model is asked for that, and the answer comes between the other events.
     pub async fn ask_usage(&mut self) -> Result<()> {
-        let request = json!({ "subtype": "get_usage", "skip_behaviors": true });
-        self.write(&json!({ "type": "control_request", "request_id": USAGE, "request": request })).await
+        self.write(&json!({ "type": "control_request", "request_id": USAGE, "request": usage_request() })).await
+    }
+
+    /// The same, but waits for the answer.
+    pub async fn usage(&mut self) -> Result<Value> {
+        self.control(usage_request(), REPLY_TIMEOUT).await
     }
 
     /// Adds the tools that it does not have yet to the end of the conversation, so everything before them stays valid.
@@ -283,7 +305,7 @@ impl Process {
     async fn ended(&mut self) -> String {
         let ended = async {
             let _ = (&mut self.read_errors).await;
-            self.child.wait().await
+            self.program.child.wait().await
         };
         let status = tokio::time::timeout(EXIT_TIMEOUT, ended).await;
         let status = status.ok().and_then(Result::ok).map_or_else(String::new, |status| format!(" ({status})"));
@@ -292,6 +314,10 @@ impl Process {
             errors => format!("Claude Code has ended{status}: {errors}"),
         }
     }
+}
+
+fn usage_request() -> Value {
+    json!({ "subtype": "get_usage", "skip_behaviors": true })
 }
 
 /// Waits for something that Claude Code does itself, without a model.
@@ -366,9 +392,9 @@ fn set_environment(command: &mut Command) {
         "CLAUDE_CODE_EFFORT_LEVEL" | "MAX_THINKING_TOKENS" => true,
         // Claude Code would go on without the results of long calls, or end in the middle of the work.
         "MCP_TOOL_TIMEOUT" | "CLAUDE_AUTO_BACKGROUND_TASKS" | "CLAUDE_CODE_MAX_TURNS" => true,
+        _ if SERVICES.iter().any(|service| name.contains(service)) => false,
         // They are for other programs. With the address of another service, that would get the login of the account.
-        _ if name.starts_with("ANTHROPIC_") => !SERVICES.iter().any(|service| name.starts_with(service)),
-        _ => is_inside && name.starts_with("CLAUDE"),
+        _ => name.starts_with("ANTHROPIC_") || is_inside && name.starts_with("CLAUDE"),
     };
     for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_str().is_some_and(is_unwanted)) {
         command.env_remove(name);
