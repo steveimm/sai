@@ -22,7 +22,8 @@ const GUIDES: [(&str, &str); 9] = [
 const OTHERS: [(&str, &str); 2] =
     [("config.example.toml", include_str!("../docs/config.example.toml")), ("CHANGELOG.md", include_str!("../CHANGELOG.md"))];
 /// The skills that come with sai.
-const SKILLS: [(&str, &str); 1] = [("coding", include_str!("../skills/coding/SKILL.md"))];
+const SKILLS: [(&str, &str); 2] =
+    [("coding", include_str!("../skills/coding/SKILL.md")), ("orchestrate", include_str!("../skills/orchestrate/SKILL.md"))];
 
 fn folder() -> PathBuf {
     sai_dir().join("docs")

@@ -53,11 +53,15 @@ sai looks for skills in this order, and the first one with a name is used:
 Skills can be in subfolders of these, up to three folders deep.
 A shared folder with the sticky bit, such as `/tmp`, is skipped.
 
-## The skill coding
+## The skills of sai
 
-sai comes with the skill `coding`, which the model reads before it writes code.
-It is `~/.sai/skills/coding/SKILL.md`.
-Change it to use your own rules, or delete it.
+sai comes with two skills in `~/.sai/skills`:
+
+- `coding` has rules that the model reads before it writes code.
+- `orchestrate` says how to divide a large task between several subagents, which pass on their results in files.
+  For example `/skill:orchestrate Review the whole project for security problems`.
+
+Change one to use your own rules, or delete it.
 An update of sai leaves it like that.
 A skill with the same name in any other folder is used instead of it, as long as you have not changed it.
 
