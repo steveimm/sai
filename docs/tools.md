@@ -56,6 +56,7 @@ The main agent can also pause a subagent, and resume one that is paused or has e
 `/agents` lists all of them, **enter** shows what one does and **x** stops it.
 Those that run, wait or are paused are also listed below the input, where **↓** or a click selects them and **ctrl+x** stops one.
 To use one, say so in your message, for example "Let a subagent review the diff".
+For a large task with several of them, there is the skill `subagent-orchestrate`, see [skills.md](skills.md).
 
 Up to 4 subagents run at once and others wait.
 To change the number, press **+** or **-** in `/agents`, or set `max_subagents` in `config.toml`, see [configuration.md](configuration.md).
