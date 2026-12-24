@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -10,6 +10,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::files::{create_private_dir, replace_file};
 use crate::http::has_scheme;
 use crate::llm::message::Usage;
 use crate::text::{display_path, env_var, expand_env, home, resolve};
@@ -40,21 +41,6 @@ pub fn agent_paths(name: &str, cwd: &Path) -> Vec<PathBuf> {
     let folders = project_folders(cwd).filter(|folder| Some(*folder) != home.as_deref());
     let project = folders.flat_map(|folder| [folder.join(".sai"), folder.join(".agents")]);
     project.chain(own_folders()).map(|folder| folder.join(name)).collect()
-}
-
-/// Creates a folder that other users cannot read.
-pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
-}
-
-/// Writes a file as a whole, so that a crash or a full disk leaves the old one.
-pub fn replace_file(path: &Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
-    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-    let replaced = fs::write(&temporary, data).and_then(|()| fs::rename(&temporary, path));
-    if replaced.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    replaced
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -154,7 +140,7 @@ impl Price {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelConfig {
     pub id: String,
@@ -179,17 +165,7 @@ pub struct ModelConfig {
 impl ModelConfig {
     /// A model known only by its name.
     pub fn named(id: &str) -> Self {
-        Self {
-            id: id.into(),
-            name: None,
-            context_window: None,
-            max_tokens: None,
-            images: false,
-            effort: Effort::default(),
-            reasoning: Replay::default(),
-            price: Price::default(),
-            extra_body: serde_json::Map::new(),
-        }
+        Self { id: id.into(), ..Self::default() }
     }
 
     /// The context window, or a usual size when neither the config nor the server gives one.

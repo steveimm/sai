@@ -581,7 +581,11 @@ static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 static PERMANENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)insufficient_quota|quota exceeded|out of budget|available balance|usage ?limit|invalid_api_key|(?:^|[^/])billing|content[_ ]policy|"code"\s*:\s*"?1308\b"#).unwrap()
+    Regex::new(concat!(
+        r"(?i)insufficient_quota|quota exceeded|out of budget|available balance|usage ?limit|invalid_api_key",
+        r#"|(?:^|[^/])billing|content[_ ]policy|"code"\s*:\s*"?1308\b"#,
+    ))
+    .unwrap()
 });
 
 /// The wait that an error names in its text, as Gemini and Groq do. One with minutes is not read.
@@ -667,7 +671,8 @@ mod tests {
             "This model's maximum context length is 20,000 tokens. However, you requested 30000 tokens.",
             "You passed 30000 input tokens and requested 0 output tokens. However, the model's context length is only 20000 tokens",
             "The decoder prompt (length 30000) is longer than the maximum model length of 20000. Make sure that `max_model_len` is larger.",
-            "Trying to keep the first 30000 tokens when context the overflows. However, the model is loaded with context length of only 20000 tokens",
+            "Trying to keep the first 30000 tokens when context the overflows. \
+             However, the model is loaded with context length of only 20000 tokens",
             "The number of tokens to keep from the initial prompt is greater than the context length (n_keep: 30000>= n_ctx: 20000).",
             "Cannot truncate prompt with n_keep (30000) >= n_ctx (20000)",
             "Reached context length of 20000 tokens with model (arch: qwen3vlmoe) that does not currently support mid-generation",

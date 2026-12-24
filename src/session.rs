@@ -10,7 +10,8 @@ use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::prompt::as_typed;
-use crate::config::{create_private_dir, replace_file, sai_dir};
+use crate::config::sai_dir;
+use crate::files::{create_private_dir, replace_file};
 use crate::llm::message::{Message, SubagentResult, Usage, leave_out_new_images, text_of};
 use crate::process::background::Update;
 use crate::text::{clip, new_id, single_line};

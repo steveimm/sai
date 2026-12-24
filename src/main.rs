@@ -2,6 +2,7 @@ mod agent;
 mod config;
 mod diff;
 mod docs;
+mod files;
 mod http;
 mod llm;
 mod mcp;

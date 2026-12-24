@@ -1,10 +1,7 @@
 use std::collections::{HashMap, VecDeque};
-use std::fs;
 use std::future::Future;
-use std::io::Write;
 use std::mem::ManuallyDrop;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -18,6 +15,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::task::JoinHandle;
 
+use crate::files::TemporaryFile;
 use crate::process::exec::Group;
 use crate::text::{new_id, tail_str};
 
@@ -115,9 +113,9 @@ impl Process {
     /// Also returns what it says about itself, such as its models. That needs no request to a model.
     pub async fn start(launch: Launch<'_>) -> Result<(Self, Value)> {
         // Other users can see arguments, and a long one is refused.
-        let system = SystemFile::new(launch.system)?;
+        let system = TemporaryFile::new(launch.system).context("Cannot write a temporary file")?;
         let mut command = Command::new(PROGRAM);
-        command.args(arguments(&launch, &system.0)).current_dir(launch.cwd);
+        command.args(arguments(&launch, system.path())).current_dir(launch.cwd);
         set_environment(&mut command);
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let (mut child, group) = Group::spawn(&mut command).map_err(|error| match error.kind() {
@@ -344,11 +342,10 @@ pub async fn check_login() -> Result<()> {
     let mut command = Command::new(PROGRAM);
     command.args(["auth", "status", "--json"]).stdin(Stdio::null()).kill_on_drop(true);
     set_environment(&mut command);
-    let output = match tokio::time::timeout(START_TIMEOUT, command.output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => bail!(NOT_INSTALLED),
-        Ok(Err(error)) => return Err(error).context("Cannot start Claude Code"),
-        Err(_) => bail!("Claude Code does not respond."),
+    let output = match within(START_TIMEOUT, async { Ok(command.output().await) }).await? {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!(NOT_INSTALLED),
+        Err(error) => return Err(error).context("Cannot start Claude Code"),
     };
     let status: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
     if status["loggedIn"] == false {
@@ -425,25 +422,6 @@ fn set_environment(command: &mut Command) {
         ("CLAUDE_CODE_TOTAL_TOKENS_REMINDER", "off"),
         ("DISABLE_AUTOUPDATER", "1"),
     ]);
-}
-
-/// A file that only the user can read, until Claude Code has read it.
-struct SystemFile(PathBuf);
-
-impl SystemFile {
-    fn new(text: &str) -> Result<Self> {
-        let path = std::env::temp_dir().join(format!("sai-{}-{}.md", std::process::id(), new_id()));
-        let mut file =
-            fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).context("Cannot write a temporary file")?;
-        file.write_all(text.as_bytes()).context("Cannot write a temporary file")?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for SystemFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
 }
 
 #[cfg(test)]

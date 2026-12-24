@@ -253,6 +253,12 @@ pub struct ToolResult {
     pub note: Option<String>,
 }
 
+impl ToolResult {
+    pub fn new(call_id: &str, name: &str, status: ToolStatus, content: Vec<Part>) -> Self {
+        Self { call_id: call_id.into(), name: name.into(), content, status, diff: Vec::new(), duration_ms: 0, note: None }
+    }
+}
+
 /// The result of a command that the user ran with `!`, for display only.
 pub fn shell_result(id: &str, output: &str, exit_code: Option<i32>, moved_to: Option<&str>, duration_ms: u64) -> ToolResult {
     let (status, note) = match (exit_code, moved_to) {
@@ -261,7 +267,7 @@ pub fn shell_result(id: &str, output: &str, exit_code: Option<i32>, moved_to: Op
         (Some(code), _) => (ToolStatus::Failed, Some(format!("exit code {code}"))),
         (None, _) => (ToolStatus::Stopped, Some("stopped".into())),
     };
-    ToolResult { call_id: id.into(), name: SHELL.into(), content: vec![Part::text(output)], status, diff: Vec::new(), duration_ms, note }
+    ToolResult { duration_ms, note, ..ToolResult::new(id, SHELL, status, vec![Part::text(output)]) }
 }
 
 /// The outcome of a subagent, delivered to the agent that started it.
@@ -368,7 +374,8 @@ impl Message {
             Self::Interrupted => INTERRUPTED.into(),
             Self::Summary { text } => {
                 format!(
-                    "The conversation before this point was compacted into the summary below. Messages after it are newer and take precedence.\n\n<summary>\n{text}\n</summary>"
+                    "The conversation before this point was compacted into the summary below. \
+                     Messages after it are newer and take precedence.\n\n<summary>\n{text}\n</summary>"
                 )
             }
             Self::Assistant(_) | Self::Tool(_) => return None,

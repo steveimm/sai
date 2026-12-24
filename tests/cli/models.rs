@@ -1,5 +1,3 @@
-use std::io::Write;
-
 use serde_json::{Value, json};
 
 use crate::sandbox::{Reply, Sandbox, calls, last, messages, text};
@@ -51,8 +49,7 @@ fn reasoning_stays_when_the_effort_changes() {
     sandbox.configure("effort = [\"low\", \"high\"]");
     sandbox.answer(&["-p", "One"]);
     // As /effort writes it.
-    let mut file = std::fs::File::options().append(true).open(sandbox.session_file()).unwrap();
-    writeln!(file, "{}", json!({ "type": "model", "model": "mock/m", "level": "low" })).unwrap();
+    sandbox.append(&json!({ "type": "model", "model": "mock/m", "level": "low" }));
     sandbox.answer(&["-c", "-p", "Two"]);
 
     let requests = sandbox.requests();
@@ -89,7 +86,10 @@ fn busy_servers_are_retried_and_other_errors_end_the_run() {
 fn a_response_that_breaks_off_is_requested_again() {
     let sandbox = Sandbox::new("broken", |number, _| match number {
         0 => {
-            let half = json!({ "choices": [{ "delta": { "content": "Half of" }, "finish_reason": "" }], "usage": { "prompt_tokens": 9, "completion_tokens": 2 } });
+            let half = json!({
+                "choices": [{ "delta": { "content": "Half of" }, "finish_reason": "" }],
+                "usage": { "prompt_tokens": 9, "completion_tokens": 2 },
+            });
             Reply::Raw("text/event-stream", format!("data: {half}\n\n"))
         }
         1 => Reply::Cut("application/json", "{\"choices\": [".into()),

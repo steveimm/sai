@@ -73,12 +73,7 @@ impl Agent {
         };
         let mut message = match self.stream(request, cancel).await {
             Ok(message) => message,
-            Err(Failure::Aborted(partial)) => {
-                if !partial.text.is_empty() || partial.reasoning.is_some() {
-                    self.push(Entry::Message { message: Message::Assistant(*partial) });
-                }
-                return Outcome::Interrupted;
-            }
+            Err(Failure::Aborted(partial)) => return self.interrupted(*partial),
             Err(Failure::Overflow { message, limit }) => {
                 main.remember_refusal(limit);
                 return self.fail(format!("The conversation is too long for a side question. Use /compact first.\n{message}"));
@@ -127,15 +122,7 @@ fn open_calls(conversation: &Context) -> Vec<Message> {
     let Some(Message::Assistant(response)) = last else { return Vec::new() };
 
     let open = response.tool_calls.iter().filter(|call| !finished.contains(&call.id.as_str()));
-    let result = |call: &ToolCall| ToolResult {
-        call_id: call.id.clone(),
-        name: call.name.clone(),
-        content: vec![Part::text(UNFINISHED)],
-        status: ToolStatus::NotRun,
-        diff: Vec::new(),
-        duration_ms: 0,
-        note: None,
-    };
+    let result = |call: &ToolCall| ToolResult::new(&call.id, &call.name, ToolStatus::NotRun, vec![Part::text(UNFINISHED)]);
     open.map(result).map(Message::Tool).collect()
 }
 
@@ -151,11 +138,7 @@ mod tests {
         let model = Model::new("p", &provider, ModelConfig::named("m"));
         let user = |text: &str| Message::User { content: vec![Part::text(text)] };
         let call = |id: &str| ToolCall { id: id.into(), name: "bash".into(), arguments: "{}".into(), extra_content: None, refusal: None };
-        let result = |id: &str| {
-            let content = vec![Part::text("built")];
-            let (call_id, name, status) = (id.into(), "bash".into(), ToolStatus::Completed);
-            Message::Tool(ToolResult { call_id, name, content, status, diff: Vec::new(), duration_ms: 0, note: None })
-        };
+        let result = |id: &str| Message::Tool(ToolResult::new(id, "bash", ToolStatus::Completed, vec![Part::text("built")]));
         let response = Message::Assistant(Assistant { tool_calls: vec![call("a"), call("b")], ..Assistant::default() });
         let conversation = [user("Build it."), response, result("a")];
 

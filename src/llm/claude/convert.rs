@@ -28,7 +28,8 @@ pub fn changed_system(system: &str) -> Value {
 pub fn new_tools(tools: &[&str]) -> Value {
     let names: Vec<String> = tools.iter().map(|name| format!("{PREFIX}{name}")).collect();
     let text = format!(
-        "These tools are new. You can call them from your next response on: {}. If you need one now, make a small call of another tool first.",
+        "These tools are new. You can call them from your next response on: {}. \
+         If you need one now, make a small call of another tool first.",
         names.join(", ")
     );
     json!({ "type": "text", "text": text })

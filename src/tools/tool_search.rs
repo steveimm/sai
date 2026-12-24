@@ -23,7 +23,8 @@ const FILLERS: [&str; 16] = ["a", "an", "and", "by", "for", "from", "in", "of", 
 pub fn definition() -> Value {
     tool(
         "tool_search",
-        "Find and load tools of MCP servers. They are not declared until you load them, so search before you say that you cannot do something. \
+        "Find and load tools of MCP servers. \
+         They are not declared until you load them, so search before you say that you cannot do something. \
          Loads the tools that fit best, which you can call from your next response on. They stay loaded.",
         json!({
             "query": {

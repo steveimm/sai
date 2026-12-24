@@ -58,8 +58,8 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::agent::Summary;
     use crate::agent::prompt::System;
-    use crate::agent::{Role, Shared, Summary};
     use crate::config::{Model, ModelConfig, Provider};
     use crate::llm::message::{Message, Part};
     use crate::session::Session;
@@ -94,12 +94,10 @@ mod tests {
     /// An agent that has not chosen the only model yet, and the folder of its session.
     fn agent(name: &str, base_url: String) -> (Arc<Agent>, PathBuf) {
         let provider = Provider { base_url, ..Provider::default() };
-        let shared = Shared::in_memory();
-        shared.models.write().unwrap().push(Arc::new(Model::new("p", &provider, ModelConfig { images: true, ..ModelConfig::named("m") })));
-        let folder = std::env::temp_dir().join(format!("sai-test-{}-{name}", std::process::id()));
-        // The session of a subagent, because it can be in any folder.
-        let session = Session::child(&std::env::temp_dir(), &folder, "Test");
-        (Agent::new(shared, session, System { text: "Be brief.".into(), ..System::default() }, None, Role::Main), folder)
+        let model = Model::new("p", &provider, ModelConfig { images: true, ..ModelConfig::named("m") });
+        let (agent, folder) = Agent::in_folder(name, System { text: "Be brief.".into(), ..System::default() });
+        agent.shared.models.write().unwrap().push(Arc::new(model));
+        (agent, folder)
     }
 
     fn recaps(agent: &Agent) -> Vec<String> {

@@ -438,15 +438,7 @@ impl Transcript {
                 continue;
             }
             block.layout = None;
-            tool.result = Some(ToolResult {
-                call_id: tool.id.clone(),
-                name: tool.name.clone(),
-                content: vec![Part::text(NO_RESULT)],
-                status: ToolStatus::NotRun,
-                diff: Vec::new(),
-                duration_ms: 0,
-                note: None,
-            });
+            tool.result = Some(ToolResult::new(&tool.id, &tool.name, ToolStatus::NotRun, vec![Part::text(NO_RESULT)]));
         }
     }
 
@@ -1394,7 +1386,7 @@ mod tests {
 
     fn finished(id: &str, name: &str, status: ToolStatus) -> ToolResult {
         let content = vec![Part::text("output")];
-        ToolResult { call_id: id.into(), name: name.into(), content, status, diff: Vec::new(), duration_ms: 1, note: None }
+        ToolResult { duration_ms: 1, ..ToolResult::new(id, name, status, content) }
     }
 
     #[test]

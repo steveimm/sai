@@ -12,10 +12,8 @@ use crate::config::{Config, Model, State, sai_dir};
 use crate::docs;
 use crate::llm::list_models;
 use crate::llm::message::Message;
-use crate::mcp::Mcp;
 use crate::session::{self, Entry, Session};
 use crate::text::display_path;
-use crate::tools::web::Web;
 use crate::{Open, Options};
 
 static PANICKED: Notify = Notify::const_new();
@@ -54,17 +52,11 @@ pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)
     let warning = error.map(|error| format!("{error:#}. Permissions are set to {}.", state.permissions.name()));
     let events = Events::default();
     let shared = Shared {
-        config: RwLock::default(),
-        models: RwLock::default(),
-        asked: Mutex::new(options.model.clone()),
-        mcp: Mcp::default(),
         state: RwLock::new(state),
-        without_schema: Mutex::default(),
-        web: Web::default(),
-        files: Default::default(),
-        limits: Mutex::default(),
+        asked: Mutex::new(options.model.clone()),
         events: events.clone(),
         interactive: !options.print,
+        ..Shared::default()
     };
     shared.set_config(config);
     Ok((Arc::new(shared), events, warning))

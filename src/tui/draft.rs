@@ -9,7 +9,7 @@ use regex::Regex;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::agent::prompt::as_typed;
-use crate::llm::message::{MAX_IMAGE_BYTES, image_mime};
+use crate::llm::message::{MAX_IMAGE_BYTES, Part, image_mime, text_of};
 use crate::text;
 use crate::tui::complete;
 use crate::tui::row::{self, Glyph};
@@ -44,6 +44,22 @@ pub struct Prompt {
 }
 
 impl Prompt {
+    /// Puts a message back into the form that the input box edits.
+    pub fn from_content(content: Vec<Part>) -> Self {
+        let mut prompt = Self { text: as_typed(&text_of(&content)), images: Vec::new() };
+        for part in content {
+            if let Part::Image { mime, data } = part {
+                prompt.images.push(Image { mime, data });
+            }
+        }
+        prompt
+    }
+
+    pub fn into_content(self) -> Vec<Part> {
+        let images = self.images.into_iter().map(|Image { mime, data }| Part::Image { mime, data });
+        std::iter::once(Part::text(self.text.trim())).chain(images).collect()
+    }
+
     /// The text for a history without images, so without their labels.
     pub fn text_only(&self) -> String {
         let mut text = self.text.clone();

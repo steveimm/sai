@@ -141,7 +141,9 @@ fn an_empty_answer_is_not_replaced_by_an_earlier_one() {
             "Look" => Reply::Stream(
                 vec![
                     json!({ "content": "I will look." }),
-                    json!({ "tool_calls": [{ "index": 0, "id": "a", "function": { "name": "find", "arguments": "{\"pattern\":\"*\"}" } }] }),
+                    json!({ "tool_calls": [
+                        { "index": 0, "id": "a", "function": { "name": "find", "arguments": "{\"pattern\":\"*\"}" } },
+                    ] }),
                 ],
                 "tool_calls",
             ),

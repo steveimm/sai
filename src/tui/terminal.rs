@@ -122,7 +122,8 @@ impl Terminal {
 
     /// Draws one frame. The terminal shows it at once, so no half-drawn state is visible.
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> io::Result<()> {
-        // After a panic in a task, the shell has its screen back. `restore` waits for this lock, so it never comes in the middle of a frame.
+        // After a panic in a task, the shell has its screen back.
+        // `restore` waits for this lock, so it never comes in the middle of a frame.
         let _output = io::stdout().lock();
         if !ACTIVE.load(Ordering::SeqCst) {
             return Ok(());

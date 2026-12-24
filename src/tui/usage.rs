@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use crate::agent::prompt;
 use crate::agent::{Agent, Shared};
 use crate::llm::claude::Limit;
-use crate::llm::message::{Message, ToolResult, Usage, text_of};
+use crate::llm::message::{Message, ToolResult, Usage};
 use crate::mcp::ServerInfo;
 use crate::session::{self, Session};
 use crate::text::{clip, count_tokens, format_cost, format_tokens, plural, single_line, tokens};
@@ -15,6 +15,7 @@ use crate::tools;
 use crate::tui::cell::summary;
 use crate::tui::row;
 use crate::tui::theme::{bold, dim, error, success, warning};
+use crate::tui::transcript::prompt_text;
 
 /// How much of a message or call is enough to recognize it.
 const MAX_NAME: usize = 40;
@@ -53,7 +54,7 @@ pub fn lines(agent: &Agent) -> Vec<Line<'static>> {
 
 /// How much of the plan of Claude Code is used up.
 fn limit_lines(shared: &Shared) -> Vec<Line<'static>> {
-    let limits = shared.limits();
+    let limits = shared.limits.current();
     if limits.is_empty() {
         return Vec::new();
     }
@@ -154,7 +155,7 @@ fn parts(agent: &Agent) -> Vec<Part> {
 fn name_of(message: &Message, messages: &[&Message], cwd: &Path) -> String {
     let quoted = |text: &str| format!("\"{}\"", clip(&single_line(text), MAX_NAME));
     match message {
-        Message::User { content } => format!("your message {}", quoted(&prompt::shorten_skill(&text_of(content)))),
+        Message::User { content } => format!("your message {}", quoted(&prompt_text(content))),
         Message::Shell { command, .. } => format!("the output of {}", quoted(command)),
         Message::Tool(ToolResult { call_id, name, .. }) => {
             let calls = messages.iter().filter_map(|message| match message {

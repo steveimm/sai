@@ -121,15 +121,7 @@ impl Agent {
     }
 
     async fn call(self: &Arc<Self>, call: &ToolCall, plan: Plan, cancel: &CancellationToken) -> ToolResult {
-        let result = |status, content, note| ToolResult {
-            call_id: call.id.clone(),
-            name: call.name.clone(),
-            content,
-            status,
-            diff: Vec::new(),
-            duration_ms: 0,
-            note,
-        };
+        let result = |status, content, note| ToolResult { note, ..ToolResult::new(&call.id, &call.name, status, content) };
         let reminder = self.repeats.lock().unwrap().count(call).map(Part::text);
         let (arguments, note) = match plan {
             Plan::Refuse(status, text, note) => return result(status, [Part::text(text)].into_iter().chain(reminder).collect(), note),
@@ -176,7 +168,8 @@ impl Repeats {
         }
         matches!(self.count, 3 | 5 | 8).then(|| {
             format!(
-                "[This is call {} in a row with the same arguments. Repeating it will not help. Read the last result, then try something else or finish.]",
+                "[This is call {} in a row with the same arguments. Repeating it will not help. \
+                 Read the last result, then try something else or finish.]",
                 self.count
             )
         })

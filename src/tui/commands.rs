@@ -20,7 +20,7 @@ use crate::start;
 use crate::text::{
     clip, count_tokens, display_path, first_names, format_duration, format_interval, format_tokens, plain, plural, single_line,
 };
-use crate::tui::app::{App, Focus, Request, View, to_prompt};
+use crate::tui::app::{App, Focus, Request, View};
 use crate::tui::cell::{Cell, Icon, status_icon};
 use crate::tui::complete::{Command, typed_path};
 use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, inner_width, title};
@@ -176,7 +176,7 @@ fn ago(time: SystemTime) -> String {
 /// What the user typed, when the entry is a message of the user.
 fn typed_prompt(entry: &Entry) -> Option<Prompt> {
     match entry {
-        Entry::Message { message: Message::User { content } } => Some(to_prompt(content.clone())),
+        Entry::Message { message: Message::User { content } } => Some(Prompt::from_content(content.clone())),
         _ => None,
     }
 }
@@ -222,9 +222,8 @@ impl App {
             }
             "tree" => return Some(self.open_tree()),
             "usage" => {
-                let pager = Pager::new(usage::lines(&self.agent));
-                self.dialog = Some(Dialog::Text { title: USAGE.into(), pager, list: None, source: None });
-                let has_limits = !self.shared.limits().is_empty();
+                self.open_text(USAGE, usage::lines(&self.agent), None);
+                let has_limits = !self.shared.limits.current().is_empty();
                 if has_limits || self.agent.uses_claude_code() || self.agent.has_used_claude_code() {
                     self.ask_limits();
                 }
@@ -244,6 +243,10 @@ impl App {
 
     pub fn open_list(&mut self, kind: Kind, title: &'static str, list: List) {
         self.dialog = Some(Dialog::List { kind, title, list });
+    }
+
+    fn open_text(&mut self, title: impl Into<String>, lines: Vec<Line<'static>>, source: Option<Source>) {
+        self.dialog = Some(Dialog::Text { title: title.into(), pager: Pager::new(lines), list: None, source });
     }
 
     // Model and effort.
@@ -977,12 +980,8 @@ impl App {
             Kind::Effort => self.set_level(&item.id)?,
             // A command means the same in the side chat, where the help can be opened too.
             Kind::Help if is_command(&item) => drop(self.typing().paste(&format!("{} ", item.id))),
-            Kind::Help => {
-                let pager = Pager::new(text_lines(&item.detail));
-                self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, source: None });
-            }
             Kind::Permissions if item.id == "classifier" => self.open_classifier(),
-            Kind::Permissions => drop(self.command("permissions", &item.id, &[])),
+            Kind::Permissions => self.set_mode(Mode::named(&item.id)?),
             Kind::Pins => {
                 if let Ok(index) = item.id.parse() {
                     self.pin(index);
@@ -994,20 +993,15 @@ impl App {
                 // In front of a draft, which becomes the request.
                 self.composer.prepend(Prompt { text: format!("/{SKILL_COMMAND}{} ", item.id), images: Vec::new() });
             }
-            Kind::Skills => {
-                let pager = Pager::new(text_lines(&item.detail));
-                self.dialog = Some(Dialog::Text { title: item.label, pager, list: None, source: None });
-            }
+            Kind::Help | Kind::Skills => self.open_text(item.label, text_lines(&item.detail), None),
             Kind::Servers => {
                 let lines = self.server_details(&item.id).unwrap_or_default();
-                let source = Source::Server(item.id);
-                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, source: Some(source) });
+                self.open_text(item.label, lines, Some(Source::Server(item.id)));
             }
             Kind::Sessions { .. } => self.leave(Next::Open(item.id.into()))?,
             Kind::Tasks => {
                 let lines = self.task_details(&item.id).unwrap_or_default();
-                let source = Source::Task(item.id);
-                self.dialog = Some(Dialog::Text { title: item.label, pager: Pager::new(lines), list: None, source: Some(source) });
+                self.open_text(item.label, lines, Some(Source::Task(item.id)));
             }
             Kind::Tree => self.continue_from(item.id.parse()?)?,
         }

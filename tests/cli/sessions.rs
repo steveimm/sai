@@ -10,7 +10,7 @@ fn a_session_continues_by_its_name_and_other_words_are_a_prompt() {
     sandbox.answer(&["-p", "first"]);
 
     // Writes the name where /rename writes it for the list of sessions.
-    let file = std::fs::read_dir(sandbox.path("home/sessions")).unwrap().next().unwrap().unwrap().path().join("meta.json");
+    let file = sandbox.session_file().with_file_name("meta.json");
     let mut meta: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     meta["name"] = json!("Login page");
     std::fs::write(&file, meta.to_string()).unwrap();
@@ -222,7 +222,8 @@ fn a_history_that_fits_by_the_count_of_the_server_is_not_shortened() {
             _ if request["tool_choice"] == "none" => json!({ "content": "Summary of the work." }),
             0..5 => {
                 let arguments = json!({ "command": format!("yes 'some words' | head -c 45000 # {number}") }).to_string();
-                json!({ "reasoning_content": "More.", "tool_calls": [{ "id": "a", "function": { "name": "bash", "arguments": arguments } }] })
+                let call = json!({ "id": "a", "function": { "name": "bash", "arguments": arguments } });
+                json!({ "reasoning_content": "More.", "tool_calls": [call] })
             }
             _ => json!({ "content": "Done." }),
         };

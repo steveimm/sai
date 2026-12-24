@@ -41,8 +41,10 @@ fn streaming_ends_with_the_same_rows_as_a_full_render() {
 
 #[test]
 fn code_that_is_rendered_again_keeps_the_right_colors() {
-    let list = "1. One\n   ```sh\n   echo \"a\n   b\"\n   ```\n2. Two\n   ```rust\n   let a = 1; /* one\n   two */ let b = 2;\n   ```\n\n";
-    let end = "> ```py\n> \"\"\"doc\n> string\"\"\"\n> ```\n\n```c\nint a;\n```\n\n- ```go\n  var a int\n  ```\n\n[1]: http://a.b\n\n```js\nlet c;\n```\n";
+    let list = "1. One\n   ```sh\n   echo \"a\n   b\"\n   ```\n\
+                2. Two\n   ```rust\n   let a = 1; /* one\n   two */ let b = 2;\n   ```\n\n";
+    let end = "> ```py\n> \"\"\"doc\n> string\"\"\"\n> ```\n\n\
+               ```c\nint a;\n```\n\n- ```go\n  var a int\n  ```\n\n[1]: http://a.b\n\n```js\nlet c;\n```\n";
     let source = format!("{list}{end}");
     let mut stream = Stream::new();
     for (index, character) in source.char_indices() {

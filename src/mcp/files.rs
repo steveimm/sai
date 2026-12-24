@@ -6,7 +6,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::config::{agent_paths, own_folders};
-use crate::text::{display_path, read_text, single_line};
+use crate::files::read_text;
+use crate::text::{display_path, single_line};
 
 const FILE: &str = "mcp.json";
 
@@ -149,7 +150,9 @@ mod tests {
         let files = vec![
             write(
                 "near/.sai",
-                r#"{ "mcpServers": { "both": { "command": "near" }, "off": { "disabled": true }, "old": { "url": "http://a", "type": "sse" } } }"#,
+                r#"{ "mcpServers": {
+                    "both": { "command": "near" }, "off": { "disabled": true }, "old": { "url": "http://a", "type": "sse" }
+                } }"#,
             ),
             root.join("near/.agents/mcp.json"),
             write("damaged", r#"{ "mcpServers": { "lost": { "command": "x" }, } }"#),
