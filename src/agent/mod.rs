@@ -365,7 +365,7 @@ impl Agent {
         configured.min(self.window.load(Ordering::Relaxed))
     }
 
-    /// Remembers the window that a server has named. From then on, everything works as if it was in the config.
+    /// Remembers the window that a server has named. From then on, it counts like one in the config.
     /// A side chat asks with the conversation of the main agent.
     fn learn_window(&self, model: &str, window: u64) {
         let main = if let Role::Side(main) = &self.role { main.upgrade() } else { None };
@@ -596,7 +596,7 @@ impl Agent {
             if let Some(summary) = self.take_summary() {
                 let cancel = self.begin();
                 let result = match summary {
-                    Summary::Compaction { focus } => match self.compact(Some(&focus), &cancel).await {
+                    Summary::Compaction { focus } => match self.compact(Some(&focus), false, &cancel).await {
                         Ok(false) => Err("There is nothing to compact yet. The recent messages stay as they are.".into()),
                         result => result.map(drop),
                     },
@@ -790,7 +790,7 @@ impl Agent {
             // After a failure, the next step would only ask for the same summary again.
             if can_compact
                 && self.needs_compaction()
-                && let Err(error) = self.compact(None, cancel).await
+                && let Err(error) = self.compact(None, false, cancel).await
                 && !cancel.is_cancelled()
             {
                 can_compact = false;
@@ -813,8 +813,8 @@ impl Agent {
             let Some(choice) = self.choice() else { return Outcome::Interrupted };
 
             let message = match self.request(&choice, recovered, cancel).await {
-                // It is shown but not sent again.
-                Ok(message) if !recovered && self.was_cut_short(&message, &choice.model) && self.can_compact() => {
+                // The window is full, so the response was cut before its own limit. It is shown but not sent again.
+                Ok(message) if !recovered && message.stop == Stop::Length && self.fills_window(&message) => {
                     recovered = true;
                     moment = Moment::AfterTools;
                     let cut = Assistant { stop: Stop::Error, error: Some(WINDOW_FULL.into()), tool_calls: Vec::new(), ..message };
@@ -860,7 +860,8 @@ impl Agent {
 
     /// Compacts after the window was full. With the error of a refused request, something has to be compacted.
     async fn make_room(&self, refused: Option<String>, cancel: &CancellationToken) -> Result<(), Outcome> {
-        match (self.compact(None, cancel).await, refused) {
+        // `request` has tried it without the new images too.
+        match (self.compact(None, refused.is_some(), cancel).await, refused) {
             (Ok(false), Some(message)) => Err(self.fail(message)),
             (Ok(_), _) => Ok(()),
             (Err(_), _) if cancel.is_cancelled() => Err(Outcome::Interrupted),
@@ -886,12 +887,8 @@ impl Agent {
         Ok(choice)
     }
 
-    /// Whether an answer was cut before its own limit, because the window was full or had less room than the config allows.
-    fn was_cut_short(&self, message: &Assistant, model: &Model) -> bool {
-        let (used, window) = self.context();
-        let is_full = message.usage.is_some_and(|usage| usage.total() + 64 >= window);
-        let had_less_room = model.config.max_tokens.is_some_and(|limit| llm::room_for_answer(window, used) < limit);
-        message.stop == Stop::Length && (is_full || had_less_room)
+    fn fills_window(&self, message: &Assistant) -> bool {
+        message.usage.is_some_and(|usage| usage.total() + 64 >= self.window())
     }
 
     pub fn fail(&self, error: String) -> Outcome {
@@ -963,59 +960,55 @@ impl Agent {
         has_images.then(|| to_wire(&system, context.iter().map(|(_, message)| message.as_ref()), model))
     }
 
-    /// Asks the model for its next answer. When the server refuses the request and there is nothing old to compact,
-    /// it is sent once more with less, so that the session does not get stuck.
+    /// Asks the model for its next answer. When the server refuses the request, it is sent once more without the new images,
+    /// because one that the server cannot read would make every later request fail too.
     async fn request(&self, choice: &Choice, compacted: bool, cancel: &CancellationToken) -> Result<Assistant, Failure> {
         tools::ready(self, cancel).await;
-        let refused = match self.send(choice, self.conversation(&choice.model), self.window(), cancel).await {
+        let window = self.window();
+        let mut reply = self.send(choice, self.conversation(&choice.model), cancel).await;
+        if matches!(reply, Err(Failure::Overflow { .. })) {
+            self.remember_refusal();
+            // Before a summary takes the place of what the user has just said, the answer gets what is left of the window.
+            let has_only_prompt = || first_unseen(&self.session().context()) == 0;
+            if choice.model.config.max_tokens.is_some() && self.window() < window && has_only_prompt() {
+                match self.send(choice, self.conversation(&choice.model), cancel).await {
+                    // It ended in the middle of its thoughts.
+                    Ok(message) if message.is_empty() => {}
+                    second => reply = second,
+                }
+            }
+        }
+        let refused = match reply {
             Ok(message) => {
                 self.refused.store(false, Ordering::Relaxed);
                 return Ok(message);
             }
             Err(failure) => failure,
         };
-        let is_too_long = matches!(refused, Failure::Overflow { .. });
-        if is_too_long {
-            self.remember_refusal();
-        }
         let may_be_images = match &refused {
             // Some servers answer 500 for an image that they cannot read. A busy one or a missing connection says nothing about it.
             Failure::Fatal { status, .. } => matches!(status, Some(400 | 404 | 413 | 415 | 422 | 500)),
             Failure::Overflow { .. } => compacted || !self.can_compact(),
             Failure::Aborted(_) => false,
         };
-
         let without_images = || self.conversation_without_images(&choice.model);
-        if let Some(messages) = may_be_images.then(without_images).flatten() {
-            let mut reply = self.send(choice, messages, self.window(), cancel).await;
-            if let Ok(message) = &mut reply {
-                message.without_images = true;
-            } else if let Err(Failure::Aborted(partial)) = &mut reply {
-                partial.without_images = true;
-            }
-            if matches!(reply, Ok(_) | Err(Failure::Aborted(_))) {
-                self.refused.store(false, Ordering::Relaxed);
-                let text = "The server refused the request with the new images, so the model did not get them.";
-                self.emit(Event::Warning(format!("{text}\n{}", refused.message())));
-                return reply;
-            }
-        }
+        let Some(messages) = may_be_images.then(without_images).flatten() else { return Err(refused) };
 
-        // Before a summary takes the place of what the user has just said, the answer gets the least room.
-        let has_only_prompt = || first_unseen(&self.session().context()) == 0;
-        if is_too_long && choice.model.config.max_tokens.is_some() && has_only_prompt() {
-            let reply = self.send(choice, self.conversation(&choice.model), 0, cancel).await;
-            if matches!(reply, Ok(_) | Err(Failure::Aborted(_))) {
-                self.refused.store(false, Ordering::Relaxed);
-                return reply;
-            }
+        let mut reply = self.send(choice, messages, cancel).await;
+        match &mut reply {
+            Ok(message) => message.without_images = true,
+            Err(Failure::Aborted(partial)) => partial.without_images = true,
+            // The images were not the reason.
+            Err(_) => return Err(refused),
         }
-        Err(refused)
+        self.refused.store(false, Ordering::Relaxed);
+        let warning = format!("The server refused the request with the new images, so the model did not get them.\n{}", refused.message());
+        self.emit(Event::Warning(warning));
+        reply
     }
 
-    /// The answer gets the room that `window` leaves free.
-    async fn send(&self, choice: &Choice, messages: Vec<Value>, window: u64, cancel: &CancellationToken) -> Result<Assistant, Failure> {
-        let tools = tools::definitions(self);
+    async fn send(&self, choice: &Choice, messages: Vec<Value>, cancel: &CancellationToken) -> Result<Assistant, Failure> {
+        let (tools, config) = (tools::definitions(self), self.shared.config());
         let request = Request {
             model: &choice.model,
             level: &choice.level,
@@ -1024,7 +1017,8 @@ impl Agent {
             response_format: None,
             allow_tools: true,
             prompt_tokens: self.update_context(),
-            window,
+            window: self.window(),
+            compaction: &config.compaction,
             cwd: self.cwd(),
             worker: Some(&self.claude),
         };

@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{Kind, Model, ModelConfig, Provider};
+use crate::config::{Compaction, Kind, Model, ModelConfig, Provider};
 use crate::http::{EventLines, client, describe, error_text, event_bytes, header, moved};
 use crate::llm::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
 use crate::text::{clip, expand_env, format_interval, new_id};
@@ -52,6 +52,8 @@ pub struct Request<'a> {
     pub prompt_tokens: u64,
     /// The context window, which can be smaller than the configured one.
     pub window: u64,
+    /// Knows how much of a window an answer should have.
+    pub compaction: &'a Compaction,
     /// The folder of the agent.
     pub cwd: PathBuf,
     /// The Claude Code of the agent. A request that is no part of its conversation, such as a summary, has none.
@@ -216,7 +218,10 @@ impl Request<'_> {
     /// or when the user has set the field in `extra_body`.
     fn leave_less_room(&self, post: &mut reqwest::Request, window: u64) -> bool {
         let config = &self.model.config;
-        if config.max_tokens.is_none() || config.extra_body.contains_key("max_tokens") || self.prompt_tokens > window / 4 * 3 {
+        if config.max_tokens.is_none()
+            || config.extra_body.contains_key("max_tokens")
+            || self.prompt_tokens > window - self.compaction.reserve(window)
+        {
             return false;
         }
         let room = room_for_answer(window, self.prompt_tokens);
@@ -264,7 +269,7 @@ impl Request<'_> {
 }
 
 /// The most that `max_tokens` can be. The margin is there because the size of the prompt is an estimate.
-pub fn room_for_answer(window: u64, prompt: u64) -> u64 {
+fn room_for_answer(window: u64, prompt: u64) -> u64 {
     let free = window.saturating_sub(prompt);
     let margin = MIN_MARGIN.max(prompt * 15 / 100).min(free / 2);
     (free - margin).max(MIN_OUTPUT)

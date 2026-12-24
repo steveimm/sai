@@ -53,6 +53,7 @@ impl Agent {
 
         tools::ready(main, cancel).await;
         let (used, window) = main.context();
+        let config = self.shared.config();
         let (asked, has_image) = {
             let session = self.session();
             let context = session.context();
@@ -72,6 +73,7 @@ impl Agent {
             allow_tools: false,
             prompt_tokens: used + asked,
             window,
+            compaction: &config.compaction,
             cwd: self.cwd(),
             worker: Some(&self.claude),
         };

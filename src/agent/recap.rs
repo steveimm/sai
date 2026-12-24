@@ -24,6 +24,7 @@ impl Agent {
         let mut messages = self.conversation(&choice.model);
         push_user(&mut messages, json!(PROMPT));
         let (used, window) = self.context();
+        let config = self.shared.config();
         let request = Request {
             model: &choice.model,
             level: &choice.level,
@@ -33,6 +34,7 @@ impl Agent {
             allow_tools: false,
             prompt_tokens: used + tokens(PROMPT.len()),
             window,
+            compaction: &config.compaction,
             cwd: self.cwd(),
             worker: None,
         };
@@ -94,7 +96,7 @@ mod tests {
     /// An agent that has not chosen the only model yet, and the folder of its session.
     fn agent(name: &str, base_url: String) -> (Arc<Agent>, PathBuf) {
         let provider = Provider { base_url, ..Provider::default() };
-        let model = Model::new("p", &provider, ModelConfig { images: true, ..ModelConfig::named("m") });
+        let model = Model::new("p", &provider, ModelConfig { images: true, max_tokens: Some(100_000), ..ModelConfig::named("m") });
         let (agent, folder) = Agent::in_folder(name, System { text: "Be brief.".into(), ..System::default() });
         agent.shared.models.write().unwrap().push(Arc::new(model));
         (agent, folder)
@@ -125,14 +127,42 @@ mod tests {
         let cancel = CancellationToken::new();
         let texts = ["Build it. ".repeat(400), "Test it.".into(), "Ship it.".into()];
         agent.push_all(texts.map(|text| Message::User { content: vec![Part::text(text)] }));
-        assert_eq!(agent.compact(None, &cancel).await, Ok(false));
+        assert_eq!(agent.compact(None, false, &cancel).await, Ok(false));
 
         // The recent messages go only when nothing older is left.
         for (compacted, messages) in [(true, 3), (true, 2), (true, 1), (false, 1)] {
             assert!(agent.recap(&cancel).await.unwrap_err().contains("Use /compact first."));
-            assert_eq!(agent.compact(None, &cancel).await, Ok(compacted));
+            assert_eq!(agent.compact(None, false, &cancel).await, Ok(compacted));
             assert_eq!(agent.session().context().len(), messages);
         }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_named_window_counts_at_once_and_leaves_less_room_for_the_answer() {
+        const REFUSED: &str = "This model's maximum context length is 14000 tokens. However, you requested 104000 tokens.";
+        let (base_url, requests) = serve(&[(REFUSED, "error"), ("You wanted a build.", "stop")]);
+        let (agent, folder) = agent("recap-room", base_url);
+        agent.push(Entry::Message { message: Message::User { content: vec![Part::text("Build it.")] } });
+        assert_eq!(agent.recap(&CancellationToken::new()).await, Ok(()));
+        assert_eq!(agent.window(), 14_000);
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests[0]["messages"], requests[1]["messages"]);
+        assert!(requests[1]["max_tokens"].as_u64().unwrap() < 14_000);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn images_that_a_server_refuses_are_not_replaced_by_a_summary() {
+        let (base_url, requests) = serve(&[("decoded body exceeds 100 bytes", "error"), ("You sent an image.", "stop")]);
+        let (agent, folder) = agent("recap-image", base_url);
+        let cancel = CancellationToken::new();
+        let image = Part::Image { mime: "image/png".into(), data: "QQ==".into() };
+        agent.push_all([vec![Part::text("Hello.")], vec![image]].map(|content| Message::User { content }));
+        assert!(agent.recap(&cancel).await.is_err());
+        assert_eq!(agent.compact(None, false, &cancel).await, Ok(false));
+        assert_eq!(requests.lock().unwrap().len(), 1);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
