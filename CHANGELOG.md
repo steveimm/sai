@@ -1,5 +1,39 @@
 # Changelog
 
+## [1.3.0](https://github.com/steveimm/sai/compare/v1.2.2...v1.3.0) (2026-12-24)
+
+
+### Features
+
+* add the skill subagent-orchestrate for work with several subagents ([#93](https://github.com/steveimm/sai/issues/93)) ([e5d425a](https://github.com/steveimm/sai/commit/e5d425a2761d9b0d0fa4bdeeb18e8ce6d82a71a4))
+* choose how many subagents run at once ([#96](https://github.com/steveimm/sai/issues/96)) ([5f1c81c](https://github.com/steveimm/sai/commit/5f1c81c88fec51b231cdc0740d7b2829b70c8cbf))
+* choose the model and effort of the subagent on screen ([d485327](https://github.com/steveimm/sai/commit/d485327845707fde2d0272577f5854e83f0535a4))
+* choose the model and the effort of a subagent ([05f39c0](https://github.com/steveimm/sai/commit/05f39c0fd4c258e5a5936626b94c902bc833087e))
+* let the main agent look at what a subagent is doing ([#94](https://github.com/steveimm/sai/issues/94)) ([eef6cd6](https://github.com/steveimm/sai/commit/eef6cd6c9b9c625cbd455b4d0f8726625206c8c6))
+* let the main agent steer a subagent that runs ([#99](https://github.com/steveimm/sai/issues/99)) ([e1a19ab](https://github.com/steveimm/sai/commit/e1a19abd7c0c260d7dc4a03a6e768de797295f41))
+* open subagents, background tasks and list items with a click ([#91](https://github.com/steveimm/sai/issues/91)) ([09344ea](https://github.com/steveimm/sai/commit/09344eaeb72a3f1975ea56b2d78a70880ea4a51b))
+* pause and resume subagents ([#92](https://github.com/steveimm/sai/issues/92)) ([05f39c0](https://github.com/steveimm/sai/commit/05f39c0fd4c258e5a5936626b94c902bc833087e))
+* send a follow-up with tab ([#100](https://github.com/steveimm/sai/issues/100)) ([e967139](https://github.com/steveimm/sai/commit/e967139c2202e62d6e0b841d9266f05a713f91c5))
+* show each skill that you or the agent uses ([#98](https://github.com/steveimm/sai/issues/98)) ([b2c9dd0](https://github.com/steveimm/sai/commit/b2c9dd0ba1cffc51bb6b9d6635faed2e83746964))
+* show the context of each subagent in the list ([5f1c81c](https://github.com/steveimm/sai/commit/5f1c81c88fec51b231cdc0740d7b2829b70c8cbf))
+* show the name of the session in the status line ([#95](https://github.com/steveimm/sai/issues/95)) ([d388431](https://github.com/steveimm/sai/commit/d3884310bfdff7dff6066deda9c3e2059d7f6d73))
+* show the parts of the status line in different colors ([#89](https://github.com/steveimm/sai/issues/89)) ([6323092](https://github.com/steveimm/sai/commit/6323092683909fc42cb6f24708ac04e79826d710))
+* show which messages to a subagent come from the main agent ([e1a19ab](https://github.com/steveimm/sai/commit/e1a19abd7c0c260d7dc4a03a6e768de797295f41))
+* use several skills with one message ([b2c9dd0](https://github.com/steveimm/sai/commit/b2c9dd0ba1cffc51bb6b9d6635faed2e83746964))
+* work with the subagent on screen ([#97](https://github.com/steveimm/sai/issues/97)) ([d485327](https://github.com/steveimm/sai/commit/d485327845707fde2d0272577f5854e83f0535a4))
+
+
+### Bug Fixes
+
+* keep the focus on the list of agents after choosing one ([09344ea](https://github.com/steveimm/sai/commit/09344eaeb72a3f1975ea56b2d78a70880ea4a51b))
+* keep the kind of each waiting message when another one is sent ([e967139](https://github.com/steveimm/sai/commit/e967139c2202e62d6e0b841d9266f05a713f91c5))
+* show the header in the view of a subagent ([d485327](https://github.com/steveimm/sai/commit/d485327845707fde2d0272577f5854e83f0535a4))
+
+
+### Performance Improvements
+
+* write a cheaper prompt cache for subagents of Claude Code ([#87](https://github.com/steveimm/sai/issues/87)) ([ab56437](https://github.com/steveimm/sai/commit/ab564373d5c8312db748d26e2e8f0be38d02c50f))
+
 ## [1.2.2](https://github.com/steveimm/sai/compare/v1.2.1...v1.2.2) (2026-12-24)
 
 
