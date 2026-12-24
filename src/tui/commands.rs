@@ -905,7 +905,7 @@ impl App {
         let (send, background) = (format!("{ALT}+s"), format!("{ALT}+b"));
         let line = format!("add a line, also {ALT}+enter, in some terminals shift+enter");
         let keys = [
-            ("enter", "send, or queue while the agent works"),
+            ("enter", "send, or steer while the agent works"),
             ("ctrl+j", line.as_str()),
             ("↑", "earlier prompts"),
             ("ctrl+_", "undo"),
@@ -914,9 +914,9 @@ impl App {
             ("esc esc", "go back to a message or another branch"),
             ("ctrl+c", "clear the input, pause the subagent on screen, or twice to quit"),
             ("ctrl+d", "close the panel on the right, or quit"),
-            ("tab", "send as a follow-up, or switch queued messages when the input is empty"),
-            (send.as_str(), "interrupt and send queued messages now"),
-            (EDIT_KEYS, "edit queued messages"),
+            ("tab", "send as a follow-up, or switch waiting messages when the input is empty"),
+            (send.as_str(), "interrupt and send waiting messages now"),
+            (EDIT_KEYS, "edit waiting messages"),
             (background.as_str(), "send the running command to the background, when the input is empty"),
             ("↓", "select a subagent or the background tasks, also with a click"),
             ("shift+tab", "change the effort"),
