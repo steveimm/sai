@@ -612,8 +612,8 @@ fn a_subagent_shows_its_context_once_the_server_has_counted_it() {
 
     // Its first command still runs.
     can_answer.store(true, Ordering::Relaxed);
-    terminal.read_until("s · 12k/128k");
-    assert!(row(&terminal).trim_end().ends_with("s · 12k/128k"), "{}", row(&terminal));
+    terminal.read_until("s · 12k");
+    assert!(row(&terminal).trim_end().ends_with("s · 12k"), "{}", row(&terminal));
     terminal.close();
 }
 
