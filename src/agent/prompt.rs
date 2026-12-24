@@ -142,7 +142,7 @@ pub fn context_files(cwd: &Path) -> (Vec<(PathBuf, String)>, Vec<String>) {
 pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)>) {
     let mut skills: Vec<Skill> = Vec::new();
     let mut skipped = Vec::new();
-    // Folders can be links to each other, and the home folder can be a parent of the project.
+    // Folders can be links to each other.
     let mut seen = HashSet::new();
     for folder in config.skill_dirs(cwd).into_iter().filter(|folder| folder.is_dir()) {
         let files = WalkBuilder::new(folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();

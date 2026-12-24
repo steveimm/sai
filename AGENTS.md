@@ -288,7 +288,7 @@ These were considered and decided. Ask before you change one.
 - Claude Code is used only through its own program. sai has no login for it, and no proxy that offers its models to other programs,
   because the terms of Anthropic do not allow that.
 - MCP servers are set up only in `mcp.json`, in the format of other programs. A folder with one starts its servers without a question.
-  Only one in which everybody can create files, such as `/tmp`, is left out, see `project_folders`.
+  Only a shared folder with the sticky bit, such as `/tmp`, is skipped, see `project_folders`.
 - No `rmcp`: the client that sai needs is one file, and the crate would add many dependencies.
 - Alternate screen instead of terminal scrollback: only an application-owned transcript can fold cells, pin messages and redraw on resize.
 - Compaction keeps recent messages as they are and replaces the rest by one summary.

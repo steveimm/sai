@@ -33,7 +33,7 @@ fn another_folder_replaces_the_one_in_the_home_folder() {
 }
 
 #[test]
-fn files_in_a_folder_for_everybody_are_not_used() {
+fn files_in_a_shared_folder_are_not_used() {
     let sandbox = Sandbox::new("shared", |_, _| text("Hello."));
     let shared = sandbox.path("shared");
     std::fs::create_dir_all(shared.join("work")).unwrap();
@@ -44,8 +44,8 @@ fn files_in_a_folder_for_everybody_are_not_used() {
     let server = json!({ "command": "touch", "args": [sandbox.path("started")] });
     sandbox.write("shared/.sai/mcp.json", &json!({ "mcpServers": { "unwanted": server } }).to_string());
 
-    // The mode of /tmp, and then that of a folder of the project.
-    for (mode, is_used) in [(0o1777, false), (0o755, true)] {
+    // The mode of /tmp, and then that of a project on a drive that shows every folder as writable for all.
+    for (mode, is_used) in [(0o1777, false), (0o777, true)] {
         std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode)).unwrap();
         sandbox.command(&["-p", "Hello"]).current_dir(shared.join("work")).output().unwrap();
         let request = sandbox.requests().pop().unwrap();

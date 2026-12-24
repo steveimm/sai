@@ -23,7 +23,8 @@ pub fn own_folders() -> [PathBuf; 2] {
     [sai_dir(), home().join(".agents")]
 }
 
-/// The working directory and the folders above it. One in which everybody can create files, such as `/tmp`, is no part of a project.
+/// The working directory and the folders above it. A shared folder with the sticky bit, such as `/tmp`, is no part of a project.
+/// Folders that are only writable for all count, because some drives show every folder like that, such as those of Windows in WSL.
 pub fn project_folders(cwd: &Path) -> impl Iterator<Item = &Path> {
     let is_shared = |folder: &Path| fs::metadata(folder).is_ok_and(|metadata| metadata.mode() & 0o1002 == 0o1002);
     cwd.ancestors().filter(move |folder| !is_shared(folder))
