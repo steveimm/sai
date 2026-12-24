@@ -110,7 +110,7 @@ impl Agent {
                     rejected = true;
                     Plan::Refuse(ToolStatus::Rejected, message, Some(note))
                 }
-                Decision::Blocked { note, message } => Plan::Refuse(ToolStatus::Rejected, message, Some(note)),
+                Decision::Blocked { status, note, message } => Plan::Refuse(status, message, Some(note)),
                 Decision::Cancelled => Plan::Refuse(ToolStatus::NotRun, NOT_RUN.into(), None),
             };
         }
@@ -147,8 +147,10 @@ impl Agent {
             Err(error) => tools::Output::error(format!("{error:#}")),
         };
         output.content.extend(reminder);
-        let result =
-            ToolResult { diff: output.diff, duration_ms: millis(started.elapsed()), ..result(output.status, output.content, note) };
+        // An interrupted call has not failed.
+        let is_stopped = output.status == ToolStatus::Failed && cancel.is_cancelled();
+        let status = if is_stopped { ToolStatus::Stopped } else { output.status };
+        let result = ToolResult { diff: output.diff, duration_ms: millis(started.elapsed()), ..result(status, output.content, note) };
         // The session gets the results in the order of the calls, but the user sees each one at once.
         self.emit(Event::ToolFinished(result.clone()));
         result
