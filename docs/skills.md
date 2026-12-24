@@ -63,7 +63,7 @@ A skill with the same name in any other folder is used instead of it, as long as
 
 - The model uses a skill by itself when its description matches the task.
 - `/skill:review src/main.rs` uses it directly. What follows the name is added after the text of the skill, and placeholders such as `$ARGUMENTS` are not replaced. This also works in `sai -p "/skill:review src/main.rs"`.
-- `/skills` lists all skills and says why one was not loaded.
+- `/skills` lists the skills in use and says why one was not loaded. A skill that one from another folder replaces is not listed.
 
 A skill that you add while sai runs works with `/skill:<name>` at once.
 The model learns of it after `/reload`.

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -334,7 +334,11 @@ impl Config {
             } else if let Err(error) = Url::parse(&provider.base_url) {
                 bail!("The base_url of {name} is not an address: {error}.");
             }
+            let mut described = HashSet::new();
             for model in &provider.models {
+                if !described.insert(&model.id) {
+                    bail!("The model {name}/{} is described twice. Remove one, or put it under another provider.", model.id);
+                }
                 let bad = match &model.effort {
                     Effort::Names(names) => names.iter().find(|level| !levels.contains(&level.as_str())),
                     Effort::Values(values) => values.keys().find(|level| !levels.contains(&level.as_str())),
@@ -499,6 +503,15 @@ mod tests {
         assert_eq!(error("base_url = \"http://a\""), None);
         let expected = "Unknown effort level `minimal` for a/m. Use one of off, low, medium, high, xhigh, max.";
         assert_eq!(error("type = \"claude-code\"").as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn a_provider_describes_each_model_once() {
+        let provider = |name: &str, models: &str| format!("[providers.{name}]\nbase_url = \"http://a\"\nmodels = [{models}]\n");
+        let (fast, creative) = ("{ id = \"m\", name = \"Fast\" }", "{ id = \"m\", name = \"Creative\" }");
+        let twice = Config::parse(&provider("a", &format!("{fast}, {creative}"))).unwrap_err().root_cause().to_string();
+        assert_eq!(twice, "The model a/m is described twice. Remove one, or put it under another provider.");
+        assert!(Config::parse(&(provider("a", fast) + &provider("b", creative))).is_ok());
     }
 
     #[test]

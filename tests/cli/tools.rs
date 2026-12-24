@@ -1,9 +1,10 @@
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::sandbox::{Reply, Sandbox, calls, last, messages, text};
+use crate::sandbox::{Reply, Sandbox, calls, last, messages, text, wait_until};
 
 #[test]
 fn text_that_a_server_turned_into_json_does_not_spoil_a_file() {
@@ -154,7 +155,9 @@ fn background_children_end_with_their_command() {
 
     for name in ["same", "own", "late"] {
         let pid = std::fs::read_to_string(sandbox.path("work").join(name)).unwrap();
-        assert!(!Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success(), "{name}");
+        // In a container, an ended process can stay as a zombie.
+        let state = Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap().stdout;
+        assert!(state.is_empty() || state.starts_with(b"Z"), "{name}: {}", String::from_utf8_lossy(&state));
     }
     let requests = sandbox.requests();
     let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
@@ -166,9 +169,7 @@ fn background_children_end_with_their_command() {
 fn an_interrupted_call_is_stored_as_stopped() {
     let sandbox = Sandbox::new("interrupted", |_, _| calls(&[("bash", json!({ "command": "touch started; sleep 60" }))]));
     let mut child = sandbox.command(&["-p", "Wait"]).stderr(Stdio::null()).spawn().unwrap();
-    while !sandbox.path("work/started").exists() {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait_until(&mut child, || sandbox.path("work/started").exists());
     assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
     child.wait().unwrap();
     let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
@@ -279,7 +280,9 @@ fn a_failed_run_does_not_wait_for_subagents() {
         "Wait" => calls(&[("bash", json!({ "command": "sleep 300" }))]),
         _ => Reply::Error(400, "No such option"),
     });
+    let start = Instant::now();
     let output = sandbox.sai(&["-p", "Go"]);
+    assert!(start.elapsed() < Duration::from_secs(60));
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("No such option"));
 }

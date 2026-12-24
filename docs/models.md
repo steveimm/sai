@@ -64,7 +64,7 @@ extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_
 
 | Option | Meaning |
 | --- | --- |
-| `id` | Name of the model, exactly as `<base_url>/models` lists it. The only required option. |
+| `id` | Name of the model, exactly as `<base_url>/models` lists it. The only required option. A provider can have each ID once, so put a second variant of a model under another provider. |
 | `name` | What sai shows instead of the ID. |
 | `context_window` | Size in tokens. Compaction depends on it. |
 | `max_tokens` | Limit for one response. Left out, the server decides. |

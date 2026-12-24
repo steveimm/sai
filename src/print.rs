@@ -48,11 +48,11 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     let session = start::open_session(&options.open, &start::current_dir()?)?;
     shared.mcp.load(&session.cwd, false);
 
-    // Only a model that is not known yet has to wait for the lists of the servers.
+    // Only a model or a classifier that is not known yet has to wait for the lists of the servers.
     let lists = shared.clone();
     let mut listed = tokio::spawn(async move { start::discover_models(&lists).await });
     let mut failed = Vec::new();
-    let is_ready = start::is_settled(shared, &session) && shared.knows_classifier();
+    let is_ready = start::is_settled(shared, &session);
     if !is_ready {
         failed = tokio::select! {
             failed = &mut listed => failed?,

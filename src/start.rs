@@ -175,8 +175,11 @@ pub fn choose(shared: &Shared, session: &Session) -> Option<(Choice, Option<Stri
     Some((Choice { model, level, is_fallback }, warning))
 }
 
-/// Whether `choose` finds the model that is wanted most, also before the servers have listed theirs.
+/// Whether `choose` finds the model that is wanted most and the classifier is known, also before the servers have listed their models.
 pub fn is_settled(shared: &Shared, session: &Session) -> bool {
+    if !shared.knows_classifier() {
+        return false;
+    }
     match wanted(shared, session).first() {
         // Another server may have a model with the same ID, so an ID alone is not certain yet.
         Some((name, _)) => shared.model_named(name).is_some(),
@@ -226,10 +229,13 @@ pub fn check_folder(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::config::Mode;
 
     fn config(text: &str) -> Config {
         toml::from_str(text).unwrap()
@@ -256,6 +262,20 @@ mod tests {
         assert_eq!(warning.as_deref(), Some("There is no model named typo. Available: p/other. Using p/other."));
     }
 
+    #[test]
+    fn only_auto_mode_waits_for_the_model_that_checks_calls() {
+        let shared = Shared::in_memory();
+        shared.set_config(config(
+            "[providers.p]\nbase_url = \"http://a\"\nmodels = [{ id = \"m\" }]\n[providers.q]\nbase_url = \"http://b\"",
+        ));
+        let is_settled = |permissions, classifier: &str| {
+            *shared.state.write().unwrap() = State { permissions, classifier: Some(classifier.into()), ..State::default() };
+            super::is_settled(&shared, &Session::new(Path::new("/")))
+        };
+        assert!(!is_settled(Mode::Auto, "q/other") && is_settled(Mode::Auto, "p/m"));
+        assert!(is_settled(Mode::Yolo, "q/other") && is_settled(Mode::Manual, "q/other"));
+    }
+
     #[tokio::test]
     async fn a_list_of_models_that_was_asked_for_by_an_old_config_is_dropped() {
         let shared = Shared::in_memory();
@@ -270,7 +290,8 @@ mod tests {
             let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len());
             stream.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
         };
-        let (failed, ()) = tokio::join!(discover_models(&shared), reply);
+        let both = async { tokio::join!(discover_models(&shared), reply) };
+        let (failed, ()) = tokio::time::timeout(Duration::from_secs(20), both).await.unwrap();
         let names: Vec<String> = shared.models.read().unwrap().iter().map(|model| model.name()).collect();
         assert_eq!((failed.is_empty(), names), (true, vec!["p/new".to_string()]));
     }

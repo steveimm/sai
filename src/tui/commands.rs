@@ -299,7 +299,7 @@ impl App {
         let name = model.name();
         let level = start::level(&self.shared, &self.agent.session(), &model);
         self.agent.set_choice(Choice { model, level, is_fallback: false });
-        self.settled.cancel();
+        self.settle();
         self.show_limits();
         self.save(|state| state.model = Some(name.clone()));
         Ok(())

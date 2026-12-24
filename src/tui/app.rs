@@ -306,7 +306,7 @@ struct Started {
     warning: Option<String>,
 }
 
-/// Starts the agent of a session. It has no model and waits while a server that is still to answer may have the wanted one.
+/// Starts the agent of a session. It has no model and waits while a server that is still to answer may have the wanted one or the classifier.
 fn start_agent(shared: &Arc<Shared>, session: Session, is_listed: bool) -> Started {
     let settled = CancellationToken::new();
     let mut found = None;
@@ -321,7 +321,7 @@ fn start_agent(shared: &Arc<Shared>, session: Session, is_listed: bool) -> Start
     Started { agent, settled, driver, warning }
 }
 
-/// Runs the agent once it is certain which model it uses.
+/// Runs the agent once it is certain which models it uses.
 pub fn drive(agent: Arc<Agent>, settled: CancellationToken) -> JoinHandle<()> {
     tokio::spawn(async move {
         settled.cancelled().await;
@@ -435,8 +435,8 @@ impl App {
         tokio::spawn(async move { done.send(Done::Models(config, start::discover_models(&shared).await)) });
     }
 
-    /// Chooses a model when there is none, once it is certain which one is wanted.
-    fn settle(&mut self) {
+    /// Chooses a model when there is none, once it is certain which one is wanted and the classifier is known.
+    pub fn settle(&mut self) {
         if !self.is_listed && !start::is_settled(&self.shared, &self.agent.session()) {
             return;
         }

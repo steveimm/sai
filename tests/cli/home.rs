@@ -30,6 +30,8 @@ fn another_folder_replaces_the_one_in_the_home_folder() {
     assert_eq!((output.stdout.as_slice(), String::from_utf8(output.stderr).unwrap().as_str()), (&b"Hello.\n"[..], ""));
     assert!(!sandbox.path("started").exists());
     assert!(!messages(&sandbox.requests()[0])[0]["content"].as_str().unwrap().contains("unwanted"));
+    // In a sandbox, SAI_HOME is the home folder itself.
+    assert!(sandbox.answer(&["--help"]).ends_with("\n\nConfig: ~/config.toml"));
 }
 
 #[test]

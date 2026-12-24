@@ -11,6 +11,7 @@ Which tool calls run without asking, and how to change that.
 Change the mode with `/permissions`, or with `/permissions auto` directly.
 The choice applies to subagents at once, and to sessions and `sai -p` that you start later.
 It is saved as `permissions` in `~/.sai/state.json`.
+sai reads that file only when it starts, so the agent asks you to use `/permissions` instead of changing it.
 `sai --permissions manual` sets the mode for one run and does not save it.
 
 There are no rules for single tools or commands, such as always allowing `git status`.
