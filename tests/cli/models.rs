@@ -104,6 +104,23 @@ fn a_response_that_breaks_off_is_requested_again() {
 }
 
 #[test]
+fn an_answer_that_the_server_stopped_does_not_count_as_complete() {
+    let sandbox = Sandbox::new("stopped", |number, _| {
+        let half = |reason| Reply::Stream(vec![json!({ "content": "Half of" })], reason);
+        match number {
+            0 => half("insufficient_system_resource"),
+            1 => half("aborted"),
+            2 => text("All"),
+            _ => half("sensitive"),
+        }
+    });
+    assert_eq!(sandbox.answer(&["-p", "Hello"]), "All");
+    let output = sandbox.sai(&["-p", "Hello"]);
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "sai: The server's content filter stopped the response.\n");
+    assert_eq!(sandbox.requests().len(), 4);
+}
+
+#[test]
 fn answers_and_errors_can_come_without_a_stream() {
     let sandbox = Sandbox::new("json", |number, _| {
         let parts = json!([{ "type": "thinking", "thinking": [] }, { "type": "text", "text": "Hel" }, { "type": "text", "text": "lo." }]);
@@ -193,6 +210,27 @@ fn an_image_can_be_refused_with_other_errors() {
     assert_eq!(sandbox.answer(&["-p", "Look"]), "Done.");
     assert_eq!(sandbox.answer(&["-c", "-p", "Look"]), "Done.");
     assert_eq!(sandbox.requests().len(), 6);
+}
+
+#[test]
+fn an_image_can_be_refused_inside_a_stream() {
+    // A status as text, no code, and a number that is no status.
+    let errors = [
+        json!({ "message": "cannot identify image file", "code": "400" }),
+        json!({ "message": "The image violates the content policy" }),
+        json!({ "message": "The image violates the content policy", "code": 1301 }),
+    ];
+    let sandbox = Sandbox::new("refused-image-stream", move |number, request| match number % 3 {
+        0 => calls(&[("read", json!({ "path": "cut.png" }))]),
+        _ if !request.to_string().contains("image_url") => text("Done."),
+        _ => Reply::Raw("text/event-stream", format!("data: {}\n\ndata: [DONE]\n\n", json!({ "error": errors[number / 3] }))),
+    });
+    sandbox.configure("images = true");
+    std::fs::write(sandbox.path("work/cut.png"), b"\x89PNG\r\n").unwrap();
+    for _ in 0..3 {
+        assert_eq!(sandbox.answer(&["-p", "Look"]), "Done.");
+    }
+    assert_eq!(sandbox.requests().len(), 9);
 }
 
 #[test]

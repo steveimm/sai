@@ -343,6 +343,35 @@ fn a_prompt_is_sent_again_with_less_room_for_the_answer() {
 }
 
 #[test]
+fn a_prompt_with_more_tokens_than_estimated_is_kept_when_it_fits() {
+    // Without the window in the config, and with the right one.
+    for settings in ["max_tokens = 14000", "max_tokens = 14000, context_window = 32000"] {
+        let sandbox = Sandbox::new("dense", |_, request| {
+            // Two bytes for each token, as in a list of hashes.
+            let (prompt, answer) = (request["messages"].to_string().len() as u64 / 2, request["max_tokens"].as_u64().unwrap());
+            if request["tool_choice"] == "none" || prompt + answer <= 32_000 {
+                return text("Done.");
+            }
+            let window = "This model's maximum context length is 32000 tokens";
+            let error = json!({ "message": format!("{window} and your request has {prompt} input tokens."), "code": 400 });
+            Reply::Raw("application/json", json!({ "error": error }).to_string())
+        });
+        sandbox.configure(settings);
+        let requests_for = |words: usize| {
+            let before = sandbox.requests().len();
+            sandbox.answer(&["-p", &"a3f9c1 ".repeat(words)]);
+            sandbox.requests().split_off(before)
+        };
+        let requests = requests_for(5_000);
+        assert!(requests.len() == 2 && requests[0]["messages"] == requests[1]["messages"], "{settings}");
+        // One that is really too long is compacted at once when the window is known.
+        if settings.contains("context_window") {
+            assert_eq!(requests_for(10_000)[1]["tool_choice"], "none");
+        }
+    }
+}
+
+#[test]
 fn a_step_that_is_too_long_is_replaced_by_a_summary_also_with_an_image() {
     for settings in ["images = false", "images = true", "images = true, context_window = 12000"] {
         let sandbox = Sandbox::new("large-step", |number, request| match number {

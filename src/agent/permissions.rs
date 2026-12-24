@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::{Agent, Approval, Event, Role};
 use crate::config::{Mode, Model};
 use crate::llm::message::{Message, ToolCall, ToolStatus, text_of};
-use crate::llm::{Failure, Request};
+use crate::llm::{Failure, Request, Status};
 use crate::session::Entry;
 use crate::text::{clip, home, middle_cut, single_line, tokens};
 use crate::tools;
@@ -195,7 +195,7 @@ async fn ask_model(agent: &Agent, model: &Arc<Model>, question: &str, cancel: &C
         worker: None,
     };
     let mut reply = agent.complete(request(supported.then_some(format)), cancel, |_| {}).await;
-    if let Err(Failure::Fatal { status: Some(400 | 422), .. }) = &reply
+    if let Err(Failure::Fatal { status: Some(Status::Code(400 | 422)), .. }) = &reply
         && supported
     {
         reply = agent.complete(request(None), cancel, |_| {}).await;

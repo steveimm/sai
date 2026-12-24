@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::convert::{PREFIX, names, short_name};
 use super::process::NOT_SIGNED_IN;
 use crate::llm::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
-use crate::llm::{Attempt, Delta, Failure, classify};
+use crate::llm::{Attempt, Delta, Failure, Status, classify};
 
 /// How its errors about the login end. sai has no such command.
 const LOGIN: &str = " · Please run /login";
@@ -256,13 +256,13 @@ impl Reply {
             self.message.stop = Stop::End;
             return Ok(());
         }
-        let status = result["api_error_status"].as_u64().and_then(|status| status.try_into().ok());
+        let status = result["api_error_status"].as_u64().and_then(|status| status.try_into().ok()).map(Status::Code);
         let errors: Vec<&str> = result["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let text = [result["result"].as_str().unwrap_or_default(), &errors.join("\n"), "Claude Code gave no answer."];
         let text = text.into_iter().find(|text| !text.is_empty()).unwrap_or_default();
         let reason = text.trim_end_matches(LOGIN);
         let is_known = reason.starts_with("Not logged in");
-        if status == Some(401) || is_known || reason != text {
+        if matches!(status, Some(Status::Code(401))) || is_known || reason != text {
             let message = if is_known { NOT_SIGNED_IN.into() } else { format!("{NOT_SIGNED_IN}\n{reason}") };
             return Err(Attempt::Final(Failure::Fatal { status, message }));
         }

@@ -29,7 +29,7 @@ use crate::agent::subagent::Subagents;
 use crate::config::{Config, Kind, Mode, Model, State};
 use crate::llm::claude::{Limits, Worker};
 use crate::llm::message::{Assistant, Message, Part, Reasoning, Stop, Usage, first_unseen, leave_out_new_images, shell_result, to_wire};
-use crate::llm::{self, Delta, Failure, Request};
+use crate::llm::{self, Delta, Failure, Request, Status};
 use crate::mcp::Mcp;
 use crate::process::background::Background;
 use crate::session::{self, Entry, Session};
@@ -988,7 +988,7 @@ impl Agent {
         let is_too_long = matches!(refused, Failure::Overflow { .. });
         let may_be_images = match &refused {
             // Some servers answer 500 for an image that they cannot read. A busy one or a missing connection says nothing about it.
-            Failure::Fatal { status, .. } => matches!(status, Some(400 | 404 | 413 | 415 | 422 | 500)),
+            Failure::Fatal { status, .. } => matches!(status, Some(Status::Unnamed | Status::Code(400 | 404 | 413 | 415 | 422 | 500))),
             Failure::Overflow { .. } => compacted || !self.can_compact(),
             Failure::Aborted(_) => false,
         };
