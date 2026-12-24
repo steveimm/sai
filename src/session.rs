@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::prompt::as_typed;
 use crate::config::{create_private_dir, replace_file, sai_dir};
-use crate::llm::message::{Message, Usage, text_of};
+use crate::llm::message::{Message, SubagentResult, Usage, text_of};
+use crate::process::background::Update;
 use crate::text::{clip, new_id, single_line};
 
 const VERSION: u32 = 1;
@@ -110,6 +111,14 @@ impl Entry {
             Self::Message { message: Message::Shell { moved_to, .. } } => moved_to.as_deref() == Some(id),
             _ => false,
         }
+    }
+
+    fn updates(&self) -> &[Update] {
+        if let Self::Message { message: Message::Updates { updates } } = self { updates } else { &[] }
+    }
+
+    fn results(&self) -> &[SubagentResult] {
+        if let Self::Message { message: Message::Subagents { results } } = self { results } else { &[] }
     }
 
     /// Part of the conversation, and so of one branch. All other entries are facts that count on every branch.
@@ -263,8 +272,8 @@ impl Session {
         self.path.parent().unwrap_or(Path::new(".")).into()
     }
 
-    /// Stores an entry and returns its index.
-    pub fn push(&mut self, entry: Entry) -> Result<usize> {
+    /// Stores an entry.
+    pub fn push(&mut self, entry: Entry) -> Result<()> {
         self.entries.push(entry);
         let index = self.entries.len() - 1;
         self.is_meta_old |= match &self.entries[index] {
@@ -282,7 +291,7 @@ impl Session {
             self.write_meta()?;
             self.is_meta_old = false;
         }
-        Ok(index)
+        Ok(())
     }
 
     fn write_entries(&mut self) -> Result<()> {
@@ -294,7 +303,7 @@ impl Session {
             if let Err(error) = file.write_all(&line) {
                 // Entries refer to each other by line number, so half a line must not stay.
                 let _ = file.set_len(length);
-                return Err(error).context("Cannot write the session file");
+                return Err(error).with_context(|| format!("Cannot write {}", self.path.display()));
             }
             self.saved += 1;
         }
@@ -320,7 +329,8 @@ impl Session {
         }
         let title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| clip(&single_line(prompt), 300));
         let meta = Meta { id: self.id.clone(), cwd: self.cwd.clone(), title, name: self.name().map(String::from) };
-        Ok(replace_file(&self.folder().join(META), serde_json::to_vec(&meta)?)?)
+        let path = self.folder().join(META);
+        replace_file(&path, serde_json::to_vec(&meta)?).with_context(|| format!("Cannot write {}", path.display()))
     }
 
     /// The title of a subagent.
@@ -334,7 +344,7 @@ impl Session {
     /// Continues the session in another directory. Its files stay where they are.
     pub fn set_cwd(&mut self, cwd: &Path) -> Result<()> {
         self.cwd = cwd.into();
-        self.push(Entry::Cwd { cwd: cwd.into() }).map(drop)
+        self.push(Entry::Cwd { cwd: cwd.into() })
     }
 
     /// The entry that each one follows, and the one where the conversation is now. Entry 0 is the start.
@@ -379,31 +389,29 @@ impl Session {
         self.entries.iter().enumerate().filter(is_visible).collect()
     }
 
-    /// The entry after which the user continued and that of the change, until something is said there.
-    pub fn moved(&self) -> Option<(usize, usize)> {
+    /// The entry after which the user continued, until something is said there.
+    pub fn moved(&self) -> Option<usize> {
         let latest = self.entries.iter().enumerate().rfind(|(_, entry)| matches!(entry, Entry::Branch { .. }) || entry.is_said());
         match latest? {
-            (index, Entry::Branch { after }) if *after < index => Some((*after, index)),
+            (index, Entry::Branch { after }) if after < &index => Some(*after),
             _ => None,
         }
     }
 
-    /// The results among entries of other branches that belong to background tasks of the current one.
+    /// The results among entries of other branches that belong to background tasks of the current one, unless it has them already.
     pub fn missed_results(&self, others: &[Entry]) -> Vec<Message> {
         let visible = self.visible();
         let is_known = |id: &str| visible.iter().any(|(_, entry)| entry.names_task(id));
-        let missed = others.iter().filter_map(|entry| match entry {
-            Entry::Message { message: Message::Updates { updates } } => {
-                let updates: Vec<_> = updates.iter().filter(|update| is_known(&update.id)).cloned().collect();
-                (!updates.is_empty()).then_some(Message::Updates { updates })
-            }
-            Entry::Message { message: Message::Subagents { results } } => {
-                let results: Vec<_> = results.iter().filter(|result| is_known(&result.id)).cloned().collect();
-                (!results.is_empty()).then_some(Message::Subagents { results })
-            }
-            _ => None,
-        });
-        missed.collect()
+        let current = || visible.iter().map(|(_, entry)| *entry);
+
+        let mut updates = missing(current().flat_map(Entry::updates), others.iter().flat_map(Entry::updates));
+        updates.retain(|update| is_known(&update.id));
+        let mut results = missing(current().flat_map(Entry::results), others.iter().flat_map(Entry::results));
+        results.retain(|result| is_known(&result.id));
+
+        let updates = (!updates.is_empty()).then_some(Message::Updates { updates });
+        let results = (!results.is_empty()).then_some(Message::Subagents { results });
+        updates.into_iter().chain(results).collect()
     }
 
     /// The messages the model should see, with the entry each one came from.
@@ -470,6 +478,13 @@ impl Session {
         };
         self.entries.iter().filter_map(prompt).filter(|text| !text.trim().is_empty()).collect()
     }
+}
+
+/// The items that are not among the known ones. Several branches can have the same one, and only the last is taken.
+fn missing<'a, T: PartialEq + Clone + 'a>(known: impl Iterator<Item = &'a T>, items: impl Iterator<Item = &'a T>) -> Vec<T> {
+    let (known, items): (Vec<_>, Vec<_>) = (known.collect(), items.collect());
+    let is_missing = |(index, item): &(usize, &&T)| !known.contains(item) && !items[index + 1..].contains(item);
+    items.iter().enumerate().filter(is_missing).map(|(_, item)| (*item).clone()).collect()
 }
 
 fn info(folder: &Path) -> Option<Info> {
@@ -560,7 +575,7 @@ impl Session {
 mod tests {
     use super::*;
     use crate::agent::subagent::Status;
-    use crate::llm::message::{Assistant, Part, SubagentResult, shell_result};
+    use crate::llm::message::{Assistant, Part, shell_result};
 
     fn prompt(text: &str) -> Entry {
         Entry::Message { message: Message::User { content: vec![Part::text(text)] } }
@@ -662,7 +677,7 @@ mod tests {
         let mut session = Session::of([prompt("a"), answer("b")]);
         assert_eq!(session.moved(), None);
         session.entries.extend([Entry::Branch { after: 0 }, Entry::Closed]);
-        assert_eq!(session.moved(), Some((0, 3)));
+        assert_eq!(session.moved(), Some(0));
         session.entries.push(Entry::Message { message: Message::Note { text: "n".into() } });
         assert_eq!(session.moved(), None);
     }
@@ -680,9 +695,15 @@ mod tests {
         let mut session = Session::of([prompt("a"), started("Started subagent \"Look\" with ID ab-1. Its answer will arrive.")]);
         let results = vec![result("ab-1"), result("ab-12")];
         let later = [started("Started ab-12."), Entry::Message { message: Message::Subagents { results } }];
-        let missed = session.missed_results(&later);
-        assert!(matches!(&missed[..], [Message::Subagents { results }] if results[..] == [result("ab-1")]), "{missed:?}");
+        // Another branch got them too.
+        let twice = [later.clone(), later.clone()].concat();
+        for others in [&later[..], &twice] {
+            let missed = session.missed_results(others);
+            assert!(matches!(&missed[..], [Message::Subagents { results }] if results[..] == [result("ab-1")]), "{missed:?}");
+        }
         session.entries.push(Entry::Branch { after: 1 });
+        assert!(session.missed_results(&later).is_empty());
+        session.entries.extend([Entry::Branch { after: 2 }, later[1].clone()]);
         assert!(session.missed_results(&later).is_empty());
 
         let (id, command, moved_to) = ("b".into(), "make".into(), Some("process-1".into()));

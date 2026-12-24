@@ -80,9 +80,10 @@ fn each_branch_repeats_its_own_requests_and_hears_once_what_has_changed() {
     assert_eq!(messages(other)[..3], messages(second)[..3]);
     assert!(last(other).starts_with("The user continued from an earlier point.") && last(other).ends_with("\n\nother"), "{}", last(other));
     assert!(messages(more).starts_with(messages(other)));
-    // The other branch did no work, so nothing is new here.
+    // The other branch did no work, so no file has changed. A command has run here, so tasks may have ended.
     assert!(messages(third).starts_with(messages(worked)));
-    assert_eq!((last(more), last(third)), ("more", "third"));
+    assert_eq!(last(more), "more");
+    assert!(last(third).starts_with("No background task runs any longer.") && last(third).ends_with("\n\nthird"), "{}", last(third));
 }
 
 #[test]
@@ -111,6 +112,45 @@ fn only_after_a_crash_the_model_hears_that_tasks_were_lost() {
     assert_eq!(sandbox.answer(&["-p", "Go"]), "Reported.");
     sandbox.answer(&["-c", "-p", "Hello?"]);
     assert!(!is_told(sandbox.requests().last().unwrap()));
+}
+
+#[test]
+fn after_going_back_a_crash_and_a_missing_folder_hide_nothing_that_has_changed() {
+    let sandbox = Sandbox::new("back", |_, request| match last(request) {
+        "second" => calls(&[("bash", json!({ "command": "echo ran" }))]),
+        _ => text("Yes."),
+    });
+    sandbox.answer(&["-p", "first"]);
+    let place = std::fs::read_to_string(sandbox.session_file()).unwrap().lines().count() - 1;
+    sandbox.answer(&["-c", "-p", "second"]);
+
+    // As if the user had gone to another folder, which is gone now, and the computer went down after /tree.
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    let session = session.replace("{\"type\":\"closed\"}\n", "{\"type\":\"cwd\",\"cwd\":\"/no/folder\"}\n");
+    std::fs::write(sandbox.session_file(), session).unwrap();
+    sandbox.go_to(place);
+    sandbox.answer(&["-c", "-p", "other"]);
+
+    let expected =
+        "The user continued from an earlier point. Files that were changed after it stay as they are, so read them again.\n\nother";
+    assert_eq!(last(sandbox.requests().last().unwrap()), expected);
+}
+
+#[test]
+fn a_session_that_cannot_be_saved_is_reported_once_with_its_folder() {
+    let sandbox = Sandbox::new("unsaved", |_, request| match last(request) {
+        "Go" => calls(&[
+            ("bash", json!({ "command": "echo ran" })),
+            ("subagent", json!({ "action": "start", "title": "Look", "task": "Look" })),
+        ]),
+        _ => text("Done."),
+    });
+    sandbox.write("home/sessions", "");
+    let output = sandbox.sai(&["-p", "Go"]);
+    assert_eq!(output.stdout, b"Done.\n");
+    let error = String::from_utf8(output.stderr).unwrap();
+    let expected = format!("sai: The session is not being saved: Cannot create {}/", sandbox.path("home/sessions").display());
+    assert!(error.starts_with(&expected) && error.lines().count() == 1, "{error}");
 }
 
 /// Refuses requests that do not fit the window, as a real server does.
