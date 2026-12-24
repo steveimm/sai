@@ -135,8 +135,14 @@ fn last_output(view: &JobView) -> (String, bool) {
             Some(path) if view.log_cut => format!("Start of the output: {}", path.display()),
             Some(path) => format!("Full output: {}", path.display()),
         };
-        let shown = if is_line_cut { "50 KB".into() } else { format!("{kept} of {} lines", view.lines) };
-        text.push_str(&format!("\n\n[Only the last {shown} are shown. {log}]"));
+        let shown = match kept {
+            _ if is_line_cut => "last 50 KB are".into(),
+            // A progress bar that was drawn again and again is one line, and only its last state is kept.
+            0 => "end of the output is".into(),
+            kept if kept >= view.lines => "end of the output is".into(),
+            kept => format!("last {kept} of {} lines are", view.lines),
+        };
+        text.push_str(&format!("\n\n[Only the {shown} shown. {log}]"));
     }
     (text, truncated)
 }

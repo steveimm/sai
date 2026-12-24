@@ -8,7 +8,7 @@ mod tool_search;
 pub mod web;
 mod write;
 
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
 use std::os::fd::IntoRawFd;
 use std::path::{Path, PathBuf};
@@ -362,7 +362,7 @@ pub fn time_limit(seconds: Option<u64>) -> Option<Duration> {
 }
 
 /// Refuses what is not a regular file, with the name that the model gave.
-pub fn regular_file(path: &Path, name: &str) -> Result<()> {
+pub fn regular_file(path: &Path, name: &str) -> Result<Metadata> {
     text::regular_file(path).with_context(|| format!("Cannot read {name}"))
 }
 

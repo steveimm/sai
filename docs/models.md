@@ -97,6 +97,7 @@ The cost that sai shows is what Claude Code reports, which is the price of the A
 Claude Code keeps these conversations too, in `~/.claude/projects`.
 
 Models can be described here as well, but only `id`, `name`, `context_window`, `images` and the levels of `effort` count.
+Claude Code has no level `minimal`.
 
 ## Effort
 

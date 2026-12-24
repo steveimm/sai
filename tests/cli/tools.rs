@@ -53,6 +53,21 @@ fn a_file_keeps_its_content_when_a_change_cannot_be_written() {
 }
 
 #[test]
+fn results_do_not_claim_what_did_not_happen() {
+    let redraw = "for i in $(seq 20000); do printf 'progress %s\\r' $i; done; echo; echo done";
+    let sandbox = Sandbox::new("claims", move |number, _| match number {
+        0 => calls(&[("write", json!({ "path": "new/", "content": "x" })), ("bash", json!({ "command": redraw }))]),
+        _ => text("Done."),
+    });
+    sandbox.answer(&["-p", "Go"]);
+
+    let requests = sandbox.requests();
+    let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
+    assert!(results[0].starts_with("new/ is a folder.") && !sandbox.path("work/new").exists(), "{}", results[0]);
+    assert!(results[1].starts_with("progress 20000\ndone\n\n[Only the end of the output is shown. Full output: "), "{}", results[1]);
+}
+
+#[test]
 fn searches_skip_ignored_files_and_pipes() {
     let sandbox = Sandbox::new("search", |number, _| match number {
         0 => calls(&[

@@ -8,6 +8,8 @@ use super::process::NOT_SIGNED_IN;
 use crate::llm::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
 use crate::llm::{Attempt, Delta, Failure, classify};
 
+/// How its errors about the login end. sai has no such command.
+const LOGIN: &str = " · Please run /login";
 const DROPPED: &str = "Claude did not accept its earlier reasoning in this conversation, so the model does not see it.";
 
 /// The answer as far as it has arrived.
@@ -33,8 +35,10 @@ pub struct Reply {
     kept: (usize, usize, usize),
     usage: Usage,
     stop: String,
-    /// Whether the message goes on in the middle of the one before.
+    /// Whether the next text goes on in the middle of the last one.
     goes_on: bool,
+    /// Whether the last part that has begun is a text.
+    ends_in_text: bool,
     /// Whether Claude Code has asked again itself.
     has_retried: bool,
 }
@@ -52,7 +56,7 @@ impl Reply {
                     self.retry(1, Duration::ZERO, "the connection broke", on);
                 }
                 self.calls.clear();
-                self.goes_on = self.stop == "max_tokens";
+                self.goes_on = self.stop == "max_tokens" && (self.goes_on || self.ends_in_text);
                 self.stop.clear();
                 self.usage = Usage::default();
                 self.count(&event["message"]["usage"]);
@@ -173,6 +177,7 @@ impl Reply {
     /// A message can have several texts and thoughts, which are paragraphs of their own.
     fn start_block(&mut self, event: &Value, on: &mut impl FnMut(Delta)) {
         let block = &event["content_block"];
+        self.ends_in_text = block["type"] == "text";
         match block["type"].as_str() {
             Some("text") if std::mem::take(&mut self.goes_on) => {}
             Some("text") if !self.message.text.is_empty() => {
@@ -255,8 +260,10 @@ impl Reply {
         let errors: Vec<&str> = result["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let text = [result["result"].as_str().unwrap_or_default(), &errors.join("\n"), "Claude Code gave no answer."];
         let text = text.into_iter().find(|text| !text.is_empty()).unwrap_or_default();
-        if status == Some(401) || text.starts_with("Not logged in") {
-            let message = format!("{NOT_SIGNED_IN}\n{text}");
+        let reason = text.trim_end_matches(LOGIN);
+        let is_known = reason.starts_with("Not logged in");
+        if status == Some(401) || is_known || reason != text {
+            let message = if is_known { NOT_SIGNED_IN.into() } else { format!("{NOT_SIGNED_IN}\n{reason}") };
             return Err(Attempt::Final(Failure::Fatal { status, message }));
         }
         Err(match classify(status, text, None) {
@@ -387,6 +394,20 @@ mod tests {
         assert!(reply.end(&json!({ "is_error": true, "result": "Too long" })).is_ok());
         assert_eq!(reply.message.stop, Stop::Length);
     }
+
+    #[test]
+    fn a_text_after_a_cut_thought_goes_on_only_when_a_text_was_cut_before() {
+        let cut = |parts: &[Vec<Value>]| [vec![begin()], parts.concat(), kept("a"), end("max_tokens").to_vec()].concat();
+        let thought = || block(json!({ "type": "thinking" }), &[json!({ "type": "thinking_delta", "thinking": "hm" })]);
+
+        let mut reply = reply();
+        read(&mut reply, &[cut(&[text("One."), thought()]), cut(&[thought()]), cut(&[text("Two.")])].concat());
+        assert_eq!(reply.message.text, "One.\n\nTwo.");
+        let mut reply = self::reply();
+        read(&mut reply, &[cut(&[text("1, 2,")]), cut(&[thought()]), cut(&[text(" 3")])].concat());
+        assert_eq!(reply.message.text, "1, 2, 3");
+    }
+
     #[test]
     fn complete_calls_are_made_whatever_ends_the_answer() {
         let tools = [json!({ "name": "demo__echo" })];
@@ -420,6 +441,10 @@ mod tests {
         assert!(is_final(&mut tried, broken).is_some());
         let limit = json!({ "is_error": true, "api_error_status": 429, "result": "You've hit your session limit" });
         assert!(is_final(&mut reply(), limit).unwrap().contains("session limit"));
+        let login = |status: Value, text: &str| json!({ "is_error": true, "api_error_status": status, "result": text });
+        assert_eq!(is_final(&mut reply(), login(json!(401), "Not logged in · Please run /login")).unwrap(), NOT_SIGNED_IN);
+        let expired = is_final(&mut reply(), login(Value::Null, "Login expired · Please run /login")).unwrap();
+        assert_eq!(expired, format!("{NOT_SIGNED_IN}\nLogin expired"));
         let turns = json!({ "is_error": true, "api_error_status": 400, "errors": ["Too many turns"] });
         assert!(is_final(&mut reply(), turns).unwrap().contains("Too many turns"));
 

@@ -1,8 +1,11 @@
 use std::borrow::Cow;
+use std::collections::VecDeque;
 
 use pulldown_cmark::{CodeBlockKind, Event, Tag};
 
-use super::{Code, Document, append, render};
+use super::{Code, Document, append, code_rows, highlighter};
+use crate::text::plain;
+use crate::tui::highlight::Highlighter;
 use crate::tui::row::{Row, width};
 
 /// Longest label of an unfinished link. After that a `[` is taken as text.
@@ -25,12 +28,14 @@ pub struct Stream {
     /// Where the source of the rows after `stable` starts.
     start: usize,
     /// The top-level code block that `start` is in. Indented ones are rendered as any other block.
-    code: Option<OpenCode>,
+    open_code: Option<OpenCode>,
+    /// The code blocks in the source after `start`, which is rendered again and again.
+    code: VecDeque<Code>,
 }
 
 struct OpenCode {
     fence: Fence,
-    code: Code,
+    highlighter: Highlighter,
     is_empty: bool,
 }
 
@@ -53,7 +58,7 @@ impl Stream {
             self.changed = false;
             self.rows.truncate(self.stable);
             loop {
-                let more = if self.code.is_some() { self.finish_code() } else { self.finish_blocks() };
+                let more = if self.open_code.is_some() { self.finish_code() } else { self.finish_blocks() };
                 if !more {
                     break;
                 }
@@ -67,7 +72,17 @@ impl Stream {
         self.changed = true;
         self.stable = 0;
         self.start = 0;
-        self.code = None;
+        self.open_code = None;
+    }
+
+    /// Renders everything after `start`, which can end in the middle of a block.
+    fn render_end(&mut self) -> Vec<Row> {
+        let source = live_end(&self.source[self.start..]);
+        let mut document = Document::new(&source);
+        document.known_code = std::mem::take(&mut self.code);
+        let rows = document.render(self.width);
+        self.code = document.code;
+        rows
     }
 
     /// Keeps the finished blocks and renders the last one. Returns whether the rest is a code block to continue with.
@@ -76,7 +91,7 @@ impl Stream {
         if document.has_definitions {
             self.restart();
             self.changed = false;
-            self.rows = render(&live_end(&self.source), self.width);
+            self.rows = self.render_end();
             return false;
         }
 
@@ -85,9 +100,11 @@ impl Stream {
         // The kind of a block, and so the end of the one before it, is only certain once the lines that decide it are complete.
         let is_certain = |start: usize, lines: usize| tail[start..].matches('\n').nth(lines - 1).is_some();
         let certain = starts.iter().take_while(|&&(start, lines)| is_certain(start, lines)).count();
+        document.known_code = std::mem::take(&mut self.code);
         for _ in 1..certain {
             append(&mut self.rows, document.block(self.width), true);
         }
+        self.code = std::mem::take(&mut document.known_code);
         self.stable = self.rows.len();
 
         let last = certain.checked_sub(1).map_or(0, |index| starts[index].0);
@@ -97,26 +114,27 @@ impl Stream {
             _ => None,
         };
         if let Some(info) = info {
-            self.code = Some(OpenCode { fence: Fence::new(&tail[last..]), code: Code::new(&info, self.width), is_empty: true });
+            self.open_code = Some(OpenCode { fence: Fence::new(&tail[last..]), highlighter: highlighter(&info), is_empty: true });
             self.start += line_start + tail[line_start..].find('\n').map_or(0, |end| end + 1);
             return true;
         }
 
         self.start += line_start;
-        append(&mut self.rows, render(&live_end(&self.source[self.start..]), self.width), true);
+        let end = self.render_end();
+        append(&mut self.rows, end, true);
         false
     }
 
     /// Adds the new lines of the open code block. Returns whether the block was closed.
     fn finish_code(&mut self) -> bool {
-        let Some(mut open) = self.code.take() else {
+        let Some(mut open) = self.open_code.take() else {
             return false;
         };
         while let Some(length) = self.source[self.start..].find('\n') {
             let line = self.source[self.start..self.start + length].trim_end_matches('\r');
             let closed = open.fence.is_closed_by(line);
             if !closed {
-                append(&mut self.rows, open.code.line(line), open.is_empty);
+                append(&mut self.rows, code_rows(&open.highlighter.line(&plain(line)), self.width), open.is_empty);
                 open.is_empty = false;
             }
             self.stable = self.rows.len();
@@ -128,9 +146,9 @@ impl Stream {
 
         let partial = &self.source[self.start..];
         if !partial.trim().chars().all(|c| c == open.fence.marker) {
-            append(&mut self.rows, open.code.clone().line(partial), open.is_empty);
+            append(&mut self.rows, code_rows(&open.highlighter.clone().line(&plain(partial)), self.width), open.is_empty);
         }
-        self.code = Some(open);
+        self.open_code = Some(open);
         false
     }
 }
