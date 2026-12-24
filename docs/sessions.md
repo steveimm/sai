@@ -28,7 +28,7 @@ On the command line, put a name with spaces in quotes, such as `sai --resume "lo
 Choose a message to continue from there:
 
 - Your own message returns to the input, to change it and send it again.
-- After an answer, the conversation continues with your next message.
+- After an answer or a command that you ran with `!`, the conversation continues with your next message.
 
 What came later stays in the session as another branch.
 To return to it, choose its last message.

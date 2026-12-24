@@ -28,7 +28,7 @@ An approved command can do anything that you can do.
 ## Answer a question
 
 Choose with **↑** or **↓** and press **enter**.
-**esc** rejects.
+**esc** or **ctrl+c** rejects.
 Rejecting a call stops the run, so you can say what to do instead.
 Text that you type while a question is open goes to the input box.
 After that, choose again before **enter** answers.
