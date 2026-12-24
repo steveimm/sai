@@ -35,7 +35,7 @@ impl Agent {
         let most = if was_refused { window.min(used.max(estimate(context))) } else { window };
         let mut cuts = vec![cut_point(context, self.shared.config().compaction.keep(most), most / 2)];
         if was_refused {
-            // It has to get shorter, so only the last step stays.
+            // When nothing older is left, only the last step stays.
             cuts.push(cut_point(context, 0, most / 2));
         }
         let images = new_images(context);
@@ -43,6 +43,7 @@ impl Agent {
             cuts.iter_mut().for_each(|cut| *cut = images.min(*cut));
         }
         if was_refused {
+            // The session must not get stuck, so in the end everything goes.
             cuts.push(context.len());
         }
         let has_messages = |cut: &usize| context[..*cut].iter().any(|(_, message)| !matches!(message.as_ref(), Message::Summary { .. }));
