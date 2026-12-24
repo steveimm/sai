@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent::Agent;
 use crate::agent::prompt::as_typed;
-use crate::tui::app::{App, Focus, View, drive, take_rows, to_content, to_prompt, waiting_lines};
+use crate::tui::app::{App, Focus, View, drive, take_back, take_rows, to_content, waiting_lines};
 use crate::tui::commands::{is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::draft::Prompt;
@@ -172,11 +172,6 @@ impl App {
         (!self.is_covered() && self.typing().is_empty()).then_some(("ctrl+d", "close"))
     }
 
-    /// Whether keys go to a dialog or a question.
-    fn is_covered(&self) -> bool {
-        self.dialog.is_some() || !self.questions.is_empty()
-    }
-
     /// Moves the line to the pointer. Returns false when the drag began somewhere else.
     pub fn drag_panel(&mut self, x: u16) -> bool {
         let Some(offset) = self.panel.resizing else { return false };
@@ -215,7 +210,7 @@ impl App {
     // Side chat.
 
     /// Opens the side chat and asks, or lets the user type when there is no question.
-    pub fn ask_aside(&mut self, question: Prompt) -> Result<()> {
+    pub fn ask_aside(&mut self, mut question: Prompt) -> Result<()> {
         if !self.has_provider() {
             bail!("Add a provider first, with /provider.");
         }
@@ -233,7 +228,8 @@ impl App {
 
         if let Some(side) = self.panel.side.as_ref().filter(|_| !question.text.trim().is_empty()) {
             // Recalled as it is, a question such as `/new does what?` would run.
-            self.remember(&as_typed(&question.text));
+            question.text = as_typed(&question.text);
+            self.remember(&question);
             side.agent.submit(to_content(question));
             self.panel_transcript().into_iter().for_each(Transcript::follow);
         }
@@ -249,7 +245,7 @@ impl App {
     pub fn end_side(&mut self) {
         self.panel.is_side_open = false;
         if let Some(side) = self.panel.side.take() {
-            self.remember(&side.composer.input().text);
+            self.remember(&side.composer.input());
             side.agent.close();
             self.closing.push(side.driver);
         }
@@ -287,9 +283,9 @@ impl App {
 
     /// Clears, interrupts or closes, whichever comes first.
     pub fn cancel_side(&mut self) {
-        let draft = self.typing().take().text;
+        let draft = self.typing().take();
         self.remember(&draft);
-        if draft.is_empty() && !self.interrupt_side() {
+        if draft.text.is_empty() && !self.interrupt_side() {
             self.close_side();
         }
     }
@@ -298,6 +294,7 @@ impl App {
         let Some(side) = &self.panel.side else { return false };
         if side.agent.is_running() {
             side.agent.interrupt();
+            self.take_questions();
             return true;
         }
         self.is_side_connecting() && self.take_questions()
@@ -310,13 +307,7 @@ impl App {
 
     /// Moves the questions that were not sent to the input of the side chat. Returns whether there were any.
     fn take_questions(&mut self) -> bool {
-        let Some(side) = &mut self.panel.side else { return false };
-        let content = side.agent.take_queue();
-        if content.is_empty() {
-            return false;
-        }
-        side.composer.prepend(to_prompt(content));
-        true
+        self.panel.side.as_mut().is_some_and(|side| take_back(&side.agent, &mut side.composer))
     }
 
     /// Nothing starts by itself after an interruption or an error.
@@ -344,7 +335,7 @@ impl App {
         }
 
         let keys = match self.focus {
-            _ if is_covered => Line::default(),
+            _ if is_covered || side.composer.completing() => Line::default(),
             Focus::Side => {
                 let escape = if is_busy { "interrupt" } else { "back" };
                 hints([("enter", "ask"), ("esc", escape), close_key.unwrap_or(("ctrl+c", "clear"))])

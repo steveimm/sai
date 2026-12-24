@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures_util::StreamExt;
 use regex::Regex;
-use reqwest::header::CONTENT_TYPE;
+use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use reqwest::{Method, RequestBuilder, Response};
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
@@ -18,15 +18,16 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{Kind, Model, ModelConfig, Provider};
 use crate::http::{EventLines, client, describe, error_text, event_bytes, header};
 use crate::llm::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
-use crate::text::{clip, expand_env, new_id};
+use crate::text::{clip, expand_env, format_interval, new_id};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a finished response waits for its usage and the end of the stream.
 const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RETRIES: u32 = 5;
-const MAX_DELAY: Duration = Duration::from_secs(30);
 const ERROR_BYTES: usize = 2000;
+const STALLED: &str = "The server stopped sending data.";
+const BROKEN_OFF: &str = "The connection closed before the response was complete.";
 /// Room between the estimated prompt and the window, since the estimate is rough.
 const MIN_MARGIN: u64 = 4096;
 /// The estimate can be too high, so a full window still leaves room for a short response.
@@ -115,12 +116,10 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
     let post = match request.model.server.kind {
         Kind::ClaudeCode => None,
         // Only the bytes stay in memory while the answer arrives.
-        Kind::OpenaiChatCompletions => Some(
-            open(&request.model.server, Method::POST, "/chat/completions")
-                .map_err(|error| Failure::Fatal { status: None, message: error.to_string() })?
-                .header(CONTENT_TYPE, "application/json")
-                .body(request.body().to_string()),
-        ),
+        Kind::OpenaiChatCompletions => Some(request.post().map_err(|error| {
+            let message = format!("Cannot send a request to {}. {error}", request.model.provider);
+            Failure::Fatal { status: None, message }
+        })?),
     };
     let mut attempt = 0;
     loop {
@@ -152,10 +151,8 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
             return Err(Failure::Fatal { status: None, message: error });
         }
 
-        if after.is_some_and(|after| after > MAX_SERVER_DELAY) {
-            return Err(Failure::Fatal { status: None, message: error });
-        }
-        let delay = after.unwrap_or(Duration::from_millis(500 * (1 << (attempt - 1))).min(MAX_DELAY));
+        let own_delay = Duration::from_millis(500 * (1 << (attempt - 1)));
+        let delay = after.unwrap_or_default().max(own_delay);
         on(Delta::Retry { attempt, delay, error: &error });
         tokio::select! {
             _ = tokio::time::sleep(delay) => {}
@@ -167,6 +164,11 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
 impl Request<'_> {
     fn empty_message(&self) -> Assistant {
         Assistant { model: self.model.name(), stop: Stop::Aborted, ..Assistant::default() }
+    }
+
+    fn post(&mut self) -> Result<reqwest::Request> {
+        let builder = open(&self.model.server, Method::POST, "/chat/completions")?.header(CONTENT_TYPE, "application/json");
+        builder.body(self.body().to_string()).build().map_err(|error| anyhow!(describe(&error)))
     }
 
     /// Takes the messages out of the request, because a copy of a long conversation needs much memory.
@@ -200,7 +202,7 @@ impl Request<'_> {
             }
         }
         if let (false, Some(effort)) = (placed, effort) {
-            body.insert("reasoning_effort".into(), effort);
+            body.entry("reasoning_effort").or_insert(effort);
         }
         Value::Object(body)
     }
@@ -232,6 +234,7 @@ struct PartialCall {
     id: String,
     name: String,
     arguments: String,
+    extra_content: Option<Value>,
 }
 
 /// Collects tool call deltas, matched by index and then by id.
@@ -273,6 +276,9 @@ impl Calls {
             call.name = name.into();
         }
         call.arguments.push_str(&arguments);
+        if !delta["extra_content"].is_null() {
+            call.extra_content = Some(delta["extra_content"].clone());
+        }
         at
     }
 
@@ -281,6 +287,7 @@ impl Calls {
             id: if call.id.is_empty() { format!("call_{}", new_id()) } else { call.id },
             name: call.name,
             arguments: call.arguments,
+            extra_content: call.extra_content,
             refusal: None,
         };
         self.0.into_iter().map(call).collect()
@@ -348,7 +355,7 @@ impl Incoming {
             Some("error" | "error_finish" | "network_error" | "abort") => {
                 return Err(Attempt::again("The server ended the response with an error."));
             }
-            None if !done => return Err(Attempt::again("The connection closed before the response was complete.")),
+            None if !done => return Err(Attempt::again(BROKEN_OFF)),
             _ if has_calls => Stop::Tools,
             _ => Stop::End,
         };
@@ -400,14 +407,14 @@ fn parse_usage(usage: &Value) -> Usage {
 
 async fn stream(
     request: &Request<'_>,
-    post: &RequestBuilder,
+    post: &reqwest::Request,
     cancel: &CancellationToken,
     on: &mut impl FnMut(Delta),
 ) -> Result<Assistant, Attempt> {
     let mut incoming = Incoming { message: request.empty_message(), calls: Calls::default(), finish: None };
     let aborted = |incoming: Incoming| Attempt::Final(Failure::Aborted(Box::new(incoming.message)));
 
-    let sent = post.try_clone().expect("the body is in memory").send();
+    let sent = client().execute(post.try_clone().expect("the body is in memory"));
     let response = tokio::select! {
         sent = tokio::time::timeout(IDLE_TIMEOUT, sent) => match sent {
             Ok(Ok(response)) => response,
@@ -420,12 +427,19 @@ async fn stream(
     let after = retry_after(&response);
     let kind = header(&response, "content-type").unwrap_or_default().to_string();
     if status != 200 || kind.starts_with("text/html") || kind.starts_with("application/json") {
-        let text = tokio::select! {
-            text = response.text() => text.unwrap_or_default(),
-            _ = cancel.cancelled() => return Err(aborted(incoming)),
+        let text = match cancel.run_until_cancelled(read(response)).await {
+            Some(Ok(text)) => text,
+            // The status of an error says enough without its text.
+            Some(Err(_)) if status != 200 => String::new(),
+            Some(Err(error)) => return Err(Attempt::again(error)),
+            None => return Err(aborted(incoming)),
         };
-        let Some(reply) = serde_json::from_str::<Value>(&text).ok().filter(|_| status == 200) else {
-            return Err(classify(Some(status), &text, after));
+        let reply = match serde_json::from_str::<Value>(&text) {
+            // Some servers report an error with status 200.
+            Ok(reply) if status == 200 && (reply["choices"].is_array() || !reply["error"].is_null()) => reply,
+            // Without an announced length, only the text shows that the connection broke.
+            Err(error) if status == 200 && error.is_eof() => return Err(Attempt::again(BROKEN_OFF)),
+            _ => return Err(classify(Some(status), &text, after)),
         };
         incoming.chunk(&reply, on)?;
         return incoming.finish(true);
@@ -446,7 +460,7 @@ async fn stream(
             Ok(Some(Err(_))) | Err(_) if incoming.finish.is_some() => break,
             Ok(None) => break,
             Ok(Some(Err(error))) => return Err(Attempt::again(describe(&error))),
-            Err(_) => return Err(Attempt::again("The server stopped sending data.")),
+            Err(_) => return Err(Attempt::again(STALLED)),
         };
         for data in lines.push(data.as_ref()).iter().filter(|data| !data.is_empty()) {
             if data == "[DONE]" {
@@ -464,14 +478,31 @@ async fn stream(
     incoming.finish(done)
 }
 
-/// A request to a provider, with its key and headers.
+/// Reads a body that is no stream. Some servers send spaces while the model works, so only a silence has a time limit.
+async fn read(mut response: reqwest::Response) -> Result<String, String> {
+    let mut body = Vec::new();
+    loop {
+        match tokio::time::timeout(IDLE_TIMEOUT, response.chunk()).await {
+            Ok(Ok(Some(data))) => body.extend_from_slice(&data),
+            Ok(Ok(None)) => return Ok(String::from_utf8_lossy(&body).into()),
+            Ok(Err(error)) => return Err(describe(&error)),
+            Err(_) => return Err(STALLED.into()),
+        }
+    }
+}
+
+/// A request to a provider, with its key and headers. Names the one that cannot be sent, because reqwest does not.
 fn open(provider: &Provider, method: Method, path: &str) -> Result<RequestBuilder> {
+    const PROBLEM: &str = "has a line break or another character that cannot be sent.";
     let mut builder = client().request(method, format!("{}{path}", provider.base_url.trim_end_matches('/')));
     if let Some(key) = provider.key()? {
+        ensure!(key.parse::<HeaderValue>().is_ok(), "The API key {PROBLEM}");
         builder = builder.bearer_auth(key);
     }
     for (name, value) in &provider.headers {
-        builder = builder.header(name, expand_env(value)?);
+        let value = expand_env(value)?;
+        ensure!(name.parse::<HeaderName>().is_ok() && value.parse::<HeaderValue>().is_ok(), "The header `{name}` {PROBLEM}");
+        builder = builder.header(name, value);
     }
     Ok(builder)
 }
@@ -490,12 +521,14 @@ fn retry_after(response: &Response) -> Option<Duration> {
 
 static OVERFLOW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)\bcontext[_\s-]?(?:length|window)[_\s-]?exceed|\bmaximum context length\b|\bprompt\s+(?:is\s+)?too long\b",
+        r"(?i)\bcontext[_\s-]?(?:length|window|size)[_\s-]?(?:has been )?exceed|\bmaximum context length\b|\bprompt\s+(?:is\s+)?too long\b",
         r"|\binput\s+(?:token\s+)?(?:count\s+|length\s+)?(?:is\s+)?too long\b|\brange of input length should be\b",
         r"|\binputs`?\s+tokens\s*\+\s*`?max_new_tokens`?\s+must be\s*<=|\binputs`?\s+must have less than\s+\d[\d,]*\s+tokens\b",
         r"|\btoo many tokens\b|\btokens?\s*>\s*[\d,]+\s*(?:maximum|max|limit)\b",
         r"|\b(?:input|prompt|messages?|context)\b[^\n]{0,120}\btokens?\b[^\n]{0,120}\bexceed(?:s|ed|ing)?\b",
         r"|\bexceeds? the (?:available )?context (?:size|window)\b|\blonger than (?:the )?(?:model['’]s )?context length\b",
+        r"|\blonger than the maximum model length\b|\bcontext length (?:is|of) only \d|\breached context length of \d",
+        r"|\bcannot truncate prompt with n_keep\b",
         r"|\breduce the length of the messages\b|\bgreater than the context length\b|\bexceeded model token limit\b",
         r"|\bprompt exceeds max length\b|\btoken limit exceeded\b|\bmaximum prompt length is \d|\brequest_too_large\b",
         r"|\bexceeds (?:the )?maximum allowed input length\b|\bprompt has [\d,]+ tokens?, but the configured context size\b",
@@ -506,10 +539,13 @@ static OVERFLOW: LazyLock<Regex> = LazyLock::new(|| {
 static NOT_OVERFLOW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)rate.?limit|too many requests|throttl|tokens per (?:minute|day)|deadline exceeded").unwrap());
 static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:maximum context length (?:is|of)|context (?:size|window|length) (?:is|of|\())\s*(\d[\d,]*)").unwrap()
+    Regex::new(
+        r#"(?i)(?:maximum model length of|context (?:size|window|length) (?:(?:is|of)(?: only)?|\()|\bn_ctx"?\s*[:=(])\s*(\d[\d,]*)"#,
+    )
+    .unwrap()
 });
 static PERMANENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)insufficient_quota|quota exceeded|out of budget|available balance|usage ?limit|invalid_api_key|billing|content[_ ]policy|"code"\s*:\s*"?1308\b"#).unwrap()
+    Regex::new(r#"(?i)insufficient_quota|quota exceeded|out of budget|available balance|usage ?limit|invalid_api_key|(?:^|[^/])billing|content[_ ]policy|"code"\s*:\s*"?1308\b"#).unwrap()
 });
 
 fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt {
@@ -519,10 +555,12 @@ fn classify(status: Option<u16>, body: &str, after: Option<Duration>) -> Attempt
         return Attempt::Final(Failure::Overflow { message, limit });
     }
     let temporary = status.is_none_or(|status| matches!(status, 408 | 409 | 425 | 429) || status >= 500);
-    if temporary && !PERMANENT.is_match(body) {
+    let long_wait = after.filter(|after| *after > MAX_SERVER_DELAY);
+    if temporary && long_wait.is_none() && !PERMANENT.is_match(body) {
         return Attempt::Again { error: message, after };
     }
-    Attempt::Final(Failure::Fatal { status, message })
+    let wait = long_wait.map(|after| format!("\nThe server asks to wait {}.", format_interval(after)));
+    Attempt::Final(Failure::Fatal { status, message: message + &wait.unwrap_or_default() })
 }
 
 /// Asks the server which models it has. Used for providers without configured models.
@@ -563,4 +601,51 @@ pub async fn read_models(name: &str, provider: &Provider, response: Response) ->
     // Some servers list a model twice.
     let mut listed = HashSet::new();
     Ok(models.iter().filter_map(config).filter(|model| listed.insert(model.config.id.clone())).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_window_is_recognized_with_its_real_size() {
+        let limit = |status, body: &str| match classify(status, body, None) {
+            Attempt::Final(Failure::Overflow { limit, .. }) => limit,
+            _ => panic!("{body}"),
+        };
+        for body in [
+            // llama.cpp, two versions of vLLM and its text for images, three versions of LM Studio and its text for a long answer.
+            "request (30000 tokens) exceeds the available context size (20000 tokens), try increasing it",
+            "This model's maximum context length is 20,000 tokens. However, you requested 30000 tokens.",
+            "You passed 30000 input tokens and requested 0 output tokens. However, the model's context length is only 20000 tokens",
+            "The decoder prompt (length 30000) is longer than the maximum model length of 20000. Make sure that `max_model_len` is larger.",
+            "Trying to keep the first 30000 tokens when context the overflows. However, the model is loaded with context length of only 20000 tokens",
+            "The number of tokens to keep from the initial prompt is greater than the context length (n_keep: 30000>= n_ctx: 20000).",
+            "Cannot truncate prompt with n_keep (30000) >= n_ctx (20000)",
+            "Reached context length of 20000 tokens with model (arch: qwen3vlmoe) that does not currently support mid-generation",
+        ] {
+            assert_eq!(limit(Some(400), body), Some(20000), "{body}");
+        }
+        assert_eq!(limit(Some(500), "Context size has been exceeded."), None);
+    }
+
+    #[test]
+    fn a_long_wait_is_named_instead_of_tried_again() {
+        let classify = |body: &str, seconds| classify(Some(429), body, Some(Duration::from_secs(seconds)));
+        assert!(matches!(classify("Rate limit reached.", 30), Attempt::Again { .. }));
+        for body in ["Rate limit reached.", "Daily quota exceeded."] {
+            let Attempt::Final(failure) = classify(body, 7200) else { panic!("{body}") };
+            assert_eq!(failure.message(), format!("HTTP 429: {body}\nThe server asks to wait 2h."));
+        }
+    }
+
+    #[test]
+    fn a_link_to_the_billing_page_does_not_mean_an_unpaid_account() {
+        let is_temporary = |body: &str| matches!(classify(Some(429), body, None), Attempt::Again { .. });
+        assert!(is_temporary(
+            "Rate limit reached. Please try again in 1.5s. Need more tokens? Upgrade today at https://console.groq.com/settings/billing"
+        ));
+        assert!(!is_temporary("You exceeded your current quota, please check your plan and billing details."));
+        assert!(!is_temporary(r#"{"error":{"message":"Your account is not active","code":"billing_not_active"}}"#));
+    }
 }

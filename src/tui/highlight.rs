@@ -103,7 +103,7 @@ fn convert(style: syntect::highlighting::Style) -> Style {
     if COLORS.settings.foreground == Some(color) {
         return base;
     }
-    // Diff tints exist on every truecolor terminal.
+    // Without tints, the theme has only the colors of the terminal.
     if theme().added_bg.is_some() { base.fg(Color::Rgb(color.r, color.g, color.b)) } else { base.patch(nearest_ansi(color)) }
 }
 

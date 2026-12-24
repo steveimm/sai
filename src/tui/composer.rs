@@ -7,8 +7,10 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use unicode_segmentation::GraphemeCursor;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
+use crate::text::composed;
+use crate::tui::commands::is_alias;
 use crate::tui::complete::{self, Command, FileIndex, Folders, Popup, Source};
 use crate::tui::draft::{Draft, Image, Prompt, TAB, TextRow, clean_paste, pasted_image};
 use crate::tui::row;
@@ -57,6 +59,11 @@ pub struct Composer {
     popup: Option<Popup>,
     /// Start of the token whose popup was closed by the user.
     dismissed: Option<usize>,
+}
+
+/// Whether a path or a quoted text can begin right after this character.
+fn can_precede(c: char) -> bool {
+    c.is_whitespace() || "([{\"'`".contains(c)
 }
 
 impl Composer {
@@ -210,8 +217,8 @@ impl Composer {
         }
     }
 
-    /// Pasting the same text again replaces its label by the text itself.
-    pub fn paste(&mut self, text: &str) {
+    /// Pasting the same text again replaces its label by the text itself. Returns what the user should know.
+    pub fn paste(&mut self, text: &str) -> Option<&'static str> {
         let text = clean_paste(text);
         let label = self.draft.label_before(self.cursor, &text);
         // Pasted text is a message. Only a typed `!` runs a command.
@@ -220,15 +227,24 @@ impl Composer {
 
         if let Some(label) = label {
             self.replace(label, Draft::plain(format!("{space}{text}")), Change::Other);
-            return self.refresh_popup();
+            self.refresh_popup();
+            return None;
         }
-        if let Some(image) = pasted_image(&text, self.files.cwd()) {
-            return self.attach(image);
-        }
+        // A command needs the path itself.
+        let image = if self.is_shell() { None } else { pasted_image(&text, self.files.cwd()) };
+        let notice = match image {
+            Some(Ok(image)) => {
+                self.attach(image);
+                return None;
+            }
+            Some(Err(notice)) => Some(notice),
+            None => None,
+        };
         let mut pasted = self.draft.pasted(text);
         pasted.insert(0, Draft::plain(space));
         self.insert(pasted, Change::Other);
         self.refresh_popup();
+        notice
     }
 
     pub fn attach(&mut self, image: Image) {
@@ -237,7 +253,16 @@ impl Composer {
     }
 
     pub fn set(&mut self, input: Prompt) {
-        self.replace(0..self.draft.text.len(), Draft::from_prompt(input), Change::Other);
+        self.replace_all(Draft::from_prompt(input));
+    }
+
+    /// Replaces the draft by what an editor has made of it. `images` are those that the draft had.
+    pub fn set_edited(&mut self, text: &str, images: &[Image]) {
+        self.replace_all(Draft::from_edited(text, images));
+    }
+
+    fn replace_all(&mut self, draft: Draft) {
+        self.replace(0..self.draft.text.len(), draft, Change::Other);
         self.popup = None;
     }
 
@@ -327,8 +352,9 @@ impl Composer {
         let removed = draft.cut(range);
         draft.insert(start, new);
         let mut cursor = draft.number_images(end);
-        // New text can join the character after it into one cluster, which the cursor may not split.
-        while !GraphemeCursor::new(cursor, draft.text.len(), true).is_boundary(&draft.text, 0).unwrap_or(true) {
+        // New text can join the character after it into one cluster, which the cursor may not split. A label is a unit of its own.
+        let is_at_label = |at| draft.elements.iter().any(|element| element.range.start == at);
+        while !is_at_label(cursor) && !GraphemeCursor::new(cursor, draft.text.len(), true).is_boundary(&draft.text, 0).unwrap_or(true) {
             cursor = draft.text.ceil_char_boundary(cursor + 1);
         }
         self.show(draft, cursor);
@@ -454,8 +480,7 @@ impl Composer {
     fn recall(&mut self, index: usize) -> Key {
         let entry = self.history.get(index).cloned();
         self.recalled = entry.is_some().then_some(index);
-        self.replace(0..self.draft.text.len(), entry.unwrap_or_default(), Change::Other);
-        self.popup = None;
+        self.replace_all(entry.unwrap_or_default());
         Key::Handled
     }
 
@@ -513,7 +538,8 @@ impl Composer {
 
     fn update_files(&mut self) {
         let Some(popup) = self.popup.as_mut().filter(|popup| matches!(popup.source, Source::Files)) else { return };
-        let query = self.draft.text[popup.range.start..self.cursor].trim_start_matches(['@', '"']);
+        let typed = &self.draft.text[popup.range.start + 1..self.cursor];
+        let query = typed.strip_prefix('"').unwrap_or(typed);
         popup.replace_items(self.files.search(query));
     }
 
@@ -543,27 +569,49 @@ impl Composer {
         valid.then(|| self.cursor - argument.len()..self.draft.line_end(self.cursor))
     }
 
-    /// The `/command` or `@path` around the cursor.
+    /// The next label behind the cursor, or the end of the draft.
+    fn next_label(&self) -> usize {
+        let mut labels = self.draft.elements.iter().map(|element| element.range.start);
+        labels.find(|&start| start >= self.cursor).unwrap_or(self.draft.text.len())
+    }
+
+    /// The `/command` around the cursor, or the `@path` in front of it.
     fn token(&self) -> Option<(Source, Range<usize>)> {
         let (before, after) = self.draft.text.split_at(self.cursor);
         let space = after.find(char::is_whitespace).map_or(self.draft.text.len(), |at| self.cursor + at);
-        let label = self.draft.elements.iter().map(|element| element.range.start).find(|&start| start >= self.cursor);
-        let end = label.map_or(space, |start| start.min(space));
         if before.starts_with('/') && !before.contains(char::is_whitespace) {
-            return Some((Source::Commands, 0..end));
+            return Some((Source::Commands, 0..space.min(self.next_label())));
         }
 
         let line_start = self.draft.line_start(self.cursor);
         before[line_start..].rmatch_indices('@').find_map(|(at, _)| {
             let start = line_start + at;
-            let first = before[self.start()..start].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{\"'`".contains(c));
-            let end = match before[start + 1..].strip_prefix('"') {
-                Some(path) if !path.contains('"') => self.cursor + usize::from(after.starts_with('"')),
-                None if !before[start..].contains(char::is_whitespace) => end,
-                _ => return None,
+            let first = start == self.start() || before[..start].ends_with(can_precede);
+            let is_open = match before[start + 1..].strip_prefix('"') {
+                Some(path) => !path.contains('"'),
+                None => !before[start..].contains(char::is_whitespace),
             };
-            first.then_some((Source::Files, start..end))
+            (first && is_open).then_some((Source::Files, start..self.cursor))
         })
+    }
+
+    /// Where the `@path` that begins at `start` ends, once `accepted` was chosen for it.
+    /// Without a closing quote, only words that continue the accepted path belong to it.
+    fn path_end(&self, start: usize, accepted: &str) -> usize {
+        let typed = &self.draft.text[start + 1..self.cursor];
+        let mut after = &self.draft.text[self.cursor..self.draft.line_end(self.cursor).min(self.next_label())];
+        let quoted = typed.strip_prefix('"');
+        if quoted.is_none() {
+            after = after.split(char::is_whitespace).next().unwrap_or_default();
+        } else if let Some(at) = after.find('"').filter(|&at| !after[..at].ends_with(can_precede)) {
+            return self.cursor + at + 1;
+        }
+
+        let typed = quoted.unwrap_or(typed);
+        let accepted = composed(accepted).to_lowercase();
+        let continues = |end: &usize| accepted.contains(&composed(&format!("{typed}{}", &after[..*end])).to_lowercase());
+        let ends = after.split_word_bound_indices().map(|(at, word)| at + word.len());
+        self.cursor + ends.take_while(continues).last().unwrap_or(0)
     }
 
     /// Opens, updates or closes the popup after the draft or the cursor changed.
@@ -586,7 +634,9 @@ impl Composer {
         }
         self.dismissed = None;
         let commands = matches!(source, Source::Commands);
-        let items = if commands { complete::match_commands(&self.commands, &self.draft.text[1..self.cursor]) } else { Vec::new() };
+        // An alias is not in the list, which would offer other commands that enter then runs instead.
+        let query = self.draft.text[..self.cursor].strip_prefix('/').filter(|query| commands && !is_alias(query));
+        let items = query.map(|query| complete::match_commands(&self.commands, query)).unwrap_or_default();
         self.popup = Some(Popup::new(source, range, items));
         if !commands {
             if open.is_none() {
@@ -615,7 +665,7 @@ impl Composer {
     fn accept(&mut self, enter: bool) -> Key {
         let Some(popup) = self.popup.take() else { return Key::Ignored };
         let Some(item) = popup.selected() else { return Key::Ignored };
-        let range = popup.range.clone();
+        let mut range = popup.range.clone();
         let mut insert = item.insert.clone();
         if matches!(popup.source, Source::Folders(_)) {
             let quoted = !insert.ends_with('/');
@@ -625,17 +675,35 @@ impl Composer {
         }
 
         if matches!(popup.source, Source::Files) {
+            range.end = self.path_end(range.start, &item.label);
             if !enter && item.label.ends_with('/') {
-                let inside = usize::from(insert.ends_with('"'));
+                let is_quoted = insert.ends_with('"');
+                // The rest of the path stays inside the quotes.
+                let goes_on = self.draft.text[range.end..].starts_with(char::is_alphanumeric);
+                if is_quoted && goes_on {
+                    insert.pop();
+                }
                 self.replace(range, Draft::plain(format!("@{insert}")), Change::Other);
-                self.cursor -= inside;
+                self.cursor -= usize::from(is_quoted && !goes_on);
                 self.refresh_popup();
                 return Key::Handled;
             }
-            // A command would take the path for an option.
-            if self.is_shell() && item.label.starts_with('-') {
-                insert = complete::quote(&format!("./{}", item.label));
+            if self.is_shell() {
+                // A command would take the path for an option.
+                let path = if item.label.starts_with('-') { format!("./{}", item.label) } else { item.label.clone() };
+                insert = complete::shell_quote(&path);
+
+                // Quotes that were typed around the path are replaced too.
+                let before = &self.draft.text[self.start()..range.start];
+                if let Some(quote) = complete::unescape(before).1.filter(|&quote| before.ends_with(quote)) {
+                    range.start -= 1;
+                    range.end += usize::from(self.draft.text[range.end..].starts_with(quote));
+                }
             }
+        }
+        // A command can be typed in front of a text, whose first word stays.
+        if matches!(popup.source, Source::Commands) && self.draft.text[range.clone()] != insert {
+            range.end = self.cursor;
         }
 
         let after = &self.draft.text[range.end..];
@@ -967,6 +1035,40 @@ mod tests {
     }
 
     #[test]
+    fn labels_keep_their_images_in_an_editor() {
+        let edited = |text: &str| {
+            let mut composer = Composer::new();
+            composer.attach(image("a"));
+            composer.attach(image("b"));
+            composer.set_edited(text, &composer.input().images);
+            let input = composer.take();
+            (input.text, input.images.into_iter().map(|image| image.data).collect::<String>())
+        };
+        assert_eq!(edited("[Image 2] or [Image 1]"), ("[Image 1] or [Image 2]".into(), "ba".into()));
+        assert_eq!(edited("only [Image 2]"), ("only [Image 1]".into(), "b".into()));
+        assert_eq!(edited("[Image 9] and [Image 0], [Image 2]"), ("[Image 9] and [Image 0], [Image 1]".into(), "b".into()));
+        assert_eq!(edited("none"), ("none".into(), String::new()));
+    }
+
+    #[test]
+    fn a_text_without_its_images_has_no_labels() {
+        let text_only = |text: &str, count| Prompt { text: text.into(), images: vec![image("a"); count] }.text_only();
+        assert_eq!(text_only("[Image 1] and [Image 1] like [Image 3]", 2), "and like [Image 3]");
+        assert_eq!(text_only("typed [Image 1]", 0), "typed [Image 1]");
+        // A message does not become a command.
+        assert_eq!([text_only("[Image 1] /new", 1), text_only("[Image 1]!ls", 1)], [" /new", " !ls"]);
+        assert_eq!(text_only("/skill:draw like [Image 1]", 1), "/skill:draw like ");
+    }
+
+    #[test]
+    fn the_cursor_stays_out_of_a_label_behind_a_joining_character() {
+        let mut composer = Composer::new();
+        composer.paste(&"line\n".repeat(12));
+        press(&mut composer, "home \u{6dd} x");
+        assert_eq!(composer.text(), format!("\u{6dd}x{}", "line\n".repeat(12)));
+    }
+
+    #[test]
     fn a_draft_that_was_not_sent_returns_unchanged() {
         let mut composer = typed("see ");
         composer.paste(&"line\n".repeat(12));
@@ -984,8 +1086,23 @@ mod tests {
         // The type comes from the content, because images from the web often have the wrong extension.
         fs::write(root.join("my shot.PNG"), b"\xff\xd8\xff").unwrap();
         fs::write(root.join("notes.png"), "text").unwrap();
-        let mut composer = Composer::new();
+        fs::File::create(root.join("large.png")).unwrap().set_len(crate::llm::message::MAX_IMAGE_BYTES + 1).unwrap();
+        let mut composer = with_commands("!ls ");
         composer.set_cwd(root.clone());
+        composer.paste("'my shot.PNG'");
+        assert_eq!(composer.take().text, "!ls 'my shot.PNG'");
+
+        // Terminals escape a dropped path in different ways.
+        for name in ["it's [1] & $x.png", "back\\slash.png"] {
+            fs::write(root.join(name), b"\xff\xd8\xff").unwrap();
+        }
+        for path in [r"it\'s\ \[1\]\ \&\ \$x.png", r"'it'\''s [1] & $x.png'", "it's [1] & $x.png", r"back\slash.png", r"back\\slash.png"] {
+            composer.paste(path);
+            assert_eq!(composer.take().text, "[Image 1]", "{path}");
+        }
+
+        assert!(composer.paste("large.png").is_some());
+        assert_eq!(composer.take().text, "large.png");
         composer.paste(&format!("'{}'", root.join("my shot.PNG").display()));
         composer.paste("my\\ shot.PNG ");
         composer.paste("missing.png");
@@ -1059,6 +1176,26 @@ mod tests {
         write(&mut composer, "o");
         assert!(!composer.completing());
         assert_eq!(press(&mut with_commands("text /m"), "tab"), Key::Ignored);
+
+        // The word behind the cursor is only replaced when it is the rest of the command.
+        let complete = |text: &str, typed: &str, key: &str| {
+            let mut composer = with_commands(text);
+            press(&mut composer, "home");
+            write(&mut composer, typed);
+            (press(&mut composer, key), composer.text())
+        };
+        assert_eq!(complete("fix the bug", "/mcp", "tab"), (Key::Handled, "/mcp fix the bug".into()));
+        assert_eq!(complete("fix", "/mcp", "enter"), (Key::Handled, "/mcp fix".into()));
+        assert_eq!(complete("del", "/mo", "tab"), (Key::Handled, "/model ".into()));
+
+        // An alias is not in the list, and enter runs it as it is.
+        let mut composer = Composer::new();
+        let skill = Command { name: "skill:clean-code".into(), description: String::new(), argument: "", needs_argument: false };
+        composer.set_commands(vec![skill]);
+        write(&mut composer, "/clea");
+        assert!(composer.completing());
+        write(&mut composer, "r");
+        assert_eq!((press(&mut composer, "enter"), composer.text()), (Key::Submit, "/clear".into()));
     }
 
     #[test]
@@ -1161,19 +1298,21 @@ mod tests {
     #[test]
     fn completes_files() {
         let root = folder("files");
-        for name in [".git", "src/tui", "my docs", "target"] {
+        for name in [".git", "src/tui", "my docs", "target", "@types"] {
             fs::create_dir_all(root.join(name)).unwrap();
         }
-        for name in [".git/config", ".gitignore", "src/tui/composer.rs", "my docs/a.md", "target/composer.rs", "-o"] {
+        for name in
+            [".git/config", ".gitignore", "src/tui/composer.rs", "my docs/a.md", "target/composer.rs", "-o", "@types/x.ts", "(it's).txt"]
+        {
             fs::write(root.join(name), "target\n").unwrap();
         }
         let mut composer = with_commands("");
         composer.set_cwd(root.clone());
 
-        write(&mut composer, "read @compo");
+        write(&mut composer, "\u{65e5} @compo");
         wait(&mut composer);
         press(&mut composer, "enter");
-        assert_eq!(composer.text(), "read src/tui/composer.rs ");
+        assert_eq!(composer.text(), "\u{65e5} src/tui/composer.rs ");
         write(&mut composer, "me@src @conf");
         assert!(!composer.completing());
 
@@ -1191,6 +1330,26 @@ mod tests {
         assert_eq!(complete("!cat @-o", "tab"), ("!cat ./-o ".into(), false));
         assert_eq!(complete("!@-o", "tab"), ("!./-o ".into(), false));
         assert_eq!(complete(" !cat @-o", "tab"), (" !cat -o ".into(), false));
+        assert_eq!(complete("!cat @it's", "tab"), (r"!cat '(it'\''s).txt' ".into(), false));
+        assert_eq!(complete("!cat \"@it's", "tab"), (r"!cat '(it'\''s).txt' ".into(), false));
+        assert_eq!(complete("!cat \"@a.md\" 'x'", "left left left left left tab tab"), ("!cat 'my docs/a.md' 'x'".into(), false));
+        assert_eq!(complete("!cat \"@mydoc", "tab tab"), ("!cat 'my docs/a.md' ".into(), false));
+        assert_eq!(complete("!cat \"x\"@a.md", "tab"), ("!cat \"x\"'my docs/a.md' ".into(), false));
+        assert_eq!(complete("!cat @a.md", "tab"), ("!cat 'my docs/a.md' ".into(), false));
+        assert_eq!(complete("@it's", "tab"), ("(it's).txt ".into(), false));
+        assert_eq!(complete("@@types", "tab tab"), ("@types/x.ts ".into(), false));
+        assert_eq!(complete("@\"my docs/a.md\" b", "left left left left tab tab"), ("\"my docs/a.md\" b".into(), false));
+        assert_eq!(complete("@\"my docs/ \"b\"", "left left left left tab tab"), ("\"my docs/a.md\" \"b\"".into(), false));
+        // The cursor goes back behind the m of "my", where the first tab opens the list.
+        let left = |count: usize, keys: &str| format!("{}{keys}", "left ".repeat(count));
+        assert_eq!(complete("@\"my docs/a.md\"", &left(11, "tab tab tab")), ("\"my docs/a.md\" ".into(), false));
+        assert_eq!(complete("@\"my docs/a.md", &left(10, "tab tab tab")), ("\"my docs/a.md\" ".into(), false));
+        assert_eq!(complete("@\"my docs/ and \"b c\"", &left(16, "tab enter")), ("\"my docs/\" and \"b c\"".into(), false));
+
+        // What does not continue the path stays.
+        assert_eq!(complete("@srcmain.rs b", &left(9, "tab tab")), ("@src/main.rs b".into(), true));
+        assert_eq!(complete("@srcfix b", &left(5, "tab enter")), ("src/ fix b".into(), false));
+        assert_eq!(complete("(@src/tui/composer.rs)", &left(6, "tab enter")), ("(src/tui/composer.rs )".into(), false));
 
         // A list that esc has closed stays closed when the next esc leaves shell mode.
         composer.take();

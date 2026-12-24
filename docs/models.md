@@ -108,7 +108,7 @@ List the ones that the model supports.
 sai starts with the level last chosen for the model, then `effort` at the top of `config.toml`, then `medium`.
 When the model does not have it, the nearest level is used, and the higher of two that are equally near.
 
-The level is sent as `reasoning_effort`, unless `extra_body` has a placeholder:
+The level is sent as `reasoning_effort`, unless `extra_body` has this field or a placeholder:
 
 - `$effort` becomes the value of the current level.
 - `$thinking` becomes `false` for `off` and `true` for all others.
@@ -155,3 +155,4 @@ The first of these that is available: `-m`, the last model of a continued sessio
 `-m` takes `provider/model`, or only the ID or the name when one model has it.
 It counts for one run and does not change the last choice.
 When the wanted model is missing, sai says which one it uses instead, and `sai -p -m` stops with an error.
+A session whose model was missing returns to it when you continue it later, unless you have chosen another one.

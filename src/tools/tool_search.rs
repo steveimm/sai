@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context as _, Result};
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -57,15 +58,14 @@ pub async fn run(args: Value, context: &Context) -> Result<Output> {
 /// A server that is slow or hangs holds up a search only when no other one has a tool that fits.
 async fn find(query: &str, mcp: &Mcp) -> (Vec<ServerInfo>, Vec<Match>) {
     mcp.started().await;
-    let servers = mcp.searchable();
-    let found = search(query, &servers);
-    if !found.is_empty() {
-        return (servers, found);
+    let mut settling = mcp.settling();
+    loop {
+        let servers = mcp.searchable();
+        let found = search(query, &servers);
+        if !found.is_empty() || settling.next().await.is_none() {
+            return (servers, found);
+        }
     }
-    mcp.settled().await;
-    let servers = mcp.searchable();
-    let found = search(query, &servers);
-    (servers, found)
 }
 
 fn answer(new: &[Match], left_out: usize, known: &[Match], servers: &[ServerInfo]) -> String {

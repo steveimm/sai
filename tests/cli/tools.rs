@@ -1,10 +1,10 @@
 use std::os::unix::fs::PermissionsExt;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::sandbox::{Reply, Sandbox, calls, last, messages, text};
+use crate::sandbox::{Reply, Sandbox, calls, last, messages, text, wait_until};
 
 #[test]
 fn text_that_a_server_turned_into_json_does_not_spoil_a_file() {
@@ -26,6 +26,30 @@ fn text_that_a_server_turned_into_json_does_not_spoil_a_file() {
     for result in &messages(&requests[1])[4..] {
         assert!(result["content"].as_str().unwrap().contains("expected a string. Received: "), "{result}");
     }
+}
+
+/// A limit for the size of files stands for a full disk.
+#[test]
+fn a_file_keeps_its_content_when_a_change_cannot_be_written() {
+    use std::os::unix::process::CommandExt;
+
+    let sandbox = Sandbox::new("full", |number, _| match number {
+        0 => calls(&[("edit", json!({ "path": "notes", "edits": [{ "old_text": "start", "new_text": "begin" }] }))]),
+        _ => text("Done."),
+    });
+    let old = "start".to_string() + &" word".repeat(20_000);
+    sandbox.write("work/notes", &old);
+    let mut command = sandbox.command(&["-p", "Go"]);
+    let limit = || {
+        let size = libc::rlimit { rlim_cur: 48 * 1024, rlim_max: 48 * 1024 };
+        unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+        if unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &size) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    };
+    assert!(unsafe { command.pre_exec(limit) }.output().unwrap().status.success());
+
+    let requests = sandbox.requests();
+    assert!(last(&requests[1]).starts_with("Cannot write notes: "), "{}", last(&requests[1]));
+    assert!(std::fs::read_to_string(sandbox.path("work/notes")).unwrap() == old);
 }
 
 #[test]
@@ -104,18 +128,37 @@ fn commands_of_one_response_run_together() {
 
 #[test]
 fn background_children_end_with_their_command() {
-    let sandbox = Sandbox::new("children", |number, _| match number {
-        0 => calls(&[("bash", json!({ "command": "sleep 300 > /dev/null 2>&1 & echo $! > pid; echo started" }))]),
+    // With `set -m`, a child has a process group of its own, as `timeout` gives it to its command.
+    let sleep = |options: &str, pid: &str| format!("{options} sleep 300 > /dev/null 2>&1 & echo $! > {pid}; echo started");
+    let (same, own) = (json!({ "command": sleep("", "same") }), json!({ "command": sleep("set -m;", "own") }));
+    let late = json!({ "command": sleep("set -m;", "late") + "; wait", "timeout": 1 });
+    let sandbox = Sandbox::new("children", move |number, _| match number {
+        0 => calls(&[("bash", same.clone()), ("bash", own.clone()), ("bash", late.clone())]),
         _ => text("Done."),
     });
     assert_eq!(sandbox.answer(&["-p", "Start it"]), "Done.");
-    let pid = std::fs::read_to_string(sandbox.path("work/pid")).unwrap();
-    // In a container, an ended process can stay as a zombie.
-    let state = Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap().stdout;
-    assert!(state.is_empty() || state.starts_with(b"Z"), "{}", String::from_utf8_lossy(&state));
+
+    for name in ["same", "own", "late"] {
+        let pid = std::fs::read_to_string(sandbox.path("work").join(name)).unwrap();
+        // In a container, an ended process can stay as a zombie.
+        let state = Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap().stdout;
+        assert!(state.is_empty() || state.starts_with(b"Z"), "{name}: {}", String::from_utf8_lossy(&state));
+    }
     let requests = sandbox.requests();
-    let result = last(&requests[1]);
-    assert!(result.starts_with("started") && result.ends_with("were stopped when it ended.]"), "{result}");
+    let results: Vec<&str> = messages(&requests[1])[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
+    let stopped = "started\n\n[Processes that this command left in the background were stopped when it ended.]";
+    assert_eq!(results, [stopped, stopped, "started\n\nTimed out after 1 second."]);
+}
+
+#[test]
+fn an_interrupted_call_is_stored_as_stopped() {
+    let sandbox = Sandbox::new("interrupted", |_, _| calls(&[("bash", json!({ "command": "touch started; sleep 60" }))]));
+    let mut child = sandbox.command(&["-p", "Wait"]).stderr(Stdio::null()).spawn().unwrap();
+    wait_until(&mut child, || sandbox.path("work/started").exists());
+    assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
+    child.wait().unwrap();
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    assert!(session.contains("\"status\":\"stopped\""), "{session}");
 }
 
 /// In a container, sai or a program that never collects can be the parent of ended processes.
@@ -193,6 +236,26 @@ fn subagents_answer_to_the_main_agent() {
     assert_eq!(sandbox.usage().len(), requests.len());
     let own = requests.iter().find(|request| last(request) == "Find it").unwrap();
     assert!(own["tools"].as_array().unwrap().iter().all(|tool| tool["function"]["name"] != "subagent"));
+}
+
+#[test]
+fn a_subagent_that_is_stopped_before_its_turn_says_so() {
+    let start = ("subagent", json!({ "action": "start", "title": "Wait", "task": "Wait" }));
+    let sandbox = Sandbox::new("queued", move |_, request| match last(request) {
+        "Go" => calls(&vec![start.clone(); 5]),
+        "Wait" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),
+        content if content.starts_with("Started subagent") => {
+            let id = content.split_once(" with ID ").unwrap().1.split_once('.').unwrap().0;
+            calls(&[("subagent", json!({ "action": "stop", "id": id })), ("bash", json!({ "command": "echo stopped; touch go" }))])
+        }
+        _ => text("Done."),
+    });
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+
+    let requests = sandbox.requests();
+    let results: String = requests.iter().map(last).filter(|content| content.starts_with("Results of subagents")).collect();
+    assert_eq!(results.matches("status=\"completed\"").count(), 4, "{results}");
+    assert!(results.contains("status=\"stopped\">\nIt was stopped before it started.\n</subagent>"), "{results}");
 }
 
 #[test]

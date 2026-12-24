@@ -44,7 +44,7 @@ The variable must be exported in the shell that starts sai.
 - `/reload` applies changes of `config.toml`, `AGENTS.md`, skills and `mcp.json` to the open session.
   The agent cannot run it, so it asks you to after it has changed one of these files.
   When `config.toml` has an error, sai shows it and reloads nothing.
-- Without `/reload`, `config.toml` is read when sai starts, and the other files also when you open a session or use `/cd`.
+- Without `/reload`, `config.toml` is read when sai starts, and the other files also when you open a session or change the folder with `/cd`.
 - An open session keeps its model and effort, also after `/reload` and `/new`.
   A changed `model` in `config.toml` counts when sai starts.
   A changed `effort` also counts after `/reload`, for a model that you switch to or that had no effort levels before.

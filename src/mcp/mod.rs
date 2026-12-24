@@ -14,8 +14,9 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
+use futures_util::stream::FuturesUnordered;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::oneshot;
@@ -24,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{create_private_dir, sai_dir};
 use crate::http::{EventLines, client, describe, error_text, event_bytes, has_scheme, header};
-use crate::llm::message::{MAX_IMAGE_BYTES, Part, image_mime, text_of};
+use crate::llm::message::{MAX_IMAGE_BYTES, Part, ToolStatus, image_mime, text_of};
 use crate::mcp::files::{Definition, Settings};
 use crate::process::exec::Group;
 use crate::text::{NO_HASH, clean, display_path, expand_env, expand_home, hash, head_str, new_id, resolve, single_line, tail_str};
@@ -38,6 +39,8 @@ const FIRST_WAIT: Duration = Duration::from_secs(10);
 /// How long an interrupted call waits to tell the server, which may be busy.
 const CANCEL_TIMEOUT: Duration = Duration::from_millis(500);
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(1000);
+/// How long the last answers of a server that has ended can still be read. Its children may keep the output open.
+const EXIT_GRACE: Duration = Duration::from_millis(500);
 /// How much of the log of a failed server its error contains.
 const MAX_LOG: usize = 500;
 const MAX_NAME: usize = 64;
@@ -115,7 +118,7 @@ pub fn on_demand(cwd: &Path) -> Vec<String> {
 
 impl Mcp {
     /// Reads the `mcp.json` files for a folder. Servers with the same entry keep running, others stop and new ones start.
-    /// With `retry`, those that have failed start again too.
+    /// With `retry`, those that have failed or ended start again too.
     pub fn load(&self, cwd: &Path, retry: bool) {
         self.replace(files::read(cwd), cwd, retry);
     }
@@ -125,7 +128,7 @@ impl Mcp {
         let mut old = std::mem::take(&mut *servers);
         let mut new = Vec::new();
         for definition in definitions {
-            if let Some(index) = old.iter().position(|server| server.definition == definition && !(retry && server.has_failed())) {
+            if let Some(index) = old.iter().position(|server| server.definition == definition && !(retry && server.is_down())) {
                 servers.push(old.swap_remove(index));
             } else {
                 let server = Arc::new(Server::new(definition, cwd));
@@ -157,26 +160,24 @@ impl Mcp {
         started(self.list()).await;
     }
 
-    /// Starts a failed server again. Returns when it is connected or has failed once more.
+    /// Starts a server again, which also reads its tools again. Returns when it is connected or has failed.
     pub async fn reconnect(&self, name: &str) {
-        let Some(server) = self.list().into_iter().find(|server| server.definition.label() == name) else { return };
-        {
-            let mut status = server.status.lock().unwrap();
-            if !matches!(*status, Status::Failed(_)) {
+        let (old, new) = {
+            let mut servers = self.servers.lock().unwrap();
+            let Some(server) = servers.iter_mut().find(|server| server.definition.label() == name) else { return };
+            if matches!(server.status(), Status::Connecting | Status::Disabled) {
                 return;
             }
-            *status = Status::Connecting;
-        }
-        let _ = server.connected().await;
+            let new = Arc::new(Server::new(server.definition.clone(), &server.cwd));
+            (std::mem::replace(server, new.clone()), new)
+        };
+        old.stop().await;
+        new.start().await;
     }
 
     /// What the user should know about servers that are not as their files want them. Names each server once.
     pub fn problems(&self) -> Vec<String> {
-        // One that is connected again is asked when the attempt has ended.
-        let is_due = |server: &Arc<Server>| match server.settled.is_cancelled() {
-            true => server.status() != Status::Connecting,
-            false => server.deadline <= Instant::now(),
-        };
+        let is_due = |server: &Arc<Server>| server.settled.is_cancelled() || server.deadline <= Instant::now();
         let new = |server: Arc<Server>| {
             let problems = server.problems();
             let last = std::mem::replace(&mut *server.reported.lock().unwrap(), problems.clone());
@@ -188,6 +189,12 @@ impl Mcp {
     /// Waits until every server has connected or failed.
     pub async fn settled(&self) {
         join_all(self.list().iter().map(|server| server.settled.cancelled())).await;
+    }
+
+    /// Has an item each time another server with tools on demand has connected or failed.
+    pub fn settling(&self) -> FuturesUnordered<impl Future<Output = ()> + use<>> {
+        let is_open = |server: &Arc<Server>| server.definition.is_on_demand() && !server.settled.is_cancelled();
+        self.list().into_iter().filter(is_open).map(|server| server.settled.clone().cancelled_owned()).collect()
     }
 
     /// Ends all servers.
@@ -301,10 +308,10 @@ impl Server {
         self.stopped.cancel();
         let connection = self.connection.lock().await.take();
         if let Some(Transport::Stdio(pipes)) = connection.as_ref().map(|connection| &connection.transport) {
-            pipes.group.signal(libc::SIGTERM);
+            pipes.signal(libc::SIGTERM);
             let _ = tokio::time::timeout(CLOSE_TIMEOUT, pipes.closed.cancelled()).await;
             // A call that still waits for its answer keeps the connection, which would otherwise do this.
-            pipes.group.signal(libc::SIGKILL);
+            pipes.signal(libc::SIGKILL);
         }
     }
 
@@ -328,8 +335,10 @@ impl Server {
         name.starts_with(head_str(&full_name(&self.definition.label(), ""), MAX_HEAD))
     }
 
-    fn has_failed(&self) -> bool {
-        matches!(self.status(), Status::Failed(_))
+    /// Whether it has failed, or has ended since the last call.
+    fn is_down(&self) -> bool {
+        let has_ended = || self.connection.try_lock().is_ok_and(|slot| slot.as_ref().is_some_and(|connection| !connection.is_open()));
+        matches!(self.status(), Status::Failed(_)) || has_ended()
     }
 
     fn status(&self) -> Status {
@@ -373,15 +382,14 @@ impl Server {
         let attempt = async {
             let settings = self.definition.settings.as_ref().map_err(|error| anyhow!(error.clone()))?;
             let folder = self.definition.project.as_ref().unwrap_or(&self.cwd);
-            let connection = Arc::new(Connection::open(&name, settings, folder).await?);
-            let tools = connection.list_tools().await?;
-            anyhow::Ok((connection, tools))
+            Connection::open(&name, settings, folder).await
         };
         let limited = self.stopped.run_until_cancelled(tokio::time::timeout(CONNECT_TIMEOUT, attempt)).await;
         let limited = limited.with_context(|| format!("The MCP server {name} was stopped."))?;
         let result = limited.unwrap_or_else(|_| Err(anyhow!("It did not answer in time.")));
         match result {
             Ok((connection, tools)) => {
+                let connection = Arc::new(connection);
                 // No lock is held while the list is built or another lock is taken, because the interface reads both for every frame.
                 if self.tools().is_empty() {
                     let described = self.describe(tools);
@@ -406,11 +414,7 @@ impl Server {
             let Some(name) = tool["name"].as_str() else { continue };
             let description = tool["description"].as_str().unwrap_or_default();
             let is_wanted = wanted_tools.is_empty() || wanted_tools.iter().any(|wanted| wanted == name);
-            let mut schema = if tool["inputSchema"].is_object() { tool["inputSchema"].clone() } else { json!({}) };
-            schema["type"] = json!("object");
-            if !schema["properties"].is_object() {
-                schema["properties"] = json!({});
-            }
+            let schema = plain_schema(&tool["inputSchema"]);
             // One property name that the model server does not accept would make it refuse every request.
             let is_accepted = schema["properties"].as_object().is_some_and(|properties| properties.keys().all(|name| is_plain_name(name)));
             let mut exposed = exposed_name(&server, name);
@@ -449,6 +453,60 @@ fn exposed_name(server: &str, tool: &str) -> String {
     if name.len() <= MAX_NAME { name } else { with_hash(&name, &format!("{server} {tool}")) }
 }
 
+/// The schema of an object with properties. Many model servers refuse every request in which a tool has alternatives at the top level,
+/// so their properties are joined. The MCP server still checks which of them belong together.
+fn plain_schema(input: &Value) -> Value {
+    // What describes the object, and whether it always applies. Each part is listed once, because definitions can refer to themselves.
+    let mut parts = vec![(input, true)];
+    let mut next = 0;
+    while let Some(&(part, always)) = parts.get(next) {
+        next += 1;
+        let list = |keyword: &str| part[keyword].as_array().into_iter().flatten();
+        let target = part["$ref"].as_str().and_then(|path| input.pointer(path.strip_prefix('#')?));
+        let applied = target.into_iter().chain(list("allOf")).map(|found| (found, always));
+        for found in applied.chain(list("anyOf").chain(list("oneOf")).map(|found| (found, false))) {
+            if !parts.contains(&found) {
+                parts.push(found);
+            }
+        }
+    }
+
+    let mut joined: Map<String, Value> = Map::new();
+    let mut required: Vec<Value> = Vec::new();
+    for (index, (part, always)) in parts.into_iter().enumerate() {
+        for name in part["required"].as_array().into_iter().flatten().filter(|_| always) {
+            if !required.contains(name) {
+                required.push(name.clone());
+            }
+        }
+        // The properties of the schema itself stay as they are.
+        for (name, property) in part["properties"].as_object().into_iter().flatten().filter(|_| index > 0) {
+            let choices = joined.entry(name).or_insert_with(|| json!([]));
+            if let Some(choices) = choices.as_array_mut().filter(|choices| !choices.contains(property)) {
+                choices.push(property.clone());
+            }
+        }
+    }
+
+    let mut schema = input.as_object().cloned().unwrap_or_default();
+    for keyword in ["allOf", "anyOf", "oneOf", "enum", "not"] {
+        schema.remove(keyword);
+    }
+    if !required.is_empty() {
+        schema.insert("required".into(), Value::Array(required));
+    }
+
+    let mut properties = schema.get("properties").and_then(Value::as_object).cloned().unwrap_or_default();
+    for (name, choices) in joined {
+        let property =
+            if choices.as_array().is_some_and(|choices| choices.len() == 1) { choices[0].clone() } else { json!({ "anyOf": choices }) };
+        properties.entry(name).or_insert(property);
+    }
+    schema.insert("type".into(), json!("object"));
+    schema.insert("properties".into(), Value::Object(properties));
+    Value::Object(schema)
+}
+
 fn is_plain_name(name: &str) -> bool {
     (1..=MAX_NAME).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
@@ -481,12 +539,17 @@ fn to_output(result: &Value) -> Output {
         content.push(Part::text(result["structuredContent"].to_string()));
     }
     // One text, because a result can have any number of blocks.
-    let text = text_of(&content);
+    let mut text = text_of(&content);
+    let is_error = result["isError"] == true;
+    if is_error && text.is_empty() {
+        text = "The call failed without a message.".into();
+    }
     content.retain(|part| matches!(part, Part::Image { .. }));
     if !text.is_empty() {
         content.insert(0, Part::Text { text });
     }
-    Output { is_error: result["isError"] == true, ..Output::parts(content) }
+    let status = if is_error { ToolStatus::Failed } else { ToolStatus::Completed };
+    Output { status, ..Output::parts(content) }
 }
 
 /// None for an image that model servers do not accept. It would make them refuse every later request.
@@ -514,7 +577,7 @@ struct Pipes {
     waiting: Waiting,
     closed: CancellationToken,
     /// Ends the server together with this connection.
-    group: Group,
+    group: Arc<Mutex<Group>>,
 }
 
 struct Http {
@@ -527,7 +590,8 @@ struct Http {
 }
 
 impl Connection {
-    async fn open(name: &str, settings: &Settings, folder: &Path) -> Result<Self> {
+    /// Connects to a server and reads its tools.
+    async fn open(name: &str, settings: &Settings, folder: &Path) -> Result<(Self, Vec<Value>)> {
         match (&settings.command, &settings.url) {
             (Some(command), _) => {
                 let log = sai_dir().join("logs").join(format!("mcp-{}.log", name.replace('/', "_")));
@@ -535,9 +599,13 @@ impl Connection {
                 let pipes = Pipes::spawn(command, settings, folder, errors)?;
                 let closed = pipes.closed.clone();
                 let connection = Self { transport: Transport::Stdio(pipes), next_id: AtomicU64::new(1) };
-                match connection.initialize().await {
+                let start = async {
+                    connection.initialize().await?;
+                    connection.list_tools().await
+                };
+                match start.await {
                     Err(_) if closed.is_cancelled() => bail!(ended_at_start(printed, &log)),
-                    result => result.map(|()| connection),
+                    result => result.map(|tools| (connection, tools)),
                 }
             }
             (None, Some(url)) => {
@@ -545,7 +613,9 @@ impl Connection {
                 if !has_scheme(&url) {
                     bail!("Its url must start with http:// or https://.");
                 }
-                Self::http(&url, &expand_values(&settings.headers)?).await
+                let connection = Self::http(&url, &expand_values(&settings.headers)?).await?;
+                let tools = connection.list_tools().await?;
+                Ok((connection, tools))
             }
             (None, None) => bail!("It has neither a command nor a url."),
         }
@@ -626,10 +696,11 @@ impl Connection {
             Transport::Stdio(pipes) => pipes.exchange(id, &message).await?,
             Transport::Http(http) => http.exchange(id, &message).await?,
         };
-        if let Some(error) = reply.get("error") {
+        let field = |name: &str| reply.get(name).filter(|value| !value.is_null());
+        if let Some(error) = field("error") {
             bail!("{}", error["message"].as_str().map_or_else(|| error.to_string(), String::from));
         }
-        Ok(reply["result"].clone())
+        field("result").cloned().context("The server sent a reply without a result.")
     }
 }
 
@@ -684,27 +755,46 @@ impl Pipes {
         let stdout = child.stdout.take().context("no stdout")?;
         let waiting = Waiting::default();
         let closed = CancellationToken::new();
+        let group = Arc::new(Mutex::new(group));
 
-        let (replies, writer, ended) = (waiting.clone(), stdin.clone(), closed.clone());
+        let (replies, writer, ended, members) = (waiting.clone(), stdin.clone(), closed.clone(), Arc::downgrade(&group));
         tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout);
-            let mut line = Vec::new();
-            while reader.read_until(b'\n', &mut line).await.is_ok_and(|count| count > 0) {
-                let parsed = serde_json::from_str::<Value>(&String::from_utf8_lossy(&line));
-                line.clear();
-                // Some servers print other text to stdout.
-                let Ok(message) = parsed else { continue };
-                if let Some(answer) = answer(&message) {
-                    let _ = writer.lock().await.write_all(format!("{answer}\n").as_bytes()).await;
-                } else if let Some(reply) = reply_id(&message).and_then(|id| replies.lock().unwrap().remove(&id)) {
-                    let _ = reply.send(message);
+            let read = async {
+                let mut reader = BufReader::new(stdout);
+                let mut line = Vec::new();
+                while reader.read_until(b'\n', &mut line).await.is_ok_and(|count| count > 0) {
+                    let parsed = serde_json::from_str::<Value>(&String::from_utf8_lossy(&line));
+                    line.clear();
+                    // Some servers print other text to stdout.
+                    let Ok(message) = parsed else { continue };
+                    if let Some(answer) = answer(&message) {
+                        let _ = writer.lock().await.write_all(format!("{answer}\n").as_bytes()).await;
+                    } else if let Some(reply) = reply_id(&message).and_then(|id| replies.lock().unwrap().remove(&id)) {
+                        let _ = reply.send(message);
+                    }
                 }
+            };
+            let exit = async {
+                let _ = child.wait().await;
+                tokio::time::sleep(EXIT_GRACE).await;
+            };
+            tokio::select! {
+                _ = read => {}
+                _ = exit => {}
             }
             ended.cancel();
             replies.lock().unwrap().clear();
+
             let _ = child.wait().await;
+            if let Some(group) = members.upgrade() {
+                group.lock().unwrap().end();
+            }
         });
         Ok(Self { stdin, waiting, closed, group })
+    }
+
+    fn signal(&self, signal: i32) {
+        self.group.lock().unwrap().signal(signal);
     }
 
     async fn write(&self, message: &Value) -> Result<()> {
@@ -733,11 +823,9 @@ struct SessionExpired;
 
 impl std::fmt::Display for SessionExpired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("The MCP session has expired.")
+        f.write_str("The MCP session has expired")
     }
 }
-
-impl std::error::Error for SessionExpired {}
 
 impl Http {
     async fn post(&self, message: &Value) -> Result<reqwest::Response> {
@@ -750,14 +838,18 @@ impl Http {
             .header("accept", "application/json, text/event-stream")
             .json(message);
         let response = request.send().await.map_err(|error| anyhow!(describe(&error)))?;
-        let status = response.status().as_u16();
-        if status == 404 && has_session {
-            self.closed.cancel();
-            bail!(SessionExpired);
-        }
         if !response.status().is_success() {
+            let status = response.status().as_u16();
             let body = response.text().await.unwrap_or_default();
-            bail!(error_text(Some(status), &body, 300));
+            let error = anyhow!(error_text(Some(status), &body, 300));
+            // The specification asks for 404, but many servers answer with 400.
+            let body = body.to_lowercase();
+            let is_expired = status == 404 || status == 400 && ["session", "not initialized"].iter().any(|text| body.contains(text));
+            if !(has_session && is_expired) {
+                return Err(error);
+            }
+            self.closed.cancel();
+            return Err(error.context(SessionExpired));
         }
         if let Some(id) = response.headers().get("mcp-session-id") {
             self.session.lock().unwrap().insert("mcp-session-id", id.clone());
@@ -936,7 +1028,13 @@ mod tests {
                     return response(200, session, &json!({ "id": message["id"], "result": {} }).to_string());
                 }
                 _ if session == 0 => return response(400, 0, "a session is needed"),
-                _ if session <= state.dropped.load(Ordering::Relaxed) => return response(404, 0, ""),
+                _ if session <= state.dropped.load(Ordering::Relaxed) => {
+                    return match session {
+                        1 => response(404, 0, "Not Found"),
+                        2 => response(400, 0, "Bad Request: No valid session ID provided"),
+                        _ => response(400, 0, "Bad Request: Server not initialized"),
+                    };
+                }
                 "tools/list" => json!({ "tools": [{ "name": "add" }] }),
                 _ => json!({ "content": [{ "type": "text", "text": "added" }] }),
             };
@@ -959,9 +1057,114 @@ mod tests {
         sessions.dropped.store(2, Ordering::Relaxed);
         sessions.is_down.store(true, Ordering::Relaxed);
         assert!(format!("{:#}", call().await.unwrap_err()).contains("HTTP 503: starting"));
-        assert!(mcp.list()[0].has_failed());
+        assert!(mcp.list()[0].is_down());
         sessions.is_down.store(false, Ordering::Relaxed);
         assert_eq!(call().await.unwrap(), added);
+
+        sessions.dropped.store(3, Ordering::Relaxed);
+        assert_eq!(call().await.unwrap(), added);
+
+        // The user can also start one again that works.
+        mcp.reconnect("notes").await;
+        assert_eq!(sessions.started.load(Ordering::Relaxed), 5);
+        assert_eq!(call().await.unwrap(), added);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_has_ended_gets_its_new_tools_with_the_next_retry() {
+        let folder = std::env::temp_dir().join(format!("sai-mcp-ended-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("server.sh");
+        // It ends once it has told which tools it has.
+        let write = |tool: &str| {
+            let reply = |id: u32, result: Value| format!("read -r line; echo '{}'\n", json!({ "id": id, "result": result }));
+            let lines = [reply(1, json!({})), "read -r line\n".into(), reply(2, json!({ "tools": [{ "name": tool }] }))];
+            std::fs::write(&program, lines.concat()).unwrap();
+        };
+        let mut server = definition("dev", "");
+        let settings = Settings { command: Some("sh".into()), args: vec![program.display().to_string()], ..Settings::default() };
+        server.settings = Ok(settings);
+
+        let mcp = Mcp::default();
+        let mut tools = Vec::new();
+        for (tool, retry) in [("add", false), ("find", false), ("find", true)] {
+            write(tool);
+            mcp.replace(vec![server.clone()], &folder, retry);
+            mcp.settled().await;
+            let running = mcp.list()[0].clone();
+            tools.push(running.tools()[0].name.clone());
+            let connection = running.connection.lock().await.clone().unwrap();
+            let Transport::Stdio(pipes) = &connection.transport else { panic!("not started with a command") };
+            pipes.closed.cancelled().await;
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(tools, ["add", "add", "find"]);
+    }
+
+    #[tokio::test]
+    async fn only_a_reply_with_a_result_is_a_success() {
+        for (reply, expected) in [
+            (json!({ "result": {}, "error": null }), None),
+            (json!({ "status": "ok" }), Some("The server sent a reply without a result.")),
+            (json!([]), Some("The server sent a reply without a result.")),
+            (json!({ "error": { "message": "Too busy." } }), Some("Too busy.")),
+        ] {
+            let url = serve(move |_, _, _| response(200, 1, &reply.to_string())).await;
+            let error = Connection::http(&url, &BTreeMap::new()).await.err().map(|error| format!("{error:#}"));
+            assert_eq!(error.as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn alternatives_at_the_top_of_a_schema_are_joined() {
+        let schema = json!({
+            "type": "object",
+            "properties": { "note": { "type": "string" } },
+            "required": ["note"],
+            "anyOf": [
+                { "properties": { "kind": { "const": "id" }, "id": { "type": "integer" } }, "required": ["kind", "id"] },
+                { "$ref": "#/$defs/address" },
+                { "required": ["note"] },
+            ],
+            "not": { "required": ["other"] },
+            "$defs": { "address": { "properties": { "kind": { "const": "url" }, "note": {} } } },
+        });
+        let expected = json!({
+            "type": "object",
+            "properties": {
+                "note": { "type": "string" },
+                "kind": { "anyOf": [{ "const": "id" }, { "const": "url" }] },
+                "id": { "type": "integer" },
+            },
+            "required": ["note"],
+            "$defs": { "address": { "properties": { "kind": { "const": "url" }, "note": {} } } },
+        });
+        assert_eq!(plain_schema(&schema), expected);
+
+        // All parts of allOf apply, and alternatives can be in each other or refer to themselves.
+        let schema = json!({
+            "allOf": [
+                { "properties": { "repo": {} }, "required": ["repo"] },
+                { "anyOf": [{ "properties": { "id": {} }, "required": ["id"] }, { "$ref": "#/$defs/page" }] },
+                { "$ref": "#/$defs/titled" },
+            ],
+            "required": ["repo"],
+            "$defs": {
+                "page": { "oneOf": [{ "properties": { "url": {} } }, { "$ref": "#/$defs/page" }] },
+                "titled": { "allOf": [{ "properties": { "title": {} }, "required": ["title"] }] },
+            },
+        });
+        let plain = plain_schema(&schema);
+        assert_eq!(plain["properties"], json!({ "repo": {}, "id": {}, "url": {}, "title": {} }));
+        assert_eq!(plain["required"], json!(["repo", "title"]));
+        assert_eq!(plain_schema(&Value::Null), json!({ "type": "object", "properties": {} }));
+    }
+
+    #[test]
+    fn a_failed_call_without_text_says_so() {
+        let failed = |content: Value| to_output(&json!({ "content": content, "isError": true })).content;
+        assert_eq!(failed(json!([])), [Part::text("The call failed without a message.")]);
+        assert_eq!(failed(json!([{ "type": "text", "text": "Quota used up." }])), [Part::text("Quota used up.")]);
     }
 
     #[tokio::test]
