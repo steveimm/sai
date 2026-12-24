@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Agent, Event, estimate};
-use crate::llm::message::{Message, Stop, push_user, to_wire};
+use crate::config::Model;
+use crate::llm::message::{Message, Stop, first_unseen, push_user, to_wire};
 use crate::llm::{Delta, Failure, Request};
 use crate::session::Entry;
 use crate::text::{middle_cut, tokens};
@@ -23,23 +24,29 @@ const SHORT_TEXTS: [usize; 3] = [16_000, 4_000, 1_000];
 
 impl Agent {
     /// Whether there are messages that are old enough for a summary.
-    pub fn can_compact(&self) -> bool {
-        self.cut(&self.session().context(), false).is_some()
+    pub fn can_compact(&self, model: &Model) -> bool {
+        self.cut(&self.session().context(), model, false).is_some()
     }
 
     /// How many messages at the start a summary would replace. None when there are only earlier summaries.
-    fn cut(&self, context: &[(usize, Cow<Message>)], was_refused: bool) -> Option<usize> {
+    fn cut(&self, context: &[(usize, Cow<Message>)], model: &Model, was_refused: bool) -> Option<usize> {
         let (used, window) = self.context();
         // What was refused is larger than the real window, which the server may not have named.
         let most = if was_refused { window.min(used.max(estimate(context))) } else { window };
         let mut cuts = vec![cut_point(context, self.shared.config().compaction.keep(most), most / 2)];
         if was_refused {
-            // A refused conversation has to get shorter. When nothing older is left, only the last step stays, or nothing.
-            cuts.extend([cut_point(context, 0, most / 2), context.len()]);
+            // It has to get shorter, so only the last step stays.
+            cuts.push(cut_point(context, 0, most / 2));
         }
-        let end = last_cut(context);
+        let images = new_images(context);
+        if model.config.images && estimate(&context[images..]) <= most / 2 {
+            cuts.iter_mut().for_each(|cut| *cut = images.min(*cut));
+        }
+        if was_refused {
+            cuts.push(context.len());
+        }
         let has_messages = |cut: &usize| context[..*cut].iter().any(|(_, message)| !matches!(message.as_ref(), Message::Summary { .. }));
-        cuts.into_iter().map(|cut| cut.min(end)).find(has_messages)
+        cuts.into_iter().find(has_messages)
     }
 
     /// Replaces older messages by a summary. Returns false when there is nothing to replace.
@@ -50,7 +57,7 @@ impl Agent {
         let (mut history, old_tokens, kept_tokens, first_kept) = {
             let session = self.session();
             let context = session.context();
-            let Some(cut) = self.cut(&context, self.was_refused()) else { return Ok(false) };
+            let Some(cut) = self.cut(&context, &choice.model, self.was_refused()) else { return Ok(false) };
             let (old, kept) = context.split_at(cut);
             let history = to_wire(&system, old.iter().map(|(_, message)| message.as_ref()), &choice.model);
             (history, estimate(old), estimate(kept), kept.first().map(|(entry, _)| *entry))
@@ -118,10 +125,12 @@ impl Agent {
 
     /// Sends a request for a summary and returns its text, which is never empty or cut.
     pub async fn summarize(&self, request: Request<'_>, cancel: &CancellationToken) -> Result<String, Failure> {
+        let mut has_less_room = false;
         let on = |delta: Delta| match delta {
             Delta::Text(text) | Delta::Reasoning(text) => {
                 self.generated.fetch_add(tokens(text.len()), Ordering::Relaxed);
             }
+            Delta::LessRoom(_) => has_less_room = true,
             Delta::Retry { attempt, delay, error } => self.emit(Event::Retry { attempt, delay, error: error.into() }),
             // The next request of the conversation says it too.
             Delta::Notice(_) | Delta::Tool { .. } | Delta::Usage(_) | Delta::Limits(_) => {}
@@ -130,7 +139,7 @@ impl Agent {
         let text = message.text.trim();
         let problem = match () {
             // The prompt can fit and still leave too little room.
-            _ if message.stop == Stop::Length && self.was_refused() => {
+            _ if message.stop == Stop::Length && (has_less_room || self.was_refused()) => {
                 return Err(Failure::Overflow { message: CUT.into(), limit: None });
             }
             _ if message.stop == Stop::Length => CUT,
@@ -168,9 +177,9 @@ fn cut_point(context: &[(usize, Cow<Message>)], keep: u64, most: u64) -> usize {
     cut
 }
 
-/// Where a summary has to end, because it would lose the images that the model has not seen yet.
-fn last_cut(context: &[(usize, Cow<Message>)]) -> usize {
-    let new = context.iter().rposition(|(_, message)| message.is_answer()).map_or(0, |answer| answer + 1);
+/// Where the messages start that the model has not seen yet, when there are images among them. A summary would lose these.
+fn new_images(context: &[(usize, Cow<Message>)]) -> usize {
+    let new = first_unseen(context);
     if !context[new..].iter().any(|(_, message)| message.has_image()) {
         return context.len();
     }
@@ -224,4 +233,60 @@ fn cut(message: &Value, limit: usize) -> Value {
         }
     }
     message
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::agent::Choice;
+    use crate::agent::prompt::System;
+    use crate::config::{ModelConfig, Provider};
+    use crate::llm::message::{Assistant, Part, ToolCall, ToolResult, ToolStatus};
+
+    #[tokio::test]
+    async fn images_that_the_model_has_not_seen_stay_as_long_as_there_is_room() {
+        let (agent, _) = Agent::in_folder("cut", System::default());
+        let config = |images| ModelConfig { images, context_window: Some(10_000), ..ModelConfig::named("m") };
+        let [sees, reads] = [true, false].map(|images| Arc::new(Model::new("p", &Provider::default(), config(images))));
+        agent.set_choice(Choice { model: sees.clone(), level: "off".into(), is_fallback: false });
+        agent.context_tokens.store(6_000, Ordering::Relaxed);
+
+        let user = |part: Part| Message::User { content: vec![part] };
+        let image = || Part::Image { mime: "image/png".into(), data: "QQ==".into() };
+        let answer = |text: &str, calls: &[&str]| {
+            let call = |id: &&str| ToolCall {
+                id: id.to_string(),
+                name: "read".into(),
+                arguments: "{}".into(),
+                extra_content: None,
+                refusal: None,
+            };
+            Message::Assistant(Assistant { text: text.into(), tool_calls: calls.iter().map(call).collect(), ..Assistant::default() })
+        };
+        let result = |id: &str, part| Message::Tool(ToolResult::new(id, "read", ToolStatus::Completed, vec![part]));
+        let long = |tokens: usize| Part::text("word".repeat(tokens));
+        let cut = |messages: &[Message], model: &Model, was_refused| {
+            let context: Vec<_> = messages.iter().map(|message| (0, Cow::Borrowed(message))).collect();
+            agent.cut(&context, model, was_refused)
+        };
+
+        let start = [user(long(50)), answer("Hello.", &[])];
+        let seen = [&start[..], &[user(image()), answer("Red.", &[]), user(long(1_000))]].concat();
+        assert_eq!(cut(&seen, &sees, true), Some(3));
+
+        // A step with an image stays, and nothing is left to replace after that.
+        let step = |tokens| [answer("", &["1", "2"]), result("1", image()), result("2", long(tokens))];
+        let small = [&start[..], &step(1_000)].concat();
+        assert_eq!([cut(&small, &sees, false), cut(&small, &sees, true)], [None, Some(2)]);
+        // A large one goes too, also before it was refused.
+        let large = [&start[..], &step(8_000)].concat();
+        assert_eq!([cut(&large, &sees, false), cut(&large, &sees, true)], [Some(5), Some(5)]);
+        assert_eq!(cut(&large, &reads, true), Some(5));
+
+        // When there is nothing else, the session must not get stuck.
+        let last = [Message::Summary { text: "Earlier.".into() }, user(image())];
+        assert_eq!([cut(&last, &sees, false), cut(&last, &sees, true)], [None, Some(2)]);
+    }
 }

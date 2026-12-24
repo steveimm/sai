@@ -73,6 +73,9 @@ pub enum Delta<'a> {
         delay: Duration,
         error: &'a str,
     },
+    /// The server refused the length of the request, and it is sent again with less room for the answer.
+    /// Has the window that the server has named.
+    LessRoom(Option<u64>),
     /// Comes once for each request that was sent, with zeros when the server reported nothing.
     Usage(Usage),
     /// Something that the user has to know, but that does not end the request.
@@ -135,10 +138,14 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
     let mut attempt = 0;
     loop {
         let mut usage = Usage::default();
+        let mut has_begun = false;
         let mut forward = |delta: Delta| match delta {
             // Some servers repeat it with every chunk.
             Delta::Usage(so_far) => usage = so_far,
-            delta => on(delta),
+            delta => {
+                has_begun = true;
+                on(delta);
+            }
         };
         let reply = match &post {
             Some(post) => stream(&request, post, cancel, &mut forward).await,
@@ -157,6 +164,13 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
             Err(Attempt::Final(Failure::Fatal { status: Some(400 | 422), message }))
                 if message.contains("stream_options") && post.as_mut().is_some_and(|post| request.leave_out_usage(post)) =>
             {
+                continue;
+            }
+            // Many servers count the room for the answer too.
+            Err(Attempt::Final(Failure::Overflow { limit, .. }))
+                if !has_begun && post.as_mut().is_some_and(|post| request.leave_less_room(post, limit)) =>
+            {
+                on(Delta::LessRoom(limit));
                 continue;
             }
             Err(Attempt::Final(failure)) => return Err(failure),
@@ -190,14 +204,28 @@ impl Request<'_> {
     /// Takes `stream_options` out of a request that the server has refused, and out of all later ones for the model.
     /// The usage is then an estimate. False when there is nothing to take out, or when the user has set the field.
     fn leave_out_usage(&self, post: &mut reqwest::Request) -> bool {
-        let mut body: Value = post.body().and_then(|body| serde_json::from_slice(body.as_bytes()?).ok()).unwrap_or_default();
         let is_set = self.model.config.extra_body.contains_key("stream_options");
-        if is_set || body.as_object_mut().and_then(|body| body.remove("stream_options")).is_none() {
+        let is_changed = !is_set && change_body(post, |body| body.remove("stream_options").is_some());
+        if is_changed {
+            self.model.without_usage.store(true, Ordering::Relaxed);
+        }
+        is_changed
+    }
+
+    /// Lowers `max_tokens` to what the named window leaves free, and at least by half, because the size of the prompt is an estimate.
+    /// False when that cannot help, or when the user has set the field in `extra_body`.
+    fn leave_less_room(&self, post: &mut reqwest::Request, window: Option<u64>) -> bool {
+        let config = &self.model.config;
+        let is_ours = config.max_tokens.is_some() && !config.extra_body.contains_key("max_tokens");
+        if !is_ours || window.is_some_and(|window| window <= self.prompt_tokens) {
             return false;
         }
-        self.model.without_usage.store(true, Ordering::Relaxed);
-        *post.body_mut() = Some(body.to_string().into());
-        true
+        let free = window.map_or(u64::MAX, |window| room_for_answer(window, self.prompt_tokens));
+        change_body(post, |body| {
+            let Some(room) = body.get("max_tokens").and_then(Value::as_u64).filter(|room| *room > MIN_OUTPUT) else { return false };
+            body.insert("max_tokens".into(), json!((room / 2).min(free).max(MIN_OUTPUT)));
+            true
+        })
     }
 
     /// Takes the messages out of the request, because a copy of a long conversation needs much memory.
@@ -217,9 +245,7 @@ impl Request<'_> {
             }
         }
         if let Some(limit) = config.max_tokens {
-            let free = self.window.saturating_sub(self.prompt_tokens);
-            let margin = MIN_MARGIN.max(self.prompt_tokens * 15 / 100).min(free / 2);
-            body.insert("max_tokens".into(), json!(limit.min((free - margin).max(MIN_OUTPUT))));
+            body.insert("max_tokens".into(), json!(limit.min(room_for_answer(self.window, self.prompt_tokens))));
         }
         if let Some(format) = &self.response_format {
             body.insert("response_format".into(), format.clone());
@@ -237,6 +263,22 @@ impl Request<'_> {
         }
         Value::Object(body)
     }
+}
+
+fn room_for_answer(window: u64, prompt: u64) -> u64 {
+    let free = window.saturating_sub(prompt);
+    let margin = MIN_MARGIN.max(prompt * 15 / 100).min(free / 2);
+    (free - margin).max(MIN_OUTPUT)
+}
+
+/// Changes the body of a request that is sent again. `change` returns whether it has changed something.
+fn change_body(post: &mut reqwest::Request, change: impl FnOnce(&mut Map<String, Value>) -> bool) -> bool {
+    let mut body = post.body().and_then(|body| serde_json::from_slice(body.as_bytes()?).ok()).unwrap_or_default();
+    let is_changed = change(&mut body);
+    if is_changed {
+        *post.body_mut() = Some(Value::Object(body).to_string().into());
+    }
+    is_changed
 }
 
 /// Replaces `$thinking` and `$effort`. A key or an item whose level has no value is left out.
@@ -592,7 +634,7 @@ static NOT_OVERFLOW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)rate.?limit|too many requests|throttl|tokens per (?:minute|day)|deadline exceeded").unwrap());
 static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)(?:maximum model length of|context (?:size|window|length) (?:(?:is|of)(?: only)?|\()|\bn_ctx"?\s*[:=(])\s*(\d[\d,]*)"#,
+        r#"(?i)(?:maximum model length of|context (?:size|window|length) (?:(?:is|of)(?: only)?|\()|\bn_ctx"?\s*[:=(]|max_new_tokens\W+must be <=)\s*(\d[\d,]*)"#,
     )
     .unwrap()
 });
@@ -691,6 +733,7 @@ mod tests {
              However, the model is loaded with context length of only 20000 tokens",
             "The number of tokens to keep from the initial prompt is greater than the context length (n_keep: 30000>= n_ctx: 20000).",
             "Cannot truncate prompt with n_keep (30000) >= n_ctx (20000)",
+            "`inputs` tokens + `max_new_tokens` must be <= 20000. Given: 30000 `inputs` tokens and 16000 `max_new_tokens`",
             "Reached context length of 20000 tokens with model (arch: qwen3vlmoe) that does not currently support mid-generation",
         ] {
             assert_eq!(limit(Some(400), body), Some(20000), "{body}");

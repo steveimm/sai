@@ -282,12 +282,10 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
                 continue;
             }
         };
-        // Reading a pipe would never end.
-        if !path.is_file() {
-            continue;
-        }
-        let file = match File::open(&path) {
-            Ok(file) => file,
+        // Reading a pipe would never end, so only files are opened.
+        let file = match fs::metadata(&path).and_then(|found| found.is_file().then(|| File::open(&path)).transpose()) {
+            Ok(Some(file)) => file,
+            Ok(None) => continue,
             Err(error) => {
                 denied.extend(is_denied(&error).then(|| relative(&path, cwd)));
                 continue;
@@ -348,25 +346,29 @@ mod tests {
     #[test]
     fn what_may_not_be_read_is_named() {
         let root = std::env::temp_dir().join(format!("sai-denied-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("closed")).unwrap();
-        std::fs::write(root.join("open.txt"), "word").unwrap();
-        std::fs::write(root.join("secret.txt"), "word").unwrap();
-        let set_mode = |mode| {
-            for name in ["closed", "secret.txt"] {
+        for folder in ["closed", "listed"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for file in ["listed/a.txt", "open.txt", "secret.txt"] {
+            std::fs::write(root.join(file), "word").unwrap();
+        }
+        let set_modes = |modes: [u32; 3]| {
+            for (name, mode) in ["closed", "listed", "secret.txt"].into_iter().zip(modes) {
                 std::fs::set_permissions(root.join(name), Permissions::from_mode(mode)).unwrap();
             }
         };
-        set_mode(0);
+        // The names in the second folder can be read, and nothing else.
+        set_modes([0, 0o444, 0]);
         // Nothing stops root.
         let is_root = std::fs::read_dir(root.join("closed")).is_ok();
         let text = |output: Result<Output>| crate::llm::message::text_of(&output.unwrap().content);
         let limit = Limit::new(CancellationToken::new());
         let found = text(grep(json!({ "pattern": "word" }), &root, &limit));
         let listed = text(find(json!({ "pattern": "*.md" }), &root, &limit));
-        set_mode(0o700);
+        set_modes([0o700; 3]);
         std::fs::remove_dir_all(&root).unwrap();
         if !is_root {
-            assert_eq!(found, "open.txt:1:word\n\n[No permission to read: closed, secret.txt]");
+            assert_eq!(found, "open.txt:1:word\n\n[No permission to read: closed, listed/a.txt, secret.txt]");
             assert_eq!(listed, "No files found.\n\n[No permission to read: closed]");
         }
     }

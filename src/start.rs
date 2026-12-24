@@ -246,6 +246,13 @@ mod tests {
         shared.models.read().unwrap().iter().map(|model| model.name()).collect()
     }
 
+    /// Waits for a request.
+    async fn asked(server: &TcpListener) -> TcpStream {
+        let (mut stream, _) = server.accept().await.unwrap();
+        stream.read_buf(&mut Vec::new()).await.unwrap();
+        stream
+    }
+
     /// Answers a request for the models of a server.
     async fn list(mut stream: TcpStream, id: &str) {
         let body = format!("{{\"data\": [{{\"id\": \"{id}\"}}]}}");
@@ -295,8 +302,7 @@ mod tests {
         shared.set_config(config(&format!("[providers.p]\nbase_url = \"http://{}\"", server.local_addr().unwrap())));
 
         let reply = async {
-            let (mut stream, _) = server.accept().await.unwrap();
-            stream.read_buf(&mut Vec::new()).await.unwrap();
+            let stream = asked(&server).await;
             shared.set_config(config("[providers.p]\nbase_url = \"http://a\"\nmodels = [{ id = \"new\" }]"));
             list(stream, "old").await;
         };
@@ -319,12 +325,12 @@ mod tests {
 
         let arrived = Notify::new();
         let replies = async {
-            list(servers[1].accept().await.unwrap().0, "m").await;
+            list(asked(&servers[1]).await, "m").await;
             arrived.notified().await;
             assert_eq!(names(&shared), ["z/m"]);
             // Without a wanted model, the first one of all is used, which can still come.
             assert!(is_settled(Some("z/m")) && !is_settled(Some("slow/m")) && !is_settled(None));
-            list(servers[0].accept().await.unwrap().0, "m").await;
+            list(asked(&servers[0]).await, "m").await;
         };
         let (failed, ()) = tokio::join!(discover_models(&shared, || arrived.notify_one()), replies);
         assert_eq!((failed.len(), names(&shared)), (0, vec!["slow/m".into(), "z/m".into()]));

@@ -137,19 +137,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn images_that_a_server_refuses_are_not_replaced_by_a_summary() {
-        let (base_url, requests) = serve(&[("decoded body exceeds 100 bytes", "error"), ("You sent an image.", "stop")]);
-        let (agent, folder) = agent("recap-image", base_url);
-        let cancel = CancellationToken::new();
-        let image = Part::Image { mime: "image/png".into(), data: "QQ==".into() };
-        agent.push_all([vec![Part::text("Hello.")], vec![image]].map(|content| Message::User { content }));
-        assert!(agent.recap(&cancel).await.is_err());
-        assert_eq!(agent.compact(None, &cancel).await, Ok(false));
-        assert_eq!(requests.lock().unwrap().len(), 1);
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[tokio::test]
     async fn a_recap_repeats_the_conversation_and_never_becomes_part_of_it() {
         let (base_url, requests) =
             serve(&[("Built.", "stop"), ("You wanted a build.\n", "stop"), ("You wan", "length"), ("Tested.", "stop")]);

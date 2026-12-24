@@ -365,6 +365,16 @@ impl Agent {
         configured.min(self.window.load(Ordering::Relaxed))
     }
 
+    /// Remembers the window that the server of a model has named. A side chat asks with the conversation of the main agent.
+    fn learn_window(&self, model: &str, window: u64) {
+        let main = if let Role::Side(main) = &self.role { main.upgrade() } else { None };
+        let agent = main.as_deref().unwrap_or(self);
+        // Another model can check the calls.
+        if agent.choice().is_some_and(|choice| choice.model.name() == model) {
+            agent.window.store(window, Ordering::Relaxed);
+        }
+    }
+
     /// The next compaction then makes the conversation smaller than it was, also when the server has named no limit.
     fn remember_refusal(&self, limit: Option<u64>) {
         if let Some(limit) = limit {
@@ -955,16 +965,7 @@ impl Agent {
     /// because one that the server cannot read would make every later request fail too.
     async fn request(&self, choice: &Choice, compacted: bool, cancel: &CancellationToken) -> Result<Assistant, Failure> {
         tools::ready(self, cancel).await;
-        let window = self.window();
-        let mut reply = self.send(choice, self.conversation(&choice.model), cancel).await;
-        if let Err(Failure::Overflow { limit, .. }) = &reply {
-            self.remember_refusal(*limit);
-            // Many servers count `max_tokens` too, which is smaller as soon as the real window is known.
-            if choice.model.config.max_tokens.is_some() && self.window() < window && !self.is_full(0) {
-                reply = self.send(choice, self.conversation(&choice.model), cancel).await;
-            }
-        }
-        let refused = match reply {
+        let refused = match self.send(choice, self.conversation(&choice.model), cancel).await {
             Ok(message) => {
                 self.refused.store(false, Ordering::Relaxed);
                 return Ok(message);
@@ -976,7 +977,7 @@ impl Agent {
             Failure::Fatal { status, .. } => matches!(status, Some(400 | 404 | 413 | 415 | 422 | 500)),
             Failure::Overflow { limit, .. } => {
                 self.remember_refusal(*limit);
-                compacted || !self.can_compact()
+                compacted || !self.can_compact(&choice.model)
             }
             Failure::Aborted(_) => false,
         };
@@ -1027,6 +1028,7 @@ impl Agent {
             match &delta {
                 Delta::Usage(usage) => self.count(model.clone(), *usage, false),
                 Delta::Limits(limits) => self.shared.limits.update(limits.clone()),
+                Delta::LessRoom(Some(window)) => self.learn_window(&model, *window),
                 _ => {}
             }
             on(delta);
@@ -1073,7 +1075,7 @@ impl Agent {
                         self.emit(Event::Retry { attempt, delay, error: error.into() });
                     }
                     Delta::Notice(text) => self.emit(Event::Warning(text.into())),
-                    Delta::Usage(_) | Delta::Limits(_) => {}
+                    Delta::LessRoom(_) | Delta::Usage(_) | Delta::Limits(_) => {}
                 }
                 self.generated.store(before + tokens(bytes), Ordering::Relaxed);
             })
@@ -1148,17 +1150,14 @@ impl Agent {
     }
 
     fn needs_compaction(&self) -> bool {
-        if !self.shared.config().compaction.auto || self.window() == 0 || !self.answered_since_compaction() {
+        let config = self.shared.config();
+        let settings = &config.compaction;
+        let window = self.window();
+        if !settings.auto || window == 0 || !self.answered_since_compaction() {
             return false;
         }
         let queued: u64 = self.queue().messages.iter().map(|content| Message::User { content: content.clone() }.estimate()).sum();
-        self.is_full(queued)
-    }
-
-    /// Whether the conversation leaves less room in the window than an answer should have.
-    fn is_full(&self, queued: u64) -> bool {
-        let window = self.window();
-        self.update_context() + queued > window - self.shared.config().compaction.reserve(window)
+        self.update_context() + queued > window - settings.reserve(window)
     }
 
     /// Without this check, a window that is too small for the prompt would be compacted before every request.
