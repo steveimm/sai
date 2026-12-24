@@ -63,6 +63,8 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 const WHEEL_ROWS: isize = 3;
 const QUEUE_ROWS: usize = 3;
 const AGENT_ROWS: usize = 6;
+/// Columns of the name of the session in the status line.
+const MAX_NAME: usize = 30;
 /// Ends the process with the code of a lost terminal.
 const LOST: u8 = 129;
 /// Ends it with the code of a panic.
@@ -1639,7 +1641,8 @@ impl App {
         frame.buffer_mut().set_line(input.x + room - row::line_width(&notice) as u16, y, &notice, room);
     }
 
-    /// The model and what it uses, and the folder, which is cut at its start or left out when there is not enough room.
+    /// The name of the session, the model and what it uses, and the folder.
+    /// The folder is cut at its start or left out when there is not enough room.
     /// In a narrow window, the end of the line is cut too.
     fn footer_facts(&self, room: usize) -> Line<'static> {
         let model = match self.agent.choice() {
@@ -1663,13 +1666,17 @@ impl App {
             parts.push(limits.iter().map(limit).collect::<Vec<_>>().join(&Span::raw(" ")));
         }
 
+        let name = self.agent.session().name().map(|name| Line::styled(single_line(name), bold()));
+        let name = name.map(|name| truncate(&name, MAX_NAME.min(room / 3)));
         let taken: usize = parts.iter().map(|part| part.iter().map(Span::width).sum::<usize>() + 3).sum();
+        let taken = taken + name.as_ref().map_or(0, |name| row::line_width(name) + 3);
         let path = display_path(&self.agent.cwd());
         let shorter = path.match_indices('/').map(|(start, _)| format!("…{}", &path[start..]));
         let folder = std::iter::once(path.clone()).chain(shorter).find(|folder| row::width(folder) + taken <= room);
         if let Some(folder) = folder {
             parts.insert(1, vec![Span::styled(folder, Style::new().fg(theme().folder))]);
         }
+        parts.splice(..0, name.map(|name| name.spans));
         Line::from(parts.join(&Span::styled(" · ", dim())))
     }
 }

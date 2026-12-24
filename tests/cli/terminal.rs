@@ -162,6 +162,17 @@ fn a_draft_is_kept_when_the_terminal_closes_while_a_dialog_is_open() {
 }
 
 #[test]
+fn the_status_line_starts_with_the_name_of_the_session() {
+    let sandbox = Sandbox::new("name", |_, _| text("Hello."));
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    for name in ["login page", "a name that is much too long for the status line"] {
+        terminal.write(&format!("/rename {name}\r"));
+        terminal.read_until(&format!(" {} · m · ", if name.len() > 30 { "a name that is much t…" } else { name }));
+    }
+    terminal.close();
+}
+
+#[test]
 fn text_is_still_bold_without_colors() {
     let sandbox = Sandbox::new("colors", |_, _| text("Hello."));
     let mut command = sandbox.command(&[]);
