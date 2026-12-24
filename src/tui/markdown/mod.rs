@@ -5,7 +5,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::highlight::Highlighter;
-use super::row::{Join, Row, width, wrap};
+use super::row::{Join, Row, push_text, width, wrap};
 use super::theme::{accent, bold, dim, theme};
 use crate::text::plain;
 
@@ -16,12 +16,14 @@ pub use stream::Stream;
 
 /// Decoration is left out when it would leave less room than this for the text.
 const MIN_ROOM: usize = 4;
+/// Deeper quotes and lists are drawn as part of the one they are in, because each level needs room on the stack.
+const MAX_NESTING: usize = 50;
 
 /// Renders GitHub flavored markdown.
 pub fn render(source: &str, max_width: usize) -> Vec<Row> {
     let mut document = Document::new(source);
     let mut rows = Vec::new();
-    while document.position().is_some() {
+    while document.peek().is_some() {
         append(&mut rows, document.block(max_width), true);
     }
     rows
@@ -80,16 +82,35 @@ impl<'a> Document<'a> {
         let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
         let parser = Parser::new_ext(source, options);
         let has_definitions = parser.reference_definitions().iter().next().is_some();
-        Self { events: parser.into_offset_iter().collect(), next: 0, has_definitions }
+
+        let mut events: Vec<(Event, Range<usize>)> = Vec::new();
+        let mut depth = 0;
+        for (event, range) in parser.into_offset_iter() {
+            let is_kept = match event {
+                Event::Start(Tag::BlockQuote(_) | Tag::List(_)) => {
+                    depth += 1;
+                    depth <= MAX_NESTING
+                }
+                Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_)) => {
+                    depth -= 1;
+                    depth < MAX_NESTING
+                }
+                Event::Start(Tag::Item) | Event::End(TagEnd::Item) => depth <= MAX_NESTING,
+                _ => true,
+            };
+            let follows_text = events.last().is_some_and(|(last, _)| is_inline(last) && *last != Event::SoftBreak);
+            if is_kept {
+                events.push((event, range));
+            } else if follows_text && event == Event::Start(Tag::Item) {
+                // The text of an item that is left out still gets a line of its own.
+                events.push((Event::SoftBreak, range));
+            }
+        }
+        Self { events, next: 0, has_definitions }
     }
 
     fn peek(&self) -> Option<&Event<'a>> {
         self.events.get(self.next).map(|(event, _)| event)
-    }
-
-    /// Where the next element starts in the source.
-    fn position(&self) -> Option<usize> {
-        self.events.get(self.next).map(|(_, range)| range.start)
     }
 
     fn block(&mut self, max_width: usize) -> Vec<Row> {
@@ -293,7 +314,7 @@ impl<'a> Document<'a> {
                 label.push_str(&text);
             }
             if let Some(line) = lines.last_mut() {
-                line.spans.push(Span::styled(plain(&text), style));
+                push_text(&mut line.spans, &plain(&text), style);
             }
         }
         lines

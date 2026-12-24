@@ -94,11 +94,9 @@ fn part(name: &str, [one, many]: [&str; 2], shown: &[String], start: usize, tota
         bail!("Offset {} is beyond the end of {name} ({count}).", start + 1);
     }
 
-    let mut out = shown.join("\n");
-    if end < total {
-        out.push_str(&format!("\n\n[{}-{end} of {count}. Continue with offset={}.]", start + 1, end + 1));
-    }
-    Ok(Output::text(out))
+    // The note is a part of its own, because the interface counts the lines of the text.
+    let note = (end < total).then(|| Part::text(format!("\n[{}-{end} of {count}. Continue with offset={}.]", start + 1, end + 1)));
+    Ok(Output::parts([Part::text(shown.join("\n"))].into_iter().chain(note).collect()))
 }
 
 fn image(path: &str, mime: &str, mut data: Vec<u8>, file: File) -> Result<Output> {

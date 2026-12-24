@@ -174,7 +174,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Full screen only. All drawing goes through `Terminal::draw`, which makes one synchronized frame.
 - Finished calls fold into one line once something else follows them, see `Transcript::fold`. Changes of files and rejected calls stay in view.
 - What the user opened or closed stays like that until ctrl+o. A block that takes the place of another one keeps its state,
-  see `Transcript::finish_response`.
+  see `Transcript::replace_live`.
 - Draw only on events. The animation tick runs only while something runs, so an idle sai uses no CPU.
 - Lay out only what is on screen. `Transcript::rows` caches the rows of each block by width.
 - Use `row::wrap`, `row::truncate` and `row::width`. Never count characters or bytes for columns.
