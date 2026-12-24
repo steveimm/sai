@@ -57,7 +57,7 @@ Up to 4 run at once and others wait.
 `/agents` lists all of them, **enter** shows what one does and **x** stops it.
 Those that run, wait or are paused are also listed below the input, where **↓** or a click selects them and **ctrl+x** stops one.
 To use one, say so in your message, for example "Let a subagent review the diff".
-For a large task with several of them, there is the skill `orchestrate`, see [skills.md](skills.md).
+For a large task with several of them, there is the skill `subagent-orchestrate`, see [skills.md](skills.md).
 
 ## Web
 

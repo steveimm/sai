@@ -1,5 +1,5 @@
 ---
-name: orchestrate
+name: subagent-orchestrate
 description: Coordinates several subagents on one large task, such as a review of a whole project, broad research or a migration. Read it before you start more than two subagents for the same goal.
 ---
 

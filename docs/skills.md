@@ -58,8 +58,8 @@ A shared folder with the sticky bit, such as `/tmp`, is skipped.
 sai comes with two skills in `~/.sai/skills`:
 
 - `coding` has rules that the model reads before it writes code.
-- `orchestrate` says how to divide a large task between several subagents, which pass on their results in files.
-  For example `/skill:orchestrate Review the whole project for security problems`.
+- `subagent-orchestrate` says how to divide a large task between several subagents, which pass on their results in files.
+  For example `/skill:subagent-orchestrate Review the whole project for security problems`.
 
 Change one to use your own rules, or delete it.
 An update of sai leaves it like that.

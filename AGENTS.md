@@ -439,7 +439,7 @@ Ask before you change one.
 - Rules for code are not part of the system prompt.
   They are the skill `coding` in `skills`, which the model reads when it writes code.
 - There is no workflow engine that runs subagents from a script.
-  The skill `orchestrate` tells the main agent how to do it with the tool `subagent`.
+  The skill `subagent-orchestrate` tells the main agent how to do it with the tool `subagent`.
   Files carry the content between subagents, so the context of the main agent stays small.
 - The skills that come with sai are in `~/.sai/skills` with those of the user, and not in a folder of their own.
   `state.json` has a hash of what sai wrote, so an update never overwrites what the user has changed.
