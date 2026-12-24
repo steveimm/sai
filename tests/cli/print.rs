@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::sandbox::{Reply, Sandbox, calls, end_when, last, messages, text};
+use crate::sandbox::{Reply, Sandbox, calls, end_when, last, messages, text, wait_until};
 
 #[test]
 fn print_mode_waits_only_for_lists_of_models_that_it_needs() {
@@ -29,11 +29,11 @@ fn print_mode_waits_only_for_lists_of_models_that_it_needs() {
         requests.lock().unwrap().is_empty()
     });
     let output = sandbox.sai(&["-p", "-m", "mock/m", "Hello"]);
-    assert!(!has_waited.join().unwrap());
-    assert_eq!(output.stdout, b"Done.\n");
     // Its problem is named all the same.
     let error = String::from_utf8(output.stderr).unwrap();
-    assert!(error.contains("Cannot list the models of other."), "{error}");
+    assert!(output.stdout == b"Done.\n" && error.contains("Cannot list the models of other."), "{error}");
+    // Only now it is certain that sai has asked the other server, which the thread waits for.
+    assert!(!has_waited.join().unwrap());
 }
 
 #[test]
@@ -103,10 +103,8 @@ fn a_signal_that_was_ignored_at_the_start_does_not_end_print_mode() {
             Ok(())
         })
     };
-    let child = command.stdout(Stdio::piped()).spawn().unwrap();
-    while sandbox.requests().is_empty() {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+    wait_until(&mut child, || !sandbox.requests().is_empty());
     assert!(Command::new("kill").args(["-HUP", &child.id().to_string()]).status().unwrap().success());
     assert_eq!(child.wait_with_output().unwrap().stdout, b"Hello.\n");
 }

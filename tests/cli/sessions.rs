@@ -2,7 +2,7 @@ use std::process::Stdio;
 
 use serde_json::{Value, json};
 
-use crate::sandbox::{Reply, Sandbox, calls, last, messages, text};
+use crate::sandbox::{Reply, Sandbox, calls, last, messages, text, wait_until};
 
 #[test]
 fn a_session_continues_by_its_name_and_other_words_are_a_prompt() {
@@ -69,9 +69,7 @@ fn only_after_a_crash_the_model_hears_that_tasks_were_lost() {
     });
     let is_told = |request: &Value| messages(request).iter().any(|message| message.to_string().contains("The session was opened again"));
     let mut child = sandbox.command(&["-p", "Go"]).stdout(Stdio::null()).spawn().unwrap();
-    while !sandbox.path("work/looking").exists() {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait_until(&mut child, || sandbox.path("work/looking").exists());
     child.kill().unwrap();
     child.wait().unwrap();
     for _ in 0..2 {

@@ -1,5 +1,6 @@
 use std::os::unix::fs::PermissionsExt;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -109,7 +110,9 @@ fn background_children_end_with_their_command() {
     });
     assert_eq!(sandbox.answer(&["-p", "Start it"]), "Done.");
     let pid = std::fs::read_to_string(sandbox.path("work/pid")).unwrap();
-    assert!(!Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success());
+    // In a container, an ended process can stay as a zombie.
+    let state = Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap().stdout;
+    assert!(state.is_empty() || state.starts_with(b"Z"), "{}", String::from_utf8_lossy(&state));
     let requests = sandbox.requests();
     let result = last(&requests[1]);
     assert!(result.starts_with("started") && result.ends_with("were stopped when it ended.]"), "{result}");
@@ -199,7 +202,9 @@ fn a_failed_run_does_not_wait_for_subagents() {
         "Wait" => calls(&[("bash", json!({ "command": "sleep 300" }))]),
         _ => Reply::Error(400, "No such option"),
     });
+    let start = Instant::now();
     let output = sandbox.sai(&["-p", "Go"]);
+    assert!(start.elapsed() < Duration::from_secs(60));
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("No such option"));
 }
