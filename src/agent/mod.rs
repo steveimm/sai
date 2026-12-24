@@ -214,21 +214,20 @@ pub struct Queue {
 pub struct Choice {
     pub model: Arc<Model>,
     pub level: String,
-    /// The name of the wanted model, when it is not available and this one takes its place.
-    pub replaces: Option<String>,
+    /// Whether the model takes the place of the wanted one, which is not available.
+    pub is_fallback: bool,
 }
 
 impl Choice {
-    /// What the session has to record: the wanted model, also while another one takes its place, so that the session returns to it.
+    /// What the session has to record. A fallback is not recorded, so that the next start looks for the wanted model again.
     pub fn entry(&self, session: &Session) -> Option<Entry> {
-        let last = session.last_model();
-        if let Some(name) = &self.replaces {
-            return last.is_none().then(|| Entry::Model { model: name.clone(), level: String::new() });
+        if self.is_fallback {
+            return None;
         }
         // Without levels to choose from, it is empty, so that it never counts as a choice.
         let level = if self.model.config.effort.levels().is_empty() { "" } else { &self.level };
         let model = self.model.name();
-        (last != Some((&model, level))).then(|| Entry::Model { model, level: level.into() })
+        (session.last_model() != Some((&model, level))).then(|| Entry::Model { model, level: level.into() })
     }
 }
 

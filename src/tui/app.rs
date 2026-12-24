@@ -478,9 +478,9 @@ impl App {
     /// Leaves the current session and continues with another one.
     pub fn switch(&mut self, mut session: Session) {
         // A new session continues with the current model, also while the servers are asked whether they still have it.
-        // One that is missing is left out, or the new session would leave its model for it later.
+        // With a fallback, it starts like any other new session.
         if !session.is_saved()
-            && self.agent.choice().is_none_or(|choice| choice.replaces.is_none())
+            && self.agent.choice().is_none_or(|choice| !choice.is_fallback)
             && let Some((model, level)) = self.agent.session().last_model()
         {
             let _ = session.push(Entry::Model { model: model.into(), level: level.into() });
