@@ -38,6 +38,8 @@ const MAX_TITLE: usize = 300;
 const MIN_ARTICLE_SHARE: usize = 4;
 /// The conversion calls itself for each level, so a page with thousands of them would overflow the stack.
 const MAX_NESTING: usize = 300;
+/// What is not part of the content.
+const SKIPPED: [&str; 11] = ["title", "script", "style", "noscript", "template", "nav", "footer", "select", "button", "svg", "iframe"];
 /// Stands for a backslash of the page during the conversion, which adds others as escapes. Unicode reserves it for such uses.
 const BACKSLASH: &str = "\u{fdd0}";
 
@@ -479,6 +481,53 @@ fn is_inside(node: &Node<'_>, fits: impl Fn(&Node<'_>) -> bool) -> bool {
     successors(node.parent(), Node::parent).any(|node| fits(&node))
 }
 
+/// The text of code as the page shows it. The handlers of the crate would add markup for the elements in it.
+fn code_text(handlers: &dyn Handlers, node: &Node<'_>) -> String {
+    let mut text = String::new();
+    add_code(&mut text, handlers, node);
+    text
+}
+
+fn add_code(text: &mut String, handlers: &dyn Handlers, node: &Node<'_>) {
+    let end_line = |text: &mut String| {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+    };
+    let mut number = node.attr("start").and_then(|start| start.parse::<i32>().ok()).map_or(1, i64::from);
+
+    for child in node.children().iter() {
+        match child.tag_name() {
+            None => text.push_str(child.text().as_deref().unwrap_or_default()),
+            Some(tag) if SKIPPED.contains(&tag) => {}
+            Some("br") => text.push('\n'),
+            Some("a" | "img") => text.extend(handlers.handle(&child, Context::INLINE).map(|result| result.content)),
+            // These start a line. The cell in front of one with code often has only the number of the line.
+            Some(
+                tag @ ("address" | "article" | "aside" | "blockquote" | "caption" | "center" | "dd" | "details" | "div" | "dt" | "fieldset"
+                | "figcaption" | "figure" | "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hr" | "li" | "main" | "p"
+                | "pre" | "section" | "summary" | "td" | "th"),
+            ) => {
+                end_line(text);
+                let start = text.len();
+                add_code(text, handlers, &child);
+                if tag == "li" && node.tag_name() == Some("ol") {
+                    text.insert_str(start, &format!("{number}. "));
+                    number += 1;
+                }
+                end_line(text);
+            }
+            Some(_) => add_code(text, handlers, &child),
+        }
+    }
+}
+
+/// The programming language that a class names, as in <code class="language-rust">.
+fn language(node: &Node<'_>) -> Option<String> {
+    let classes = node.attr("class")?;
+    classes.split_ascii_whitespace().find_map(|class| class.strip_prefix("language-")).map(String::from)
+}
+
 /// Makes links absolute and leaves out what is not part of the content.
 /// Without a base, the result is only for comparing sizes. So links have no address, and an <aside>, often a long sidebar, is left out.
 fn converter(base: Option<Url>) -> HtmlToMarkdown {
@@ -487,11 +536,10 @@ fn converter(base: Option<Url>) -> HtmlToMarkdown {
         ul_bullet_spacing: 1,
         ol_number_spacing: 1,
         pad_table_cells: false,
-        bare_pre_as_code_block: true,
         nesting_depth_limit: NestingDepthLimit::Error(MAX_NESTING),
         ..Options::default()
     };
-    let mut skipped = vec!["title", "script", "style", "noscript", "template", "nav", "footer", "select", "button", "svg", "iframe"];
+    let mut skipped = SKIPPED.to_vec();
     if base.is_none() {
         skipped.push("aside");
     }
@@ -519,26 +567,32 @@ fn converter(base: Option<Url>) -> HtmlToMarkdown {
             let (in_pre, in_code) = (is_inside(element.node, named("pre")), is_inside(element.node, named("code")));
             let is_left_out = if is_anchor { in_pre || in_code } else { in_pre && in_code };
             let target = link_target(element, "href").filter(|_| !is_left_out);
-            let Some(target) = target else { return Some(handlers.walk_children(element.node, element.context)) };
-            let text = handlers.walk_children_content(element.node, Context { kind: ContextKind::Inline, ..element.context });
+            let content = |context| {
+                if in_pre || in_code { code_text(handlers, element.node) } else { handlers.walk_children_content(element.node, context) }
+            };
+            let Some(target) = target else { return Some(content(element.context).into()) };
+            let text = content(Context { kind: ContextKind::Inline, ..element.context });
             Some(format!("[{}]{target}", text.trim_matches('\n')).into())
         })
         .add_handler(vec!["img"], move |_: &dyn Handlers, element: &Element| {
             let text = element.node.attr("alt").map(|alt| single_line(&alt)).unwrap_or_default();
             Some(target(element, "src").map(|target| format!("![{text}]{target}")).unwrap_or(text).into())
         })
-        .add_handler(vec!["pre"], |handlers: &dyn Handlers, element: &Element| {
-            // In a table cell, only a block context makes a code block of it.
-            let is_cell = element.context == Context::INLINE;
-            if is_cell { handlers.handle(element.node, Context::BLOCK) } else { handlers.fallback(element) }
-        })
-        .add_handler(vec!["li", "p", "td", "th"], |handlers: &dyn Handlers, element: &Element| {
-            // Lines of code can be in these, and there they would lose their spaces.
-            if !is_inside(element.node, named("pre")) {
-                return handlers.fallback(element);
+        .add_handler(vec!["pre", "code"], |handlers: &dyn Handlers, element: &Element| {
+            let code = code_text(handlers, element.node);
+            if code.trim_ascii().is_empty() {
+                return None;
             }
-            let line = handlers.walk_children_content(element.node, Context { literal: true, ..element.context });
-            Some(format!("\n{}\n", line.trim_matches('\n')).into())
+            let longest = code.split(|char| char != '`').map(str::len).max().unwrap_or(0);
+            // The <pre> can also be inside of the <code>.
+            if element.node.find(named("pre")).is_some() {
+                let language = element.node.find(|node| language(node).is_some()).and_then(|node| language(&node)).unwrap_or_default();
+                let (code, fence) = (code.strip_suffix('\n').unwrap_or(&code), "`".repeat(longest.max(2) + 1));
+                return Some(format!("\n\n{fence}{language}\n{code}\n{fence}\n\n").into());
+            }
+            let (code, mark) = (code.trim_ascii().replace('\n', " "), "`".repeat(longest + 1));
+            let space = if code.starts_with('`') || code.ends_with('`') { " " } else { "" };
+            Some(format!("{mark}{space}{code}{space}{mark}").into())
         })
         .build()
 }
@@ -610,8 +664,22 @@ mod tests {
         assert_eq!(markdown(r"<ul><li><pre>a\_b</pre></li></ul><p>c_d</p>"), "- ```\n  a\\_b\n  ```\n\nc_d");
         assert_eq!(markdown("<pre>```\n\\_</pre><p>c_d</p>"), "````\n```\n\\_\n````\n\nc_d");
         assert_eq!(markdown(r"<table><tr><td><pre>~/a\_b</pre></td></tr></table>"), "```\n~/a\\_b\n```");
-        assert!(markdown("<pre>~/bin <code>ls</code></pre>").starts_with("~/bin "));
+        assert_eq!(markdown("<pre>~/bin <code>ls</code></pre>"), "```\n~/bin ls\n```");
         assert_eq!(markdown(r"<p>A&amp;B costs $5, \$HOME and <code>&#92;_</code> do not.</p>"), r"A&B costs $5, \$HOME and `\_` do not.");
+    }
+
+    #[test]
+    fn code_has_only_the_text_that_the_page_shows() {
+        let html = "<pre><b>const char *uri</b>(<b>char **</b><i>argv</i>);</pre>";
+        assert_eq!(markdown(html), "```\nconst char *uri(char **argv);\n```");
+        let html = r"<pre><code class='language-sh'><em>curl</em> \<br>  -d x=1<br></code></pre>";
+        assert_eq!(markdown(html), "```sh\ncurl \\\n  -d x=1\n```");
+        let html = "<pre><code><div>if a:</div><div>    b</div><div><br></div><div>c</div></code></pre>";
+        assert_eq!(markdown(html), "```\nif a:\n    b\n\nc\n```");
+        assert_eq!(markdown("<pre>[<code>time</code> [<code>-p</code>]]</pre>"), "```\n[time [-p]]\n```");
+        assert_eq!(markdown("<pre><h2>a_b</h2><hr><blockquote>c   d</blockquote></pre>"), "```\na_b\nc   d\n```");
+        assert_eq!(markdown("<code><pre>a <b>b</b>\n  c</pre></code>"), "```\na b\n  c\n```");
+        assert_eq!(markdown("<p>Run <code>rm <i>file</i></code> <b>now</b>.</p>"), "Run `rm file` **now**.");
     }
 
     #[test]
