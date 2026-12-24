@@ -209,8 +209,11 @@ impl Subagent {
 
     /// Sends a message of the main agent.
     pub fn send(&self, parent: &Arc<Agent>, message: Message) {
-        self.go_on(parent, || {
-            if let Message::Task { text } = &message {
+        self.go_on(parent, |is_running| {
+            // While it runs, it reads the task soon, and what is arriving stays in one piece on screen.
+            if let Message::Task { text } = &message
+                && !is_running
+            {
                 self.agent.emit(Event::Task(text.clone()));
             }
             self.agent.note(message);
@@ -219,15 +222,16 @@ impl Subagent {
 
     /// Sends a message of the user.
     pub fn submit(&self, parent: &Arc<Agent>, content: Vec<Part>, delivery: Delivery) {
-        self.go_on(parent, || self.agent.submit(content, delivery));
+        self.go_on(parent, |_| self.agent.submit(content, delivery));
     }
 
     /// Adds a message for a subagent, which goes on with it in any state: at once, or when its last run has ended.
-    fn go_on(&self, parent: &Arc<Agent>, add_message: impl FnOnce()) {
+    /// `add_message` gets whether it runs.
+    fn go_on(&self, parent: &Arc<Agent>, add_message: impl FnOnce(bool)) {
         {
             // `finish` holds this lock while it looks for messages, so none stays unread.
             let mut state = self.state();
-            add_message();
+            add_message(state.since.is_some());
             self.agent.queue().hold = false;
             state.is_stopping = false;
             if !state.status.is_active() {
@@ -267,7 +271,12 @@ impl Subagent {
     /// Delivers what the subagent has done since its last answer.
     fn end(&self, inner: &mut Inner, state: &mut Progress, status: Status, outcome: &Outcome) {
         state.status = status;
-        let answer = answer(&self.agent, state.delivered, status, outcome);
+        let mut answer = answer(&self.agent, state.delivered, status, outcome);
+        // One that has never run keeps its task, so that it can still be resumed.
+        if !state.elapsed().is_zero() && self.agent.queue().drop_tasks() {
+            answer.push_str("\n\nIt has not read what you wrote to it last.");
+            self.agent.emit(Event::TasksDropped);
+        }
         state.delivered = self.agent.session().entries().len();
         inner.results.push(SubagentResult {
             id: self.id().into(),
@@ -338,7 +347,11 @@ async fn run(parent: Arc<Agent>, child: Arc<Subagent>) {
 fn finish(parent: &Agent, child: &Subagent, outcome: &Outcome) -> bool {
     let mut inner = parent.subagents.inner();
     let mut state = child.state();
-    let has_messages = child.agent.queue().has_messages();
+    let has_messages = match outcome {
+        // The user wants to say something then, and the main agent has to hear of it.
+        Outcome::Rejected => !child.agent.queue().messages.is_empty(),
+        _ => child.agent.queue().has_messages(),
+    };
     let has_answer = *outcome == Outcome::Done && child.agent.final_answer(state.delivered).is_some();
     // A pause can come too late for the last response. The answer is then complete, unless a message still waits.
     // Without anything read, the subagent is what it was before.
@@ -359,6 +372,9 @@ fn finish(parent: &Agent, child: &Subagent, outcome: &Outcome) -> bool {
             Outcome::Failed(_) => Status::Failed,
         };
         child.end(&mut inner, &mut state, status, outcome);
+    } else {
+        // The run showed them above the input box.
+        child.agent.queue().tasks().for_each(|text| child.agent.emit(Event::Task(text.into())));
     }
     state.is_stopping = false;
     child.agent.session().close();
@@ -373,19 +389,27 @@ fn answer(agent: &Agent, from: usize, status: Status, outcome: &Outcome) -> Stri
         return "It was stopped before it started.".into();
     }
     let transcript: PathBuf = agent.session().path.clone();
-    let mut text = agent.last_answer(from).unwrap_or_else(|| "It gave no answer.".into());
-    if text.len() > MAX_BYTES {
-        text = format!("{}\n\n[Cut. The full answer is in {}.]", head_str(&text, MAX_BYTES), transcript.display());
-    }
+    let cut = |text: String| match text.len() {
+        0..=MAX_BYTES => text,
+        _ => format!("{}\n\n[Cut. The full answer is in {}.]", head_str(&text, MAX_BYTES), transcript.display()),
+    };
+    let mut answers = agent.answers(from);
+    let last = agent.last_answer(from).unwrap_or_else(|| "It gave no answer.".into());
+    answers.pop_if(|answer| *answer == last);
+    // The last one comes first, because it can correct the others.
+    let earlier = match answers.join("\n\n") {
+        text if text.is_empty() => text,
+        text => format!("\n\nWhat it had answered before:\n{}", cut(text)),
+    };
     let reason = match (status, outcome) {
-        (Status::Completed, _) => return text,
+        (Status::Completed, _) => return cut(last) + &earlier,
         (Status::Incomplete, Outcome::Cut) => "Its last response was cut by the output limit.".to_string(),
         (Status::Incomplete, _) => "It ended without a final answer.".to_string(),
         (Status::Rejected, _) => format!("The user rejected {}.", rejected_call(agent)),
         (_, Outcome::Failed(error)) => error.clone(),
         _ => "It was stopped before it finished.".to_string(),
     };
-    format!("{reason}\n\nIts last message:\n{text}\n\nTranscript: {}", transcript.display())
+    format!("{reason}\n\nIts last message:\n{}{earlier}\n\nTranscript: {}", cut(last), transcript.display())
 }
 
 fn rejected_call(agent: &Agent) -> String {
@@ -476,9 +500,23 @@ mod tests {
         child.send(&parent, task());
         assert_eq!((child.progress().status, parent.subagents.inner().runs.len()), (Status::Queued, 0));
 
-        // The interface hears of each task when it is sent, also when no run starts.
+        // The user has rejected a call, so only their own message makes it go on.
+        child.take_queue(&parent);
+        parent.subagents.take_results();
+        begin(&child);
+        parent.subagents.inner().is_closed = false;
+        child.send(&parent, task());
+        assert!(finish(&parent, &child, &Outcome::Rejected));
+        let result = parent.subagents.take_results().pop().unwrap();
+        assert!(result.status == Status::Rejected && result.answer.ends_with("It has not read what you wrote to it last."));
+        begin(&child);
+        child.submit(&parent, vec![Part::text("Stop it.")], Delivery::Steer);
+        assert!(!finish(&parent, &child, &Outcome::Rejected));
+        parent.subagents.inner().is_closed = true;
+
+        // The interface hears of a task that waits, also when no run starts. The run that goes on reads the others soon.
         let events = std::iter::from_fn(|| parent.shared.events.try_recv());
-        assert_eq!(events.filter(|(id, event)| id == child.id() && matches!(event, Event::Task(_))).count(), 5);
+        assert_eq!(events.filter(|(id, event)| id == child.id() && matches!(event, Event::Task(_))).count(), 1);
     }
 
     #[test]
@@ -560,6 +598,16 @@ mod tests {
         begin(&child);
         assert!(finish(&parent, &child, &Outcome::Done));
         assert!(answer().starts_with("It ended without a final answer.\n\nIts last message:\nIt gave no answer."));
+
+        // A message has arrived while it wrote its answer.
+        begin(&child);
+        say("All findings.");
+        child.send(&parent, task());
+        assert!(!finish(&parent, &child, &Outcome::Done));
+        read(&child);
+        say("And more.");
+        assert!(finish(&parent, &child, &Outcome::Done));
+        assert_eq!(answer(), "And more.\n\nWhat it had answered before:\nAll findings.");
 
         // What it said before a pause was not delivered yet.
         begin(&child);

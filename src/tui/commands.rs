@@ -460,7 +460,7 @@ impl App {
 
     /// How to stop the work of the main agent. With a subagent on screen, esc goes back first.
     fn interrupt_hint(&self) -> &'static str {
-        if self.is_main() { "Press esc to interrupt it first." } else { "Go back to main with esc and interrupt it there first." }
+        if self.is_main() { "Press esc to interrupt it first." } else { "Go back to Main with esc and interrupt it there first." }
     }
 
     /// Asks first when running commands or background work would end.
@@ -583,6 +583,10 @@ impl App {
     /// Finds the skills for the folder of the agent on screen and completes them together with the commands.
     pub fn load_skills(&mut self) {
         (self.skills, self.skipped) = prompt::skills(&self.shared.config(), &self.shown().cwd());
+        let files = self.skills.iter().map(|skill| (skill.path.clone(), skill.name.clone())).collect();
+        if *self.skill_files != files {
+            self.skill_files = Arc::new(files);
+        }
 
         let builtin = COMMANDS.map(|(name, description, argument)| Command {
             name: name.into(),

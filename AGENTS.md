@@ -112,7 +112,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   Both start it again when it does not run, see `Subagent::go_on`.
   A run needs a moment to end, and a message can arrive in it.
   So `subagent::finish` looks for messages under the same lock, and the subagent goes on when there is one.
-  Only the answer after that is delivered.
+  What it has answered until then is delivered below the answer after that.
+  After a rejected call, only a message of the user makes it go on, and what the main agent has written meanwhile is dropped.
   What the user takes back goes through `Subagent::take_queue`, so one that waited only for this message does not start.
   When its run has read nothing yet, because it compacts first, the run is interrupted and nothing is delivered.
 - What the main agent writes to a subagent is a `Message::Task`, and what the user writes is a `Message::User`.
@@ -206,6 +207,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   Claude Code knows a tool only by its full name with `mcp__sai__`, so the name counts as the model wrote it.
 - During a call, Claude Code presents each message as one of the user.
   So what tasks and subagents report goes into the last result that it asks for, see `convert::news`.
+  What the main agent writes to a subagent stays a message, with its `<task>` tags.
+  In a result, haiku took it for an order in the file that it had read, and ignored it.
 - Other sessions of Claude Code on the same computer can write to each other.
   `SETTINGS` turns that off, or their messages get into the conversation.
 - A process ends with SIGTERM and in the background, as soon as its `Process` is dropped.
@@ -280,7 +283,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Terminals disagree about the width of symbols with several characters, such as emoji and letters with vowel signs.
   So a row with one is cleared and printed as a whole when it changes, see `take_uncertain_rows`.
 - Finished calls fold into one line once something else follows them, see `Transcript::fold`.
-  Changes of files and rejected calls stay in view.
+  Changes of files, rejected calls and the reading of a skill stay in view.
 - What the user opened or closed stays like that until ctrl+o, or ctrl+t for thoughts.
   A block that takes the place of another one keeps its state, see `Transcript::replace_live`.
 - Draw only on events.

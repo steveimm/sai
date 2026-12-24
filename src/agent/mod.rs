@@ -183,7 +183,19 @@ pub struct Queue {
 impl Queue {
     /// Whether the user or the main agent has written something that the agent has not received yet.
     fn has_messages(&self) -> bool {
-        !self.messages.is_empty() || self.notes.iter().any(|note| matches!(note, Message::Task { .. }))
+        !self.messages.is_empty() || self.tasks().next().is_some()
+    }
+
+    /// What the main agent has written to a subagent that has not received it yet.
+    pub fn tasks(&self) -> impl Iterator<Item = &str> {
+        self.notes.iter().filter_map(|note| if let Message::Task { text } = note { Some(text.as_str()) } else { None })
+    }
+
+    /// Forgets the tasks. Returns whether there were any.
+    fn drop_tasks(&mut self) -> bool {
+        let before = self.notes.len();
+        self.notes.retain(|note| !matches!(note, Message::Task { .. }));
+        self.notes.len() < before
     }
 
     /// How many steering messages wait.
@@ -1019,7 +1031,7 @@ impl Agent {
         drop(queue);
 
         // A watcher can lead to the same call in every run.
-        if moment == Moment::Start || inputs.iter().any(|message| matches!(message, Message::User { .. })) {
+        if moment == Moment::Start || inputs.iter().any(|message| matches!(message, Message::User { .. } | Message::Task { .. })) {
             *self.repeats.lock().unwrap() = Repeats::default();
         }
         self.emit(Event::Changed);
@@ -1285,6 +1297,19 @@ impl Agent {
     /// The text of the last response since an entry. None when that response has only reasoning or calls.
     pub fn final_answer(&self, from: usize) -> Option<String> {
         self.responses(from).into_iter().next().filter(|text| !text.is_empty())
+    }
+
+    /// The texts that the agent has ended its work with since an entry. There are several when it got another message meanwhile.
+    pub fn answers(&self, from: usize) -> Vec<String> {
+        let session = self.session();
+        let text = |(index, entry): (usize, &Entry)| match entry {
+            Entry::Message { message: Message::Assistant(message) } if index >= from && message.tool_calls.is_empty() => {
+                let is_whole = matches!(message.stop, Stop::End | Stop::Length);
+                Some(message.text.trim().to_string()).filter(|text| is_whole && !text.is_empty())
+            }
+            _ => None,
+        };
+        session.visible().into_iter().filter_map(text).collect()
     }
 
     /// The texts of the responses since an entry, the latest first.

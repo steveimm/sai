@@ -112,6 +112,8 @@ Their results wait for your next message.
 - `●` marks a tool call that runs, and `○` one that waits.
 - Finished tool calls are folded into one line, such as "Read 2 files, ran 1 command".
   A click on it shows the calls.
+- `✓ skill <name>` says that the model has got the text of a skill, from your `/skill:<name>` or because it has read it by itself.
+  A click on it shows the text.
 - A click on the first or last row of a call or thought shows its details, and a click anywhere in them closes them.
   **ctrl+o** shows or hides the details of all.
 - A click on an item of a list in a dialog does the same as **enter**.
