@@ -3,23 +3,23 @@ name: coding
 description: Rules for writing code, tests, comments and project setup. Read it before you write or change code.
 ---
 
-This skill describes coding rules and instructions that you must follow. However, user request in a session takes higher precedence.
+This skill describes coding rules and instructions that you must follow. However, requests of the user in a session take precedence.
 
 # Algorithm Design
 - Simple is always the best
   - Pursue the most boring but robust solution
   - When you have multiple alternatives of implementing something, default to the simplest one unless you have a good reason not to
     - In such case, prompt the user to check first before proceeding
-- As modular and general as needed, emphasize on **needed**
+- As modular and general as needed, with the emphasis on **needed**
   - Do not implement very specific algorithm to support just one edge case, it will break on others. It has to be robust.
   - Group related functions into one module, otherwise split into different files
-- Never duplicate codes
+- Never duplicate code
   - Before implementing something new, check if the feature already exists and reuse it
-  - If something similar but not exactly the same exists, check if it's worth to refactor the implementation to support all at once
+  - If something similar but not exactly the same exists, check if it's worth refactoring the implementation to support all at once
 
 # Testing
 - Test implementation comes later during refining
-  - Initial implementation requires iteration with user which will break tests if you implement to early, wasting time
+  - Initial implementation requires iteration with user which will break tests if you implement too early, wasting time
   - However, you may test your code in a temporary scratchpad to confirm your implementation if needed
 - Test code coverage is NOT a priority
   - Do not add trivial tests just to make the test suite cover all lines of code
@@ -42,7 +42,7 @@ Examples:
   - It does not have to be a complete full sentence
   - The language style and wording in comment must follow the rules for language in your instructions
 - Do not split your code lines into 80 col max, 120-140 col is fine
-  - When there are too many params in functions, if it exceeds the 140 col, use trailing commas and make each param consumes one line
+  - When there are too many params in functions, if it exceeds the 140 col, use trailing commas and put each param on its own line
   - Same case for when calling the function
 - When writing comment, docstring, readme, never split into new line in between words. Split into newline is only allowed if:
   - it's the end of a sentence (marked by .)
@@ -91,6 +91,6 @@ def quicksort(arr: list[int]) -> list:
 - No module-level docstring, filename and structure should be clear enough
 - Every func must have docstring following google style
   - 1-2 lines brief explanation in the beginning, followed by args, returns, exception, etc.
-  - Don't mention the type in args explanation, the param type already explain that
-  - Exception is built-in functions override like `__enter__`, `__repr__`, etc. You may omit docstring on those, but if there is a specific reason/explanation to be added, then include docstring
-- Each entry in `__all__` inside `__init__` must go on its own line, even if the whole list fit within 140 col
+  - Don't mention the type in args explanation, the param type already explains that
+  - The exception is overrides of built-in functions like `__enter__`, `__repr__`, etc. You may omit docstring on those, but if there is a specific reason/explanation to be added, then include docstring
+- Each entry in `__all__` inside `__init__` must go on its own line, even if the whole list fits within 140 col

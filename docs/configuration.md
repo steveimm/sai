@@ -51,7 +51,8 @@ The variable must be exported in the shell that starts sai.
 - Choices made in the interface apply at once and to sessions that you start later.
   The agent cannot make them, so it asks you to.
   A change of `state.json` by hand has no effect on a sai that is running, also not with `/reload`.
-- A model or an effort chosen in the interface is used instead of the one in `config.toml`, also after a change of that file. Use `/model` and `/effort` to change them.
+- A model or an effort chosen in the interface is used instead of the one in `config.toml`, also after a change of that file.
+  Use `/model` and `/effort` to change them.
 
 ## Check a change
 

@@ -2,16 +2,27 @@
 
 sai is a lean, opinionated coding agent for the terminal, written in Rust.
 It follows the philosophy of [pi](https://github.com/earendil-works/pi) and the look of [codex](https://github.com/openai/codex).
-This file holds the rules and the reasons behind the structure. Read it before you change anything.
+This file holds the rules and the reasons behind the structure.
+Read it before you change anything.
 
 ## Principles
 
-- **Few features, each finished.** Add only what the user of this repository asks for. No plugins, themes, telemetry or settings for taste.
-- **Any OpenAI-compatible endpoint.** Never require a feature that only one server has. What a server may lack has a fallback.
+- **Few features, each finished.**
+  Add only what the user of this repository asks for.
+  No plugins, themes, telemetry or settings for taste.
+- **Any OpenAI-compatible endpoint.**
+  Never require a feature that only one server has.
+  What a server may lack has a fallback.
   Claude Code is the only other kind of provider, and what is special about it stays in `src/llm/claude`.
-- **The prompt prefix is stable.** A request repeats the previous one and adds to its end. This keeps the KV cache of local servers valid.
-- **Nothing is lost.** What the user typed returns to the input box when it was not sent. What the agent did is in the session file.
-- **Boring code.** Take the simplest solution that is robust. No special case for one server, model or input.
+- **The prompt prefix is stable.**
+  A request repeats the previous one and adds to its end.
+  This keeps the KV cache of local servers valid.
+- **Nothing is lost.**
+  What the user typed returns to the input box when it was not sent.
+  What the agent did is in the session file.
+- **Boring code.**
+  Take the simplest solution that is robust.
+  No special case for one server, model or input.
 
 ## Structure
 
@@ -72,19 +83,29 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 ### Where code belongs
 
-- `src` has the ways to start sai, the files on disk and helpers that several folders use. Everything else is in the folder of its topic, whose main file is `mod.rs`.
-- A file is named after its one job. Code goes where a reader looks for that job, not where it was first needed.
-- Every tool of the model has its definition, arguments and `run` in `src/tools`. What also works without the tool, such as background processes, is a module of the engine.
-- The engine never uses `crate::tui`. Print mode runs without the interface.
+- `src` has the ways to start sai, the files on disk and helpers that several folders use.
+  Everything else is in the folder of its topic, whose main file is `mod.rs`.
+- A file is named after its one job.
+  Code goes where a reader looks for that job, not where it was first needed.
+- Every tool of the model has its definition, arguments and `run` in `src/tools`.
+  What also works without the tool, such as background processes, is a module of the engine.
+- The engine never uses `crate::tui`.
+  Print mode runs without the interface.
 
 ### How the parts talk
 
-- `Agent` owns the conversation. The interface calls its methods and never changes the session itself, except through `Agent::push`.
+- `Agent` owns the conversation.
+  The interface calls its methods and never changes the session itself, except through `Agent::push`.
 - An agent reports through `Event`s in one queue, tagged with its ID. Subagents are agents too and use the same queue.
-  An event has only what is new, or replaces the unread one before it. So the queue stays small while nobody reads it. See `Events::send`.
-- `Agent::drive` is the only place where runs of the main agent start. Everything else changes the queue and wakes it.
-- The side chat is an agent too, with a session of its own. It reads the conversation of the main agent and never changes it.
-- `Shared` holds what all agents have in common. It never holds the state of one agent.
+  An event has only what is new, or replaces the unread one before it.
+  So the queue stays small while nobody reads it.
+  See `Events::send`.
+- `Agent::drive` is the only place where runs of the main agent start.
+  Everything else changes the queue and wakes it.
+- The side chat is an agent too, with a session of its own.
+  It reads the conversation of the main agent and never changes it.
+- `Shared` holds what all agents have in common.
+  It never holds the state of one agent.
 - A panic in any thread ends sai, see `start::watch_panics`. tokio only ends the task, and everything that waits for it would wait forever.
 - The interface builds each transcript from session entries, live or loaded, with the same code.
   Text that streams in is shown in live cells, which the finished entry replaces.
@@ -93,163 +114,238 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 ### Model requests
 
-- Past reasoning goes back in the field it arrived in, byte for byte. See `Reasoning` and `to_wire`.
+- Past reasoning goes back in the field it arrived in, byte for byte.
+  See `Reasoning` and `to_wire`.
   So does the `extra_content` of a tool call, without which Gemini rejects the next request.
-- Never change or reorder earlier messages. Changing facts, such as finished tasks or a new folder, are new messages.
-- The system prompt changes only with the folder or the model, and with `/reload`. It has the date and no time.
+- Never change or reorder earlier messages.
+  Changing facts, such as finished tasks or a new folder, are new messages.
+- The system prompt changes only with the folder or the model, and with `/reload`.
+  It has the date and no time.
 - The list of tools stands in front of the conversation, so each change of it makes the server process everything again.
   Only `tool_search`, a change of the servers in `mcp.json` and the restart of a server by the user may change it.
-  Loaded tools go to its end. See `tools::definitions`.
+  Loaded tools go to its end.
+  See `tools::definitions`.
 - The system prompt names the servers with tools on demand, and never whether they work.
   When they change, the model gets a message, see `Agent::changed_servers`.
-- A request waits only for the servers of tools that it declares, see `Mcp::ready`. `tool_search` gives all others the same time, and waits longer only when nothing fits.
-- Reads, searches, commands and read-only MCP tools of one response run together. All other calls run alone and in order.
+- A request waits only for the servers of tools that it declares, see `Mcp::ready`.
+  `tool_search` gives all others the same time, and waits longer only when nothing fits.
+- Reads, searches, commands and read-only MCP tools of one response run together.
+  All other calls run alone and in order.
   See `tools::can_overlap`.
-- Every tool call gets exactly one result, also when it was rejected, interrupted or invalid. Results keep the order of the calls.
+- Every tool call gets exactly one result, also when it was rejected, interrupted or invalid.
+  Results keep the order of the calls.
 - Compaction sends the same system prompt, tools and messages and adds an instruction, so it uses the cache too.
   Only a history that does not fit the window is shortened first.
-- The files in `docs` are read by users and by the agent, which configures sai with them. Change them together with the behavior they describe.
+- The files in `docs` are read by users and by the agent, which configures sai with them.
+  Change them together with the behavior they describe.
 - A side question and a recap send the main conversation unchanged and add to its end, for the same reason.
-- Text from tools, subagents and web pages is data. It is wrapped or serialized so that it cannot pose as the user.
+- Text from tools, subagents and web pages is data.
+  It is wrapped or serialized so that it cannot pose as the user.
 
 ### Claude Code
 
-- The server takes past reasoning only after exactly the conversation in which it was made. Otherwise it drops it, without an error.
-  sai has only a summary of it. So Claude Code keeps the conversation in a session of its own, and sai never sends it reasoning.
+- The server takes past reasoning only after exactly the conversation in which it was made.
+  Otherwise it drops it, without an error.
+  sai has only a summary of it.
+  So Claude Code keeps the conversation in a session of its own, and sai never sends it reasoning.
   When it is dropped anyway, the server says so in `input_transformations`, and sai shows a notice.
-- `Place` says where in its sessions an answer is. It counts only while the conversation before the answer has the same hash.
+- `Place` says where in its sessions an answer is.
+  It counts only while the conversation before the answer has the same hash.
   So after compaction, a new session starts.
-- A running process gets only what is new. A new one goes on after the last answer whose place counts, and gets what came later as messages.
-  It works in a copy, unless nothing came after this answer in its session. A session only finds the messages of its latest branch.
-- The results of open calls go back with the ID of the call. Given as text, they are lost at the next restart, and all later reasoning with them.
-- The instructions and tools at the start of a session never change. Other instructions come as a message.
-  A process starts with exactly the tools that its session had, which `Place` keeps. New ones are added when its first answer begins,
-  so the model has them from the next request on, and a note tells it so. None is removed or changed.
+- A running process gets only what is new.
+  A new one goes on after the last answer whose place counts, and gets what came later as messages.
+  It works in a copy, unless nothing came after this answer in its session.
+  A session only finds the messages of its latest branch.
+- The results of open calls go back with the ID of the call.
+  Given as text, they are lost at the next restart, and all later reasoning with them.
+- The instructions and tools at the start of a session never change.
+  Other instructions come as a message.
+  A process starts with exactly the tools that its session had, which `Place` keeps.
+  New ones are added when its first answer begins, so the model has them from the next request on, and a note tells it so.
+  None is removed or changed.
   Without this, a session that goes from print mode to the interface loses its reasoning, because they have different tools.
 - An answer with calls is in the session a moment after it has arrived, so nothing kills a process right then, see `State::stop`.
-- All tools are those of sai, which Claude Code calls over its input and output. Its own tools, settings, hooks, memory and compaction are off.
-  It makes every call that is complete, also when the answer breaks off after it. Only when a safety check stopped the answer, it may not,
-  and says so.
-  A call of a tool that it does not have, or whose arguments it cannot read, it refuses itself and goes on. So sai does not make it either,
-  see `ToolCall::refusal`.
+- All tools are those of sai, which Claude Code calls over its input and output.
+  Its own tools, settings, hooks, memory and compaction are off.
+  It makes every call that is complete, also when the answer breaks off after it.
+  Only when a safety check stopped the answer, it may not, and says so.
+  A call of a tool that it does not have, or whose arguments it cannot read, it refuses itself and goes on.
+  So sai does not make it either, see `ToolCall::refusal`.
 - During a call, Claude Code presents each message as one of the user.
   So what tasks and subagents report goes into the last result that it asks for, see `convert::news`.
-- Other sessions of Claude Code on the same computer can write to each other. `SETTINGS` turns that off, or their messages get into the conversation.
+- Other sessions of Claude Code on the same computer can write to each other.
+  `SETTINGS` turns that off, or their messages get into the conversation.
 - A process ends with SIGTERM and in the background, as soon as its `Process` is dropped.
   When it is killed, it leaves files and a socket behind.
-- The cost and the limits of the plan come from `get_usage`, which asks no model. sai asks for them with every request.
+- The cost and the limits of the plan come from `get_usage`, which asks no model.
+  sai asks for them with every request.
   The cost counts over all processes of a session, so sai adds what is new, see `Running::new_cost`.
   That of an answer with calls comes with the next request, or when its process ends, see `State::finish`.
   When the agent ends before another request, it is an entry marked as `late` in the session file, see `Agent::stop_claude`.
 - sai runs the `claude` that is installed, and never reads or sends its credentials.
-  Variables that start with `ANTHROPIC_` are removed. With the address of another service, that would get the login of the user.
+  Variables that start with `ANTHROPIC_` are removed.
+  With the address of another service, that would get the login of the user.
   Those of Bedrock, Vertex and similar services stay, because some users have them in place of an account, see `SERVICES`.
-- To see its requests, start sai with `CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOGS_EXPORTER=otlp OTEL_EXPORTER_OTLP_PROTOCOL=http/json
-  OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9 OTEL_LOG_RAW_API_BODIES=file:/absolute/folder`.
+- To see its requests, start sai with these variables:
+  ```sh
+  CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOGS_EXPORTER=otlp OTEL_EXPORTER_OTLP_PROTOCOL=http/json \
+  OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9 OTEL_LOG_RAW_API_BODIES=file:/absolute/folder sai
+  ```
   `input_transformations` in a response names what the server has dropped, so it has to be missing or empty.
   Inside Claude Code, unset all variables that start with `CLAUDE` first, or sai removes these too.
 
 ### Processes
 
-- Every command runs in its own session, so it cannot use sai's terminal. Its children end with it, unless it was moved to the background.
-- Time limits and interruption also apply while children still write after the shell has ended. They get at most two seconds.
+- Every command runs in its own session, so it cannot use sai's terminal.
+  Its children end with it, unless it was moved to the background.
+- Time limits and interruption also apply while children still write after the shell has ended.
+  They get at most two seconds.
 - Nothing started by sai survives it, except clipboard tools, and Claude Code for the second that it needs to end.
-  A program that starts a session of its own, such as a daemon, is out of reach and goes on. See `Group`.
-  So does one that sai may not stop, because it runs as another user, such as with sudo. The error of the command says so, see `End`.
+  A program that starts a session of its own, such as a daemon, is out of reach and goes on.
+  See `Group`.
+  So does one that sai may not stop, because it runs as another user, such as with sudo.
+  The error of the command says so, see `End`.
 
 ### Sessions
 
 - A session is a folder with `session.jsonl`, `meta.json`, transcripts of subagents and side chats, and command logs.
-- `session.jsonl` only grows. Entries refer to each other by index, so a line is never removed and never half written.
-- The conversation is a tree. A new message follows the one where the conversation is, and a `Branch` entry moves that place to any other entry.
-  Nothing stores the parents, see `Session::tree`. Code that needs the conversation uses `Session::visible`, which has only the current branch.
+- `session.jsonl` only grows.
+  Entries refer to each other by index, so a line is never removed and never half written.
+- The conversation is a tree.
+  A new message follows the one where the conversation is, and a `Branch` entry moves that place to any other entry.
+  Nothing stores the parents, see `Session::tree`.
+  Code that needs the conversation uses `Session::visible`, which has only the current branch.
 - Messages, compactions, recaps, timings and loaded tools belong to a branch.
   All other entries are facts, such as the model or the folder, and count on every branch.
-- What is said first after a `Branch` comes after messages that tell the model what has changed, see `Agent::changes`. So going back and forth in `/tree` adds none.
+- What is said first after a `Branch` comes after messages that tell the model what has changed, see `Agent::changes`.
+  So going back and forth in `/tree` adds none.
   Results of background tasks that arrived in another branch are repeated only for a branch that knows the task and does not have them.
   A branch with calls or commands also hears which background tasks still run, or that none does, also when it knows that already.
-  `Agent::push` adds these messages. Code that uses `Session::push` stores no message while `Session::moved` is set.
-- A `Model` entry is what the user wants. A model that takes the place of a missing one is not stored,
-  so the next start looks for the wanted one again, see `Choice::entry`.
+  `Agent::push` adds these messages.
+  Code that uses `Session::push` stores no message while `Session::moved` is set.
+- A `Model` entry is what the user wants.
+  A model that takes the place of a missing one is not stored, so the next start looks for the wanted one again, see `Choice::entry`.
   Stored names are full names and are found only with `Shared::model_named`, because an ID of another provider can look the same.
 - Entries, requests and updates have the working directory as text, so sai refuses one that is not valid UTF-8, see `start::check_folder`.
-- A request stores what it cost, because prices can change later. The total of a session has its subagents and side chats, see `session::usages`.
-- `Rewind` is how 1.0.0 went back. It is still read and never written.
-- For now, a new version does not have to read the files of an old one, because the owner deletes `~/.sai`. Do not write code that converts or removes old files.
-- New fields need `#[serde(default)]`, so that old sessions still open. Unknown entry types are kept as `Unknown`.
+- A request stores what it cost, because prices can change later.
+  The total of a session has its subagents and side chats, see `session::usages`.
+- `Rewind` is how 1.0.0 went back.
+  It is still read and never written.
+- For now, a new version does not have to read the files of an old one, because the owner deletes `~/.sai`.
+  Do not write code that converts or removes old files.
+- New fields need `#[serde(default)]`, so that old sessions still open.
+  Unknown entry types are kept as `Unknown`.
 
 ### Interface
 
-- Full screen only. All drawing goes through `Terminal::draw`, which makes one synchronized frame.
+- Full screen only.
+  All drawing goes through `Terminal::draw`, which makes one synchronized frame.
 - Terminals disagree about the width of symbols with several characters, such as emoji and letters with vowel signs.
   So a row with one is cleared and printed as a whole when it changes, see `take_uncertain_rows`.
-- Finished calls fold into one line once something else follows them, see `Transcript::fold`. Changes of files and rejected calls stay in view.
-- What the user opened or closed stays like that until ctrl+o. A block that takes the place of another one keeps its state,
-  see `Transcript::replace_live`.
-- Draw only on events. The animation tick runs only while something runs, so an idle sai uses no CPU.
-- Lay out only what is on screen. `Transcript::rows` caches the rows of each block by width.
-- Use `row::wrap`, `row::truncate` and `row::width`. Never count characters or bytes for columns.
-- Text from outside goes through `text::plain` before it is drawn. In approvals, hidden characters are shown with `reveal`.
-- Text starts one column from the left edge, see `row::inset`, because the scroll bar takes one at the right. Tints and lines go to the edge.
-- Colors come from `theme.rs`. A list, dialog or hint is never drawn by hand.
-- crossterm needs its feature `use-dev-tty`. Its other reader can loop forever when the terminal closes, and sai would never end.
-- Restore the terminal on every way out. `Terminal` does this when it is dropped and on panic.
+- Finished calls fold into one line once something else follows them, see `Transcript::fold`.
+  Changes of files and rejected calls stay in view.
+- What the user opened or closed stays like that until ctrl+o, or ctrl+t for thoughts.
+  A block that takes the place of another one keeps its state, see `Transcript::replace_live`.
+- Draw only on events.
+  The animation tick runs only while something runs, so an idle sai uses no CPU.
+- Lay out only what is on screen.
+  `Transcript::rows` caches the rows of each block by width.
+- Use `row::wrap`, `row::truncate` and `row::width`.
+  Never count characters or bytes for columns.
+- Text from outside goes through `text::plain` before it is drawn.
+  In approvals, hidden characters are shown with `reveal`.
+- Text starts one column from the left edge, see `row::inset`, because the scroll bar takes one at the right.
+  Tints and lines go to the edge.
+- Colors come from `theme.rs`.
+  A list, dialog or hint is never drawn by hand.
+- crossterm needs its feature `use-dev-tty`.
+  Its other reader can loop forever when the terminal closes, and sai would never end.
+- Restore the terminal on every way out.
+  `Terminal` does this when it is dropped and on panic.
 
 ## Style
 
 ### Interface text
 
-- Hints are a **bold key** and a dim action, joined by ` · `. Use `theme::hints`. Keys are lowercase, such as `enter`, `esc` and `ctrl+o`.
-  Actions are short verbs without "to". `theme::ALT` shows `option` on macOS.
-- Icons: `○` waiting, `●` running or on, `✓` success, `✗` error, `■` stopped or warning. Use `cell::Icon`.
+- Hints are a **bold key** and a dim action, joined by ` · `.
+  Use `theme::hints`.
+  Keys are lowercase, such as `enter`, `esc` and `ctrl+o`.
+  Actions are short verbs without "to".
+  `theme::ALT` shows `option` on macOS.
+- Icons: `○` waiting, `●` running or on, `✓` success, `✗` error, `■` stopped or warning.
+  Use `cell::Icon`.
 - In the transcript, the `●` of a running tool call and the `•` of a thought that is arriving blink: they are left out every other half second.
-  All use one clock, see `Transcript::set_blink`. Icons in lists and `○` do not blink. The blink attribute of terminals is not used, because many ignore it.
+  All use one clock, see `Transcript::set_blink`.
+  Icons in lists and `○` do not blink.
+  The blink attribute of terminals is not used, because many ignore it.
   A command that was moved to the background keeps a still `●`, because its end gets a line of its own.
-- `›` marks the cursor of a list and the input. In shell mode, the `!` that starts the draft is drawn in its place, see `Composer::start`.
+- `›` marks the cursor of a list and the input.
+  In shell mode, the `!` that starts the draft is drawn in its place, see `Composer::start`.
   `│` and `╰` frame the output of a tool.
-- Dialogs have a rounded frame, an accent title, dim dividers and a hint line. `esc` closes them or goes back.
-- Full sentences end with a period. Messages that end in a value do not, such as `Config: ~/.sai/config.toml`.
-- Write "approved" and "rejected". Titles in sentences are in double quotes.
+- Dialogs have a rounded frame, an accent title, dim dividers and a hint line.
+  `esc` closes them or goes back.
+- Full sentences end with a period.
+  Messages that end in a value do not, such as `Config: ~/.sai/config.toml`.
+- Write "approved" and "rejected".
+  Titles in sentences are in double quotes.
 - Cut text ends in `…`.
 
 ### Writing
 
-This applies to the interface, prompts, documentation, comments and commit messages. It comes from the skills in no-slop-101.
+This applies to the interface, prompts, documentation, comments and commit messages.
+It comes from the skills in no-slop-101.
 
-- Plain, short and neutral. No emoji, no em dash, no semicolon inside a sentence, no jargon, no hype.
-- Say what something does. Do not advertise it and do not describe the obvious.
-- README, changelog and guides have only what a reader acts on. Leave out how a requirement was met, reassurances, reasons for a design and side facts.
+- Plain, short and neutral.
+  No emoji, no em dash, no semicolon inside a sentence, no jargon, no hype.
+- Say what something does.
+  Do not advertise it and do not describe the obvious.
+- README, changelog and guides have only what a reader acts on.
+  Leave out how a requirement was met, reassurances, reasons for a design and side facts.
   This file is the place for such details.
-- Put each sentence on its own line in Markdown files. Break a line only at the end of a sentence or after a comma.
+- Put each sentence on its own line in Markdown files.
+  Break a line only at the end of a sentence or after a comma.
 
 ### Code
 
 - Lines have up to 140 columns, see `rustfmt.toml`.
-- Write a comment only where the code cannot show the reason. At most two lines, one sentence where possible.
+- Write a comment only where the code cannot show the reason.
+  At most two lines, one sentence where possible.
 - Leave blank lines between the steps of a function.
 - Look for an existing helper before you write one, and move code that is needed twice to one place.
-- Names say what a thing is. No abbreviations except common ones such as `cwd` and `id`.
-- Errors are for the user or the model. They name the thing, say what is wrong and, if useful, what to do. Use `anyhow` with context.
-- Do not add a dependency for something small. Add one with `cargo add`, never by editing `Cargo.toml` or `Cargo.lock`.
+- Names say what a thing is.
+  No abbreviations except common ones such as `cwd` and `id`.
+- Errors are for the user or the model.
+  They name the thing, say what is wrong and, if useful, what to do.
+  Use `anyhow` with context.
+- Do not add a dependency for something small.
+  Add one with `cargo add`, never by editing `Cargo.toml` or `Cargo.lock`.
 - `cargo fmt` and `cargo clippy --all-targets` leave nothing to change.
 
 ## Tests
 
-- Test real use and edge cases that broke or could break. Do not test that code does what it says line by line.
-- Unit tests are at the end of a file, or in a file of their own when there are many, as for `markdown`. `tests/cli` runs the real program against a mock server and a mock `claude`, and needs no model.
+- Test real use and edge cases that broke or could break.
+  Do not test that code does what it says line by line.
+- Unit tests are at the end of a file, or in a file of their own when there are many, as for `markdown`.
+  `tests/cli` runs the real program against a mock server and a mock `claude`, and needs no model.
   It has a file for each topic, and they are one program, because each file directly in `tests` is built and linked on its own.
 - Check changes of the interface in a real terminal, for example with tmux, at a normal and a narrow size, on a dark and a light background.
-- Tests must not touch `~/.sai`, so set `SAI_HOME`. Unset `DISPLAY` and `WAYLAND_DISPLAY`, or a test replaces the user's clipboard.
+- Tests must not touch `~/.sai`, so set `SAI_HOME`.
+  Unset `DISPLAY` and `WAYLAND_DISPLAY`, or a test replaces the user's clipboard.
 
 ## Changes and releases
 
 ### Every change goes through a pull request
 
-1. Never commit to `main`. Create a branch from it, named after the change, such as `feat/side-chat` or `fix/resize-crash`.
-2. Commit there. Put related files into one commit. The commits of a branch do not reach `main`, so only their readers matter.
+1. Never commit to `main`.
+   Create a branch from it, named after the change, such as `feat/side-chat` or `fix/resize-crash`.
+2. Commit there.
+   Put related files into one commit.
+   The commits of a branch do not reach `main`, so only their readers matter.
    Commits have no co-author, and neither they nor pull requests say which tool wrote them.
-3. Open a pull request with `gh pr create`. The `ci` workflow tests it on Linux and macOS, and the `title` workflow checks its title.
-4. When both are green, merge it with `gh pr merge --squash`. The repository allows only squash merges and deletes the branch.
+3. Open a pull request with `gh pr create`.
+   The `ci` workflow tests it on Linux and macOS, and the `title` workflow checks its title.
+4. When both are green, merge it with `gh pr merge --squash`.
+   The repository allows only squash merges and deletes the branch.
 
 The title of the pull request becomes the commit on `main`, and [release-please](https://github.com/googleapis/release-please) reads it.
 So the title decides about the next version and is the line that users read in the changelog.
@@ -264,12 +360,16 @@ Write it for a user, such as `fix: keep the draft when a prompt fails`, and not 
 | `feat: ...` | 1.0.0 to 1.1.0 | Features |
 | `fix: ...` | 1.0.0 to 1.0.1 | Bug Fixes |
 | `feat!: ...`, `fix!: ...` | 1.0.0 to 2.0.0 | Also at the top, as a breaking change |
+| `perf: ...`, `revert: ...` | 1.0.0 to 1.0.1 | Performance Improvements, Reverts |
 | `docs`, `refactor`, `test`, `build`, `ci`, `chore` | No release | Not listed |
 
 - Use `!` when a user has to act, for example because the config or the session format changed.
   Add a paragraph `BREAKING CHANGE: what to do` at the end of the description.
-- One pull request has one purpose. When it still has several changes for users, add a paragraph for each at the end of the description,
-  such as `fix: show the age of a session`. Each one gets its own line in the changelog.
+- One pull request has one purpose.
+  When it still has several changes for users, add a paragraph for each at the end of the description,
+  such as `fix: show the age of a session`.
+  Each one gets its own line in the changelog.
+  It may have up to 72 characters, because GitHub breaks longer lines and release-please reads only the first part.
 - To choose a version yourself, add a last paragraph `Release-As: 2.0.0`.
 - To correct a line before it is released, edit the description of the merged pull request.
   Put the right titles between `BEGIN_COMMIT_OVERRIDE` and `END_COMMIT_OVERRIDE`.
@@ -279,12 +379,15 @@ Write it for a user, such as `fix: keep the draft when a prompt fails`, and not 
 1. After each merge, release-please opens or updates one pull request named `chore(main): release x.y.z`.
    It holds the new version in `Cargo.toml` and `Cargo.lock` and the new part of `CHANGELOG.md`.
    Never change these by hand.
-2. To release, merge that pull request. Only the owner does this or asks for it.
+2. To release, merge that pull request.
+   Only the owner does this or asks for it.
    `ci` on `main` has to be green before, because the `release` workflow does not run the tests again.
-3. release-please then creates the tag and a draft release. The `release` workflow builds on Linux and macOS,
-   adds the binaries to the draft and publishes it. `install.sh` and `sai update` see a release only after that.
+3. release-please then creates the tag and a draft release.
+   The `release` workflow builds on Linux and macOS, adds the binaries to the draft and publishes it.
+   `install.sh` and `sai update` see a release only after that.
 
-- When a job fails, the draft stays hidden. Repeat it with `gh run rerun <id> --failed`.
+- When a job fails, the draft stays hidden.
+  Repeat it with `gh run rerun <id> --failed`.
   When the code has to change, delete the draft with `gh release delete vx.y.z` and merge a fix, which leads to the next version.
 - `gh workflow run release --ref <branch>` builds a branch without publishing anything.
 - The pull request of release-please has no `ci` run, because GitHub does not start workflows for what a workflow has created.
@@ -292,32 +395,43 @@ Write it for a user, such as `fix: keep the draft when a prompt fails`, and not 
 
 ## Decisions
 
-These were considered and decided. Ask before you change one.
+These were considered and decided.
+Ask before you change one.
 
-- No code mode, in which the model calls tools from a script. The owner does not want it.
-- MCP tools are on demand by default and found with `tool_search`, as in pi. The definitions of a large server fill much of the window.
+- No code mode, in which the model calls tools from a script.
+  The owner does not want it.
+- MCP tools are on demand by default and found with `tool_search`, as in pi.
+  The definitions of a large server fill much of the window.
   Each load makes the server process the prompt once more, which costs less than all definitions in every request.
   Built-in tools are always declared.
-- Rules for code are not part of the system prompt. They are the skill `coding` in `skills`, which the model reads when it writes code.
+- Rules for code are not part of the system prompt.
+  They are the skill `coding` in `skills`, which the model reads when it writes code.
 - The skills that come with sai are in `~/.sai/skills` with those of the user, and not in a folder of their own.
   `state.json` has a hash of what sai wrote, so an update never overwrites what the user has changed.
 - Search uses the library crates of ripgrep, so there is no separate program to ship or to download.
 - `/provider` only adds text to the end of `config.toml`, so the rest stays as the user wrote it, with its comments.
   It does not edit or remove models, and has no list of known services, because such a list goes out of date.
-- sai opens without a provider and names `/provider`. Print mode stops with an error.
-- Claude Code is used only through its own program. sai has no login for it, and no proxy that offers its models to other programs,
-  because the terms of Anthropic do not allow that.
-- MCP servers are set up only in `mcp.json`, in the format of other programs. A folder with one starts its servers without a question.
+- sai opens without a provider and names `/provider`.
+  Print mode stops with an error.
+- Claude Code is used only through its own program.
+  sai has no login for it, and no proxy that offers its models to other programs, because the terms of Anthropic do not allow that.
+- MCP servers are set up only in `mcp.json`, in the format of other programs.
+  A folder with one starts its servers without a question.
   Only a shared folder with the sticky bit, such as `/tmp`, is skipped, see `project_folders`.
 - No `rmcp`: the client that sai needs is one file, and the crate would add many dependencies.
 - Alternate screen instead of terminal scrollback: only an application-owned transcript can fold cells, pin messages and redraw on resize.
 - Compaction keeps recent messages as they are and replaces the rest by one summary.
   It replaces the recent ones too when the server has refused the conversation and nothing older is left.
-- A rejected call stops the run, because the user usually wants to say something. In print mode it does not.
+- A rejected call stops the run, because the user usually wants to say something.
+  In print mode it does not.
 - Subagents cannot start subagents, and up to four run at once.
-- The default permission mode is yolo, as in pi. A damaged `state.json` leads to manual mode.
-- `/tree` does not restore files. Git does that, and a wrong restore loses work.
-- `/tree` is the only way to go back and to branch, always in the same session. No command copies a session.
+- The default permission mode is yolo, as in pi.
+  A damaged `state.json` leads to manual mode.
+- `/tree` does not restore files.
+  Git does that, and a wrong restore loses work.
+- `/tree` is the only way to go back and to branch, always in the same session.
+  No command copies a session.
 - Leaving a branch asks no question and calls no model. pi can summarize the branch that is left, sai does not.
 - `/cd` keeps the session and its files where they are and records the new folder.
-- One lock for all file changes instead of the lock per file of pi. Only subagents change files at the same time, and a change is quick.
+- One lock for all file changes instead of the lock per file of pi.
+  Only subagents change files at the same time, and a change is quick.

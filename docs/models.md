@@ -135,10 +135,15 @@ Use `reasoning = "never"` for a server that rejects the reasoning field.
 
 ## Servers
 
-- **vLLM** must parse tool calls and reasoning itself. Start it with `--enable-auto-tool-choice`, `--tool-call-parser` and `--reasoning-parser`. The names of the parsers depend on the model and are in its documentation.
+- **vLLM** must parse tool calls and reasoning itself.
+  Start it with `--enable-auto-tool-choice`, `--tool-call-parser` and `--reasoning-parser`.
+  The names of the parsers depend on the model and are in its documentation.
 - **SGLang** needs `--tool-call-parser` and `--reasoning-parser`, also with names that depend on the model.
-- **llama.cpp** has the address `http://localhost:9931/v1`, or port 8080 in older versions, which also need `--jinja` for tool calls. `-c` sets the context window.
-- **Ollama** has the address `http://localhost:11434/v1`. With less than 24 GiB of video memory its context window is only about 4000 tokens, which is too small for sai. Start it with a larger `OLLAMA_CONTEXT_LENGTH`, describe the model and set the same number as `context_window`.
+- **llama.cpp** has the address `http://localhost:9931/v1`, or port 8080 in older versions, which also need `--jinja` for tool calls.
+  `-c` sets the context window.
+- **Ollama** has the address `http://localhost:11434/v1`.
+  With less than 24 GiB of video memory its context window is only about 4000 tokens, which is too small for sai.
+  Start it with a larger `OLLAMA_CONTEXT_LENGTH`, describe the model and set the same number as `context_window`.
 - **LM Studio** has the address `http://localhost:1234/v1`.
 
 ## Find a problem

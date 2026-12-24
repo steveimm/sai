@@ -79,7 +79,8 @@ In the permission modes manual and auto, every call of an MCP tool needs approva
 
 ## Find a problem
 
-- `/mcp` shows the state of each server and the file that it comes from. **enter** shows its tools or the whole error, and **r** reads the files again and restarts the selected server.
+- `/mcp` shows the state of each server and the file that it comes from.
+  **enter** shows its tools or the whole error, and **r** reads the files again and restarts the selected server.
   A file that is not valid JSON or a wrong entry is a failed row there, and all other servers still start.
   The model cannot use dim tools, because `tools` leaves them out or a parameter has a name that model servers do not accept.
 - `sai -p "Say hello." < /dev/null` works without the interface and uses the servers of the working directory.
@@ -89,4 +90,5 @@ In the permission modes manual and auto, every call of an MCP tool needs approva
 - `~/.sai/logs/mcp-<name>.log` has what the server wrote to standard error since its last start.
   When several sai run, such as `sai -p` next to an open one, it has only the output of the server that started last.
 - A server gets up to 60 seconds to start, for example to download a package.
-  After 10 seconds, sai says that it is still starting. Requests wait no longer than that for a server with `"exposure": "direct"`.
+  After 10 seconds, sai says that it is still starting.
+  Requests wait no longer than that for a server with `"exposure": "direct"`.
