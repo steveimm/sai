@@ -93,7 +93,7 @@ Their results wait for your next message.
 
 ## What the screen shows
 
-- The line below the input shows the model, its effort, the folder, the tokens in the context window with its size, what the session has cost, and the permission mode.
+- The line below the input shows the name that you gave the session with `/rename`, the model, its effort, the folder, the tokens in the context window with its size, what the session has cost, and the permission mode.
   The cost needs the prices of the model, see [models.md](models.md).
   With a model of Claude Code, it also shows how much of the plan is used up: of the session of 5 hours, of the week, and of a model with a limit of its own.
 - Subagents that run, wait or are paused are listed below the input, with `●` for the conversation on screen.
