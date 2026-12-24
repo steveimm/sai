@@ -1526,7 +1526,7 @@ impl App {
                     self.focus = Focus::Input;
                     self.notify("The window is too low for the side chat.");
                 }
-                let placeholder = if self.shown().is_running() { "Add to the queue" } else { "Ask anything" };
+                let placeholder = if self.shown().is_running() { "Steer or follow up" } else { "Ask anything" };
                 self.composer.draw(frame, area, self.focus == Focus::Input, placeholder);
                 self.input_area = area;
                 area

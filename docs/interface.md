@@ -1,26 +1,26 @@
 # Interface
 
-All keys and commands, the input box, the message queue and the status line.
+All keys and commands, the input box, messages while the agent works and the status line.
 
 ## Keys
 
 | Key | Action |
 | --- | --- |
-| **enter** | Send. While the agent works, the message is queued. |
+| **enter** | Send. While the agent works, the message steers it. |
 | **ctrl+j**, **alt+enter**, **shift+enter** | Add a line. A `\` before **enter** does the same. |
 | **↑**, **↓** | Go through what you typed before in this folder, starting from an empty input. |
 | **ctrl+p**, **ctrl+n** | Same as **↑** and **↓** in the input and in lists. |
 | **ctrl+a**, **ctrl+e** | Go to the start or end of the line. **ctrl+←** and **ctrl+→** go by word, on macOS **option+←** and **option+→**. |
 | **ctrl+w**, **ctrl+u**, **ctrl+k** | Delete a word or to the start or end of the line. **ctrl+y** inserts it again. |
 | **ctrl+_** | Undo. |
-| **esc** | Close a list, leave shell mode or interrupt the agent. Queued messages return to the input. |
+| **esc** | Close a list, leave shell mode or interrupt the agent. Waiting messages return to the input. |
 | **esc** twice | Go back to a message or another branch, when nothing runs and the input is empty. Same as `/tree`. |
 | **ctrl+c** | Clear the input, or interrupt when it is empty. With a subagent on screen, pause this one. Twice to quit when nothing runs. |
 | **ctrl+d** | When the input is empty, close the panel on the right, or quit when no panel is on screen. |
 | **ctrl+z** | Suspend sai. `fg` brings it back. |
-| **tab** | Complete the command or path at the cursor, or send the message as a follow-up. When the input is empty, switch queued messages between steering and follow-up. |
-| **alt+s** | Interrupt and send the queued messages now. |
-| **shift+←**, **alt+↑** | Edit the queued messages. Some terminals use one of these keys themselves. |
+| **tab** | Complete the command or path at the cursor, or send the message as a follow-up. When the input is empty, switch waiting messages between steering and follow-up. |
+| **alt+s** | Interrupt and send the waiting messages now. |
+| **shift+←**, **alt+↑** | Edit the waiting messages. Some terminals use one of these keys themselves. |
 | **alt+b** | Move the running command to the background, when the input is empty. |
 | **↓** | Select a subagent or the background tasks below the input. **enter** opens them, **ctrl+x** stops a subagent, and **esc** or typing goes back to the input. |
 | **shift+tab** | Change the effort. |
@@ -84,7 +84,7 @@ There are no themes and no options for keys.
 
 ## Messages while the agent works
 
-A message that you send while the agent works waits in the queue above the input.
+A message that you send while the agent works waits above the input.
 **enter** sends a steering message, which reaches the model after its current tool calls.
 **tab** sends a follow-up.
 Follow-ups are sent one at a time, each when the agent is done with everything before it.
