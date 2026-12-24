@@ -309,6 +309,36 @@ fn a_session_goes_on_when_it_is_many_times_longer_than_an_unknown_window() {
 }
 
 #[test]
+fn only_images_that_the_model_has_seen_become_part_of_a_summary() {
+    let look = |number| calls(&[("read", json!({ "path": "a.png" })), ("bash", json!({ "command": format!("echo {number}") }))]);
+    let sandbox = Sandbox::new("seen", move |number, request| match number {
+        0 => look(number),
+        1..40 => calls(&[("bash", json!({ "command": format!("yes 'some words' | head -c 1500 # {number}") }))]),
+        40 => look(number),
+        _ => within(4_500, request, text(if request["tool_choice"] == "none" { "Summary of the work." } else { "Here." })),
+    });
+    sandbox.configure("images = true");
+    std::fs::write(sandbox.path("work/a.png"), b"\x89PNG\r\n").unwrap();
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Here.");
+    let requests = sandbox.requests();
+    let last = requests.last().unwrap();
+    assert!(starts_with_summary(last));
+    assert_eq!(last.to_string().matches("\"image_url\":{").count(), 1);
+}
+
+#[test]
+fn a_prompt_is_sent_again_when_only_the_room_for_the_answer_was_too_large() {
+    let sandbox = Sandbox::new("answer-room", |_, request| match request["max_tokens"].as_u64() {
+        Some(14_000) => Reply::Error(400, "This model's maximum context length is 14000 tokens. However, you requested 17000 tokens."),
+        _ => text("Done."),
+    });
+    sandbox.configure("max_tokens = 14000");
+    assert_eq!(sandbox.answer(&["-p", "Rename foo."]), "Done.");
+    let requests = sandbox.requests();
+    assert!(requests.len() == 2 && requests[0]["messages"] == requests[1]["messages"]);
+}
+
+#[test]
 fn a_failed_summary_is_not_asked_for_again_in_the_same_run() {
     let sandbox = Sandbox::new("summary", |number, request| match number {
         _ if request["tool_choice"] == "none" => Reply::Stream(vec![json!({ "content": "Cut" })], "length"),

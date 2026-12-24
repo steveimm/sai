@@ -74,6 +74,8 @@ impl Agent {
         let mut message = match self.stream(request, cancel).await {
             Ok(message) => message,
             Err(Failure::Aborted(partial)) => return self.interrupted(*partial),
+            // Compaction does not help against a long question, such as a pasted log.
+            Err(Failure::Overflow { message, .. }) if asked > used => return self.fail(format!("The question is too long.\n{message}")),
             Err(Failure::Overflow { message, limit }) => {
                 main.remember_refusal(limit);
                 return self.fail(format!("The conversation is too long for a side question. Use /compact first.\n{message}"));
