@@ -735,7 +735,7 @@ impl App {
         let mut facts: Vec<String> = child.agent.choice().iter().map(Choice::label).collect();
         facts.push(if elapsed.is_zero() { status.into() } else { format!("{status} {}", format_duration(elapsed)) });
         if child.agent.has_answered() {
-            facts.extend(usage::context(&child.agent).map(|parts| parts.map(|part| part.content).concat()));
+            facts.push(format_tokens(child.agent.context().0));
         }
         Item::new(child.id(), &child.title, facts.join(" · ")).icon(status_icon(progress.status))
     }

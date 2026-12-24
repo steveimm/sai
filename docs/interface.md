@@ -105,7 +105,7 @@ Their results wait for your next message.
   The cost needs the prices of the model, see [models.md](models.md).
   With a model of Claude Code, it also shows how much of the plan is used up: of the session of 5 hours, of the week, and of a model with a limit of its own.
 - Subagents that run, wait or are paused are listed below the input, with `●` for the conversation on screen.
-  Each row shows the model of the subagent, how long it has worked, and the tokens in its context window with the size.
+  Each row shows the model of the subagent, how long it has worked, and the tokens in its context window.
   A click on one shows it, and a click on "… more" lists all.
   With a subagent on screen, the line below the input is about this one, with its own cost, see [tools.md](tools.md).
 - A click on the number of background processes and watchers at the bottom lists them.
