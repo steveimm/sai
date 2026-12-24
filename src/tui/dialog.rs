@@ -461,8 +461,10 @@ fn reveal(text: &str) -> String {
     };
     // The screen leaves out what takes no column, such as a Korean vowel without a consonant, and what is wider than a row.
     let is_drawn = |part: &str| part == "\n" || (1..=MAX_COLUMNS).contains(&width(part));
+    // A quote stays as it is, because a backslash in front of it would change what the command seems to do.
+    let escape = |c: char| if c.is_ascii() { c.to_string() } else { c.escape_unicode().to_string() };
     let revealed = HIDDEN.replace_all(text, show);
-    revealed.graphemes(true).map(|part| if is_drawn(part) { part.into() } else { part.escape_default().to_string() }).collect()
+    revealed.graphemes(true).map(|part| if is_drawn(part) { part.into() } else { part.chars().map(escape).collect::<String>() }).collect()
 }
 
 /// A name or path in one line. In quotes when it has white space, so that none of it goes unseen.
@@ -834,6 +836,7 @@ mod tests {
         assert_eq!(reveal("\u{1112}\u{1161}\u{11ab} e\u{301}"), "\u{1112}\u{1161}\u{11ab} e\u{301}");
         assert_eq!(reveal("a\u{1161}\u{11ab}\n\u{301}\u{302}x"), "a\\u{1161}\\u{11ab}\n\\u{301}\\u{302}x");
         assert_eq!(reveal(&format!("हिन्दी;{}", "\u{903}".repeat(8))), format!("हिन्दी;{}", "\\u{903}".repeat(8)));
+        assert_eq!(reveal(&format!("'a'{}; rm", "\u{ff9e}".repeat(9))), format!("'a'{}; rm", "\\u{ff9e}".repeat(9)));
         let shown = draw(&mut ask(json!({ "command": "ls \"a\"\u{301}\u{302}" }), None), 30);
         assert!(shown.contains("command ls \"a\"\u{301}\u{302} "), "{shown}");
         let names = json!({ "text": 1, "text\u{200b}": 2, "text\n": 3, "text\t": 4, "text ": 5, "text\u{a0}": 6 });
