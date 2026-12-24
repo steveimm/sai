@@ -328,7 +328,7 @@ fn a_subagent_on_screen_has_the_new_config_and_the_skills_of_its_folder() {
     terminal.write("/agents\r");
     terminal.read_until("completed");
     terminal.write("\r");
-    terminal.wait_for("back to main");
+    terminal.wait_for("back to Main");
 
     sandbox.configure("effort = [\"low\", \"high\"]");
     terminal.write("/reload\r");
@@ -376,7 +376,7 @@ fn a_subagent_of_an_earlier_run_can_only_be_read() {
     terminal.write("Go on\r");
     terminal.read_until("can only be read");
     terminal.wait_for("› Go on");
-    terminal.wait_for("back to main");
+    terminal.wait_for("back to Main");
     assert_eq!(sandbox.requests().len(), count);
     terminal.close();
 }
