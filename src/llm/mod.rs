@@ -1,6 +1,7 @@
 pub mod claude;
 pub mod message;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -559,5 +560,7 @@ pub async fn read_models(name: &str, provider: &Provider, response: Response) ->
         config.context_window = window(model);
         Some(Model::new(name, provider, config))
     };
-    Ok(models.iter().filter_map(config).collect())
+    // Some servers list a model twice.
+    let mut listed = HashSet::new();
+    Ok(models.iter().filter_map(config).filter(|model| listed.insert(model.config.id.clone())).collect())
 }

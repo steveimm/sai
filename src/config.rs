@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -329,7 +329,11 @@ impl Config {
             } else if !has_scheme(&provider.base_url) {
                 bail!("The base_url of {name} must start with http:// or https://.");
             }
+            let mut described = HashSet::new();
             for model in &provider.models {
+                if !described.insert(&model.id) {
+                    bail!("The model {name}/{} is described twice. Remove one, or put it under another provider.", model.id);
+                }
                 let bad = match &model.effort {
                     Effort::Names(names) => names.iter().find(|level| !known(level)),
                     Effort::Values(values) => values.keys().find(|level| !known(level)),
@@ -478,6 +482,15 @@ mod tests {
     fn a_server_address_needs_its_scheme() {
         let config: Config = toml::from_str("[providers.local]\nbase_url = \"localhost:8000/v1\"").unwrap();
         assert_eq!(config.validate().unwrap_err().to_string(), "The base_url of local must start with http:// or https://.");
+    }
+
+    #[test]
+    fn a_provider_describes_each_model_once() {
+        let provider = |name: &str, models: &str| format!("[providers.{name}]\nbase_url = \"http://a\"\nmodels = [{models}]\n");
+        let (fast, creative) = ("{ id = \"m\", name = \"Fast\" }", "{ id = \"m\", name = \"Creative\" }");
+        let twice = Config::parse(&provider("a", &format!("{fast}, {creative}"))).unwrap_err().root_cause().to_string();
+        assert_eq!(twice, "The model a/m is described twice. Remove one, or put it under another provider.");
+        assert!(Config::parse(&(provider("a", fast) + &provider("b", creative))).is_ok());
     }
 
     #[test]
