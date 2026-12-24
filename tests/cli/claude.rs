@@ -72,6 +72,7 @@ while hear; do
     *'Use a wrong tool'*) refuse tool_use ;;
     *'Use a blocked tool'*) refuse refusal ;;
     *'Take your time'*) call bash '{\"command\":\"touch started; sleep 30\"}' ;;
+    *'Ask a subagent'*) call subagent '{\"action\":\"start\",\"task\":\"Look\"}' ;;
     *'"mcp_response"'*) [ -e "$HOME/busy" ] || message '{"type":"text"}' '{"type":"text_delta","text":"It says walrus."}' end_turn ;;
     *'"type":"user"'*'Read a.txt'* | *'Read a.txt'*'"type":"user"'*)
       case "$line" in *'fill the window'*) tokens=990000 ;; esac
@@ -233,6 +234,18 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     let (answer, error, _) = run(&["-c", "-p", "Use a blocked tool"]);
     assert_eq!((answer.as_str(), error.as_str()), ("Yes.\n", ""));
     assert!(sandbox.requests().is_empty());
+}
+
+#[test]
+fn only_a_conversation_with_the_user_pays_for_a_long_cache() {
+    let sandbox = sandbox("claude-cache");
+    assert!(command(&sandbox, &["-p", "Ask a subagent"]).output().unwrap().status.success());
+    let has_short_cache = |number: u32| {
+        let log = std::fs::read_to_string(sandbox.path(&format!("home/claude-{number}.log"))).unwrap();
+        log.lines().next().unwrap().contains(r#""promptCacheTtl":"5m""#)
+    };
+    // The question for the models, the main agent and the subagent.
+    assert_eq!([0, 1, 2].map(has_short_cache), [true, false, true]);
 }
 
 #[test]

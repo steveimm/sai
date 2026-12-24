@@ -198,6 +198,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   That of an answer with calls comes with the next request, or when its process ends, see `State::finish`.
   When that request is stopped, the process says it in the background, so the user does not wait, see `State::leave`.
   When the agent ends before another request, it is an entry marked as `late` in the session file, see `Agent::stop_claude`.
+- The server keeps the cache of a main conversation for an hour, because the user can take a while to answer.
+  Writing that costs more than one for five minutes, so subagents and single requests get the short one, see `SETTINGS_SHORT_CACHE`.
 - sai runs the `claude` that is installed, and never reads or sends its credentials.
   Variables that start with `ANTHROPIC_` are removed.
   With the address of another service, that would get the login of the user.

@@ -28,6 +28,8 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ERROR: usize = 1000;
 /// Without this, other sessions of Claude Code can put messages into the conversation.
 const SETTINGS: &str = r#"{"crossSessionInbound":"refuse"}"#;
+/// The same for a conversation that does not wait for the user. A cache for an hour, the default, costs more to write.
+const SETTINGS_SHORT_CACHE: &str = r#"{"crossSessionInbound":"refuse","promptCacheTtl":"5m"}"#;
 /// The services that some users have in place of an account. All of their variables have such a name in them.
 const SERVICES: [&str; 6] = ["BEDROCK", "MANTLE", "VERTEX", "FOUNDRY", "AWS", "GOOGLE"];
 /// The most that a result can have, see also `convert::tools`.
@@ -48,6 +50,8 @@ pub struct Launch<'a> {
     pub resume: Option<Resume<'a>>,
     /// Whether another process can continue the conversation later.
     pub is_saved: bool,
+    /// Whether the server keeps the cache of the prompt for five minutes in place of an hour.
+    pub has_short_cache: bool,
 }
 
 /// The message after which an earlier session goes on.
@@ -364,7 +368,7 @@ fn arguments(launch: &Launch, system: &Path) -> Vec<String> {
     // Nothing but the tools of sai, and none of the settings, hooks and commands of the user.
     set("--tools", "");
     set("--setting-sources", "");
-    set("--settings", SETTINGS);
+    set("--settings", if launch.has_short_cache { SETTINGS_SHORT_CACHE } else { SETTINGS });
     set("--mcp-config", &servers);
     set("--allowedTools", &format!("mcp__{SERVER}"));
     set("--permission-mode", "dontAsk");
