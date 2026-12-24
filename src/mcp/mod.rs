@@ -456,21 +456,45 @@ fn exposed_name(server: &str, tool: &str) -> String {
 /// The schema of an object with properties. Many model servers refuse every request in which a tool has alternatives at the top level,
 /// so their properties are joined. The MCP server still checks which of them belong together.
 fn plain_schema(input: &Value) -> Value {
-    let mut schema = input.as_object().cloned().unwrap_or_default();
-    let mut joined: Map<String, Value> = Map::new();
-    for alternatives in ["allOf", "anyOf", "oneOf"].map(|keyword| schema.remove(keyword)) {
-        for alternative in alternatives.as_ref().and_then(Value::as_array).into_iter().flatten() {
-            let target = alternative["$ref"].as_str().and_then(|path| input.pointer(path.strip_prefix('#')?));
-            for (name, property) in target.unwrap_or(alternative)["properties"].as_object().into_iter().flatten() {
-                let choices = joined.entry(name).or_insert_with(|| json!([]));
-                if let Some(choices) = choices.as_array_mut().filter(|choices| !choices.contains(property)) {
-                    choices.push(property.clone());
-                }
+    // What describes the object, and whether it always applies. Each part is listed once, because definitions can refer to themselves.
+    let mut parts = vec![(input, true)];
+    let mut next = 0;
+    while let Some(&(part, always)) = parts.get(next) {
+        next += 1;
+        let list = |keyword: &str| part[keyword].as_array().into_iter().flatten();
+        let target = part["$ref"].as_str().and_then(|path| input.pointer(path.strip_prefix('#')?));
+        let applied = target.into_iter().chain(list("allOf")).map(|found| (found, always));
+        for found in applied.chain(list("anyOf").chain(list("oneOf")).map(|found| (found, false))) {
+            if !parts.contains(&found) {
+                parts.push(found);
             }
         }
     }
-    schema.remove("enum");
-    schema.remove("not");
+
+    let mut joined: Map<String, Value> = Map::new();
+    let mut required: Vec<Value> = Vec::new();
+    for (index, (part, always)) in parts.into_iter().enumerate() {
+        for name in part["required"].as_array().into_iter().flatten().filter(|_| always) {
+            if !required.contains(name) {
+                required.push(name.clone());
+            }
+        }
+        // The properties of the schema itself stay as they are.
+        for (name, property) in part["properties"].as_object().into_iter().flatten().filter(|_| index > 0) {
+            let choices = joined.entry(name).or_insert_with(|| json!([]));
+            if let Some(choices) = choices.as_array_mut().filter(|choices| !choices.contains(property)) {
+                choices.push(property.clone());
+            }
+        }
+    }
+
+    let mut schema = input.as_object().cloned().unwrap_or_default();
+    for keyword in ["allOf", "anyOf", "oneOf", "enum", "not"] {
+        schema.remove(keyword);
+    }
+    if !required.is_empty() {
+        schema.insert("required".into(), Value::Array(required));
+    }
 
     let mut properties = schema.get("properties").and_then(Value::as_object).cloned().unwrap_or_default();
     for (name, choices) in joined {
@@ -1115,6 +1139,23 @@ mod tests {
             "$defs": { "address": { "properties": { "kind": { "const": "url" }, "note": {} } } },
         });
         assert_eq!(plain_schema(&schema), expected);
+
+        // All parts of allOf apply, and alternatives can be in each other or refer to themselves.
+        let schema = json!({
+            "allOf": [
+                { "properties": { "repo": {} }, "required": ["repo"] },
+                { "anyOf": [{ "properties": { "id": {} }, "required": ["id"] }, { "$ref": "#/$defs/page" }] },
+                { "$ref": "#/$defs/titled" },
+            ],
+            "required": ["repo"],
+            "$defs": {
+                "page": { "oneOf": [{ "properties": { "url": {} } }, { "$ref": "#/$defs/page" }] },
+                "titled": { "allOf": [{ "properties": { "title": {} }, "required": ["title"] }] },
+            },
+        });
+        let plain = plain_schema(&schema);
+        assert_eq!(plain["properties"], json!({ "repo": {}, "id": {}, "url": {}, "title": {} }));
+        assert_eq!(plain["required"], json!(["repo", "title"]));
         assert_eq!(plain_schema(&Value::Null), json!({ "type": "object", "properties": {} }));
     }
 
