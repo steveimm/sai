@@ -2,13 +2,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result, anyhow, bail};
-use futures_util::future::join_all;
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use tokio::sync::Notify;
 
 use crate::agent::events::Events;
 use crate::agent::prompt;
 use crate::agent::{Agent, Choice, Role, Shared};
-use crate::config::{Config, Model, State, sai_dir};
+use crate::config::{Config, Model, Provider, State, sai_dir};
 use crate::docs;
 use crate::llm::list_models;
 use crate::llm::message::Message;
@@ -107,27 +108,34 @@ pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {
 }
 
 /// Asks the servers of providers without configured models what they offer. Returns what failed.
-pub async fn discover_models(shared: &Shared) -> Vec<String> {
-    loop {
+/// Each list can be used as soon as it has arrived, which `on_list` reports.
+pub async fn discover_models(shared: &Shared, on_list: impl Fn()) -> Vec<String> {
+    'config: loop {
         let config = shared.config();
-        let open = config.providers.iter().filter(|(_, provider)| provider.models.is_empty());
-        let lists = join_all(open.map(|(name, provider)| async move { (name, list_models(name, provider).await) })).await;
-
-        let mut known = shared.models.write().unwrap();
-        // The config was loaded again in the meantime, so other servers may have to be asked.
-        if !Arc::ptr_eq(&config, &shared.config()) {
-            continue;
-        }
+        let is_open = |provider: &Provider| provider.models.is_empty();
+        let open = config.providers.iter().filter(|(_, provider)| is_open(provider));
+        let mut lists: FuturesUnordered<_> =
+            open.map(|(name, provider)| async move { (name, list_models(name, provider).await) }).collect();
         let mut failed = Vec::new();
-        for (name, list) in lists {
+        while let Some((name, list)) = lists.next().await {
+            let mut known = shared.models.write().unwrap();
+            // The config was loaded again in the meantime, so other servers may have to be asked.
+            if !Arc::ptr_eq(&config, &shared.config()) {
+                continue 'config;
+            }
             match list {
                 Ok(models) => {
                     known.retain(|model| model.provider != *name);
                     known.extend(models.into_iter().map(Arc::new));
+                    // The order does not depend on which server is faster: the models of the config, then the lists by provider.
+                    known.sort_by_key(|model| (config.providers.get(&model.provider).is_none_or(is_open), model.provider.clone()));
                 }
                 Err(error) => failed.push(format!("Cannot list the models of {name}. {error:#}")),
             }
+            drop(known);
+            on_list();
         }
+        failed.sort();
         return failed;
     }
 }
@@ -175,7 +183,8 @@ pub fn is_settled(shared: &Shared, session: &Session) -> bool {
     match wanted(shared, session).first() {
         // Another server may have a model with the same ID, so an ID alone is not certain yet.
         Some((name, _)) => shared.model_named(name).is_some(),
-        None => !shared.models.read().unwrap().is_empty(),
+        // The first of all is certain only when the config names it.
+        None => shared.config().providers.values().any(|provider| !provider.models.is_empty()),
     }
 }
 
@@ -224,13 +233,24 @@ mod tests {
     use std::time::Duration;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpStream};
 
     use super::*;
     use crate::config::Mode;
 
     fn config(text: &str) -> Config {
         toml::from_str(text).unwrap()
+    }
+
+    fn names(shared: &Shared) -> Vec<String> {
+        shared.models.read().unwrap().iter().map(|model| model.name()).collect()
+    }
+
+    /// Answers a request for the models of a server.
+    async fn list(mut stream: TcpStream, id: &str) {
+        let body = format!("{{\"data\": [{{\"id\": \"{id}\"}}]}}");
+        let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len());
+        stream.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
     }
 
     #[test]
@@ -278,14 +298,36 @@ mod tests {
             let (mut stream, _) = server.accept().await.unwrap();
             stream.read_buf(&mut Vec::new()).await.unwrap();
             shared.set_config(config("[providers.p]\nbase_url = \"http://a\"\nmodels = [{ id = \"new\" }]"));
-            let body = "{\"data\": [{\"id\": \"old\"}]}";
-            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len());
-            stream.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
+            list(stream, "old").await;
         };
-        let both = async { tokio::join!(discover_models(&shared), reply) };
+        let both = async { tokio::join!(discover_models(&shared, || ()), reply) };
         let (failed, ()) = tokio::time::timeout(Duration::from_secs(20), both).await.unwrap();
-        let names: Vec<String> = shared.models.read().unwrap().iter().map(|model| model.name()).collect();
-        assert_eq!((failed.is_empty(), names), (true, vec!["p/new".to_string()]));
+        assert_eq!((failed.is_empty(), names(&shared)), (true, vec!["p/new".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn each_list_of_models_counts_as_soon_as_it_has_arrived() {
+        let shared = Shared::in_memory();
+        let servers = [TcpListener::bind("127.0.0.1:0").await.unwrap(), TcpListener::bind("127.0.0.1:0").await.unwrap()];
+        let provider =
+            |name: &str, server: &TcpListener| format!("[providers.{name}]\nbase_url = \"http://{}\"\n", server.local_addr().unwrap());
+        shared.set_config(config(&(provider("slow", &servers[0]) + &provider("z", &servers[1]))));
+        let is_settled = |wanted: Option<&str>| {
+            shared.state.write().unwrap().model = wanted.map(String::from);
+            super::is_settled(&shared, &Session::new(Path::new("/")))
+        };
+
+        let arrived = Notify::new();
+        let replies = async {
+            list(servers[1].accept().await.unwrap().0, "m").await;
+            arrived.notified().await;
+            assert_eq!(names(&shared), ["z/m"]);
+            // Without a wanted model, the first one of all is used, which can still come.
+            assert!(is_settled(Some("z/m")) && !is_settled(Some("slow/m")) && !is_settled(None));
+            list(servers[0].accept().await.unwrap().0, "m").await;
+        };
+        let (failed, ()) = tokio::join!(discover_models(&shared, || arrived.notify_one()), replies);
+        assert_eq!((failed.len(), names(&shared)), (0, vec!["slow/m".into(), "z/m".into()]));
     }
 
     #[test]

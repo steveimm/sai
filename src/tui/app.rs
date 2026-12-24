@@ -121,6 +121,8 @@ pub struct Shell {
 
 /// Results of work that the app started.
 pub enum Done {
+    /// A server has listed its models.
+    List,
     /// The config whose servers were asked for their models, and what failed.
     Models(Arc<Config>, Vec<String>),
     Servers,
@@ -433,7 +435,10 @@ impl App {
     pub fn list_models(&mut self) {
         self.is_listed = false;
         let (shared, config, done) = (self.shared.clone(), self.shared.config(), self.done.clone());
-        tokio::spawn(async move { done.send(Done::Models(config, start::discover_models(&shared).await)) });
+        tokio::spawn(async move {
+            let failed = start::discover_models(&shared, || drop(done.send(Done::List))).await;
+            done.send(Done::Models(config, failed))
+        });
     }
 
     /// Chooses a model when there is none, once it is certain which one is wanted and the classifier is known.
@@ -659,6 +664,7 @@ impl App {
             // The user has gone on without this one.
             Done::Pasted(since, _) if self.pasting != Some(since) => {}
             Done::Pasted(_, pasted) => self.pasted(pasted),
+            Done::List => self.settle(),
             // The config was loaded again in the meantime. The answer for the new one follows.
             Done::Models(config, _) if !Arc::ptr_eq(&config, &self.shared.config()) => {}
             Done::Models(_, failed) => {

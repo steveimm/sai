@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::Notify;
 
 use crate::Options;
 use crate::agent::events::Events;
@@ -49,15 +50,20 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     shared.mcp.load(&session.cwd, false);
 
     // Only a model or a classifier that is not known yet has to wait for the lists of the servers.
-    let lists = shared.clone();
-    let mut listed = tokio::spawn(async move { start::discover_models(&lists).await });
+    let (lists, arrived) = (shared.clone(), Arc::new(Notify::new()));
+    let on_list = arrived.clone();
+    let mut listed = tokio::spawn(async move { start::discover_models(&lists, || on_list.notify_one()).await });
     let mut failed = Vec::new();
-    let is_ready = start::is_settled(shared, &session);
-    if !is_ready {
-        failed = tokio::select! {
-            failed = &mut listed => failed?,
+    let mut is_ready = start::is_settled(shared, &session);
+    while !is_ready {
+        tokio::select! {
+            all = &mut listed => {
+                failed = all?;
+                break;
+            }
+            () = arrived.notified() => is_ready = start::is_settled(shared, &session),
             code = &mut stopped => return Ok(interrupted(code)),
-        };
+        }
     }
     let Some((choice, warning)) = start::choose(shared, &session) else { return Err(start::no_model(shared, &failed)) };
     if let Some(warning) = warning {

@@ -22,6 +22,9 @@ use crate::http::{EventLines, client, describe, error_text, event_bytes, header,
 use crate::llm::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
 use crate::text::{clip, expand_env, format_interval, new_id};
 
+/// How long a server may work until its first word. One on the same computer can read a long prompt for many minutes.
+const FIRST_TIMEOUT: Duration = Duration::from_secs(1800);
+/// How long it may be silent after that.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a finished response waits for its usage and the end of the stream.
 const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -110,6 +113,12 @@ enum Attempt {
 impl Attempt {
     fn again(error: impl Into<String>) -> Self {
         Self::Again { status: None, error: error.into(), after: None }
+    }
+
+    /// Not tried again, because that would take as long once more.
+    fn no_answer() -> Self {
+        let message = format!("The server did not answer within {} minutes.", FIRST_TIMEOUT.as_secs() / 60);
+        Self::Final(Failure::Fatal { status: None, message })
     }
 }
 
@@ -445,10 +454,10 @@ async fn stream(
 
     let sent = client(post.method(), post.url().as_str()).execute(post.try_clone().expect("the body is in memory"));
     let response = tokio::select! {
-        sent = tokio::time::timeout(IDLE_TIMEOUT, sent) => match sent {
+        sent = tokio::time::timeout(FIRST_TIMEOUT, sent) => match sent {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => return Err(Attempt::again(describe(&error))),
-            Err(_) => return Err(Attempt::again("The server did not answer in time.")),
+            Err(_) => return Err(Attempt::no_answer()),
         },
         _ = cancel.cancelled() => return Err(aborted(incoming)),
     };
@@ -462,10 +471,11 @@ async fn stream(
     let after = retry_after(&response);
     let kind = header(&response, "content-type").unwrap_or_default().to_string();
     if status != 200 || kind.starts_with("text/html") || kind.starts_with("application/json") {
-        let text = match cancel.run_until_cancelled(read(response)).await {
+        let text = match cancel.run_until_cancelled(read(response, if status == 200 { FIRST_TIMEOUT } else { IDLE_TIMEOUT })).await {
             Some(Ok(text)) => text,
             // The status of an error says enough without its text.
             Some(Err(_)) if status != 200 => String::new(),
+            Some(Err(error)) if error == STALLED => return Err(Attempt::no_answer()),
             Some(Err(error)) => return Err(Attempt::again(error)),
             None => return Err(aborted(incoming)),
         };
@@ -484,7 +494,12 @@ async fn stream(
     let mut lines = EventLines::default();
     let mut done = false;
     loop {
-        let limit = if incoming.finish.is_some() { FINISH_TIMEOUT } else { IDLE_TIMEOUT };
+        let has_begun = !incoming.message.text.is_empty() || incoming.message.reasoning.is_some() || !incoming.calls.0.is_empty();
+        let limit = match incoming.finish {
+            Some(_) => FINISH_TIMEOUT,
+            None if has_begun => IDLE_TIMEOUT,
+            None => FIRST_TIMEOUT,
+        };
         let next = tokio::select! {
             next = tokio::time::timeout(limit, bytes.next()) => next,
             _ = cancel.cancelled() => return Err(aborted(incoming)),
@@ -495,6 +510,7 @@ async fn stream(
             Ok(Some(Err(_))) | Err(_) if incoming.finish.is_some() => break,
             Ok(None) => break,
             Ok(Some(Err(error))) => return Err(Attempt::again(describe(&error))),
+            Err(_) if !has_begun => return Err(Attempt::no_answer()),
             Err(_) => return Err(Attempt::again(STALLED)),
         };
         for data in lines.push(data.as_ref()).iter().filter(|data| !data.is_empty()) {
@@ -514,10 +530,10 @@ async fn stream(
 }
 
 /// Reads a body that is no stream. Some servers send spaces while the model works, so only a silence has a time limit.
-async fn read(mut response: reqwest::Response) -> Result<String, String> {
+async fn read(mut response: reqwest::Response, silence: Duration) -> Result<String, String> {
     let mut body = Vec::new();
     loop {
-        match tokio::time::timeout(IDLE_TIMEOUT, response.chunk()).await {
+        match tokio::time::timeout(silence, response.chunk()).await {
             Ok(Ok(Some(data))) => body.extend_from_slice(&data),
             Ok(Ok(None)) => return Ok(String::from_utf8_lossy(&body).into()),
             Ok(Err(error)) => return Err(describe(&error)),
