@@ -9,7 +9,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::agent::prompt::shorten_skill;
+use crate::agent::prompt::{shorten_skill, used_skills};
 use crate::llm::message::{
     Assistant, Message, NO_RESULT, Part, SHELL, Stop, SubagentResult, ToolResult, ToolStatus, shell_result, text_of,
 };
@@ -230,7 +230,10 @@ impl Transcript {
 
     fn add_message(&mut self, message: &Message) {
         match message {
-            Message::User { content } => self.push(Cell::Prompt(prompt_text(content))),
+            Message::User { content } => {
+                self.push(Cell::Prompt(prompt_text(content)));
+                used_skills(&text_of(content)).0.iter().for_each(|(name, text)| self.push(Cell::skill(name, text)));
+            }
             Message::Task { text } => self.push(Cell::Prompt(text.clone())),
             Message::Assistant(message) => self.finish_response(message),
             Message::Tool(result) => self.finish_tool(result.clone()),
@@ -1611,6 +1614,37 @@ mod tests {
         transcript.press(5, y as u16);
         assert_eq!(transcript.release(), None);
         transcript.click = None;
+    }
+
+    #[test]
+    fn a_skill_looks_the_same_whoever_uses_it() {
+        let read = |transcript: &mut Transcript, id: &str, path: &str, text: &str| {
+            let arguments = json!({ "path": path }).to_string();
+            let call = ToolCall { id: id.into(), name: "read".into(), arguments, extra_content: None, refusal: None };
+            transcript.finish_response(&Assistant { tool_calls: vec![call], ..Assistant::default() });
+            transcript.finish_tool(ToolResult::new(id, "read", ToolStatus::Completed, vec![Part::text(text)]));
+        };
+        let mut transcript = Transcript::default();
+        let used = |name: &str| {
+            format!("Follow this skill. Its paths are relative to /{name}.\n\n<skill name=\"{name}\">\nBe {name}.\n</skill>\n\n")
+        };
+        transcript.add_message(&Message::User { content: vec![Part::text(used("a") + &used("b") + "Sort it.")] });
+        read(&mut transcript, "1", "/skills/c/SKILL.md", "---\nname: brief\n---\nBe brief.");
+        read(&mut transcript, "2", "notes.md", "Text");
+        read(&mut transcript, "3", "/skills/d/SKILL.md", "Be d.");
+        transcript.push(Cell::answer("Done."));
+
+        let shown = draw(&mut transcript, 40);
+        let rows: Vec<&str> = shown.iter().map(|row| row.trim()).filter(|row| !row.is_empty()).collect();
+        let expected = ["› /skill:a /skill:b Sort it.", "✓ skill a", "✓ skill b", "✓ skill brief", "Read 1 file", "✓ skill d", "• Done."];
+        assert_eq!(rows, expected);
+        for (name, text) in [("skill b", "│ Be b."), ("skill brief", "│ Be brief.")] {
+            click(&mut transcript, &shown, name);
+            let open = draw(&mut transcript, 40);
+            assert!(open.contains(&text.to_string()), "{name}: {open:#?}");
+            click(&mut transcript, &open, name);
+            assert_eq!(draw(&mut transcript, 40), shown);
+        }
     }
 
     #[test]

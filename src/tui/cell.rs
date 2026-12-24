@@ -8,10 +8,11 @@ use ratatui::text::{Line, Span};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use crate::agent::prompt::{self, SKILL_FILE};
 use crate::agent::subagent::Status;
 use crate::diff::{DiffLine, counts};
 use crate::llm::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
-use crate::text::{clip, count_tokens, display_path, format_seconds, plain, plural, single_line, tokens};
+use crate::text::{clip, count_tokens, display_path, format_seconds, plain, plural, resolve, single_line, tokens};
 use crate::tools::read::{EMPTY_FILE, EMPTY_FOLDER};
 use crate::tools::{MAX_LINES, given};
 use crate::tui::diff;
@@ -141,6 +142,16 @@ impl Tool {
         self.started.is_some() && self.result.is_none()
     }
 
+    /// The name and the text of the skill that this call reads. The text is empty until the call has ended.
+    fn skill(&self) -> Option<(String, String)> {
+        // The first check is quick, because each frame asks this of all calls.
+        let is_skill = self.name == "read" && self.arguments.contains(SKILL_FILE);
+        let path = argument(&self.arguments, "path").filter(|_| is_skill)?;
+        let path = Some(resolve(&path, &self.cwd)).filter(|path| path.ends_with(SKILL_FILE))?;
+        let text = self.result.as_ref().map(|result| text_of(&result.content)).unwrap_or_default();
+        Some((prompt::skill_name(&text, &path), text))
+    }
+
     fn icon(&self) -> Icon {
         match (&self.result, self.started) {
             (Some(result), _) => match result.status {
@@ -155,6 +166,10 @@ impl Tool {
     }
 
     fn rows(&self, width: usize, expanded: bool) -> Vec<Row> {
+        let is_done = matches!(self.icon(), Icon::Done);
+        if let Some((name, text)) = self.skill().filter(|_| is_done) {
+            return Cell::skill(&name, &text).rows(width, expanded);
+        }
         let mut rows: Vec<Row> = self.header(width, expanded).into_iter().map(Row::toggling).collect();
         let mut body = self.body(width.saturating_sub(2).max(1), expanded);
         let status = self.status();
@@ -184,6 +199,9 @@ impl Tool {
     }
 
     fn header(&self, width: usize, expanded: bool) -> Vec<Row> {
+        if let Some((name, _)) = self.skill() {
+            return wrap(&skill_title(&name), width, &[self.icon().span(), Span::raw(" ")], &[Span::raw("  ")]);
+        }
         let summary = summary(&self.name, &self.arguments, &self.cwd, expanded);
         // What a command is for comes first, and the command itself below it.
         let purpose = argument(&self.arguments, "description").filter(|text| self.is_command() && !text.trim().is_empty());
@@ -352,6 +370,11 @@ pub fn summary(name: &str, arguments: &str, cwd: &Path, expanded: bool) -> Strin
     }
 }
 
+fn skill_title(name: &str) -> Line<'static> {
+    let style = Style::new().fg(theme().skill);
+    Line::from(vec![Span::styled("skill", style.patch(bold())), Span::styled(format!(" {}", single_line(name)), style)])
+}
+
 /// How finished calls are counted once they are folded. Other calls always stay in view.
 fn counted(name: &str) -> Option<[&'static str; 3]> {
     Some(match name {
@@ -512,12 +535,18 @@ impl Cell {
         Self::Answer { source: source.into(), live: None }
     }
 
+    /// A skill that the user or the agent uses, with its text behind it.
+    pub fn skill(name: &str, text: &str) -> Self {
+        let details = prompt::split_header(text).1.trim().into();
+        Self::Event { icon: Icon::Done, title: skill_title(name), details }
+    }
+
     /// Whether this is a thought or a call that folds into one line with its neighbours.
     pub fn is_step(&self) -> bool {
         let is_shown = |result: &ToolResult| matches!(result.status, ToolStatus::Rejected | ToolStatus::NotRun);
         match self {
             Self::Thinking { .. } => true,
-            Self::Tool(tool) => counted(&tool.name).is_some() && !tool.result.as_ref().is_some_and(is_shown),
+            Self::Tool(tool) => counted(&tool.name).is_some() && !tool.result.as_ref().is_some_and(is_shown) && tool.skill().is_none(),
             _ => false,
         }
     }

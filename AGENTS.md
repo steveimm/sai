@@ -276,7 +276,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Terminals disagree about the width of symbols with several characters, such as emoji and letters with vowel signs.
   So a row with one is cleared and printed as a whole when it changes, see `take_uncertain_rows`.
 - Finished calls fold into one line once something else follows them, see `Transcript::fold`.
-  Changes of files and rejected calls stay in view.
+  Changes of files, rejected calls and the reading of a skill stay in view.
 - What the user opened or closed stays like that until ctrl+o, or ctrl+t for thoughts.
   A block that takes the place of another one keeps its state, see `Transcript::replace_live`.
 - Draw only on events.

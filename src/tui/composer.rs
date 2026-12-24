@@ -9,6 +9,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
+use crate::agent::prompt::SKILL_COMMAND;
 use crate::text::composed;
 use crate::tui::commands::is_alias;
 use crate::tui::complete::{self, Command, FileIndex, Folders, Popup, Source};
@@ -584,6 +585,13 @@ impl Composer {
         if before.starts_with('/') && !before.contains(char::is_whitespace) {
             return Some((Source::Commands, 0..space.min(self.next_label())));
         }
+        // More skills can follow the first one. Another word with a slash there is a path.
+        let word = before.rfind(char::is_whitespace).map_or(0, |at| at + 1);
+        let is_skill = |word: &str| word.strip_prefix('/').is_some_and(|name| name.starts_with(SKILL_COMMAND));
+        let is_started = !before[word..].is_empty() && format!("/{SKILL_COMMAND}").starts_with(&before[word..]);
+        if before.starts_with('/') && before[..word].split_whitespace().all(is_skill) && (is_started || is_skill(&before[word..])) {
+            return Some((Source::Commands, word..space.min(self.next_label())));
+        }
 
         let line_start = self.draft.line_start(self.cursor);
         before[line_start..].rmatch_indices('@').find_map(|(at, _)| {
@@ -637,8 +645,9 @@ impl Composer {
         self.dismissed = None;
         let commands = matches!(source, Source::Commands);
         // An alias is not in the list, which would offer other commands that enter then runs instead.
-        let query = self.draft.text[..self.cursor].strip_prefix('/').filter(|query| commands && !is_alias(query));
-        let items = query.map(|query| complete::match_commands(&self.commands, query)).unwrap_or_default();
+        let query = self.draft.text[range.start..self.cursor].strip_prefix('/').filter(|query| commands && !is_alias(query));
+        let offered = self.commands.iter().filter(|command| range.start == 0 || command.name.starts_with(SKILL_COMMAND));
+        let items = query.map(|query| complete::match_commands(offered, query)).unwrap_or_default();
         self.popup = Some(Popup::new(source, range, items));
         if !commands {
             if open.is_none() {
@@ -1297,6 +1306,28 @@ mod tests {
             Line::from(vec![Span::raw("   /resume   "), Span::styled("About resume", dim())]),
             Line::from(" ".repeat(25)),
         ]);
+    }
+
+    #[test]
+    fn completes_every_skill_at_the_start_of_a_message() {
+        let mut composer = Composer::new();
+        let skill = |name: &str| Command { name: format!("skill:{name}"), description: String::new(), argument: "", needs_argument: false };
+        composer.set_commands(vec![skill("review"), skill("security"), Command { name: "reload".into(), ..skill("") }]);
+        write(&mut composer, "/skill:rev");
+        press(&mut composer, "tab");
+        write(&mut composer, "/skill:re");
+        press(&mut composer, "tab");
+        assert_eq!(composer.text(), "/skill:review /skill:review ");
+        write(&mut composer, "/s");
+        press(&mut composer, "down tab");
+        assert_eq!(composer.text(), "/skill:review /skill:review /skill:security ");
+
+        // Paths and what comes later are part of the request.
+        for text in ["/re", "/src/main.rs ", "/skill:re"] {
+            write(&mut composer, text);
+            assert!(!composer.completing(), "{text}");
+        }
+        assert_eq!(press(&mut composer, "enter"), Key::Submit);
     }
 
     #[test]

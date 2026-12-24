@@ -14,6 +14,7 @@ pub struct Theme {
     /// The folder and the cost in the status line.
     pub folder: Color,
     pub cost: Color,
+    pub skill: Color,
     /// Background of the input box and of dialogs.
     pub input_bg: Option<Color>,
     /// Background of submitted prompts.
@@ -43,6 +44,7 @@ impl Theme {
                 code: Color::Cyan,
                 folder: Color::Cyan,
                 cost: Color::Magenta,
+                skill: Color::Magenta,
                 input_bg: None,
                 prompt_bg: None,
                 added_bg: None,
@@ -58,12 +60,14 @@ impl Theme {
             let (r, g, b) = if dark { on_dark } else { on_light };
             Color::Rgb(r, g, b)
         };
+        let violet = rgb((190, 160, 250), (124, 58, 237));
         Self {
             dark,
             accent: rgb((99, 168, 248), (28, 100, 200)),
             code: rgb((137, 190, 250), (28, 100, 200)),
             folder: rgb((94, 200, 190), (15, 118, 110)),
-            cost: rgb((190, 160, 250), (124, 58, 237)),
+            cost: violet,
+            skill: violet,
             input_bg: tint(0.10, 0.05),
             prompt_bg: tint(0.14, 0.07),
             added_bg: Some(rgb((33, 58, 43), (218, 251, 225))),

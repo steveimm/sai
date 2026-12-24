@@ -34,6 +34,10 @@ const CONTEXT_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 const SKILL_DEPTH: usize = 4;
 /// In front of the name of a skill where it is used as a command, so that it never hides another command.
 pub const SKILL_COMMAND: &str = "skill:";
+/// How the text of a skill starts in a prompt.
+const SKILL_START: &str = "Follow this skill. Its paths are relative to ";
+/// The file in the folder of a skill that explains it.
+pub const SKILL_FILE: &str = "SKILL.md";
 /// How YAML files say yes.
 const YES: [&str; 3] = ["true", "yes", "on"];
 
@@ -152,7 +156,7 @@ pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)
     let mut seen = HashSet::new();
     for folder in config.skill_dirs(cwd).into_iter().filter(|folder| folder.is_dir()) {
         let files = WalkBuilder::new(&folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();
-        let mut paths: Vec<PathBuf> = files.flatten().map(|entry| entry.into_path()).filter(|path| path.ends_with("SKILL.md")).collect();
+        let mut paths: Vec<PathBuf> = files.flatten().map(|entry| entry.into_path()).filter(|path| path.ends_with(SKILL_FILE)).collect();
         paths.sort();
         for path in paths.into_iter().filter(|path| seen.insert(path.canonicalize().ok())) {
             let skill = match read_skill(&path) {
@@ -181,14 +185,9 @@ pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)
 fn read_skill(path: &Path) -> Result<Skill> {
     let text = read_text(path).map_err(|error| anyhow!("It cannot be read: {error}."))?;
     let (header, _) = split_header(&text);
-    let folder = path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
     let Some(description) = field(header, "description").filter(|text| !text.is_empty()) else { bail!("It has no description.") };
-    // Its command ends at the first space.
-    let name = field(header, "name")
-        .filter(|name| !name.is_empty() && !name.contains([' ', '/']))
-        .unwrap_or_else(|| folder.replace(char::is_whitespace, "-"));
     Ok(Skill {
-        name: composed(&name).into(),
+        name: skill_name(&text, path),
         description,
         path: path.into(),
         is_shipped: docs::is_shipped(&text),
@@ -196,7 +195,7 @@ fn read_skill(path: &Path) -> Result<Skill> {
     })
 }
 
-fn split_header(text: &str) -> (&str, &str) {
+pub fn split_header(text: &str) -> (&str, &str) {
     let inner = text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---"));
     match inner {
         Some((header, body)) => (header, body.trim_start_matches('-').trim_start()),
@@ -239,33 +238,62 @@ fn unescape(text: &str) -> String {
     ESCAPE.replace_all(text, replace).into_owned()
 }
 
-/// The message for `/skill:<name> <request>`, or None when the text does not start like this.
-pub fn expand_skill(text: &str, skills: &[Skill]) -> Result<Option<String>> {
-    let Some(line) = text.strip_prefix('/').and_then(|text| text.strip_prefix(SKILL_COMMAND)) else { return Ok(None) };
-    let (name, request) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-    let skill = skills.iter().find(|skill| skill.name == composed(name)).with_context(|| format!("There is no skill named \"{name}\"."))?;
-    invoke_skill(skill, request.trim()).map(Some)
+/// The name of a skill from its file, or else from its folder. Its command ends at the first space.
+pub fn skill_name(text: &str, path: &Path) -> String {
+    let name = field(split_header(text).0, "name").filter(|name| !name.is_empty() && !name.contains([' ', '/']));
+    let folder = || path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().replace(char::is_whitespace, "-");
+    composed(&name.unwrap_or_else(folder)).into()
 }
 
-fn invoke_skill(skill: &Skill, request: &str) -> Result<String> {
+/// The message for `/skill:<name> <request>`, or None when the text does not start like this. Several skills can come first.
+pub fn expand_skill(text: &str, skills: &[Skill]) -> Result<Option<String>> {
+    let (mut parts, mut request) = (Vec::new(), text);
+    while let Some(line) = request.strip_prefix('/').and_then(|text| text.strip_prefix(SKILL_COMMAND)) {
+        let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let skill =
+            skills.iter().find(|skill| skill.name == composed(name)).with_context(|| format!("There is no skill named \"{name}\"."))?;
+        parts.push(invoke_skill(skill)?);
+        request = rest.trim_start();
+    }
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    parts.push(request.into());
+    Ok(Some(parts.join("\n\n").trim().into()))
+}
+
+fn invoke_skill(skill: &Skill) -> Result<String> {
     let text = read_text(&skill.path).with_context(|| format!("Cannot read {}", display_path(&skill.path)))?;
     let folder = skill.path.parent().unwrap_or(Path::new("/")).display();
-    let body = split_header(&text).1.trim();
-    let name = json!(skill.name);
-    Ok(format!("Follow this skill. Its paths are relative to {folder}.\n\n<skill name={name}>\n{body}\n</skill>\n\n{request}")
-        .trim()
-        .into())
+    let (name, body) = (json!(skill.name), split_header(&text).1.trim());
+    Ok(format!("{SKILL_START}{folder}.\n\n<skill name={name}>\n{body}\n</skill>"))
 }
 
-/// Shows a prompt made by `invoke_skill` the way the user typed it.
-pub fn shorten_skill(prompt: &str) -> Cow<'_, str> {
+/// The names and texts of the skills in a prompt made by `expand_skill`, and the request of the user.
+pub fn used_skills(prompt: &str) -> (Vec<(String, &str)>, &str) {
     static SKILL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?s)\AFollow this skill\. .*?<skill name=("(?:[^"\\]|\\.)+")>\n.*\n</skill>\s*(.*)\z"#).unwrap());
-    let found = SKILL.captures(prompt).and_then(|found| Some((serde_json::from_str::<String>(&found[1]).ok()?, found)));
-    match found {
-        Some((name, found)) => format!("/{SKILL_COMMAND}{name} {}", &found[2]).trim_end().to_string().into(),
-        None => prompt.into(),
+        LazyLock::new(|| Regex::new(r#"(?s)\A.*?\n\n<skill name=("(?:[^"\\]|\\.)+")>\n(.*)\n</skill>(.*)\z"#).unwrap());
+    let (mut skills, mut rest) = (Vec::new(), prompt);
+    while let Some(start) = rest.strip_prefix(SKILL_START) {
+        // A skill can speak of its own tags, so it ends where the next one starts, or at the last tag.
+        let end = start.find(&format!("\n</skill>\n\n{SKILL_START}")).map_or(start.len(), |at| at + "\n</skill>".len());
+        let Some(found) = SKILL.captures(&start[..end]) else { break };
+        let (_, [name, text, request]) = found.extract();
+        let Ok(name) = serde_json::from_str(name) else { break };
+        skills.push((name, text));
+        rest = if end < start.len() { &start[end..] } else { request }.trim_start();
     }
+    (skills, rest)
+}
+
+/// Shows a prompt made by `expand_skill` the way the user typed it.
+pub fn shorten_skill(prompt: &str) -> Cow<'_, str> {
+    let (skills, request) = used_skills(prompt);
+    if skills.is_empty() {
+        return prompt.into();
+    }
+    let names: String = skills.iter().map(|(name, _)| format!("/{SKILL_COMMAND}{name} ")).collect();
+    (names + request).trim_end().to_string().into()
 }
 
 /// A sent prompt as the line that sends it again. Text that starts with `/` or `!` gets a space in front, or it would run.
@@ -324,7 +352,7 @@ mod tests {
         fs::write(&path, b"\xef\xbb\xbf---\r\nname: two words\r\ndescription: caf\xe9\r\ndisable-model-invocation: Yes\r\n---\r\nBody\r\n")
             .unwrap();
         let skill = read_skill(&path).unwrap();
-        let message = invoke_skill(&skill, "").unwrap();
+        let message = invoke_skill(&skill).unwrap();
         fs::remove_dir_all(&folder).unwrap();
 
         assert!(skill.name.starts_with("sai-skill-") && skill.description == "caf\u{fffd}" && skill.hidden);
@@ -367,6 +395,29 @@ mod tests {
         let skipped: Vec<_> = skipped.into_iter().filter(|(path, _)| path.starts_with(&root)).collect();
         let reason = format!("It has the same name as {}, which is used.", display_path(&root.join("near/one")));
         assert_eq!(skipped, [(root.join("near/two/SKILL.md"), reason)]);
+    }
+
+    #[test]
+    fn several_skills_can_start_a_prompt() {
+        let folder = std::env::temp_dir().join(format!("sai-several-{}", std::process::id()));
+        let skill = |name: &str, text: &str| {
+            let path = folder.join(name).join(SKILL_FILE);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, format!("---\ndescription: Works.\n---\n{text}")).unwrap();
+            read_skill(&path).unwrap()
+        };
+        let skills = [skill("a", "End it with\n</skill>\n\nor so."), skill("b", "Body")];
+        let expand = |text: &str| expand_skill(text, &skills).map(Option::unwrap);
+        let typed = "/skill:a /skill:b Compare /skill:a\nwith </skill>";
+        let prompts = [typed, "/skill:b", "/skill:b  \n/skill:a"].map(|text| expand(text).unwrap());
+        let unknown = expand("/skill:a /skill:c x").unwrap_err().to_string();
+        fs::remove_dir_all(&folder).unwrap();
+
+        let texts = vec![("a".to_string(), "End it with\n</skill>\n\nor so."), ("b".to_string(), "Body")];
+        assert_eq!(used_skills(&prompts[0]), (texts, "Compare /skill:a\nwith </skill>"));
+        assert_eq!(prompts.each_ref().map(|prompt| as_typed(prompt)), [typed, "/skill:b", "/skill:b /skill:a"]);
+        assert_eq!(unknown, "There is no skill named \"c\".");
+        assert_eq!(used_skills("Follow this skill."), (vec![], "Follow this skill."));
     }
 
     #[test]

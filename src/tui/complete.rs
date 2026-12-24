@@ -77,10 +77,11 @@ fn rank<'a>(query: &str, config: Config, candidates: impl Iterator<Item = &'a st
     found.into_iter().map(|(.., index, candidate)| (index, matched(&candidate))).collect()
 }
 
-pub fn match_commands(commands: &[Command], query: &str) -> Vec<Item> {
+pub fn match_commands<'a>(commands: impl Iterator<Item = &'a Command>, query: &str) -> Vec<Item> {
+    let commands: Vec<&Command> = commands.collect();
     let ranked = rank(query, Config::DEFAULT, commands.iter().map(|command| command.name.as_str()));
     let item = |(index, matched): (usize, Vec<u32>)| {
-        let command = &commands[index];
+        let command = commands[index];
         let name = format!("/{}", command.name);
         Item {
             label: name.clone(),
