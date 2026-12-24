@@ -1119,7 +1119,7 @@ impl App {
                 let id = selected.map(|item| item.id.as_str());
                 let is_failed = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Failed)));
                 let is_active = selected.is_some_and(Item::is_active);
-                let at_once = format!("{} at once", self.shared.max_subagents());
+                let limit = format!("max {}", self.shared.max_subagents());
                 let mut keys = Vec::new();
                 if list.count() > 0 {
                     keys.push(("↑/↓", "select"));
@@ -1140,7 +1140,7 @@ impl App {
                     keys.push(("x", "stop"));
                 }
                 if *kind == Kind::Agents {
-                    keys.push(("+/-", &at_once));
+                    keys.push(("+/-", &limit));
                 }
                 if *kind == Kind::Servers && selected.is_some_and(|item| matches!(item.icon, Some(Icon::Done | Icon::Failed))) {
                     keys.push(("r", "reconnect"));

@@ -236,7 +236,7 @@ fn the_number_of_subagents_that_run_at_once_changes_while_they_run() {
     let state = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(sandbox.path("home/state.json")).unwrap()).unwrap();
     let mut terminal = Terminal::start(sandbox.command(&[]), "");
     terminal.write("/agents\r");
-    terminal.read_until("+/- 4 at once");
+    terminal.read_until("+/- max 4");
     let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
     sandbox.write("home/config.toml", &format!("max_subagents = 1\n{config}"));
     terminal.write("\x03/reload\r");
@@ -244,17 +244,20 @@ fn the_number_of_subagents_that_run_at_once_changes_while_they_run() {
     terminal.write("Go\r");
     terminal.read_until("Started.");
     terminal.write("/agents\r");
-    terminal.read_until("+/- 1 at once");
+    terminal.read_until("+/- max 1");
     // It stays at one, which is still the number of the config and no choice of the user.
     terminal.write("-\x03");
     terminal.read_until("Main");
     assert!(has_started("one") && !has_started("two") && state()["max_subagents"].is_null());
 
     terminal.write("/agents\r+");
-    terminal.read_until("+/- 2 at once");
+    terminal.read_until("+/- max 2");
     wait_until(&mut terminal.sai, || has_started("two"));
+    // All hints of a subagent that runs fit into a narrow window.
+    terminal.resize(60, 24);
+    terminal.read_until("x stop · +/- max 2 · esc close");
     terminal.write("-");
-    terminal.read_until("+/- 1 at once");
+    terminal.read_until("+/- max 1");
     assert_eq!(state()["max_subagents"], 1);
 
     // Both still run, so the end of the first one leaves no room.
