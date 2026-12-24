@@ -239,13 +239,18 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
 #[test]
 fn only_a_conversation_with_the_user_pays_for_a_long_cache() {
     let sandbox = sandbox("claude-cache");
-    assert!(command(&sandbox, &["-p", "Ask a subagent"]).output().unwrap().status.success());
-    let has_short_cache = |number: u32| {
-        let log = std::fs::read_to_string(sandbox.path(&format!("home/claude-{number}.log"))).unwrap();
+    sandbox.write("home/config.toml", "[compaction]\nkeep_tokens = 1\n[providers.claude-code]\ntype = \"claude-code\"\n");
+    for prompt in ["Ask a subagent", "Read a.txt and fill the window"] {
+        assert!(command(&sandbox, &["-p", prompt]).output().unwrap().status.success());
+    }
+    let logs = (0..).map_while(|number| std::fs::read_to_string(sandbox.path(&format!("home/claude-{number}.log"))).ok());
+    let logs: Vec<String> = logs.collect();
+    let has_short_cache = |message: &str| {
+        let log = logs.iter().find(|log| log.contains(message)).unwrap();
         log.lines().next().unwrap().contains(r#""promptCacheTtl":"5m""#)
     };
-    // The question for the models, the main agent and the subagent.
-    assert_eq!([0, 1, 2].map(has_short_cache), [true, false, true]);
+    // The main agent, its subagent, and a summary.
+    assert_eq!(["Ask a subagent", r#""text":"Look""#, "Write a handoff summary"].map(has_short_cache), [false, true, true]);
 }
 
 #[test]
