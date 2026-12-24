@@ -1,14 +1,22 @@
+use std::borrow::Cow;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use icu_normalizer::ComposingNormalizerBorrowed;
 use regex::Regex;
 
 /// The hash of nothing.
 pub const NO_HASH: u64 = 0xcbf2_9ce4_8422_2325;
 /// The most names that `first_names` shows.
 const MAX_NAMES: usize = 10;
+/// More than any instructions, skill or mcp.json has.
+const MAX_TEXT_BYTES: u64 = 10_000_000;
+/// Links that `follow_links` follows, as many as Linux. More are a circle.
+const MAX_LINKS: usize = 40;
 
 /// The longest prefix of at most `limit` bytes that ends on a character boundary.
 pub fn head_str(text: &str, limit: usize) -> &str {
@@ -18,6 +26,12 @@ pub fn head_str(text: &str, limit: usize) -> &str {
 /// The longest suffix of at most `limit` bytes that starts on a character boundary.
 pub fn tail_str(text: &str, limit: usize) -> &str {
     &text[text.ceil_char_boundary(text.len().saturating_sub(limit))..]
+}
+
+/// The start of a long text, with `…` for what is missing.
+pub fn clip(text: &str, limit: usize) -> String {
+    let head = head_str(text, limit);
+    if head.len() < text.len() { format!("{head}…") } else { text.into() }
 }
 
 /// Keeps the start and the end of a long text and says how much is missing between them.
@@ -132,10 +146,56 @@ pub fn resolve(path: &str, cwd: &Path) -> PathBuf {
     cwd.join(expand_home(path)).components().collect()
 }
 
+/// Refuses folders, pipes and devices. Reading a pipe or device could wait or go on forever, and a repository can have a link to one.
+pub fn regular_file(path: &Path) -> std::io::Result<()> {
+    match std::fs::metadata(path)?.is_file() {
+        true => Ok(()),
+        false => Err(std::io::Error::other("it is not a regular file")),
+    }
+}
+
+/// Where the links in a path lead, also when nothing is there yet. None for a path without links.
+pub fn follow_links(path: &Path) -> Option<PathBuf> {
+    let parts = |path: &Path| path.components().rev().map(|part| part.as_os_str().to_owned()).collect::<Vec<_>>();
+    let mut rest = parts(path);
+    let mut real = PathBuf::new();
+    let mut links = 0;
+    while let Some(part) = rest.pop() {
+        if part == ".." {
+            real.pop();
+            continue;
+        }
+        real.push(part);
+        if links < MAX_LINKS
+            && let Ok(target) = std::fs::read_link(&real)
+        {
+            real.pop();
+            rest.extend(parts(&target));
+            links += 1;
+        }
+    }
+    (links > 0).then(|| real.components().collect())
+}
+
+/// The form to compare file names in. On macOS, é and Korean letters can be stored in parts, while keyboards and models write them as one.
+pub fn composed(name: &str) -> Cow<'_, str> {
+    ComposingNormalizerBorrowed::new_nfc().normalize(name)
+}
+
 /// Reads a file from any editor, without a byte order mark and Windows line ends. Invalid UTF-8 is replaced.
 pub fn read_text(path: &Path) -> std::io::Result<String> {
-    let bytes = std::fs::read(path)?;
+    regular_file(path)?;
+    // Files of /proc count as regular and empty, but can be larger than the memory.
+    let mut bytes = Vec::new();
+    if File::open(path)?.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes)? as u64 > MAX_TEXT_BYTES {
+        return Err(std::io::Error::other("it is larger than 10 MB"));
+    }
     Ok(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').replace("\r\n", "\n"))
+}
+
+/// Turns every kind of line end into a line feed. Command output keeps its carriage returns, which redraw a line, see `clean`.
+pub fn unix_lines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// Shortens the home directory to `~` for display.
@@ -156,23 +216,49 @@ pub fn plain(text: &str) -> String {
 pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
+    // Text after a carriage return or a backspace replaces what is there, as in progress bars and the bold text of man.
+    let (mut line, mut cursor) = (0, 0);
     while let Some(c) = chars.next() {
         match c {
-            '\u{1b}' => skip_escape(&mut chars),
-            '\r' if chars.peek() == Some(&'\n') => {}
-            // A lone carriage return redraws the line, as progress bars do.
-            '\r' => out.truncate(out.rfind('\n').map_or(0, |index| index + 1)),
-            '\t' | '\n' => out.push(c),
-            c if c.is_control() => {}
-            c => out.push(c),
+            '\u{1b}' => {
+                let (before, after) = skip_escape(&mut chars);
+                if after {
+                    out.truncate(cursor);
+                }
+                if before {
+                    out.drain(line..cursor);
+                    cursor = line;
+                }
+            }
+            '\r' => cursor = line,
+            '\u{8}' => cursor -= out[line..cursor].chars().next_back().map_or(0, char::len_utf8),
+            '\n' => {
+                out.push(c);
+                line = out.len();
+                cursor = line;
+            }
+            c if c == '\t' || !c.is_control() => {
+                out.truncate(cursor);
+                out.push(c);
+                cursor = out.len();
+            }
+            _ => {}
         }
     }
     out
 }
 
-fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) {
+/// Returns whether the sequence erases what is before the cursor in its line, and what follows it.
+fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> (bool, bool) {
     match chars.next() {
-        Some('[') => while chars.next().is_some_and(|c| !('\u{40}'..='\u{7e}').contains(&c)) {},
+        Some('[') => {
+            let mode = chars.peek().copied();
+            return match chars.find(|c| ('\u{40}'..='\u{7e}').contains(c)) {
+                Some('K') => (matches!(mode, Some('1' | '2')), mode != Some('1')),
+                Some('J') => (false, true),
+                _ => (false, false),
+            };
+        }
         Some(']' | 'P' | '_' | '^') => {
             while let Some(c) = chars.next() {
                 if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
@@ -183,6 +269,7 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) {
         Some('(' | ')') => drop(chars.next()),
         _ => {}
     }
+    (false, false)
 }
 
 /// One line with runs of whitespace collapsed.
@@ -211,6 +298,38 @@ mod tests {
         let output = "all:\r\n\t\u{1b}[1mcc\u{1b}[0m\n10%\r20%\r100%\n\u{1b}]0;title\u{7}done";
         assert_eq!(clean(output), "all:\n\tcc\n100%\ndone");
         assert_eq!(plain("\ta"), "    a");
+        // A carriage return and a backspace only move the cursor. Bold and underlined text of man has backspaces.
+        assert_eq!(clean("1%\r2%\r"), "2%");
+        assert_eq!(clean("a\r\r\nb\r\r\n"), "a\nb\n");
+        assert_eq!(clean("a\n50%\r\u{1b}[K"), "a\n");
+        assert_eq!(clean("a\n50%\u{1b}[2K\r"), "a\n");
+        assert_eq!(clean("a\n50%\u{1b}[1K\rb"), "a\nb");
+        assert_eq!(clean("50%\r\u{1b}[?25h\n"), "50%\n");
+        assert_eq!(clean("Read  5%\u{8}\u{8}\u{8}10%\u{8}\u{8}\u{8}\n"), "Read 10%\n");
+        assert_eq!(clean("N\u{8}NO\u{8}O _\u{8}x\n\u{8}"), "NO x\n");
+    }
+
+    #[test]
+    fn a_file_keeps_its_lines_with_every_kind_of_line_end() {
+        assert_eq!(clean(&unix_lines("a\r\nb\rc\r\r\nd\r")), "a\nb\nc\n\nd\n");
+    }
+
+    #[test]
+    fn links_are_followed_to_what_is_not_there_yet() {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("sai-links-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("work/src")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        for (link, target) in [("file", "../other/new"), ("folder", "./../other"), ("chain", "folder/file"), ("circle", "circle")] {
+            std::os::unix::fs::symlink(target, root.join("work").join(link)).unwrap();
+        }
+        let followed =
+            ["file", "folder/a/b", "chain", "src/../file", "src/../src/main.rs"].map(|path| follow_links(&root.join("work").join(path)));
+        let circle = follow_links(&root.join("work/circle"));
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let expected = [Some("other/new"), Some("other/a/b"), Some("other/file"), Some("other/new"), None];
+        assert_eq!(followed, expected.map(|path| path.map(|path| root.join(path))));
+        assert_eq!(circle, Some(root.join("work/circle")));
     }
 
     #[test]
@@ -221,5 +340,17 @@ mod tests {
             assert_eq!(expand_env(text).unwrap(), text);
         }
         assert_eq!(expand_env("Bearer ${SAI_UNSET}").unwrap_err().to_string(), "The environment variable SAI_UNSET is not set.");
+    }
+
+    #[test]
+    fn pipes_devices_and_very_large_files_are_not_read() {
+        assert_eq!(read_text(Path::new("/dev/null")).unwrap_err().to_string(), "it is not a regular file");
+        assert_eq!(read_text(Path::new("/nowhere")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+
+        let large = std::env::temp_dir().join(format!("sai-large-{}", std::process::id()));
+        File::create(&large).unwrap().set_len(MAX_TEXT_BYTES + 1).unwrap();
+        let error = read_text(&large).map(drop).unwrap_err();
+        std::fs::remove_file(&large).unwrap();
+        assert_eq!(error.to_string(), "it is larger than 10 MB");
     }
 }

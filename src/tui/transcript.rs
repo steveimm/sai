@@ -1,4 +1,5 @@
-use std::mem::discriminant;
+use std::mem::{Discriminant, discriminant};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,7 @@ use crate::llm::message::{
 };
 use crate::process::background::Update;
 use crate::session::{Entry, Session};
-use crate::text::{count_tokens, format_duration, single_line};
+use crate::text::{count_tokens, format_duration, plain, single_line};
 use crate::tui::cell::{self, Cell, Icon, Tool};
 use crate::tui::markdown::Stream;
 use crate::tui::row::{self, Join, Row};
@@ -33,8 +34,11 @@ struct Position {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Point {
     at: Position,
+    /// `BELOW` when the pointer was below the last row.
     column: usize,
 }
+
+const BELOW: usize = usize::MAX;
 
 /// Selected text between two points. The end is not included.
 #[derive(Debug, Clone, Copy)]
@@ -228,12 +232,12 @@ impl Transcript {
             Message::Tool(result) => self.finish_tool(result.clone()),
             Message::Updates { updates } => updates.iter().for_each(|update| self.push(update_cell(update))),
             Message::Subagents { results } => results.iter().for_each(|result| self.push(subagent_cell(result))),
-            Message::Shell { id, command, output, exit_code, duration_ms, .. } => {
+            Message::Shell { id, command, output, exit_code, moved_to, duration_ms, .. } => {
                 match self.blocks.iter().rposition(|block| matches!(&block.cell, Cell::Tool(tool) if tool.id == *id)) {
                     Some(index) => self.move_to_end(index),
                     None => self.push(Cell::Tool(Box::new(Tool::new(id, SHELL, &Tool::shell_arguments(command), &self.cwd)))),
                 }
-                self.finish_tool(shell_result(id, output, *exit_code, *duration_ms));
+                self.finish_tool(shell_result(id, output, *exit_code, moved_to.as_deref(), *duration_ms));
             }
             Message::Note { .. } | Message::Servers { .. } => self.push(Cell::Note(message.user_text().unwrap_or_default())),
             // The line with the duration says it.
@@ -248,10 +252,18 @@ impl Transcript {
         }
         let block = self.blocks.remove(index);
         self.blocks.push(block);
-        self.selection = None;
-        if let Some(top) = self.top.as_mut().filter(|top| top.block > index) {
-            top.block -= 1;
+        self.forget_pointer(index);
+        match &mut self.top {
+            Some(top) if top.block == index => top.block = self.blocks.len() - 1,
+            Some(top) if top.block > index => top.block -= 1,
+            _ => {}
         }
+    }
+
+    /// Ends what the pointer selected or clicked, unless it is above this block. The blocks from there on have moved.
+    fn forget_pointer(&mut self, block: usize) {
+        self.selection.take_if(|selection| selection.anchor.max(selection.head).at.block >= block);
+        self.click.take_if(|click| click.point.at.block >= block);
     }
 
     // The response that is arriving.
@@ -298,12 +310,19 @@ impl Transcript {
             }
         }
         let at = self.blocks.iter().rposition(|block| block.live).map_or(self.blocks.len(), |index| index + 1);
+        // A command of the user can stand below the response.
+        if at < self.blocks.len() {
+            self.forget_pointer(at);
+            if let Some(top) = self.top.as_mut().filter(|top| top.block >= at) {
+                top.block += 1;
+            }
+        }
         self.blocks.insert(at, Block::new(cell, true));
     }
 
     /// Removes the unfinished response, for example before a retry.
     pub fn discard_live(&mut self) {
-        self.blocks.retain(|block| !block.live);
+        self.replace_live(Vec::new());
     }
 
     pub fn is_thinking(&self) -> bool {
@@ -331,8 +350,26 @@ impl Transcript {
             cells.push(Cell::Problem { text: "The model returned an empty response.".into(), severe: false });
         }
 
-        let at = self.blocks.iter().position(|block| block.live).unwrap_or(self.blocks.len());
-        let mut live: Vec<Block> = self.blocks.extract_if(.., |block| block.live).collect();
+        self.replace_live(cells);
+    }
+
+    /// Puts cells in the place of the response that is arriving. What the user reads stays at the top.
+    fn replace_live(&mut self, cells: Vec<Cell>) {
+        let start = self.blocks.iter().position(|block| block.live).unwrap_or(self.blocks.len());
+        let end = self.blocks.iter().rposition(|block| block.live).map_or(start, |last| last + 1);
+        let new_end = start + cells.len();
+        let kinds = |blocks: &[Block]| blocks.iter().map(|block| discriminant(&block.cell)).collect::<Vec<_>>();
+        let old_kinds = kinds(&self.blocks[start..end]);
+        let reading = self.top.filter(|top| (start..end).contains(&top.block)).and_then(|top| {
+            let block = &self.blocks[top.block];
+            // A closed thought has no text to stay at, but what follows it has.
+            let is_closed = block.cell.is_thought() && !block.is_expanded(self.details);
+            let top = if is_closed { Position { block: top.block + 1, row: 0 } } else { top };
+            let kind = *old_kinds.get(top.block - start)?;
+            Some((kind, self.place_in_text(&self.of_kind(start..end, kind), top)))
+        });
+
+        let mut live: Vec<Block> = self.blocks.drain(start..end).collect();
         // Several thoughts become one, which is open when one of them was.
         live.sort_by_key(|block| !(block.cell.is_thought() && block.is_expanded(self.details)));
 
@@ -341,23 +378,40 @@ impl Transcript {
             Some(index) => Block { cell, live: false, layout: None, ..live.remove(index) },
             None => Block::new(cell, false),
         });
-        self.blocks.splice(at..at, blocks);
+        self.blocks.splice(start..start, blocks);
+
+        let new_kinds = kinds(&self.blocks[start..new_end]);
+        if new_kinds == old_kinds {
+            return;
+        }
+        let kept = old_kinds.iter().zip(&new_kinds).take_while(|(old, new)| old == new).count();
+        self.forget_pointer(start + kept);
+        match self.top {
+            Some(top) if top.block >= end => self.top = Some(Position { block: top.block - end + new_end, ..top }),
+            // A place at the end stays as it is, because the same text can arrive again, as in a retry.
+            Some(top) if top.block >= start + kept && start < self.blocks.len() => {
+                let row = reading.and_then(|(kind, place)| self.row_at(&self.of_kind(start..new_end, kind), place));
+                self.top = Some(row.unwrap_or(Position { block: new_end, row: 0 }));
+            }
+            _ => {}
+        }
+    }
+
+    fn of_kind(&self, blocks: Range<usize>, kind: Discriminant<Cell>) -> Vec<usize> {
+        blocks.filter(|&block| discriminant(&self.blocks[block].cell) == kind).collect()
     }
 
     // Tool calls.
 
-    fn tools(&mut self) -> impl Iterator<Item = &mut Tool> {
-        self.blocks.iter_mut().rev().filter_map(|block| match &mut block.cell {
-            Cell::Tool(tool) => {
+    /// The last open call with this ID, which is then laid out again.
+    fn tool(&mut self, id: &str) -> Option<&mut Tool> {
+        self.blocks.iter_mut().rev().find_map(|block| match &mut block.cell {
+            Cell::Tool(tool) if tool.id == id && tool.result.is_none() => {
                 block.layout = None;
                 Some(&mut **tool)
             }
             _ => None,
         })
-    }
-
-    fn tool(&mut self, id: &str) -> Option<&mut Tool> {
-        self.tools().find(|tool| tool.id == id && tool.result.is_none())
     }
 
     pub fn finish_tool(&mut self, result: ToolResult) {
@@ -369,7 +423,12 @@ impl Transcript {
 
     /// Calls that were running when sai was killed never get a result.
     pub fn end_open_calls(&mut self) {
-        for tool in self.tools().filter(|tool| tool.result.is_none()) {
+        for block in &mut self.blocks {
+            let Cell::Tool(tool) = &mut block.cell else { continue };
+            if tool.result.is_some() {
+                continue;
+            }
+            block.layout = None;
             tool.result = Some(ToolResult {
                 call_id: tool.id.clone(),
                 name: tool.name.clone(),
@@ -405,13 +464,17 @@ impl Transcript {
         }
     }
 
-    /// Marks the running command that alt+b would move to the background.
+    /// Marks the running command that alt+b would move to the background, which is the one that was started last.
     pub fn set_movable(&mut self, movable: bool) {
-        let running = |block: &&mut Block| matches!(&block.cell, Cell::Tool(tool) if tool.is_command() && tool.is_running());
-        let mut first = movable;
-        for block in self.blocks.iter_mut().rev().filter(running) {
+        let started = |block: &Block| match &block.cell {
+            Cell::Tool(tool) if movable && tool.is_command() && tool.is_running() => tool.started,
+            _ => None,
+        };
+        let latest = self.blocks.iter().filter_map(started).max();
+        for block in &mut self.blocks {
+            let can_move = latest.is_some() && started(block) == latest;
             if let Cell::Tool(tool) = &mut block.cell {
-                tool.can_move = std::mem::take(&mut first);
+                tool.can_move = can_move;
             }
         }
     }
@@ -462,7 +525,7 @@ impl Transcript {
             let mut parts = Vec::new();
             if let Fold::Start { count, .. } = block.fold {
                 // While the user reads, groups are not updated, and a response that broke off can have left this one.
-                parts.push(vec![cell::fold_row(self.blocks[index..].iter().take(count).map(|block| &block.cell), width)]);
+                parts.push(vec![cell::fold_row(self.blocks[index..].iter().take(count).map(|block| &block.cell))]);
             }
             if !matches!(block.fold, Fold::Hidden | Fold::Start { open: false, .. }) {
                 let mut rows = self.blocks[index].cell.rows(width, expanded);
@@ -614,20 +677,54 @@ impl Transcript {
 
     /// Keeps the text at the top in view when the width changes.
     fn resize(&mut self, area: Rect) {
-        let old = std::mem::replace(&mut self.area, area).width;
-        if let Some(top) = self.top.filter(|top| old != area.width && top.block < self.blocks.len()) {
-            let text = |row: &Row| row.line.width().saturating_sub(row.gutter);
-            let before: usize = self.blocks[top.block].layout.iter().flat_map(|layout| layout.2.iter().take(top.row)).map(text).sum();
-            let mut passed = 0;
-            let row = self.rows(top.block).iter().position(|row| {
-                passed += text(row);
-                passed > before
-            });
-            self.top = Some(Position { row: row.unwrap_or(0), ..top });
+        if area.width == self.area.width {
+            self.area = area;
+            return;
         }
-        if old != area.width {
-            self.selection = None;
+        let top = self.top.filter(|top| top.row > 0 && top.block < self.blocks.len());
+        let place = top.map(|top| (top.block, self.place_in_text(&[top.block], top)));
+        self.area = area;
+        self.selection = None;
+        if let Some((block, place)) = place {
+            self.top = self.row_at(&[block], place).or(self.top);
         }
+    }
+
+    /// How much text of these blocks is above a row, and how many rows without text follow from there.
+    fn place_in_text(&mut self, blocks: &[usize], at: Position) -> (usize, usize) {
+        let mut above = 0;
+        for &block in blocks.iter().filter(|&&block| block < at.block) {
+            above += match &self.blocks[block].cell {
+                // All of it, also when it is closed.
+                Cell::Thinking { text, .. } => text_length(&plain(text)),
+                _ => self.text_lengths(block).iter().sum(),
+            };
+        }
+        let lengths = self.text_lengths(at.block);
+        let (passed, rest) = lengths.split_at(at.row.min(lengths.len()));
+        (above + passed.iter().sum::<usize>(), rest.iter().take_while(|&&length| length == 0).count())
+    }
+
+    /// The row at this place in the text of these blocks, or else their last one.
+    fn row_at(&mut self, blocks: &[usize], (above, blank): (usize, usize)) -> Option<Position> {
+        let mut rows = Vec::new();
+        for &block in blocks {
+            rows.extend(self.text_lengths(block).into_iter().enumerate().map(|(row, length)| (Position { block, row }, length)));
+        }
+        let mut passed = 0;
+        let next = rows.iter().position(|(_, length)| {
+            passed += length;
+            passed > above
+        });
+        let row = next.unwrap_or(rows.len()).saturating_sub(blank);
+        rows.get(row).or(rows.last()).map(|&(at, _)| at)
+    }
+
+    /// How much text is in each row of a block. The label of a thought is none.
+    fn text_lengths(&mut self, block: usize) -> Vec<usize> {
+        let label = self.blocks[block].cell.is_thought().then(|| self.title_row(block));
+        let text = |row: &Row| text_length(&row::slice(&row.line, row.gutter, usize::MAX));
+        self.rows(block).iter().enumerate().map(|(index, row)| if Some(index) == label { 0 } else { text(row) }).collect()
     }
 
     pub fn draw(&mut self, buffer: &mut Buffer, area: Rect) {
@@ -654,7 +751,7 @@ impl Transcript {
             }
             let Some(row) = self.row(at) else { break };
             buffer.set_style(Rect { y, height: 1, ..area }, row.line.style);
-            buffer.set_line(text.x, y, &row.line, text.width);
+            buffer.set_line(text.x, y, &row::truncate(&row.line, text.width.into()), text.width);
             if let Some((start, end)) = selected
                 && let Some((from, to)) = columns(row, at, start, end)
             {
@@ -725,7 +822,7 @@ impl Transcript {
         match self.visible.get(index) {
             Some(&at) if y >= self.area.y => Some(Point { at, column }),
             Some(&at) => Some(Point { at, column: 0 }),
-            None => self.visible.last().map(|&at| Point { at, column: usize::MAX }),
+            None => self.visible.last().map(|&at| Point { at, column: BELOW }),
         }
     }
 
@@ -745,11 +842,14 @@ impl Transcript {
                 self.visible.clear();
                 Some(point)
             }
+            // The prompt that stays in view hides the row that is there.
+            _ if self.is_covered && y == self.area.y => None,
             _ => self.point(x, y),
         };
         let Some(point) = point else { return };
         self.click = Some(Click { time: Instant::now(), place: (x, y), point, count, before: None });
         self.selection = match count {
+            _ if point.column == BELOW => None,
             2 => self.word_at(point),
             3 => self.line_at(point),
             _ => None,
@@ -763,14 +863,15 @@ impl Transcript {
             }
             return;
         }
+        let Some(Click { place, point: anchor, count, .. }) = self.click else { return };
         // The transcript can start at the top of the window, where the pointer cannot go above it.
-        let began_below = self.click.is_some_and(|click| self.visible.first().is_some_and(|first| click.point.at > *first));
+        let began_below = self.visible.first().is_some_and(|first| anchor.at > *first);
         if y < self.area.y || (y == self.area.y && began_below) {
             self.scroll(-1);
         } else if y >= self.area.bottom() {
             self.scroll(1);
         }
-        let (Some(head), Some(Click { place, point: anchor, count, .. })) = (self.point(x, y), self.click) else { return };
+        let Some(head) = self.point(x, y) else { return };
         // While the pointer stays, a selected word or line does too, also when new text moves the rows.
         if place != (x, y) || (count == 1 && self.selection.is_some()) {
             // The character under the pointer is part of the selection in both directions.
@@ -788,10 +889,9 @@ impl Transcript {
         if self.selection.is_some() {
             return self.selected_text().filter(|text| !text.is_empty());
         }
-        let Click { place, point: Point { at, .. }, count, .. } = self.click?;
-        let is_on_prompt = self.is_covered && place.1 == self.area.y;
+        let Click { point: Point { at, column }, count, .. } = self.click?;
         // The second click of a double click only takes back what the first one did.
-        if count > 1 || is_on_prompt || !self.row(at)?.toggles {
+        if count > 1 || column == BELOW || !self.row(at)?.toggles {
             return None;
         }
         let before = Before { top: self.top, open: self.blocks[at.block].open };
@@ -866,25 +966,37 @@ impl Transcript {
         Some(text.trim_end().into())
     }
 
+    /// The word under the pointer, also when it was wrapped.
     fn word_at(&mut self, point: Point) -> Option<Selection> {
-        let row = self.row(point.at)?;
-        let text = row.line.to_string();
+        self.row(point.at)?;
+        let rows = self.rows(point.at.block);
         let is_word = |letter: &str| letter.chars().all(|c| c.is_alphanumeric() || "_-./~:@+%#=?&".contains(c));
-        let mut column = 0;
-        let mut start = 0;
-        for letter in text.graphemes(true) {
-            let next = column + row::width(letter);
-            if !is_word(letter) {
-                if column > point.column {
-                    break;
+        let first = (0..=point.at.row).rev().find(|&row| rows[row].join != Join::Nothing)?;
+        let end = (point.at.row + 1..rows.len()).find(|&row| rows[row].join != Join::Nothing).unwrap_or(rows.len());
+
+        let mut word: Option<Selection> = None;
+        let mut is_hit = false;
+        for (index, row) in (first..).zip(&rows[first..end]) {
+            let mut column = 0;
+            for letter in row.line.to_string().graphemes(true) {
+                let select = |column| Point { at: Position { row: index, ..point.at }, column };
+                let start = select(column);
+                column += row::width(letter);
+                let end = select(column);
+                if start.column < row.gutter {
+                    continue;
                 }
-                start = next;
+                if is_word(letter) {
+                    word.get_or_insert(Selection { anchor: start, head: end }).head = end;
+                    is_hit |= (start..end).contains(&point);
+                } else if is_hit {
+                    return word;
+                } else {
+                    word = None;
+                }
             }
-            column = next;
         }
-        let select = |column| Point { at: point.at, column };
-        let end = if start > point.column { start } else { column };
-        (start <= point.column && end > start).then(|| Selection { anchor: select(start), head: select(end) })
+        word.filter(|_| is_hit)
     }
 
     /// The whole line of the source, also when it was wrapped.
@@ -898,12 +1010,17 @@ impl Transcript {
     }
 }
 
+/// The number of characters that are there at every width. Rules and the lines and padding of tables are not.
+fn text_length(text: &str) -> usize {
+    text.chars().filter(|&c| !c.is_whitespace() && c != '─').count()
+}
+
 /// The selected columns of a row, without its decoration.
 fn columns(row: &Row, at: Position, start: Point, end: Point) -> Option<(usize, usize)> {
     if at < start.at || at > end.at || row.join == Join::Decoration {
         return None;
     }
-    let from = if at == start.at { start.column.max(row.gutter) } else { row.gutter };
+    let from = if at == start.at { row::glyph_start(&row.line, start.column).max(row.gutter) } else { row.gutter };
     let to = if at == end.at { end.column } else { usize::MAX };
     Some((from, to.max(from)))
 }
@@ -923,11 +1040,16 @@ fn code_block(output: &str) -> String {
 
 fn update_cell(update: &Update) -> Cell {
     let failed = update.error.is_some() || (update.kind == "process" && update.exit_code != Some(0));
+    let error = update.error.as_ref().map(|error| format!("{error}\n\n")).unwrap_or_default();
     let text = update.label.as_deref().or(update.command.as_deref()).or(update.instruction.as_deref()).unwrap_or_default();
     Cell::Event {
-        icon: if failed { Icon::Failed } else { Icon::Done },
+        icon: match () {
+            _ if update.event == "gave_up" => Icon::Stopped,
+            _ if failed => Icon::Failed,
+            _ => Icon::Done,
+        },
         title: event_title(format!("{} {}", update.id, update.event.replace('_', " ")), text),
-        details: code_block(&update.output),
+        details: code_block(&(error + &update.output)),
     }
 }
 
@@ -945,15 +1067,22 @@ mod tests {
     use crate::llm::message::{Reasoning, ToolCall};
 
     fn draw(transcript: &mut Transcript, height: u16) -> Vec<String> {
-        let area = Rect::new(0, 0, 41, height);
+        draw_at(transcript, 41, height)
+    }
+
+    fn draw_at(transcript: &mut Transcript, width: u16, height: u16) -> Vec<String> {
+        let area = Rect::new(0, 0, width, height);
         let mut buffer = Buffer::empty(area);
         transcript.draw(&mut buffer, area);
         // The first column is the margin and the last one that of the scroll bar.
-        buffer
-            .content
-            .chunks(41)
-            .map(|row| row[1..40].iter().map(|cell| cell.symbol()).collect::<String>().trim_end().to_string())
-            .collect()
+        let text = |row: &[ratatui::buffer::Cell]| row[1..row.len() - 1].iter().map(|cell| cell.symbol()).collect::<String>();
+        buffer.content.chunks(width.into()).map(|row| text(row).trim_end().to_string()).collect()
+    }
+
+    /// A press that the next one follows as fast as in a double click, also on a slow computer.
+    fn press(transcript: &mut Transcript, x: u16, y: u16) {
+        transcript.press(x, y);
+        transcript.click.as_mut().unwrap().time += Duration::from_secs(60);
     }
 
     fn lines(count: usize) -> Cell {
@@ -967,6 +1096,18 @@ mod tests {
         assert_eq!(draw(&mut pinned, 5)[0], "  line 0");
         pinned.scroll(3);
         assert_eq!(draw(&mut pinned, 5)[0], "  line 3");
+    }
+
+    #[test]
+    fn a_background_command_that_failed_says_why() {
+        let update = json!({
+            "id": "process-1", "kind": "process", "event": "failed", "command": "make", "cwd": "/",
+            "error": "Timed out after 1 second.", "output": "part", "output_truncated": false,
+        });
+        let mut transcript = Transcript::of_cell(update_cell(&serde_json::from_value(update).unwrap()));
+        transcript.toggle_details();
+        let shown = draw(&mut transcript, 9).join("\n");
+        assert!(shown.contains("Timed out after 1 second.") && shown.contains("part"), "{shown}");
     }
 
     #[test]
@@ -989,6 +1130,92 @@ mod tests {
 
         transcript.scroll_to_start();
         assert_eq!(draw(&mut transcript, 13)[10..], ["  fact 3", "", "  line 0"]);
+    }
+
+    #[test]
+    fn the_text_at_the_top_stays_when_the_width_changes() {
+        let paragraphs = (0..20).map(|number| format!("Paragraph {number} with some more words.\n\n")).collect::<String>();
+        let mut transcript = Transcript::default();
+        transcript.push(lines(1));
+        transcript.push(Cell::answer(paragraphs.as_str()));
+        transcript.push(Cell::Note((100..300).map(|number| format!("w{number} ")).collect()));
+        transcript.push(lines(30));
+        draw(&mut transcript, 8);
+
+        // The blank row above an answer.
+        transcript.scroll_to_start();
+        transcript.jump(true);
+        for width in [30, 41] {
+            let shown = draw_at(&mut transcript, width, 8);
+            assert!(shown[0].is_empty() && shown[1].starts_with("• Paragraph 0"), "{shown:#?}");
+        }
+
+        // The last row of a long line.
+        transcript.top = Some(Position { block: 2, row: transcript.rows(2).len() - 1 });
+        for width in [41, 23] {
+            assert_eq!(draw_at(&mut transcript, width, 8)[0], "  w296 w297 w298 w299");
+        }
+
+        // An answer that has grown since the last frame.
+        transcript.text(&paragraphs);
+        transcript.follow();
+        draw(&mut transcript, 8);
+        transcript.scroll(-20);
+        let shown = draw(&mut transcript, 8);
+        transcript.text("More.");
+        assert_eq!(draw_at(&mut transcript, 40, 8), shown);
+
+        // Below rules and tables, which have other rows at each width.
+        let table = "| Name | What it is for |\n| --- | --- |\n| one | some words that wrap when it is narrow |\n| two | short |\n";
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::answer(
+            (0..20).map(|number| format!("## Part {number}\n\nSome words of this part.\n\n---\n\n{table}\n")).collect::<String>(),
+        ));
+        let shown = draw_at(&mut transcript, 80, 2000);
+        let row = shown.iter().position(|row| row.contains("Part 8")).unwrap() - 1;
+        transcript.top = Some(Position { block: 0, row });
+        for width in [40, 24, 80] {
+            assert_eq!(draw_at(&mut transcript, width, 8)[..2], ["", "  Part 8"], "width {width}");
+        }
+    }
+
+    #[test]
+    fn what_the_user_reads_stays_when_the_same_text_arrives_again() {
+        let paragraphs = (0..40).map(|number| format!("Paragraph {number}\n\n")).collect::<String>();
+        let stream = |transcript: &mut Transcript| {
+            transcript.reasoning("Hm");
+            transcript.text(&paragraphs);
+        };
+        let mut transcript = Transcript::default();
+        transcript.push(lines(1));
+        stream(&mut transcript);
+        draw(&mut transcript, 8);
+        transcript.scroll(-30);
+        let shown = draw(&mut transcript, 8);
+        transcript.discard_live();
+        stream(&mut transcript);
+        assert_eq!(draw(&mut transcript, 8), shown);
+
+        // The task of a subagent, once it starts.
+        let prompt = || Cell::Prompt(paragraphs.clone());
+        let mut transcript = Transcript::default();
+        transcript.push_live(prompt());
+        draw(&mut transcript, 8);
+        transcript.scroll(-30);
+        let shown = draw(&mut transcript, 8);
+        transcript.discard_live();
+        transcript.push(prompt());
+        assert_eq!(draw(&mut transcript, 8), shown);
+    }
+
+    #[test]
+    fn rows_that_do_not_fit_end_in_an_ellipsis() {
+        let mut transcript = Transcript::default();
+        transcript.start_shell("id", "seq 30");
+        transcript.set_output("id", "1\n".repeat(30));
+        transcript.push(Cell::Timing("Worked for 1s · 11:00 PM".into()));
+        let shown = draw_at(&mut transcript, 26, 15);
+        assert_eq!((shown[1].as_str(), shown[14].as_str()), ("│ … 20 earlier lines · …", "  Worked for 1s · 11:00…"));
     }
 
     #[test]
@@ -1048,7 +1275,7 @@ mod tests {
         assert_eq!((shown[1].as_str(), shown[7].as_str()), ("│ … 20 earlier lines · ctrl+o expand", "│ line-25"));
 
         for _ in 0..2 {
-            transcript.press(5, 7);
+            press(&mut transcript, 5, 7);
             transcript.drag(5, 7);
             draw(&mut transcript, 20);
         }
@@ -1056,6 +1283,104 @@ mod tests {
         transcript.press(5, 1);
         transcript.release();
         assert_eq!(draw(&mut transcript, 20)[1], "│ line-0");
+    }
+
+    /// Presses the button this many times at one place and returns what the last release copies.
+    fn clicks(transcript: &mut Transcript, count: usize, (x, y): (u16, u16)) -> Option<String> {
+        transcript.click = None;
+        let mut copied = None;
+        for _ in 0..count {
+            transcript.press(x, y);
+            copied = transcript.release();
+        }
+        copied
+    }
+
+    /// Presses at the first place, moves to the second one and returns what the release copies.
+    fn dragged(transcript: &mut Transcript, from: (u16, u16), to: (u16, u16)) -> Option<String> {
+        transcript.click = None;
+        transcript.press(from.0, from.1);
+        transcript.drag(to.0, to.1);
+        transcript.release()
+    }
+
+    #[test]
+    fn a_double_click_selects_the_word_under_the_pointer_also_when_it_was_wrapped() {
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::answer("See https://example.com/a/path/that/does/not/fit/one/row/of/the/window, or (日本語) here"));
+        let shown = draw(&mut transcript, 10);
+        assert_eq!(shown[1..4], ["  https://example.com/a/path/that/does/", "  not/fit/one/row/of/the/window, or (日", "  本 語 ) here"]);
+
+        let address = Some("https://example.com/a/path/that/does/not/fit/one/row/of/the/window");
+        for place in [(3, 1), (39, 1), (3, 2), (31, 2)] {
+            assert_eq!(clicks(&mut transcript, 2, place).as_deref(), address);
+        }
+        assert_eq!(clicks(&mut transcript, 2, (34, 2)).as_deref(), Some("or"));
+        for place in [(38, 2), (3, 3), (6, 3)] {
+            assert_eq!(clicks(&mut transcript, 2, place).as_deref(), Some("日本語"));
+        }
+        // Beside a word there is nothing to select.
+        for place in [(1, 0), (20, 0), (1, 2), (32, 2), (33, 2), (7, 3), (20, 3)] {
+            assert_eq!(clicks(&mut transcript, 2, place), None);
+        }
+
+        // A row can also end early inside a word.
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::answer("設定はhttps://example.com/a/path/that/ok/"));
+        assert_eq!(draw(&mut transcript, 10)[..2], ["• 設 定", "  は https://example.com/a/path/that/ok/"]);
+        assert_eq!(clicks(&mut transcript, 2, (6, 0)).as_deref(), Some("設定はhttps://example.com/a/path/that/ok/"));
+        for place in [(7, 0), (30, 0), (1, 1), (2, 1)] {
+            assert_eq!(clicks(&mut transcript, 2, place), None);
+        }
+    }
+
+    #[test]
+    fn the_whole_character_under_the_pointer_is_selected() {
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::answer("日本語テキスト"));
+        draw(&mut transcript, 5);
+        for (from, to) in [(3, 8), (4, 8), (8, 4), (8, 3)] {
+            assert_eq!(dragged(&mut transcript, (from, 0), (to, 0)).as_deref(), Some("日本語"));
+        }
+    }
+
+    #[test]
+    fn a_line_that_is_cut_at_its_start_is_not_joined_to_the_title() {
+        let mut transcript = Transcript::default();
+        transcript.start_shell("id", "words");
+        transcript.set_output("id", (0..200).map(|word| format!("word{word} ")).collect());
+        let shown = draw(&mut transcript, 20);
+        let first = shown[2].trim_start_matches("│ ");
+        assert_eq!(shown[1], "│ … start of the line · ctrl+o expand");
+        assert!(clicks(&mut transcript, 3, (5, 4)).unwrap().starts_with(first));
+        assert_eq!(dragged(&mut transcript, (5, 0), (40, 2)), Some(format!("words\n{first}")));
+    }
+
+    #[test]
+    fn a_click_on_the_prompt_at_the_top_or_below_the_text_does_not_reach_what_is_there() {
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::Prompt("Count".into()));
+        transcript.start_shell("id", "seq 30");
+        transcript.set_output("id", (0..30).map(|line| format!("line-{line}\n")).collect());
+        let shown = draw(&mut transcript, 24);
+        let last = shown.iter().rposition(|row| !row.is_empty()).unwrap() as u16;
+        for count in 1..=3 {
+            assert_eq!(clicks(&mut transcript, count, (5, last + 3)), None);
+            assert_eq!(draw(&mut transcript, 24), shown);
+        }
+        // A drag can still start there.
+        assert!(dragged(&mut transcript, (5, last + 3), (3, last - 1)).unwrap().starts_with("line-29\n"));
+
+        transcript.follow();
+        draw(&mut transcript, 8);
+        transcript.scroll(-1);
+        let shown = draw(&mut transcript, 8);
+        assert_eq!((shown[0].as_str(), shown[1].as_str()), ("› Count", "│ line-23"));
+        for count in 1..=3 {
+            assert_eq!(clicks(&mut transcript, count, (5, 0)), None);
+        }
+        assert_eq!(dragged(&mut transcript, (3, 0), (8, 0)), None);
+        assert_eq!(draw(&mut transcript, 8), shown);
     }
 
     fn finished(id: &str, name: &str, status: ToolStatus) -> ToolResult {
@@ -1111,13 +1436,74 @@ mod tests {
     }
 
     #[test]
+    fn output_of_one_call_does_not_lay_out_the_others_again() {
+        let mut transcript = Transcript::default();
+        transcript.start_shell("id", "seq 3");
+        bash(&mut transcript, "a", 3);
+        draw(&mut transcript, 20);
+        transcript.set_output("id", "1".into());
+        transcript.finish_tool(finished("a", "bash", ToolStatus::Completed));
+        assert!(transcript.blocks[0].layout.is_none() && transcript.blocks[1].layout.is_some());
+    }
+
+    #[test]
+    fn the_command_that_was_started_last_can_move_to_the_background() {
+        let mut transcript = Transcript::default();
+        transcript.text("I will build it.");
+        transcript.start_shell("mine", "sleep 1");
+        let call = ToolCall {
+            id: "call".into(),
+            name: "bash".into(),
+            arguments: Tool::shell_arguments("make"),
+            extra_content: None,
+            refusal: None,
+        };
+        transcript.finish_response(&Assistant { text: "I will build it.".into(), tool_calls: vec![call], ..Assistant::default() });
+        transcript.start_tool("call");
+
+        transcript.set_movable(true);
+        assert!(transcript.tool("call").unwrap().can_move && !transcript.tool("mine").unwrap().can_move);
+        transcript.finish_tool(finished("call", "bash", ToolStatus::Completed));
+        transcript.set_movable(true);
+        assert!(transcript.tool("mine").unwrap().can_move);
+        transcript.set_movable(false);
+        assert!(!transcript.tool("mine").unwrap().can_move);
+    }
+
+    #[test]
+    fn an_approved_call_that_did_not_run_has_no_approval() {
+        let mut transcript = Transcript::default();
+        transcript.push(Cell::Tool(Box::new(Tool::new("1", "bash", &Tool::shell_arguments("ls"), Path::new("")))));
+        transcript.set_note("1", "approved by user".into());
+        assert_eq!(draw(&mut transcript, 5)[1], "╰ approved by user");
+        transcript.finish_tool(finished("1", "bash", ToolStatus::NotRun));
+        assert_eq!(draw(&mut transcript, 5)[..3], ["■ bash ls", "│ output", ""]);
+    }
+
+    #[test]
+    fn a_watcher_that_gave_up_has_not_succeeded() {
+        let icon = |event: &str, error: Option<&str>| {
+            let update = json!({
+                "id": "watch-1", "kind": "watcher", "event": event, "error": error, "exit_code": 7,
+                "cwd": "/", "output": "", "output_truncated": false, "log_path": "/log",
+            });
+            let cell = update_cell(&serde_json::from_value(update).unwrap());
+            draw(&mut Transcript::of_cell(cell), 1).remove(0)
+        };
+        assert_eq!([icon("gave_up", None), icon("gave_up", Some("Timed out."))], ["■ watch-1 gave up"; 2]);
+        assert_eq!([icon("matched", None), icon("check_failed", Some("Broken."))], ["✓ watch-1 matched", "✗ watch-1 check failed"]);
+    }
+
+    #[test]
     fn only_the_icon_of_a_running_call_blinks() {
         let mut transcript = Transcript::default();
         for id in ["a", "b"] {
             transcript.start_shell(id, "make");
             transcript.set_output(id, "built".into());
         }
-        transcript.finish_tool(shell_result("a", "built", Some(0), 0));
+        transcript.finish_tool(shell_result("a", "built", Some(0), None, 0));
+        // The time that it has run stays zero, however slow the computer is.
+        transcript.tool("b").unwrap().started = Some(Instant::now() + Duration::from_secs(60));
         transcript.push(Cell::Tool(Box::new(Tool::new("c", "bash", r#"{"command":"ls"}"#, Path::new("")))));
 
         let shown = draw(&mut transcript, 20);
@@ -1131,17 +1517,19 @@ mod tests {
     #[test]
     fn commands_of_the_user_end_at_once_and_stand_where_a_loaded_session_shows_them() {
         let mut transcript = Transcript::default();
+        transcript.push(lines(1));
         transcript.start_shell("a", "make");
         transcript.start_shell("b", "make");
-        transcript.finish_tool(shell_result("a", "built", Some(0), 0));
-        assert_eq!(draw(&mut transcript, 20)[..5], ["✓ ! make", "│ built", "╰ Took 0.0s", "", "● ! make"]);
+        transcript.finish_tool(shell_result("a", "built", Some(0), None, 0));
+        assert_eq!(draw(&mut transcript, 20)[2..7], ["✓ ! make", "│ built", "╰ Took 0.0s", "", "● ! make"]);
         transcript.push(Cell::answer("Done."));
 
         let entry = |id: &str, output: &str, exit_code| {
             let (id, command, output) = (id.into(), "make".into(), output.into());
-            Entry::Message { message: Message::Shell { id, command, cwd: "/".into(), output, exit_code, duration_ms: 0 } }
+            Entry::Message { message: Message::Shell { id, command, cwd: "/".into(), output, exit_code, moved_to: None, duration_ms: 0 } }
         };
         let mut loaded = Transcript::default();
+        loaded.push(lines(1));
         loaded.push(Cell::answer("Done."));
         for (index, entry) in [entry("a", "built", Some(0)), entry("b", "", None)].iter().enumerate() {
             transcript.add(index, entry);
@@ -1149,7 +1537,7 @@ mod tests {
         }
         let shown = draw(&mut transcript, 20);
         assert_eq!(shown, draw(&mut loaded, 20));
-        assert_eq!(shown[..8], ["• Done.", "", "✓ ! make", "│ built", "╰ Took 0.0s", "", "■ ! make", "╰ Took 0.0s · stopped"]);
+        assert_eq!(shown[2..10], ["• Done.", "", "✓ ! make", "│ built", "╰ Took 0.0s", "", "■ ! make", "╰ Took 0.0s · stopped"]);
     }
 
     #[test]
@@ -1278,6 +1666,94 @@ mod tests {
     }
 
     #[test]
+    fn what_the_user_reads_stays_when_the_parts_of_a_response_are_joined() {
+        let parts = ["First.\n\nText.\n\n".to_string(), (0..30).map(|number| format!("Paragraph {number}\n\n")).collect()];
+        let output = (0..30).map(|line| format!("line-{line}\n")).collect::<String>();
+        let reasoning = Some(Reasoning { field: "reasoning".into(), text: "One\n\nTwo".into() });
+        let call = ToolCall {
+            id: "call".into(),
+            name: "bash".into(),
+            arguments: Tool::shell_arguments("make"),
+            extra_content: None,
+            refusal: None,
+        };
+        let message = Assistant { text: parts.concat(), reasoning, tool_calls: vec![call], ..Assistant::default() };
+        let (id, command) = ("id".into(), "seq 30".into());
+        let shell =
+            Message::Shell { id, command, cwd: "/".into(), output: output.clone(), exit_code: Some(0), moved_to: None, duration_ms: 0 };
+
+        let first_rows = |scrolled: isize| {
+            let mut transcript = Transcript::default();
+            transcript.push(lines(1));
+            for (thought, part) in ["One", "Two"].iter().zip(&parts) {
+                transcript.reasoning(thought);
+                transcript.text(part);
+            }
+            transcript.start_shell("id", "seq 30");
+            transcript.set_output("id", output.clone());
+            transcript.toggle(Position { block: 5, row: 0 });
+            draw(&mut transcript, 6);
+            transcript.scroll_to_start();
+            transcript.scroll(scrolled);
+            let before = draw(&mut transcript, 6);
+            // The call that begins is above the command.
+            transcript.draft(0, "bash", "{}");
+            assert_eq!(draw(&mut transcript, 6)[..2], before[..2]);
+
+            transcript.finish_response(&message);
+            let after = draw(&mut transcript, 6);
+            // The command goes below the end of the run.
+            transcript.push(Cell::Timing("Worked for 1s".into()));
+            transcript.add(0, &Entry::Message { message: shell.clone() });
+            assert_eq!(draw(&mut transcript, 6)[..2], after[..2]);
+            [before, after].map(|rows| rows[..2].join("|"))
+        };
+        // At the first thought, in the first text, at the closed thought below it, in the second text, and in the command.
+        assert_eq!(first_rows(2), ["• Thought · 0 tokens|", "• Thought · 2 tokens|"]);
+        assert_eq!(first_rows(5), ["|  Text."; 2]);
+        assert_eq!(first_rows(8), ["• Thought · 0 tokens|", "|  Paragraph 0"]);
+        assert_eq!(first_rows(20), ["  Paragraph 5|"; 2]);
+        assert_eq!(first_rows(80), ["│ line-9|│ line-10"; 2]);
+    }
+
+    #[test]
+    fn what_the_user_reads_in_a_thought_stays_when_it_is_joined_with_others() {
+        let thoughts = ["one", "two", "three", "four"].map(|name| (0..9).map(|line| format!("{name} {line}\n\n")).collect::<String>());
+        let reasoning = Reasoning { field: "reasoning".into(), text: thoughts.concat() };
+        let message = Assistant { text: "Text.\n\n".repeat(20), reasoning: Some(reasoning), ..Assistant::default() };
+        for are_all_open in [true, false] {
+            let mut transcript = Transcript::default();
+            transcript.set_thoughts(are_all_open);
+            transcript.push(lines(1));
+            for thought in &thoughts {
+                transcript.reasoning(thought);
+                transcript.text(&"Text.\n\n".repeat(5));
+            }
+            if !are_all_open {
+                transcript.toggle(Position { block: 5, row: 1 });
+            }
+            draw(&mut transcript, 6);
+            transcript.top = Some(Position { block: 5, row: 8 });
+            let shown = draw(&mut transcript, 6);
+            assert_eq!(shown[0], "  three 3");
+            transcript.finish_response(&message);
+            assert_eq!(draw(&mut transcript, 6), shown);
+        }
+    }
+
+    #[test]
+    fn a_selection_stays_when_only_a_message_is_added_below_the_answer() {
+        let mut transcript = Transcript::default();
+        let text = "One\n\nTwo\n\nThree";
+        transcript.text(text);
+        draw(&mut transcript, 20);
+        transcript.press(2, 2);
+        transcript.drag(20, 4);
+        transcript.finish_response(&Assistant { text: text.into(), stop: Stop::Length, ..Assistant::default() });
+        assert_eq!(transcript.release().as_deref(), Some("Two\n\nThree"));
+    }
+
+    #[test]
     fn a_thought_in_parts_stays_open_when_one_part_was() {
         let mut transcript = Transcript::default();
         transcript.toggle_details();
@@ -1379,7 +1855,7 @@ mod tests {
         // The first click leads to the end, where the call would fold.
         let y = open.iter().position(|row| row == "│ a-20").unwrap() as u16;
         for selected in [None, Some("a-20"), Some("a-20")] {
-            transcript.press(4, y);
+            press(&mut transcript, 4, y);
             transcript.drag(4, y);
             let shown = draw(&mut transcript, 20);
             assert_eq!(transcript.release().as_deref(), selected);

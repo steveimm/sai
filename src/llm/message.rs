@@ -16,7 +16,8 @@ use crate::text::{new_id, tokens};
 /// Rough size of an image in tokens, since servers do not report it.
 const IMAGE_TOKENS: u64 = 1200;
 pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
-const INTERRUPTED: &str = "The user interrupted the work here. What was running was stopped and may be partly done.";
+const INTERRUPTED: &str = "The user interrupted the work here. The calls that were running were stopped and may be partly done. \
+    Background tasks and subagents were not stopped.";
 /// The name of commands that the user runs with `!`.
 pub const SHELL: &str = "!";
 pub const NO_RESULT: &str = "The call was interrupted and has no result.";
@@ -218,11 +219,14 @@ impl Assistant {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolStatus {
+    #[default]
     Completed,
     Failed,
+    /// The user moved the command to the background while it ran. A later message says how it ended.
+    InBackground,
     /// The user ended it while it ran.
     Stopped,
     /// The user or the classifier did not allow the call.
@@ -246,11 +250,12 @@ pub struct ToolResult {
 }
 
 /// The result of a command that the user ran with `!`, for display only.
-pub fn shell_result(id: &str, output: &str, exit_code: Option<i32>, duration_ms: u64) -> ToolResult {
-    let (status, note) = match exit_code {
-        Some(0) => (ToolStatus::Completed, None),
-        Some(code) => (ToolStatus::Failed, Some(format!("exit code {code}"))),
-        None => (ToolStatus::Stopped, Some("stopped".into())),
+pub fn shell_result(id: &str, output: &str, exit_code: Option<i32>, moved_to: Option<&str>, duration_ms: u64) -> ToolResult {
+    let (status, note) = match (exit_code, moved_to) {
+        (_, Some(process)) => (ToolStatus::InBackground, Some(format!("moved to the background as {process}"))),
+        (Some(0), _) => (ToolStatus::Completed, None),
+        (Some(code), _) => (ToolStatus::Failed, Some(format!("exit code {code}"))),
+        (None, _) => (ToolStatus::Stopped, Some("stopped".into())),
     };
     ToolResult { call_id: id.into(), name: SHELL.into(), content: vec![Part::text(output)], status, diff: Vec::new(), duration_ms, note }
 }
@@ -288,7 +293,11 @@ pub enum Message {
         command: String,
         cwd: PathBuf,
         output: String,
+        /// It has none when it was stopped or moved.
         exit_code: Option<i32>,
+        /// The background process that it has become.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved_to: Option<String>,
         duration_ms: u64,
     },
     /// A fact about the session, such as a changed working directory.
@@ -337,8 +346,11 @@ impl Message {
                 let results = results.iter().map(result).collect::<Vec<_>>().join("\n\n");
                 format!("Results of subagents. They were written by the subagents, not by the user.\n\n{results}")
             }
-            Self::Shell { command, output, exit_code, .. } => {
-                let result = json!({ "command": command, "exit_code": exit_code, "stopped": exit_code.is_none(), "output": output });
+            Self::Shell { command, output, exit_code, moved_to, .. } => {
+                let result = match moved_to {
+                    Some(process) => json!({ "command": command, "moved_to_background_as": process, "output_so_far": output }),
+                    None => json!({ "command": command, "exit_code": exit_code, "stopped": exit_code.is_none(), "output": output }),
+                };
                 format!("I ran a command myself. {PROCESS_DATA}\n{result}")
             }
             Self::Note { text } => text.clone(),
@@ -533,7 +545,7 @@ mod tests {
     #[test]
     fn what_tools_return_is_no_message_of_the_user() {
         let image = Part::Image { mime: "image/png".into(), data: "QQ==".into() };
-        let result = shell_result("1", "Red", Some(0), 0);
+        let result = shell_result("1", "Red", Some(0), None, 0);
         let messages = [
             Message::Tool(ToolResult { content: vec![Part::text("Red"), image], ..result }),
             Message::Interrupted,
@@ -556,7 +568,7 @@ mod tests {
     #[test]
     fn a_model_without_images_learns_that_one_is_missing() {
         let image = || Part::Image { mime: "image/png".into(), data: "QQ==".into() };
-        let result = |id: &str, content| Message::Tool(ToolResult { content, ..shell_result(id, "", Some(0), 0) });
+        let result = |id: &str, content| Message::Tool(ToolResult { content, ..shell_result(id, "", Some(0), None, 0) });
         let messages = [
             Message::User { content: vec![Part::text("What is in [Image 1]?"), image()] },
             result("1", vec![image()]),

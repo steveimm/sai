@@ -1,7 +1,8 @@
 use pulldown_cmark::Alignment;
 use ratatui::text::{Line, Span};
 
-use crate::tui::row::{Row, width, wrap};
+use super::{append, flow};
+use crate::tui::row::{Row, line_width, width, wrap};
 use crate::tui::theme::dim;
 
 const GAP: usize = 2;
@@ -33,7 +34,7 @@ impl Table {
         let widest = |measure: fn(&Line) -> usize| -> Vec<usize> {
             (0..columns).map(|column| rows().filter_map(|cells| cells.get(column)).map(measure).max().unwrap_or(0).max(1)).collect()
         };
-        let natural = widest(|cell| cell.width());
+        let natural = widest(line_width);
         let mut room = max_width.checked_sub(GAP * columns.checked_sub(1)?)?;
         if natural.iter().map(|&column| column.min(MIN_COLUMN)).sum::<usize>() > room {
             return None;
@@ -77,8 +78,8 @@ impl Table {
             let mut pending = 0;
             for (column, &width) in widths.iter().enumerate() {
                 let line = wrapped.get(column).and_then(|rows| rows.get(index)).map(|row| &row.line);
-                let used = line.map_or(0, Line::width);
-                let free = width - used;
+                let used = line.map_or(0, line_width);
+                let free = width.saturating_sub(used);
                 let left = match self.alignments.get(column) {
                     Some(Alignment::Right) => free,
                     Some(Alignment::Center) => free / 2,
@@ -101,15 +102,16 @@ impl Table {
     fn records(&self, max_width: usize) -> Vec<Row> {
         let mut rows = Vec::new();
         for cells in &self.body {
-            if !rows.is_empty() {
-                rows.push(Row::blank());
-            }
+            let mut record = Vec::new();
             for (name, value) in self.head.iter().zip(cells) {
                 let mut line = name.clone();
-                line.spans.push(Span::styled(": ", dim()));
+                if name.width() > 0 {
+                    line.spans.push(Span::styled(": ", dim()));
+                }
                 line.spans.extend(value.spans.iter().cloned());
-                rows.extend(wrap(&line, max_width, &[], &[]));
+                record.extend(flow(&[line], max_width));
             }
+            append(&mut rows, record, true);
         }
         if rows.is_empty() { self.head.iter().flat_map(|name| wrap(name, max_width, &[], &[])).collect() } else { rows }
     }
