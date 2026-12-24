@@ -30,7 +30,7 @@ pub fn definition() -> Value {
          or look at the last ones with bash, such as tail -n 5 FILE | cut -c -2000.\n\
          - pause: needs id. Interrupts it without an answer. It keeps its conversation.\n\
          - resume: needs id. Continues a paused subagent, or one that has ended, with all it knows. \
-         The answer arrives as after start.\n\
+         One that runs gets the task after its current calls, so you can correct it without a pause. The answer arrives as after start.\n\
          - stop: needs id. What it has so far arrives in a later message.\n\
          The subagent does not know this conversation, so the task must contain the goal, the relevant files, and all constraints. \
          You can finish your reply while it runs. Do not poll or wait for it. Some run at once and others wait their turn. \
@@ -81,11 +81,13 @@ pub fn run(args: Value, context: &Context) -> Result<Output> {
         }
         "resume" => {
             let child = find()?;
-            if child.progress().is_busy() {
-                bail!("{} Pause it first, or wait for its answer.", state(&child));
+            let (task, is_busy) = (filled(task), child.progress().is_busy());
+            if is_busy && task.is_none() {
+                bail!("{} Provide a task to tell it something.", state(&child));
             }
-            child.send(parent, Message::Task { text: filled(task).unwrap_or_else(|| CONTINUE.into()) });
-            format!("Subagent \"{}\" with ID {} goes on. Its answer will arrive in a later message.", child.title, child.id())
+            child.send(parent, Message::Task { text: task.unwrap_or_else(|| CONTINUE.into()) });
+            let what = if is_busy { "gets the task after its current calls" } else { "goes on" };
+            format!("Subagent \"{}\" with ID {} {what}. Its answer will arrive in a later message.", child.title, child.id())
         }
         "stop" => {
             let child = find()?;

@@ -255,7 +255,7 @@ fn an_agent_that_was_chosen_keeps_the_focus_and_gets_what_is_typed() {
     terminal.read_until("ctrl+x");
     // The first letter is not the key that stops the subagent, and none is lost.
     terminal.write("xml is fine");
-    terminal.read_until("back to main");
+    terminal.read_until("back to Main");
     terminal.write("\r");
     terminal.read_until("steering xml is fine");
     sandbox.write("work/go", "");

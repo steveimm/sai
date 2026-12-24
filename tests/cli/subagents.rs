@@ -129,7 +129,7 @@ fn a_paused_subagent_goes_on_with_what_it_knows_and_answers_once() {
             };
             calls(&[act("pause", started(request)), resume, act("resume", started(request))])
         }
-        content if content.contains("Pause it first") => text("Waiting."),
+        content if content.contains("Provide a task") => text("Waiting."),
         content if content.ends_with("<task>\nCount them\n</task>") => text("There are 3."),
         content if content.starts_with("Results") => text("Done."),
         content => panic!("{content}"),
@@ -149,6 +149,41 @@ fn a_paused_subagent_goes_on_with_what_it_knows_and_answers_once() {
     assert_eq!(count(&|entry| entry["role"] == "task"), 2);
     assert_eq!(count(&|entry| entry["type"] == "timing"), 2);
     assert_eq!(count(&|entry| entry["role"] == "assistant"), 2);
+}
+
+#[test]
+fn the_main_agent_steers_a_subagent_that_runs() {
+    let sandbox = Sandbox::new("steered", |_, request| match last(request) {
+        "Go" => calls(&[
+            ("subagent", json!({ "action": "start", "title": "Look", "task": "Look" })),
+            ("bash", json!({ "command": WAIT_FOR_START })),
+        ]),
+        "<task>\nLook\n</task>" => {
+            let command = "touch looking; for _ in $(seq 200); do [ -e go ] && echo looked && exit; sleep 0.05; done";
+            calls(&[("bash", json!({ "command": command }))])
+        }
+        "(no output)" => {
+            let (tool, mut arguments) = act("resume", started(request));
+            arguments["task"] = json!("Only in src");
+            calls(&[(tool, arguments), ("bash", json!({ "command": "touch go; echo steered" }))])
+        }
+        "<task>\nOnly in src\n</task>" => text("Nothing in src."),
+        content if content.starts_with("Results") => text("Done."),
+        _ => text("Waiting."),
+    });
+    assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+
+    let requests = sandbox.requests();
+    let steered = requests.iter().find(|request| last(request).contains("Only in src")).unwrap();
+    let before = &messages(steered)[messages(steered).len() - 2];
+    assert_eq!(before["content"], "looked", "The command was not interrupted.");
+    let [result] = results(&requests)[..] else { panic!("there is one answer") };
+    assert!(result.contains("status=\"completed\">\nNothing in src."), "{result}");
+    assert!(requests.iter().any(|request| {
+        messages(request)
+            .iter()
+            .any(|message| message["content"].as_str().is_some_and(|content| content.contains("gets the task after its current calls")))
+    }));
 }
 
 #[test]

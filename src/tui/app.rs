@@ -740,7 +740,7 @@ impl App {
         let Some(view) = self.views.get_mut(id) else { return };
 
         match event {
-            Event::Task(text) => view.transcript.push_live(Cell::Prompt(text)),
+            Event::Task(text) => view.transcript.push_live(Cell::Task(text)),
             Event::RunStarted => {
                 let generated = view.agent.generated.load(Ordering::Relaxed);
                 view.run = Some(Run { started: Instant::now(), generated, activity: None, retry: None });
@@ -1550,7 +1550,7 @@ impl App {
             _ if is_connecting => Some("cancel"),
             _ if is_main && (view.run.is_some() || !self.shells.is_empty()) => Some("interrupt"),
             _ if scrolled => Some("back to the end"),
-            _ => (!is_main).then_some("back to main"),
+            _ => (!is_main).then_some("back to Main"),
         };
         let has_keys = !self.is_covered() && self.focus == Focus::Input && !self.composer.completing();
         let is_shell = self.composer.is_shell();

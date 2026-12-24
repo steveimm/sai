@@ -39,9 +39,14 @@ const MIN_BESIDE: usize = 30;
 /// How many columns of a row the lines of a text fill on average, because many are short.
 const FILLED: usize = 50;
 
+/// Stands above a prompt of the main agent in the view of a subagent.
+pub const FROM_MAIN: &str = "From Main";
+
 /// One block of the transcript.
 pub enum Cell {
     Prompt(String),
+    /// A prompt that the main agent has written to a subagent.
+    Task(String),
     Thinking {
         text: String,
         live: bool,
@@ -544,6 +549,7 @@ impl Cell {
     pub fn estimate(&self, width: usize, expanded: bool) -> usize {
         match self {
             Self::Prompt(text) => 2 + estimate(text.len(), width),
+            Self::Task(text) => 3 + estimate(text.len(), width),
             Self::Answer { source, .. } => estimate(source.len(), width),
             Self::Note(text) | Self::Problem { text, .. } => estimate(text.len(), width),
             Self::Thinking { text, .. } if expanded => 1 + estimate(text.len(), width),
@@ -557,7 +563,8 @@ impl Cell {
     pub fn rows(&mut self, width: usize, expanded: bool) -> Vec<Row> {
         let inner = width.saturating_sub(2).max(1);
         match self {
-            Self::Prompt(text) => prompt_rows(text, width),
+            Self::Prompt(text) => prompt_rows(text, width, None),
+            Self::Task(text) => prompt_rows(text, width, Some(FROM_MAIN)),
             Self::Thinking { text, live } => {
                 let label = if *live { "Thinking".into() } else { format!("Thought · {}", count_tokens(tokens(text.len()))) };
                 let mut rows = vec![Row::new(Span::styled(label, dim())).toggling()];
@@ -604,8 +611,8 @@ impl Cell {
     }
 }
 
-/// A submitted prompt looks like the input box it came from.
-fn prompt_rows(text: &str, width: usize) -> Vec<Row> {
+/// A submitted prompt looks like the input box it came from. A line above it says when the user has not written it.
+fn prompt_rows(text: &str, width: usize, author: Option<&str>) -> Vec<Row> {
     let background = Style { bg: theme().prompt_bg, ..Style::new() };
     let first = [Span::styled("› ", bold().patch(dim()))];
     let rest = [Span::raw("  ")];
@@ -613,6 +620,9 @@ fn prompt_rows(text: &str, width: usize) -> Vec<Row> {
     for line in plain(text).trim_end().lines() {
         let gutter = if rows.is_empty() { &first } else { &rest };
         rows.extend(wrap(&Line::raw(line.to_string()), width.saturating_sub(1).max(1), gutter, &rest));
+    }
+    if let Some(author) = author {
+        rows.insert(0, Row::decoration(Line::styled(format!("  {author}"), dim())));
     }
     if theme().prompt_bg.is_some() {
         rows.insert(0, Row::decoration(Line::default()));

@@ -215,7 +215,10 @@ impl Subagent {
             match message {
                 Message::User { content } => self.agent.submit(content),
                 message => {
-                    if let Message::Task { text } = &message {
+                    // While it runs, it reads the task soon, and what is arriving stays in one piece on screen.
+                    if let Message::Task { text } = &message
+                        && state.since.is_none()
+                    {
                         self.agent.emit(Event::Task(text.clone()));
                     }
                     self.agent.note(message);
@@ -464,9 +467,9 @@ mod tests {
         child.send(&parent, task());
         assert_eq!((child.progress().status, parent.subagents.inner().runs.len()), (Status::Queued, 0));
 
-        // The interface hears of each task when it is sent, also when no run starts.
+        // The interface hears of a task that waits, also when no run starts. The run that goes on reads the others soon.
         let events = std::iter::from_fn(|| parent.shared.events.try_recv());
-        assert_eq!(events.filter(|(id, event)| id == child.id() && matches!(event, Event::Task(_))).count(), 5);
+        assert_eq!(events.filter(|(id, event)| id == child.id() && matches!(event, Event::Task(_))).count(), 1);
     }
 
     #[test]

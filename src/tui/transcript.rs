@@ -16,7 +16,7 @@ use crate::llm::message::{
 use crate::process::background::Update;
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, format_duration, plain, single_line};
-use crate::tui::cell::{self, Cell, Icon, Tool};
+use crate::tui::cell::{self, Cell, FROM_MAIN, Icon, Tool};
 use crate::tui::markdown::Stream;
 use crate::tui::row::{self, Join, Row};
 use crate::tui::scrollbar::ScrollBar;
@@ -231,7 +231,7 @@ impl Transcript {
     fn add_message(&mut self, message: &Message) {
         match message {
             Message::User { content } => self.push(Cell::Prompt(prompt_text(content))),
-            Message::Task { text } => self.push(Cell::Prompt(text.clone())),
+            Message::Task { text } => self.push(Cell::Task(text.clone())),
             Message::Assistant(message) => self.finish_response(message),
             Message::Tool(result) => self.finish_tool(result.clone()),
             Message::Updates { updates } => updates.iter().for_each(|update| self.push(update_cell(update))),
@@ -793,14 +793,16 @@ impl Transcript {
     fn draw_sticky_prompt(&self, buffer: &mut Buffer, area: Rect) -> bool {
         let Some(top) = self.visible.first().map(|at| at.block) else { return false };
         let prompt = self.blocks[..=top].iter().enumerate().rev().find_map(|(index, block)| match &block.cell {
-            Cell::Prompt(text) => Some((index, text)),
+            Cell::Prompt(text) => Some((index, text, "")),
+            Cell::Task(text) => Some((index, text, FROM_MAIN)),
             _ => None,
         });
-        let Some((index, text)) = prompt else { return false };
+        let Some((index, text, author)) = prompt else { return false };
         if index == top || area.height < 5 {
             return false;
         }
-        let line = Line::from(vec![Span::styled("› ", bold().patch(dim())), Span::raw(single_line(text))]);
+        let author = if author.is_empty() { String::new() } else { format!("{author} · ") };
+        let line = Line::from(vec![Span::styled("› ", bold().patch(dim())), Span::styled(author, dim()), Span::raw(single_line(text))]);
         let row = Rect { height: 1, ..area };
         buffer.set_string(area.x, area.y, " ".repeat(area.width.into()), Style::reset());
         if let Some(tint) = theme().prompt_bg {
@@ -1209,6 +1211,26 @@ mod tests {
         transcript.discard_live();
         transcript.push(prompt());
         assert_eq!(draw(&mut transcript, 8), shown);
+    }
+
+    #[test]
+    fn what_the_main_agent_writes_to_a_subagent_says_so() {
+        let mut transcript = Transcript::default();
+        transcript.add_message(&Message::Task { text: "Look in src".into() });
+        transcript.push(lines(9));
+        transcript.add_message(&Message::User { content: vec![Part::text("And in docs")] });
+        transcript.push(lines(9));
+        let shown = draw(&mut transcript, 40);
+        assert_eq!(shown[..2], ["  From Main", "› Look in src"]);
+        assert_eq!(shown.iter().filter(|row| row.contains("Main")).count(), 1);
+
+        // The prompt stays at the top while its answer is read.
+        draw(&mut transcript, 8);
+        transcript.scroll_to_start();
+        transcript.scroll(4);
+        assert_eq!(draw(&mut transcript, 8)[0], "› From Main · Look in src");
+        transcript.follow();
+        assert_eq!(draw(&mut transcript, 8)[0], "› And in docs");
     }
 
     #[test]

@@ -52,7 +52,8 @@ The model gives a self-contained task to a subagent, such as a broad search or a
 A subagent has its own context and the same tools except subagents and background tasks.
 It uses the model and effort of the main agent unless you ask for others, such as "Let a subagent with low effort look for it".
 Its answer arrives by itself, and you can keep talking to the main agent.
-The main agent can also pause a subagent, and resume one that is paused or has ended, with all it knows.
+The main agent can also write to a subagent that runs, pause it, and resume one that is paused or has ended, with all it knows.
+In the view of a subagent, "From Main" stands above what the main agent has written.
 `/agents` lists all of them, **enter** shows what one does and **x** stops it.
 Those that run, wait or are paused are also listed below the input, where **↓** or a click selects them and **ctrl+x** stops one.
 To use one, say so in your message, for example "Let a subagent review the diff".
