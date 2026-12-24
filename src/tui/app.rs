@@ -52,8 +52,8 @@ const BLINK: Duration = Duration::from_millis(500);
 const NOTICE: Duration = Duration::from_secs(4);
 /// How long the second press of a key counts.
 const TWICE: Duration = Duration::from_secs(2);
-/// How long what the user types waits for the clipboard.
-const PASTE_TIME: Duration = Duration::from_secs(1);
+/// How long what the user types waits for the clipboard. A tool that hangs may not block it for longer.
+const PASTE_TIME: Duration = Duration::from_secs(3);
 /// Without input for this long, the user may be elsewhere.
 const AWAY: Duration = Duration::from_secs(20);
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -120,7 +120,8 @@ pub enum Done {
     /// The config whose servers were asked for their models, and what failed.
     Models(Arc<Config>, Vec<String>),
     Servers,
-    Pasted(Result<Pasted, &'static str>),
+    /// What was on the clipboard, with the time when the user pasted it.
+    Pasted(Instant, Result<Pasted, &'static str>),
     /// The answer to a question of the form of /provider, with its ID.
     Setup(String, Found),
     /// Whether Claude Code can be used.
@@ -184,7 +185,7 @@ pub struct App {
     /// Not known until the focus changes. Some terminals never report it.
     terminal_focused: Option<bool>,
     last_input: Instant,
-    /// Since when the clipboard is being read.
+    /// Since when input waits for the clipboard.
     pasting: Option<Instant>,
     dragging: Option<(u16, u16)>,
     drag_on_panel: bool,
@@ -257,7 +258,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
         };
         tokio::select! {
             // What is typed after ctrl+v comes after what it pastes.
-            event = input.next(), if !app.is_pasting() => match event {
+            event = input.next(), if app.pasting.is_none() => match event {
                 Some(Ok(Input::Mouse(mouse))) if mouse.kind == MouseEventKind::Moved => {
                     // No button is down. tmux does not report that it was released in another pane.
                     let was_held = app.release();
@@ -621,7 +622,7 @@ impl App {
     fn idle_time(&self) -> Duration {
         let is_connecting = self.is_connecting() || self.is_side_connecting();
         let running = self.views.values().any(|view| view.run.is_some()) || !self.shells.is_empty() || is_connecting;
-        if running || self.dragging.is_some() || self.composer.scanning() || self.panel.is_scanning() || self.is_pasting() {
+        if running || self.dragging.is_some() || self.composer.scanning() || self.panel.is_scanning() || self.pasting.is_some() {
             ANIMATION
         } else if self.notice.is_some() || self.pressed.is_some() || self.dialog.is_some() {
             Duration::from_millis(500)
@@ -635,16 +636,19 @@ impl App {
         self.panel.tick();
         self.notice.take_if(|(_, shown)| shown.elapsed() > NOTICE);
         self.pressed.take_if(|(_, pressed)| pressed.elapsed() > TWICE);
+        if self.pasting.take_if(|since| since.elapsed() > PASTE_TIME).is_some() {
+            self.notify("Nothing was pasted, because the clipboard did not answer in time.");
+        }
         if let Some((x, y)) = self.dragging {
             self.pane(None).drag(x, y);
         }
     }
 
     fn work_done(&mut self, done: Done) {
-        if matches!(done, Done::Pasted(_)) {
-            self.pasting = None;
-        }
         match done {
+            // The user has gone on without this one.
+            Done::Pasted(since, _) if self.pasting != Some(since) => {}
+            Done::Pasted(_, pasted) => self.pasted(pasted),
             // The config was loaded again in the meantime. The answer for the new one follows.
             Done::Models(config, _) if !Arc::ptr_eq(&config, &self.shared.config()) => {}
             Done::Models(_, failed) => {
@@ -667,12 +671,6 @@ impl App {
                     self.warn(problem);
                 }
             }
-            Done::Pasted(Ok(Pasted::Image(_))) if matches!(self.dialog, Some(Dialog::Setup(_))) => {
-                self.notify("Only text can be pasted here.");
-            }
-            Done::Pasted(Ok(Pasted::Image(image))) => self.typing().attach(image),
-            Done::Pasted(Ok(Pasted::Text(text))) => self.paste(&text),
-            Done::Pasted(Err(error)) => self.notify(error),
             Done::Setup(id, found) => self.setup_answered(&id, found),
             Done::ClaudeCode(tried) => self.claude_code_answered(tried),
             Done::Limits => {
@@ -807,14 +805,20 @@ impl App {
     }
 
     pub fn paste_clipboard(&mut self) {
-        self.pasting = Some(Instant::now());
+        let since = Instant::now();
+        self.pasting = Some(since);
         let done = self.done.clone();
-        tokio::task::spawn_blocking(move || done.send(Done::Pasted(clipboard::paste())));
+        tokio::task::spawn_blocking(move || done.send(Done::Pasted(since, clipboard::paste())));
     }
 
-    /// Whether input waits for the clipboard. A tool that hangs may not block it for long.
-    fn is_pasting(&self) -> bool {
-        self.pasting.is_some_and(|since| since.elapsed() < PASTE_TIME)
+    fn pasted(&mut self, pasted: Result<Pasted, &'static str>) {
+        self.pasting = None;
+        match pasted {
+            Ok(Pasted::Image(_)) if matches!(self.dialog, Some(Dialog::Setup(_))) => self.notify("Only text can be pasted here."),
+            Ok(Pasted::Image(image)) => self.typing().attach(image),
+            Ok(Pasted::Text(text)) => self.paste(&text),
+            Err(error) => self.notify(error),
+        }
     }
 
     /// The question on screen. A dialog that the user has opened is finished first.
