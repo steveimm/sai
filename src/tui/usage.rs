@@ -70,6 +70,13 @@ fn limit_lines(shared: &Shared) -> Vec<Line<'static>> {
     lines
 }
 
+/// The tokens in use in the color of their urgency, and the size of the window. None without a model.
+pub fn context(agent: &Agent) -> Option<[Span<'static>; 2]> {
+    let (used, window) = agent.context();
+    let percent = (used * 100).checked_div(window)?;
+    Some([Span::styled(format_tokens(used), urgency(percent)), Span::styled(format!("/{}", format_tokens(window)), dim())])
+}
+
 /// How much of a limit is used up, in the color of its urgency.
 pub fn percent(limit: &Limit) -> Span<'static> {
     Span::styled(format!("{}%", limit.percent), urgency(limit.percent))

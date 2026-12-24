@@ -5,11 +5,13 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::ptr::null_mut;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::sandbox::{Sandbox, calls, last, text};
+use crate::sandbox::{Reply, Sandbox, calls, last, text, wait_until};
 
 const COLUMNS: u16 = 80;
 const ROWS: u16 = 24;
@@ -213,6 +215,90 @@ fn an_agent_that_was_chosen_keeps_the_focus_until_something_is_typed() {
     sandbox.write("work/go", "");
     terminal.read_until("Bye.");
     assert_eq!(sandbox.requests().iter().filter(|request| last(request) == "xml is fine").count(), 1);
+    terminal.close();
+}
+
+#[test]
+fn the_number_of_subagents_that_run_at_once_changes_while_they_run() {
+    let sandbox = Sandbox::new("at-once", |_, request| {
+        let start = |name: &str| ("subagent", json!({ "action": "start", "title": name, "task": format!("Wait for {name}") }));
+        let content = last(request);
+        let task = content.strip_prefix("<task>\nWait for ").and_then(|rest| rest.strip_suffix("\n</task>"));
+        match content {
+            "Go" => calls(&[start("one"), start("two"), start("three")]),
+            _ if task.is_some() => calls(&[("bash", json!({ "command": format!("until [ -e {} ]; do sleep 0.05; done", task.unwrap()) }))]),
+            _ if content.starts_with("Started subagent") => text("Started."),
+            _ if content.contains("three") => text("Bye."),
+            _ => text("Noted."),
+        }
+    });
+    let has_started = |name: &str| sandbox.requests().iter().any(|request| last(request).contains(&format!("Wait for {name}")));
+    let state = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(sandbox.path("home/state.json")).unwrap()).unwrap();
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("/agents\r");
+    terminal.read_until("+/- max 4");
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    sandbox.write("home/config.toml", &format!("max_subagents = 1\n{config}"));
+    terminal.write("\x03/reload\r");
+    terminal.read_until("Reloaded");
+    terminal.write("Go\r");
+    terminal.read_until("Started.");
+    terminal.write("/agents\r");
+    terminal.read_until("+/- max 1");
+    // It stays at one, which is still the number of the config and no choice of the user.
+    terminal.write("-\x03");
+    terminal.read_until("Main");
+    assert!(has_started("one") && !has_started("two") && state()["max_subagents"].is_null());
+
+    terminal.write("/agents\r+");
+    terminal.read_until("+/- max 2");
+    wait_until(&mut terminal.sai, || has_started("two"));
+    // All hints of a subagent that runs fit into a narrow window.
+    terminal.resize(60, 24);
+    terminal.read_until("x stop · +/- max 2 · esc close");
+    terminal.write("-");
+    terminal.read_until("+/- max 1");
+    assert_eq!(state()["max_subagents"], 1);
+
+    // Both still run, so the end of the first one leaves no room.
+    sandbox.write("work/one", "");
+    terminal.read_until("one · m · completed");
+    assert!(!has_started("three"));
+    sandbox.write("work/two", "");
+    terminal.read_until("two · m · completed");
+    wait_until(&mut terminal.sai, || has_started("three"));
+    sandbox.write("work/three", "");
+    terminal.read_until("three · m · completed");
+    terminal.close();
+}
+
+#[test]
+fn a_subagent_shows_its_context_once_the_server_has_counted_it() {
+    let can_answer = Arc::new(AtomicBool::new(false));
+    let answers = can_answer.clone();
+    let sandbox = Sandbox::new("context", move |_, request| match last(request) {
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Find it" }))]),
+        "<task>\nFind it\n</task>" => {
+            while !answers.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let call = json!({ "id": "a", "function": { "name": "bash", "arguments": "{\"command\": \"sleep 300\"}" } });
+            let usage = json!({ "prompt_tokens": 11_980, "completion_tokens": 20 });
+            let choice = json!({ "message": { "tool_calls": [call] }, "finish_reason": "tool_calls" });
+            Reply::Raw("application/json", json!({ "choices": [choice], "usage": usage }).to_string())
+        }
+        _ => text("Started."),
+    });
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("Go\r");
+    terminal.read_until("Look · m · running 1s");
+    let row = |terminal: &Terminal| terminal.screen[22].iter().collect::<String>();
+    assert!(row(&terminal).trim_end().ends_with('s'), "{}", row(&terminal));
+
+    // Its first command still runs.
+    can_answer.store(true, Ordering::Relaxed);
+    terminal.read_until("s · 12k/128k");
+    assert!(row(&terminal).trim_end().ends_with("s · 12k/128k"), "{}", row(&terminal));
     terminal.close();
 }
 

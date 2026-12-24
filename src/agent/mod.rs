@@ -43,6 +43,9 @@ const WINDOW_FULL: &str = "The context window was full before this response was 
 /// What a branch hears about its background tasks when none runs. A crash leaves processes that sai does not know.
 const NONE_RUNS: &str = "No background task runs any longer. If sai has crashed, processes of earlier ones may still run.";
 
+/// How many subagents run at once when the user has not chosen a number.
+const MAX_SUBAGENTS: usize = 4;
+
 /// What all agents of a running sai share.
 #[derive(Default)]
 pub struct Shared {
@@ -75,6 +78,13 @@ impl Shared {
         *models = config.models().into_iter().map(Arc::new).collect();
         *self.config.write().unwrap() = Arc::new(config);
         self.without_schema.lock().unwrap().clear();
+    }
+
+    /// How many subagents run at once: the number chosen in the interface, or that of the config.
+    pub fn max_subagents(&self) -> usize {
+        let chosen = self.state.read().unwrap().max_subagents;
+        // With none, those that wait would never start.
+        chosen.or(self.config().max_subagents).unwrap_or(MAX_SUBAGENTS).max(1)
     }
 
     /// Finds a model by its full name, which is what sai stores. An ID of another provider can look the same.
@@ -873,6 +883,8 @@ impl Agent {
             };
             recovered = false;
             self.push(Entry::Message { message: Message::Assistant(message.clone()) });
+            // The interface shows it, and the calls can take long.
+            self.update_context();
 
             if message.tool_calls.is_empty() {
                 ended = if message.stop == Stop::Length { Outcome::Cut } else { Outcome::Done };
@@ -1207,6 +1219,15 @@ impl Agent {
         }
         let queued: u64 = self.queue().messages.iter().map(|content| Message::User { content: content.clone() }.estimate()).sum();
         self.update_context() + queued > window - settings.reserve(window)
+    }
+
+    /// Whether the model has given a whole answer. Before that, the tokens in use are only an estimate.
+    pub fn has_answered(&self) -> bool {
+        let is_answer = |entry: &Entry| match entry {
+            Entry::Message { message: Message::Assistant(message) } => !matches!(message.stop, Stop::Aborted | Stop::Error),
+            _ => false,
+        };
+        self.session().entries().iter().any(is_answer)
     }
 
     /// Without this check, a window that is too small for the prompt would be compacted before every request.

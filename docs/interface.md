@@ -54,7 +54,8 @@ There are no themes and no options for keys.
 | `/usage` | Show what fills the context window, the requests, tokens and cost of this session by model, and the limits of the Claude plan. |
 | `/compact [focus]` | Summarize the conversation to free context. |
 | `/recap` | Show a short summary of the session. |
-| `/agents`, `/bg` | View subagents or background tasks. **x** stops one. |
+| `/agents` | View subagents. **x** stops one, and **+** and **-** change how many run at once. |
+| `/bg` | View background tasks. **x** stops one. |
 | `/btw [question]` | Ask a side question in the panel on the right, also while the agent works. |
 | `/pin` | Choose a message from a list to keep it in view in the panel on the right. **x** in the list removes it. |
 | `/reload` | Read `config.toml`, `AGENTS.md`, skills and `mcp.json` again, see [configuration.md](configuration.md). |
@@ -97,6 +98,7 @@ Their results wait for your next message.
   The cost needs the prices of the model, see [models.md](models.md).
   With a model of Claude Code, it also shows how much of the plan is used up: of the session of 5 hours, of the week, and of a model with a limit of its own.
 - Subagents that run, wait or are paused are listed below the input, with `●` for the conversation on screen.
+  Each row shows the model of the subagent, how long it has worked, and the tokens in its context window with the size.
   A click on one shows it, and a click on "… more" lists all.
 - A click on the number of background processes and watchers at the bottom lists them.
 - `●` marks a tool call that runs, and `○` one that waits.

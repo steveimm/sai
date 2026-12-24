@@ -10,7 +10,7 @@ Where sai keeps its files, how `config.toml` works, and how to check a change.
 | `~/.sai/AGENTS.md` | Your instructions for every project, see [skills.md](skills.md). |
 | `~/.sai/skills` | Your skills and those that come with sai, see [skills.md](skills.md). |
 | `~/.sai/mcp.json` | Your MCP servers, see [mcp.md](mcp.md). |
-| `~/.sai/state.json` | Choices made in the interface: model, effort of each model, permissions, classifier, width of the panel, whether thinking is shown. |
+| `~/.sai/state.json` | Choices made in the interface: model, effort of each model, permissions, classifier, number of subagents that run at once, width of the panel, whether thinking is shown. |
 | `~/.sai/history.jsonl` | What you typed, for **↑**. Delete it to forget. |
 | `~/.sai/sessions` | One folder for each session, see [sessions.md](sessions.md). |
 | `~/.sai/logs` | Standard error of MCP servers, one `mcp-<name>.log` each. |
@@ -29,6 +29,7 @@ An unknown option or a wrong value is an error, and sai does not start until it 
 | --- | --- |
 | `model` | Model to use until you choose one with `/model`. Written as `provider/model`. |
 | `effort` | How much the model thinks, until you choose a level with `/effort`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. |
+| `max_subagents` | How many subagents run at once, until you change the number in `/agents`: 1 or more, 4 by default. |
 | `skills` | More folders with skills. Relative paths start at the working directory. |
 | `[compaction]` | When and how a long conversation is summarized, see [sessions.md](sessions.md). |
 | `[providers.<name>]` | A server with models, or Claude Code, see [models.md](models.md). |
@@ -51,8 +52,8 @@ The variable must be exported in the shell that starts sai.
 - Choices made in the interface apply at once and to sessions that you start later.
   The agent cannot make them, so it asks you to.
   A change of `state.json` by hand has no effect on a sai that is running, also not with `/reload`.
-- A model or an effort chosen in the interface is used instead of the one in `config.toml`, also after a change of that file.
-  Use `/model` and `/effort` to change them.
+- A model, an effort or a number of subagents chosen in the interface is used instead of the one in `config.toml`, also after a change of that file.
+  Use `/model`, `/effort` and `/agents` to change them.
 
 ## Check a change
 

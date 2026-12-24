@@ -24,7 +24,7 @@ pub fn definition() -> Value {
          It has the same tools except subagents and background tasks.\n\
          Actions:\n\
          - start: needs title and task. Returns an ID at once. The answer arrives by itself in a later message.\n\
-         - list: shows your subagents and the models that they can use. \
+         - list: shows your subagents, how many run at once, and the models that they can use. \
          `transcript` is the file with the whole conversation of one, also while it runs. \
          Each line is a message as JSON and can be very long, so search in it with grep, \
          or look at the last ones with bash, such as tail -n 5 FILE | cut -c -2000.\n\
@@ -33,7 +33,7 @@ pub fn definition() -> Value {
          The answer arrives as after start.\n\
          - stop: needs id. What it has so far arrives in a later message.\n\
          The subagent does not know this conversation, so the task must contain the goal, the relevant files, and all constraints. \
-         You can finish your reply while it runs. Do not poll or wait for it. Up to 4 run at once and others wait their turn. \
+         You can finish your reply while it runs. Do not poll or wait for it. Some run at once and others wait their turn. \
          They share the working directory, so never let two of them change the same files.",
         json!({
             "action": { "type": "string", "enum": ["start", "list", "pause", "resume", "stop"] },
@@ -149,6 +149,7 @@ fn list(parent: &Agent) -> Value {
     let models = parent.shared.models.read().unwrap();
     let mut list = json!({
         "subagents": parent.subagents.list().iter().map(subagent).collect::<Vec<_>>(),
+        "max_running": parent.shared.max_subagents(),
         "models": models.iter().take(MAX_MODELS).map(model).collect::<Map<_, _>>(),
     });
     if models.len() > MAX_MODELS {

@@ -4,6 +4,8 @@
 model = "local/Qwen/Qwen3.6-27B"
 # Used until you choose a level with /effort: off, minimal, low, medium, high, xhigh or max.
 effort = "high"
+# How many subagents run at once, until you change it in /agents. The others wait.
+max_subagents = 4
 # More folders with skills. Relative paths start at the working directory.
 skills = ["~/.claude/skills", ".claude/skills"]
 
