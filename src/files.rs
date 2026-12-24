@@ -1,0 +1,124 @@
+use std::fs::{self, File, Metadata};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use crate::text::new_id;
+
+/// More than any instructions, skill or mcp.json has.
+const MAX_TEXT_BYTES: u64 = 10_000_000;
+/// Links that `follow_links` follows, as many as Linux. More are a circle.
+const MAX_LINKS: usize = 40;
+
+/// Creates a folder that other users cannot read.
+pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+/// Writes a file as a whole, so that a crash or a full disk leaves the old one.
+pub fn replace_file(path: &Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    let replaced = fs::write(&temporary, data).and_then(|()| fs::rename(&temporary, path));
+    if replaced.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    replaced
+}
+
+/// A new file that only the user can read. It is deleted when this is dropped.
+pub struct TemporaryFile(PathBuf);
+
+impl TemporaryFile {
+    pub fn new(text: &str) -> std::io::Result<Self> {
+        let path = std::env::temp_dir().join(format!("sai-{}.md", new_id()));
+        let mut file = File::options().write(true).create_new(true).mode(0o600).open(&path)?;
+        let created = Self(path);
+        file.write_all(text.as_bytes())?;
+        Ok(created)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TemporaryFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Refuses folders, pipes and devices. Reading a pipe or device could wait or go on forever, and a repository can have a link to one.
+pub fn regular_file(path: &Path) -> std::io::Result<Metadata> {
+    let metadata = std::fs::metadata(path)?;
+    if metadata.is_file() { Ok(metadata) } else { Err(std::io::Error::other("it is not a regular file")) }
+}
+
+/// Where the links in a path lead, also when nothing is there yet. None for a path without links.
+pub fn follow_links(path: &Path) -> Option<PathBuf> {
+    let parts = |path: &Path| path.components().rev().map(|part| part.as_os_str().to_owned()).collect::<Vec<_>>();
+    let mut rest = parts(path);
+    let mut real = PathBuf::new();
+    let mut links = 0;
+    while let Some(part) = rest.pop() {
+        if part == ".." {
+            real.pop();
+            continue;
+        }
+        real.push(part);
+        if links < MAX_LINKS
+            && let Ok(target) = std::fs::read_link(&real)
+        {
+            real.pop();
+            rest.extend(parts(&target));
+            links += 1;
+        }
+    }
+    (links > 0).then(|| real.components().collect())
+}
+
+/// Reads a file from any editor, without a byte order mark and Windows line ends. Invalid UTF-8 is replaced.
+pub fn read_text(path: &Path) -> std::io::Result<String> {
+    regular_file(path)?;
+    // Files of /proc count as regular and empty, but can be larger than the memory.
+    let mut bytes = Vec::new();
+    if File::open(path)?.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes)? as u64 > MAX_TEXT_BYTES {
+        return Err(std::io::Error::other("it is larger than 10 MB"));
+    }
+    Ok(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').replace("\r\n", "\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipes_devices_and_very_large_files_are_not_read() {
+        assert_eq!(read_text(Path::new("/dev/null")).unwrap_err().to_string(), "it is not a regular file");
+        assert_eq!(read_text(Path::new("/nowhere")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+
+        let large = std::env::temp_dir().join(format!("sai-large-{}", std::process::id()));
+        File::create(&large).unwrap().set_len(MAX_TEXT_BYTES + 1).unwrap();
+        let error = read_text(&large).map(drop).unwrap_err();
+        std::fs::remove_file(&large).unwrap();
+        assert_eq!(error.to_string(), "it is larger than 10 MB");
+    }
+
+    #[test]
+    fn links_are_followed_to_what_is_not_there_yet() {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("sai-links-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("work/src")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        for (link, target) in [("file", "../other/new"), ("folder", "./../other"), ("chain", "folder/file"), ("circle", "circle")] {
+            std::os::unix::fs::symlink(target, root.join("work").join(link)).unwrap();
+        }
+        let followed =
+            ["file", "folder/a/b", "chain", "src/../file", "src/../src/main.rs"].map(|path| follow_links(&root.join("work").join(path)));
+        let circle = follow_links(&root.join("work/circle"));
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let expected = [Some("other/new"), Some("other/a/b"), Some("other/file"), Some("other/new"), None];
+        assert_eq!(followed, expected.map(|path| path.map(|path| root.join(path))));
+        assert_eq!(circle, Some(root.join("work/circle")));
+    }
+}

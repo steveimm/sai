@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::create_private_dir;
+use crate::files::create_private_dir;
 use crate::process::exec::{self, Outcome};
 use crate::text::{clean, clip, plural, tail_str};
 
@@ -204,7 +204,6 @@ pub struct Job {
 
 pub struct JobView {
     pub status: Status,
-    pub background: bool,
     pub elapsed: Duration,
     pub exit_code: Option<i32>,
     pub error: Option<String>,
@@ -229,7 +228,6 @@ impl Job {
         let (output, output_cut) = state.log.tail(MAX_TAIL_BYTES);
         JobView {
             status: state.status,
-            background: state.background,
             elapsed: (state.finished.unwrap_or_else(Local::now) - self.started).to_std().unwrap_or_default(),
             exit_code: state.exit_code,
             error: state.error.clone(),
@@ -346,6 +344,75 @@ impl Watcher {
             "last_check": state.last_check.map(|time| time.to_rfc3339()), "last_exit_code": state.exit_code, "last_error": state.error,
             "output": tail_str(&state.output, NOTICE_BYTES), "log_path": state.log.path_text(),
         })
+    }
+
+    /// Waits one interval. Returns false when the watcher was deleted.
+    async fn pause(&self) -> bool {
+        tokio::select! {
+            _ = tokio::time::sleep(self.interval) => true,
+            _ = self.cancel.cancelled() => false,
+        }
+    }
+
+    async fn check(&self) -> Result<(i32, Vec<u8>), CheckError> {
+        let limit = self.spec.timeout.unwrap_or(CHECK_TIMEOUT);
+        let mut output = Vec::new();
+        self.state().log.append(format!("\n[{}] Checking\n", Local::now().to_rfc3339()).as_bytes());
+        let result = exec::run(
+            &self.spec.command,
+            &self.spec.cwd,
+            Some(limit),
+            &self.cancel,
+            || false,
+            |data| {
+                self.state().log.append(data);
+                if output.len() < MAX_LOG_BYTES {
+                    output.extend_from_slice(data);
+                }
+            },
+        )
+        .await;
+
+        let has_survivors = result.as_ref().is_ok_and(|end| end.has_survivors);
+        let checked = match result.map(|end| end.outcome) {
+            Ok(Outcome::Exited { code: code @ (126 | 127), .. }) => {
+                Err(CheckError::Broken(format!("The check could not run (exit {code}).")))
+            }
+            Ok(Outcome::Exited { code, .. }) => Ok(code),
+            Ok(Outcome::TimedOut) => Err(CheckError::TimedOut(limit.as_secs())),
+            Ok(Outcome::Cancelled) => Err(CheckError::Broken("Stopped.".into())),
+            Err(error) => Err(CheckError::Broken(format!("The check could not run: {error}"))),
+        };
+        let mut state = self.state();
+        state.last_check = Some(Local::now());
+        state.exit_code = checked.as_ref().ok().copied();
+        state.error = checked.as_ref().err().map(ToString::to_string);
+        if has_survivors {
+            add_survivors(&mut state.error);
+        }
+        state.output = tail_str(&clean(&String::from_utf8_lossy(&output)), READ_BYTES).to_string();
+        checked.map(|code| (code, output))
+    }
+
+    fn update(&self, event: &str) -> Update {
+        let state = self.state();
+        Update {
+            id: self.id.clone(),
+            kind: "watcher".into(),
+            event: event.into(),
+            mode: Some(self.mode),
+            active: Some(true),
+            command: self.command().map(|command| clip(command, LISTED_COMMAND)),
+            cwd: self.spec.cwd.display().to_string(),
+            label: self.spec.label.clone(),
+            instruction: self.spec.instruction.clone(),
+            exit_code: state.exit_code,
+            error: state.error.clone(),
+            output: tail_str(&state.output, NOTICE_BYTES).to_string(),
+            output_truncated: state.output.len() > NOTICE_BYTES,
+            log_path: state.log.path_text(),
+            by_user: false,
+        }
     }
 }
 
@@ -527,6 +594,7 @@ impl Background {
         }
     }
 
+    /// Commands in the foreground are not part of it.
     pub fn jobs(&self) -> Vec<Arc<Job>> {
         self.tasks().jobs.values().filter(|job| job.state().background).cloned().collect()
     }
@@ -596,7 +664,7 @@ impl Background {
         let deadline = tokio::time::Instant::now() + GIVE_UP_AFTER;
         let mut previous: Option<(i32, Vec<u8>)> = None;
         let mut previous_error: Option<String> = None;
-        if watcher.mode == WatchMode::Interval && !self.pause(&watcher).await {
+        if watcher.mode == WatchMode::Interval && !watcher.pause().await {
             return;
         }
 
@@ -608,7 +676,7 @@ impl Background {
                 state.log.append(format!("\n[{}] Reminder\n", now.to_rfc3339()).as_bytes());
                 Some("reminder")
             } else {
-                let checked = self.check(&watcher).await;
+                let checked = watcher.check().await;
                 if watcher.cancel.is_cancelled() {
                     return;
                 }
@@ -638,80 +706,11 @@ impl Background {
                 self.tasks().watchers.retain(|_, other| other.id != watcher.id);
             }
             if let Some(event) = event.filter(|_| !watcher.cancel.is_cancelled()) {
-                self.queue(self.watcher_update(&watcher, event));
+                self.queue(watcher.update(event));
             }
-            if ended || !self.pause(&watcher).await {
+            if ended || !watcher.pause().await {
                 return;
             }
-        }
-    }
-
-    /// Waits one interval. Returns false when the watcher was deleted.
-    async fn pause(&self, watcher: &Watcher) -> bool {
-        tokio::select! {
-            _ = tokio::time::sleep(watcher.interval) => true,
-            _ = watcher.cancel.cancelled() => false,
-        }
-    }
-
-    async fn check(&self, watcher: &Watcher) -> Result<(i32, Vec<u8>), CheckError> {
-        let limit = watcher.spec.timeout.unwrap_or(CHECK_TIMEOUT);
-        let mut output = Vec::new();
-        watcher.state().log.append(format!("\n[{}] Checking\n", Local::now().to_rfc3339()).as_bytes());
-        let result = exec::run(
-            &watcher.spec.command,
-            &watcher.spec.cwd,
-            Some(limit),
-            &watcher.cancel,
-            || false,
-            |data| {
-                watcher.state().log.append(data);
-                if output.len() < MAX_LOG_BYTES {
-                    output.extend_from_slice(data);
-                }
-            },
-        )
-        .await;
-
-        let has_survivors = result.as_ref().is_ok_and(|end| end.has_survivors);
-        let checked = match result.map(|end| end.outcome) {
-            Ok(Outcome::Exited { code: code @ (126 | 127), .. }) => {
-                Err(CheckError::Broken(format!("The check could not run (exit {code}).")))
-            }
-            Ok(Outcome::Exited { code, .. }) => Ok(code),
-            Ok(Outcome::TimedOut) => Err(CheckError::TimedOut(limit.as_secs())),
-            Ok(Outcome::Cancelled) => Err(CheckError::Broken("Stopped.".into())),
-            Err(error) => Err(CheckError::Broken(format!("The check could not run: {error}"))),
-        };
-        let mut state = watcher.state();
-        state.last_check = Some(Local::now());
-        state.exit_code = checked.as_ref().ok().copied();
-        state.error = checked.as_ref().err().map(ToString::to_string);
-        if has_survivors {
-            add_survivors(&mut state.error);
-        }
-        state.output = tail_str(&clean(&String::from_utf8_lossy(&output)), READ_BYTES).to_string();
-        checked.map(|code| (code, output))
-    }
-
-    fn watcher_update(&self, watcher: &Watcher, event: &str) -> Update {
-        let state = watcher.state();
-        Update {
-            id: watcher.id.clone(),
-            kind: "watcher".into(),
-            event: event.into(),
-            mode: Some(watcher.mode),
-            active: Some(true),
-            command: watcher.command().map(|command| clip(command, LISTED_COMMAND)),
-            cwd: watcher.spec.cwd.display().to_string(),
-            label: watcher.spec.label.clone(),
-            instruction: watcher.spec.instruction.clone(),
-            exit_code: state.exit_code,
-            error: state.error.clone(),
-            output: tail_str(&state.output, NOTICE_BYTES).to_string(),
-            output_truncated: state.output.len() > NOTICE_BYTES,
-            log_path: state.log.path_text(),
-            by_user: false,
         }
     }
 

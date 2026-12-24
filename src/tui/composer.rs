@@ -113,7 +113,7 @@ impl Composer {
         self.draft.text.is_empty()
     }
 
-    /// Whether enter runs the draft in the shell. The side chat has no commands, so `!` is only text there.
+    /// Whether enter runs the draft in the shell. Only the main input has a list of commands, and only there `!` runs one.
     pub fn is_shell(&self) -> bool {
         self.draft.text.starts_with('!') && !self.commands.is_empty()
     }

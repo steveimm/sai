@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent::Agent;
 use crate::agent::prompt::as_typed;
-use crate::tui::app::{App, Focus, View, drive, take_back, take_rows, to_content, waiting_lines};
+use crate::tui::app::{App, Focus, View, drive, take_back, take_rows, waiting_lines};
 use crate::tui::commands::{is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::draft::Prompt;
@@ -230,7 +230,7 @@ impl App {
             // Recalled as it is, a question such as `/new does what?` would run.
             question.text = as_typed(&question.text);
             self.remember(&question);
-            side.agent.submit(to_content(question));
+            side.agent.submit(question.into_content());
             self.panel_transcript().into_iter().for_each(Transcript::follow);
         }
         Ok(())

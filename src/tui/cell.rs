@@ -687,9 +687,7 @@ mod tests {
             let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
             let content = crate::tools::read::run(arguments.clone(), cwd).unwrap().content;
             let mut tool = Tool::new("1", "read", &arguments.to_string(), cwd);
-            let (call_id, name) = ("1".into(), "read".into());
-            tool.result =
-                Some(ToolResult { call_id, name, content, status: ToolStatus::Completed, diff: Vec::new(), duration_ms: 0, note: None });
+            tool.result = Some(ToolResult::new("1", "read", ToolStatus::Completed, content));
             tool.rows(80, false).iter().map(|row| row.line.to_string()).collect::<Vec<_>>()
         };
         // The last of these lines is blank, and a note follows it.

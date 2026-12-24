@@ -39,7 +39,7 @@ pub const LEAST_ROWS: u16 = frame_rows(1) + 2;
 /// Rows of a long call that are always visible, with one for the text that says how much follows.
 const CALL_ROWS: usize = 4;
 
-/// Draws a dialog at the bottom of `area` and returns the space above it. Sections are separated by dividers.
+/// Draws a dialog that fills `area`. Sections are separated by dividers.
 pub fn draw_frame(frame: &mut Frame, area: Rect, title: Line<'static>, sections: Vec<Vec<Line<'static>>>, hints: Line<'static>) {
     frame.render_widget(Clear, area);
     let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(dim());
@@ -211,7 +211,13 @@ impl List {
     }
 
     pub fn selected(&self) -> Option<&Item> {
-        self.shown().into_iter().find(|item| Some(&item.id) == self.selected.as_ref())
+        let shown = self.shown();
+        self.position(&shown).map(|index| shown[index])
+    }
+
+    /// Where the selected item is among those that are shown.
+    fn position(&self, shown: &[&Item]) -> Option<usize> {
+        shown.iter().position(|item| Some(&item.id) == self.selected.as_ref())
     }
 
     /// How many items match the filter.
@@ -223,7 +229,7 @@ impl List {
     pub fn key(&mut self, key: KeyEvent) {
         let shown = self.shown();
         let last = shown.len().saturating_sub(1);
-        let current = shown.iter().position(|item| Some(&item.id) == self.selected.as_ref());
+        let current = self.position(&shown);
         let target = match key.code {
             KeyCode::Up => current.map_or(0, |index| if index == 0 { last } else { index - 1 }),
             KeyCode::Down => current.map_or(0, |index| if index == last { 0 } else { index + 1 }),
@@ -245,7 +251,7 @@ impl List {
     /// Moves the cursor without going around the ends.
     pub fn step(&mut self, rows: isize) {
         let shown = self.shown();
-        let current = shown.iter().position(|item| Some(&item.id) == self.selected.as_ref()).unwrap_or(0);
+        let current = self.position(&shown).unwrap_or(0);
         let target = current.saturating_add_signed(rows).min(shown.len().saturating_sub(1));
         self.move_to(shown.get(target).map(|item| item.id.clone()));
     }
@@ -307,7 +313,7 @@ impl List {
             lines.push(Line::styled(text, dim()));
             return lines;
         }
-        let selected = shown.iter().position(|item| Some(&item.id) == self.selected.as_ref());
+        let selected = self.position(&shown);
         let has_icons = shown.iter().any(|item| item.icon.is_some());
         let lowest = shown.len().saturating_sub(height);
         let scroll = selected.map_or(self.scroll, |index| self.scroll.clamp((index + 1).saturating_sub(height), index)).min(lowest);

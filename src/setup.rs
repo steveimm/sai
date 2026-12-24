@@ -10,7 +10,8 @@ use futures_util::future::join_all;
 use reqwest::{StatusCode, Url};
 use serde_json::{Map, Value, json};
 
-use crate::config::{Config, Kind, Model, Price, Provider, create_private_dir, sai_dir};
+use crate::config::{Config, Kind, Model, Price, Provider, sai_dir};
+use crate::files::create_private_dir;
 use crate::llm::{ask_models, claude, list_models, read_models};
 use crate::text::display_path;
 

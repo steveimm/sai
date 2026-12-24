@@ -45,7 +45,8 @@ pub fn search_definition() -> Value {
     let domains = |text: &str| json!({ "type": "array", "items": { "type": "string" }, "description": text });
     tool(
         "web_search",
-        "Search the web. Returns titles, URLs, short excerpts, and publication dates. Read a page with web_fetch before relying on details.",
+        "Search the web. Returns titles, URLs, short excerpts, and publication dates. \
+         Read a page with web_fetch before relying on details.",
         json!({
             "query": { "type": "string", "description": "Question or keywords." },
             "count": { "type": "integer", "description": "Number of results, 1 to 15. Defaults to 5." },
@@ -146,7 +147,9 @@ impl Web {
     pub async fn fetch(&self, args: Value, cancel: &CancellationToken) -> Result<Output> {
         let args: FetchArgs = parse("web_fetch", args)?;
         let page = tokio::select! {
-            page = tokio::time::timeout(FETCH_TIMEOUT, self.page(&args.url, args.refresh)) => page.ok().context("The page did not load in time.")??,
+            page = tokio::time::timeout(FETCH_TIMEOUT, self.page(&args.url, args.refresh)) => {
+                page.ok().context("The page did not load in time.")??
+            }
             _ = cancel.cancelled() => bail!(INTERRUPTED),
         };
 
@@ -589,7 +592,8 @@ mod tests {
 
     #[test]
     fn pages_keep_their_words_searchable() {
-        let html = "<!doctype html><title>Docs</title><nav>Menu</nav><h1>Options</h1><p>Set max_output_tokens\nor [raw]. See <a href='/api'>API</a>.</p>";
+        let html = "<!doctype html><title>Docs</title><nav>Menu</nav><h1>Options</h1>\
+            <p>Set max_output_tokens\nor [raw]. See <a href='/api'>API</a>.</p>";
         let (title, text) = to_markdown(html, &Url::parse("https://example.com/docs/").unwrap()).unwrap();
         assert_eq!(title.as_deref(), Some("Docs"));
         assert!(!text.contains("Menu"));

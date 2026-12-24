@@ -1,9 +1,73 @@
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
-use tokio::sync::Notify;
+use serde_json::{Map, Value};
+use tokio::sync::{Notify, oneshot};
 
-use crate::agent::Event;
+use crate::agent::Outcome;
+use crate::diff::DiffLine;
+use crate::llm::message::ToolResult;
+use crate::session::Entry;
+
+pub enum Event {
+    RunStarted,
+    RunEnded {
+        outcome: Outcome,
+    },
+    /// Nothing is left to do, and no subagent is running that could change this.
+    Idle,
+    /// A new transcript entry with its index.
+    Entry(usize, Entry),
+    Text(String),
+    Reasoning(String),
+    /// A tool call that is still being received.
+    Draft {
+        index: usize,
+        name: String,
+        arguments: String,
+    },
+    Retry {
+        attempt: u32,
+        delay: Duration,
+        error: String,
+    },
+    ToolStarted {
+        id: String,
+    },
+    /// The output of a running tool so far.
+    ToolProgress {
+        id: String,
+        output: String,
+    },
+    ToolNote {
+        id: String,
+        note: String,
+    },
+    /// A call or a command of the user has ended. Its entry follows when the conversation can take it.
+    ToolFinished(ToolResult),
+    /// What the run does while it does not work on a message, for the status line.
+    Activity(Option<&'static str>),
+    Approval(Box<Approval>),
+    /// Queue, context size, subagent list or another live value changed.
+    Changed,
+    Warning(String),
+}
+
+/// A question for the user. Dropping `reply` counts as cancelled.
+pub struct Approval {
+    /// Title of the subagent that wants to make the call.
+    pub subagent: Option<String>,
+    pub tool: String,
+    pub arguments: Map<String, Value>,
+    /// The file that is changed, when the path in the arguments leads to it through a link.
+    pub real_path: Option<PathBuf>,
+    /// What a file change would do.
+    pub preview: Vec<DiffLine>,
+    pub reason: Option<String>,
+    pub reply: oneshot::Sender<bool>,
+}
 
 /// Events that were not read yet, each with the ID of its agent. All clones share them.
 #[derive(Clone, Default)]

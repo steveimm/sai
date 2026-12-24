@@ -3,7 +3,8 @@ use std::fs;
 use std::io::Result;
 use std::path::{Path, PathBuf};
 
-use crate::config::{Config, State, create_private_dir, replace_file, sai_dir};
+use crate::config::{Config, State, sai_dir};
+use crate::files::{create_private_dir, replace_file};
 use crate::text;
 
 /// The documentation of this version. In each guide, the line below the title says what it is about.

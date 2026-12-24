@@ -10,8 +10,9 @@ use regex::{Captures, Regex};
 use crate::agent::Shared;
 use crate::config::{Config, project_folders, sai_dir};
 use crate::docs;
+use crate::files::read_text;
 use crate::mcp;
-use crate::text::{display_path, read_text, single_line};
+use crate::text::{display_path, single_line};
 use crate::tools::web;
 
 const SYSTEM: &str = include_str!("prompts/system.md");
@@ -20,7 +21,8 @@ const STYLE: &str = include_str!("prompts/style.md");
 /// For an agent that can run tasks in the background.
 const BACKGROUND: &str = include_str!("prompts/background.md");
 /// Without a key, the search service allows only a few requests.
-const SEARCH_LIMIT: &str = "- web_search has a rate limit. When it says that the limit is reached, do not try again right away or in a loop. \
+const SEARCH_LIMIT: &str = "- web_search has a rate limit. \
+    When it says that the limit is reached, do not try again right away or in a loop. \
     Continue with other work and try again after a while.";
 const SUBAGENT: &str = "You are a subagent. Your task was written by the main agent, not by the user. \
     Nobody can answer questions, so decide yourself and say what you assumed. \
@@ -69,7 +71,8 @@ fn from_files(config: &Config, cwd: &Path, servers: &[String]) -> Vec<String> {
     }
     let list = skill_list(config, cwd);
     if !list.is_empty() {
-        let intro = "When a task matches a skill, read its file first and follow it. Paths in a skill are relative to its folder, so use absolute paths in tool calls.";
+        let intro = "When a task matches a skill, read its file first and follow it. \
+                     Paths in a skill are relative to its folder, so use absolute paths in tool calls.";
         sections.push(format!("# Skills\n{intro}\n{list}"));
     }
     if !servers.is_empty() {

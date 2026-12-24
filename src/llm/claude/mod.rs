@@ -21,7 +21,7 @@ mod limits;
 mod process;
 mod reply;
 
-pub use limits::Limit;
+pub use limits::{Limit, Limits};
 pub use process::{check_login, within};
 
 /// How long the process of an agent waits for the next request. It needs much memory, and another one starts quickly.
@@ -594,9 +594,12 @@ mod tests {
     #[test]
     fn models_are_described_as_claude_code_lists_them() {
         let model = |value: Value| describe(&value).unwrap();
-        let new = model(
-            json!({ "value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus 5.6", "supportedEffortLevels": ["low", "max"] }),
-        );
+        let new = model(json!({
+            "value": "opus",
+            "resolvedModel": "claude-opus-5-6",
+            "displayName": "Opus 5.6",
+            "supportedEffortLevels": ["low", "max"],
+        }));
         assert_eq!((new.name.as_deref(), new.window(), new.effort.levels()), (Some("Opus 5.6"), 1_000_000, vec!["low", "max"]));
         let old = model(json!({ "value": "claude-haiku-4-5-20251001", "supportsThinkingOff": true }));
         assert_eq!((old.window(), old.effort.levels()), (200_000, vec!["off", "high"]));

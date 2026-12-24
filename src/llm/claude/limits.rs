@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use chrono::{DateTime, Local};
 use serde_json::Value;
 
@@ -39,8 +41,27 @@ impl Limit {
     }
 
     /// Whether it has not started again since.
-    pub fn is_current(&self) -> bool {
+    fn is_current(&self) -> bool {
         self.reset.is_none_or(|reset| reset > Local::now())
+    }
+}
+
+/// The limits of the plan as last reported.
+#[derive(Default)]
+pub struct Limits(Mutex<Vec<Limit>>);
+
+impl Limits {
+    /// Takes what Claude Code says. After an answer it leaves out the limits of single models, so those stay.
+    pub fn update(&self, mut limits: Vec<Limit>) {
+        let mut known = self.0.lock().unwrap();
+        known.retain(|old| limits.iter().all(|new| new.name != old.name));
+        limits.append(&mut known);
+        *known = limits;
+    }
+
+    /// How much is used up now. A limit that has started again since is left out.
+    pub fn current(&self) -> Vec<Limit> {
+        self.0.lock().unwrap().iter().filter(|limit| limit.is_current()).cloned().collect()
     }
 }
 
@@ -69,5 +90,18 @@ mod tests {
         let fable = json!({ "kind": "weekly_scoped", "percent": 100, "scope": { "model": { "display_name": "Fable" } } });
         assert_eq!(read(json!({ "limits": [{ "kind": "session", "percent": 10, "scope": null }, fable] })), expected);
         assert!(Limit::read(&json!({ "rate_limits": null })).is_empty());
+    }
+
+    #[test]
+    fn limits_stay_until_there_are_new_ones() {
+        let limit = |name: &str, percent| Limit { short: name.into(), name: name.into(), percent, reset: None };
+        let limits = Limits::default();
+        limits.update(vec![limit("Session", 9), limit("Fable", 100)]);
+        limits.update(vec![limit("Session", 10)]);
+        limits.update(Vec::new());
+        assert_eq!(limits.current(), [limit("Session", 10), limit("Fable", 100)]);
+        // It starts from 0 again, and how far it is then is not known.
+        limits.update(vec![Limit { reset: Some(Local::now()), ..limit("Session", 11) }]);
+        assert_eq!(limits.current(), [limit("Fable", 100)]);
     }
 }

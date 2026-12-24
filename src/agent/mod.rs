@@ -13,22 +13,22 @@ use std::mem::discriminant;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use chrono::Local;
-use serde_json::{Map, Value};
-use tokio::sync::{Notify, oneshot};
+use serde_json::Value;
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::calls::Repeats;
 use crate::agent::events::Events;
+pub use crate::agent::events::{Approval, Event};
 use crate::agent::prompt::System;
 use crate::agent::subagent::Subagents;
 use crate::config::{Config, Kind, Mode, Model, State};
-use crate::diff::DiffLine;
-use crate::llm::claude::{Limit, Worker};
-use crate::llm::message::{Assistant, Message, Part, Reasoning, Stop, ToolResult, Usage, leave_out_new_images, shell_result, to_wire};
+use crate::llm::claude::{Limits, Worker};
+use crate::llm::message::{Assistant, Message, Part, Reasoning, Stop, Usage, leave_out_new_images, shell_result, to_wire};
 use crate::llm::{self, Delta, Failure, Request};
 use crate::mcp::Mcp;
 use crate::process::background::Background;
@@ -44,6 +44,7 @@ const WINDOW_FULL: &str = "The context window was full before this response was 
 const NONE_RUNS: &str = "No background task runs any longer. If sai has crashed, processes of earlier ones may still run.";
 
 /// What all agents of a running sai share.
+#[derive(Default)]
 pub struct Shared {
     pub config: RwLock<Arc<Config>>,
     pub state: RwLock<State>,
@@ -56,8 +57,8 @@ pub struct Shared {
     pub web: Web,
     /// Held while a file is changed, because subagents work at the same time.
     pub files: tokio::sync::Mutex<()>,
-    /// Those of the plan of Claude Code, as last reported.
-    pub limits: Mutex<Vec<Limit>>,
+    /// Those of the plan of Claude Code.
+    pub limits: Limits,
     pub events: Events,
     /// False in print mode, where nobody can answer an approval.
     pub interactive: bool,
@@ -74,19 +75,6 @@ impl Shared {
         *models = config.models().into_iter().map(Arc::new).collect();
         *self.config.write().unwrap() = Arc::new(config);
         self.without_schema.lock().unwrap().clear();
-    }
-
-    /// Takes what Claude Code says about its plan. After an answer it leaves out the limits of single models, so those stay.
-    pub fn set_limits(&self, mut limits: Vec<Limit>) {
-        let mut known = self.limits.lock().unwrap();
-        known.retain(|old| limits.iter().all(|new| new.name != old.name));
-        limits.append(&mut known);
-        *known = limits;
-    }
-
-    /// How much of the plan of Claude Code is used up. A limit that has started again since is left out.
-    pub fn limits(&self) -> Vec<Limit> {
-        self.limits.lock().unwrap().iter().filter(|limit| limit.is_current()).cloned().collect()
     }
 
     /// Finds a model by its full name, which is what sai stores. An ID of another provider can look the same.
@@ -123,64 +111,6 @@ impl Shared {
         let names: Vec<String> = models.iter().map(|model| model.name()).collect();
         format!("There is no model named {name}. Available: {}.", first_names(&names))
     }
-}
-
-pub enum Event {
-    RunStarted,
-    RunEnded {
-        outcome: Outcome,
-    },
-    /// Nothing is left to do, and no subagent is running that could change this.
-    Idle,
-    /// A new transcript entry with its index.
-    Entry(usize, Entry),
-    Text(String),
-    Reasoning(String),
-    /// A tool call that is still being received.
-    Draft {
-        index: usize,
-        name: String,
-        arguments: String,
-    },
-    Retry {
-        attempt: u32,
-        delay: Duration,
-        error: String,
-    },
-    ToolStarted {
-        id: String,
-    },
-    /// The output of a running tool so far.
-    ToolProgress {
-        id: String,
-        output: String,
-    },
-    ToolNote {
-        id: String,
-        note: String,
-    },
-    /// A call or a command of the user has ended. Its entry follows when the conversation can take it.
-    ToolFinished(ToolResult),
-    /// What the run does while it does not work on a message, for the status line.
-    Activity(Option<&'static str>),
-    Approval(Box<Approval>),
-    /// Queue, context size, subagent list or another live value changed.
-    Changed,
-    Warning(String),
-}
-
-/// A question for the user. Dropping `reply` counts as cancelled.
-pub struct Approval {
-    /// Title of the subagent that wants to make the call.
-    pub subagent: Option<String>,
-    pub tool: String,
-    pub arguments: Map<String, Value>,
-    /// The file that is changed, when the path in the arguments leads to it through a link.
-    pub real_path: Option<PathBuf>,
-    /// What a file change would do.
-    pub preview: Vec<DiffLine>,
-    pub reason: Option<String>,
-    pub reply: oneshot::Sender<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -732,7 +662,7 @@ impl Agent {
     /// One line for each background task and subagent that is still running.
     pub fn task_labels(&self) -> Vec<String> {
         let mut labels: Vec<String> = Vec::new();
-        for job in self.background.running_jobs().iter().filter(|job| job.view().background) {
+        for job in self.background.running_jobs() {
             let view = job.view();
             labels.push(format!("{} ({}): {}", job.id, format_duration(view.elapsed), job.label()));
         }
@@ -885,12 +815,7 @@ impl Agent {
                     }
                 }
                 Ok(message) => message,
-                Err(Failure::Aborted(partial)) => {
-                    if !partial.text.is_empty() || partial.reasoning.is_some() {
-                        self.push(Entry::Message { message: Message::Assistant(*partial) });
-                    }
-                    return Outcome::Interrupted;
-                }
+                Err(Failure::Aborted(partial)) => return self.interrupted(*partial),
                 Err(Failure::Overflow { mut message, .. }) => {
                     if recovered {
                         message.push_str("\nThe conversation does not fit even after compaction.");
@@ -959,6 +884,14 @@ impl Agent {
         let message = Assistant { stop: Stop::Error, error: Some(error.clone()), ..Assistant::default() };
         self.push(Entry::Message { message: Message::Assistant(message) });
         Outcome::Failed(error)
+    }
+
+    /// Keeps what had arrived of an answer.
+    fn interrupted(&self, partial: Assistant) -> Outcome {
+        if !partial.text.is_empty() || partial.reasoning.is_some() {
+            self.push(Entry::Message { message: Message::Assistant(partial) });
+        }
+        Outcome::Interrupted
     }
 
     /// Finished background work that the model has not seen yet.
@@ -1079,7 +1012,7 @@ impl Agent {
         let store = |delta: Delta| {
             match &delta {
                 Delta::Usage(usage) => self.count(model.clone(), *usage, false),
-                Delta::Limits(limits) => self.shared.set_limits(limits.clone()),
+                Delta::Limits(limits) => self.shared.limits.update(limits.clone()),
                 _ => {}
             }
             on(delta);
@@ -1245,49 +1178,33 @@ fn estimate(messages: &[(usize, Cow<Message>)]) -> u64 {
 impl Shared {
     /// Without a config and servers.
     pub fn in_memory() -> Arc<Self> {
-        Arc::new(Self {
-            config: RwLock::default(),
-            state: RwLock::default(),
-            models: RwLock::default(),
-            asked: Mutex::default(),
-            without_schema: Mutex::default(),
-            mcp: Mcp::default(),
-            web: Web::default(),
-            files: Default::default(),
-            limits: Mutex::default(),
-            events: Events::default(),
-            interactive: true,
-        })
+        Arc::new(Self { interactive: true, ..Self::default() })
+    }
+}
+
+#[cfg(test)]
+impl Agent {
+    /// One without a model, and the folder of its session.
+    fn in_folder(name: &str, system: System) -> (Arc<Self>, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("sai-test-{}-{name}", std::process::id()));
+        // The session of a subagent, because it can be in any folder.
+        let session = Session::child(&std::env::temp_dir(), &folder, "Test");
+        (Self::new(Shared::in_memory(), session, system, None, Role::Main), folder)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::config::{ModelConfig, Provider};
     use crate::process::background::{CommandSpec, WatchMode};
 
-    #[test]
-    fn limits_stay_until_there_are_new_ones() {
-        let limit = |name: &str, percent| Limit { short: name.into(), name: name.into(), percent, reset: None };
-        let shared = Shared::in_memory();
-        shared.set_limits(vec![limit("Session", 9), limit("Fable", 100)]);
-        shared.set_limits(vec![limit("Session", 10)]);
-        shared.set_limits(Vec::new());
-        assert_eq!(shared.limits(), [limit("Session", 10), limit("Fable", 100)]);
-        // It starts from 0 again, and how far it is then is not known.
-        shared.set_limits(vec![Limit { reset: Some(chrono::Local::now()), ..limit("Session", 11) }]);
-        assert_eq!(shared.limits(), [limit("Fable", 100)]);
-    }
-
-    /// An agent whose session is in a folder of its own.
     fn agent(name: &str, system: System) -> (Arc<Agent>, Events, PathBuf) {
-        let folder = std::env::temp_dir().join(format!("sai-test-{}-{name}", std::process::id()));
-        let shared = Shared::in_memory();
-        let events = shared.events.clone();
-        // The session of a subagent, because it can be in any folder.
-        let session = Session::child(&std::env::temp_dir(), &folder, "Test");
-        (Agent::new(shared, session, system, None, Role::Main), events, folder)
+        let (agent, folder) = Agent::in_folder(name, system);
+        let events = agent.shared.events.clone();
+        (agent, events, folder)
     }
 
     #[tokio::test]

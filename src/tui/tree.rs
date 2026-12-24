@@ -64,7 +64,8 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// The last entry that belongs to a row: the results of its calls and what they loaded, its timing, recaps and the mark of an interruption.
+    /// The last entry that belongs to a row: the results of its calls and what they loaded,
+    /// its timing, recaps and the mark of an interruption.
     fn end_of(&self, row: usize) -> usize {
         let entries = self.session.entries();
         let belongs = |entry: &Entry| match entry {

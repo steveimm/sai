@@ -22,10 +22,10 @@ use tokio_util::sync::CancellationToken;
 
 use self::search::Limit;
 use crate::agent::{Agent, Event, Role};
-use crate::config::create_private_dir;
 use crate::diff::DiffLine;
+use crate::files::{self, create_private_dir, follow_links};
 use crate::llm::message::{Part, ToolStatus};
-use crate::text::{self, clip, follow_links, middle_cut, new_id, plural, resolve, tokens};
+use crate::text::{clip, middle_cut, new_id, plural, resolve, tokens};
 
 pub const INTERRUPTED: &str = "The user interrupted this call.";
 pub const MAX_LINES: usize = 2000;
@@ -363,7 +363,7 @@ pub fn time_limit(seconds: Option<u64>) -> Option<Duration> {
 
 /// Refuses what is not a regular file, with the name that the model gave.
 pub fn regular_file(path: &Path, name: &str) -> Result<Metadata> {
-    text::regular_file(path).with_context(|| format!("Cannot read {name}"))
+    files::regular_file(path).with_context(|| format!("Cannot read {name}"))
 }
 
 /// How many lines from the end fit both limits. At least one.

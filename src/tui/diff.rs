@@ -9,7 +9,7 @@ use crate::text::plain;
 
 const MIN_CODE_WIDTH: usize = 8;
 
-/// The tint is the style of the whole line, so drawing the row as a widget fills it up to the full width.
+/// The tint is the style of the whole line, so that the caller can fill the row with it up to the edge.
 pub fn render(lines: &[DiffLine], path: &str, max_width: usize) -> Vec<Row> {
     let digits = lines.iter().map(|line| line.number).max().unwrap_or(0).to_string().len();
     let numbered = max_width >= digits + 3 + MIN_CODE_WIDTH;

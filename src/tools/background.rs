@@ -153,5 +153,5 @@ fn create(args: &Args, context: &Context) -> Result<Value> {
     } else {
         (args.spec(context)?, given(args.interval_seconds).unwrap_or(CHECK_INTERVAL))
     };
-    Ok(context.agent.background.watch(mode, Duration::from_secs(interval.max(1)), spec))
+    Ok(context.agent.background.watch(mode, Duration::from_secs(interval), spec))
 }

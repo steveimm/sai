@@ -36,6 +36,7 @@ src/config.rs          config.toml (written by the user and /provider) and state
 src/setup.rs           what /provider does: finds the server and adds the model to config.toml
 src/session.rs         session files
 src/docs.rs            puts the guides of docs/ into ~/.sai/docs and the skills of skills/ into ~/.sai/skills
+src/files.rs           private folders and files, and safe ways to read and replace a file
 src/http.rs            HTTP client and event streams, for models, MCP servers and web pages
 src/diff.rs            compares two texts by line
 src/text.rs            small text helpers, always look here first
@@ -47,7 +48,7 @@ src/agent/recap.rs     the summary of /recap
 src/agent/permissions.rs  permission modes and the classifier
 src/agent/subagent.rs  runs subagents and delivers their answers
 src/agent/side.rs      answers the side questions of /btw
-src/agent/events.rs    the queue of events from the agents to the interface
+src/agent/events.rs    the events from the agents to the interface, and their queue
 src/agent/prompt.rs    system prompt, AGENTS.md files, skills
 src/agent/prompts/*.md texts for the model
 

@@ -107,8 +107,13 @@ impl Sandbox {
 
     /// Writes the entry that /tree writes, to continue after an entry.
     pub fn go_to(&self, after: usize) {
+        self.append(&json!({ "type": "branch", "after": after }));
+    }
+
+    /// Adds an entry to the only session.
+    pub fn append(&self, entry: &Value) {
         let mut file = std::fs::File::options().append(true).open(self.session_file()).unwrap();
-        writeln!(file, "{}", json!({ "type": "branch", "after": after })).unwrap();
+        writeln!(file, "{entry}").unwrap();
     }
 
     /// Input and output tokens of each request, as the session and its subagents have stored them.

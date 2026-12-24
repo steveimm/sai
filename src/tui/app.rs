@@ -24,7 +24,7 @@ use crate::agent::subagent::{Status, Subagent};
 use crate::agent::{Agent, Choice, Delivery, Event, Outcome, Shared};
 use crate::config::Config;
 use crate::llm::claude::{self, Limit};
-use crate::llm::message::{Part, text_of};
+use crate::llm::message::Part;
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, format_tokens, new_id, plural, single_line};
 use crate::tui::cell::{Cell, Icon};
@@ -32,7 +32,7 @@ use crate::tui::clipboard::{self, Copied, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Answer, Item, LEAST_ROWS, Pager, Question, Reply, item_line};
-use crate::tui::draft::{Image, Prompt, paste_line};
+use crate::tui::draft::{Prompt, paste_line};
 use crate::tui::editor;
 use crate::tui::highlight;
 use crate::tui::history;
@@ -306,7 +306,8 @@ struct Started {
     warning: Option<String>,
 }
 
-/// Starts the agent of a session. It has no model and waits while a server that is still to answer may have the wanted one or the classifier.
+/// Starts the agent of a session.
+/// It has no model and waits while a server that is still to answer may have the wanted one or the classifier.
 fn start_agent(shared: &Arc<Shared>, session: Session, is_listed: bool) -> Started {
     let settled = CancellationToken::new();
     let mut found = None;
@@ -464,7 +465,7 @@ impl App {
         tokio::spawn(async move {
             // Without an answer, only the numbers are missing.
             if let Ok(limits) = claude::limits().await {
-                shared.set_limits(limits);
+                shared.limits.update(limits);
                 let _ = done.send(Done::Limits);
             }
         });
@@ -1209,7 +1210,7 @@ impl App {
             return self.give_back(&error);
         }
         self.view(&self.agent.id.clone());
-        self.agent.submit(to_content(prompt));
+        self.agent.submit(prompt.into_content());
     }
 
     fn run_shell(&mut self, command: String) {
@@ -1256,8 +1257,8 @@ impl App {
         }
     }
 
-    /// Whether the pointer moves the scroll bar of a dialog.
-    fn is_on_pager(&mut self, mouse: MouseEvent) -> bool {
+    /// Moves the scroll bar of a dialog or a question. Returns whether the pointer holds it.
+    fn move_pager_bar(&mut self, mouse: MouseEvent) -> bool {
         self.pager().is_some_and(|pager| match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => pager.press(mouse.column, mouse.row),
             MouseEventKind::Drag(MouseButton::Left) => pager.drag(mouse.row),
@@ -1287,7 +1288,7 @@ impl App {
         let at = (mouse.column, mouse.row);
         self.panel.point(at);
         match mouse.kind {
-            _ if self.is_on_pager(mouse) => {}
+            _ if self.move_pager_bar(mouse) => {}
             MouseEventKind::ScrollUp => self.wheel(at, -1),
             MouseEventKind::ScrollDown => self.wheel(at, 1),
             // The list above an input covers what is behind it.
@@ -1584,7 +1585,7 @@ impl App {
         if cost > 0.0 {
             parts.push(vec![Span::styled(format_cost(cost), dim())]);
         }
-        let limits = if self.agent.uses_claude_code() { self.shared.limits() } else { Vec::new() };
+        let limits = if self.agent.uses_claude_code() { self.shared.limits.current() } else { Vec::new() };
         if !limits.is_empty() {
             let limit = |limit: &Limit| vec![Span::styled(format!("{} ", limit.short), dim()), usage::percent(limit)];
             parts.push(limits.iter().map(limit).collect::<Vec<_>>().join(&Span::raw(" ")));
@@ -1658,30 +1659,14 @@ pub fn waiting_lines(name: &str, messages: &VecDeque<Vec<Part>>) -> Vec<Line<'st
     lines
 }
 
-pub fn to_content(prompt: Prompt) -> Vec<Part> {
-    let images = prompt.images.into_iter().map(|Image { mime, data }| Part::Image { mime, data });
-    std::iter::once(Part::text(prompt.text.trim())).chain(images).collect()
-}
-
 /// Moves the messages that an agent has not received yet to an input box. Returns whether there were any.
 pub fn take_back(agent: &Agent, composer: &mut Composer) -> bool {
     let messages = agent.take_queue();
     let had_messages = !messages.is_empty();
     for content in messages.into_iter().rev() {
-        composer.prepend(to_prompt(content));
+        composer.prepend(Prompt::from_content(content));
     }
     had_messages
-}
-
-/// Puts a message back into the form that the input box edits.
-pub fn to_prompt(content: Vec<Part>) -> Prompt {
-    let mut prompt = Prompt { text: prompt::as_typed(&text_of(&content)), images: Vec::new() };
-    for part in content {
-        if let Part::Image { mime, data } = part {
-            prompt.images.push(Image { mime, data });
-        }
-    }
-    prompt
 }
 
 #[cfg(test)]

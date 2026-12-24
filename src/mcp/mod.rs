@@ -24,7 +24,8 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{create_private_dir, sai_dir};
+use crate::config::sai_dir;
+use crate::files::create_private_dir;
 use crate::http::{EventLines, client, describe, error_text, event_bytes, has_scheme, header, moved};
 use crate::llm::message::{MAX_IMAGE_BYTES, Part, ToolStatus, image_mime, text_of};
 use crate::mcp::files::{Definition, Settings};
