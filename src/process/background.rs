@@ -108,10 +108,8 @@ pub struct Update {
 }
 
 impl Update {
-    /// Whether this is a later update of the same task. A failed check does not replace a change.
-    pub fn replaces(&self, old: &Self) -> bool {
-        let is_failed_check = |update: &Self| update.event == "check_failed";
-        self.id == old.id && is_failed_check(self) == is_failed_check(old)
+    fn is_failed_check(&self) -> bool {
+        self.event == "check_failed"
     }
 }
 
@@ -710,10 +708,10 @@ impl Background {
         Ok(())
     }
 
-    /// Keeps the latest update of each task.
+    /// Keeps the latest update of each task. A failed check does not replace a change that was not delivered yet.
     fn queue(&self, update: Update) {
         let mut tasks = self.tasks();
-        tasks.pending.retain(|old| !update.replaces(old));
+        tasks.pending.retain(|other| other.id != update.id || other.is_failed_check() != update.is_failed_check());
         tasks.pending.push(update);
         drop(tasks);
         self.changed.send_replace(());
@@ -731,16 +729,12 @@ impl Background {
 
     /// The oldest updates that the agent should react to.
     pub fn take_updates(&self) -> Vec<Update> {
-        let mut updates: Vec<Update> = self.tasks().pending.extract_if(.., |update| !update.by_user).take(MAX_NOTICES).collect();
-        self.set_active(&mut updates);
-        updates
-    }
-
-    /// Sets for the updates of watchers whether these still run.
-    pub fn set_active(&self, updates: &mut [Update]) {
+        let mut tasks = self.tasks();
+        let mut updates: Vec<Update> = tasks.pending.extract_if(.., |update| !update.by_user).take(MAX_NOTICES).collect();
         for update in updates.iter_mut().filter(|update| update.active.is_some()) {
-            update.active = Some(self.watcher(&update.id).is_some());
+            update.active = Some(tasks.watchers.values().any(|watcher| watcher.id == update.id));
         }
+        updates
     }
 
     /// Stops everything and waits until the processes are gone. Updates that were not delivered yet stay.

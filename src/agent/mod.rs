@@ -37,12 +37,8 @@ use crate::text::{first_names, format_duration, millis, new_id, tokens};
 use crate::tools;
 use crate::tools::web::Web;
 
-/// The start of the note that the user has stopped a background task.
-pub const STOPPED: &str = "The user stopped the background task";
-/// In front of the list of background tasks that a branch hears about.
-pub const STILL_RUN: &str = "These background tasks still run:";
-/// What a branch hears about its background tasks when none runs. After a crash, sai does not know about older ones.
-const ALL_ENDED: &str = "All background tasks that were started since the session was last opened have ended.";
+/// What a branch hears about its background tasks when none runs. A crash leaves processes that sai does not know.
+const NONE_RUNS: &str = "No background task runs any longer. If sai has crashed, processes of earlier ones may still run.";
 
 /// What all agents of a running sai share.
 pub struct Shared {
@@ -411,32 +407,18 @@ impl Agent {
 
     /// What is no longer as it was at the point from which the user continued. Empty once something was said there.
     fn changes(&self) -> Vec<Message> {
-        let (folder, has_work, may_have_ended, was_closed, mut results) = {
+        let (folder, has_work, may_have_ended, results) = {
             let session = self.session();
-            let Some((after, moved)) = session.moved() else { return Vec::new() };
+            let Some(after) = session.moved() else { return Vec::new() };
             let folder = session.entries()[..=after].iter().rev().find_map(|entry| match entry {
                 Entry::Session { cwd, .. } | Entry::Cwd { cwd } => Some(cwd.clone()),
                 _ => None,
             });
-            let later = &session.entries()[after + 1..moved];
+            let later = &session.entries()[after + 1..];
             let has_work = later.iter().any(Entry::is_work);
-            let is_closed = |entry: &Entry| matches!(entry, Entry::Closed);
-            let has_note =
-                |entry: &Entry, part: &str| matches!(entry, Entry::Message { message: Message::Note { text } } if text.contains(part));
-            let starts_task = |entry: &Entry| matches!(entry, Entry::Message { message } if tools::starts_task(message));
-            // This branch knows what became of the tasks from before `Closed` or this note. `Closed` comes right after the note about it,
-            // so it can be the next entry.
-            let visible = session.visible().into_iter().rev().skip_while(|(index, _)| *index > after + 1).map(|(_, entry)| entry);
-            let mut current = visible.take_while(|entry| !is_closed(entry) && !has_note(entry, ALL_ENDED));
-            let has_tasks = current.any(|entry| starts_task(entry) || has_note(entry, STILL_RUN));
-            // The session can also have been closed after going back.
-            let was_closed = has_tasks && session.entries()[after + 1..].iter().any(is_closed);
-            // A task that ends in any other way has a result, which is repeated.
-            let may_stop_task = |entry: &Entry| matches!(entry, Entry::Message { message } if tools::may_stop_task(message));
-            let may_have_ended = has_tasks && later.iter().any(|entry| may_stop_task(entry) || has_note(entry, STOPPED));
-
-            let folder = folder.filter(|folder| *folder != session.cwd);
-            (folder, has_work, may_have_ended, was_closed, session.missed_results(later))
+            let may_have_ended = later.iter().any(|entry| entry.is_said() || matches!(entry, Entry::Closed))
+                && session.visible().iter().any(|(_, entry)| entry.is_work());
+            (folder.filter(|folder| *folder != session.cwd), has_work, may_have_ended, session.missed_results(later))
         };
 
         let mut notes = Vec::new();
@@ -444,19 +426,11 @@ impl Agent {
             let text = "The user continued from an earlier point. Files that were changed after it stay as they are, so read them again.";
             notes.push(text.to_string());
         }
-        if was_closed {
-            notes.push(start::REOPENED.into());
-        }
         let tasks = self.task_labels();
         if !tasks.is_empty() && (has_work || may_have_ended) {
-            notes.push(format!("{STILL_RUN}\n- {}", tasks.join("\n- ")));
-        } else if may_have_ended && !was_closed {
-            notes.push(ALL_ENDED.into());
-        }
-        for message in &mut results {
-            if let Message::Updates { updates } = message {
-                self.background.set_active(updates);
-            }
+            notes.push(format!("These background tasks still run:\n- {}", tasks.join("\n- ")));
+        } else if may_have_ended {
+            notes.push(NONE_RUNS.into());
         }
         let folder = folder.map(|folder| Message::folder_changed(&folder, &self.cwd()));
         let note = (!notes.is_empty()).then(|| Message::Note { text: notes.join("\n") });
@@ -1169,8 +1143,6 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::process::background::{CommandSpec, WatchMode};
 
@@ -1239,85 +1211,30 @@ mod tests {
         Message::Shell { id, command, cwd: "/".into(), output: output.into(), exit_code: Some(0), duration_ms: 1 }
     }
 
-    #[test]
-    fn a_branch_with_background_tasks_hears_what_became_of_them() {
-        let said = |message| Entry::Message { message };
-        let told = |entries: &[Entry]| {
-            let session = Session::of(entries.iter().cloned());
-            let agent = Agent::new(Shared::in_memory(), session, System::default(), None, Role::Main);
-            agent.changes().iter().filter_map(Message::user_text).collect::<String>()
-        };
-        let moved = said(shell("Moved to the background as process-1."));
-        let stopped = said(Message::Note { text: format!("{STOPPED} process-1: b") });
-        let back = Entry::Branch { after: 1 };
-
-        assert_eq!(told(&[moved.clone(), stopped.clone(), back.clone()]), ALL_ENDED);
-        assert_eq!(told(&[moved.clone(), stopped.clone(), Entry::Closed, back.clone()]), start::REOPENED);
-        assert_eq!(told(&[moved.clone(), stopped.clone(), back.clone(), Entry::Closed]), start::REOPENED);
-        // The branch can know the task only from what it was told.
-        let running = said(Message::Note { text: format!("{STILL_RUN}\n- process-1 (4s): b") });
-        assert_eq!(told(&[running.clone(), stopped.clone(), back.clone()]), ALL_ENDED);
-        assert_eq!(told(&[running, stopped.clone(), Entry::Closed, back.clone()]), start::REOPENED);
-        // The model can stop a task too. Other calls say nothing about it.
-        let call = |name: &str| said(Message::Tool(ToolResult { name: name.into(), ..shell_result("a", "Done.", Some(0), 1) }));
-        assert!(told(&[moved.clone(), call("bg_process"), back.clone()]).ends_with(ALL_ENDED));
-        assert!(told(&[moved.clone(), call("read"), back.clone()]).ends_with("so read them again."));
-        // Nothing has changed, this branch has no tasks, or it knows that they have ended.
-        let answer = said(Message::Assistant(Assistant::default()));
-        assert_eq!(told(&[moved.clone(), answer.clone(), back.clone()]), "");
-        assert_eq!(told(&[said(shell("Hello.")), stopped.clone(), Entry::Closed, back]), "");
-        assert_eq!(told(&[moved.clone(), Entry::Closed, answer.clone(), stopped, Entry::Closed, Entry::Branch { after: 3 }]), "");
-        // The note about the end of the session comes right before `Closed`.
-        let lost = said(Message::Note { text: start::REOPENED.into() });
-        let later = [Entry::Closed, answer.clone(), Entry::Branch { after: 1 }, answer, Entry::Closed, Entry::Branch { after: 2 }];
-        assert_eq!(told(&[vec![moved, lost], later.to_vec()].concat()), "");
-    }
-
     #[tokio::test]
-    async fn going_back_and_forth_repeats_nothing_about_a_background_task() {
-        let (agent, _, folder) = agent("forth", System::default());
+    async fn a_branch_with_background_work_hears_whether_its_tasks_still_run() {
+        let said = |message| Entry::Message { message };
+        let moved = said(shell("Moved to the background as process-1."));
+        let stopped = said(Message::Note { text: "The user stopped the background task process-1: b".into() });
+        let back = Entry::Branch { after: 1 };
+        let agent = |entries: &[&Entry]| {
+            let session = Session::of(entries.iter().map(|entry| (*entry).clone()));
+            Agent::new(Shared::in_memory(), session, System::default(), None, Role::Main)
+        };
+        let told = |entries: &[&Entry]| agent(entries).changes().iter().filter_map(Message::user_text).collect::<String>();
+
+        assert_eq!(told(&[&moved, &stopped, &back]), NONE_RUNS);
+        // The session was left before or after going back.
+        assert_eq!(told(&[&moved, &Entry::Closed, &back]), NONE_RUNS);
+        assert_eq!(told(&[&moved, &back, &Entry::Closed]), NONE_RUNS);
+        // This branch has done no work.
+        assert_eq!(told(&[&stopped, &stopped, &Entry::Closed, &back]), "");
+
+        let agent = agent(&[&moved, &stopped, &back]);
         let spec = CommandSpec { command: "true".into(), cwd: "/".into(), label: None, instruction: None, timeout: None, by_user: true };
         agent.background.watch(WatchMode::Interval, Duration::from_secs(600), spec);
-        agent.push_all([shell("Moved to the background as process-1.")]);
-
-        // Says something after an entry. Returns what the model gets in front of it, and the entry.
-        let say = |after| {
-            agent.go_to(after);
-            let start = agent.session().entries().len();
-            let end = agent.push(Entry::Message { message: Message::User { content: vec![Part::text("Hello.")] } });
-            let session = agent.session();
-            let notes = session.entries()[start..end].iter().filter_map(|entry| match entry {
-                Entry::Message { message } => message.user_text(),
-                _ => None,
-            });
-            (notes.collect::<String>(), end)
-        };
-        let (_, first) = say(1);
-        agent.push_all([shell("Ran.")]);
-        let (told, second) = say(1);
-        assert!(told.contains("These background tasks still run:\n- watch-1"), "{told}");
-        let (told, first) = say(first + 1);
-        assert_eq!(told, "");
-        let (told, second) = say(second);
-        assert_eq!(told, "");
-
-        // The second branch knows the watcher only from the note.
-        let (told, first) = say(first);
-        assert_eq!(told, "");
-        let update = json!({
-            "id": "watch-1", "kind": "watcher", "event": "changed", "active": true,
-            "cwd": "/", "output": "up", "output_truncated": false, "log_path": "/log",
-        });
-        agent.push_all([Message::Updates { updates: vec![serde_json::from_value(update).unwrap()] }]);
-        agent.background.delete_watcher("watch-1").unwrap();
-        agent.push_all([Message::Note { text: format!("{STOPPED} watch-1: true") }]);
-        let (told, second) = say(second);
-        assert!(told.starts_with(ALL_ENDED) && told.contains("\"active\":false"), "{told}");
-        let (told, first) = say(first + 2);
-        assert_eq!(told, "");
-        assert_eq!(say(second).0, "");
-        assert_eq!(say(first).0, "");
-        std::fs::remove_dir_all(folder).unwrap();
+        let told = agent.changes().iter().filter_map(Message::user_text).collect::<String>();
+        assert!(told.starts_with("These background tasks still run:\n- watch-1"), "{told}");
     }
 
     #[test]

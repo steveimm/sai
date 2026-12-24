@@ -22,7 +22,7 @@ use self::search::Limit;
 use crate::agent::{Agent, Event, Role};
 use crate::config::create_private_dir;
 use crate::diff::DiffLine;
-use crate::llm::message::{Message, Part, text_of};
+use crate::llm::message::Part;
 use crate::text::{head_str, middle_cut, new_id, plural, tokens};
 
 pub const INTERRUPTED: &str = "The user interrupted this call.";
@@ -119,24 +119,6 @@ pub fn exists(agent: &Agent, name: &str) -> bool {
 /// Whether a call can run at the same time as its neighbours. All others run alone and in order.
 pub fn can_overlap(agent: &Agent, name: &str) -> bool {
     matches!(name, "read" | "grep" | "find" | "bash" | "web_search" | "web_fetch") || agent.shared.mcp.is_read_only(name)
-}
-
-/// Whether a call or a command of the user may have left something that runs in the background.
-pub fn starts_task(message: &Message) -> bool {
-    match message {
-        Message::Tool(result) => match result.name.as_str() {
-            "subagent" | "bg_process" | "bg_watch" => true,
-            "bash" => text_of(&result.content).contains(bash::MOVED),
-            _ => false,
-        },
-        Message::Shell { output, .. } => output.contains(bash::MOVED),
-        _ => false,
-    }
-}
-
-/// Whether a call may have stopped a background process or a watcher, which then has no result. A stopped subagent has one.
-pub fn may_stop_task(message: &Message) -> bool {
-    matches!(message, Message::Tool(result) if matches!(result.name.as_str(), "bg_process" | "bg_watch"))
 }
 
 /// Whether manual and auto mode check a call. Each call of a subagent is checked on its own.

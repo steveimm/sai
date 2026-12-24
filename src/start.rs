@@ -72,8 +72,8 @@ pub fn open_session(open: &Open, cwd: &Path) -> Result<Session> {
 }
 
 /// What the model hears when nothing recorded which tasks were lost. A crash leaves their processes running.
-pub const REOPENED: &str = "The session was opened again. Background tasks and subagents that had no result by then will not report one, \
-                            but their processes may still run.";
+const REOPENED: &str = "The session was opened again. Background tasks and subagents without a result until here will not report one, \
+                        but their processes may still run.";
 
 /// Opens a saved session. It continues in `cwd` when its own folder no longer exists.
 pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {

@@ -9,7 +9,6 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
-use crate::agent::STILL_RUN;
 use crate::agent::prompt::as_typed;
 use crate::config::{create_private_dir, sai_dir};
 use crate::llm::message::{Message, SubagentResult, Usage, text_of};
@@ -55,12 +54,8 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         interrupted: bool,
     },
-    /// The message of this entry stays in view.
     Pin {
-        entry: usize,
-    },
-    Unpin {
-        entry: usize,
+        entry: Option<usize>,
     },
     Model {
         model: String,
@@ -92,8 +87,7 @@ pub enum Entry {
     Name {
         name: String,
     },
-    /// No background work from before this can still report. Added when the session is left, or opened again after a crash,
-    /// right after the note that tells the model.
+    /// No background work from before this can still report. Added when the session is left, or opened again after a crash.
     Closed,
     /// Keeps the position of a line that could not be read.
     #[serde(other)]
@@ -106,16 +100,22 @@ impl Entry {
         matches!(self, Self::Message { message: Message::Tool(_) | Message::Shell { .. } })
     }
 
-    /// Whether the model knows this background task from here. The output of a call or a command that has started or used it has the ID,
-    /// and so does the list of those that still run.
+    /// Whether a call or a command of the user has started this background task or used it, because then its output has the ID.
     fn names_task(&self, id: &str) -> bool {
         let names = |output: &str| output.split(|c: char| !c.is_alphanumeric() && c != '-').any(|word| word == id);
         match self {
             Self::Message { message: Message::Tool(result) } => names(&text_of(&result.content)),
             Self::Message { message: Message::Shell { output, .. } } => names(output),
-            Self::Message { message: Message::Note { text } } => text.contains(STILL_RUN) && names(text),
             _ => false,
         }
+    }
+
+    fn updates(&self) -> &[Update] {
+        if let Self::Message { message: Message::Updates { updates } } = self { updates } else { &[] }
+    }
+
+    fn results(&self) -> &[SubagentResult] {
+        if let Self::Message { message: Message::Subagents { results } } = self { results } else { &[] }
     }
 
     /// Part of the conversation, and so of one branch. All other entries are facts that count on every branch.
@@ -376,11 +376,11 @@ impl Session {
         self.entries.iter().enumerate().filter(is_visible).collect()
     }
 
-    /// The entry after which the user continued and that of the change, until something is said there.
-    pub fn moved(&self) -> Option<(usize, usize)> {
+    /// The entry after which the user continued, until something is said there.
+    pub fn moved(&self) -> Option<usize> {
         let latest = self.entries.iter().enumerate().rfind(|(_, entry)| matches!(entry, Entry::Branch { .. }) || entry.is_said());
         match latest? {
-            (index, Entry::Branch { after }) if *after < index => Some((*after, index)),
+            (index, Entry::Branch { after }) if after < &index => Some(*after),
             _ => None,
         }
     }
@@ -389,23 +389,15 @@ impl Session {
     pub fn missed_results(&self, others: &[Entry]) -> Vec<Message> {
         let visible = self.visible();
         let is_known = |id: &str| visible.iter().any(|(_, entry)| entry.names_task(id));
-        let current = visible.iter().map(|(_, entry)| *entry);
-        let (known_updates, known_results) = task_results(current.clone());
-        let (all_updates, _) = task_results(current.chain(others));
-        let (mut updates, mut results) = task_results(others);
+        let current = || visible.iter().map(|(_, entry)| *entry);
 
-        // A change and a failed check say only together, and in their order, how a watcher is.
-        let is_new = |id: &str| {
-            // Whether the watcher was active only says when the update was delivered.
-            let of_task = |updates: &[&Update]| -> Vec<Update> {
-                updates.iter().filter(|update| update.id == id).map(|update| Update { active: None, ..(*update).clone() }).collect()
-            };
-            of_task(&known_updates) != of_task(&all_updates)
-        };
-        updates.retain(|update| is_known(&update.id) && is_new(&update.id));
-        results.retain(|result| is_known(&result.id) && !known_results.contains(result));
-        let updates = (!updates.is_empty()).then(|| Message::Updates { updates: updates.into_iter().cloned().collect() });
-        let results = (!results.is_empty()).then(|| Message::Subagents { results: results.into_iter().cloned().collect() });
+        let mut updates = missing(current().flat_map(Entry::updates), others.iter().flat_map(Entry::updates));
+        updates.retain(|update| is_known(&update.id));
+        let mut results = missing(current().flat_map(Entry::results), others.iter().flat_map(Entry::results));
+        results.retain(|result| is_known(&result.id));
+
+        let updates = (!updates.is_empty()).then_some(Message::Updates { updates });
+        let results = (!results.is_empty()).then_some(Message::Subagents { results });
         updates.into_iter().chain(results).collect()
     }
 
@@ -454,30 +446,15 @@ impl Session {
         })
     }
 
-    /// The entry of the pinned message. A pin that was made on this branch goes before one from another branch.
+    /// The entry of the message that was last pinned on this branch, if it still is.
     pub fn pinned(&self) -> Option<usize> {
-        let (parents, end) = self.tree();
-        // Whether a pin was made on the branch that ends with an entry: it follows what was the last entry of this branch then.
-        let is_on = |pin: usize, mut end: usize| {
-            while end > pin {
-                end = parents[end];
-            }
-            end == parents[pin]
-        };
         let visible = self.visible();
-        let is_visible = |index: &usize| visible.binary_search_by_key(index, |(index, _)| *index).is_ok();
-        let pins = visible.iter().filter_map(|(index, entry)| match entry {
-            Entry::Pin { entry } if is_visible(entry) => Some((is_on(*index, end), *index, *entry)),
+        let is_visible = |pinned: &usize| visible.binary_search_by_key(pinned, |(index, _)| *index).is_ok();
+        let pins = visible.iter().rev().filter_map(|(_, entry)| match entry {
+            Entry::Pin { entry } => Some(*entry),
             _ => None,
         });
-
-        let (is_own, pin, pinned) = pins.max()?;
-
-        // Another branch only removes what it shows, and not the pin of this one.
-        let removes =
-            |(index, entry): (usize, &Entry)| matches!(entry, Entry::Unpin { entry } if *entry == pinned) && (!is_own || is_on(pin, index));
-        let is_removed = self.entries.iter().enumerate().skip(pin).any(removes);
-        (!is_removed).then_some(pinned)
+        pins.into_iter().find(|pin| pin.as_ref().is_none_or(is_visible)).flatten()
     }
 
     /// Everything the user typed, oldest first.
@@ -490,29 +467,11 @@ impl Session {
     }
 }
 
-/// The latest updates of background tasks and the results of subagents in these entries. Several branches can have the same one.
-fn task_results<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> (Vec<&'a Update>, Vec<&'a SubagentResult>) {
-    let mut updates: Vec<&Update> = Vec::new();
-    let mut results: Vec<&SubagentResult> = Vec::new();
-    for entry in entries {
-        match entry {
-            Entry::Message { message: Message::Updates { updates: new } } => {
-                for update in new {
-                    updates.retain(|old| !update.replaces(old));
-                    updates.push(update);
-                }
-            }
-            Entry::Message { message: Message::Subagents { results: new } } => {
-                for result in new {
-                    if !results.contains(&result) {
-                        results.push(result);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    (updates, results)
+/// The items that are not among the known ones. Several branches can have the same one, and only the last is taken.
+fn missing<'a, T: PartialEq + Clone + 'a>(known: impl Iterator<Item = &'a T>, items: impl Iterator<Item = &'a T>) -> Vec<T> {
+    let (known, items): (Vec<_>, Vec<_>) = (known.collect(), items.collect());
+    let is_missing = |(index, item): &(usize, &&T)| !known.contains(item) && !items[index + 1..].contains(item);
+    items.iter().enumerate().filter(is_missing).map(|(_, item)| (*item).clone()).collect()
 }
 
 fn info(folder: &Path) -> Option<Info> {
@@ -651,63 +610,18 @@ mod tests {
     #[test]
     fn a_summary_and_a_pin_count_on_their_branch_and_facts_on_all() {
         let mut session = Session::of([prompt("a"), answer("b"), prompt("c"), compaction("[ab]", 3), answer("d")]);
-        session.entries.push(Entry::Pin { entry: 3 });
+        session.entries.push(Entry::Pin { entry: Some(3) });
         assert_eq!((texts(&session).concat().as_str(), session.pinned()), ("[ab]cd", Some(3)));
 
         session.entries.extend([Entry::Branch { after: 2 }, Entry::Model { model: "p/m".into(), level: "low".into() }, prompt("e")]);
         assert_eq!((texts(&session).concat().as_str(), session.pinned()), ("abe", None));
 
-        // A pin on one branch leaves that of the other alone, also when it is removed.
-        session.entries.push(Entry::Pin { entry: 9 });
+        // A pin on one branch leaves that of the other alone.
+        session.entries.extend([Entry::Pin { entry: Some(9) }]);
         assert_eq!(session.pinned(), Some(9));
-        session.entries.push(Entry::Unpin { entry: 9 });
-        assert_eq!(session.pinned(), None);
         session.entries.push(Entry::Branch { after: 5 });
         assert_eq!((texts(&session).concat().as_str(), session.pinned()), ("[ab]cd", Some(3)));
         assert_eq!(session.last_model(), Some(("p/m", "low")));
-
-        // An older pin does not come back.
-        session.entries.extend([Entry::Pin { entry: 5 }, Entry::Unpin { entry: 5 }]);
-        assert_eq!(session.pinned(), None);
-    }
-
-    #[test]
-    fn a_pin_of_a_message_that_several_branches_have_leaves_those_of_other_branches_alone() {
-        let mut session = Session::of([prompt("a"), answer("b"), prompt("c"), answer("d")]);
-        let mut then = |entries: &[Entry]| {
-            session.entries.extend_from_slice(entries);
-            session.pinned()
-        };
-        assert_eq!(then(&[Entry::Pin { entry: 4 }, Entry::Branch { after: 2 }, prompt("e")]), None);
-        assert_eq!(then(&[Entry::Pin { entry: 2 }]), Some(2));
-        assert_eq!(then(&[Entry::Unpin { entry: 2 }]), None);
-        assert_eq!(then(&[Entry::Branch { after: 4 }]), Some(4));
-
-        // One that was pinned elsewhere shows where nothing else was pinned.
-        assert_eq!(then(&[Entry::Pin { entry: 1 }, Entry::Pin { entry: 4 }, Entry::Branch { after: 2 }]), Some(1));
-        assert_eq!(then(&[Entry::Unpin { entry: 1 }]), None);
-        assert_eq!(then(&[Entry::Branch { after: 4 }]), Some(4));
-        // A removed one does not come back at an earlier point.
-        assert_eq!(then(&[Entry::Unpin { entry: 4 }, Entry::Branch { after: 1 }, Entry::Pin { entry: 1 }, prompt("f")]), Some(1));
-        assert_eq!(then(&[Entry::Unpin { entry: 1 }, Entry::Branch { after: 1 }]), None);
-    }
-
-    #[test]
-    fn a_branch_keeps_its_pin_whatever_another_one_removes() {
-        let pinned = |entries: &[Entry]| {
-            let start = [prompt("a"), answer("b"), prompt("c"), answer("d")];
-            Session::of(start.into_iter().chain(entries.iter().cloned())).pinned()
-        };
-        let (pin, unpin) = (|entry| Entry::Pin { entry }, |entry| Entry::Unpin { entry });
-        let (leave, back) = (Entry::Branch { after: 2 }, Entry::Branch { after: 4 });
-
-        // The other branch shows the pin of this one, or has pinned the same message.
-        assert_eq!(pinned(&[pin(2), leave.clone(), prompt("e"), unpin(2)]), None);
-        assert_eq!(pinned(&[pin(2), leave.clone(), prompt("e"), unpin(2), back.clone()]), Some(2));
-        assert_eq!(pinned(&[pin(2), leave.clone(), prompt("e"), pin(2), unpin(2), back.clone()]), Some(2));
-        // Nothing was said yet on the other branch, so its pin follows an entry that this one has too.
-        assert_eq!(pinned(&[pin(4), leave.clone(), pin(1), unpin(1), prompt("e"), back.clone()]), Some(4));
-        assert_eq!(pinned(&[leave, pin(1), prompt("e"), back, unpin(1), Entry::Branch { after: 7 }]), Some(1));
     }
 
     #[test]
@@ -749,7 +663,7 @@ mod tests {
         let mut session = Session::of([prompt("a"), answer("b")]);
         assert_eq!(session.moved(), None);
         session.entries.extend([Entry::Branch { after: 0 }, Entry::Closed]);
-        assert_eq!(session.moved(), Some((0, 3)));
+        assert_eq!(session.moved(), Some(0));
         session.entries.push(Entry::Message { message: Message::Note { text: "n".into() } });
         assert_eq!(session.moved(), None);
     }
@@ -767,53 +681,16 @@ mod tests {
         let mut session = Session::of([prompt("a"), started("Started subagent \"Look\" with ID ab-1. Its answer will arrive.")]);
         let results = vec![result("ab-1"), result("ab-12")];
         let later = [started("Started ab-12."), Entry::Message { message: Message::Subagents { results } }];
-        let missed = session.missed_results(&later);
-        assert!(matches!(&missed[..], [Message::Subagents { results }] if results[..] == [result("ab-1")]), "{missed:?}");
+        // Another branch got them too.
+        let twice = [later.clone(), later.clone()].concat();
+        for others in [&later[..], &twice] {
+            let missed = session.missed_results(others);
+            assert!(matches!(&missed[..], [Message::Subagents { results }] if results[..] == [result("ab-1")]), "{missed:?}");
+        }
         session.entries.push(Entry::Branch { after: 1 });
         assert!(session.missed_results(&later).is_empty());
-    }
-
-    #[test]
-    fn a_branch_gets_each_result_once_and_of_a_watcher_the_last_state() {
-        let update = |event: &str, output: &str| Update {
-            id: "watch-1".into(),
-            kind: "watcher".into(),
-            event: event.into(),
-            mode: None,
-            active: Some(true),
-            command: None,
-            cwd: "/".into(),
-            label: None,
-            instruction: None,
-            exit_code: None,
-            error: None,
-            output: output.into(),
-            output_truncated: false,
-            log_path: "/log".into(),
-            by_user: false,
-        };
-        let said = |update: &Update| Entry::Message { message: Message::Updates { updates: vec![update.clone()] } };
-        let (up, down, broken) = (update("changed", "up"), update("changed", "down"), update("check_failed", "broken"));
-        let started = Entry::Message { message: Message::Tool(shell_result("a", "Created watch-1.", Some(0), 1)) };
-        let missed = |known: &[&Update], others: &[&Update]| {
-            let session = Session::of(std::iter::once(started.clone()).chain(known.iter().map(|update| said(update))));
-            let others: Vec<Entry> = others.iter().map(|update| said(update)).collect();
-            match &session.missed_results(&others)[..] {
-                [] => String::new(),
-                [Message::Updates { updates }] => updates.iter().map(|update| format!("{} ", update.output)).collect(),
-                other => panic!("{other:?}"),
-            }
-        };
-        assert_eq!(missed(&[&up], &[&up, &up]), "");
-        assert_eq!(missed(&[&up], &[&down, &down]), "down ");
-        assert_eq!(missed(&[&up], &[&down, &up]), "");
-        assert_eq!(missed(&[&up], &[&up, &down, &broken]), "down broken ");
-        // The order says whether the check works again.
-        assert_eq!(missed(&[&broken], &[&up, &broken]), "up broken ");
-        assert_eq!(missed(&[&up, &broken], &[&down, &up]), "up ");
-        assert_eq!(missed(&[&up, &broken], &[&up, &broken]), "");
-        // Another branch got it after the watcher was deleted.
-        assert_eq!(missed(&[&up], &[&Update { active: Some(false), ..up.clone() }]), "");
+        session.entries.extend([Entry::Branch { after: 2 }, later[1].clone()]);
+        assert!(session.missed_results(&later).is_empty());
     }
 
     #[test]

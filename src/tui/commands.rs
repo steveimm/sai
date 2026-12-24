@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 
 use crate::agent::prompt::{self, SKILL_COMMAND};
 use crate::agent::subagent::Subagent;
-use crate::agent::{Choice, STOPPED, Summary};
+use crate::agent::{Choice, Summary};
 use crate::config::{Config, Mode, State};
 use crate::llm::message::Message;
 use crate::mcp;
@@ -643,14 +643,13 @@ impl App {
     }
 
     pub fn unpin(&mut self) {
-        if let Some((entry, _)) = self.panel.pin.take() {
-            self.agent.push(Entry::Unpin { entry });
-        }
+        self.set_pin(None);
+        self.agent.push(Entry::Pin { entry: None });
     }
 
     fn pin(&mut self, index: usize) {
         self.set_pin(Some(index));
-        self.agent.push(Entry::Pin { entry: index });
+        self.agent.push(Entry::Pin { entry: Some(index) });
         if crossterm::terminal::size().is_ok_and(|(width, _)| width < SPLIT_WIDTH) {
             self.notify(format!("The pinned message shows in windows of at least {SPLIT_WIDTH} columns."));
         } else if self.panel.shows_side() {
@@ -774,7 +773,7 @@ impl App {
         }
         let agent = self.agent.clone();
         let label = self.tasks().into_iter().find(|item| item.id == id).map(|item| item.label).unwrap_or_default();
-        let text = format!("{STOPPED} {id}: {label}");
+        let text = format!("The user stopped the background task {id}: {label}");
         if let Ok(job) = background.job(id) {
             tokio::spawn(async move {
                 if background.stop_process(&job.id).await.is_ok() {
