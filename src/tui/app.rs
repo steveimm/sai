@@ -27,7 +27,7 @@ use crate::llm::claude::{self, Limit};
 use crate::llm::message::Part;
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, format_tokens, new_id, plural, single_line};
-use crate::tui::cell::{Cell, Icon};
+use crate::tui::cell::Cell;
 use crate::tui::clipboard::{self, Copied, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
@@ -41,7 +41,7 @@ use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, EDIT_KEYS, accent, bold, dim, hint, hints, warning};
-use crate::tui::transcript::{Transcript, prompt_text};
+use crate::tui::transcript::{DOUBLE_CLICK, Transcript, prompt_text};
 use crate::tui::usage;
 use crate::{Open, Options, start};
 
@@ -199,6 +199,12 @@ pub struct App {
     input_area: Rect,
     /// Where the list above an input was in the last frame. Empty when there was none.
     pub popup_area: Rect,
+    /// Where the rows and the count below the input box were in the last frame, with the focus that a click gives them.
+    below: Vec<(Rect, Focus)>,
+    /// Where the list of agents said how many more there are.
+    more_area: Rect,
+    /// The last click on an item of a list.
+    clicked: Option<((u16, u16), Instant)>,
     pub requests: Vec<Request>,
     pub exit: Option<u8>,
 }
@@ -364,6 +370,9 @@ impl App {
             drag_on_panel: false,
             input_area: Rect::default(),
             popup_area: Rect::default(),
+            below: Vec::new(),
+            more_area: Rect::default(),
+            clicked: None,
             requests: Vec::new(),
             exit: None,
             shared,
@@ -955,6 +964,7 @@ impl App {
         if self.focus == Focus::Side {
             return self.cancel_side();
         }
+        self.leave_list();
         if self.clear_input() || self.interrupt() {
             return;
         }
@@ -1070,7 +1080,7 @@ impl App {
 
     // The list of agents and the task counter below the input box.
 
-    /// The session, its running subagents and the one that is shown.
+    /// The session, its running subagents and the one that is shown, which has the filled icon.
     fn listed(&self) -> Vec<Item> {
         let mut children = self.agent.subagents.list();
         children.retain(|child| child.progress().status.is_active() || self.viewing == child.id());
@@ -1079,11 +1089,13 @@ impl App {
             items.push(Item::new(&item.id, &item.label, ""));
         }
         if !items.is_empty() {
-            let icon = if self.agent.is_running() { Icon::Running } else { Icon::Waiting };
-            items.insert(0, Item::new(&self.agent.id, "Main session", "").icon(icon));
+            items.insert(0, Item::new(&self.agent.id, "Main", ""));
         }
-        items.iter_mut().for_each(|item| item.is_shown = item.id == self.viewing);
-        items
+        let mark = |item: Item| {
+            let is_shown = item.id == self.viewing;
+            Item { is_shown, ..item.current(is_shown) }
+        };
+        items.into_iter().map(mark).collect()
     }
 
     fn task_count(&self) -> String {
@@ -1106,6 +1118,9 @@ impl App {
 
     /// Returns whether the key was for the focused list. Other keys go to the input box.
     fn focus_key(&mut self, key: KeyEvent) -> bool {
+        if self.scroll_key(key) {
+            return true;
+        }
         let items = self.listed();
         match (&self.focus, key.code) {
             (_, KeyCode::Esc) => self.focus = Focus::Input,
@@ -1129,10 +1144,10 @@ impl App {
                     KeyCode::Down => {}
                     KeyCode::Enter => {
                         let id = id.clone();
-                        self.focus = Focus::Input;
                         self.view(&id);
                     }
-                    KeyCode::Char('x') if key.modifiers.is_empty() && *id != self.agent.id => {
+                    // Without ctrl, it could be the start of a message.
+                    KeyCode::Char('x') if key.modifiers == KeyModifiers::CONTROL => {
                         let id = id.clone();
                         self.stop_agent(&id);
                     }
@@ -1251,11 +1266,12 @@ impl App {
 
     fn wheel(&mut self, at: (u16, u16), direction: isize) {
         let rows = direction * WHEEL_ROWS;
+        if let Some(list) = self.dialog.as_mut().and_then(Dialog::list) {
+            return list.step(direction);
+        }
         match &mut self.dialog {
-            Some(Dialog::List { list, .. }) => list.step(direction),
             Some(Dialog::Text { pager, .. }) => pager.scroll(rows),
-            Some(Dialog::Setup(setup)) => setup.step(direction),
-            Some(Dialog::Confirm { .. }) => {}
+            Some(_) => {}
             None => {
                 if !self.question().is_some_and(|question| question.scroll(rows)) {
                     let on_panel = self.panel.is_under(at);
@@ -1303,6 +1319,33 @@ impl App {
         was_dragging
     }
 
+    /// Does what enter does on an item in a dialog or below the input box. Returns whether the click was on one.
+    fn press_item(&mut self, at: (u16, u16)) -> bool {
+        // The second click of a double click is not for what the first one has brought there.
+        let is_second = self.clicked.take().is_some_and(|(place, time)| place == at && time.elapsed() < DOUBLE_CLICK);
+        if is_second {
+            return true;
+        }
+        let enter = KeyEvent::from(KeyCode::Enter);
+        if let Some(dialog) = &mut self.dialog {
+            if !dialog.list().is_some_and(|list| list.press(at)) {
+                return false;
+            }
+            self.dialog_key(enter);
+        } else if self.question().is_some() {
+            return false;
+        } else if self.more_area.contains(at.into()) {
+            self.open_agents();
+        } else if let Some((_, focus)) = self.below.iter().find(|(area, _)| area.contains(at.into())) {
+            self.focus = focus.clone();
+            self.focus_key(enter);
+        } else {
+            return false;
+        }
+        self.clicked = Some((at, Instant::now()));
+        true
+    }
+
     fn mouse(&mut self, mouse: MouseEvent) {
         let at = (mouse.column, mouse.row);
         self.panel.point(at);
@@ -1312,7 +1355,7 @@ impl App {
             MouseEventKind::ScrollDown => self.wheel(at, 1),
             // The list above an input covers what is behind it.
             MouseEventKind::Down(MouseButton::Left) if self.popup_area.contains(at.into()) => {}
-            MouseEventKind::Down(MouseButton::Left) if self.press_panel(at) => {}
+            MouseEventKind::Down(MouseButton::Left) if self.press_panel(at) || self.press_item(at) => {}
             MouseEventKind::Drag(MouseButton::Left) if self.drag_panel(at.0) => {}
             MouseEventKind::Down(MouseButton::Left) => {
                 self.clear_selections();
@@ -1349,6 +1392,8 @@ impl App {
         let height = frame.area().height;
         let text = inset(frame.area());
 
+        self.below.clear();
+        self.more_area = Rect::default();
         let footer = take(1);
         self.refresh_dialog();
         let has_question = self.question().is_some();
@@ -1444,7 +1489,7 @@ impl App {
             _ if is_connecting => Some("cancel"),
             _ if is_main && (view.run.is_some() || !self.shells.is_empty()) => Some("interrupt"),
             _ if scrolled => Some("back to the end"),
-            _ => (!is_main).then_some("back to the main session"),
+            _ => (!is_main).then_some("back to main"),
         };
         let has_keys = !self.is_covered() && self.focus == Focus::Input && !self.composer.completing();
         let is_shell = self.composer.is_shell();
@@ -1514,7 +1559,7 @@ impl App {
         lines
     }
 
-    fn draw_agents(&self, frame: &mut Frame, area: Rect, items: &[Item]) {
+    fn draw_agents(&mut self, frame: &mut Frame, area: Rect, items: &[Item]) {
         let selected = match &self.focus {
             Focus::Agents(id) => items.iter().position(|item| item.id == *id),
             _ => None,
@@ -1525,20 +1570,22 @@ impl App {
             let mut keys = Line::default();
             if selected == Some(index) {
                 let is_active = self.agent.subagents.active().iter().any(|child| child.id() == item.id);
-                keys = hints([("enter", "view")].into_iter().chain(is_active.then_some(("x", "stop"))));
+                keys = hints([("enter", "view")].into_iter().chain(is_active.then_some(("ctrl+x", "stop"))));
                 keys.spans.insert(0, Span::raw("  "));
             }
             let mut line = item_line(item, selected == Some(index), true, usize::from(area.width).saturating_sub(keys.width()));
             line.spans.extend(keys.spans);
             frame.buffer_mut().set_line(area.x, y, &line, area.width);
+            self.below.push((Rect { y, height: 1, ..area }, Focus::Agents(item.id.clone())));
         }
         if rows < area.height.into() && first + rows < items.len() {
             let more = Line::styled(format!("  … {} more", items.len() - first - rows), dim());
-            frame.buffer_mut().set_line(area.x, area.bottom() - 1, &more, area.width);
+            self.more_area = Rect { y: area.bottom() - 1, height: 1, ..area };
+            frame.buffer_mut().set_line(area.x, self.more_area.y, &more, area.width);
         }
     }
 
-    fn draw_footer(&self, frame: &mut Frame, area: Rect) {
+    fn draw_footer(&mut self, frame: &mut Frame, area: Rect) {
         let width = usize::from(area.width);
         let mut right = Vec::new();
         // What has the focus is always shown.
@@ -1552,6 +1599,9 @@ impl App {
             } else {
                 right.push(Span::styled(tasks, dim()));
             }
+        }
+        let tasks_width: usize = right.iter().map(Span::width).sum();
+        if !right.is_empty() {
             right.push(Span::styled(" · ", dim()));
         }
         let mode = self.shared.state.read().unwrap().permissions;
@@ -1562,8 +1612,10 @@ impl App {
 
         let right = truncate(&Line::from(right), width.saturating_sub(1));
         let room = if right.spans.is_empty() { width } else { width.saturating_sub(right.width() + 3) };
+        let start = area.right().saturating_sub(1 + right.width() as u16);
+        self.below.push((Rect { x: start, width: tasks_width.min(right.width()) as u16, ..area }, Focus::Tasks));
         let buffer = frame.buffer_mut();
-        buffer.set_line(area.right().saturating_sub(1 + right.width() as u16), area.y, &right, area.width);
+        buffer.set_line(start, area.y, &right, area.width);
         buffer.set_line(area.x, area.y, &truncate(&self.footer_facts(room), room), area.width);
     }
 

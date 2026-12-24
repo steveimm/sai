@@ -41,8 +41,8 @@ const CALL_ROWS: usize = 4;
 /// Columns of the widest character that a question shows as it is. The longest ones in real words, as in Sanskrit, have 5.
 const MAX_COLUMNS: usize = 8;
 
-/// Draws a dialog that fills `area`. Sections are separated by dividers.
-pub fn draw_frame(frame: &mut Frame, area: Rect, title: Line<'static>, sections: Vec<Vec<Line<'static>>>, hints: Line<'static>) {
+/// Draws a dialog that fills `area`. Sections are separated by dividers. Returns where the first one is.
+pub fn draw_frame(frame: &mut Frame, area: Rect, title: Line<'static>, sections: Vec<Vec<Line<'static>>>, hints: Line<'static>) -> Rect {
     frame.render_widget(Clear, area);
     let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(dim());
     if let Some(tint) = theme().input_bg {
@@ -54,12 +54,15 @@ pub fn draw_frame(frame: &mut Frame, area: Rect, title: Line<'static>, sections:
     // The hint line stays visible in a window that is too small for the rest.
     let room = usize::from(inner.height).saturating_sub(2);
     let mut lines = vec![title];
+    let mut first = None;
     for section in sections.into_iter().filter(|section| !section.is_empty()) {
         // The last row is for the section and not for its divider.
         if lines.len() + 1 < room {
             lines.push(divider(inner.width));
         }
+        let start = lines.len();
         lines.extend(section);
+        first.get_or_insert(start..lines.len().min(room));
     }
     lines.truncate(room);
     lines.push(divider(inner.width));
@@ -69,6 +72,8 @@ pub fn draw_frame(frame: &mut Frame, area: Rect, title: Line<'static>, sections:
         frame.buffer_mut().set_style(Rect { y, height: 1, ..inner }, line.style);
         frame.buffer_mut().set_line(inner.x, y, &truncate(&line, inner.width.into()), inner.width);
     }
+    let first = first.unwrap_or_default();
+    Rect { y: inner.y + first.start as u16, height: first.len() as u16, ..inner }
 }
 
 fn divider(width: u16) -> Line<'static> {
@@ -146,6 +151,9 @@ pub struct List {
     height: usize,
     /// The rows of items that were on screen last.
     visible: usize,
+    /// The items that were on screen last, and where.
+    drawn: Vec<String>,
+    area: Rect,
     /// Shown when there are no items.
     pub empty: &'static str,
 }
@@ -250,6 +258,20 @@ impl List {
         self.move_to(shown.get(target).map(|item| item.id.clone()));
     }
 
+    /// Puts the cursor on the item under the pointer. Returns whether there is one.
+    pub fn press(&mut self, at: (u16, u16)) -> bool {
+        if !self.area.contains(at.into()) {
+            return false;
+        }
+        let row = usize::from(at.1 - self.area.y);
+        let id = self.drawn.get(row).filter(|id| self.shown().iter().any(|item| item.id == **id)).cloned();
+        let is_item = id.is_some();
+        if is_item {
+            self.move_to(id);
+        }
+        is_item
+    }
+
     /// Moves the cursor without going around the ends.
     pub fn step(&mut self, rows: isize) {
         let shown = self.shown();
@@ -285,7 +307,7 @@ impl List {
     }
 
     /// The title of the dialog, with the number of items when they do not all fit.
-    pub fn title(&self, text: &str) -> Line<'static> {
+    fn title(&self, text: &str) -> Line<'static> {
         let mut line = title(text);
         if self.count() > self.visible {
             line.push_span(Span::styled(format!(" · {}", self.count()), dim()));
@@ -297,8 +319,16 @@ impl List {
         self.count().clamp(1, self.height) as u16 + u16::from(self.filter.is_some())
     }
 
+    /// Draws the dialog of the list.
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, name: &str, hints: Line<'static>) {
+        let lines = self.lines(inner_width(area.width), area.height.saturating_sub(frame_rows(1)).into());
+        let above = (lines.len() - self.drawn.len()) as u16;
+        let body = draw_frame(frame, area, self.title(name), vec![lines], hints);
+        self.area = Rect { y: body.y + above, height: body.height.saturating_sub(above), ..body };
+    }
+
     /// The visible part of the list, with the filter above it.
-    pub fn lines(&mut self, width: usize, height: usize) -> Vec<Line<'static>> {
+    fn lines(&mut self, width: usize, height: usize) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         // A single row is for the item.
         if let Some(filter) = &self.filter
@@ -309,6 +339,7 @@ impl List {
         }
         let height = height.saturating_sub(lines.len()).clamp(1, self.height);
         self.visible = height;
+        self.drawn.clear();
         let shown = self.shown();
         if shown.is_empty() {
             let text = if self.items.is_empty() { self.empty } else { "No match." };
@@ -328,6 +359,7 @@ impl List {
             let item = Item { branches: item.branches.iter().skip(hidden).copied().collect(), ..Item::clone(item) };
             item_line(&item, selected == Some(index), has_icons, width)
         }));
+        self.drawn = shown.iter().skip(scroll).take(height).map(|item| item.id.clone()).collect();
         self.scroll = scroll;
         lines
     }
@@ -704,6 +736,60 @@ mod tests {
             let shown: String = frame.unwrap().buffer.content.iter().map(|cell| cell.symbol()).collect();
             assert!(shown.contains("Model") && shown.contains("› b") && shown.contains("esc close"), "{height}: {shown}");
         }
+    }
+
+    #[test]
+    fn a_click_hits_the_item_that_is_drawn_there() {
+        let items = || (0..30).map(|id| Item::new(id.to_string(), format!("#{id}#"), "")).collect();
+        let last = |list: List| list.select("29");
+        let lists = [
+            List::new(items(), ""),
+            List::new(items(), "").filterable(),
+            last(List::new(items(), "")),
+            last(List::new(items(), "").filterable()),
+        ];
+        for (mut list, filter) in lists.into_iter().zip(["", "2", "", "1"]) {
+            list.type_filter(filter);
+            // The first sizes are too low for a whole dialog.
+            for (width, height) in [(20, 3), (20, 5), (20, 6), (16, 7), (20, LEAST_ROWS), (12, 12), (80, 24)] {
+                let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height + 2)).unwrap();
+                let area = Rect::new(0, 2, width, height);
+                let frame = terminal.draw(|frame| list.draw(frame, area, "Model", hints([("esc", "close")]))).unwrap();
+                let rows: Vec<String> =
+                    frame.buffer.content.chunks(width.into()).map(|row| row.iter().map(|cell| cell.symbol()).collect()).collect();
+                let mut hits = 0;
+                for (y, row) in rows.iter().enumerate() {
+                    let drawn = row.split('#').nth(1);
+                    let before = list.selected().unwrap().id.clone();
+                    assert_eq!(list.press((5, y as u16)), drawn.is_some(), "{rows:#?}");
+                    assert_eq!(list.selected().unwrap().id, drawn.unwrap_or(&before), "{rows:#?}");
+                    assert!(!list.press((0, y as u16)) && !list.press((width - 1, y as u16)));
+                    hits += usize::from(drawn.is_some());
+                }
+                assert!(hits > 0 || height < 6, "{rows:#?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_hits_nothing_in_a_list_that_was_not_drawn_or_has_no_match() {
+        let draw = |list: &mut List| {
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 10)).unwrap();
+            terminal.draw(|frame| list.draw(frame, frame.area(), "Model", hints([("esc", "close")]))).unwrap();
+        };
+        let hits = |list: &mut List| (0..10).filter(|&y| list.press((4, y))).count();
+        let mut list = List::new(["a", "b"].map(|id| Item::new(id, id, "")).to_vec(), "").filterable();
+        assert_eq!(hits(&mut list), 0);
+        draw(&mut list);
+        assert_eq!(hits(&mut list), 2);
+
+        // The items have changed since the last frame, so the first row is not "b".
+        list.set_items(vec![Item::new("b", "b", "")]);
+        assert_eq!(hits(&mut list), 1);
+        list.type_filter("x");
+        assert_eq!(hits(&mut list), 0);
+        draw(&mut list);
+        assert_eq!(hits(&mut list), 0);
     }
 
     #[test]

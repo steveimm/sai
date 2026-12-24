@@ -6,7 +6,9 @@ use std::process::{Child, Command};
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
-use crate::sandbox::{Sandbox, last, text};
+use serde_json::json;
+
+use crate::sandbox::{Sandbox, calls, last, text};
 
 /// The interface of sai, seen from the side of the terminal.
 struct Terminal {
@@ -50,6 +52,11 @@ impl Terminal {
 
     fn write(&mut self, keys: &str) {
         self.side.write_all(keys.as_bytes()).unwrap();
+    }
+
+    /// Clicks with the left button. Columns and rows count from 1.
+    fn click(&mut self, column: u16, row: u16) {
+        self.write(&format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m"));
     }
 
     /// Waits until sai has written this text.
@@ -126,5 +133,60 @@ fn text_is_still_bold_without_colors() {
     let mut terminal = Terminal::start(command, "");
     terminal.write("\x0c");
     terminal.read_until("\x1b[1mModel");
+    terminal.close();
+}
+
+#[test]
+fn an_agent_that_was_chosen_keeps_the_focus_until_something_is_typed() {
+    let sandbox = Sandbox::new("agents", |_, request| match last(request) {
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Find it" }))]),
+        "Find it" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),
+        content if content.contains("status=\"completed\"") => text("Reported."),
+        content if content.starts_with("Started subagent") => text("Started."),
+        "xml is fine" => text("Understood."),
+        _ => text("Done."),
+    });
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("Go\r");
+    terminal.read_until("Started.");
+
+    // The list has Main in row 22 and the subagent in row 23.
+    terminal.click(6, 23);
+    terminal.read_until("ctrl+x");
+    // Without the focus on the list, this key would bring back the last prompt.
+    terminal.write("\x1b[A");
+    terminal.read_until("enter");
+    terminal.write("\x1b[B\r");
+    terminal.read_until("ctrl+x");
+    // The first letter is not the key that stops the subagent, and none is lost.
+    terminal.write("xml is fine");
+    terminal.read_until("back to main");
+    terminal.write("\r");
+    terminal.read_until("Understood.");
+    sandbox.write("work/go", "");
+    terminal.read_until("Reported.");
+    assert_eq!(sandbox.requests().iter().filter(|request| last(request) == "xml is fine").count(), 1);
+    terminal.close();
+}
+
+#[test]
+fn a_click_opens_background_tasks_and_what_a_dialog_lists() {
+    let sandbox = Sandbox::new("clicks", |_, request| match last(request) {
+        "Go" => calls(&[("bg_process", json!({ "action": "start", "command": "echo output; sleep 60" }))]),
+        _ => text("Started."),
+    });
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("Go\r");
+    terminal.read_until("Started.");
+    terminal.click(50, 24);
+    terminal.read_until("Background tasks");
+    // The hint line and the frame are not items, and the footer is behind the dialog.
+    for row in [17, 18, 22, 23, 24] {
+        terminal.click(50, row);
+    }
+    terminal.click(10, 20);
+    terminal.read_until("Folder");
+    terminal.write("x");
+    terminal.read_until("stopped");
     terminal.close();
 }

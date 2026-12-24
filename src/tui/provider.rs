@@ -42,7 +42,7 @@ pub type Found = (String, Result<Vec<Model>>);
 pub struct Setup {
     form: Form,
     /// The models of the server while the user chooses one.
-    list: Option<List>,
+    pub list: Option<List>,
     known: Option<Known>,
     asked: Option<Question>,
 }
@@ -274,12 +274,6 @@ impl Setup {
         }
     }
 
-    pub fn step(&mut self, rows: isize) {
-        if let Some(list) = &mut self.list {
-            list.step(rows);
-        }
-    }
-
     pub fn height(&self, width: u16) -> u16 {
         match &self.list {
             Some(list) => list.rows() + frame_rows(1),
@@ -288,17 +282,16 @@ impl Setup {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
-        let width = inner_width(area.width);
         if let Some(list) = &mut self.list {
-            let lines = list.lines(width, area.height.saturating_sub(frame_rows(1)).into());
             let found = (list.count() > 0).then_some([("↑/↓", "select"), ("enter", "choose")]);
             let keys = hints(found.into_iter().flatten().chain([("esc", "back")]));
-            return draw_frame(frame, area, list.title("Model ID"), vec![lines], keys);
+            return list.draw(frame, area, "Model ID", keys);
         }
 
         // In a very low window, the text gets the row of the divider above it.
         let is_low = area.height < frame_rows(2) + 2;
         let height = area.height.saturating_sub(frame_rows(if is_low { 1 } else { 2 }));
+        let width = inner_width(area.width);
         let ([fields, note], cursor) = self.form.lines(width, height.into());
         let options = self.form.is_on_options().then_some([("←/→", "select"), ("space", "switch")]);
         let is_choosing = self.form.focus() == ID && self.form.text(ID).is_empty();
