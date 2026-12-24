@@ -8,7 +8,9 @@ mod tool_search;
 pub mod web;
 mod write;
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::fd::IntoRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,6 +32,8 @@ pub const MAX_LINES: usize = 2000;
 pub const MAX_BYTES: usize = 50 * 1024;
 /// Results of MCP tools, which can have any size.
 const MAX_RESULT: usize = 20_000;
+/// Longer diffs are left out.
+const MAX_DIFF: usize = 512 * 1024;
 
 #[derive(Debug, Default)]
 pub struct Output {
@@ -143,23 +147,53 @@ struct Change {
     /// The path as the model wrote it.
     name: String,
     path: PathBuf,
+    /// Nothing for a new file.
+    old: Option<Vec<u8>>,
     content: String,
-    is_new: bool,
-    /// Empty for large files.
+    /// Empty when it is longer than `MAX_DIFF`.
     diff: Vec<DiffLine>,
 }
 
 impl Change {
+    fn new(name: String, path: PathBuf, old: Option<Vec<u8>>, content: String, mut diff: Vec<DiffLine>) -> Self {
+        if diff.iter().map(|line| line.text.len()).sum::<usize>() > MAX_DIFF {
+            diff.clear();
+        }
+        Self { name, path, old, content, diff }
+    }
+
     fn apply(self) -> Result<Output> {
-        let Self { name, path, content, is_new, diff } = self;
+        let Self { name, path, old, content, diff } = self;
+        let is_new = old.is_none();
         if let Some(parent) = path.parent().filter(|_| is_new) {
             fs::create_dir_all(parent).with_context(|| format!("Cannot create the folder of {name}"))?;
         }
-        fs::write(&path, &content).with_context(|| format!("Cannot write {name}"))?;
+
+        if let Err(error) = overwrite(&path, content.as_bytes()) {
+            let _ = match &old {
+                Some(old) => overwrite(&path, old),
+                // The path can be a link, which stays.
+                None => fs::canonicalize(&path).and_then(fs::remove_file),
+            };
+            let state = if fs::read(&path).ok() == old { "" } else { ", which is incomplete now" };
+            return Err(error).with_context(|| format!("Cannot write {name}{state}"));
+        }
+
         let lines = plural(content.lines().count(), "line", "lines");
         let text = if is_new { format!("Created {name} ({lines}).") } else { format!("Changed {name}. It has {lines} now.") };
         Ok(Output { diff, ..Output::text(text) })
     }
+}
+
+/// Replaces the content without emptying the file first, so that on a full disk the old content still has its place.
+/// A new file with the same name would break hard links and files that are mounted into a container.
+fn overwrite(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut file = File::options().write(true).create(true).truncate(false).open(path)?;
+    file.write_all(data)?;
+    file.set_len(data.len() as u64)?;
+
+    // Network drives can report a full disk only here.
+    if unsafe { libc::close(file.into_raw_fd()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 /// What a file change would do, for the question to the user. Empty for other tools and for calls that will fail.
@@ -195,9 +229,14 @@ pub async fn run(name: &str, args: Value, context: &Context) -> Result<Output> {
         "bash" => bash::run(args, context).await,
         "edit" | "write" => {
             let plan = if name == "edit" { edit::plan } else { write::plan };
-            let change = move |_| {
+            let change = move |cancel: CancellationToken| {
                 let _lock = shared.files.blocking_lock();
-                plan(args, &cwd)?.apply()
+                let change = plan(args, &cwd)?;
+                // The call has already ended as interrupted, so the file must stay as it is.
+                if cancel.is_cancelled() {
+                    bail!(INTERRUPTED);
+                }
+                change.apply()
             };
             blocking(&context.cancel, change).await
         }

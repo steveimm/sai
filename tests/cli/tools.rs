@@ -27,6 +27,30 @@ fn text_that_a_server_turned_into_json_does_not_spoil_a_file() {
     }
 }
 
+/// A limit for the size of files stands for a full disk.
+#[test]
+fn a_file_keeps_its_content_when_a_change_cannot_be_written() {
+    use std::os::unix::process::CommandExt;
+
+    let sandbox = Sandbox::new("full", |number, _| match number {
+        0 => calls(&[("edit", json!({ "path": "notes", "edits": [{ "old_text": "start", "new_text": "begin" }] }))]),
+        _ => text("Done."),
+    });
+    let old = "start".to_string() + &" word".repeat(20_000);
+    sandbox.write("work/notes", &old);
+    let mut command = sandbox.command(&["-p", "Go"]);
+    let limit = || {
+        let size = libc::rlimit { rlim_cur: 48 * 1024, rlim_max: 48 * 1024 };
+        unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+        if unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &size) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    };
+    assert!(unsafe { command.pre_exec(limit) }.output().unwrap().status.success());
+
+    let requests = sandbox.requests();
+    assert!(last(&requests[1]).starts_with("Cannot write notes: "), "{}", last(&requests[1]));
+    assert!(std::fs::read_to_string(sandbox.path("work/notes")).unwrap() == old);
+}
+
 #[test]
 fn searches_skip_ignored_files_and_pipes() {
     let sandbox = Sandbox::new("search", |number, _| match number {
@@ -113,6 +137,19 @@ fn background_children_end_with_their_command() {
     let requests = sandbox.requests();
     let result = last(&requests[1]);
     assert!(result.starts_with("started") && result.ends_with("were stopped when it ended.]"), "{result}");
+}
+
+#[test]
+fn an_interrupted_call_is_stored_as_stopped() {
+    let sandbox = Sandbox::new("interrupted", |_, _| calls(&[("bash", json!({ "command": "touch started; sleep 60" }))]));
+    let mut child = sandbox.command(&["-p", "Wait"]).stderr(Stdio::null()).spawn().unwrap();
+    while !sandbox.path("work/started").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
+    child.wait().unwrap();
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    assert!(session.contains("\"status\":\"stopped\""), "{session}");
 }
 
 /// In a container, sai or a program that never collects can be the parent of ended processes.
