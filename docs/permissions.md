@@ -21,7 +21,8 @@ An approved command can do anything that you can do.
 ## Which calls need approval
 
 - Never: `read`, `grep`, `find`, `tool_search`, `subagent`, reminders, and listing, reading or stopping background tasks.
-  `read`, `grep` and `find` also work outside of the working directory. Each call of a subagent is checked on its own.
+  `read`, `grep` and `find` also work outside of the working directory.
+  Each call of a subagent is checked on its own.
 - Always: `bash`, `edit`, `write`, `web_search`, `web_fetch`, all MCP tools, and starting a background command or a watcher with a command.
 
 ## Answer a question
@@ -47,5 +48,5 @@ When it does not answer within 30 seconds, its answer is unclear, or a call has 
 ## Without an interface
 
 `sai -p` cannot ask.
-In the modes manual and auto, it refuses calls that would need your answer and the run goes on.
+In the modes manual and auto, it rejects calls that would need your answer and the run goes on.
 For a script that has to change files, use `sai -p --permissions yolo` in a folder or container where that is safe.
