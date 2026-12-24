@@ -39,7 +39,7 @@ sai -c -p "And now the tests." < /dev/null
   It is 1 after an error or when the answer was cut by the output limit, and 130 after **ctrl+c**.
 - The run is saved as a session, so `-c` continues it, also in the interface.
 - A call that needs approval is rejected, see [permissions.md](permissions.md).
-- sai waits for its subagents.
+- sai waits for its subagents, except paused ones.
   Background tasks are not available.
 
 ## Update

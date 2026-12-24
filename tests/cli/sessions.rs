@@ -90,7 +90,7 @@ fn each_branch_repeats_its_own_requests_and_hears_once_what_has_changed() {
 fn only_after_a_crash_the_model_hears_that_tasks_were_lost() {
     let sandbox = Sandbox::new("crash", |_, request| match last(request) {
         "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Look" }))]),
-        "Look" => calls(&[("bash", json!({ "command": "touch looking; [ -e fast ] || exec sleep 5" }))]),
+        "<task>\nLook\n</task>" => calls(&[("bash", json!({ "command": "touch looking; [ -e fast ] || exec sleep 5" }))]),
         content if content.starts_with("Results of subagents") => text("Reported."),
         _ => text("Yes."),
     });

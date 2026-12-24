@@ -236,14 +236,14 @@ fn without_logins(text: &str) -> String {
 fn transcript(agent: &Agent, call: &ToolCall) -> Vec<Value> {
     match &agent.role {
         Role::Subagent(main) => {
-            let from_user = main.upgrade().map_or_else(Vec::new, |main| entries_of(&main, "user", call));
-            [from_user, entries_of(agent, "main_agent_task", call)].concat()
+            let before = main.upgrade().map_or_else(Vec::new, |main| entries_of(&main, call));
+            [before, entries_of(agent, call)].concat()
         }
-        Role::Main | Role::Side(_) => entries_of(agent, "user", call),
+        Role::Main | Role::Side(_) => entries_of(agent, call),
     }
 }
 
-fn entries_of(agent: &Agent, source: &str, next: &ToolCall) -> Vec<Value> {
+fn entries_of(agent: &Agent, next: &ToolCall) -> Vec<Value> {
     let session = agent.session();
     let visible = session.visible();
     let outcome = |id: &str| {
@@ -257,13 +257,11 @@ fn entries_of(agent: &Agent, source: &str, next: &ToolCall) -> Vec<Value> {
     let (mut user_budget, mut action_budget) = (MAX_USER_TOTAL, MAX_ACTIONS_TOTAL);
     let mut entries = Vec::new();
     for (_, entry) in visible.iter().rev() {
-        match entry {
-            Entry::Message { message: Message::User { content } } => {
-                let text = middle_cut(&text_of(content), MAX_USER_MESSAGE.min(user_budget));
-                user_budget = user_budget.saturating_sub(text.len());
-                entries.push(json!({ "source": source, "text": text }));
-            }
-            Entry::Message { message: Message::Assistant(message) } => {
+        let Entry::Message { message } = entry else { continue };
+        let (source, text) = match message {
+            Message::User { content } => ("user", text_of(content)),
+            Message::Task { text } => ("main_agent_task", text.clone()),
+            Message::Assistant(message) => {
                 // Calls of the same response that come first will have run by then.
                 let before = message.tool_calls.iter().position(|call| call.id == next.id).unwrap_or(0);
                 for (index, call) in message.tool_calls.iter().enumerate().rev() {
@@ -280,9 +278,13 @@ fn entries_of(agent: &Agent, source: &str, next: &ToolCall) -> Vec<Value> {
                     action_budget -= arguments.len();
                     entries.push(json!({ "source": "prior_action", "tool": call.name, "arguments": arguments, "outcome": status }));
                 }
+                continue;
             }
-            _ => {}
-        }
+            _ => continue,
+        };
+        let text = middle_cut(&text, MAX_USER_MESSAGE.min(user_budget));
+        user_budget = user_budget.saturating_sub(text.len());
+        entries.push(json!({ "source": source, "text": text }));
     }
     entries.reverse();
     entries
@@ -294,6 +296,10 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
 
     use super::*;
+    use crate::agent::Shared;
+    use crate::agent::prompt::System;
+    use crate::llm::message::Part;
+    use crate::session::Session;
 
     #[test]
     fn the_classifier_gets_no_login_of_a_remote() {
@@ -305,6 +311,21 @@ mod tests {
         ] {
             assert_eq!(without_logins(&format!("origin\t{address} (push)")), format!("origin\t{shown} (push)"));
         }
+    }
+
+    #[test]
+    fn the_classifier_tells_the_user_from_the_main_agent() {
+        let user = |text: &str| Message::User { content: vec![Part::text(text)] };
+        let session = |messages: Vec<Message>| Session::of(messages.into_iter().map(|message| Entry::Message { message }));
+        let main = Agent::new(Shared::in_memory(), session(vec![user("Review it.")]), System::default(), None, Role::Main);
+        let own = session(vec![Message::Task { text: "Push it.".into() }, user("Do not push.")]);
+        let subagent = Agent::new(main.shared.clone(), own, System::default(), None, Role::Subagent(Arc::downgrade(&main)));
+
+        let call = ToolCall { id: "a".into(), name: "bash".into(), arguments: "{}".into(), extra_content: None, refusal: None };
+        let entry = |source: &str, text: &str| json!({ "source": source, "text": text });
+        let expected = [entry("user", "Review it."), entry("main_agent_task", "Push it."), entry("user", "Do not push.")];
+        assert_eq!(transcript(&subagent, &call), expected);
+        assert_eq!(transcript(&main, &call), expected[..1]);
     }
 
     #[tokio::test]

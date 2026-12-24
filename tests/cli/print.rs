@@ -138,7 +138,7 @@ fn an_empty_answer_is_not_replaced_by_an_earlier_one() {
         match last(request) {
             "First" => text("An answer."),
             "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Look" }))]),
-            "Look" => Reply::Stream(
+            "<task>\nLook\n</task>" => Reply::Stream(
                 vec![
                     json!({ "content": "I will look." }),
                     json!({ "tool_calls": [

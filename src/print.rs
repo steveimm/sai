@@ -117,7 +117,7 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
         ended = &mut driver => return ended.map(|()| ExitCode::FAILURE).context("sai stopped because of an error in itself"),
         code = &mut stopped => (Outcome::Interrupted, code),
     };
-    let answer = agent.final_answer();
+    let answer = agent.final_answer(0);
     agent.close();
     driver.await?;
 

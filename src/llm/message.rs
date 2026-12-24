@@ -16,7 +16,7 @@ use crate::text::{new_id, tokens};
 /// Rough size of an image in tokens, since servers do not report it.
 const IMAGE_TOKENS: u64 = 1200;
 pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
-const INTERRUPTED: &str = "The user interrupted the work here. The calls that were running were stopped and may be partly done. \
+const INTERRUPTED: &str = "The work was interrupted here on request. The calls that were running were stopped and may be partly done. \
     Background tasks and subagents were not stopped.";
 /// The name of commands that the user runs with `!`.
 pub const SHELL: &str = "!";
@@ -295,6 +295,10 @@ pub enum Message {
     Subagents {
         results: Vec<SubagentResult>,
     },
+    /// What the main agent writes to a subagent. The user can write to it too.
+    Task {
+        text: String,
+    },
     /// A command the user ran with `!`.
     Shell {
         /// Finds the cell on screen. Older sessions do not have it.
@@ -318,7 +322,7 @@ pub enum Message {
     Servers {
         servers: Vec<String>,
     },
-    /// Without it, the model continues the work that the user has stopped.
+    /// Without it, the model continues work that was stopped. The main agent can interrupt a subagent, so it does not say who it was.
     Interrupted,
     /// Replaces everything before it after compaction.
     Summary {
@@ -360,6 +364,8 @@ impl Message {
                 let results = results.iter().map(result).collect::<Vec<_>>().join("\n\n");
                 format!("Results of subagents. They were written by the subagents, not by the user.\n\n{results}")
             }
+            // Escaped so that a text that the main agent has copied into it cannot continue as the user.
+            Self::Task { text } => format!("<task>\n{}\n</task>", text.replace("</task", "<\\/task")),
             Self::Shell { command, output, exit_code, moved_to, .. } => {
                 let result = match moved_to {
                     Some(process) => json!({ "command": command, "moved_to_background_as": process, "output_so_far": output }),

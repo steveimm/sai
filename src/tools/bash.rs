@@ -74,7 +74,7 @@ pub async fn run(args: Value, context: &Context) -> Result<Output> {
     context.agent.background.forget(&job, truncated);
 
     let ending = match (view.status, view.exit_code) {
-        (Status::Stopped, _) => Some("The user stopped this command.".to_string()),
+        (Status::Stopped, _) => Some("This command was stopped.".to_string()),
         (Status::Failed, Some(code)) => Some(format!("Exit code: {code}")),
         _ => None,
     };

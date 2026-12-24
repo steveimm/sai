@@ -170,6 +170,7 @@ fn name_of(message: &Message, messages: &[&Message], cwd: &Path) -> String {
         Message::Assistant(_) => "a response of the model".into(),
         Message::Updates { .. } => "updates of background tasks".into(),
         Message::Subagents { .. } => "answers of subagents".into(),
+        Message::Task { .. } => "a task of the main agent".into(),
         Message::Summary { .. } => "the summary of earlier messages".into(),
         Message::Note { .. } | Message::Servers { .. } | Message::Interrupted => "a note of sai".into(),
     }

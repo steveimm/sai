@@ -135,6 +135,8 @@ pub struct Session {
     entries: Vec<Entry>,
     /// Opened when the first message arrives, so unused sessions leave no file.
     file: Option<File>,
+    /// Whether the file was closed. The next message opens it again.
+    is_closed: bool,
     /// How many entries the file holds. Entries that could not be written are written with the next one.
     saved: usize,
     /// The length without half an entry that is still at the end of the file.
@@ -200,7 +202,7 @@ impl Session {
 
     fn create(id: String, cwd: &Path, path: PathBuf, created: DateTime<Local>, title: Option<String>) -> Self {
         let header = Entry::Session { version: VERSION, id: id.clone(), cwd: cwd.into(), created, title };
-        Self { id, cwd: cwd.into(), path, entries: vec![header], file: None, saved: 0, whole: None, is_meta_old: true }
+        Self { id, cwd: cwd.into(), path, entries: vec![header], file: None, is_closed: false, saved: 0, whole: None, is_meta_old: true }
     }
 
     /// Reads a session without the intent to continue it.
@@ -230,6 +232,7 @@ impl Session {
             whole: None,
             entries,
             file: None,
+            is_closed: false,
             is_meta_old: false,
         })
     }
@@ -272,9 +275,9 @@ impl Session {
         self.file.is_some()
     }
 
-    /// Closes the file of a session that has ended and gets no more entries. A process can have only a few hundred open files.
+    /// Closes the file of a session that has nothing to add for now. A process can have only a few hundred open files.
     pub fn close(&mut self) {
-        self.file = None;
+        self.is_closed |= self.file.take().is_some();
     }
 
     /// Folder for everything that belongs to this session: subagent transcripts and command logs.
@@ -294,7 +297,7 @@ impl Session {
         };
 
         if self.file.is_none() && matches!(self.entries[index], Entry::Message { .. }) {
-            self.file = Some(self.create_file()?);
+            self.file = Some(if self.is_closed { self.open_file()? } else { self.create_file()? });
         }
         self.write_entries()?;
         if self.is_saved() && self.is_meta_old {
@@ -334,6 +337,14 @@ impl Session {
             .mode(0o600)
             .open(&self.path)
             .with_context(|| format!("Cannot create {}", self.path.display()))?;
+        let _ = file.try_lock();
+        Ok(file)
+    }
+
+    /// Opens the file that `close` has closed.
+    fn open_file(&self) -> Result<File> {
+        let file = File::options().append(true).open(&self.path);
+        let file = file.with_context(|| format!("Cannot open {}", self.path.display()))?;
         let _ = file.try_lock();
         Ok(file)
     }
@@ -788,6 +799,25 @@ mod tests {
         session.push(answer("c")).unwrap();
         assert_eq!(listed(), Some(("a".into(), Some("late".into()))));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_session_that_was_closed_goes_on_in_the_same_file() {
+        let folder = std::env::temp_dir().join(format!("sai-closed-{}", std::process::id()));
+        let mut session = Session::child(Path::new("/"), &folder, "Look");
+        session.close();
+        for text in ["a", "b", "c"] {
+            session.push(prompt(text)).unwrap();
+            session.close();
+            session.push(Entry::Model { model: "p/m".into(), level: text.into() }).unwrap();
+            assert!(!session.is_saved());
+        }
+        session.push(answer("d")).unwrap();
+
+        let saved = Session::read(&session.path).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+        assert_eq!((texts(&saved).concat().as_str(), saved.entries().len()), ("abcd", 8));
+        assert_eq!(saved.last_model(), Some(("p/m", "c")));
     }
 
     #[test]

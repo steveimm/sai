@@ -27,7 +27,7 @@ use crate::files::{self, create_private_dir, follow_links};
 use crate::llm::message::{Part, ToolStatus};
 use crate::text::{clip, middle_cut, new_id, plural, resolve, tokens};
 
-pub const INTERRUPTED: &str = "The user interrupted this call.";
+pub const INTERRUPTED: &str = "This call was interrupted.";
 pub const MAX_LINES: usize = 2000;
 pub const MAX_BYTES: usize = 50 * 1024;
 /// Results of MCP tools, which can have any size.
