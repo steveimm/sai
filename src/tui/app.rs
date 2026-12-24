@@ -52,6 +52,8 @@ const BLINK: Duration = Duration::from_millis(500);
 const NOTICE: Duration = Duration::from_secs(4);
 /// How long the second press of a key counts.
 const TWICE: Duration = Duration::from_secs(2);
+/// How long what the user types waits for the clipboard.
+const PASTE_TIME: Duration = Duration::from_secs(1);
 /// Without input for this long, the user may be elsewhere.
 const AWAY: Duration = Duration::from_secs(20);
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -182,6 +184,8 @@ pub struct App {
     /// Not known until the focus changes. Some terminals never report it.
     terminal_focused: Option<bool>,
     last_input: Instant,
+    /// Since when the clipboard is being read.
+    pasting: Option<Instant>,
     dragging: Option<(u16, u16)>,
     drag_on_panel: bool,
     /// Where the input box was in the last frame.
@@ -252,7 +256,8 @@ pub async fn run(options: Options) -> Result<ExitCode> {
             _ => app.idle_time().saturating_sub(ticked.elapsed()),
         };
         tokio::select! {
-            event = input.next() => match event {
+            // What is typed after ctrl+v comes after what it pastes.
+            event = input.next(), if !app.is_pasting() => match event {
                 Some(Ok(Input::Mouse(mouse))) if mouse.kind == MouseEventKind::Moved => {
                     // No button is down. tmux does not report that it was released in another pane.
                     let was_held = app.release();
@@ -342,6 +347,7 @@ impl App {
             pressed: None,
             terminal_focused: None,
             last_input: Instant::now(),
+            pasting: None,
             dragging: None,
             drag_on_panel: false,
             input_area: Rect::default(),
@@ -385,13 +391,16 @@ impl App {
         self.leave_list();
         let prompt = self.typing().input();
         let text = editor::edit(&prompt.text)?.trim_end().to_string();
-        self.typing().set(Prompt { text, images: prompt.images });
+        // Without a change, labels of long pastes stay labels. Editors add a line break at the end.
+        if text != prompt.text.trim_end() {
+            self.typing().set_edited(&text, &prompt.images);
+        }
         Ok(())
     }
 
     /// Stops all work once the terminal is free, and returns the exit code.
     async fn end(mut self) -> ExitCode {
-        self.remember(&self.composer.input().text);
+        self.remember(&self.composer.input());
         let code = self.exit.unwrap_or_default();
         self.end_side();
         self.agent.close();
@@ -612,7 +621,7 @@ impl App {
     fn idle_time(&self) -> Duration {
         let is_connecting = self.is_connecting() || self.is_side_connecting();
         let running = self.views.values().any(|view| view.run.is_some()) || !self.shells.is_empty() || is_connecting;
-        if running || self.dragging.is_some() || self.composer.scanning() || self.panel.is_scanning() {
+        if running || self.dragging.is_some() || self.composer.scanning() || self.panel.is_scanning() || self.is_pasting() {
             ANIMATION
         } else if self.notice.is_some() || self.pressed.is_some() || self.dialog.is_some() {
             Duration::from_millis(500)
@@ -632,6 +641,9 @@ impl App {
     }
 
     fn work_done(&mut self, done: Done) {
+        if matches!(done, Done::Pasted(_)) {
+            self.pasting = None;
+        }
         match done {
             // The config was loaded again in the meantime. The answer for the new one follows.
             Done::Models(config, _) if !Arc::ptr_eq(&config, &self.shared.config()) => {}
@@ -784,7 +796,9 @@ impl App {
             Some(_) => {}
             None => {
                 self.leave_list();
-                self.typing().paste(text);
+                if let Some(notice) = self.typing().paste(text) {
+                    self.notify(notice);
+                }
                 if let Some(question) = self.question() {
                     question.typed();
                 }
@@ -792,9 +806,15 @@ impl App {
         }
     }
 
-    pub fn paste_clipboard(&self) {
+    pub fn paste_clipboard(&mut self) {
+        self.pasting = Some(Instant::now());
         let done = self.done.clone();
         tokio::task::spawn_blocking(move || done.send(Done::Pasted(clipboard::paste())));
+    }
+
+    /// Whether input waits for the clipboard. A tool that hangs may not block it for long.
+    fn is_pasting(&self) -> bool {
+        self.pasting.is_some_and(|since| since.elapsed() < PASTE_TIME)
     }
 
     /// The question on screen. A dialog that the user has opened is finished first.
@@ -904,15 +924,15 @@ impl App {
     }
 
     fn clear_input(&mut self) -> bool {
-        let draft = self.composer.take().text;
+        let draft = self.composer.take();
         self.remember(&draft);
-        !draft.is_empty()
+        !draft.text.is_empty()
     }
 
     /// Keeps what was typed for later sessions. Built-in commands would only be in the way there.
-    pub fn remember(&self, text: &str) {
-        if !is_builtin(text) {
-            history::add(&self.agent.cwd(), text);
+    pub fn remember(&self, prompt: &Prompt) {
+        if !is_builtin(&prompt.text) {
+            history::add(&self.agent.cwd(), &prompt.text_only());
         }
     }
 
@@ -1102,10 +1122,13 @@ impl App {
         // A session that is opened after the first list was closed keeps its own model.
         self.asked = None;
         let draft = self.composer.take();
-        self.remember(&draft.text);
+        self.remember(&draft);
         // A space in front of `/` or `!` makes a message of it.
         let text = draft.text.trim_end();
         if let Some(command) = text.strip_prefix('!').map(str::trim).filter(|command| !command.is_empty()) {
+            if !draft.images.is_empty() {
+                return self.give_back(&anyhow!("A shell command cannot use an image."));
+            }
             return self.run_shell(command.into());
         }
         if let Some((name, argument)) = split_command(text) {

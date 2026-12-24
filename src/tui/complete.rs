@@ -177,6 +177,38 @@ pub fn unquote(input: &str) -> (Option<char>, &str) {
     }
 }
 
+/// Puts a path in quotes when the shell would read it differently.
+pub fn shell_quote(path: &str) -> String {
+    let is_plain = path.chars().all(|c| c.is_alphanumeric() || "_-./+@:,".contains(c));
+    if is_plain { path.into() } else { format!("'{}'", path.replace('\'', r"'\''")) }
+}
+
+/// Removes quotes and backslashes as a shell does.
+fn unescape(input: &str) -> String {
+    let mut path = String::new();
+    let mut quote = None;
+    let mut chars = input.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quote != Some('\'') => path.extend(chars.next()),
+            '"' | '\'' if quote.is_none() => quote = Some(c),
+            c if quote == Some(c) => quote = None,
+            c => path.push(c),
+        }
+    }
+    path
+}
+
+/// Resolves a path that was typed or dropped into the terminal, which often escapes it for a shell.
+pub fn typed_path(input: &str, cwd: &Path) -> PathBuf {
+    let typed = resolve(unquote(input).1, cwd);
+    if typed.exists() {
+        return typed;
+    }
+    let unescaped = resolve(&unescape(input), cwd);
+    if unescaped.exists() { unescaped } else { typed }
+}
+
 /// Splits a typed path after its last slash into the folder to list and the start of the wanted name.
 fn split_folder(path: &str) -> (&str, &str) {
     path.split_at(path.rfind('/').map_or(0, |at| at + 1))
