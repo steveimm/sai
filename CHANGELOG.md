@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.5.1](https://github.com/steveimm/sai/compare/v1.5.0...v1.5.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* correct outdated texts in the interface and the guides ([#135](https://github.com/steveimm/sai/issues/135)) ([fa99fbb](https://github.com/steveimm/sai/commit/fa99fbbedb76139d43a27a64e445f791a538294a))
+* do not repeat the path of the conversation in each summary ([#136](https://github.com/steveimm/sai/issues/136)) ([9346d22](https://github.com/steveimm/sai/commit/9346d229952822c77c4164a5b24f43799c179e62)), refs [#106](https://github.com/steveimm/sai/issues/106)
+* show errors in red and warnings in yellow ([#134](https://github.com/steveimm/sai/issues/134)) ([b382681](https://github.com/steveimm/sai/commit/b38268180d613ba35fd2d8d63779b899058b9e64))
+* show how many tokens a compaction has freed ([#132](https://github.com/steveimm/sai/issues/132)) ([7aabe06](https://github.com/steveimm/sai/commit/7aabe0616069ed062502e94155c8bc17727f8682))
+
 ## [1.5.0](https://github.com/steveimm/sai/compare/v1.4.0...v1.5.0) (2026-12-25)
 
 
