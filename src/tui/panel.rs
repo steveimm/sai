@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Modifier;
@@ -14,6 +14,7 @@ use crate::agent::{Agent, Delivery};
 use crate::tui::app::{App, Focus, View, check_images, drive, take_back, take_rows, waiting_lines};
 use crate::tui::commands::{is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
+use crate::tui::dialog::Question;
 use crate::tui::draft::Prompt;
 use crate::tui::row::{MARGIN, inset, truncate};
 use crate::tui::theme::{accent, bold, dim, hints};
@@ -86,10 +87,6 @@ impl Panel {
 
     pub fn tick(&mut self) {
         self.side.iter_mut().for_each(|side| side.composer.tick());
-    }
-
-    pub fn set_cwd(&mut self, cwd: &Path) {
-        self.side.iter_mut().for_each(|side| side.composer.set_cwd(cwd.into()));
     }
 }
 
@@ -216,6 +213,14 @@ impl App {
         }
     }
 
+    /// Shows paths in the side chat as they are in the folder of the main agent.
+    pub fn set_side_folder(&mut self, cwd: &Path) {
+        if let Some(side) = &mut self.panel.side {
+            side.composer.set_cwd(cwd.into());
+            self.views.get_mut(&side.agent.id).into_iter().for_each(|view| view.transcript.set_cwd(cwd));
+        }
+    }
+
     // Side chat.
 
     /// Opens the side chat and asks, or lets the user type when there is no question.
@@ -225,11 +230,9 @@ impl App {
         }
         check_images(&self.agent, &question)?;
         if self.panel.side.is_none() {
-            let agent = self.agent.side_chat();
             let mut composer = Composer::new();
             composer.set_cwd(self.agent.cwd());
-            self.views.insert(agent.id.clone(), View::new(agent.clone(), Transcript::in_folder(&self.agent.cwd())));
-            let driver = drive(agent.clone(), self.settled.clone());
+            let (agent, driver) = self.start_chat();
             self.panel.side = Some(Side { agent, composer, driver });
         }
         self.panel.is_side_open = true;
@@ -245,6 +248,35 @@ impl App {
         Ok(())
     }
 
+    /// Starts an agent for the side chat, with an empty view.
+    fn start_chat(&mut self) -> (Arc<Agent>, JoinHandle<()>) {
+        let agent = self.agent.side_chat();
+        self.views.insert(agent.id.clone(), View::new(agent.clone(), Transcript::in_folder(&self.agent.cwd())));
+        let driver = drive(agent.clone(), self.settled.clone());
+        (agent, driver)
+    }
+
+    /// Stops an agent of the side chat. Its session stays in the folder of the main one.
+    fn stop_chat(&mut self, agent: &Agent, driver: JoinHandle<()>) {
+        agent.close();
+        self.views.remove(&agent.id);
+        self.closing.push((agent.session().path.clone(), driver));
+    }
+
+    /// Starts an empty side chat in place of this one. What was not sent stays in the input.
+    fn clear_side(&mut self) {
+        if self.panel_transcript().is_none_or(|transcript| transcript.is_empty()) {
+            return;
+        }
+        self.take_questions();
+        let (agent, driver) = self.start_chat();
+        if let Some(side) = &mut self.panel.side {
+            let agent = std::mem::replace(&mut side.agent, agent);
+            let driver = std::mem::replace(&mut side.driver, driver);
+            self.stop_chat(&agent, driver);
+        }
+    }
+
     pub fn close_side(&mut self) {
         self.panel.is_side_open = false;
         self.focus = Focus::Input;
@@ -255,15 +287,13 @@ impl App {
         self.panel.is_side_open = false;
         if let Some(side) = self.panel.side.take() {
             self.remember_question(side.composer.input());
-            side.agent.close();
-            let path = side.agent.session().path.clone();
-            self.closing.push((path, side.driver));
+            self.stop_chat(&side.agent, side.driver);
         }
     }
 
-    /// Whether the user reads the side chat. While a question about a call is open, it is the conversation.
+    /// Whether the user reads the side chat. While a question about a call is open, it is the conversation with this call.
     pub fn reads_side(&self) -> bool {
-        self.focus == Focus::Side && self.questions.is_empty()
+        self.focus == Focus::Side && self.questions.front().is_none_or(Question::is_of_side)
     }
 
     pub fn side_key(&mut self, key: KeyEvent) {
@@ -273,6 +303,9 @@ impl App {
                 self.focus = Focus::Input;
             }
             return;
+        }
+        if key.code == KeyCode::Char('x') && key.modifiers == KeyModifiers::CONTROL {
+            return self.clear_side();
         }
         if self.shortcut(key) || (!self.typing().completing() && self.scroll_key(key)) {
             return;
@@ -339,13 +372,15 @@ impl App {
 
     fn draw_side(&mut self, frame: &mut Frame, body: Rect) {
         let close_key = self.close_key();
-        let is_covered = self.is_covered();
+        // Its question can be behind one of another agent.
+        let (is_covered, is_asking) = (self.is_covered(), self.questions.iter().any(Question::is_of_side));
         let has_keys = self.focus == Focus::Side && !is_covered;
         let Some(side) = &self.panel.side else { return };
         let Some(view) = self.views.get(&side.agent.id) else { return };
 
         let text = inset(body);
         let activity = view.activity().or_else(|| self.is_side_connecting().then(|| "Connecting".into()));
+        let activity = activity.map(|activity| if is_asking { "Waiting for approval".into() } else { activity });
         let is_busy = activity.is_some();
         let status = activity.map(|activity| self.progress_line(activity, view.progress(), None, text.width.into()));
         // Between sending and the start of the run, a question would only flash up.
@@ -357,8 +392,16 @@ impl App {
         let keys = match self.focus {
             _ if is_covered || side.composer.completing() => Line::default(),
             Focus::Side => {
-                let escape = if is_busy { "interrupt" } else { "back" };
-                hints([("enter", "ask"), ("esc", escape), close_key.unwrap_or(("ctrl+c", "clear"))])
+                let ask = ("enter", "ask");
+                let escape = ("esc", if is_busy { "interrupt" } else { "back" });
+                // While something is typed, ctrl+c clears that.
+                let close = close_key.unwrap_or(("ctrl+c", "clear"));
+                let clear = ("ctrl+x", "clear chat");
+                // Whoever has asked something knows enter, so this gives way first.
+                let lines =
+                    [vec![ask, escape, close, clear], vec![escape, close, clear], vec![if is_busy { escape } else { close }, clear]];
+                let mut lines = lines.into_iter().filter(|_| !view.transcript.is_empty()).map(hints);
+                lines.find(|line| line.width() <= text.width.into()).unwrap_or_else(|| hints([ask, escape, close]))
             }
             _ => hints([("/btw", "ask")].into_iter().chain(close_key)),
         };

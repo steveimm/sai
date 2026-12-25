@@ -19,8 +19,6 @@ pub struct Reply {
     pub session: String,
     /// The ID of the last part that Claude Code keeps.
     pub last_part: String,
-    /// The same for the last part in front of the first call.
-    pub before_calls: String,
     /// How many earlier thoughts the server did not accept.
     pub dropped: usize,
     /// Of all messages. Claude Code goes on by itself after one that was too long.
@@ -99,9 +97,6 @@ impl Reply {
     /// Takes the event for a part that is complete. Claude Code keeps it, also when the rest breaks off.
     pub fn keep(&mut self, event: &Value) {
         for call in event["message"]["content"].as_array().into_iter().flatten().filter(|block| block["type"] == "tool_use") {
-            if self.kept.2 == 0 {
-                self.before_calls = self.last_part.clone();
-            }
             if call["input"]["__unparsedToolInput"].is_object() {
                 self.unread.push(call["id"].as_str().unwrap_or_default().into());
             }
@@ -373,7 +368,6 @@ mod tests {
         let message = &reply.message;
         let call = message.tool_calls[0].arguments.as_str();
         assert_eq!((message.stop, message.text.as_str(), call, reply.last_part.as_str()), (Stop::Tools, "Look.", "{\"a\":1}", "c"));
-        assert_eq!(reply.before_calls, "b");
 
         reply.refuse(&[json!({ "name": "demo__echo" })]);
         assert_eq!(reply.message.tool_calls[0].refusal, None);

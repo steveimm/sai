@@ -139,6 +139,13 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   The model and the classifier have to tell them apart, because only the user can give permission.
 - The side chat is an agent too, with a session of its own.
   It reads the conversation of the main agent and never changes it.
+  Its calls run like those of any agent, but only the tools that read, see `tools::is_allowed`.
+  Every other call gets a result that says so, in every permission mode and without a question to the user.
+  `tool_search` is one of these, because it would change the tools of the main agent.
+- The model, the folder and the tools of the side chat are those of the main agent when a question is asked.
+  `Agent::choice` of the side chat is only a copy, which the classifier needs.
+  A question that fails is left with a `Branch`, because one that the server refuses would make all later ones fail too.
+- **ctrl+x** gives the side chat another agent with a session of its own, so nothing has to be taken out of the old one.
 - A recap is no run, and neither waits for the other, see `Agent::start_recap`.
   It changes nothing that belongs to the run: its retries are in `Recap`, its end is `Event::RecapEnded`, and its tokens are not counted live.
   `esc` stops the run first, then a command with `!`, and only then the recap.
@@ -217,6 +224,10 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   Change them together with the behavior they describe.
 - A side question and a recap send the main conversation unchanged and add to its end, for the same reason.
   While the main agent runs, its calls without a result get one that says so, see `side::open_calls`.
+  All requests for the answer to a side question start with the conversation and the tools as they were when it was asked, see `side::Main`.
+  If the main agent changed them in between, the calls of the side chat would move, and Claude Code would lose their results.
+- One request has the calls of the side chat and of the main agent, and a server that counts from zero gives both the same IDs.
+  So each call of the side chat gets a new one, except with Claude Code, see `Agent::make_ids_unique`.
 - When a request finally fails or is stopped, the text of the last attempt that brought some is stored, see `Agent::stream`.
   After a failure it is an answer of its own with `Stop::Error`, which no request has.
 - A redirect with 301, 302 or 303 makes a GET of a POST, so `http::client` stops there and the error names the new address.
@@ -595,6 +606,8 @@ Ask before you change one.
 - Compaction keeps recent messages as they are and replaces the rest by one summary.
   It replaces the recent ones too when the server has refused the conversation and nothing older is left.
   Images that the model has not seen yet go last.
+- The side chat has no compaction.
+  When a request does not fit, the error names what takes most of the window and what helps, see `Agent::too_long`.
 - A rejected call stops the run, because the user usually wants to say something.
   In print mode it does not.
 - Subagents cannot start subagents, and up to four run at once unless the user chooses another number.

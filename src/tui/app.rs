@@ -629,7 +629,7 @@ impl App {
         &mut self.views.get_mut(&self.viewing).expect("the view on screen always exists").transcript
     }
 
-    /// The transcript that keys scroll. A question is about the conversation, so it is that one then.
+    /// The transcript that keys scroll. While a question is open, it is the one with the call, see `reads_side`.
     pub fn reading(&mut self) -> &mut Transcript {
         let is_side = self.reads_side();
         self.pane(Some(is_side))
@@ -1611,7 +1611,7 @@ impl App {
         let is_main = self.is_main();
         let recap = self.agent.current_recap().filter(|_| is_main);
         let view = &self.views[&self.viewing];
-        let is_asked = !self.questions.is_empty();
+        let is_asked = self.questions.iter().any(|question| !question.is_of_side());
         let is_connecting = is_main && self.is_connecting();
         let escape = match () {
             _ if is_connecting => Some("cancel"),

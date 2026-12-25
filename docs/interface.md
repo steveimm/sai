@@ -132,7 +132,8 @@ Drag the line on its left to change the width.
 **ctrl+d** with an empty input, or a click on the **x** in its corner, closes the side chat or removes the pinned message.
 
 `/btw why this file?` asks a question about the conversation, and `/btw` alone opens the panel or goes back to it.
-The model answers from the conversation so far, without tools, and the main conversation stays as it is.
+The model answers from the conversation so far, and the main conversation stays as it is.
+It can also read files, search and load web pages for the answer, but change nothing and run no commands, see [tools.md](tools.md).
 Commands such as `/model` work there too, but `!` and `/skill:<name>` are sent as text.
 
 These keys work while the cursor is in the panel.
@@ -141,9 +142,10 @@ A click on an input moves the cursor there.
 | Key | Action |
 | --- | --- |
 | **enter**, **tab** | Ask. While an answer arrives, the question waits. |
-| **esc** | Interrupt the answer, or go back to the main input. The panel stays open. |
+| **esc** | Interrupt the answer and its tool calls, or go back to the main input. The panel stays open. |
 | **ctrl+c** | Clear the input, then interrupt, then close the side chat. |
 | **ctrl+d** | Close the side chat when its input is empty. `/btw` shows it again. |
+| **ctrl+x** | Clear the side chat, also while an answer arrives. What you typed stays in the input, and the old side chat stays in the folder of the session. |
 | **pgup**, **pgdn**, **ctrl+o** | Same as in the main view. |
 
 In windows with less than 90 columns, the side chat takes the place of the conversation while the cursor is in it, and a pinned message is hidden.

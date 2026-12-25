@@ -271,13 +271,10 @@ async fn answer(request: &Request<'_>, state: &mut State, reply: &mut Reply, on:
     };
     running.read(reply, on).await?;
 
-    // Nobody makes these calls, so the conversation goes on in front of them.
-    let is_cut = !request.allow_tools && !reply.message.tool_calls.is_empty();
-    let last_part = if is_cut { &mut reply.before_calls } else { &mut reply.last_part };
     let tools = &running.process.tools[..running.tools];
     let place = Place {
         session: std::mem::take(&mut reply.session),
-        message: std::mem::take(last_part),
+        message: std::mem::take(&mut reply.last_part),
         history: conversation.hash,
         system: conversation.system_hash,
         tools: if tools == conversation.tools { Vec::new() } else { tools.to_vec() },
@@ -290,7 +287,7 @@ async fn answer(request: &Request<'_>, state: &mut State, reply: &mut Reply, on:
     if !has_calls {
         state.latest = Some(place.clone());
     }
-    if is_cut || request.worker.is_none() || place.message.is_empty() {
+    if request.worker.is_none() || place.message.is_empty() {
         state.finish().await;
     }
     if !place.message.is_empty() {

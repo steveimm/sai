@@ -43,8 +43,7 @@ impl Terminal {
             (File::from_raw_fd(ours), File::from_raw_fd(its))
         };
         command.stdin(its.try_clone().unwrap()).stdout(its.try_clone().unwrap()).stderr(its);
-        let screen = vec![vec![' '; COLUMNS.into()]; ROWS.into()];
-        let mut terminal = Self { sai: command.spawn().unwrap(), side: ours, screen, cursor: (0, 0) };
+        let mut terminal = Self { sai: command.spawn().unwrap(), side: ours, screen: Vec::new(), cursor: (0, 0) };
 
         // The first frame has no rows.
         terminal.resize(COLUMNS, 0);
@@ -57,7 +56,9 @@ impl Terminal {
         terminal
     }
 
-    fn resize(&self, columns: u16, rows: u16) {
+    /// Changes the size of the window, which sai then draws again as a whole.
+    pub fn resize(&mut self, columns: u16, rows: u16) {
+        self.screen = vec![vec![' '; columns.into()]; rows.into()];
         let size = libc::winsize { ws_row: rows, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0 };
         assert_eq!(unsafe { libc::ioctl(self.side.as_raw_fd(), libc::TIOCSWINSZ as _, &size) }, 0);
     }
@@ -67,7 +68,7 @@ impl Terminal {
     }
 
     /// Clicks with the left button. Columns and rows count from 1.
-    fn click(&mut self, column: u16, row: u16) {
+    pub fn click(&mut self, column: u16, row: u16) {
         self.write(&format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m"));
     }
 
@@ -933,7 +934,6 @@ fn keys_pin_the_message_before_and_after() {
     });
     let mut terminal = Terminal::start(sandbox.command(&[]), "");
     // The panel needs a wide window.
-    terminal.screen = vec![vec![' '; 120]; ROWS.into()];
     terminal.resize(120, ROWS);
     for message in ["one", "two"] {
         terminal.write(&format!("{message}\r"));
@@ -974,7 +974,7 @@ fn keys_pin_the_message_before_and_after() {
         wait(&mut terminal, Some(message));
     }
     terminal.write("\x1b");
-    terminal.wait_for("› Ask anything");
+    terminal.wait_until_gone("enter open");
     terminal.write("\x04");
     wait(&mut terminal, None);
     terminal.write(&format!("{down}three\r"));

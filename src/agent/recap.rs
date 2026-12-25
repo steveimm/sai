@@ -4,7 +4,6 @@ use std::time::Instant;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::side::open_calls;
 use crate::agent::{Agent, Event, Retry};
 use crate::llm::message::{from_sai, push_user, to_wire};
 use crate::llm::{Delta, Failure, Request};
@@ -69,14 +68,8 @@ impl Agent {
 
         tools::ready(self, cancel).await;
         // The request repeats the last one, so the server can reuse its prompt cache.
-        let (mut messages, after) = {
-            let (system, is_running) = (self.system(), self.is_running());
-            let session = self.session();
-            let context = session.context();
-            let open = open_calls(&context, is_running);
-            let conversation = context.iter().map(|(_, message)| message.as_ref()).chain(&open);
-            (to_wire(&system, conversation, &choice.model), session.end())
-        };
+        let (conversation, after) = self.whole_context();
+        let mut messages = to_wire(&self.system(), &conversation, &choice.model);
         let instruction = from_sai(PROMPT.trim_end());
         push_user(&mut messages, json!(instruction));
         // During a run, results can have arrived since the last count.
