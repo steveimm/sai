@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 
 use anyhow::{Error, Result};
@@ -19,6 +20,9 @@ use crate::variables;
 // The fields of the form.
 const NAME: usize = 0;
 const VALUE: usize = 1;
+
+/// Why a value has no effect that sai would have after a restart.
+const RESTART: &str = "restart required";
 
 /// Characters at the end of a value that the list shows, and how long the value has to be for that.
 const SHOWN_CHARS: usize = 4;
@@ -100,20 +104,26 @@ impl App {
     }
 
     fn variables(&self) -> Result<Vec<Item>> {
-        let item = |(name, value): (&String, &String)| Item::new(name, name, hidden(value) + self.variable_state(name, value));
+        let item = |(name, value): (&String, &String)| Item::new(name, name, hidden(value)).problem(self.variable_problem(name, value));
         Ok(Config::load()?.env.iter().map(item).collect())
     }
 
     /// Why a value has no effect now, if that is so.
-    fn variable_state(&self, name: &str, value: &str) -> &'static str {
+    fn variable_problem(&self, name: &str, value: &str) -> &'static str {
         let current = std::env::var_os(name);
         if current.as_deref() == Some(OsStr::new(value)) {
             ""
         } else if current.is_none() || self.set_env.contains(name) {
-            " · counts after a restart"
+            RESTART
         } else {
-            " · the shell has another value"
+            "overridden by the shell"
         }
+    }
+
+    /// Whether sai would have other variables after a restart with this `[env]`.
+    pub fn needs_restart(&self, env: &BTreeMap<String, String>) -> bool {
+        self.set_env.iter().any(|name| !env.contains_key(name))
+            || env.iter().any(|(name, value)| self.variable_problem(name, value) == RESTART)
     }
 
     pub fn add_variable(&mut self, selected: &str) {
@@ -162,8 +172,12 @@ impl App {
         if let Some(Dialog::List { list, .. }) = &mut self.dialog {
             list.set_items_after_deletion(items);
         }
-        let more = if self.set_env.contains(name) { " It stays set until sai starts again." } else { "" };
-        self.notify(format!("Deleted {}.{more}", single_line(name)));
+        let deleted = format!("Deleted {}.", single_line(name));
+        if self.set_env.contains(name) {
+            self.tell(Icon::Stopped, format!("{deleted} Restart required."));
+        } else {
+            self.notify(deleted);
+        }
         Ok(())
     }
 }

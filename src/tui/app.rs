@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -28,7 +28,7 @@ use crate::llm::claude::{self, Limit};
 use crate::llm::message::Part;
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, new_id, plural, single_line};
-use crate::tui::cell::{Cell, FROM_MAIN};
+use crate::tui::cell::{Cell, FROM_MAIN, Icon};
 use crate::tui::clipboard::{self, Copied, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
@@ -96,7 +96,7 @@ impl View {
     }
 
     /// What the agent is doing, or nothing.
-    pub fn activity(&self) -> Option<String> {
+    pub fn activity(&self) -> Option<Line<'static>> {
         let run = self.run.as_ref()?;
         let of_message = if self.transcript.is_thinking() { "Thinking" } else { "Working" };
         Some(retry_label(&run.retry).unwrap_or_else(|| run.activity.unwrap_or(of_message).into()))
@@ -110,10 +110,10 @@ impl View {
 }
 
 /// Says why sai waits before it sends a request again. None once it has sent it.
-fn retry_label(retry: &Option<Retry>) -> Option<String> {
+fn retry_label(retry: &Option<Retry>) -> Option<Line<'static>> {
     let (attempt, until, error) = retry.as_ref().filter(|(_, until, _)| *until > Instant::now())?;
     let left = until.saturating_duration_since(Instant::now()).as_secs();
-    Some(format!("Retry {attempt} in {left}s · {}", single_line(error)))
+    Some(Line::from(Span::styled(format!("Retry {attempt} in {left}s · {}", single_line(error)), warning())))
 }
 
 /// Where keys go while no dialog is open.
@@ -181,9 +181,7 @@ pub struct App {
     pub settled: CancellationToken,
     /// Whether all servers have listed their models or failed. False while they are asked again.
     pub is_listed: bool,
-    /// `[env]` of the config with which sai has started.
-    pub first_env: BTreeMap<String, String>,
-    /// Those of `first_env` that sai has set, because the shell had not.
+    /// The variables of `[env]` that sai has set at its start, because the shell had not.
     pub set_env: BTreeSet<String>,
     /// The last problem with the lists of models, which is shown once.
     list_problem: String,
@@ -211,7 +209,7 @@ pub struct App {
     step: usize,
     /// The time of the last tick on the wall clock, because an `Instant` does not count the sleep of the computer.
     ticked: SystemTime,
-    notice: Option<(String, Instant)>,
+    notice: Option<(Line<'static>, Instant)>,
     /// A key that does something when it is pressed again.
     pressed: Option<(Twice, Instant)>,
     /// Not known until the focus changes. Some terminals never report it.
@@ -380,7 +378,6 @@ impl App {
             closing: Vec::new(),
             settled,
             is_listed: false,
-            first_env: shared.config().env.clone(),
             set_env: BTreeSet::new(),
             list_problem: String::new(),
             views: HashMap::new(),
@@ -430,7 +427,7 @@ impl App {
                 drop(input);
                 let edited = terminal.suspended(|| self.edit_draft());
                 input = EventStream::new();
-                edited.map(|edited| edited.unwrap_or_else(|error| self.notify(format!("{error:#}"))))
+                edited.map(|edited| edited.unwrap_or_else(|error| self.tell(Icon::Failed, format!("{error:#}"))))
             }
             Request::Suspend => {
                 drop(input);
@@ -662,7 +659,12 @@ impl App {
 
     /// Shows a short message above the input box, for what the screen does not show otherwise.
     pub fn notify(&mut self, text: impl Into<String>) {
-        self.notice = Some((text.into(), Instant::now()));
+        self.notice = Some((Line::styled(text.into(), dim()), Instant::now()));
+    }
+
+    /// The same for an error or a warning.
+    pub fn tell(&mut self, icon: Icon, text: impl AsRef<str>) {
+        self.notice = Some((Line::from_iter(icon.with(text.as_ref())), Instant::now()));
     }
 
     pub fn warn(&mut self, text: String) {
@@ -673,7 +675,7 @@ impl App {
     pub fn report(&mut self, error: &anyhow::Error) {
         let transcript = self.reading();
         transcript.follow();
-        transcript.push(Cell::Problem { text: format!("{error:#}"), severe: false });
+        transcript.push(Cell::Problem { text: format!("{error:#}"), severe: true });
     }
 
     fn copy(&mut self, text: &str) {
@@ -688,7 +690,7 @@ impl App {
                     }
                 }
             }
-            Err(error) => self.notify(error),
+            Err(error) => self.tell(Icon::Failed, error),
         }
     }
 
@@ -834,6 +836,7 @@ impl App {
                 self.alert("Approval needed");
             }
             Event::Warning(text) => view.transcript.push(Cell::Problem { text, severe: false }),
+            Event::Error(text) => view.transcript.push(Cell::Problem { text, severe: true }),
             // While the agent works, its end is what the user waits for.
             Event::RecapEnded { outcome } if !self.agent.is_running() => self.alert_end(&outcome),
             Event::RecapEnded { .. } => {}
@@ -916,7 +919,7 @@ impl App {
                 let agent = if self.focus == Focus::Side { self.agent.clone() } else { self.shown() };
                 let takes_images = agent.choice().is_none_or(|choice| choice.model.config.images);
                 if let Some(notice) = self.typing().paste(text, takes_images) {
-                    self.notify(notice);
+                    self.tell(Icon::Stopped, notice);
                 }
                 if let Some(question) = self.question() {
                     question.typed();
@@ -940,7 +943,7 @@ impl App {
         }
         match pasted {
             Ok(Pasted::Image(_)) if matches!(self.dialog, Some(Dialog::Setup(_) | Dialog::Variable(_))) => {
-                self.notify("Only text can be pasted here.");
+                self.tell(Icon::Failed, "Only text can be pasted here.");
             }
             Ok(Pasted::Image(image)) => {
                 self.typing().attach(image);
@@ -949,7 +952,7 @@ impl App {
                 }
             }
             Ok(Pasted::Text(text)) => self.paste(&text),
-            Err(error) => self.notify(error),
+            Err(error) => self.tell(Icon::Failed, error),
         }
     }
 
@@ -1398,7 +1401,7 @@ impl App {
     fn send(&mut self, prompt: Prompt, delivery: Delivery) {
         if !self.has_provider() {
             self.composer.put_back();
-            return self.notify("Add a provider first, with /provider.");
+            return self.tell(Icon::Failed, "Add a provider first, with /provider.");
         }
         if let Err(error) = check_images(&self.shown(), &prompt) {
             return self.give_back(&error);
@@ -1601,7 +1604,7 @@ impl App {
                 // Otherwise the user would type into a side chat that is not on screen.
                 if self.focus == Focus::Side && usize::from(area.y) < MIN_PANEL_ROWS + queue.len() + status_rows {
                     self.focus = Focus::Input;
-                    self.notify("The window is too low for the side chat.");
+                    self.tell(Icon::Stopped, "The window is too low for the side chat.");
                 }
                 let placeholder = if self.shown().is_running() { "Steer or follow up" } else { "Ask anything" };
                 self.composer.draw(frame, area, self.focus == Focus::Input, placeholder);
@@ -1678,9 +1681,13 @@ impl App {
             None => lines.extend(escape.take().map(Line::from)),
         }
         if let Some(recap) = recap {
-            let retry = retry_label(&recap.retry).map(|retry| format!(" · {retry}")).unwrap_or_default();
+            let mut label = Line::from("Making a recap");
+            if let Some(retry) = retry_label(&recap.retry) {
+                label.push_span(" · ");
+                label.spans.extend(retry.spans);
+            }
             let progress = (recap.started.elapsed(), 0);
-            lines.push(self.progress_line(format!("Making a recap{retry}"), Some(progress), escape, width));
+            lines.push(self.progress_line(label, Some(progress), escape, width));
         }
         lines
     }
@@ -1688,12 +1695,12 @@ impl App {
     /// What is being done, for how long, how many tokens the model has written for it and the key that acts on it.
     pub fn progress_line(
         &self,
-        label: String,
+        label: Line<'static>,
         progress: Option<(Duration, u64)>,
         key: Option<Vec<Span<'static>>>,
         width: usize,
     ) -> Line<'static> {
-        let label = Line::styled(label, bold());
+        let label = label.patch_style(bold());
         let taken = |facts: &[Vec<Span>]| 2 + facts.iter().flatten().map(Span::width).sum::<usize>() + 3 * facts.len();
         let mut facts: Vec<Vec<Span>> = Vec::new();
         facts.extend(progress.map(|(elapsed, _)| vec![Span::styled(format_duration(elapsed), dim())]));
@@ -1824,7 +1831,7 @@ impl App {
         let notice = match (&self.pressed, &self.notice) {
             (Some((Twice::Quit, _)), _) => hints([("ctrl+c again", "quit")]),
             (Some((Twice::Back, _)), _) => hints([("esc again", "go back")]),
-            (_, Some((notice, _))) => Line::styled(notice.clone(), dim()),
+            (_, Some((notice, _))) => notice.clone(),
             (_, None) => return,
         };
         let Some(y) = input.y.checked_sub(1) else { return };

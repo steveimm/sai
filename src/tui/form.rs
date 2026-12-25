@@ -261,7 +261,7 @@ impl Form {
 
     fn note(&self, width: usize) -> Vec<Line<'static>> {
         let (icon, text, style) = match &self.note {
-            Some((icon, text)) => (Some(icon.span()), text.as_str(), Style::new()),
+            Some((icon, text)) => (Some(icon.span()), text.as_str(), icon.style_or(Style::new())),
             None => (None, self.fields[self.focus].help, dim()),
         };
         let indent = Span::raw(if icon.is_some() { "  " } else { "" });

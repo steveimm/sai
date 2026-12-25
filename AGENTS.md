@@ -412,6 +412,12 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   A server that connects has the same one as a server that works, so ask for its state, see `Mcp::status`.
   In lists with a current choice, `●` marks it and `○` all others, see `Item::current`.
   The agents below the input box are such a list, so there the icon does not say whether one runs.
+- An error has `✗` and red text, and a warning has `■` and yellow text, see `Icon::with`.
+  After an error, what the user or the agent wanted was not done.
+  After a warning, sai goes on, but something is missing, has no effect, or not yet, such as `■ restart required`.
+  Dim text is for what works, for what comes by itself later, and for when there was nothing to do.
+  Use `App::report` and `App::warn` in the transcript, `App::tell` for a notice, `Form::tell` in a form and `Item::problem` in a list.
+  A call, a task or a subagent has only the icon, and a line of hints or the status line only the color.
 - What can be on or off has `●` or `○`, or `✗` when it has failed, and `space` with the hint "toggle" switches it, in lists and in forms.
 - In the transcript, the `●` of a running tool call and the `•` of a thought that is arriving blink: they are left out every other half second.
   All use one clock, see `Transcript::set_blink`.

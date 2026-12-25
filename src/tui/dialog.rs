@@ -19,7 +19,7 @@ use crate::tui::diff;
 use crate::tui::highlight::{highlight, language_of};
 use crate::tui::row::{self, truncate, width, wrap};
 use crate::tui::scrollbar::ScrollBar;
-use crate::tui::theme::{accent, bold, dim, hints, theme, warning};
+use crate::tui::theme::{accent, bold, dim, error, hints, theme, warning};
 
 const LIST_ROWS: usize = 10;
 /// Columns of one part of `Item::branches`.
@@ -105,6 +105,8 @@ pub struct Item {
     pub label: String,
     /// Dim text after the label.
     pub detail: String,
+    /// What is wrong, after the detail. It is an error when the icon says that the item has failed, and otherwise a warning.
+    pub problem: String,
     /// Dim text at the end, which gets only the room that is left.
     pub more: String,
     /// Makes the label bold, as for the agent on screen.
@@ -120,6 +122,11 @@ impl Item {
 
     pub fn more(mut self, more: impl Into<String>) -> Self {
         self.more = more.into();
+        self
+    }
+
+    pub fn problem(mut self, problem: impl Into<String>) -> Self {
+        self.problem = problem.into();
         self
     }
 
@@ -235,7 +242,7 @@ impl List {
     fn shown(&self) -> Vec<&Item> {
         let filter = self.filter().to_lowercase();
         let matches = |item: &&Item| {
-            let text = format!("{} {} {}", item.label, item.detail, item.more).to_lowercase();
+            let text = format!("{} {} {} {}", item.label, item.detail, item.problem, item.more).to_lowercase();
             filter.split_whitespace().all(|word| text.contains(word))
         };
         if filter.is_empty() {
@@ -397,13 +404,23 @@ pub fn item_line(item: &Item, selected: bool, has_icons: bool, width: usize) -> 
         spans.extend([item.icon.map_or(Span::raw(" "), Icon::span), Span::raw(" ")]);
     }
     let part = |text: &str| if text.is_empty() { String::new() } else { format!(" · {}", single_line(text)) };
-    let detail = part(&item.detail);
-    let taken = spans.iter().map(Span::width).sum::<usize>() + row::width(&detail);
+    let mut after = vec![Span::styled(part(&item.detail), dim())];
+    if !item.problem.is_empty() {
+        let problem = single_line(&item.problem);
+        after.push(Span::styled(" · ", dim()));
+        // The icon of an error is in front of the item.
+        match item.icon {
+            Some(Icon::Failed) => after.push(Span::styled(problem, error())),
+            _ => after.extend(Icon::Stopped.with(&problem)),
+        }
+    }
+    let after = Line::from(after);
+    let taken = spans.iter().map(Span::width).sum::<usize>() + row::line_width(&after);
     let style = if item.is_shown { bold() } else { Style::new() };
     let label = Line::styled(single_line(&item.label), if selected { style.patch(accent()) } else { style });
 
     spans.extend(truncate(&label, width.saturating_sub(taken).max(width / 3)));
-    spans.push(Span::styled(detail, dim()));
+    spans.extend(after.spans);
     let mut line = truncate(&Line::from(spans), width);
 
     let room = width.saturating_sub(row::line_width(&line));
@@ -630,7 +647,7 @@ impl Question {
         let Approval { folder, arguments, real_path, preview, reason, .. } = &self.approval;
         let place = |label: &'static str, path| Line::from(vec![Span::styled(label, dim()), Span::raw(reveal_name(&display_path(path)))]);
         let mut lines = Vec::from_iter(folder.as_ref().map(|folder| place("in ", folder)));
-        let mut reason = reason.as_ref().map(|reason| Line::styled(single_line(&reveal(reason)), warning()));
+        let mut reason = reason.as_ref().map(|reason| Line::from_iter(Icon::Stopped.with(&single_line(&reveal(reason)))));
         let mut fields: Vec<(&String, &Value)> = arguments.iter().collect();
         fields.sort_by_key(|(name, _)| match name.as_str() {
             // It and where a link leads have to be visible in a low window too, so a long reason comes after them.
@@ -891,6 +908,11 @@ mod tests {
         assert_eq!(row("fix the failing test", "2h ago"), "  ● fix the fa… · 2h ago");
         assert_eq!(row("日本語テキスト", "2h ago"), "  ● 日本語テキ… · 2h ago");
         assert_eq!(row("fix the failing test", "2h ago · ~/Git/project"), "  ● fix the… · 2h ago ·…");
+        let warned = item_line(&Item::new("", "fix the failing test", "2h ago").problem("old"), false, false, 30);
+        assert_eq!(warned.to_string(), "  fix the fa… · 2h ago · ■ old");
+        assert_eq!(warned.spans.last().unwrap().style, warning());
+        let failed = item_line(&Item::new("", "login", "").icon(Icon::Failed).problem("why"), false, true, 24);
+        assert_eq!((failed.to_string().as_str(), failed.spans.last().unwrap().style), ("  ✗ login · why", error()));
 
         let item = |label: &str| Item::new("", label, "2h ago").more("the first message");
         assert_eq!(item_line(&item("login"), false, false, 24).to_string(), "  login · 2h ago");

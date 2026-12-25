@@ -92,6 +92,16 @@ impl Icon {
             Self::Stopped => Span::styled("■", warning()),
         }
     }
+
+    /// How the text of an error or a warning looks. Any other text has the given style.
+    pub fn style_or(self, other: Style) -> Style {
+        if matches!(self, Self::Failed | Self::Stopped) { self.span().style } else { other }
+    }
+
+    /// The icon of an error or a warning with its text.
+    pub fn with(self, text: &str) -> [Span<'static>; 2] {
+        [self.span(), Span::styled(format!(" {text}"), self.style_or(Style::new()))]
+    }
 }
 
 /// The icon of a subagent.
@@ -325,7 +335,7 @@ impl Tool {
         }
         let style = match () {
             // Failures of tools are one sentence. A failed command has output of its own.
-            _ if failed && !self.is_command() => error(),
+            _ if failed && !self.is_command() => self.icon().style_or(Style::new()),
             // Tells it from the task above it.
             _ if self.task().is_some() => dim(),
             _ => Style::new(),
