@@ -48,11 +48,11 @@ EXA_API_KEY = "..."
 These variables are set for sai, the commands of the agent, MCP servers and Claude Code, which gets none that start with `ANTHROPIC_`.
 Each value is a text in quotes, also a number.
 One that is already set in the shell that starts sai keeps its value.
-A change counts from the next start of sai, not with `/reload`.
+Restart sai to apply a change, because `/reload` is not enough.
 
 `/env` shows, adds, changes and deletes these variables, also while the agent works.
 The list has at most the last 4 characters of each value, and **enter** shows all of it in a form.
-A variable without effect says why: the shell has another value, or it counts after a restart.
+A variable without effect has a yellow `■` that says why: a restart is required, or it is overridden by the shell.
 `/env` leaves the rest of `config.toml` as it is, but deletes the comment behind a variable together with it.
 After a change, only you can read and write the file.
 Change the file by hand for a value with line breaks or tabs, and to add or delete one in `env = { ... }`.

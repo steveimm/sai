@@ -990,7 +990,7 @@ impl Agent {
             Ok(()) => Outcome::Done,
             Err(_) if cancel.is_cancelled() => Outcome::Interrupted,
             Err(error) => {
-                self.emit(Event::Warning(error.clone()));
+                self.emit(Event::Error(error.clone()));
                 Outcome::Failed(error)
             }
         }

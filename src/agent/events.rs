@@ -60,6 +60,9 @@ pub enum Event {
     Approval(Box<Approval>),
     /// Queue, context size, subagent list or another live value changed.
     Changed,
+    /// Something was not done. The error of a run comes with its last message.
+    Error(String),
+    /// It goes on, but not as the user would expect.
     Warning(String),
 }
 

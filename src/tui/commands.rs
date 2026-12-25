@@ -30,7 +30,7 @@ use crate::tui::draft::{Image, Prompt};
 use crate::tui::history;
 use crate::tui::panel::SPLIT_WIDTH;
 use crate::tui::provider::Setup;
-use crate::tui::theme::{ALT, ANSWER_KEYS, EDIT_KEY, accent, bold, dim, hints};
+use crate::tui::theme::{ALT, ANSWER_KEYS, EDIT_KEY, accent, bold, dim, error, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::tui::tree::Tree;
 use crate::tui::usage;
@@ -292,7 +292,7 @@ impl App {
     pub fn save(&mut self, change: impl Fn(&mut State)) {
         change(&mut self.shared.state.write().unwrap());
         if let Err(error) = State::update(change) {
-            self.notify(format!("The choice is not saved. {error:#}"));
+            self.tell(Icon::Stopped, format!("The choice is not saved. {error:#}"));
         }
     }
 
@@ -560,7 +560,7 @@ impl App {
     fn reload(&mut self) -> Result<()> {
         self.check_unused()?;
         let config = Config::load()?;
-        let needs_restart = config.env != self.first_env;
+        let needs_restart = self.needs_restart(&config.env);
         self.use_config(config);
         // Subagents can be in other folders than the one that is entered now.
         self.shared.update_skills();
@@ -568,7 +568,7 @@ impl App {
         self.enter_folder(true);
         self.notify("Reloaded the config, AGENTS.md, skills, notes and MCP servers.");
         if needs_restart {
-            self.warn("The changes of [env] in the config count when sai starts again.".into());
+            self.warn("Restart sai to apply the changes of [env].".into());
         }
         Ok(())
     }
@@ -671,7 +671,8 @@ impl App {
             let hidden = if skill.hidden { "only you · " } else { "" };
             Item::new(&skill.name, &skill.name, format!("{state}{hidden}{}", folder(&skill.path))).icon(icon).on(Some(!skill.is_off))
         });
-        let skipped = self.skipped.iter().map(|(path, reason)| Item::new(folder(path), folder(path), reason).icon(Icon::Failed));
+        let skipped =
+            self.skipped.iter().map(|(path, reason)| Item::new(folder(path), folder(path), "").icon(Icon::Failed).problem(reason));
         found.chain(skipped).collect()
     }
 
@@ -723,29 +724,30 @@ impl App {
 
     /// What a conversation in this folder starts with. Only the main agent has memory.
     pub fn header(&self, cwd: &Path, is_main: bool) -> Vec<Line<'static>> {
-        let mut facts: Vec<String> = prompt::context_files(cwd).0.iter().map(|(path, _)| display_path(path)).collect();
+        let fact = |text: String| Line::styled(single_line(&text), dim());
+        let mut facts: Vec<Line> = prompt::context_files(cwd).0.iter().map(|(path, _)| fact(display_path(path))).collect();
         if is_main {
-            facts.push(self.memory_fact());
+            facts.push(fact(self.memory_fact()));
         }
         let (skills, skipped) = prompt::skills(&self.shared.config(), &self.shared.state.read().unwrap(), cwd);
         let skills: Vec<String> = skills.into_iter().filter(|skill| !skill.is_off).map(|skill| skill.name).collect();
         if !skills.is_empty() {
-            facts.push(format!("Skills: {}", first_names(&skills)));
+            facts.push(fact(format!("Skills: {}", first_names(&skills))));
         }
         if !skipped.is_empty() {
-            facts.push(format!("{} not loaded · /skills", plural(skipped.len(), "skill", "skills")));
+            facts.push(Line::from_iter(Icon::Stopped.with(&format!("{} not loaded · /skills", plural(skipped.len(), "skill", "skills")))));
         }
         let is_usable = |server: &mcp::ServerInfo| !matches!(server.status, mcp::Status::Failed(_) | mcp::Status::Disabled);
         let servers: Vec<String> = self.shared.mcp.servers().into_iter().filter(is_usable).map(|server| server.name).collect();
         if !servers.is_empty() {
-            facts.push(format!("MCP servers: {}", first_names(&servers)));
+            facts.push(fact(format!("MCP servers: {}", first_names(&servers))));
         }
         let version = Line::styled(concat!("v", env!("CARGO_PKG_VERSION")), bold());
         let mut lines = vec![version, Line::styled(display_path(cwd), dim()), hints([("/help", "show keys and commands")])];
         if !facts.is_empty() {
             lines.push(Line::default());
         }
-        lines.extend(facts.into_iter().map(|fact| Line::styled(single_line(&fact), dim())));
+        lines.extend(facts);
         lines
     }
 
@@ -850,9 +852,9 @@ impl App {
         self.set_pin(Some(index));
         self.agent.push(Entry::Pin { entry: Some(index) });
         if crossterm::terminal::size().is_ok_and(|(width, _)| width < SPLIT_WIDTH) {
-            self.notify(format!("The pinned message needs a window of {SPLIT_WIDTH} columns."));
+            self.tell(Icon::Stopped, format!("The pinned message needs a window of {SPLIT_WIDTH} columns."));
         } else if self.panel.shows_side() {
-            self.notify("The pinned message shows when the side chat is closed.");
+            self.tell(Icon::Stopped, "The pinned message shows when the side chat is closed.");
         }
     }
 
@@ -943,7 +945,7 @@ impl App {
         lines.extend(spec.instruction.iter().flat_map(|text| field("Instruction", text)));
         lines.extend(field("Folder", &display_path(&spec.cwd)));
         lines.extend(log.iter().flat_map(|path| field("Log", &display_path(path))));
-        lines.extend(error.iter().flat_map(|text| field("Error", text)));
+        lines.extend(error.iter().flat_map(|text| labelled("Error", error_lines(text))));
         if !output.trim().is_empty() {
             lines.push(Line::default());
             lines.extend(text_lines(output.trim_end()));
@@ -1014,7 +1016,7 @@ impl App {
             Line::from(vec![name, Span::styled(mark, accent()), Span::styled(format!(" {}", tool.summary()), dim())])
         };
         match &server.status {
-            mcp::Status::Failed(error) => lines.extend(text_lines(error)),
+            mcp::Status::Failed(error) => lines.extend(error_lines(error)),
             _ => lines.extend(server.tools.iter().map(tool)),
         }
         Some(lines)
@@ -1212,6 +1214,7 @@ impl App {
                 lines.extend(text_lines(&text));
                 self.open_text(item.label, lines, None);
             }
+            Kind::Skills if item.icon == Some(Icon::Failed) => self.open_text(item.label, error_lines(&item.problem), None),
             Kind::Help | Kind::Skills | Kind::Memory => self.open_text(item.label, text_lines(&item.detail), None),
             Kind::Servers => {
                 let lines = self.server_details(&item.id).unwrap_or_default();
@@ -1399,6 +1402,10 @@ pub fn text_lines(text: &str) -> Vec<Line<'static>> {
     plain(text).lines().map(|line| Line::raw(line.to_string())).collect()
 }
 
+fn error_lines(text: &str) -> Vec<Line<'static>> {
+    plain(text).lines().map(|line| Line::from(Span::styled(line.to_string(), error()))).collect()
+}
+
 fn server_state(server: &mcp::ServerInfo) -> (Icon, String) {
     match server.status {
         mcp::Status::Connecting => (Icon::Running, "connecting".into()),
@@ -1415,7 +1422,10 @@ fn server_state(server: &mcp::ServerInfo) -> (Icon, String) {
 
 /// A named value in the details of a task or a server.
 fn field(name: &str, value: &str) -> Vec<Line<'static>> {
-    let mut lines = text_lines(value);
+    labelled(name, text_lines(value))
+}
+
+fn labelled(name: &str, mut lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
     if let Some(first) = lines.first_mut() {
         first.spans.insert(0, Span::styled(format!("{name} "), dim()));
     }

@@ -431,7 +431,7 @@ impl Transcript {
             cells.push(Cell::Problem { text: "The answer was cut by the output limit.".into(), severe: false });
         }
         if message.is_empty() && message.stop == Stop::End {
-            cells.push(Cell::Problem { text: "The model returned an empty response.".into(), severe: false });
+            cells.push(Cell::Problem { text: "The model returned an empty response.".into(), severe: true });
         }
 
         self.replace_live(cells);

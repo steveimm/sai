@@ -377,7 +377,7 @@ fn a_recap_and_the_agent_do_not_wait_for_each_other() {
     });
     let mut terminal = Terminal::start(sandbox.command(&[]), "");
     terminal.write("/recap\r");
-    terminal.wait_for("There is nothing to summarize yet.");
+    terminal.wait_for("✗ There is nothing to summarize yet.");
     terminal.write("Go\r");
     terminal.wait_for("Elapsed");
     terminal.write("/recap\r");
@@ -668,7 +668,7 @@ fn changed_variables_of_the_config_need_a_restart() {
     let mut terminal = Terminal::start(sandbox.command(&[]), "");
     let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
     sandbox.write("home/config.toml", &format!("{config}[env]\nSAI_TEST = \"a\"\n"));
-    let warning = "The changes of [env] in the config count when sai starts again.";
+    let warning = "■ Restart sai to apply the changes of [env].";
     // It still needs one after the first time.
     for _ in 0..2 {
         terminal.write("/reload\r");

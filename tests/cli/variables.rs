@@ -41,11 +41,11 @@ fn variables_are_changed_while_the_agent_works_and_their_values_stay_in_the_conf
 
     terminal.write("/env\r");
     terminal.wait_for("› SAI_TEST_A · ••••1234  ");
-    terminal.wait_for("  SAI_TEST_B · ••••5678 · the shell has another value");
+    terminal.wait_for("  SAI_TEST_B · ••••5678 · ■ overridden by the shell");
     terminal.write("\r");
     terminal.wait_for("› Value  first-secret-1234");
     terminal.write("5\r");
-    terminal.wait_for("› SAI_TEST_A · ••••2345 · counts after a restart");
+    terminal.wait_for("› SAI_TEST_A · ••••2345 · ■ restart required");
     wait_for_notice(&mut terminal, "Saved SAI_TEST_A.");
 
     // What was typed is still there after an error.
@@ -55,7 +55,7 @@ fn variables_are_changed_while_the_agent_works_and_their_values_stay_in_the_conf
     terminal.write("\x15HOME\r");
     terminal.wait_for("HOME cannot be in [env], because it says where this file is.");
     terminal.write("\x15SAI_TEST_C\r");
-    terminal.wait_for("› SAI_TEST_C · •••• · counts after a restart");
+    terminal.wait_for("› SAI_TEST_C · •••• · ■ restart required");
     let added = "SAI_TEST_C = '''\\new  \"한\" it's'''\n";
     let changed = "SAI_TEST_A = \"first-secret-12345\" # a\nSAI_TEST_B = \"other-secret-5678\"\n";
     let saved = fs::read_to_string(&file).unwrap();
@@ -68,7 +68,7 @@ fn variables_are_changed_while_the_agent_works_and_their_values_stay_in_the_conf
     terminal.write("\x1b[Ax");
     terminal.wait_for("Delete this variable");
     terminal.write("\r");
-    wait_for_notice(&mut terminal, "Deleted SAI_TEST_A. It stays set until sai starts again.");
+    wait_for_notice(&mut terminal, "■ Deleted SAI_TEST_A. Restart required.");
     terminal.wait_for("› SAI_TEST_B");
     assert_eq!(fs::read_to_string(&file).unwrap(), config(&format!("SAI_TEST_B = \"other-secret-5678\"\n{added}")));
     assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
@@ -109,7 +109,7 @@ fn the_first_variable_makes_a_private_config_and_a_damaged_one_is_not_touched() 
     terminal.write("x\ra");
     terminal.wait_for("Add a variable");
     terminal.write("SAI_TEST\tlong-secret-value\r");
-    terminal.wait_for("› SAI_TEST · ••••alue · counts after a restart");
+    terminal.wait_for("› SAI_TEST · ••••alue · ■ restart required");
     assert_eq!(fs::read_to_string(&file).unwrap(), "[env]\nSAI_TEST = \"long-secret-value\"\n");
     assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
 
@@ -138,7 +138,7 @@ fn the_first_variable_makes_a_private_config_and_a_damaged_one_is_not_touched() 
     assert!(terminal.has("› Value  b"));
     for command in ["/env", "/reload"] {
         terminal.write(&format!("\x03{command}\r"));
-        terminal.wait_for("■ Invalid config in ~/config.toml, line 2: ");
+        terminal.wait_for("✗ Invalid config in ~/config.toml, line 2: ");
         assert!(!terminal.has("-secret-"), "{:#?}", terminal.rows());
     }
     assert_eq!(fs::read_to_string(&file).unwrap(), damaged);
@@ -191,8 +191,15 @@ fn a_value_of_the_shell_counts_also_when_the_config_had_the_same() {
     terminal.write("\r");
     terminal.wait_for("› Value  same");
     terminal.write("2\r");
-    terminal.wait_for("› SAI_TEST · •••• · the shell has another value");
+    terminal.wait_for("› SAI_TEST · •••• · ■ overridden by the shell");
     terminal.write("x\r");
     wait_for_notice(&mut terminal, "Deleted SAI_TEST.");
+
+    // The shell still sets it, so a restart would change nothing.
+    terminal.write("\x1b");
+    terminal.wait_until_gone("a add");
+    terminal.write("/reload\r");
+    terminal.wait_for("Reloaded");
+    assert!(!terminal.has("Restart sai"), "{:#?}", terminal.rows());
     terminal.close();
 }
