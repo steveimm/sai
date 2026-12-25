@@ -1,0 +1,79 @@
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::Result;
+use hyper::StatusCode;
+use serde::Serialize;
+
+use crate::files::follow_links;
+use crate::start;
+use crate::web::api::{Failure, Nothing};
+
+/// The folder that the page shows. All paths of the page are relative to it.
+pub struct Project {
+    folder: PathBuf,
+}
+
+/// What the page has to know before it can show anything.
+/// A page that was open before and gets another answer loads itself again.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Welcome {
+    folder: String,
+    version: &'static str,
+}
+
+impl Project {
+    pub fn new(folder: PathBuf) -> Result<Self> {
+        Ok(Self { folder: start::find_folder(&folder)? })
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Where a path of the page leads, also when nothing is there yet. Links must not lead out of the project.
+    pub fn resolve(&self, path: &str) -> Result<PathBuf, Failure> {
+        let outside = || Failure::new(StatusCode::FORBIDDEN, format!("{path} is outside of this project."));
+        if !Path::new(path).components().all(|part| matches!(part, Component::Normal(_))) {
+            return Err(outside());
+        }
+        let path = self.folder.join(path);
+        let real = follow_links(&path).unwrap_or(path);
+        if real.starts_with(&self.folder) { Ok(real) } else { Err(outside()) }
+    }
+}
+
+pub fn welcome(project: &Project, _: Nothing) -> Result<Welcome, Failure> {
+    Ok(Welcome { folder: project.folder.display().to_string(), version: env!("CARGO_PKG_VERSION") })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+    use crate::files::TemporaryFolder;
+
+    #[test]
+    fn no_path_leads_out_of_the_project() {
+        let root = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        // The name of the second folder starts with that of the first one.
+        for folder in ["work/src", "work-old"] {
+            fs::create_dir_all(root.path().join(folder)).unwrap();
+        }
+        symlink("../work-old", root.path().join("work/old")).unwrap();
+        symlink("../work-old/new", root.path().join("work/new")).unwrap();
+        symlink("src", root.path().join("work/code")).unwrap();
+        let project = Project::new(root.path().join("work")).unwrap();
+
+        let work = |path: &str| root.path().join("work").join(path);
+        for (path, real) in [("", ""), ("src/main.rs", "src/main.rs"), ("code/main.rs", "src/main.rs")] {
+            assert_eq!(project.resolve(path).unwrap(), work(real).components().collect::<PathBuf>());
+        }
+        for path in ["..", "../work-old", "src/../../work-old", "/etc/passwd", "old", "old/a", "new"] {
+            assert_eq!(project.resolve(path).unwrap_err().status, StatusCode::FORBIDDEN, "{path}");
+        }
+    }
+}

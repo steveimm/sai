@@ -17,6 +17,7 @@ mod tools;
 mod tui;
 mod update;
 mod variables;
+mod web;
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -29,12 +30,13 @@ use crate::config::{Config, Mode};
 use crate::text::display_path;
 
 const HELP: &str = "\
-sai, a lean coding agent for the terminal
+sai, a lean coding agent for the terminal and the browser
 
 Usage: sai [options] [prompt]
        sai update             install the latest version
        sai mcp                install, update, remove and list MCP servers
        sai skill              install, update, remove and list skills
+       sai serve              show sai in the browser, next to the files of this folder
 
   -c, --continue         continue the latest session of this folder
   -r, --resume [session] choose a session to continue, or give its ID or name
@@ -74,6 +76,7 @@ enum Command {
     Update,
     Mcp(Vec<OsString>),
     Skill(Vec<OsString>),
+    Serve(web::Command),
 }
 
 fn parse_args() -> Result<Command> {
@@ -84,6 +87,11 @@ fn parse_args() -> Result<Command> {
         Some((word, [])) if word == "update" => return Ok(Command::Update),
         Some((word, rest)) if word == "mcp" && cli::is_command(rest) => return Ok(Command::Mcp(rest.into())),
         Some((word, rest)) if word == "skill" && cli::is_command(rest) => return Ok(Command::Skill(rest.into())),
+        Some((word, rest)) if word == "serve" => {
+            if let Some(command) = web::parse(rest)? {
+                return Ok(Command::Serve(command));
+            }
+        }
         _ => {}
     }
 
@@ -131,8 +139,10 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode> {
     let command = parse_args()?;
     // What needs a valid config reads it again and shows the error.
+    // The sai in the browser sets its variables itself, because the config can have changed until it starts.
+    let config = if matches!(command, Command::Serve(_)) { None } else { Config::load().ok() };
     // SAFETY: sai has started no thread yet.
-    let set_env = Config::load().map(|config| unsafe { config.set_env() }).unwrap_or_default();
+    let set_env = config.map(|config| unsafe { config.set_env() }).unwrap_or_default();
     let options = match command {
         Command::Run(options) => Options { set_env, ..options },
         Command::Help => {
@@ -143,6 +153,7 @@ fn run() -> Result<ExitCode> {
         Command::Update => return update::run(),
         Command::Mcp(args) => return cli::mcp::run(&args),
         Command::Skill(args) => return block_on(cli::skill::run(&args)),
+        Command::Serve(command) => return block_on(web::run(command)),
     };
     if options.print && options.open == Open::Choose {
         bail!("No ID or name of a saved session follows --resume, and --print needs one.");

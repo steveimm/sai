@@ -1,0 +1,133 @@
+use std::convert::Infallible;
+use std::fs::File;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use hyper::body::Incoming;
+use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+
+use crate::web::api::{self, Failure, Reply};
+use crate::web::pane::Pane;
+use crate::web::project::Project;
+use crate::web::{page, tab};
+
+/// How long a connection may take to say what it wants.
+const REQUEST_TIME: Duration = Duration::from_secs(10);
+/// xterm.js adds its styles to the page and has no way to give them a nonce.
+const CONTENT_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+                              connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+/// Everything that lives as long as `sai serve`.
+pub struct Server {
+    token: String,
+    pub project: Arc<Project>,
+    pub pane: Arc<Pane>,
+}
+
+impl Server {
+    pub fn new(folder: PathBuf) -> Result<Self> {
+        let mut random = [0; 32];
+        File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut random)).context("Cannot make a token")?;
+        let token = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let project = Arc::new(Project::new(folder)?);
+        Ok(Self { token, pane: Arc::new(Pane::new(project.folder())?), project })
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// Takes the same time for every wrong token of the same length.
+    pub fn is_token(&self, given: &str) -> bool {
+        given.len() == self.token.len() && given.bytes().zip(self.token.bytes()).fold(0, |all, (a, b)| all | (a ^ b)) == 0
+    }
+
+    pub async fn connect(self: Arc<Self>, stream: TcpStream) {
+        // Keys and their echo are small and must not wait for more.
+        let _ = stream.set_nodelay(true);
+        let service = service_fn(move |request| {
+            let server = self.clone();
+            async move { Ok::<_, Infallible>(server.answer(request).await) }
+        });
+        let mut connection = hyper::server::conn::http1::Builder::new();
+        connection.timer(TokioTimer::new()).header_read_timeout(REQUEST_TIME);
+        let _ = connection.serve_connection(TokioIo::new(stream), service).with_upgrades().await;
+    }
+
+    async fn answer(self: Arc<Self>, request: Request<Incoming>) -> Reply {
+        let mut reply = self.route(request).await.unwrap_or_else(|failure| failure.reply());
+        let headers = reply.headers_mut();
+        headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CONTENT_POLICY));
+        headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+        reply
+    }
+
+    /// Only the files of the page are for everyone.
+    async fn route(self: Arc<Self>, request: Request<Incoming>) -> Result<Reply, Failure> {
+        let headers = request.headers();
+        if request.method() == Method::GET
+            && let Some(file) = page::find(request.uri().path())
+        {
+            return Ok(file);
+        }
+        if request.uri().path() == "/socket" {
+            check_origin(headers)?;
+            return self.open_socket(request);
+        }
+
+        let token = text(headers, header::AUTHORIZATION).and_then(|value| value.strip_prefix("Bearer "));
+        if !token.is_some_and(|token| self.is_token(token)) {
+            return Err(Failure::new(StatusCode::UNAUTHORIZED, "The token is missing or wrong."));
+        }
+        if request.method() != Method::GET {
+            check_origin(headers)?;
+            if text(headers, header::CONTENT_TYPE) != Some("application/json") {
+                return Err(Failure::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "The request is not JSON."));
+            }
+        }
+        api::answer(self.project.clone(), request).await
+    }
+
+    /// The token comes as the first message, because a page cannot add a header here.
+    fn open_socket(self: Arc<Self>, mut request: Request<Incoming>) -> Result<Reply, Failure> {
+        let key = request.headers().get(header::SEC_WEBSOCKET_KEY).map(|key| derive_accept_key(key.as_bytes()));
+        let accept = key.and_then(|key| HeaderValue::from_str(&key).ok());
+        let accept = accept.ok_or_else(|| Failure::new(StatusCode::BAD_REQUEST, "This is not a WebSocket."))?;
+        tokio::spawn(async move {
+            if let Ok(stream) = hyper::upgrade::on(&mut request).await {
+                // It ends with an error when the tab is gone, which nobody has to know.
+                let _ = tab::talk(self, TokioIo::new(stream)).await;
+            }
+        });
+
+        let mut reply = Response::default();
+        *reply.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+        let headers = reply.headers_mut();
+        headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        headers.insert(header::SEC_WEBSOCKET_ACCEPT, accept);
+        Ok(reply)
+    }
+}
+
+/// Refuses other pages. A tunnel can change the port and a proxy the scheme, so both only have to agree with the address in the browser.
+fn check_origin(headers: &HeaderMap) -> Result<(), Failure> {
+    let origin = text(headers, header::ORIGIN).and_then(|origin| Some(origin.split_once("://")?.1));
+    if origin.is_some() && origin == text(headers, header::HOST) {
+        return Ok(());
+    }
+    Err(Failure::new(StatusCode::FORBIDDEN, "Another page may not do this."))
+}
+
+fn text(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
+    headers.get(name)?.to_str().ok()
+}

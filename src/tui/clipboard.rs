@@ -8,6 +8,7 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 
 use crate::llm::message::MAX_IMAGE_BYTES;
+use crate::start::BROWSER;
 use crate::tui::draft::Image;
 
 /// Terminals ignore longer sequences.
@@ -22,6 +23,11 @@ fn has(variable: &str) -> bool {
 /// Over SSH, the tools would use the clipboard of the wrong computer.
 fn is_remote() -> bool {
     has("SSH_CONNECTION") || has("SSH_TTY")
+}
+
+/// The browser can be on another computer than sai, and it copies what the terminal is asked to.
+fn is_in_browser() -> bool {
+    std::env::var("TERM_PROGRAM").is_ok_and(|name| name == BROWSER)
 }
 
 pub enum Copied {
@@ -42,7 +48,7 @@ pub fn copy(text: &str) -> Result<Copied, &'static str> {
     } else {
         &[]
     };
-    if !is_remote() && commands.iter().any(|command| pipe(command, text)) {
+    if !is_remote() && !is_in_browser() && commands.iter().any(|command| pipe(command, text)) {
         return Ok(Copied::ByTool);
     }
     // By default, tmux ignores sequences for the clipboard. Versions before 3.2 do not know this option.

@@ -8,6 +8,7 @@ mod memory;
 mod models;
 mod print;
 mod sandbox;
+mod serve;
 mod sessions;
 mod side_chat;
 mod skill_command;
