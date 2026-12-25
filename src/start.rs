@@ -17,6 +17,9 @@ use crate::session::{self, Entry, Session};
 use crate::text::display_path;
 use crate::{Open, Options};
 
+/// The name of the terminal in the page of `sai serve`, as `TERM_PROGRAM` has it.
+pub const BROWSER: &str = "sai";
+
 static PANICKED: Notify = Notify::const_new();
 
 /// Makes `panicked` report every panic. One in a task ends only the task, and what waits for it would wait forever.

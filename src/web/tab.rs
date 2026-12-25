@@ -1,0 +1,125 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use futures_util::{SinkExt, StreamExt};
+use hyper::body::Bytes;
+use hyper::upgrade::Upgraded;
+use hyper_util::rt::TokioIo;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+
+use crate::web::git::Git;
+use crate::web::pane::{Size, Terminal};
+use crate::web::server::Server;
+use crate::web::watch::{self as disk, Shown};
+
+/// Before the login, anyone can send something.
+const LOGIN_TIME: Duration = Duration::from_secs(5);
+const MAX_LOGIN: usize = 1 << 10;
+/// Enough for a large text that is pasted into sai.
+const MAX_MESSAGE: usize = 16 << 20;
+/// How often both sides show that they are still there. The page waits twice as long, see `SILENCE` in web/src/server.ts.
+const SIGN_OF_LIFE: Duration = Duration::from_secs(10);
+/// How long a message to a tab can take.
+const SEND_TIME: Duration = Duration::from_secs(20);
+
+/// What a tab says. The keys for sai come as binary messages.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum FromPage {
+    /// Comes first, and nothing follows it before the answer.
+    Login { token: String },
+    /// Which files and folders the page shows, and whether anyone can see it.
+    Show { paths: Vec<String>, is_visible: bool },
+    /// The user has turned to the terminal of this tab, or its size has changed.
+    Use { size: Size },
+    /// Starts sai for the first time or after its end.
+    Start { is_dark: bool },
+}
+
+/// What a tab hears. The output of sai comes as binary messages.
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum ToPage {
+    Terminal(Terminal),
+    /// These files and folders have changed since the page has heard of them.
+    Changed {
+        paths: Vec<String>,
+    },
+    Git {
+        state: Option<Git>,
+    },
+    /// Comes regularly, because a page cannot see a ping.
+    Alive,
+}
+
+impl ToPage {
+    pub fn message(&self) -> Message {
+        Message::text(serde_json::to_string(self).expect("these types have only text as keys"))
+    }
+}
+
+type Stream = TokioIo<Upgraded>;
+
+async fn open(stream: Stream, max_size: usize) -> WebSocketStream<Stream> {
+    let config = WebSocketConfig::default().max_message_size(Some(max_size)).max_frame_size(Some(max_size));
+    WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await
+}
+
+/// Talks to one tab until it is gone.
+pub async fn talk(server: Arc<Server>, stream: Stream) -> Result<()> {
+    let mut socket = open(stream, MAX_LOGIN).await;
+    let first = tokio::time::timeout(LOGIN_TIME, socket.next()).await?.context("The tab is gone")??;
+    match serde_json::from_str(first.to_text()?)? {
+        FromPage::Login { token } if server.is_token(&token) => {}
+        _ => bail!("The login has failed"),
+    }
+
+    let (mut sink, mut source) = open(socket.into_inner(), MAX_MESSAGE).await.split();
+    let (tab, first, mut output) = server.pane.join();
+    for message in first {
+        sink.send(message).await?;
+    }
+    let (shown, on_shown) = watch::channel(Shown::default());
+    let (sender, mut news) = mpsc::channel(8);
+    tokio::spawn(disk::run(server.project.clone(), on_shown, sender));
+
+    let mut signs = tokio::time::interval(SIGN_OF_LIFE);
+    let mut is_alive = true;
+    loop {
+        let message = tokio::select! {
+            // A tab that is too slow has missed something. It connects again and then gets a full picture.
+            message = output.recv() => message?,
+            Some(news) = news.recv() => news.message(),
+            message = source.next() => {
+                match message.context("The tab is gone")?? {
+                    Message::Binary(keys) => server.pane.write(tab, keys),
+                    Message::Text(text) => match serde_json::from_str(&text)? {
+                        FromPage::Show { paths, is_visible } => drop(shown.send_replace(Shown { paths, is_visible })),
+                        FromPage::Use { size } => server.pane.give_to(tab, size),
+                        FromPage::Start { is_dark } => server.pane.start(tab, is_dark),
+                        FromPage::Login { .. } => bail!("The tab has logged in twice"),
+                    },
+                    Message::Pong(_) => is_alive = true,
+                    Message::Close(_) => return Ok(()),
+                    _ => {}
+                }
+                continue;
+            }
+            _ = signs.tick() => {
+                if !std::mem::take(&mut is_alive) {
+                    bail!("The tab does not answer");
+                }
+                tokio::time::timeout(SEND_TIME, sink.send(Message::Ping(Bytes::new()))).await??;
+                ToPage::Alive.message()
+            }
+        };
+        tokio::time::timeout(SEND_TIME, sink.send(message)).await??;
+    }
+}

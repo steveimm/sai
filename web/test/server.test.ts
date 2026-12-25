@@ -1,0 +1,121 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { createRoot, createSignal } from "solid-js"
+import type { ToPage } from "../src/types/ToPage.ts"
+
+const stored = new Map([["token", "right"]])
+const status = { now: 200, folder: "/work", token: "right" }
+const sockets: Socket[] = []
+let isReloaded = false
+let hashchange = () => {}
+
+class Socket {
+    sent: unknown[] = []
+    onopen = () => {}
+    onclose = () => {}
+    onmessage: ((_: { data: string }) => void) | null = null
+
+    constructor() {
+        sockets.push(this)
+    }
+
+    close() {}
+
+    send(text: string) {
+        this.sent.push(JSON.parse(text))
+    }
+
+    say(message: ToPage) {
+        this.onmessage?.({ data: JSON.stringify(message) })
+    }
+}
+
+Object.assign(globalThis, {
+    WebSocket: Socket,
+    addEventListener: (name: string, listener: () => void) => {
+        if (name === "hashchange") hashchange = listener
+    },
+    document: { visibilityState: "visible", addEventListener: () => {} },
+    history: { replaceState: () => Object.assign(location, { hash: "" }) },
+    localStorage: { getItem: (key: string) => stored.get(key), setItem: (key: string, value: string) => stored.set(key, value) },
+    location: { hash: "#token=wrong", pathname: "/", protocol: "https:", host: "a", reload: () => (isReloaded = true) },
+    fetch: async (_: string, { headers }: RequestInit) => {
+        if (status.now === 0) throw new TypeError()
+        const isKnown = (headers as Record<string, string>).authorization === `Bearer ${status.token}`
+        return isKnown ? Response.json({ folder: status.folder, version: "1" }) : Response.json({ error: "Wrong." }, { status: 401 })
+    },
+})
+
+const { connection, git, start, watch } = await import("../src/server.ts")
+const settle = () => new Promise((done) => setImmediate(done))
+const terminal: ToPage = { type: "terminal", size: { columns: 80, rows: 24 }, isDark: true, progress: "running" }
+
+test("the page connects again and says anew what it shows", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout"] })
+    const changed: string[][] = []
+    const [paths, setPaths] = createSignal(["a", "b"])
+    const stop = createRoot((dispose) => {
+        watch(paths, (paths) => changed.push(paths))
+        watch(
+            () => ["b", "src"],
+            (paths) => changed.push(paths),
+        )
+        return dispose
+    })
+
+    start()
+    // The address had a token that is wrong, so the stored one still counts.
+    assert.equal(location.hash, "")
+    await settle()
+    sockets[0].onopen()
+    assert.deepEqual([connection(), sockets[0].sent], ["starting", [{ type: "login", token: "right" }]])
+    sockets[0].say(terminal)
+    assert.equal(connection(), "open")
+    assert.deepEqual(sockets[0].sent[1], { type: "show", paths: ["a", "b", "src"], isVisible: true })
+    setPaths(["c"])
+    assert.deepEqual(sockets[0].sent[2], { type: "show", paths: ["c", "b", "src"], isVisible: true })
+
+    sockets[0].say({ type: "changed", paths: ["b", "c"] })
+    assert.deepEqual(changed, [["c"], ["b"]])
+    sockets[0].say({ type: "git", state: { files: 2 } })
+    assert.equal(git()?.files, 2)
+
+    // The server is gone for a while, and then another one with the same token has started.
+    status.now = 0
+    sockets[0].onclose()
+    context.mock.timers.tick(2000)
+    await settle()
+    assert.deepEqual([connection(), sockets.length], ["lost", 1])
+    status.now = 200
+    context.mock.timers.tick(2000)
+    await settle()
+    sockets[1].say(terminal)
+    assert.equal(connection(), "open")
+    assert.deepEqual(sockets[1].sent, [{ type: "show", paths: ["c", "b", "src"], isVisible: true }])
+    stop()
+
+    // The server says nothing any more, although the connection is not closed. After that, it has a new token.
+    context.mock.timers.tick(15_000)
+    sockets[1].say({ type: "alive" })
+    context.mock.timers.tick(15_000)
+    assert.equal(connection(), "open")
+    context.mock.timers.tick(5000)
+    assert.equal(connection(), "lost")
+    status.token = "new"
+    context.mock.timers.tick(2000)
+    await settle()
+    assert.deepEqual([connection(), stored.get("token")], ["refused", "right"])
+
+    // The user opens the address of the new server.
+    location.hash = "#token=new"
+    hashchange()
+    await settle()
+    assert.deepEqual([stored.get("token"), sockets.length], ["new", 3])
+
+    // The page of another project has to start from nothing.
+    status.folder = "/other"
+    sockets[2].onclose()
+    context.mock.timers.tick(2000)
+    await settle()
+    assert.deepEqual([isReloaded, sockets.length], [true, 3])
+})

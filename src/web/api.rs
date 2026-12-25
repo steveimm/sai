@@ -1,0 +1,79 @@
+use std::sync::Arc;
+
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{self, HeaderValue};
+use hyper::{Method, Request, Response, StatusCode};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::web::project::{self, Project};
+
+/// More than the text of any file that the page can edit.
+const MAX_BODY: usize = 20 << 20;
+
+pub type Reply = Response<Full<Bytes>>;
+
+/// Why a request has failed, as a sentence for the user.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Failure {
+    #[serde(skip)]
+    pub status: StatusCode,
+    error: String,
+}
+
+impl Failure {
+    pub fn new(status: StatusCode, error: impl Into<String>) -> Self {
+        Self { status, error: error.into() }
+    }
+
+    pub fn reply(&self) -> Reply {
+        json(self.status, self)
+    }
+}
+
+/// The input of a request without any.
+#[derive(Deserialize)]
+pub struct Nothing {}
+
+/// Answers a request that comes from the page. Each handler gets the project and its input, and may block.
+pub async fn answer(project: Arc<Project>, request: Request<Incoming>) -> Result<Reply, Failure> {
+    match (request.method(), request.uri().path()) {
+        (&Method::GET, "/api/project") => run(project, request, project::welcome).await,
+        _ => Err(Failure::new(StatusCode::NOT_FOUND, "There is nothing at this address.")),
+    }
+}
+
+async fn run<Input, Output>(
+    project: Arc<Project>,
+    request: Request<Incoming>,
+    handler: impl FnOnce(&Project, Input) -> Result<Output, Failure> + Send + 'static,
+) -> Result<Reply, Failure>
+where
+    Input: DeserializeOwned + Send + 'static,
+    Output: Serialize + Send + 'static,
+{
+    let input = read(request).await?;
+    let output = tokio::task::spawn_blocking(move || handler(&project, input)).await.expect("a panic ends sai")?;
+    Ok(json(StatusCode::OK, &output))
+}
+
+/// The input of a GET request is in its address, and that of all others is JSON.
+async fn read<Input: DeserializeOwned>(request: Request<Incoming>) -> Result<Input, Failure> {
+    let invalid = |error: String| Failure::new(StatusCode::BAD_REQUEST, format!("Cannot read the request: {error}"));
+    if request.method() == Method::GET {
+        return serde_urlencoded::from_str(request.uri().query().unwrap_or_default()).map_err(|error| invalid(error.to_string()));
+    }
+    let body = Limited::new(request.into_body(), MAX_BODY).collect().await.map_err(|error| invalid(error.to_string()))?;
+    serde_json::from_slice(&body.to_bytes()).map_err(|error| invalid(error.to_string()))
+}
+
+fn json(status: StatusCode, value: &impl Serialize) -> Reply {
+    let text = serde_json::to_vec(value).expect("these types have only text as keys");
+    let mut reply = Response::new(Full::from(text));
+    *reply.status_mut() = status;
+    reply.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    reply.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    reply
+}

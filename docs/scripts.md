@@ -11,6 +11,7 @@ sai -p "explain main.rs"   # print the answer and exit
 sai update                 # install the latest version
 sai mcp                    # show how to install, update, remove and list MCP servers
 sai skill                  # the same for skills
+sai serve                  # show sai in the browser, see web.md
 ```
 
 | Option | Meaning |

@@ -1,0 +1,312 @@
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{Error, Message, WebSocket, client};
+
+use crate::sandbox::{Sandbox, text};
+
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// `sai serve` in the folder of a sandbox.
+struct Server {
+    process: Child,
+    /// The host and the port.
+    address: String,
+    token: String,
+}
+
+impl Server {
+    fn start(sandbox: &Sandbox) -> Self {
+        Self::run(sandbox.command(&["serve", "--port", "0"]))
+    }
+
+    fn run(mut command: Command) -> Self {
+        let mut process = command.stdout(Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(process.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let (address, token) = line.trim().strip_prefix("http://").and_then(|line| line.split_once("/#token=")).unwrap();
+        Self { process, address: address.into(), token: token.into() }
+    }
+
+    /// Sends a request with these headers. Returns the status and all that follows it.
+    fn request(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect(&self.address).unwrap();
+        let headers: String = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
+        let head = format!("{method} {path} HTTP/1.1\r\nhost: {}\r\nconnection: close\r\n{headers}", self.address);
+        write!(stream, "{head}content-length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).unwrap();
+        let reply = String::from_utf8_lossy(&reply).into_owned();
+        (reply[9..12].parse().unwrap(), reply)
+    }
+
+    /// Opens a WebSocket as a page from this origin does.
+    fn socket(&self, origin: &str) -> Option<WebSocket<TcpStream>> {
+        let mut request = format!("ws://{}/socket", self.address).into_client_request().unwrap();
+        request.headers_mut().insert("origin", origin.parse().unwrap());
+        let stream = TcpStream::connect(&self.address).unwrap();
+        let (socket, _) = client(request, stream).ok()?;
+        // Set after the handshake, which would have to go on by hand.
+        socket.get_ref().set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        Some(socket)
+    }
+
+    fn tab(&self) -> Tab {
+        let mut socket = self.socket(&format!("http://{}", self.address)).unwrap();
+        socket.send(Message::text(json!({ "type": "login", "token": self.token }).to_string())).unwrap();
+        let mut tab = Tab { socket, output: String::new(), heard: Vec::new() };
+        tab.wait("the terminal", |tab| !tab.heard.is_empty());
+        tab
+    }
+
+    /// The process of sai in the terminal, if there is one.
+    fn sai(&self) -> Option<String> {
+        self.children("sai").pop()
+    }
+
+    fn children(&self, name: &str) -> Vec<String> {
+        let output = Command::new("pgrep").args(["-x", "-P", &self.process.id().to_string(), name]).output().unwrap();
+        String::from_utf8(output.stdout).unwrap().lines().map(String::from).collect()
+    }
+
+    fn stop(mut self) -> ExitStatus {
+        assert!(Command::new("kill").arg(self.process.id().to_string()).status().unwrap().success());
+        self.process.wait().unwrap()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// A tab of the browser.
+struct Tab {
+    socket: WebSocket<TcpStream>,
+    /// What sai has written since the last wait for it.
+    output: String,
+    /// All other messages.
+    heard: Vec<Value>,
+}
+
+impl Tab {
+    fn say(&mut self, message: Value) {
+        self.socket.send(Message::text(message.to_string())).unwrap();
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.socket.send(Message::binary(keys.as_bytes().to_vec())).unwrap();
+    }
+
+    /// Pastes a text, which sai draws in one piece.
+    fn paste(&mut self, text: &str) {
+        self.keys(&format!("\x1b[200~{text}\x1b[201~"));
+    }
+
+    /// Turns to the terminal of this tab, and starts sai when it does not run.
+    fn turn_to(&mut self, columns: u16, rows: u16) {
+        self.say(json!({ "type": "use", "size": { "columns": columns, "rows": rows } }));
+        self.say(json!({ "type": "start", "isDark": true }));
+    }
+
+    fn wait(&mut self, what: &str, has_happened: impl Fn(&Self) -> bool) {
+        let started = Instant::now();
+        while !has_happened(self) {
+            assert!(started.elapsed() < PATIENCE, "No {what} in {:?} and {:?}", self.output, self.heard);
+            match self.socket.read() {
+                Ok(Message::Binary(bytes)) => self.output += &String::from_utf8_lossy(&bytes),
+                Ok(Message::Text(text)) => self.heard.push(serde_json::from_str(&text).unwrap()),
+                Ok(_) => {}
+                Err(Error::Io(error)) if [ErrorKind::WouldBlock, ErrorKind::TimedOut].contains(&error.kind()) => {}
+                Err(error) => panic!("No {what}, because the connection has ended: {error}"),
+            }
+        }
+    }
+
+    fn wait_for(&mut self, text: &str) {
+        self.wait(text, |tab| tab.output.contains(text));
+        self.output.clear();
+    }
+
+    /// Answers the questions of sai at its start, as a terminal does.
+    fn answer(&mut self) {
+        self.wait_for("\x1b[c");
+        self.keys("\x1b]11;rgb:1c1c/1c1c/1c1c\x1b\\\x1b[?62;c");
+        self.wait_for("Ask anything");
+    }
+
+    fn terminal(&self) -> &Value {
+        self.heard.iter().rfind(|message| message["type"] == "terminal").unwrap()
+    }
+
+    fn wait_for_progress(&mut self, progress: &str) {
+        self.wait(progress, |tab| tab.terminal()["progress"] == progress);
+    }
+}
+
+#[test]
+fn only_the_page_itself_needs_no_login() {
+    let sandbox = Sandbox::new("serve-login", |_, _| text("Hello."));
+    let server = Server::start(&sandbox);
+    let own = format!("http://{}", server.address);
+    let login = format!("Bearer {}", server.token);
+    let json = ("content-type", "application/json");
+
+    let (status, page) = server.request("GET", "/", &[], "");
+    assert_eq!(status, 200);
+    assert!(page.contains("script-src 'self';") && page.contains("nosniff") && !page.contains(&server.token), "{page}");
+    assert_eq!(server.request("GET", "/api/project", &[], "").0, 401);
+    assert_eq!(server.request("GET", "/api/project", &[("authorization", "Bearer 1234")], "").0, 401);
+    assert_eq!(server.request("GET", "/nothing", &[], "").0, 401);
+    let (status, project) = server.request("GET", "/api/project", &[("authorization", &login)], "");
+    assert!(status == 200 && project.contains(&*sandbox.path("work").canonicalize().unwrap().to_string_lossy()), "{project}");
+
+    // A change needs the page itself, also with the token.
+    let change =
+        |headers: &[(&str, &str)]| server.request("POST", "/api/nothing", &[&[("authorization", login.as_str())], headers].concat(), "{}");
+    assert_eq!(change(&[json]).0, 403);
+    assert_eq!(change(&[json, ("origin", "http://example.com")]).0, 403);
+    assert_eq!(change(&[json, ("origin", "null")]).0, 403);
+    assert_eq!(change(&[("content-type", "text/plain"), ("origin", &own)]).0, 415);
+    let (status, reply) = change(&[json, ("origin", &own)]);
+    assert!(status == 404 && reply.ends_with(r#"{"error":"There is nothing at this address."}"#), "{reply}");
+
+    assert!(server.socket("http://example.com").is_none());
+    for first in [json!({ "type": "login", "token": "1234" }), json!({ "type": "start", "isDark": true }), json!("a".repeat(2000))] {
+        let mut socket = server.socket(&own).unwrap();
+        socket.send(Message::text(first.to_string())).unwrap();
+        let started = Instant::now();
+        while !matches!(socket.read(), Err(error) if !matches!(&error, Error::Io(error) if error.kind() == ErrorKind::WouldBlock)) {
+            assert!(started.elapsed() < Duration::from_secs(4), "The connection is still open.");
+        }
+    }
+    assert_eq!(server.sai(), None);
+}
+
+#[test]
+fn all_tabs_show_the_same_sai_until_the_server_ends() {
+    let sandbox = Sandbox::new("serve-tabs", |_, _| text("Hello."));
+    let server = Server::start(&sandbox);
+    let mut first = server.tab();
+    assert_eq!(first.terminal()["progress"], "waiting");
+    first.turn_to(100, 30);
+    first.answer();
+    let sai = server.sai().unwrap();
+
+    // The second tab gets the modes that are on and then everything on the screen.
+    first.paste("one");
+    first.wait_for("one");
+    let mut second = server.tab();
+    second.wait("the modes", |tab| tab.output.contains("\x1b[?1049h") && tab.output.contains("\x1b[?2004h"));
+    second.wait_for("one");
+
+    // Only the tab that was used last can write, and all others hear its size.
+    second.paste("ignored");
+    second.turn_to(90, 20);
+    second.paste("two");
+    for tab in [&mut first, &mut second] {
+        tab.wait_for("onetwo");
+        assert_eq!(tab.terminal()["size"], json!({ "columns": 90, "rows": 20 }));
+    }
+
+    drop((first, second));
+    let mut third = server.tab();
+    third.wait_for("onetwo");
+    assert_eq!(server.sai().as_ref(), Some(&sai));
+
+    server.stop();
+    let started = Instant::now();
+    let is_running = || Command::new("kill").args(["-0", &sai]).stderr(Stdio::null()).status().unwrap().success();
+    while is_running() {
+        assert!(started.elapsed() < PATIENCE, "sai still runs.");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // It has ended as in a terminal that was closed.
+    assert!(std::fs::read_to_string(sandbox.path("home/history.jsonl")).unwrap().contains("onetwo"));
+}
+
+#[test]
+fn sai_can_be_left_and_started_again() {
+    let sandbox = Sandbox::new("serve-again", |_, _| text("Hello."));
+    let server = Server::start(&sandbox);
+    let mut tab = server.tab();
+    tab.turn_to(100, 30);
+    tab.answer();
+    tab.keys("\x04");
+    tab.wait_for_progress("ended");
+    assert_eq!((server.sai(), server.tab().terminal()["progress"].as_str()), (None, Some("ended")));
+
+    tab.turn_to(100, 30);
+    tab.answer();
+    assert_eq!(tab.terminal()["progress"], "running");
+}
+
+#[test]
+fn a_visible_page_hears_what_has_changed_on_disk() {
+    let sandbox = Sandbox::new("serve-disk", |_, _| text("Hello."));
+    let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(sandbox.path("work")).status().unwrap().success());
+    git(&["init", "-q"]);
+    sandbox.write("work/a", "a");
+    let server = Server::start(&sandbox);
+    let mut tab = server.tab();
+    let last = |tab: &Tab, kind: &str| tab.heard.iter().rfind(|message| message["type"] == kind).cloned().unwrap_or_default();
+
+    tab.say(json!({ "type": "show", "paths": ["a", "../home"], "isVisible": true }));
+    tab.wait("the state of git", |tab| last(tab, "git")["state"]["files"] == 1);
+    // What the page shows from now on can have changed since it was read.
+    tab.wait("both paths", |tab| last(tab, "changed")["paths"].as_array().is_some_and(|paths| paths.len() == 2));
+
+    sandbox.write("work/a", "a new text");
+    sandbox.write("work/b", "b");
+    tab.wait("the file", |tab| last(tab, "changed")["paths"] == json!(["a"]));
+    tab.wait("the new state of git", |tab| last(tab, "git")["state"]["files"] == 2);
+    std::fs::remove_dir_all(sandbox.path("work/.git")).unwrap();
+    tab.wait("no repository", |tab| last(tab, "git")["state"].is_null());
+}
+
+#[test]
+fn a_git_that_hangs_does_not_hold_up_the_files() {
+    let sandbox = Sandbox::new("serve-hang", |_, _| text("Hello."));
+    std::fs::create_dir(sandbox.path("bin")).unwrap();
+    sandbox.write("bin/git", "#!/bin/sh\nexec sleep 60\n");
+    std::fs::set_permissions(sandbox.path("bin/git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = sandbox.command(&["serve", "--port", "0"]);
+    command.env("PATH", format!("{}:{}", sandbox.path("bin").display(), std::env::var("PATH").unwrap()));
+    let server = Server::run(command);
+
+    let mut tabs = [server.tab(), server.tab()];
+    for tab in &mut tabs {
+        tab.say(json!({ "type": "show", "paths": ["a"], "isVisible": true }));
+        tab.wait("the first look", |tab| tab.heard.iter().any(|message| message["type"] == "changed"));
+        tab.heard.retain(|message| message["type"] != "changed");
+    }
+    sandbox.write("work/a", "a");
+    for tab in &mut tabs {
+        tab.wait("the file", |tab| tab.heard.iter().any(|message| message["type"] == "changed"));
+    }
+    assert_eq!(server.children("sleep").len(), 1);
+}
+
+#[test]
+fn serve_is_a_command_only_with_options() {
+    let sandbox = Sandbox::new("serve-command", |_, _| text("Hello."));
+    assert!(sandbox.answer(&["serve", "--help"]).contains("--port <port>"));
+    assert_eq!(sandbox.answer(&["serve", "the", "page", "--print"]), "Hello.");
+    assert_eq!(sandbox.answer(&["serve", "--print", "the", "page"]), "Hello.");
+    assert!(sandbox.error(&["serve", "--print"]).contains("--print"));
+    assert!(sandbox.error(&["serve", "the", "page"]).contains("The interface needs a terminal."));
+
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    let error = sandbox.error(&["serve", "--port", &port]);
+    assert_eq!(error, format!("sai: Port {port} is already in use. Choose another one with --port."));
+    assert!(sandbox.error(&["serve", "--port", "web"]).contains("web"));
+    assert!(sandbox.error(&["serve", "--host", "not an address"]).contains("Cannot listen on not an address"));
+}

@@ -1,6 +1,6 @@
 # Working on sai
 
-sai is a lean, opinionated coding agent for the terminal, written in Rust.
+sai is a lean, opinionated coding agent for the terminal and the browser, written in Rust.
 It follows the philosophy of [pi](https://github.com/earendil-works/pi) and the look of [codex](https://github.com/openai/codex).
 This file holds the rules and the reasons behind the structure.
 Read it before you change anything.
@@ -28,7 +28,7 @@ Read it before you change anything.
 ## Structure
 
 ```text
-src/main.rs            command line, chooses between interface, print mode, update, sai mcp and sai skill
+src/main.rs            command line, chooses between interface, print mode, update, sai mcp, sai skill and sai serve
 src/start.rs           what both modes need to start: shared state, session, model, a watch for panics
 src/print.rs           sai -p
 src/update.rs          sai update, runs the embedded install.sh
@@ -90,6 +90,30 @@ src/tui/history.rs     what the user typed, for later sessions
 src/tui/editor.rs      edits a text in $EDITOR
 src/tui/markdown/      markdown, with table.rs for tables and stream.rs for unfinished text
 src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
+
+src/web/mod.rs         sai serve
+src/web/server.rs      connections, the login and the rules of security
+src/web/page.rs        the files of the page, which build.rs embeds
+src/web/api.rs         the requests of the page and their handlers
+src/web/project.rs     the folder of the project and its paths
+src/web/tab.rs         the WebSocket of one tab and its messages
+src/web/pane.rs        sai in a pseudo-terminal, with modes.rs for what a later tab has to hear
+src/web/watch.rs       tells a tab what has changed on disk
+src/web/git.rs         the state of git, for all tabs
+src/web/types.rs       writes the types of the page
+
+web/src/main.tsx       starts the page
+web/src/layout.tsx     the strip and the panes, with kept.tsx for views that stay while they are hidden
+web/src/panes.ts       mode, view and widths
+web/src/middle.tsx     the tabs in the middle and the view of the selected one
+web/src/tabs.ts        the open tabs
+web/src/sai.tsx        the pane of sai, with paste.ts for what is pasted there
+web/src/server.ts      token, requests, the WebSocket and what has changed on disk
+web/src/keys.ts        every shortcut of the page
+web/src/codemirror.ts  colors, languages and extensions of every view with code
+web/src/remembered.ts  signals that survive a reload, with a check of what was stored
+web/src/files.tsx, search.tsx, changes.tsx  the views on the left
+web/src/editor.tsx, diff.tsx                the views in the middle
 ```
 
 ### Where code belongs
@@ -102,6 +126,8 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   What also works without the tool, such as background processes, is a module of the engine.
 - The engine never uses `crate::tui`.
   Print mode runs without the interface.
+- The engine and `src/tui` never use `crate::web`, and `src/web` never uses `crate::tui`.
+  The browser shows sai as a program in a terminal.
 
 ### How the parts talk
 
@@ -395,6 +421,41 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Restore the terminal on every way out.
   `Terminal` does this when it is dropped and on panic.
 
+### Web
+
+- Every route but the files of the page needs the token, and every request that changes something an `Origin` that equals `Host`.
+  `Server::route` checks both before any handler runs.
+- The token is never a cookie, and never in the page, a log or the arguments of a program.
+  `Host` is not checked, because a page that comes through DNS rebinding has no token, and a check would break `tailscale serve`.
+- What is in the project is data.
+  It goes out as JSON and never with a type that a browser runs.
+- Paths of the page go through `Project::resolve`, which follows links and refuses what is outside of the project.
+- A handler in `api.rs` runs on a blocking thread, and gets the project and its input.
+  Its types have `ts_rs::TS` in tests and are listed in `types.rs`.
+  That test writes `web/src/types` and fails when they were out of date.
+- The terminal has the size of the tab that was used last, and only the input of this tab counts.
+  Every xterm.js answers the questions of a program, so sai would get each answer several times.
+  So the page sends `use` in front of what the user does, and otherwise only from a window with the focus.
+  The first press in a tab of another size only turns to it, because its place would be another row after the change of size.
+- xterm.js does not clean pasted text, so `takePaste` removes the escape characters.
+  With the end of a paste in it, the rest would count as typed keys and could run a command.
+- Any page can open the address with a wrong token, so the page stores one only after the server has accepted it.
+- A page cannot see a ping, so the server also sends `alive`, and the page connects again when it hears nothing.
+- A tab that joins gets the modes that are on.
+  Then the terminal is one row smaller until sai has cleared the screen, because sai draws everything again only after a change of size.
+- sai asks for the background color once, so the pane keeps the colors with which sai was started, see `Terminal::is_dark`.
+- `sai serve` does not set the variables of `[env]`.
+  sai would take them for those of the shell, and a change in the config would have no effect.
+- Each tab looks at its own paths, and one loop looks at git for all of them, so a slow git holds up no file.
+  Nothing runs while no page is visible.
+  A path that is new is reported once, because it can have changed since the page has read it.
+  After an action of git, a handler calls `project.repository.look()`.
+- What is stored in the browser can come from another version, so `remembered` needs a check for it.
+- Colors, sizes and fonts are variables in `style.css`.
+  xterm.js and CodeMirror take theirs from there.
+- The build of the page fails above the sizes in `vite.config.ts`.
+  A view that is not needed at the start is loaded with `lazy`.
+
 ## Style
 
 ### Interface text
@@ -479,6 +540,9 @@ It comes from the skills in no-slop-101.
 - Do not add a dependency for something small.
   Add one with `cargo add`, never by editing `Cargo.toml` or `Cargo.lock`.
 - `cargo fmt` and `cargo clippy --all-targets` leave nothing to change.
+- The page follows the same rules, and `npm run check` in `web` checks it.
+  `npx biome check --write` formats it.
+  Install its packages with `npm ci --ignore-scripts`.
 
 ## Tests
 
@@ -488,6 +552,8 @@ It comes from the skills in no-slop-101.
   `tests/cli` runs the real program against a mock server and a mock `claude`, and needs no model.
   It has a file for each topic, and they are one program, because each file directly in `tests` is built and linked on its own.
 - Check changes of the interface in a real terminal, for example with tmux, at a normal and a narrow size, on a dark and a light background.
+- Check changes of the page in a real Firefox, at a normal and a narrow size, light and dark.
+  `web/test` has tests only for logic that can break, and `ci` has no browser.
 - `SAI_TEST_ANSWER_SECONDS` shortens the time to answer the question about a flagged call, only in debug builds.
 - Tests must not touch `~/.sai`.
   `sai_dir` gives unit tests a folder of their own, and `Sandbox::command` sets `SAI_HOME`, as everything else that starts sai has to.
@@ -648,3 +714,15 @@ Ask before you change one.
 - `/cd` keeps the session and its files where they are and records the new folder.
 - One lock for all file changes instead of the lock per file of pi.
   Only subagents change files at the same time, and a change is quick.
+- The page shows sai's own interface in xterm.js, and no second chat.
+  So all of sai works there, and the engine needs no protocol for a page.
+- One `sai serve` serves one folder, so each project keeps its own environment, and an update or a crash ends only one.
+- `sai serve` never takes another port by itself and opens no browser.
+  Other users can read the arguments of a program, and the address has the token.
+- No axum, no git library, no file watcher and no crate for the pseudo-terminal.
+  They would add more to the program than the own code that replaces them.
+- The built page is not in git.
+  Without it, `build.rs` embeds a page that says how to build it, so `cargo build` needs no Node.
+- xterm.js has no way to give its styles a nonce, so the CSP allows `unsafe-inline` for styles, and only for them.
+- `sai serve` sets `TERM_PROGRAM`, and sai copies through the browser then.
+  Its own tools would use the clipboard of the computer with the server.
