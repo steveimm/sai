@@ -31,7 +31,7 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    /// Starts sai when this text was already typed. The answer about the colors comes as late as over a slow connection.
+    /// Starts sai when this text was already typed. If there is any, the answer about the colors comes as late as over a slow connection.
     pub fn start(mut command: Command, typed: &str) -> Self {
         let (mut ours, mut its) = (0, 0);
         let (ours, its) = unsafe {
@@ -52,7 +52,9 @@ impl Terminal {
         terminal.resize(COLUMNS, 0);
         terminal.write(typed);
         terminal.read_until("\x1b[c");
-        std::thread::sleep(Duration::from_millis(300));
+        if !typed.is_empty() {
+            std::thread::sleep(Duration::from_millis(300));
+        }
         terminal.write("\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b[?62c");
         terminal.read_until("\x1b[?1049h");
         terminal.resize(COLUMNS, ROWS);
