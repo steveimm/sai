@@ -9,7 +9,7 @@ import { setWanted, showsView, wanted } from "./panes.ts"
 import { remembered } from "./remembered.ts"
 import { Rows } from "./rows.tsx"
 import { git, project, RequestError, request } from "./server.ts"
-import { isSame, openTab, selectedTab, type Tab } from "./tabs.ts"
+import { isSame, openTab, previewTab, selectedTab, type Tab } from "./tabs.ts"
 import type { Change } from "./types/Change.ts"
 import type { Changes } from "./types/Changes.ts"
 import type { Commit } from "./types/Commit.ts"
@@ -197,7 +197,8 @@ export default function ChangesView() {
                     class="name"
                     aria-pressed={isSame(tab(), selectedTab())}
                     title={own.file.oldPath ? `${own.file.oldPath} → ${own.file.path}` : own.file.path}
-                    onClick={() => openTab(tab())}
+                    onClick={() => previewTab(tab())}
+                    onDblClick={() => openTab(tab())}
                 >
                     {own.file.path.slice(slash() + 1)} <span class="folder">{own.file.path.slice(0, Math.max(0, slash()))}</span>
                 </button>

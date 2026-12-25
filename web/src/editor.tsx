@@ -1,17 +1,20 @@
 import { isolateHistory } from "@codemirror/commands"
-import { diff, goToNextChunk, unifiedMergeView } from "@codemirror/merge"
+import { goToNextChunk, unifiedMergeView } from "@codemirror/merge"
 import { Compartment, EditorState, type Extension, type StateEffect, type Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { createEffect, createMemo, type JSX, Match, onMount, Show, Switch, untrack } from "solid-js"
 import { common, indentationOf, languageOf, none } from "./codemirror.ts"
+import { changesTo, compare } from "./compare.ts"
 import { type Document, documentAt } from "./documents.ts"
-import { selectedTab, target } from "./tabs.ts"
+import { focusTab, selectedTab, target } from "./tabs.ts"
 
 /** What the editor has to restore when the user comes back to a file. */
 interface Place {
     state: EditorState
-    scroll?: StateEffect<unknown>
+    scroll: StateEffect<unknown>
 }
+
+const atTop = EditorView.scrollIntoView(0, { y: "start" })
 
 const language = new Compartment()
 const comparison = new Compartment()
@@ -26,28 +29,25 @@ function compareWith(original: Text): Extension {
         button.onmousedown = run
         return button
     }
-    return unifiedMergeView({ original, mergeControls: load })
-}
-
-/** Replaces only what differs, so the cursor and the lines on screen stay where they are. */
-function follow(view: EditorView, text: Text) {
-    const parts = diff(view.state.doc.toString(), text.toString(), { scanLimit: 500, timeout: 200 })
-    const changes = parts.map(({ fromA, toA, fromB, toB }) => ({ from: fromA, to: toA, insert: text.slice(fromB, toB) }))
-    view.dispatch({ changes, annotations: isolateHistory.of("full") })
+    return unifiedMergeView({ original, mergeControls: load, diffConfig: { override: compare } })
 }
 
 function Notices(props: { document: Document }) {
     const Warning = (warning: { children: JSX.Element }) => <div class="notice warning">■ {warning.children}</div>
-    const save = () => (
-        <button type="button" class="action" onClick={() => props.document.save()}>
-            Save
+    const button = (name: string, run: () => void) => (
+        <button
+            type="button"
+            class="action"
+            onClick={() => {
+                run()
+                focusTab({ kind: "file", path: props.document.path() })
+            }}
+        >
+            {name}
         </button>
     )
-    const load = () => (
-        <button type="button" class="action" onClick={() => props.document.load()}>
-            Load
-        </button>
-    )
+    const save = () => button("Save", props.document.save)
+    const load = () => button("Load", props.document.load)
     return (
         <>
             <Show when={props.document.error()}>
@@ -62,10 +62,7 @@ function Notices(props: { document: Document }) {
                 </Match>
                 <Match when={props.document.hasChanged()}>
                     <Warning>
-                        The file has changed on disk.{" "}
-                        <button type="button" class="action" onClick={() => props.document.compare()}>
-                            Compare
-                        </button>
+                        The file has changed on disk. {button("Compare", props.document.compare)}
                         {load()}
                     </Warning>
                 </Match>
@@ -93,25 +90,31 @@ export default function Editor() {
         const view = new EditorView({ parent: container })
         const places = new WeakMap<Document, Place>()
         let shown: Document | undefined
-        let scroll: Place["scroll"]
-        // A hidden editor has no scroll position, so it is too late to ask for it when another file is shown.
+        let scroll: Place["scroll"] = atTop
+        // A hidden view has no scroll position, and the browser forgets it.
         view.scrollDOM.addEventListener("scroll", () => {
-            if (container.offsetParent) scroll = view.scrollSnapshot()
+            if (container.clientWidth > 0) scroll = view.scrollSnapshot()
         })
+        let wasHidden = false
+        new ResizeObserver(() => {
+            const isHidden = container.clientWidth === 0
+            if (wasHidden && !isHidden) view.dispatch({ effects: scroll })
+            wasHidden = isHidden
+        }).observe(container)
 
         const listener = EditorView.updateListener.of((update) => {
             if (!update.docChanged) return
-            scroll = scroll?.map(update.changes)
+            scroll = scroll.map(update.changes) ?? atTop
             shown?.edit(update.state.doc)
         })
         const show = (document: Document, text: Text) => {
             if (shown) places.set(shown, { state: view.state, scroll })
             shown = document
             const extensions = [common, indentationOf(text), language.of(none), comparison.of(none), listener]
-            const place: Place = places.get(document) ?? { state: EditorState.create({ doc: text, extensions }) }
+            const place: Place = places.get(document) ?? { state: EditorState.create({ doc: text, extensions }), scroll: atTop }
             view.setState(place.state)
             scroll = place.scroll
-            if (scroll) view.dispatch({ effects: scroll })
+            view.dispatch({ effects: scroll })
         }
         const configure = (part: Compartment, extension: Extension) => {
             if (part.get(view.state) !== extension) view.dispatch({ effects: part.reconfigure(extension) })
@@ -122,7 +125,9 @@ export default function Editor() {
             const text = document?.text()
             if (!document || !text) return
             if (document !== shown) show(document, text)
-            if (view.state.doc !== text) follow(view, text)
+            if (view.state.doc === text) return
+            // This is a step of its own, so the user can undo it.
+            view.dispatch({ changes: changesTo(view.state.doc, text), annotations: isolateHistory.of("full") })
         })
         createEffect(() => {
             const document = current()
@@ -145,16 +150,17 @@ export default function Editor() {
             reached = goal
             if (goal.line !== undefined) {
                 const { from } = view.state.doc.line(Math.max(1, Math.min(goal.line, view.state.doc.lines)))
-                view.dispatch({ selection: { anchor: from }, effects: EditorView.scrollIntoView(from, { y: "center" }) })
+                scroll = EditorView.scrollIntoView(from, { y: "center" })
+                view.dispatch({ selection: { anchor: from }, effects: scroll })
             }
             view.focus()
         })
     })
 
     return (
-        <>
+        <div class="editor">
             <Show when={current()}>{(document) => <Notices document={document()} />}</Show>
-            <div class="editor" ref={container} hidden={!current()?.text()} />
-        </>
+            <div class="text" ref={container} hidden={!current()?.text()} />
+        </div>
     )
 }

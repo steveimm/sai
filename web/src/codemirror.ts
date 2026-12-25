@@ -15,6 +15,7 @@ import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/sea
 import { EditorState, type Extension, type Text } from "@codemirror/state"
 import { drawSelection, EditorView, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view"
 import { tags } from "@lezer/highlight"
+import { nameIn } from "./paths.ts"
 
 /** The colors come from style.css, so they follow the system without a change here. */
 const theme = EditorView.theme({
@@ -35,11 +36,49 @@ const theme = EditorView.theme({
     ".cm-panels": { color: "var(--text)", backgroundColor: "var(--background)", fontFamily: "var(--font)" },
     ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--line)" },
     ".cm-textfield": { border: "1px solid var(--line)", backgroundColor: "var(--background)", fontSize: "var(--size)" },
-    ".cm-button": { border: "1px solid var(--line)", background: "none", fontSize: "var(--size)" },
+    ".cm-textfield:focus": { borderColor: "var(--accent)", outline: "none" },
+    ".cm-button": { padding: "2px 8px", border: "1px solid var(--line)", borderRadius: 0, background: "none", fontSize: "var(--size)" },
+    ".cm-button:hover": { background: "var(--hover)" },
+    ".cm-panel.cm-search": {
+        padding: "4px 28px 4px 12px",
+        "& label": { fontSize: "inherit" },
+        "& input[type=checkbox]": { verticalAlign: "-2px" },
+        "& [name=close]": { top: "4px", right: "12px", color: "var(--dim)", fontSize: "18px", lineHeight: 1 },
+    },
+    "&.cm-merge-a .cm-changedLine, .cm-deletedChunk": { backgroundColor: "var(--removed)" },
+    "&.cm-merge-b .cm-changedLine": { backgroundColor: "var(--added)" },
+    "&.cm-merge-a .cm-changedText, .cm-deletedChunk .cm-deletedText": { background: "var(--removed-text)" },
+    "&.cm-merge-b .cm-changedText": { background: "var(--added-text)" },
+    "&.cm-merge-a .cm-changedLineGutter, .cm-deletedLineGutter": { background: "var(--red)" },
+    "&.cm-merge-b .cm-changedLineGutter": { background: "var(--green)" },
+    // The package counts on this height until it can measure it.
+    ".cm-collapsedLines": {
+        height: "27px",
+        padding: "0 12px",
+        color: "var(--dim)",
+        background: "var(--hover)",
+        fontFamily: "var(--font)",
+        lineHeight: "27px",
+    },
+    ".cm-collapsedLines:before, .cm-collapsedLines:after": { content: "none" },
 })
 
 /** Always the same one, so that a view can tell that nothing has changed. */
 export const none: Extension = []
+
+/** The words of the page for the search in a file. */
+const phrases = {
+    next: "Next",
+    previous: "Previous",
+    all: "All",
+    "match case": "Match case",
+    regexp: "Regular expression",
+    "by word": "Whole word",
+    replace: "Replace",
+    "replace all": "Replace all",
+    close: "Close",
+    go: "Go",
+}
 
 const highlighting = HighlightStyle.define([
     { tag: [tags.keyword, tags.modifier, tags.heading], color: "var(--code-keyword)" },
@@ -67,6 +106,7 @@ export const common: Extension = [
     bracketMatching(),
     closeBrackets(),
     search({ top: true }),
+    EditorState.phrases.of(phrases),
     keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
     theme,
     syntaxHighlighting(highlighting),
@@ -74,8 +114,7 @@ export const common: Extension = [
 
 /** The language of a file by its name. Each one is loaded when it is needed first. */
 export async function languageOf(path: string): Promise<Extension> {
-    const name = path.slice(path.lastIndexOf("/") + 1)
-    return (await LanguageDescription.matchFilename(languages, name)?.load()) ?? none
+    return (await LanguageDescription.matchFilename(languages, nameIn(path))?.load()) ?? none
 }
 
 /** How many lines tell how a file is indented. */

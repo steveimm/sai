@@ -71,6 +71,59 @@ button {
     font: inherit;
 }
 
+dialog {
+    max-width: min(480px, 90vw);
+    padding: 16px;
+    border: 1px solid var(--line);
+    background: var(--background);
+    color: var(--text);
+    overflow-wrap: anywhere;
+}
+
+dialog::backdrop {
+    background: rgb(0 0 0 / 30%);
+}
+
+dialog p {
+    margin: 0 0 16px;
+}
+
+dialog .choices {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.menu {
+    position: fixed;
+    z-index: 2;
+    min-width: 160px;
+    padding: 4px 0;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--line);
+    background: var(--background);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
+}
+
+.menu .item {
+    height: var(--list-row);
+    padding: 0 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.menu .item:hover,
+.menu .item:focus {
+    background: var(--selected);
+    outline: none;
+}
+
+.menu .shortcut {
+    color: var(--dim);
+}
+
 :focus-visible {
     outline: 1px solid var(--accent);
     outline-offset: -1px;
@@ -212,10 +265,27 @@ button {
     visibility: hidden;
 }
 
+.tab.preview {
+    font-style: italic;
+}
+
 .tab:hover .close,
 .tab:focus-within .close,
-.tab.selected .close {
+.tab.selected .close,
+.tab.unsaved .close {
     visibility: visible;
+}
+
+/* The mark is in place of the icon until the pointer is there. */
+.tab.unsaved .close > * {
+    grid-area: 1 / 1;
+    width: 14px;
+    text-align: center;
+}
+
+.tab.unsaved .close:not(:hover) > :first-child,
+.tab.unsaved .close:hover > :last-child {
+    visibility: hidden;
 }
 
 .note {
@@ -226,6 +296,8 @@ button {
 }
 
 .changes,
+.files,
+.editor,
 .diff {
     height: 100%;
     display: flex;
@@ -313,7 +385,7 @@ button {
     background: var(--hover);
 }
 
-.row:has(> .name[aria-pressed="true"]) {
+.row:has(.name[aria-pressed="true"]) {
     background: var(--selected);
 }
 
@@ -361,12 +433,63 @@ button {
     text-align: right;
 }
 
+.files .rows {
+    flex: 1;
+    border: 0;
+}
+
+.entry {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    --indent: calc(8px + var(--depth) * 12px);
+}
+
+.entry > .chevron {
+    margin-left: var(--indent);
+}
+
+.row .entry .name {
+    padding-left: var(--indent);
+}
+
+.entry .name.ignored {
+    color: var(--dim);
+}
+
+.entry .chevron {
+    display: inline-block;
+    width: 18px;
+    flex: none;
+    color: var(--dim);
+}
+
+.entry .chevron svg {
+    vertical-align: -2px;
+}
+
+.entry input {
+    flex: 1;
+    min-width: 0;
+    height: 20px;
+    margin: 0;
+    padding: 0 2px;
+    border: 1px solid var(--accent);
+    background: var(--background);
+    color: inherit;
+    font: inherit;
+    outline: none;
+}
+
 .commits {
     flex: 1 0 35%;
     overflow: auto;
     border-top: 1px solid var(--line);
 }
 
+.editor .text,
 .diff .text {
     flex: 1;
     min-height: 0;
@@ -431,8 +554,19 @@ button {
     color: var(--yellow);
 }
 
-.notice .action {
+.notice .dim {
     color: var(--dim);
+}
+
+/* Those of the editor are above the text. */
+.middle .notice {
+    border: 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.notice .action {
+    margin-left: 8px;
+    color: var(--text);
 }
 
 /* Stands last, so that it counts more than the classes above. */

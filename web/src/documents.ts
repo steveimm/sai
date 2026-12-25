@@ -1,7 +1,8 @@
 import { Text } from "@codemirror/state"
 import { batch, createEffect, createRoot, createSignal, untrack } from "solid-js"
+import { isWithin } from "./paths.ts"
 import { RequestError, request, watch } from "./server.ts"
-import { renameTab, selectedTab, tabs } from "./tabs.ts"
+import { isPreview, keepTab, renameTab, selectedTab, tabs } from "./tabs.ts"
 import type { Location } from "./types/Location.ts"
 import type { Save } from "./types/Save.ts"
 import type { Saved } from "./types/Saved.ts"
@@ -225,7 +226,7 @@ export function moveDocuments(from: string, to: string) {
     batch(() => {
         for (const path of new Set([...unsaved(), ...files.map((tab) => tab.path)])) {
             const target = to + path.slice(from.length)
-            if ((path !== from && !path.startsWith(`${from}/`)) || isTaken(target)) continue
+            if (!isWithin(path, from) || isTaken(target)) continue
             moveDraft(path, target)
             documents()
                 .find((document) => document.path() === path)
@@ -242,6 +243,12 @@ createRoot(() => {
             for (const document of documents()) if (paths.includes(document.path())) document.refresh()
         },
     )
+    // The next click on a file would close the tab of the preview.
+    createEffect(() => {
+        tabs()
+            .filter((tab) => isPreview(tab) && isEditable(tab) && unsaved().has(tab.path))
+            .forEach(keepTab)
+    })
     // A document stays open for as long as it has a tab.
     createEffect(() => {
         const paths = new Set(

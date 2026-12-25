@@ -54,6 +54,7 @@ export function Menu(props: Props) {
                 {(item) => (
                     <button
                         type="button"
+                        class="item"
                         role="menuitem"
                         onClick={() => {
                             leave()

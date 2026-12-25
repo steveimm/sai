@@ -5,6 +5,7 @@ import { listenForKeys } from "./keys.ts"
 import { Layout } from "./layout.tsx"
 import { connection, project, start } from "./server.ts"
 import { restoreTabs } from "./tabs.ts"
+import { restoreUnsaved } from "./unsaved.ts"
 
 function Page() {
     return (
@@ -12,6 +13,7 @@ function Page() {
             <Show when={project()} keyed>
                 {({ folder }) => {
                     restoreTabs(folder)
+                    restoreUnsaved(folder)
                     return <Layout />
                 }}
             </Show>

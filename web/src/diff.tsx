@@ -1,9 +1,9 @@
 import { getOriginalDoc, goToNextChunk, goToPreviousChunk, MergeView, originalDocChangeEffect, unifiedMergeView } from "@codemirror/merge"
-import { ChangeSet, EditorState, type Extension, Text } from "@codemirror/state"
+import { type ChangeSet, EditorState, type Extension, Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 import { common, languageOf } from "./codemirror.ts"
-import { compare } from "./compare.ts"
+import { changesTo, compare } from "./compare.ts"
 import { Kept } from "./kept.tsx"
 import { git, RequestError, request, watch } from "./server.ts"
 import { isSame, selectedTab, step, type Tab, tabs } from "./tabs.ts"
@@ -16,25 +16,6 @@ const optionsFor = ({ before, after }: Sides) => ({
     diffConfig: { override: compare },
     collapseUnchanged: {},
     highlightChanges: before !== "" && after !== "",
-})
-
-const theme = EditorView.theme({
-    "&.cm-merge-a .cm-changedLine, .cm-deletedChunk": { backgroundColor: "var(--removed)" },
-    "&.cm-merge-b .cm-changedLine": { backgroundColor: "var(--added)" },
-    "&.cm-merge-a .cm-changedText, .cm-deletedChunk .cm-deletedText": { background: "var(--removed-text)" },
-    "&.cm-merge-b .cm-changedText": { background: "var(--added-text)" },
-    "&.cm-merge-a .cm-changedLineGutter, .cm-deletedLineGutter": { background: "var(--red)" },
-    "&.cm-merge-b .cm-changedLineGutter": { background: "var(--green)" },
-    // The package counts on this height until it can measure it.
-    ".cm-collapsedLines": {
-        height: "27px",
-        padding: "0 12px",
-        color: "var(--dim)",
-        background: "var(--hover)",
-        fontFamily: "var(--font)",
-        lineHeight: "27px",
-    },
-    ".cm-collapsedLines:before, .cm-collapsedLines:after": { content: "none" },
 })
 
 type DiffTab = Extract<Tab, { kind: "diff" }>
@@ -50,12 +31,6 @@ interface Shown {
 }
 
 const linesOf = (text: string) => Text.of(text.split(/\r\n?|\n/))
-
-function changesTo(before: Text, after: Text): ChangeSet {
-    const changes = compare(before.toString(), after.toString())
-    const replace = changes.map(({ fromA, toA, fromB, toB }) => ({ from: fromA, to: toA, insert: after.slice(fromB, toB) }))
-    return ChangeSet.of(replace, before.length)
-}
 
 function twoColumns(parent: HTMLElement, sides: Sides, extensions: Extension): Shown {
     // The package misses changes of the height that come while it waits for the next frame. Then both sides would not be aligned.
@@ -184,7 +159,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         shown?.destroy()
         shown = undefined
         if (!sides) return
-        const extensions = [common, EditorState.readOnly.of(true), theme, language ?? []]
+        const extensions = [common, EditorState.readOnly.of(true), language ?? []]
         shown = (form ? twoColumns : oneColumn)(container, sides, extensions)
         wasWide = form
         if (place) goTo(shown, place)

@@ -4,7 +4,12 @@ import { type Accessor, createEffect, createMemo, createSignal, For, type JSX, o
 const MARGIN = 10
 
 /** A list with rows of the same height. Only those on screen exist, so it can have many thousands. The arrow keys go from name to name. */
-export function Rows<Row>(props: { rows: Row[]; children: (row: Accessor<NonNullable<Row>>) => JSX.Element }) {
+export function Rows<Row>(props: {
+    rows: Row[]
+    children: (row: Accessor<NonNullable<Row>>) => JSX.Element
+    /** Gets a function that scrolls to a row and can give the focus to its name. */
+    onReady?: (show: (index: number, takesFocus: boolean) => void) => void
+}) {
     let list!: HTMLDivElement
     const [height, setHeight] = createSignal(0)
     const [screen, setScreen] = createSignal({ top: 0, height: 0 })
@@ -25,6 +30,12 @@ export function Rows<Row>(props: { rows: Row[]; children: (row: Accessor<NonNull
     })
 
     const nameAt = (index: number) => list.querySelector<HTMLElement>(`[data-index="${index}"] button.name`)
+    props.onReady?.((index, takesFocus) => {
+        const top = index * height()
+        list.scrollTop = Math.max(top + height() - list.clientHeight, Math.min(top, list.scrollTop))
+        look()
+        if (takesFocus) nameAt(index)?.focus()
+    })
     /** The row with the focus. */
     let focused: number | undefined
     const enter = (event: FocusEvent) => {
