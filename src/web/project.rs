@@ -6,6 +6,7 @@ use hyper::StatusCode;
 use serde::Serialize;
 
 use crate::files::follow_links;
+use crate::find::FileIndex;
 use crate::start;
 use crate::web::api::{Failure, Nothing};
 use crate::web::git::Repository;
@@ -16,6 +17,7 @@ pub struct Project {
     pub repository: Repository,
     /// Held by a request that changes files, so that no other one gets between its look at a file and its change.
     pub changes: Mutex<()>,
+    pub names: Mutex<FileIndex>,
 }
 
 /// What the page has to know before it can show anything.
@@ -30,7 +32,9 @@ pub struct Welcome {
 
 impl Project {
     pub fn new(folder: PathBuf) -> Result<Self> {
-        Ok(Self { folder: start::find_folder(&folder)?, repository: Repository::default(), changes: Mutex::default() })
+        let folder = start::find_folder(&folder)?;
+        let names = Mutex::new(FileIndex::new(folder.clone()));
+        Ok(Self { folder, repository: Repository::default(), changes: Mutex::default(), names })
     }
 
     pub fn folder(&self) -> &Path {

@@ -8,7 +8,9 @@ use crate::files::TemporaryFolder;
 use crate::web::api::Failure;
 use crate::web::changes::{Changes, Sides, Undone};
 use crate::web::files::{Entry, Location, NewEntry, Rename, Save, Saved, TextFile};
+use crate::web::names::{Links, Name};
 use crate::web::project::Welcome;
+use crate::web::search::{Found, Replace, Replaced};
 use crate::web::tab::{FromPage, ToPage};
 
 fn files(folder: &Path) -> BTreeMap<String, String> {
@@ -35,6 +37,11 @@ fn the_types_of_the_page_are_up_to_date() {
     Saved::export_all(&config).unwrap();
     NewEntry::export_all(&config).unwrap();
     Rename::export_all(&config).unwrap();
+    Found::export_all(&config).unwrap();
+    Replace::export_all(&config).unwrap();
+    Replaced::export_all(&config).unwrap();
+    Name::export_all(&config).unwrap();
+    Links::export_all(&config).unwrap();
 
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/types");
     let types = files(folder.path());
