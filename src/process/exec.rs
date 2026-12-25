@@ -34,6 +34,10 @@ pub enum Outcome {
     Cancelled,
 }
 
+/// Lets programs fail that would wait for a terminal or an editor, and keeps their output plain.
+const NO_TERMINAL: [(&str, &str); 5] =
+    [("PAGER", "cat"), ("GIT_PAGER", "cat"), ("TERM", "dumb"), ("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true")];
+
 /// How a command ended.
 pub struct End {
     pub outcome: Outcome,
@@ -127,32 +131,37 @@ fn has_ended(process: i32) -> bool {
     fields.first() == Some(&"Z") && fields.get(17) == Some(&"1")
 }
 
-/// Runs a shell command in its own session with stdout and stderr merged in order.
-/// Children in the background are stopped when the shell ends. While `wait_for_children` says so, the command lasts as long as they do.
+/// Runs a shell command without input, see `run_program`.
 pub async fn run(
     command: &str,
     cwd: &Path,
     timeout: Option<Duration>,
     cancel: &CancellationToken,
     wait_for_children: impl Fn() -> bool,
+    on_data: impl FnMut(&[u8]),
+) -> io::Result<End> {
+    let mut shell = Command::new("bash");
+    shell.arg("-c").arg(command).current_dir(cwd).stdin(Stdio::null());
+    run_program(shell, timeout, cancel, wait_for_children, on_data).await.map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound if cwd.is_dir() => io::Error::new(error.kind(), "bash is not installed or not in PATH."),
+        _ => error,
+    })
+}
+
+/// Runs a program in its own session with stdout and stderr merged in order. The caller sets its input.
+/// Children in the background are stopped when it ends. While `wait_for_children` says so, it lasts as long as they do.
+pub async fn run_program(
+    mut program: Command,
+    timeout: Option<Duration>,
+    cancel: &CancellationToken,
+    wait_for_children: impl Fn() -> bool,
     mut on_data: impl FnMut(&[u8]),
 ) -> io::Result<End> {
     let (reader, writer) = io::pipe()?;
-    let mut shell = Command::new("bash");
-    shell
-        .arg("-c")
-        .arg(command)
-        .current_dir(cwd)
-        .envs([("PAGER", "cat"), ("GIT_PAGER", "cat"), ("TERM", "dumb"), ("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true")])
-        .stdin(Stdio::null())
-        .stdout(writer.try_clone()?)
-        .stderr(writer);
-    let (mut child, mut group) = Group::spawn(&mut shell).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound if cwd.is_dir() => io::Error::new(error.kind(), "bash is not installed or not in PATH."),
-        _ => error,
-    })?;
-    // The pipe must close when the command ends, so sai keeps no writing end.
-    drop(shell);
+    program.envs(NO_TERMINAL).stdout(writer.try_clone()?).stderr(writer);
+    let (mut child, mut group) = Group::spawn(&mut program)?;
+    // The pipe must close when the program ends, so sai keeps no writing end.
+    drop(program);
     let mut reader = pipe::Receiver::from_owned_fd(OwnedFd::from(reader))?;
 
     let deadline = async {

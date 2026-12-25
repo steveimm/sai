@@ -1,4 +1,5 @@
 mod api;
+mod changes;
 mod git;
 mod modes;
 mod page;
