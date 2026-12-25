@@ -14,17 +14,12 @@ use crate::docs;
 use crate::files::read_text;
 use crate::mcp;
 use crate::text::{composed, display_path, single_line};
-use crate::tools::web;
 
 const SYSTEM: &str = include_str!("prompts/system.md");
 /// Condensed from the general skill of no-slop-101. Its coding skill ships with sai, see `docs`.
 const STYLE: &str = include_str!("prompts/style.md");
 /// For an agent that can run tasks in the background.
 const BACKGROUND: &str = include_str!("prompts/background.md");
-/// Without a key, the search service allows only a few requests.
-const SEARCH_LIMIT: &str = "- web_search has a rate limit. \
-    When it says that the limit is reached, do not try again right away or in a loop. \
-    Continue with other work and try again after a while.";
 const SUBAGENT: &str = "You are a subagent. Messages in <task> tags were written by the main agent, not by the user. \
     Apart from text in <sai> tags, all other messages come from the user, who can write to you at any time. \
     Nobody waits to answer questions, so decide yourself and say what you assumed. \
@@ -93,9 +88,7 @@ fn from_files(cwd: &Path, skills: &[String], servers: &[String]) -> Vec<String> 
 
 /// Puts the added sections between those of sai.
 fn assemble(shared: &Shared, cwd: &Path, subagent: bool, added: Vec<String>) -> String {
-    let limit = if web::has_key() { "" } else { SEARCH_LIMIT };
-    let work = format!("{}\n{limit}", SYSTEM.trim());
-    let mut sections = vec![work.trim_end().to_string(), STYLE.trim().to_string(), docs::section()];
+    let mut sections = vec![SYSTEM.trim().to_string(), STYLE.trim().to_string(), docs::section()];
     sections.extend(added);
     if !subagent && shared.interactive {
         sections.push(BACKGROUND.trim().into());

@@ -19,12 +19,18 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::{INTERRUPTED, Output, filled, given, parse, tool};
-use crate::http::{self, describe_direct, header};
+use crate::http::{self, TooManyRequests, describe_direct, header};
 use crate::mcp::{Connection, call_tool};
-use crate::text::{clean, clip, head_str, single_line, unix_lines};
+use crate::text::{clean, clip, format_interval, head_str, single_line, unix_lines};
 
 const EXA_URL: &str = "https://mcp.exa.ai/mcp?tools=web_search_advanced_exa";
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// Between the starts of two searches without a key. Exa takes about three per second from one address.
+const SEARCH_GAP: Duration = Duration::from_millis(500);
+/// How long all searches wait after each refusal. Without a key, Exa also refuses single searches for some seconds.
+const SEARCH_PAUSES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
+/// When Exa asks for a longer wait, the limit of the day is used up.
+const MAX_SEARCH_PAUSE: Duration = Duration::from_secs(60);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_DOWNLOAD: usize = 5 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
@@ -110,6 +116,10 @@ struct Page {
 #[derive(Default)]
 pub struct Web {
     exa: tokio::sync::Mutex<Option<Arc<Connection>>>,
+    /// Lets the searches of all agents start in the order in which they came.
+    search_queue: tokio::sync::Mutex<()>,
+    /// When the next one may start.
+    next_search: Mutex<Option<tokio::time::Instant>>,
     pages: Mutex<HashMap<String, Arc<Page>>>,
 }
 
@@ -120,10 +130,14 @@ impl Web {
         let params = search_params(args, count)?;
 
         let request = json!({ "name": "web_search_advanced_exa", "arguments": params });
-        let response = call_tool(|| self.exa(), request, SEARCH_TIMEOUT, cancel).await.map_err(rate_limit)?;
-        if response["_meta"]["ai.exa/rateLimited"] == true {
-            return Err(rate_limit(anyhow!("HTTP 429")));
-        }
+        let send = || async {
+            let response = call_tool(|| self.exa(), request.clone(), SEARCH_TIMEOUT, cancel).await?;
+            if is_refused(&response) { Err(TooManyRequests(Duration::ZERO).into()) } else { Ok(response) }
+        };
+        // Several searches could get their turn while the first one connects, and would leave together.
+        cancel.run_until_cancelled(self.exa()).await.context(INTERRUPTED)?.map_err(search_error)?;
+        let gap = if exa_key().is_some() { Duration::ZERO } else { SEARCH_GAP };
+        let response = self.take_turns(gap, cancel, send).await.map_err(search_error)?;
         let blocks = response["content"].as_array().into_iter().flatten();
         let text = blocks.filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n");
         if response["isError"] == true {
@@ -132,6 +146,43 @@ impl Web {
         let data: Value = serde_json::from_str(&text).context("The search service sent an unreadable response")?;
         let results = data["results"].as_array().context("The search service sent no result list.")?;
         Ok(Output::text(format_results(results, count as usize)))
+    }
+
+    /// Sends a search when it is its turn, and again after a pause when it was refused because of a limit.
+    /// Then the others go first, or one search would use up all its tries while the service is busy.
+    async fn take_turns<F>(&self, gap: Duration, cancel: &CancellationToken, send: impl Fn() -> F) -> Result<Value>
+    where
+        F: Future<Output = Result<Value>>,
+    {
+        let mut pauses = SEARCH_PAUSES.into_iter();
+        loop {
+            cancel.run_until_cancelled(self.turn(gap)).await.context(INTERRUPTED)?;
+            let result = send().await;
+            let limit = result.as_ref().err().and_then(|error| error.downcast_ref::<TooManyRequests>());
+            let Some(TooManyRequests(after)) = limit.filter(|limit| limit.0 <= MAX_SEARCH_PAUSE) else { return result };
+            let Some(pause) = pauses.next() else { return result };
+            let end = tokio::time::Instant::now() + pause.max(*after);
+            let mut next = self.next_search.lock().unwrap();
+            *next = (*next).max(Some(end));
+        }
+    }
+
+    async fn turn(&self, gap: Duration) {
+        let _first = self.search_queue.lock().await;
+        loop {
+            let start = {
+                let mut next = self.next_search.lock().unwrap();
+                let now = tokio::time::Instant::now();
+                match *next {
+                    Some(start) if start > now => start,
+                    _ => {
+                        *next = Some(now + gap);
+                        return;
+                    }
+                }
+            };
+            tokio::time::sleep_until(start).await;
+        }
     }
 
     async fn exa(&self) -> Result<Arc<Connection>> {
@@ -225,16 +276,23 @@ fn exa_key() -> Option<String> {
     filled(std::env::var("EXA_API_KEY").ok())
 }
 
-/// Whether the search service knows the user. It allows more requests then.
-pub fn has_key() -> bool {
-    exa_key().is_some()
+/// Whether a result says that a limit is reached: that of the key for everyone without one, or that of the user's own key.
+fn is_refused(response: &Value) -> bool {
+    let own_limit = || response["content"][0]["text"].as_str().is_some_and(|text| text.contains("error (429)"));
+    response["_meta"]["ai.exa/rateLimited"] == true || response["isError"] == true && own_limit()
 }
 
-fn rate_limit(error: anyhow::Error) -> anyhow::Error {
-    let text = format!("{error:#}");
-    if text.contains("HTTP 429") {
-        return anyhow!("The search limit is reached. Continue with other work and try again later. Setting EXA_API_KEY raises the limit.");
+/// Says what the model and the user can do.
+fn search_error(error: anyhow::Error) -> anyhow::Error {
+    if let Some(TooManyRequests(after)) = error.downcast_ref() {
+        let key = if exa_key().is_some() { "" } else { " Setting EXA_API_KEY raises the limit." };
+        if *after > MAX_SEARCH_PAUSE {
+            return anyhow!("The search limit is used up. Searches work again in {}.{key}", format_interval(*after));
+        }
+        let tries = SEARCH_PAUSES.len() + 1;
+        return anyhow!("The search service refused {tries} tries because of its limit. Continue with other work and search later.{key}");
     }
+    let text = format!("{error:#}");
     if text.contains("HTTP 401") || text.contains("HTTP 403") {
         return anyhow!(match exa_key() {
             Some(_) => "The search service rejected EXA_API_KEY.",
@@ -629,6 +687,65 @@ mod tests {
         }
         assert!(public_url("https://93.184.215.14/page#part").is_ok_and(|url| url.fragment().is_none()));
         assert!(public_url("http://[64:ff9b::5db8:d70e]/").is_ok());
+    }
+
+    /// Sends as many searches at once as there are lists. Each list has the refusals that a search gets before it works.
+    /// Returns when each one was sent and answered, in half seconds, and what it answered.
+    async fn searches(gap: Duration, refusals: &[&[u64]]) -> Vec<(Vec<u128>, u128, Result<Value>)> {
+        let (web, start) = (Web::default(), tokio::time::Instant::now());
+        let halves = || start.elapsed().as_millis() / 500;
+        let search = async |refusals: &[u64]| {
+            let sent = Mutex::new(Vec::new());
+            let send = || async {
+                let refused = {
+                    let mut sent = sent.lock().unwrap();
+                    sent.push(halves());
+                    refusals.get(sent.len() - 1)
+                };
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                refused.map_or(Ok(json!("found")), |after| Err(TooManyRequests(Duration::from_secs(*after)).into()))
+            };
+            let result = web.take_turns(gap, &CancellationToken::new(), send).await;
+            (sent.into_inner().unwrap(), halves(), result)
+        };
+        futures_util::future::join_all(refusals.iter().map(|refusals| search(refusals))).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn searches_start_one_after_the_other() {
+        let sent = async |gap| searches(gap, &[&[][..]; 6]).await.into_iter().map(|(_, end, _)| end).collect::<Vec<_>>();
+        assert_eq!(sent(SEARCH_GAP).await, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(sent(Duration::ZERO).await, [0; 6]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_search_is_sent_twice_more_after_the_others() {
+        let found = searches(SEARCH_GAP, &[&[0, 1], &[], &[]]).await;
+        assert_eq!(found.iter().map(|(sent, ..)| sent.as_slice()).collect::<Vec<_>>(), [&[0, 6, 16][..], &[4], &[5]]);
+        assert!(found.iter().all(|(.., result)| result.is_ok()));
+        // Each of them meets the busy service once.
+        let found = searches(SEARCH_GAP, &[&[0]; 4].map(|refusals| &refusals[..])).await;
+        assert_eq!(found.iter().map(|(sent, ..)| sent.as_slice()).collect::<Vec<_>>(), [[0, 16], [4, 17], [8, 18], [12, 19]]);
+
+        let error = |found: Vec<(Vec<u128>, u128, Result<Value>)>| {
+            let (sent, end, result) = found.into_iter().next().unwrap();
+            (sent.len(), end, search_error(result.unwrap_err()).to_string())
+        };
+        let (tries, _, text) = error(searches(SEARCH_GAP, &[&[0; 5]]).await);
+        assert_eq!((tries, text.starts_with("The search service refused 3 tries because of its limit.")), (3, true), "{text}");
+        // The limit of the day.
+        let (tries, end, text) = error(searches(SEARCH_GAP, &[&[57_600]]).await);
+        let expected = "The search limit is used up. Searches work again in 16h.";
+        assert_eq!((tries, end, text.starts_with(expected)), (1, 0, true), "{text}");
+    }
+
+    #[test]
+    fn a_refusal_is_told_from_other_results() {
+        let result = |text: &str, is_error: bool| json!({ "content": [{ "type": "text", "text": text }], "isError": is_error });
+        assert!(is_refused(&json!({ "_meta": { "ai.exa/rateLimited": true }, "content": [], "isError": true })));
+        assert!(is_refused(&result("web_search_advanced_exa error (429): Too many requests", true)));
+        assert!(!is_refused(&result("web_search_advanced_exa error (402): No credits", true)));
+        assert!(!is_refused(&result("A page about error (429)", false)));
     }
 
     #[test]
