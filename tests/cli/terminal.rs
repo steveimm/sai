@@ -925,6 +925,65 @@ fn a_subagent_shows_its_context_once_the_server_has_counted_it() {
 }
 
 #[test]
+fn keys_pin_the_message_before_and_after() {
+    let sandbox = Sandbox::new("pin-keys", |_, request| match last(request) {
+        "Go" => calls(&[("bg_process", json!({ "action": "start", "command": "sleep 300" }))]),
+        content if messages(request).last().unwrap()["role"] == "tool" => text(&format!("It runs: {}", content.len())),
+        content => text(&format!("Answer to {content}.")),
+    });
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    // The panel needs a wide window.
+    terminal.screen = vec![vec![' '; 120]; ROWS.into()];
+    terminal.resize(120, ROWS);
+    for message in ["one", "two"] {
+        terminal.write(&format!("{message}\r"));
+        terminal.wait_for(&format!("Answer to {message}."));
+    }
+
+    let up = "\x1b[1;2A";
+    let down = "\x1b[1;2B";
+    // The first row with text below the title.
+    let pinned = |terminal: &Terminal| -> Option<String> {
+        let rows = terminal.rows();
+        let start = rows[0].find("Pinned").map(|at| rows[0][..at].chars().count())?;
+        rows[1..].iter().map(|row| row.chars().skip(start).collect::<String>().trim().to_string()).find(|row| !row.is_empty())
+    };
+    let wait = |terminal: &mut Terminal, message: Option<&str>| {
+        terminal.read_while(message.unwrap_or("nothing"), |terminal, written| {
+            terminal.show(written);
+            pinned(terminal).as_deref() != message
+        });
+    };
+    terminal.write(&format!("{up}/pin\r"));
+    terminal.wait_for("Pin a message");
+    terminal.write("\r");
+    wait(&mut terminal, Some("• Answer to two."));
+    assert!(terminal.has("shift+↑/↓ browse · ctrl+d close"));
+    // Also with a draft, and it stops at the ends.
+    terminal.write("draft");
+    for (key, message) in [(up, "› two"), (up, "• Answer to one."), (up, "› one"), (up, "› one"), (down, "• Answer to one.")] {
+        terminal.write(key);
+        wait(&mut terminal, Some(message));
+    }
+    // Also while a row below the input box is selected.
+    terminal.write("\x15Go\r");
+    terminal.wait_for("It runs: ");
+    terminal.write("\x1b[B");
+    for (key, message) in [(up, "› one"), (down, "• Answer to one."), (down, "› two")] {
+        terminal.write(key);
+        wait(&mut terminal, Some(message));
+    }
+    terminal.write("\x1b");
+    terminal.wait_for("› Ask anything");
+    terminal.write("\x04");
+    wait(&mut terminal, None);
+    terminal.write(&format!("{down}three\r"));
+    terminal.wait_for("Answer to three.");
+    assert_eq!(pinned(&terminal), None);
+    terminal.close();
+}
+
+#[test]
 fn a_click_opens_background_tasks_and_what_a_dialog_lists() {
     let sandbox = Sandbox::new("clicks", |_, request| match last(request) {
         "Go" => calls(&[

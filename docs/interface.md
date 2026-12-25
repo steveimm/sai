@@ -32,11 +32,15 @@ All keys and commands, the input box, messages while the agent works and the sta
 | **pgup**, **pgdn**, wheel | Scroll. |
 | **ctrl+home**, **ctrl+end** | Go to the start or the end of the conversation. |
 | **ctrl+↑**, **ctrl+↓** | Go to the previous or next answer. On macOS **ctrl+option+↑** and **ctrl+option+↓**. |
+| **shift+↑**, **shift+↓** | Pin the previous or next message, while a pinned one is in view. |
 
 Some terminals, such as GNOME Terminal, macOS Terminal and tmux, send the same code for **enter** and **shift+enter**.
 Use **ctrl+j** there.
 On macOS, **alt** is **option**.
 It works as a key only when the terminal sends it as Meta, such as with "Use Option as Meta key" in Terminal.
+
+macOS Terminal sends **shift+↑** and **shift+↓** without **shift**.
+To use them there, add both to the keys of your profile, with the texts `\033[1;2A` and `\033[1;2B`.
 
 There are no themes and no options for keys.
 

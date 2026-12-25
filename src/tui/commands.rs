@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Local};
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -821,6 +821,24 @@ impl App {
         self.agent.push(Entry::Pin { entry: None });
     }
 
+    /// Pins the message before or after the pinned one. Returns false for other keys and when none is in view.
+    pub fn pin_key(&mut self, key: KeyEvent) -> bool {
+        let is_next = key.code == KeyCode::Down;
+        if key.modifiers != KeyModifiers::SHIFT || !is_next && key.code != KeyCode::Up {
+            return false;
+        }
+        let Some((pinned, _)) = self.panel.pin.as_ref().filter(|_| self.panel.shows_pin()) else { return false };
+        let is_beside = |index: &usize| if is_next { index > pinned } else { index < pinned };
+        let neighbour = {
+            let session = self.agent.session();
+            let mut others = session.visible().into_iter().filter(|(index, entry)| is_beside(index) && message_text(entry).is_some());
+            let nearest = if is_next { others.next() } else { others.next_back() };
+            nearest.map(|(index, _)| index)
+        };
+        neighbour.into_iter().for_each(|index| self.pin(index));
+        true
+    }
+
     fn pin(&mut self, index: usize) {
         self.set_pin(Some(index));
         self.agent.push(Entry::Pin { entry: Some(index) });
@@ -1008,6 +1026,7 @@ impl App {
             ("esc esc", "go back to a message or another branch"),
             ("ctrl+c", "clear the input, pause the subagent on screen, or twice to quit"),
             ("ctrl+d", "close the panel on the right, or quit"),
+            ("shift+↑/↓", "pin the previous or next message, while one is in view"),
             ("tab", "send as a follow-up, or switch waiting messages when the input is empty"),
             (send.as_str(), "interrupt and send waiting messages now"),
             (EDIT_KEY, "edit waiting messages"),

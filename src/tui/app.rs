@@ -1152,6 +1152,7 @@ impl App {
             KeyCode::BackTab => self.cycle_effort().unwrap_or_else(|error| self.report(&error)),
             KeyCode::Tab if plain && self.typing().is_empty() => return self.shown().toggle_delivery(),
             KeyCode::Up if alt => self.edit_queue(),
+            KeyCode::Up | KeyCode::Down => return self.pin_key(key),
             KeyCode::Char('s') if alt => drop(self.shown().force_send()),
             // On macOS, option+← arrives as alt+b too, and goes back a word in a draft.
             KeyCode::Char('b') if alt && self.typing().is_empty() => {
@@ -1208,7 +1209,7 @@ impl App {
 
     /// Returns whether the key was for the focused list. Other keys go to the input box.
     fn focus_key(&mut self, key: KeyEvent) -> bool {
-        if self.scroll_key(key) {
+        if self.scroll_key(key) || self.pin_key(key) {
             return true;
         }
         let items = self.listed();
