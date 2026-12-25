@@ -58,6 +58,11 @@ impl Panel {
         self.is_side_open
     }
 
+    /// Whether the pinned message is on screen.
+    pub fn shows_pin(&self) -> bool {
+        self.pin.is_some() && !self.is_side_open && !self.area.is_empty()
+    }
+
     pub fn contains(&self, at: (u16, u16)) -> bool {
         self.area.contains(at.into())
     }
@@ -159,7 +164,7 @@ impl App {
         let is_on_screen = !self.panel.area.is_empty();
         if self.focus == Focus::Side || (is_on_screen && self.panel.is_side_open) {
             self.close_side();
-        } else if is_on_screen && self.panel.pin.is_some() {
+        } else if self.panel.shows_pin() {
             self.unpin();
         } else {
             return false;
@@ -200,7 +205,11 @@ impl App {
         take_rows(&mut rest, keys.height.into());
         if !keys.is_empty() {
             let text = inset(keys);
-            frame.buffer_mut().set_line(text.x, text.y, &hints(self.close_key()), text.width);
+            let browse = (!self.is_covered()).then_some(("shift+↑/↓", "browse"));
+            let all = hints(browse.into_iter().chain(self.close_key()));
+            // The x in the corner closes it too.
+            let shown = if all.width() <= text.width.into() { all } else { hints(browse) };
+            frame.buffer_mut().set_line(text.x, text.y, &shown, text.width);
         }
         if let Some((_, pin)) = &mut self.panel.pin {
             pin.draw(frame.buffer_mut(), rest);
