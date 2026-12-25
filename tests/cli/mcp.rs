@@ -42,7 +42,7 @@ fn mcp_tools_are_offered_and_called() {
     let output = sandbox.command(&["-p", "Echo"]).current_dir(sandbox.path("work/src")).output().unwrap();
     assert_eq!(output.stdout, b"Echoed.\n");
     let error = String::from_utf8(output.stderr).unwrap();
-    assert!(error.contains("The MCP server web in ~/mcp.json is not available. Its entry needs either command or url.\n"), "{error}");
+    assert!(error.contains("The MCP server web in ~/mcp.json is not available. Its entry needs either command or url\n"), "{error}");
     assert!(error.contains(&format!("Cannot run sh: The folder {} does not exist.\n", sandbox.path("gone").display())), "{error}");
     assert!(error.contains("The MCP server demo has no tool named nope\n"), "{error}");
     assert!(error.contains("The tool odd of the MCP server demo is left out, because "), "{error}");

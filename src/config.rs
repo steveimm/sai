@@ -20,7 +20,7 @@ pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh
 pub fn sai_dir() -> PathBuf {
     // Unit tests must not touch the files of the user, so they have a folder next to their program.
     if cfg!(test) {
-        return std::env::current_exe().unwrap_or_default().with_file_name(".sai");
+        return std::env::current_exe().expect("the test program has a path").with_file_name(".sai");
     }
     let given = std::env::var_os("SAI_HOME").filter(|path| !path.is_empty());
     given.map_or_else(|| home().join(".sai"), PathBuf::from)
@@ -351,7 +351,7 @@ impl Config {
             if provider.kind == Kind::ClaudeCode {
                 let has_access = provider.api_key.is_some() || provider.api_key_env.is_some() || !provider.headers.is_empty();
                 if has_access || !provider.base_url.is_empty() {
-                    bail!("{name} is Claude Code, which uses its own account. Remove base_url, api_key, api_key_env and headers.");
+                    bail!("{name} is Claude Code, which uses its own account. Remove base_url, api_key, api_key_env and headers");
                 }
             } else if !has_scheme(&provider.base_url) {
                 bail!("The base_url of {name} must start with http:// or https://");
@@ -424,7 +424,7 @@ impl Mode {
 
     pub fn named(name: &str) -> Result<Self> {
         let mode = Self::ALL.into_iter().find(|mode| mode.name() == name);
-        mode.with_context(|| format!("There is no permission mode {name}. The modes are yolo, manual and auto."))
+        mode.with_context(|| format!("There is no permission mode {name}. The modes are yolo, manual and auto"))
     }
 
     pub fn name(self) -> &'static str {

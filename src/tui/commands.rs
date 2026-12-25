@@ -21,7 +21,9 @@ use crate::mcp;
 use crate::process::background::{Status, WatchMode};
 use crate::session::{self, Entry, Session};
 use crate::start;
-use crate::text::{clip, display_path, first_names, format_duration, format_interval, format_tokens, plain, plural, single_line};
+use crate::text::{
+    clip, display_path, first_names, format_duration, format_interval, format_tokens, plain, plural, single_line, without_period,
+};
 use crate::tui::app::{App, Focus, Request, View};
 use crate::tui::cell::{Cell, Icon, status_icon};
 use crate::tui::complete::{Command, typed_path};
@@ -357,7 +359,7 @@ impl App {
         let choice = self.shown().choice().context("No model is selected.")?;
         if choice.model.config.effort.levels().is_empty() {
             let name = choice.model.name();
-            bail!("{name} has no effort levels. Add them to the config, such as effort = [\"low\", \"high\"].");
+            bail!("{name} has no effort levels. Add them to the config, such as effort = [\"low\", \"high\"]");
         }
         Ok(choice)
     }
@@ -689,7 +691,7 @@ impl App {
         let switch = Item::new("switch", format!("Memory is {state}"), "").icon(icon).on(Some(is_on));
 
         let folder = memory::folder(&self.agent.cwd());
-        let note = |note: memory::Note| Item::new(note.path.to_string_lossy(), note.name, "").more(note.description);
+        let note = |note: memory::Note| Item::new(note.path.to_string_lossy(), note.name, "").more(without_period(&note.description));
         let mut items: Vec<Item> = memory::notes(&folder).into_iter().map(note).collect();
         if items.is_empty() {
             items.push(Item::new("none", "No notes", display_path(&folder)));
@@ -1016,7 +1018,7 @@ impl App {
                 line.push_span(" ");
                 line.spans.extend(Icon::Running.with("loaded"));
             }
-            line.push_span(Span::styled(format!(" {}", tool.summary()), dim()));
+            line.push_span(Span::styled(format!(" {}", without_period(&tool.summary())), dim()));
             line
         };
         match &server.status {

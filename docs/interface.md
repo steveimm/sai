@@ -110,7 +110,7 @@ A recap that is being made goes on too, until you press **esc** again.
 
 - The line below the input shows the name that you gave the session with `/rename`, the model, its effort, the folder, the tokens in the context window with its size, what the session has cost, and the permission mode.
   The cost includes the subagents and side chats of the session.
-It needs the prices of the model, except with Claude Code, see [models.md](models.md).
+  It needs the prices of the model, except with Claude Code, see [models.md](models.md).
   With a model of Claude Code, it also shows how much of the plan is used up: of the session of 5 hours, of the week, and of a model with a limit of its own.
 - Subagents that run, wait or are paused are listed below the input, with `●` for the conversation on screen.
   Each row shows the model of the subagent, how long it has worked, and the tokens in its context window.

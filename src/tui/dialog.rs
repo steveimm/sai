@@ -403,7 +403,7 @@ pub fn item_line(item: &Item, selected: bool, has_icons: bool, width: usize) -> 
     if has_icons {
         spans.extend([item.icon.map_or(Span::raw(" "), Icon::span), Span::raw(" ")]);
     }
-    let part = |text: &str| if text.is_empty() { String::new() } else { format!(" · {}", without_period(&single_line(text))) };
+    let part = |text: &str| if text.is_empty() { String::new() } else { format!(" · {}", single_line(text)) };
     let mut after = vec![Span::styled(part(&item.detail), dim())];
     if !item.problem.is_empty() {
         let problem = without_period(&single_line(&item.problem)).to_string();
@@ -911,7 +911,7 @@ mod tests {
         let warned = item_line(&Item::new("", "fix the failing test", "2h ago").problem("old"), false, false, 30);
         assert_eq!(warned.to_string(), "  fix the fa… · 2h ago · ■ old");
         assert_eq!(warned.spans.last().unwrap().style, warning());
-        let failed = item_line(&Item::new("", "login", "").icon(Icon::Failed).problem("why"), false, true, 24);
+        let failed = item_line(&Item::new("", "login", "").icon(Icon::Failed).problem("why."), false, true, 24);
         assert_eq!((failed.to_string().as_str(), failed.spans.last().unwrap().style), ("  ✗ login · why", error()));
 
         let item = |label: &str| Item::new("", label, "2h ago").more("the first message");

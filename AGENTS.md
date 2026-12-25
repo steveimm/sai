@@ -442,6 +442,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Full sentences end with a period.
   These texts do not:
   - An explanation in a list, such as why a skill was not loaded, see `text::without_period`, and a line of hints.
+    The tables of the guides are an exception, because many of their cells have several sentences.
   - What ends in a value, such as a path, an address, a version, a name, a command or a key: `Installed sai 1.5.0 in ~/.local/bin`.
   - What is no sentence, such as `In tokens`, and what is being done, such as `Downloading sai 1.5.0`.
 - Write "approved" and "rejected".
