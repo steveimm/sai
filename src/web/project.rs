@@ -1,4 +1,5 @@
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::Result;
 use hyper::StatusCode;
@@ -13,6 +14,8 @@ use crate::web::git::Repository;
 pub struct Project {
     folder: PathBuf,
     pub repository: Repository,
+    /// Held by a request that changes files, so that no other one gets between its look at a file and its change.
+    pub changes: Mutex<()>,
 }
 
 /// What the page has to know before it can show anything.
@@ -27,7 +30,7 @@ pub struct Welcome {
 
 impl Project {
     pub fn new(folder: PathBuf) -> Result<Self> {
-        Ok(Self { folder: start::find_folder(&folder)?, repository: Repository::default() })
+        Ok(Self { folder: start::find_folder(&folder)?, repository: Repository::default(), changes: Mutex::default() })
     }
 
     pub fn folder(&self) -> &Path {
