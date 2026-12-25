@@ -90,6 +90,11 @@ pub fn count_tokens(count: u64) -> String {
     format!("{} {}", format_tokens(count), if count == 1 { "token" } else { "tokens" })
 }
 
+/// What a compaction has freed, if there is something to say.
+pub fn count_freed(count: u64) -> String {
+    if count == 0 { String::new() } else { format!("{} freed", count_tokens(count)) }
+}
+
 pub fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }

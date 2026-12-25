@@ -122,7 +122,7 @@ mod tests {
     use crate::agent::Outcome;
     use crate::agent::prompt::System;
     use crate::config::{Model, ModelConfig, Provider};
-    use crate::llm::message::{Assistant, Message, Part, ToolCall, ToolResult, ToolStatus};
+    use crate::llm::message::{Assistant, Message, Part, ToolCall, ToolResult, ToolStatus, Usage};
     use crate::session::Session;
 
     /// A server that gives these answers with their finish reasons, one for each request, and keeps the requests.
@@ -167,6 +167,14 @@ mod tests {
         session.entries().iter().filter_map(text).collect()
     }
 
+    /// The number that the last compaction shows.
+    fn freed(agent: &Agent) -> u64 {
+        match agent.session().entries().last() {
+            Some(Entry::Compaction { tokens_freed, .. }) => *tokens_freed,
+            _ => panic!("The last entry is no compaction."),
+        }
+    }
+
     #[tokio::test]
     async fn a_recap_looks_for_a_model_when_none_was_there_at_the_start() {
         let (base_url, _) = serve(&[("You wanted a build.", "stop")]);
@@ -191,10 +199,42 @@ mod tests {
         // The recent messages go only when nothing older is left.
         for (compacted, messages) in [(true, 3), (true, 2), (true, 1), (false, 1)] {
             assert!(agent.recap(&cancel).await.unwrap_err().contains("Use /compact first."));
+            let before = agent.update_context();
             assert_eq!(agent.compact(None, false, &cancel).await, Ok(compacted));
             assert_eq!(agent.session().context().len(), messages);
+            if compacted {
+                assert_eq!(freed(&agent), before.saturating_sub(agent.context().0));
+            }
         }
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_compaction_frees_what_the_size_drops_by_also_after_going_back() {
+        for goes_back in [false, true] {
+            let (base_url, _) = serve(&[("You wanted a build.", "stop")]);
+            let (agent, folder) = agent(&format!("freed-{goes_back}"), base_url);
+            let user = |text: String| Message::User { content: vec![Part::text(text)] };
+            // The server has counted more than the estimate.
+            let usage = Some(Usage { input: 60_000, ..Usage::default() });
+            let answer = Message::Assistant(Assistant { text: "Built.".into(), usage, ..Assistant::default() });
+            agent.push_all([user("Build it.".into()), answer, user("Test it. ".repeat(9_000))]);
+            if goes_back {
+                // The model then hears of the work that it no longer sees, in front of the summary.
+                let here = agent.session().entries().len() - 1;
+                let call = ToolCall { id: "a".into(), name: "bash".into(), arguments: "{}".into(), extra_content: None, refusal: None };
+                let result = ToolResult::new("a", "bash", ToolStatus::Completed, vec![Part::text("tested")]);
+                agent.push_all([Message::Assistant(Assistant { tool_calls: vec![call], ..Assistant::default() }), Message::Tool(result)]);
+                agent.go_to(here);
+            }
+
+            let before = agent.update_context();
+            assert_eq!(agent.compact(None, false, &CancellationToken::new()).await, Ok(true));
+            assert_eq!(agent.session().context().len(), if goes_back { 3 } else { 2 });
+            assert_eq!(freed(&agent), before - agent.context().0);
+            assert!(freed(&agent) > 50_000);
+            std::fs::remove_dir_all(folder).unwrap();
+        }
     }
 
     #[tokio::test]

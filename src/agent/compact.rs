@@ -73,7 +73,8 @@ impl Agent {
         self.emit(Event::Activity(Some("Compacting")));
         tools::ready(self, cancel).await;
         let tools = tools::definitions(self);
-        let fixed = tokens(system.len() + instruction.len()) + tools::estimate(&tools);
+        let start = tokens(system.len()) + tools::estimate(&tools);
+        let fixed = start + tokens(instruction.len());
         let mut estimated = fixed + old_tokens;
         // The server has counted most of the conversation, which is more exact than the estimate.
         let tokens_before = self.update_context();
@@ -126,7 +127,10 @@ impl Agent {
         let summary = reply.map_err(|failure| format!("Compaction failed. {}", failure.message()))?;
         let first_kept = first_kept.unwrap_or_else(|| self.session().entries().len());
         let summary = format!("{summary}{}", self.appendix());
-        self.push(Entry::Compaction { summary, first_kept, tokens_before });
+        // After `/tree`, `push` stores these in front of the summary, and they stay.
+        let news: u64 = self.changes().iter().map(Message::estimate).sum();
+        let tokens_after = start + kept_tokens + news + Message::Summary { text: summary.clone() }.estimate();
+        self.push(Entry::Compaction { summary, first_kept, tokens_freed: tokens_before.saturating_sub(tokens_after) });
         self.update_memory();
         self.refused.store(false, Ordering::Relaxed);
         self.update_context();

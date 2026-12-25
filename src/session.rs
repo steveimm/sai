@@ -44,7 +44,9 @@ pub enum Entry {
     Compaction {
         summary: String,
         first_kept: usize,
-        tokens_before: u64,
+        /// 0 when it is not known, or when nothing was freed.
+        #[serde(default)]
+        tokens_freed: u64,
     },
     /// A summary for the user, which model requests leave out. It can arrive at any time, so the conversation does not go on after it.
     Recap {
@@ -708,7 +710,7 @@ mod tests {
     }
 
     fn compaction(summary: &str, first_kept: usize) -> Entry {
-        Entry::Compaction { summary: summary.into(), first_kept, tokens_before: 9 }
+        Entry::Compaction { summary: summary.into(), first_kept, tokens_freed: 9 }
     }
 
     /// What the model sees.
