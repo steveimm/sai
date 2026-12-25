@@ -4,6 +4,7 @@ import { folderOf, nameIn } from "./paths.ts"
 import { request } from "./server.ts"
 import { focusTab, openTab } from "./tabs.ts"
 import type { Name } from "./types/Name.ts"
+import type { Names as Found } from "./types/Names.ts"
 
 /** Opens a file by a part of its path, and at a line with `path:line`. */
 export default function Names() {
@@ -14,12 +15,12 @@ export default function Names() {
 
     const parts = createMemo(() => /^(.*?)(?::(\d*))?(?::(\d*))?$/.exec(typed().trim()) ?? [])
     const query = createMemo(() => parts()[1] ?? "")
-    const load = async ({ query }: Name, { value }: { value: string[] | undefined }) => {
+    const load = async ({ query }: Name, { value }: { value: Found | undefined }) => {
         // Without a connection, the page says so itself.
-        return request<string[]>("GET", "/api/names", { query }).catch(() => value ?? [])
+        return request<Found>("GET", "/api/names", { query }).catch(() => value ?? { paths: [], hasMore: false })
     }
-    const [files] = createResource<string[], Name>(() => ({ query: query() }), load)
-    createEffect(on(files, () => setSelected(0)))
+    const [found] = createResource<Found, Name>(() => ({ query: query() }), load)
+    createEffect(on(found, () => setSelected(0)))
 
     onMount(() => dialog.showModal())
     // This also gives the focus back.
@@ -28,9 +29,9 @@ export default function Names() {
     createEffect(() => wanted() && close())
     // The list can still be that of an earlier text when enter is pressed.
     createEffect(() => {
-        if (!isChosen() || files.loading) return
+        if (!isChosen() || found.loading) return
         setChosen(false)
-        const path = files()?.[selected()]
+        const path = found()?.paths[selected()]
         if (!path) return
         const [line, column] = [Number(parts()[2]), Number(parts()[3])]
         close()
@@ -39,7 +40,7 @@ export default function Names() {
     })
 
     const press = (event: KeyboardEvent) => {
-        const count = files.latest?.length ?? 0
+        const count = found.latest?.paths.length ?? 0
         const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
         if (step && count > 0) setSelected((selected() + step + count) % count)
         else if (event.key === "Enter" && !event.isComposing) setChosen(true)
@@ -60,9 +61,9 @@ export default function Names() {
                 onInput={(event) => setTyped(event.currentTarget.value)}
                 onKeyDown={press}
             />
-            <Show when={files.latest?.length} fallback={<p class="note">{files.latest ? "No files" : ""}</p>}>
+            <Show when={found.latest?.paths.length} fallback={<p class="note">{found.latest ? "No files" : ""}</p>}>
                 <div id="names" role="listbox">
-                    <For each={files.latest}>
+                    <For each={found.latest?.paths}>
                         {(path, index) => (
                             // biome-ignore lint/a11y/useKeyWithClickEvents: the field has the focus and its keys
                             <div
@@ -84,6 +85,9 @@ export default function Names() {
                         )}
                     </For>
                 </div>
+            </Show>
+            <Show when={found.latest?.hasMore}>
+                <p class="note">■ The project has more files than sai looks at.</p>
             </Show>
         </dialog>
     )

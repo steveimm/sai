@@ -1,5 +1,5 @@
 use nucleo_matcher::Config;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::find::rank;
 use crate::text::resolve;
@@ -18,12 +18,22 @@ pub struct Links {
     texts: Vec<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Names {
+    paths: Vec<String>,
+    /// Whether the project has more files than those that were looked at.
+    has_more: bool,
+}
+
 /// The files whose paths fit best to a part of a name.
-pub fn list(project: &Project, Name { query }: Name) -> Result<Vec<String>, Failure> {
+pub fn list(project: &Project, Name { query }: Name) -> Result<Names, Failure> {
     let mut index = project.names.lock().expect("a panic ends sai");
     let files: Vec<&str> = index.files().collect();
     let ranked = rank(&query, Config::DEFAULT.match_paths(), files.iter().copied());
-    Ok(ranked.into_iter().map(|(at, _)| files[at].to_string()).collect())
+    let paths = ranked.into_iter().map(|(at, _)| files[at].to_string()).collect();
+    Ok(Names { paths, has_more: index.is_full() })
 }
 
 /// The file in this project that each text names, if there is one.
@@ -59,6 +69,6 @@ mod tests {
         for text in ["src", "", "gone", "../secret"].map(Path::new).into_iter().chain([&*root.path().join("secret")]) {
             assert_eq!(found(text), None, "{}", text.display());
         }
-        assert_eq!(list(&project, Name { query: "a".into() }).unwrap(), ["src/a.rs"]);
+        assert_eq!(list(&project, Name { query: "a".into() }).unwrap().paths, ["src/a.rs"]);
     }
 }

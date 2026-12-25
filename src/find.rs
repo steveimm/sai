@@ -1,4 +1,5 @@
 use std::cmp::Reverse;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
@@ -10,7 +11,8 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use crate::text::composed;
 
-const MAX_FILES: usize = 50_000;
+/// Files and folders that a `FileIndex` knows.
+pub const MAX_FILES: usize = 50_000;
 const MAX_ITEMS: usize = 100;
 const MAX_AGE: Duration = Duration::from_secs(5);
 
@@ -22,6 +24,20 @@ pub fn walker(root: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder.hidden(false).require_git(in_repository).filter_entry(|entry| entry.file_name() != ".git");
     builder
+}
+
+/// The path that the user may not read, when this is the reason for an error of the walker.
+pub fn denied(error: ignore::Error) -> Option<PathBuf> {
+    let is_denied = error.io_error().is_some_and(|error| error.kind() == ErrorKind::PermissionDenied);
+    if is_denied { path_of(error) } else { None }
+}
+
+fn path_of(error: ignore::Error) -> Option<PathBuf> {
+    match error {
+        ignore::Error::WithDepth { err, .. } => path_of(*err),
+        ignore::Error::WithPath { path, .. } => Some(path),
+        _ => None,
+    }
 }
 
 /// Runs slow file system work on its own thread.
@@ -97,6 +113,11 @@ impl FileIndex {
         self.pending = None;
         self.built = Some(Instant::now());
         true
+    }
+
+    /// Whether there can be more files than it knows.
+    pub fn is_full(&self) -> bool {
+        self.paths.len() == MAX_FILES
     }
 
     /// All files. When the list is missing or old, this waits for a new one.

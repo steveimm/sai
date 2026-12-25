@@ -355,7 +355,7 @@ fn a_search_streams_its_matches_and_replaces_them() {
     let read = |path: &str| std::fs::read_to_string(sandbox.path(path)).unwrap();
     assert_eq!((read("work/a.txt"), read("work/b.txt")), ("one! two\r\n".into(), "one more\n".into()));
 
-    assert!(send("GET", "/api/names?query=btx", json!({})).1.ends_with(r#"["b.txt"]"#));
+    assert!(send("GET", "/api/names?query=btx", json!({})).1.ends_with(r#"{"paths":["b.txt"],"hasMore":false}"#));
     assert!(send("POST", "/api/links", json!({ "texts": ["a.txt", "gone"] })).1.ends_with(r#"["a.txt",null]"#));
 }
 

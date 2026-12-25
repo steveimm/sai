@@ -81,7 +81,8 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 ## Search
 
 - The search looks in all files of this folder.
-  It leaves out what git ignores, `.git`, links and binary files, and names the files that are larger than 5 MB.
+  It leaves out what git ignores, `.git`, links and binary files.
+  It names files that are larger than 5 MB or that it cannot read, and folders that it cannot open.
   It looks at what is on disk, so not at unsaved text.
 - The three switches are for upper and lower case, whole words and [regular expressions](https://docs.rs/regex/latest/regex/#syntax).
   A match is always in one line.
@@ -95,6 +96,8 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 - A file that has changed since the search is not replaced, and neither is one with unsaved text.
   The page names both.
   Save the file, search again and replace the rest.
+- After the list has moved, its buttons do nothing for half a second.
+- Without a regular expression, `\n` in the first field is a backslash and an n, and in the second field it always is.
 - With a regular expression, `$1` in the replacement stands for the first group, `$&` for the whole match and `$$` for a dollar sign.
 
 ## Editor

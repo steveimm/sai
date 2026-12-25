@@ -31,7 +31,7 @@ function createPanel(view: EditorView): Panel {
         return { text: search, isCaseSensitive: caseSensitive, isWholeWord: wholeWord, isRegex: regexp }
     }
     const change = ({ text, isCaseSensitive, isWholeWord, isRegex }: Query, replace: string) => {
-        const next = { search: text, caseSensitive: isCaseSensitive, wholeWord: isWholeWord, regexp: isRegex, replace }
+        const next = { search: text, caseSensitive: isCaseSensitive, wholeWord: isWholeWord, regexp: isRegex, replace, literal: true }
         view.dispatch({ effects: setSearchQuery.of(new SearchQuery(next)) })
     }
     const press = (event: KeyboardEvent, isReplacement: boolean) => {
@@ -45,6 +45,11 @@ function createPanel(view: EditorView): Panel {
     const button = (name: string, icon: typeof X, run: (view: EditorView) => boolean, shortcut?: string) => (
         <Button name={name} icon={icon} size={16} shortcut={shortcut} press={() => run(view)} />
     )
+
+    const selectAll = () => {
+        view.focus()
+        return selectMatches(view)
+    }
 
     let field!: HTMLInputElement
     const dom = document.createElement("div")
@@ -68,10 +73,11 @@ function createPanel(view: EditorView): Panel {
                     field.setAttribute("main-field", "true")
                 }}
                 press={press}
+                problem={shown().search && !shown().valid ? "Invalid regular expression" : undefined}
             >
                 {button("Previous", ArrowUp, findPrevious, "shift+enter")}
                 {button("Next", ArrowDown, findNext, "enter")}
-                {button("Select all", ListChecks, selectMatches)}
+                {button("Select all", ListChecks, selectAll)}
                 {button("Close", X, closeSearchPanel, "esc")}
             </Fields>
         ),
@@ -89,4 +95,5 @@ function createPanel(view: EditorView): Panel {
     }
 }
 
-export const find = search({ top: true, createPanel })
+/** Without `literal`, `\\n` would be a line break here, and two characters in the search of the project. */
+export const find = search({ top: true, literal: true, createPanel })

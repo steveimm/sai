@@ -72,7 +72,12 @@ export async function* requestLines<Output>(path: string, input: Record<string, 
     }
 }
 
-async function send(method: string, path: string, input: Record<string, unknown>, { token = ownToken, signal }: Options): Promise<Response> {
+async function send(
+    method: string,
+    path: string,
+    input: Record<string, unknown>,
+    { token = ownToken, signal }: Options,
+): Promise<Response> {
     const isGet = method === "GET"
     const query = isGet ? `?${new URLSearchParams(Object.entries(input).map(([name, value]) => [name, String(value)]))}` : ""
     const headers: Record<string, string> = { authorization: `Bearer ${token}` }

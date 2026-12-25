@@ -15,10 +15,10 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::find::walker;
+use crate::find::{denied, walker};
 use crate::text::{clip, tail_str};
 use crate::web::api::{Failure, Reply};
-use crate::web::files::{self, Location, MAX_BYTES, Save};
+use crate::web::files::{self, MAX_BYTES};
 use crate::web::project::Project;
 
 /// The most matches that the page gets.
@@ -28,6 +28,9 @@ const MAX_BEFORE: usize = 12;
 const MAX_TEXT: usize = 200;
 /// How long a match waits for others that go to the page with it.
 const SEND_AFTER: Duration = Duration::from_millis(50);
+
+/// It stands in front of the first line and is not a part of it, as in the editor.
+const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 
 /// The groups that a replacement can name: `$1`, `$&` for the whole match, and `$$` for a dollar sign, as in the editor.
 static GROUP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$(\$|&|\d+)").unwrap());
@@ -101,6 +104,8 @@ pub struct Chosen {
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Replaced {
+    /// How many matches were replaced.
+    count: usize,
     /// All chosen files as they are now, also those without a match.
     files: Vec<FoundFile>,
     /// Why files were left out.
@@ -123,6 +128,8 @@ impl Query {
 /// The search ends when `each` returns false.
 struct Matches<'a, Each> {
     matcher: &'a RegexMatcher,
+    /// Where the searched text starts in the file.
+    offset: usize,
     captures: RegexCaptures,
     each: Each,
 }
@@ -134,9 +141,14 @@ impl<Each: FnMut(&RegexCaptures, &[u8], usize, u64) -> bool> Sink for Matches<'_
         let line = found.bytes();
         // An empty match could be between both characters of a line end.
         let line = line.strip_suffix(b"\n").map_or(line, |line| line.strip_suffix(b"\r").unwrap_or(line));
-        let (start, number) = (found.absolute_byte_offset() as usize, found.line_number().unwrap_or_default());
+        let (start, number) = (self.offset + found.absolute_byte_offset() as usize, found.line_number().unwrap_or_default());
         let mut goes_on = true;
         self.matcher.captures_iter(line, &mut self.captures, |captures| {
+            let found = captures.get(0).expect("group 0 is the match");
+            // An empty match can also be inside a character of several bytes.
+            if found.is_empty() && line.get(found.start()).is_some_and(|byte| is_inside(*byte)) {
+                return true;
+            }
             goes_on = (self.each)(captures, line, start, number);
             goes_on
         })?;
@@ -146,21 +158,22 @@ impl<Each: FnMut(&RegexCaptures, &[u8], usize, u64) -> bool> Sink for Matches<'_
 
 fn for_each_match(matcher: &RegexMatcher, text: &[u8], each: impl FnMut(&RegexCaptures, &[u8], usize, u64) -> bool) {
     let captures = matcher.new_captures().expect("this matcher has no errors");
-    // The byte order mark counts as text, as in the editor, or all places would be moved by it.
+    let offset = if text.starts_with(BYTE_ORDER_MARK) { BYTE_ORDER_MARK.len() } else { 0 };
+    // The searcher would not say by how much it has moved all places.
     let mut searcher = SearcherBuilder::new().line_terminator(LineTerminator::crlf()).bom_sniffing(false).build();
-    let searched = searcher.search_slice(matcher, text, Matches { matcher, captures, each });
+    let searched = searcher.search_slice(matcher, &text[offset..], Matches { matcher, offset, captures, each });
     searched.expect("a text in memory can always be searched");
 }
 
-/// Up to `max` matches of a text, and whether there are more.
-fn matches_in(matcher: &RegexMatcher, text: &[u8], max: usize) -> (Vec<Match>, bool) {
+/// Up to `max` matches of a text, and whether there are more. It ends early when `is_wanted` returns false.
+fn matches_in(matcher: &RegexMatcher, text: &[u8], max: usize, is_wanted: impl Fn() -> bool) -> (Vec<Match>, bool) {
     let mut matches: Vec<Match> = Vec::new();
     let mut has_more = false;
     // Where the last match was in its line. A line of a large file can have thousands of them.
     let (mut last_line, mut counted, mut column) = (0, 0, 0);
     for_each_match(matcher, text, |captures, line, line_start, number| {
         has_more = matches.len() == max;
-        if has_more {
+        if has_more || !is_wanted() {
             return false;
         }
         let found = captures.get(0).expect("group 0 is the match");
@@ -190,9 +203,14 @@ fn matches_in(matcher: &RegexMatcher, text: &[u8], max: usize) -> (Vec<Match>, b
     (matches, has_more)
 }
 
+/// Whether a byte of UTF-8 is not the first one of its character.
+fn is_inside(byte: u8) -> bool {
+    byte & 0xc0 == 0x80
+}
+
 /// A part of a line can begin inside a character.
 fn text_of(part: &[u8]) -> String {
-    let start = part.iter().take(3).position(|byte| byte & 0xc0 != 0x80).unwrap_or(0);
+    let start = part.iter().take(3).position(|byte| !is_inside(*byte)).unwrap_or(0);
     String::from_utf8_lossy(&part[start..]).into_owned()
 }
 
@@ -236,27 +254,36 @@ pub fn search(project: Arc<Project>, query: &Query) -> Result<Reply, Failure> {
 
 fn search_folder(folder: &Path, matcher: &RegexMatcher, mut output: Output) {
     let (mut room, mut has_more, mut not_searched) = (MAX_MATCHES, false, Vec::new());
-    let entries = walker(folder).sort_by_file_name(|one, other| one.cmp(other)).build().flatten();
-    // A link leads to a file that has a place of its own, or out of the project.
-    for entry in entries.filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file())) {
+    let name = |path: &Path| path.strip_prefix(folder).unwrap_or(path).to_string_lossy().into_owned();
+    for entry in walker(folder).sort_by_file_name(|one, other| one.cmp(other)).build() {
         if has_more || (output.sent.elapsed() > SEND_AFTER && !output.send()) {
             break;
         }
-        let Some(path) = entry.path().strip_prefix(folder).ok().and_then(Path::to_str) else { continue };
+        let entry = match entry {
+            // A link leads to a file that has a place of its own, or out of the project.
+            Ok(entry) if entry.file_type().is_some_and(|kind| kind.is_file()) => entry,
+            Ok(_) => continue,
+            Err(error) => {
+                not_searched.extend(denied(error).map(|folder| name(&folder)));
+                continue;
+            }
+        };
+        let path = name(entry.path());
         let bytes = match files::read(entry.path()) {
             Ok(bytes) if files::is_binary(&bytes) => continue,
-            Ok(bytes) if bytes.len() as u64 <= MAX_BYTES => bytes,
+            // The page cannot name a file whose path is not UTF-8.
+            Ok(bytes) if bytes.len() as u64 <= MAX_BYTES && entry.path().to_str().is_some() => bytes,
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
             _ => {
-                not_searched.push(path.to_string());
+                not_searched.push(path);
                 continue;
             }
         };
         let matches;
-        (matches, has_more) = matches_in(matcher, &bytes, room);
+        (matches, has_more) = matches_in(matcher, &bytes, room, || !output.page.is_closed());
         if !matches.is_empty() {
             room -= matches.len();
-            output.add(&Found::File(FoundFile { path: path.into(), hash: files::hash(&bytes), matches }));
+            output.add(&Found::File(FoundFile { path, hash: files::hash(&bytes), matches }));
         }
     }
     output.add(&Found::End { has_more, not_searched });
@@ -266,37 +293,36 @@ fn search_folder(folder: &Path, matcher: &RegexMatcher, mut output: Output) {
 /// Replaces only what the page has shown. A file that has changed since is left out.
 pub fn replace(project: &Project, Replace { query, replacement, files }: Replace) -> Result<Replaced, Failure> {
     let matcher = query.matcher()?;
-    let (mut now, mut problems) = (Vec::new(), Vec::new());
+    let (mut now, mut count, mut problems) = (Vec::new(), 0, Vec::new());
     for chosen in files {
-        let path = chosen.path.clone();
-        if let Err(failure) = replace_in(project, &matcher, &replacement, query.is_regex, chosen) {
-            problems.push(failure.error);
+        match replace_in(project, &matcher, &replacement, query.is_regex, &chosen) {
+            Ok(()) => count += chosen.starts.len(),
+            Err(failure) => problems.push(failure.error),
         }
-        let bytes = project.resolve(&path).ok().and_then(|file| files::read(&file).ok()).unwrap_or_default();
-        let (matches, _) = matches_in(&matcher, &bytes, MAX_MATCHES);
-        now.push(FoundFile { path, hash: files::hash(&bytes), matches });
+        let bytes = project.resolve(&chosen.path).ok().and_then(|file| files::read(&file).ok()).unwrap_or_default();
+        let (matches, _) = matches_in(&matcher, &bytes, MAX_MATCHES, || true);
+        now.push(FoundFile { path: chosen.path, hash: files::hash(&bytes), matches });
     }
-    Ok(Replaced { files: now, problems })
+    Ok(Replaced { count, files: now, problems })
 }
 
-fn replace_in(project: &Project, matcher: &RegexMatcher, replacement: &str, is_regex: bool, chosen: Chosen) -> Result<(), Failure> {
-    let Chosen { path, hash, starts } = chosen;
-    let old = files::open(project, Location { path: path.clone() })?.text;
-    let (mut new, mut copied) = (Vec::with_capacity(old.len()), 0);
-    for_each_match(matcher, old.as_bytes(), |captures, line, line_start, _| {
-        let found = captures.get(0).expect("group 0 is the match").offset(line_start);
-        if starts.contains(&found.start()) {
-            new.extend_from_slice(&old.as_bytes()[copied..found.start()]);
-            copied = found.end();
-            if is_regex { expand(replacement, line, captures, &mut new) } else { new.extend_from_slice(replacement.as_bytes()) }
-        }
-        true
-    });
-    new.extend_from_slice(&old.as_bytes()[copied..]);
-
-    let text = files::text(&path, new)?;
-    // This also refuses a file that has another hash.
-    files::save(project, Save { path, text, hash }).map(drop)
+fn replace_in(project: &Project, matcher: &RegexMatcher, replacement: &str, is_regex: bool, chosen: &Chosen) -> Result<(), Failure> {
+    let edit = |old: Option<&[u8]>| {
+        let old = old.ok_or_else(|| files::failed("read", &chosen.path, &ErrorKind::NotFound.into()))?;
+        let (mut new, mut copied) = (Vec::with_capacity(old.len()), 0);
+        for_each_match(matcher, old, |captures, line, line_start, _| {
+            let found = captures.get(0).expect("group 0 is the match").offset(line_start);
+            if chosen.starts.contains(&found.start()) {
+                new.extend_from_slice(&old[copied..found.start()]);
+                copied = found.end();
+                if is_regex { expand(replacement, line, captures, &mut new) } else { new.extend_from_slice(replacement.as_bytes()) }
+            }
+            true
+        });
+        new.extend_from_slice(&old[copied..]);
+        files::text(&chosen.path, new)
+    };
+    files::change(project, &chosen.path, &chosen.hash, edit).map(drop)
 }
 
 /// Adds a replacement with the groups that it names. A number without a group stays, and of `$12` only `$1` counts when there is no group 12.
@@ -460,8 +486,41 @@ mod tests {
         assert_eq!(replaced("a \r\nb\t\n\r\nc  ", r"\s+$", "r", ""), "a\r\nb\n\r\nc");
         assert_eq!(replaced("a\r\n\r\nb", "^", "r", "> "), "> a\r\n> \r\n> b");
         assert_eq!(replaced("Käse käse", "KÄSE", "", "é"), "é é");
+        assert_eq!(replaced("Kä", "x*", "r", "-"), "-K-ä-");
         // A dollar sign means something only with a regular expression.
         assert_eq!(replaced("a.b axb", "a.b", "", "$1$$"), "$1$$ axb");
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_a_part_of_the_first_line() {
+        let text = "\u{feff}using A;\r\nusing B;\r\n";
+        let (_root, project) = project(&[("a.cs", text.as_bytes()), ("mark", "\u{feff}".as_bytes())]);
+        assert_eq!(shown(&project, "^using", "r"), ["a.cs:1:1 [using] A;", "a.cs:2:1 [using] B;"]);
+        assert_eq!(shown(&project, "A", "c"), ["a.cs:1:7 using [A];"]);
+        assert_eq!(replaced(text, "^", "r", "// "), "\u{feff}// using A;\r\n// using B;\r\n");
+        assert_eq!(replaced(text, r"^using (\w)", "r", "$1"), "\u{feff}A;\r\nB;\r\n");
+    }
+
+    #[test]
+    fn a_replacement_never_mixes_two_versions_of_a_file() {
+        let version = |name: &str| format!("one {name}\n") + &name.repeat(2_000_000);
+        let versions = ["A", "B"].map(version);
+        let (root, project) = project(&[("a", versions[0].as_bytes())]);
+        let (files, _) = found(&project, &query("one", ""));
+        let (file, next) = (root.path().join("a"), root.path().join("next"));
+        // The listed version comes back at another moment of each replacement.
+        for delay in 0..40 {
+            fs::write(&file, &versions[1]).unwrap();
+            fs::write(&next, &versions[0]).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(Duration::from_micros(500 * delay));
+                    fs::rename(&next, &file).unwrap();
+                });
+                replace_found(&project, &files, query("one", ""), "new", None);
+            });
+            assert!(!fs::read_to_string(&file).unwrap().starts_with("new B"), "after {delay}");
+        }
     }
 
     #[test]

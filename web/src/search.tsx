@@ -6,8 +6,10 @@ import { Dialog } from "./dialog.tsx"
 import { Fields } from "./fields.tsx"
 import { setWanted, wanted } from "./panes.ts"
 import { folderOf, nameIn } from "./paths.ts"
+import { Problem } from "./problem.tsx"
 import { Rows } from "./rows.tsx"
 import { RequestError, request, requestLines } from "./server.ts"
+import { ignoreRepeated, Small } from "./small.tsx"
 import { focusTab, openTab, previewTab, type Tab } from "./tabs.ts"
 import type { Chosen } from "./types/Chosen.ts"
 import type { Found } from "./types/Found.ts"
@@ -23,6 +25,8 @@ const PAUSE = 200
 /** What a search has found until now. */
 interface List {
     query: Query
+    /** When the last part has arrived. */
+    since: number
     files: FoundFile[]
     hasMore: boolean
     notSearched: string[]
@@ -30,6 +34,8 @@ interface List {
 
 /** A file, or one of its matches below it. */
 interface Row {
+    /** Another one after each change of the file. */
+    id: string
     file: FoundFile
     match?: Match
 }
@@ -55,11 +61,12 @@ export default function SearchView() {
     const [error, setError] = createSignal<string>()
     /** Why files were left out by a replacement. */
     const [leftOut, setLeftOut] = createSignal<string[]>([])
+    /** How many matches the last replacement has replaced. */
+    const [replaced, setReplaced] = createSignal(0)
     const [opened, setOpened] = createSignal<Match>()
 
-    const rows = createMemo(
-        () => list()?.files.flatMap((file): Row[] => [{ file }, ...file.matches.map((match) => ({ file, match }))]) ?? [],
-    )
+    const rowOf = (file: FoundFile, match?: Match): Row => ({ id: `${file.path}\n${file.hash}\n${match?.start}`, file, match })
+    const rows = createMemo(() => list()?.files.flatMap((file) => [rowOf(file), ...file.matches.map((match) => rowOf(file, match))]) ?? [])
     const total = createMemo(() => rows().length - (list()?.files.length ?? 0))
     const summary = () => {
         const [found, files] = [list(), count(list()?.files.length ?? 0, "file", "files")]
@@ -75,24 +82,31 @@ export default function SearchView() {
         running?.abort()
         setSearching(false)
     }
+    const clearNotes = () => {
+        setError(undefined)
+        setLeftOut([])
+        setReplaced(0)
+    }
+    const searchAgain = () => {
+        clearNotes()
+        search()
+    }
     const search = async () => {
         stop()
         const asked = query()
-        setError(undefined)
-        setLeftOut([])
         if (!asked.text) return setList(undefined)
 
         running = new AbortController()
         const { signal } = running
         setSearching(true)
         // The last list stays until there is something new.
-        let next: List = { query: asked, files: [], hasMore: false, notSearched: [] }
+        let next: List = { query: asked, since: 0, files: [], hasMore: false, notSearched: [] }
         try {
             for await (const found of requestLines<Found>("/api/search", { ...asked }, signal)) {
                 if (signal.aborted) return
                 if (next.files.length === 0) show(0, false)
                 const end = found.find((one) => one.type === "end")
-                next = { ...next, files: [...next.files, ...found.filter((one) => one.type === "file")], ...end }
+                next = { ...next, since: performance.now(), files: [...next.files, ...found.filter((one) => one.type === "file")], ...end }
                 setList(next)
             }
         } catch (problem) {
@@ -108,6 +122,7 @@ export default function SearchView() {
             query,
             () => {
                 stop()
+                clearNotes()
                 timer = setTimeout(search, PAUSE)
             },
             { defer: true },
@@ -134,15 +149,16 @@ export default function SearchView() {
         }
         const files = chosen.filter((row) => !isOpen(row)).map(choose)
         setReplacing(true)
-        setError(undefined)
+        clearNotes()
         setLeftOut(chosen.filter(isOpen).map(({ file }) => `${file.path} has unsaved text.`))
         try {
-            const replaced = await request<Replaced>("POST", "/api/replace", { query: now.query, replacement: replacement(), files })
-            const changed = new Map(replaced.files.map((file) => [file.path, file]))
+            const done = await request<Replaced>("POST", "/api/replace", { query: now.query, replacement: replacement(), files })
+            const changed = new Map(done.files.map((file) => [file.path, file]))
             const left = now.files.map((file) => changed.get(file.path) ?? file).filter((file) => file.matches.length > 0)
-            setLeftOut([...leftOut(), ...replaced.problems])
+            setReplaced(done.count)
+            setLeftOut([...leftOut(), ...done.problems])
             if (list() !== now) return
-            setList({ ...now, files: left })
+            setList({ ...now, since: performance.now(), files: left })
             // There was no room for the others until now.
             if (left.length === 0 && now.hasMore) search()
         } catch (problem) {
@@ -189,12 +205,13 @@ export default function SearchView() {
                 </Show>
             </button>
             <span class="actions">
-                <Button
+                <Small
                     name={own.row.match ? "Replace" : "Replace in this file"}
                     icon={own.row.match ? Replace : ReplaceAll}
-                    size={14}
+                    on={[own.row]}
+                    since={list()?.since}
                     isOff={!canReplace()}
-                    press={() => replace([own.row])}
+                    press={replace}
                 />
             </span>
             <Show when={!own.row.match}>
@@ -204,7 +221,8 @@ export default function SearchView() {
     )
 
     return (
-        <div class="search">
+        // biome-ignore lint/a11y/noStaticElementInteractions: it only looks at the keys of its buttons
+        <div class="search" onKeyDown={ignoreRepeated}>
             <Fields
                 query={query()}
                 setQuery={setQuery}
@@ -214,16 +232,14 @@ export default function SearchView() {
                     <Button name="Replace all" icon={ReplaceAll} size={16} isOff={!canReplace()} press={() => setAsking(true)} />
                 }
                 onReady={(ready) => (field = ready)}
-                press={(event, isReplacement) => event.key === "Enter" && event.target === field && !isReplacement && search()}
+                press={(event, isReplacement) => event.key === "Enter" && event.target === field && !isReplacement && searchAgain()}
             />
-            <Show when={error()}>
-                <div class="problem">✗ {error()}</div>
-            </Show>
+            <Show when={error()}>{(error) => <Problem text={error()} close={() => setError(undefined)} />}</Show>
             <Show when={leftOut().length > 0}>
-                <div class="problem warning">
-                    ■ Not replaced:{"\n"}
-                    {leftOut().join("\n")}
-                </div>
+                <Problem text={`Not replaced:\n${leftOut().join("\n")}`} isWarning close={() => setLeftOut([])} />
+            </Show>
+            <Show when={replaced()}>
+                <p class="note">Replaced {count(replaced(), "match", "matches")}</p>
             </Show>
             <Show when={summary()}>
                 <p class="note">
@@ -247,7 +263,8 @@ export default function SearchView() {
                             name: "Replace",
                             run: () => {
                                 setAsking(false)
-                                replace(list()?.files.map((file) => ({ file })) ?? [])
+                                field.focus()
+                                replace(list()?.files.map((file) => rowOf(file)) ?? [])
                             },
                         },
                     ]}

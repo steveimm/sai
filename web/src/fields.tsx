@@ -17,6 +17,8 @@ interface Props {
     /** Those next to the second one. */
     replaceButtons: JSX.Element
     onReady: (field: HTMLInputElement) => void
+    /** Why nothing can be found. */
+    problem?: string
     /** Gets every key, and whether it was pressed in the field for the replacement. */
     press: (event: KeyboardEvent, isReplacement: boolean) => void
 }
@@ -61,6 +63,9 @@ export function Fields(props: Props) {
                     </div>
                     {props.replaceButtons}
                 </div>
+            </Show>
+            <Show when={props.problem}>
+                <span class="invalid">✗ {props.problem}</span>
             </Show>
         </div>
     )

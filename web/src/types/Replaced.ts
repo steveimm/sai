@@ -3,6 +3,10 @@ import type { FoundFile } from "./FoundFile.ts";
 
 export type Replaced = { 
 /**
+ * How many matches were replaced.
+ */
+count: number, 
+/**
  * All chosen files as they are now, also those without a match.
  */
 files: Array<FoundFile>, 

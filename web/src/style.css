@@ -221,6 +221,10 @@ dialog .choices {
     background: var(--selected);
 }
 
+.fields .invalid {
+    color: var(--red);
+}
+
 .fields button:disabled {
     color: var(--line);
 }
@@ -432,6 +436,7 @@ dialog .choices {
 }
 
 .search .note {
+    flex: none;
     padding: 0 12px 4px;
 }
 

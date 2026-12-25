@@ -5,7 +5,7 @@ import { type ITheme, Terminal as Xterm } from "@xterm/xterm"
 import { createEffect, createSignal, onMount, Show } from "solid-js"
 import { followLinks } from "./links.ts"
 import { hasRung, setHasRung, showSai, showsSai } from "./panes.ts"
-import { takePaste } from "./paste.ts"
+import { pasteText, takePaste } from "./paste.ts"
 import { listen, say, write } from "./server.ts"
 import type { Size } from "./types/Size.ts"
 import type { Terminal } from "./types/Terminal.ts"
@@ -101,7 +101,7 @@ export function Sai() {
         focus = () => xterm.focus()
         paste = (text) => {
             use()
-            xterm.paste(text)
+            pasteText(xterm, text)
             focus()
         }
 
@@ -139,7 +139,7 @@ export function Sai() {
             // The browser pastes, because sai would take the clipboard of its own computer.
             return !(event.ctrlKey && !event.altKey && event.key === "v")
         })
-        container.addEventListener("paste", (event) => takePaste(event, (text) => xterm.paste(text), write), { capture: true })
+        container.addEventListener("paste", (event) => takePaste(event, paste, write), { capture: true })
 
         createEffect(() => {
             if (showsSai()) focus()

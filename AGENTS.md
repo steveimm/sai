@@ -126,6 +126,8 @@ web/src/files.tsx, search.tsx, changes.tsx  the views on the left
 web/src/names.tsx      opens a file by its name
 web/src/fields.tsx     the fields and switches of a search, for the project and for find.tsx, which searches in one file
 web/src/button.tsx     a button that is only an icon
+web/src/small.tsx      such a button in a list that moves, which acts only on what the user has seen
+web/src/problem.tsx    says why something was not done
 web/src/rows.tsx       a long list of which only the rows on screen exist
 web/src/menu.tsx, dialog.tsx                the menu of a right click, and a question
 web/src/editor.tsx, diff.tsx                the views in the middle
@@ -453,7 +455,8 @@ web/src/compare.ts     finds what differs between two texts
   Every xterm.js answers the questions of a program, so sai would get each answer several times.
   So the page sends `use` in front of what the user does, and otherwise only from a window with the focus.
   The first press in a tab of another size only turns to it, because its place would be another row after the change of size.
-- xterm.js does not clean pasted text, so `takePaste` removes the escape characters.
+- A text that nobody has typed goes to sai only through `pasteText`, also the name of a file, which can come from a cloned repository.
+  It removes control characters, which xterm.js does not.
   With the end of a paste in it, the rest would count as typed keys and could run a command.
 - Any page can open the address with a wrong token, so the page stores one only after the server has accepted it.
 - A page cannot see a ping, so the server also sends `alive`, and the page connects again when it hears nothing.
@@ -521,18 +524,21 @@ web/src/compare.ts     finds what differs between two texts
 - The answer to a search is a stream with a line of JSON for each file, and it ends when the page closes the connection.
   So a new search only has to abort the request of the last one.
 - A replacement names each match by its first byte and the hash of the file, and the server searches the file again for them.
-  It writes with `files::save`, which refuses another hash.
+  It writes with `files::change`, as saving does, which refuses another hash.
+  The new text is made of the same bytes that were compared, because a second read can bring another version or half of one.
   So it needs the query of the list, and not that of the fields, which can be newer.
 - The buttons to replace are off until the list is complete and fits the fields.
   Otherwise another match could be below the pointer by the time of the click.
+  After a replacement, the list moves, so those of the rows are `Small`, as in the changes.
 - A file with unsaved text is not replaced, or its text would be in conflict with the disk.
   Only the page knows about it, so it leaves the file out itself.
 - A match never has a line end in it, and `Matches` looks at each line without its end.
   Otherwise `\s+$` or `^` would change the line ends of Windows.
+  A byte order mark is not in the first line either.
 - Columns and lengths for the page count as JavaScript does, and `start` counts bytes.
 - xterm.js gives a click to its links and to the program.
   So `links.ts` only takes the link below the pointer from it, and handles the press before xterm.js does.
-- `insert` in `sai.tsx` pastes a text and says `use` before, like all input.
+- `insert` in `sai.tsx` says `use` before it pastes, like all input.
   The space at its end keeps the list of files of sai closed.
 - The page connects again for as long as it is open.
   So a test that calls `start` needs mocked timers, or it never ends.

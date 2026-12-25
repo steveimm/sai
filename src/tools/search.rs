@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::read::HEAD_BYTES;
 use super::{MAX_BYTES, Output, given, tool};
-use crate::find::walker;
+use crate::find::{denied, walker};
 use crate::text::{clip, composed, expand_home, first_names, resolve};
 
 const MAX_MATCHES: usize = 100;
@@ -163,21 +163,12 @@ fn walk(root: &Path, glob: Option<&str>, limit: &Limit) -> Result<impl Iterator<
     Ok(builder.build().filter_map(|entry| match entry {
         Ok(entry) => entry.file_type().is_some_and(|kind| !kind.is_dir()).then(|| Ok(entry.into_path())),
         // Everything else, such as a file that is gone by now, has nothing to find.
-        Err(error) if error.io_error().is_some_and(is_denied) => path_of(error).map(Err),
-        Err(_) => None,
+        Err(error) => denied(error).map(Err),
     }))
 }
 
 fn is_denied(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::PermissionDenied
-}
-
-fn path_of(error: ignore::Error) -> Option<PathBuf> {
-    match error {
-        ignore::Error::WithDepth { err, .. } => path_of(*err),
-        ignore::Error::WithPath { path, .. } => Some(path),
-        _ => None,
-    }
 }
 
 /// Says what a search has left out, so that nobody takes it for searched.
