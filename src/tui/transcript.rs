@@ -1778,7 +1778,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_about_a_subagent_has_its_title_and_the_start_of_what_it_is_told() {
+    fn a_call_about_a_subagent_has_its_title_and_what_it_is_told_when_it_is_opened() {
         let rows = |transcript: &mut Transcript| {
             let shown = draw(transcript, 60);
             let end = shown.iter().position(|row| row == "• Done.").unwrap();
@@ -1795,39 +1795,34 @@ mod tests {
             transcript.finish_tool(ToolResult::new("1", "subagent", status, vec![Part::text(text)]));
         };
 
-        // The title can become known after the call was drawn. The task is there before the call runs.
+        // The title can become known after the call was drawn.
         let task = (1..=14).map(|line| format!("step {line}\n")).collect::<String>();
         let mut transcript = calls(json!({ "action": "resume", "id": "2e364683", "task": task }));
-        assert_eq!(rows(&mut transcript)[..2], ["○ subagent resume 2e364683", "│ step 1"]);
+        assert_eq!(rows(&mut transcript), ["○ subagent resume 2e364683", ""]);
         transcript.set_titles(titles());
-        let waiting = rows(&mut transcript);
-        assert_eq!(waiting[..2], ["○ subagent resume Review the parser", "│ step 1"]);
-        assert_eq!(waiting[10..], ["│ step 10", "╰ … 4 more lines · ctrl+o expand", ""]);
-
-        // It stays in view when something follows, and opens in its place.
+        assert_eq!(rows(&mut transcript), ["○ subagent resume Review the parser", ""]);
         finish(&mut transcript, ToolStatus::Completed, "It goes on.");
         let closed = rows(&mut transcript);
-        assert_eq!(closed[10..], ["│ step 10", "│ … 4 more lines · ctrl+o expand", "╰ Took 0.0s", ""]);
-        click(&mut transcript, &closed, "more lines");
+        assert_eq!(closed, ["✓ subagent resume Review the parser", "╰ Took 0.0s", ""]);
+        click(&mut transcript, &closed, "Review the parser");
         let open = rows(&mut transcript);
         assert_eq!(open[..3], ["✓ subagent resume Review the parser", "  id: 2e364683", "│ step 1"]);
         assert_eq!(open[14..], ["│ step 13", "│ step 14", "│ It goes on.", "╰ Took 0.0s", ""]);
         click(&mut transcript, &open, "step 12");
         assert_eq!(rows(&mut transcript), closed);
 
-        // An unknown ID stays as it is, and its error is below the task.
+        // An unknown ID stays as it is, and its error is in view.
         let mut transcript = calls(json!({ "action": "resume", "id": "abc", "task": "Go on.", "title": "" }));
         transcript.set_titles(titles());
         finish(&mut transcript, ToolStatus::Failed, "Unknown subagent: abc");
-        assert_eq!(rows(&mut transcript), ["✗ subagent resume abc", "│ Go on.", "│ Unknown subagent: abc", "╰ Took 0.0s", ""]);
+        assert_eq!(rows(&mut transcript), ["✗ subagent resume abc", "│ Unknown subagent: abc", "╰ Took 0.0s", ""]);
 
-        // A new one has its title in the call, and shows what it is told in the same way.
+        // A new one has its title in the call.
         let mut transcript = calls(json!({ "action": "start", "title": "Read\nit", "task": task, "effort": "high" }));
-        assert_eq!(rows(&mut transcript)[..2], ["○ subagent start Read it", "│ step 1"]);
         finish(&mut transcript, ToolStatus::Completed, "Started.");
         let closed = rows(&mut transcript);
-        assert_eq!(closed[10..], ["│ step 10", "│ … 4 more lines · ctrl+o expand", "╰ Took 0.0s", ""]);
-        click(&mut transcript, &closed, "more lines");
+        assert_eq!(closed, ["✓ subagent start Read it", "╰ Took 0.0s", ""]);
+        click(&mut transcript, &closed, "Took");
         let open = rows(&mut transcript);
         assert_eq!(open[..3], ["✓ subagent start Read it", "  effort: high", "│ step 1"]);
         assert_eq!(open[14..], ["│ step 13", "│ step 14", "│ Started.", "╰ Took 0.0s", ""]);
