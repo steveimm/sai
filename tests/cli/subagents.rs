@@ -70,7 +70,7 @@ fn the_number_that_runs_at_once_comes_from_the_config_until_the_user_has_chosen_
         (list["max_running"].as_u64().unwrap(), statuses.count(), completed)
     };
     assert_eq!(running(), (2, 2, 3));
-    sandbox.write("home/state.json", "{ \"max_subagents\": 1 }");
+    sandbox.choose(&json!({ "max_subagents": 1 }));
     assert_eq!(running(), (1, 1, 3));
 }
 
@@ -89,13 +89,13 @@ fn a_failed_run_does_not_wait_for_subagents() {
 }
 
 /// A call of the tool for the subagent whose ID is in the text of an earlier result.
-fn act(action: &str, started: &str) -> (&'static str, Value) {
+pub fn act(action: &str, started: &str) -> (&'static str, Value) {
     let id = started.split_once("with ID ").unwrap().1.split([' ', '.']).next().unwrap();
     ("subagent", json!({ "action": action, "id": id }))
 }
 
 /// The result that names the ID of the only subagent.
-fn started(request: &Value) -> &str {
+pub fn started(request: &Value) -> &str {
     let texts = messages(request).iter().filter_map(|message| message["content"].as_str());
     texts.into_iter().find(|content| content.starts_with("Started subagent")).unwrap()
 }

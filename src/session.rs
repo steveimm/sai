@@ -16,7 +16,7 @@ use crate::config::sai_dir;
 use crate::files::{create_private_dir, replace_file};
 use crate::llm::message::{Message, SubagentResult, Usage, leave_out_new_images, text_of};
 use crate::process::background::Update;
-use crate::text::{clip, new_id, single_line};
+use crate::text::{clip, display_path, new_id, single_line};
 
 const VERSION: u32 = 1;
 const FILE: &str = "session.jsonl";
@@ -230,10 +230,10 @@ impl Session {
         let lines = data.split(|&byte| byte == b'\n').filter(|line| !line.is_empty());
         let entries: Vec<Entry> = lines.map(|line| serde_json::from_slice(line).unwrap_or(Entry::Unknown)).collect();
         let Some(Entry::Session { version, id, cwd, .. }) = entries.first() else {
-            bail!("{} is not a sai session.", path.display());
+            bail!("{} is not a sai session.", display_path(path));
         };
         if *version > VERSION {
-            bail!("{} was written by a newer version of sai.", path.display());
+            bail!("{} was written by a newer version of sai.", display_path(path));
         }
         let last_cwd = entries.iter().rev().find_map(|entry| match entry {
             Entry::Cwd { cwd } => Some(cwd),
@@ -253,7 +253,7 @@ impl Session {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        let file = File::options().read(true).append(true).open(path).with_context(|| format!("Cannot open {}", path.display()))?;
+        let file = File::options().read(true).append(true).open(path).with_context(|| format!("Cannot open {}", display_path(path)))?;
         // Some network file systems have no locks, which is no reason to refuse.
         if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
             bail!("This session is open in another sai process.");
@@ -333,7 +333,7 @@ impl Session {
 
     fn write_entries(&mut self) -> Result<()> {
         let Some(file) = &mut self.file else { return Ok(()) };
-        let context = || format!("Cannot write {}", self.path.display());
+        let context = || format!("Cannot write {}", display_path(&self.path));
         // Entries refer to each other by line number, so nothing is written behind half a line.
         if let Some(whole) = self.whole {
             file.set_len(whole).with_context(context)?;
@@ -354,13 +354,13 @@ impl Session {
 
     fn create_file(&self) -> Result<File> {
         let folder = self.folder();
-        create_private_dir(&folder).with_context(|| format!("Cannot create {}", folder.display()))?;
+        create_private_dir(&folder).with_context(|| format!("Cannot create {}", display_path(&folder)))?;
         let file = File::options()
             .append(true)
             .create_new(true)
             .mode(0o600)
             .open(&self.path)
-            .with_context(|| format!("Cannot create {}", self.path.display()))?;
+            .with_context(|| format!("Cannot create {}", display_path(&self.path)))?;
         let _ = file.try_lock();
         Ok(file)
     }
@@ -368,7 +368,7 @@ impl Session {
     /// Opens the file that `close` has closed.
     fn open_file(&self) -> Result<File> {
         let file = File::options().append(true).open(&self.path);
-        let file = file.with_context(|| format!("Cannot open {}", self.path.display()))?;
+        let file = file.with_context(|| format!("Cannot open {}", display_path(&self.path)))?;
         let _ = file.try_lock();
         Ok(file)
     }
@@ -380,10 +380,10 @@ impl Session {
         let title = self.prompts().first().map_or_else(|| "(no prompt)".into(), |prompt| clip(&single_line(prompt), 300));
         let meta = Meta { id: self.id.clone(), cwd: self.cwd.clone(), title, name: self.name().map(String::from) };
         let path = self.folder().join(META);
-        replace_file(&path, serde_json::to_vec(&meta)?).with_context(|| format!("Cannot write {}", path.display()))
+        replace_file(&path, serde_json::to_vec(&meta)?).with_context(|| format!("Cannot write {}", display_path(&path)))
     }
 
-    /// The title of a subagent.
+    /// The title of a subagent or a side chat.
     pub fn title(&self) -> Option<&str> {
         match self.entries.first() {
             Some(Entry::Session { title, .. }) => title.as_deref(),

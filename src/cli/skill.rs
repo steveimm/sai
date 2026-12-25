@@ -10,7 +10,7 @@ use lexopt::prelude::*;
 use crate::agent::prompt::{self, SKILL_FILE, Skill, read_skill, skill_files};
 use crate::cli::installed::{Copy, Record};
 use crate::cli::source::{Fetched, Found, Source, folder_name};
-use crate::cli::{RELOAD, Scope, facts, overview, reason, state};
+use crate::cli::{RELOAD, Scope, facts, is_same, overview, reason, state};
 use crate::config::{Config, State, sai_dir};
 use crate::files::create_private_dir;
 use crate::print::{interrupted, show, stopped, warn};
@@ -167,7 +167,7 @@ async fn install_one(skill: &Found, source: &str, scope: &Scope) -> Result<Strin
     let mut lines = vec![done];
     lines.extend(left_out(&copy));
     let used = usable(&scope.cwd).into_iter().find(|other| other.name == skill.name);
-    if let Some(other) = used.filter(|other| folder_of(other).canonicalize().ok() != folder.canonicalize().ok()) {
+    if let Some(other) = used.filter(|other| !is_same(folder_of(other), &folder)) {
         lines.push(format!("In this folder, the skill with this name in {} takes its place.", display_path(folder_of(&other))));
     }
     Ok(lines.join("\n"))

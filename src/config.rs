@@ -18,6 +18,10 @@ use crate::text::{display_path, env_var, expand_env, home, resolve};
 pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 pub fn sai_dir() -> PathBuf {
+    // Unit tests must not touch the files of the user, so they have a folder next to their program.
+    if cfg!(test) {
+        return std::env::current_exe().unwrap_or_default().with_file_name(".sai");
+    }
     let given = std::env::var_os("SAI_HOME").filter(|path| !path.is_empty());
     given.map_or_else(|| home().join(".sai"), PathBuf::from)
 }
@@ -309,7 +313,7 @@ impl Config {
         let path = Self::path();
         match fs::read_to_string(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-            result => result.with_context(|| format!("Cannot read {}", path.display())),
+            result => result.with_context(|| format!("Cannot read {}", display_path(&path))),
         }
     }
 
@@ -440,7 +444,7 @@ impl Mode {
     }
 }
 
-/// Choices made inside sai, kept apart from the hand-written config.
+/// Choices made inside sai, such as the last model. They are in state.json, so config.toml stays as the user wants it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -495,13 +499,13 @@ impl State {
 
     pub fn load() -> Result<Self> {
         let path = Self::path();
-        serde_json::from_slice(&Self::read(&path)?).with_context(|| format!("{} is damaged", path.display()))
+        serde_json::from_slice(&Self::read(&path)?).with_context(|| format!("{} is damaged", display_path(&path)))
     }
 
     fn read(path: &Path) -> Result<Vec<u8>> {
         match fs::read(path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok("{}".into()),
-            result => result.with_context(|| format!("Cannot read {}", path.display())),
+            result => result.with_context(|| format!("Cannot read {}", display_path(path))),
         }
     }
 

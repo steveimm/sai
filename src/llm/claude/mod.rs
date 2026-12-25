@@ -511,7 +511,7 @@ impl Running {
                 }
                 Some("rate_limit_event") if event["rate_limit_info"]["isUsingOverage"] == true && !self.has_warned => {
                     self.has_warned = true;
-                    on(Delta::Notice(PAID));
+                    on(Delta::Warning(PAID));
                 }
                 Some("system") if event["subtype"] == "api_retry" => {
                     let attempt = event["attempt"].as_u64().and_then(|attempt| attempt.try_into().ok()).unwrap_or(1);
@@ -562,7 +562,7 @@ async fn begin(
     }
     let count = |known: Option<&Known>| known.map_or(0, |known| known.messages);
     if count(conversation.places.last()) > count(found.as_ref().and_then(|(_, known)| *known)) {
-        on(Delta::Notice(LOST));
+        on(Delta::Warning(LOST));
     }
     let (process, known) = match found {
         Some(found) => found,

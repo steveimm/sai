@@ -49,7 +49,7 @@ fn a_session_returns_to_its_model_after_another_one_took_its_place() {
         sandbox.write("home/config.toml", &both);
         sandbox.answer(&["-c", "-p", "Hello"]);
         // What is chosen in another session does not count for one that has a model.
-        sandbox.write("home/state.json", "{ \"model\": \"mock/mock/m\" }");
+        sandbox.choose(&json!({ "model": "mock/mock/m" }));
     }
 
     // One that the user names stays.
@@ -147,8 +147,8 @@ fn a_session_that_cannot_be_saved_is_reported_once_with_its_folder() {
     let output = sandbox.sai(&["-p", "Go"]);
     assert_eq!(output.stdout, b"Done.\n");
     let error = String::from_utf8(output.stderr).unwrap();
-    let expected = format!("sai: The session is not being saved: Cannot create {}/", sandbox.path("home/sessions").display());
-    assert!(error.starts_with(&expected) && error.lines().count() == 1, "{error}");
+    let expected = "sai: The session is not being saved: Cannot create ~/sessions/";
+    assert!(error.starts_with(expected) && error.lines().count() == 1, "{error}");
 }
 
 /// Refuses requests that do not fit the window, as a real server does.

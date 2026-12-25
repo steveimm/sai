@@ -59,6 +59,11 @@ impl Scope {
     }
 }
 
+/// Whether two paths lead to the same place, because folders can be links to each other.
+fn is_same(one: &Path, other: &Path) -> bool {
+    one.canonicalize().ok() == other.canonicalize().ok()
+}
+
 /// Lines with columns of the same width.
 fn table(rows: &[Vec<String>]) -> String {
     let width = |column: usize| rows.iter().filter_map(|row| row.get(column)).map(|cell| cell.width()).max().unwrap_or(0);

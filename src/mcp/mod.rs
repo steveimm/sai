@@ -623,7 +623,7 @@ impl Connection {
         match (&settings.command, &settings.url) {
             (Some(command), _) => {
                 let log = sai_dir().join("logs").join(format!("mcp-{}.log", name.replace('/', "_")));
-                let (errors, printed) = new_log(&log).with_context(|| format!("Cannot write the log {}", log.display()))?;
+                let (errors, printed) = new_log(&log).with_context(|| format!("Cannot write the log {}", display_path(&log)))?;
                 let pipes = Pipes::spawn(command, settings, folder, errors)?;
                 let closed = pipes.closed.clone();
                 let connection = Self { transport: Transport::Stdio(pipes), next_id: AtomicU64::new(1) };

@@ -48,7 +48,7 @@ impl Agent {
     }
 
     /// Replaces older messages by a summary. Returns false when there is nothing to replace.
-    /// Images that the model has not seen yet become part of the summary only when `goes_on_without_images` is set and nothing else is left.
+    /// Images that the model has not seen yet become part of it only when `goes_on_without_images` is set and nothing else is left.
     pub async fn compact(&self, focus: Option<&str>, goes_on_without_images: bool, cancel: &CancellationToken) -> Result<bool, String> {
         let choice = self.find_choice(cancel).await?;
         let system = self.system();
@@ -87,7 +87,7 @@ impl Agent {
             }
             Delta::Retry { attempt, delay, error } => self.emit(Event::Retry { attempt, delay, error: error.into() }),
             // The next request of the conversation says it too.
-            Delta::Notice(_) | Delta::Tool { .. } | Delta::Usage(_) | Delta::Limits(_) | Delta::Window(_) => {}
+            Delta::Warning(_) | Delta::Tool { .. } | Delta::Usage(_) | Delta::Limits(_) | Delta::Window(_) => {}
         };
 
         let reply = loop {

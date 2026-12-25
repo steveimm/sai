@@ -157,9 +157,8 @@ pub fn context_files(cwd: &Path) -> (Vec<(PathBuf, String)>, Vec<String>) {
     (files, failed)
 }
 
-/// All usable skills, sorted by name, and the skipped files with the reason.
+/// All skills by name, also those that are off and hide others with their name, and the skipped files with the reason.
 /// The first folder that has a name wins, but a skill that comes with sai is used only when there is no other.
-/// Those that are off are in the list too, and hide others with their name.
 pub fn skills(config: &Config, state: &State, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)>) {
     let mut skills: Vec<Skill> = Vec::new();
     let mut skipped = Vec::new();

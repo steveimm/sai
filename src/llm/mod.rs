@@ -4,8 +4,8 @@ pub mod message;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -14,7 +14,6 @@ use regex::Regex;
 use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use reqwest::{Method, RequestBuilder, Response};
 use serde_json::{Map, Value, json};
-use std::sync::LazyLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{Compaction, Kind, Model, ModelConfig, Provider};
@@ -80,7 +79,7 @@ pub enum Delta<'a> {
     /// Comes once for each request that was sent, with zeros when the server reported nothing.
     Usage(Usage),
     /// Something that the user has to know, but that does not end the request.
-    Notice(&'a str),
+    Warning(&'a str),
     /// How much of the plan of Claude Code is used up.
     Limits(Vec<claude::Limit>),
 }
@@ -581,7 +580,7 @@ async fn stream(
                 break;
             }
             let chunk: Value = serde_json::from_str(data)
-                .map_err(|_| Attempt::again(format!("The server sent an unreadable chunk: {}", clip(data, 200))))?;
+                .map_err(|_| Attempt::again(format!("The server sent data that is not valid JSON: {}", clip(data, 200))))?;
             incoming.chunk(&chunk, on)?;
         }
         if done {
@@ -641,9 +640,10 @@ static OVERFLOW: LazyLock<Regex> = LazyLock::new(|| {
 static NOT_OVERFLOW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)rate.?limit|too many requests|throttl|tokens per (?:minute|day)|deadline exceeded").unwrap());
 static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)(?:maximum model length of|context (?:size|window|length) (?:(?:is|of)(?: only)?|\()|\bn_ctx"?\s*[:=(]|max_new_tokens\W+must be <=)\s*(\d[\d,]*)"#,
-    )
+    Regex::new(concat!(
+        r"(?i)(?:maximum model length of|context (?:size|window|length) (?:(?:is|of)(?: only)?|\()",
+        r#"|\bn_ctx"?\s*[:=(]|max_new_tokens\W+must be <=)\s*(\d[\d,]*)"#,
+    ))
     .unwrap()
 });
 static PERMANENT: LazyLock<Regex> = LazyLock::new(|| {

@@ -42,7 +42,7 @@ fn print_mode_refuses_calls_that_need_approval() {
         0 | 2 => calls(&[("bash", json!({ "command": "touch made" })), ("find", json!({ "pattern": "*" }))]),
         _ => text("Finished."),
     });
-    sandbox.write("home/state.json", "{ \"permissions\": \"manual\" }");
+    sandbox.choose(&json!({ "permissions": "manual" }));
     assert_eq!(sandbox.answer(&["-p", "Make a file"]), "Finished.");
     assert!(!Path::new(&sandbox.path("work/made")).exists());
     let requests = sandbox.requests();

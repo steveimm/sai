@@ -488,8 +488,11 @@ It comes from the skills in no-slop-101.
   It has a file for each topic, and they are one program, because each file directly in `tests` is built and linked on its own.
 - Check changes of the interface in a real terminal, for example with tmux, at a normal and a narrow size, on a dark and a light background.
 - `SAI_TEST_ANSWER_SECONDS` shortens the time to answer the question about a flagged call, only in debug builds.
-- Tests must not touch `~/.sai`, so set `SAI_HOME`.
-  Unset `DISPLAY` and `WAYLAND_DISPLAY`, or a test replaces the user's clipboard.
+- Tests must not touch `~/.sai`.
+  `sai_dir` gives unit tests a folder of their own, and `Sandbox::command` sets `SAI_HOME`, as everything else that starts sai has to.
+  The temporary folder must not be below the home folder, or sai takes the real `~/.sai` for that of a project.
+- Unset `DISPLAY` and `WAYLAND_DISPLAY`, or a test replaces the user's clipboard.
+  `Sandbox::command` does that too.
 
 ## Changes and releases
 

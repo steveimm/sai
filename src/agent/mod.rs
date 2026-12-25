@@ -294,7 +294,7 @@ pub struct Agent {
     context_tokens: AtomicU64,
     /// What its requests have cost so far in dollars. That of the main agent has those of its subagents and side chats too.
     cost: Mutex<f64>,
-    /// Tokens the model has generated in this session, including an estimate for the current response.
+    /// Tokens the model has generated since the session was opened, including an estimate for the current response.
     pub generated: AtomicU64,
     closed: AtomicBool,
     pub repeats: Mutex<Repeats>,
@@ -1383,7 +1383,7 @@ impl Agent {
                         attempts.push(Assistant::default());
                         self.emit(Event::Retry { attempt, delay, error: error.into() });
                     }
-                    Delta::Notice(text) => self.emit(Event::Warning(text.into())),
+                    Delta::Warning(text) => self.emit(Event::Warning(text.into())),
                     Delta::Window(_) | Delta::Usage(_) | Delta::Limits(_) => {}
                 }
                 self.generated.store(before + tokens(bytes), Ordering::Relaxed);
@@ -1406,9 +1406,8 @@ impl Agent {
         result
     }
 
-    /// Some servers count calls from zero in every response, which would mix up calls and results.
-    /// The requests of a side chat also have the calls of the main agent, which can get the same ID later. So it always gives its own.
-    /// Those of Claude Code are unique, and it needs them back.
+    /// Gives a call a new ID when an earlier one has the same, because some servers count from zero in every response.
+    /// In a side chat, each one gets it, because the main agent can use the same ID later. Claude Code needs its own IDs back.
     fn make_ids_unique(&self, message: &mut Assistant) {
         let is_side = matches!(self.role, Role::Side(_)) && !self.uses_claude_code();
         let session = self.session();
@@ -1528,6 +1527,7 @@ impl Agent {
 fn estimate(messages: &[(usize, Cow<Message>)]) -> u64 {
     messages.iter().map(|(_, message)| message.estimate()).sum()
 }
+
 #[cfg(test)]
 impl Shared {
     /// Without a config and servers, and without the notes of whoever runs the tests.

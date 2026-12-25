@@ -221,8 +221,7 @@ pub fn clean(text: &str) -> String {
     out
 }
 
-/// Skips the rest of an escape sequence. Another escape character starts the next one.
-/// One that was cut, for example by a program that shortens lines, ends with its line.
+/// Skips the rest of an escape sequence. Another escape character starts the next one, and one that was cut ends with its line.
 /// Returns whether the sequence erases what is before the cursor in its line, and what follows it.
 pub fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> (bool, bool) {
     match chars.next_if(|c| !['\u{1b}', '\n', '\r'].contains(c)) {

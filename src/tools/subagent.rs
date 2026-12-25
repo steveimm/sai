@@ -38,7 +38,10 @@ pub fn definition() -> Value {
         json!({
             "action": { "type": "string", "enum": ["start", "list", "pause", "resume", "stop"] },
             "title": { "type": "string", "description": "For start: 3 to 5 words, shown to the user." },
-            "task": { "type": "string", "description": "For start: the complete task. For resume: what to do next, or nothing to continue." },
+            "task": {
+                "type": "string",
+                "description": "For start: the complete task. For resume: what to do next, or nothing to continue.",
+            },
             "cwd": {
                 "type": "string",
                 "description": "For start: the folder to work in, such as a git worktree. Leave it out to use your own. \

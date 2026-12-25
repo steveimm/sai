@@ -9,7 +9,7 @@ use regex::{Captures, Regex};
 use reqwest::header::HeaderName;
 use serde_json::{Map, Value, json};
 
-use crate::cli::{RELOAD, Scope, facts, overview, reason, state};
+use crate::cli::{RELOAD, Scope, facts, is_same, overview, reason, state};
 use crate::config::{State, sai_dir};
 use crate::http::has_scheme;
 use crate::mcp::files::{self, Definition, FILE, Settings};
@@ -234,11 +234,6 @@ fn forget(file: &Path, name: &str, done: &str) -> Result<()> {
 /// The server with this name that counts in a folder, also when it is off.
 fn used(name: &str, cwd: &Path) -> Option<Definition> {
     files::read(&state(), cwd).into_iter().find(|definition| definition.name.as_deref() == Some(name))
-}
-
-/// Folders can be links to each other.
-fn is_same(one: &Path, other: &Path) -> bool {
-    one.canonicalize().ok() == other.canonicalize().ok()
 }
 
 fn missing(name: &str, file: &Path, scope: &Scope) -> anyhow::Error {

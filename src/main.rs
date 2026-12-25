@@ -111,7 +111,7 @@ fn parse_args() -> Result<Command> {
 }
 
 /// The value after `--resume`, when it looks like a session ID or is the name of a session. Everything else is a prompt.
-fn next_session(parser: &mut lexopt::Parser) -> Option<std::ffi::OsString> {
+fn next_session(parser: &mut lexopt::Parser) -> Option<OsString> {
     let mut rest = parser.try_raw_args()?;
     let is_id = |word: &str| word.len() >= 4 && word.chars().all(|c| c.is_ascii_hexdigit());
     let is_name = |word: &str| session::list(None).iter().any(|session| session.is_named(word));
