@@ -48,6 +48,15 @@ impl Project {
         let real = follow_links(&place).unwrap_or(place);
         if real.starts_with(&self.folder) { Ok(real) } else { Err(outside()) }
     }
+
+    /// The place of a path itself, also when it is a link, which `resolve` would follow. The project itself has none.
+    pub fn place(&self, path: impl AsRef<Path>) -> Result<PathBuf, Failure> {
+        let path = path.as_ref();
+        match (path.parent(), path.file_name()) {
+            (Some(folder), Some(name)) => Ok(self.resolve(folder)?.join(name)),
+            _ => Err(Failure::new(StatusCode::BAD_REQUEST, "This is not the name of a file or a folder.")),
+        }
+    }
 }
 
 pub fn welcome(project: &Project, _: Nothing) -> Result<Welcome, Failure> {

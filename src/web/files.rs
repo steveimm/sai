@@ -2,20 +2,20 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::files::{overwrite, regular_file};
-use crate::text::{self, NO_HASH};
+use crate::text::NO_HASH;
 use crate::tools::read::HEAD_BYTES;
 use crate::tools::search::walker;
 use crate::web::api::Failure;
 use crate::web::project::Project;
 
 /// The browser keeps unsaved text in a storage that has room for five million characters.
-const MAX_BYTES: u64 = 5_000_000;
+pub const MAX_BYTES: u64 = 5_000_000;
 
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -73,7 +73,7 @@ pub struct Rename {
 }
 
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", text::hash(NO_HASH, bytes))
+    format!("{:x}", crate::text::hash(NO_HASH, bytes))
 }
 
 fn failed(action: &str, path: &str, error: &io::Error) -> Failure {
@@ -103,31 +103,33 @@ pub fn list(project: &Project, Location { path }: Location) -> Result<Vec<Entry>
     Ok(entries)
 }
 
-fn content(file: &Path, path: &str) -> Result<Vec<u8>, Failure> {
-    let read = || {
-        regular_file(file)?;
-        let mut bytes = Vec::new();
-        File::open(file)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        Ok(bytes)
-    };
-    let bytes = read().map_err(|error| failed("read", path, &error))?;
-    if bytes.len() as u64 > MAX_BYTES { Err(too_large(path)) } else { Ok(bytes) }
+/// One byte more than the page can edit is enough for `text` to refuse it.
+pub fn read(file: &Path) -> io::Result<Vec<u8>> {
+    regular_file(file)?;
+    let mut bytes = Vec::new();
+    File::open(file)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
-fn too_large(path: &str) -> Failure {
-    Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("{path} is larger than 5 MB."))
-}
-
-pub fn open(project: &Project, Location { path }: Location) -> Result<TextFile, Failure> {
-    let bytes = content(&project.resolve(&path)?, &path)?;
-    let refuse = |what: &str| Failure::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, format!("{path} is {what}."));
+/// The text of a file with this name. What the page would damage by saving it again is refused.
+pub fn text(name: &str, bytes: Vec<u8>) -> Result<String, Failure> {
+    let refuse = |what: &str| Failure::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, format!("{name} is {what}."));
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(too_large(name));
+    }
     if bytes.iter().take(HEAD_BYTES as usize).any(|byte| *byte == 0) {
         return Err(refuse("a binary file"));
     }
-    let hash = hash(&bytes);
-    // Saved again, the text would have replacements for what is not UTF-8.
-    let text = String::from_utf8(bytes).map_err(|_| refuse("not UTF-8"))?;
-    Ok(TextFile { text, hash })
+    String::from_utf8(bytes).map_err(|_| refuse("not UTF-8"))
+}
+
+fn too_large(name: &str) -> Failure {
+    Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("{name} is larger than 5 MB."))
+}
+
+pub fn open(project: &Project, Location { path }: Location) -> Result<TextFile, Failure> {
+    let bytes = read(&project.resolve(&path)?).map_err(|error| failed("read", &path, &error))?;
+    Ok(TextFile { hash: hash(&bytes), text: text(&path, bytes)? })
 }
 
 /// Creates a file that has been deleted since again, because nothing is lost by that.
@@ -137,10 +139,10 @@ pub fn save(project: &Project, Save { path, text, hash: known }: Save) -> Result
     }
     let _lock = project.changes.lock().expect("a panic ends sai");
     let file = project.resolve(&path)?;
-    let old = match content(&file, &path) {
+    let old = match read(&file) {
         Ok(old) => Some(old),
-        Err(failure) if failure.status == StatusCode::NOT_FOUND => None,
-        Err(failure) => return Err(failure),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(failed("read", &path, &error)),
     };
     if old.as_ref().is_some_and(|old| hash(old) != known) {
         return Err(Failure::new(StatusCode::CONFLICT, format!("{path} has changed on disk.")));
@@ -151,15 +153,6 @@ pub fn save(project: &Project, Save { path, text, hash: known }: Save) -> Result
     Ok(Saved { hash: hash(text.as_bytes()) })
 }
 
-/// The place of a path itself. `Project::resolve` would follow a link at its end.
-fn place(project: &Project, path: &str) -> Result<PathBuf, Failure> {
-    let parts = Path::new(path);
-    match (parts.parent().and_then(Path::to_str), parts.file_name()) {
-        (Some(folder), Some(name)) => Ok(project.resolve(folder)?.join(name)),
-        _ => Err(Failure::new(StatusCode::BAD_REQUEST, "This is not the name of a file or a folder.")),
-    }
-}
-
 fn already_there(path: &str) -> Failure {
     Failure::new(StatusCode::CONFLICT, format!("{path} already exists."))
 }
@@ -167,7 +160,7 @@ fn already_there(path: &str) -> Failure {
 /// Creates the folders above it too.
 pub fn create(project: &Project, NewEntry { path, is_folder }: NewEntry) -> Result<(), Failure> {
     let _lock = project.changes.lock().expect("a panic ends sai");
-    let place = place(project, &path)?;
+    let place = project.place(&path)?;
     let create = || {
         fs::create_dir_all(place.parent().unwrap_or(&place))?;
         if is_folder { fs::create_dir(&place) } else { File::create_new(&place).map(drop) }
@@ -177,7 +170,7 @@ pub fn create(project: &Project, NewEntry { path, is_folder }: NewEntry) -> Resu
 
 pub fn rename(project: &Project, Rename { from, to }: Rename) -> Result<(), Failure> {
     let _lock = project.changes.lock().expect("a panic ends sai");
-    let (old, new) = (place(project, &from)?, place(project, &to)?);
+    let (old, new) = (project.place(&from)?, project.place(&to)?);
     let there = old.symlink_metadata().map_err(|error| failed("rename", &from, &error))?;
     // On macOS, a name that differs only in case is already there, as the same file.
     if new.symlink_metadata().is_ok_and(|other| (other.dev(), other.ino()) != (there.dev(), there.ino())) {
@@ -190,7 +183,7 @@ pub fn rename(project: &Project, Rename { from, to }: Rename) -> Result<(), Fail
 /// Deletes a folder with its content, and of a link only the link.
 pub fn delete(project: &Project, Location { path }: Location) -> Result<(), Failure> {
     let _lock = project.changes.lock().expect("a panic ends sai");
-    let place = place(project, &path)?;
+    let place = project.place(&path)?;
     let delete = || if place.symlink_metadata()?.is_dir() { fs::remove_dir_all(&place) } else { fs::remove_file(&place) };
     delete().map_err(|error| failed("delete", &path, &error))
 }

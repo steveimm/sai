@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read};
+use std::fs;
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,17 +9,13 @@ use std::sync::Arc;
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
-use crate::files::regular_file;
 use crate::web::api::{Failure, Nothing};
+use crate::web::files::{self, MAX_BYTES};
 use crate::web::git::{ChangedFile, failure, is_unfinished, read, read_file, shown, state_now};
 use crate::web::project::Project;
 
 /// How many of the latest commits the page shows.
 const MAX_COMMITS: &str = "20";
-/// The same as for the editor, see `files.rs`.
-const MAX_BYTES: u64 = 5_000_000;
-/// git takes a file with a zero in its first bytes for a binary one.
-const HEAD_BYTES: usize = 8000;
 /// Without it, git reads `*` in a path as a pattern. Hooks get it too, so commit and push do not have it.
 const LITERAL: &str = "--literal-pathspecs";
 /// Paths come from the standard input, because there can be more than fit into the arguments of a program.
@@ -187,7 +183,7 @@ pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<
         if file.is_submodule {
             return read(folder, [OsStr::new("rev-parse"), &version]).await.map(|commit| submodule(&commit));
         }
-        text(path, read_file(folder, &version, MAX_BYTES).await?)
+        files::text(&shown(path), read_file(folder, &version, MAX_BYTES).await?)
     };
     let latest = async || if staged { version("", &file.path).await } else { on_disk(&project, &file.path).await };
     let Some(letter) = file.letter(staged) else {
@@ -229,23 +225,9 @@ fn submodule(commit: &str) -> String {
     format!("Subproject commit {commit}")
 }
 
-fn text(path: &Path, bytes: Vec<u8>) -> Result<String, Failure> {
-    let refuse = |status, what: &str| Failure::new(status, format!("{} is {what}.", shown(path)));
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(refuse(StatusCode::PAYLOAD_TOO_LARGE, "larger than 5 MB"));
-    }
-    if bytes.iter().take(HEAD_BYTES).any(|byte| *byte == 0) {
-        return Err(refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, "a binary file"));
-    }
-    String::from_utf8(bytes).map_err(|_| refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, "not UTF-8"))
-}
-
 /// The file as git sees it: of a link the text is where it leads, and a folder is a repository of its own.
 async fn on_disk(project: &Arc<Project>, path: &Path) -> Result<String, Failure> {
-    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(failure(format!("{} is no file.", shown(path))));
-    };
-    let place = project.resolve(folder)?.join(name);
+    let place = project.place(path)?;
     if place.symlink_metadata().is_ok_and(|metadata| metadata.is_dir()) {
         return read(&place, ["rev-parse", "HEAD"]).await.map(|commit| submodule(&commit));
     }
@@ -255,13 +237,10 @@ async fn on_disk(project: &Arc<Project>, path: &Path) -> Result<String, Failure>
         if metadata.is_symlink() {
             return Ok(place.read_link()?.into_os_string().into_encoded_bytes());
         }
-        regular_file(&place)?;
-        let mut bytes = Vec::new();
-        File::open(&place)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        Ok(bytes)
+        files::read(&place)
     };
     match tokio::task::spawn_blocking(look).await.expect("a panic ends sai") {
-        Ok(bytes) => text(path, bytes),
+        Ok(bytes) => files::text(&shown(path), bytes),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
         Err(error) => Err(failure(format!("Cannot read {}: {error}", shown(path)))),
     }
