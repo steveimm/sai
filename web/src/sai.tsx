@@ -1,0 +1,149 @@
+import "@xterm/xterm/css/xterm.css"
+import { ClipboardAddon } from "@xterm/addon-clipboard"
+import { FitAddon } from "@xterm/addon-fit"
+import { type ITheme, Terminal as Xterm } from "@xterm/xterm"
+import { createEffect, createSignal, onMount, Show } from "solid-js"
+import { hasRung, setHasRung, showsSai } from "./panes.ts"
+import { listen, say, write } from "./server.ts"
+import type { Size } from "./types/Size.ts"
+import type { Terminal } from "./types/Terminal.ts"
+
+const COLORS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const
+
+/** The colors of style.css, light or dark as this element has them. */
+function themeOf(element: HTMLElement): ITheme {
+    const probe = element.appendChild(document.createElement("span"))
+    const color = (name: string) => {
+        probe.style.color = `var(--${name})`
+        return getComputedStyle(probe).color
+    }
+    const theme: ITheme = { background: color("background"), foreground: color("text"), cursor: color("text") }
+    theme.cursorAccent = theme.background
+    theme.selectionBackground = color("selected")
+    for (const name of COLORS) {
+        const value = color(name === "blue" ? "accent" : name)
+        theme[name] = value
+        theme[`bright${name[0].toUpperCase()}${name.slice(1)}` as "brightRed"] = value
+    }
+    theme.brightBlack = color("dim")
+    probe.remove()
+    return theme
+}
+
+/** The terminal of sai. The server runs sai, and all tabs show the same one. */
+export function Sai() {
+    let pane!: HTMLElement
+    let container!: HTMLDivElement
+    const [terminal, setTerminal] = createSignal<Terminal>()
+    const [title, setTitle] = createSignal("sai")
+
+    let focus = () => {}
+    const start = () => say({ type: "start", isDark: matchMedia("(prefers-color-scheme: dark)").matches })
+
+    onMount(() => {
+        const font = (name: string) => getComputedStyle(pane).getPropertyValue(name)
+        const xterm = new Xterm({
+            fontFamily: font("--code-font"),
+            fontSize: Number.parseInt(font("--size"), 10),
+            theme: themeOf(pane),
+            scrollback: 0,
+            macOptionIsMeta: true,
+        })
+        const fit = new FitAddon()
+        xterm.loadAddon(fit)
+        // A program may copy, but not read what the user has copied elsewhere.
+        const copy = (_: unknown, text: string) => navigator.clipboard?.writeText(text).catch(() => {})
+        xterm.loadAddon(new ClipboardAddon(undefined, { readText: () => "", writeText: copy }))
+        xterm.open(container)
+
+        // A hidden terminal cannot be measured, so it keeps its last size.
+        let size: Size | undefined
+        const measure = () => {
+            const fitting = fit.proposeDimensions()
+            if (fitting?.cols && fitting.rows) size = { columns: fitting.cols, rows: fitting.rows }
+        }
+        // The size is that of the tab that was used last, and only the input of this one counts.
+        const use = () => {
+            if (size && showsSai() && document.visibilityState === "visible") say({ type: "use", size })
+        }
+        for (const event of ["focus", "keydown", "pointerdown", "wheel", "paste"]) {
+            container.addEventListener(event, use, { capture: true, passive: true })
+        }
+        new ResizeObserver(() => {
+            measure()
+            use()
+        }).observe(container)
+
+        document.addEventListener("visibilitychange", use)
+        focus = () => xterm.focus()
+
+        const show = (next: Terminal, isFirst: boolean) => {
+            if (terminal()?.isDark !== next.isDark) {
+                pane.style.colorScheme = next.isDark ? "dark" : "light"
+                xterm.options.theme = themeOf(pane)
+            }
+            xterm.resize(next.size.columns, next.size.rows)
+            setTerminal(next)
+            if (!isFirst) return
+            xterm.reset()
+            measure()
+            use()
+            if (next.progress === "waiting") start()
+        }
+        listen({ terminal: show, output: (bytes) => xterm.write(bytes) })
+
+        xterm.onData(write)
+        xterm.onTitleChange(setTitle)
+        xterm.onBell(() => setHasRung(!isSeen()))
+        xterm.attachCustomKeyEventHandler((event) => {
+            if (event.type !== "keydown") return true
+            if (event.key === "Enter" && terminal()?.progress === "ended") {
+                start()
+                return false
+            }
+            // xterm.js sends the same for enter with and without shift. sai adds a line for alt+enter too.
+            if (event.key === "Enter" && event.shiftKey) {
+                event.preventDefault()
+                write("\x1b\r")
+                return false
+            }
+            // The browser pastes, because sai would take the clipboard of its own computer.
+            return !(event.ctrlKey && !event.altKey && event.key === "v")
+        })
+        container.addEventListener("paste", (event) => {
+            // sai reads an image itself, which works when the browser is on the same computer.
+            if (!event.clipboardData?.getData("text/plain")) write("\x16")
+        })
+
+        createEffect(() => {
+            if (showsSai()) focus()
+            else xterm.blur()
+        })
+    })
+
+    const isSeen = () => showsSai() && document.hasFocus()
+    const look = () => isSeen() && setHasRung(false)
+    addEventListener("focus", look)
+    createEffect(look)
+    createEffect(() => {
+        document.title = hasRung() ? `● ${title()}` : title()
+    })
+
+    return (
+        <section class="sai" ref={pane} hidden={!showsSai()}>
+            <div class="screen" ref={container} />
+            <Show when={terminal()?.progress === "ended"}>
+                <button
+                    type="button"
+                    class="notice"
+                    onClick={() => {
+                        start()
+                        focus()
+                    }}
+                >
+                    sai has ended. <b>enter</b> <span class="action">start again</span>
+                </button>
+            </Show>
+        </section>
+    )
+}

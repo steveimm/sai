@@ -1,0 +1,268 @@
+/* The colors are those of src/tui/theme.rs and src/tui/highlight.rs. The first one of each pair is for light. */
+:root {
+    color-scheme: light dark;
+    scrollbar-color: var(--line) transparent;
+
+    --background: light-dark(#ffffff, #1c1c1c);
+    --text: light-dark(#1f1f1f, #d8d8d8);
+    --dim: light-dark(#6a6a6a, #959595);
+    --line: light-dark(#dcdcdc, #353535);
+    --hover: light-dark(#f2f2f2, #282828);
+    --selected: light-dark(#e6eefa, #263449);
+    --accent: light-dark(#1c64c8, #63a8f8);
+
+    /* What these mean is the same everywhere: an error, success and a warning. */
+    --red: light-dark(#c62828, #f2777a);
+    --green: light-dark(#1a7f37, #7ec384);
+    --yellow: light-dark(#8a6100, #e0b95b);
+
+    /* The other colors of the terminal. */
+    --black: light-dark(#1f1f1f, #353535);
+    --magenta: light-dark(#7c3aed, #bea0fa);
+    --cyan: light-dark(#0f766e, #5ec8be);
+    --white: light-dark(#dcdcdc, #d8d8d8);
+
+    --code-keyword: light-dark(#8839ef, #cba6f7);
+    --code-string: light-dark(#40a02b, #a6e3a1);
+    --code-number: light-dark(#fe640b, #fab387);
+    --code-function: light-dark(#1e66f5, #89b4fa);
+    --code-type: light-dark(#df8e1d, #f9e2af);
+    --code-operator: light-dark(#04a5e5, #89dceb);
+    --code-comment: light-dark(#7c7f93, #9399b2);
+
+    --font: system-ui, sans-serif;
+    --code-font: ui-monospace, monospace;
+    --size: 13px;
+    --small-size: 11px;
+
+    --strip: 44px;
+    --row: 32px;
+    --min-left: 160px;
+    --min-middle: 200px;
+    --min-sai: 320px;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--background);
+    color: var(--text);
+    font: var(--size) / 1.5 var(--font);
+}
+
+button {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+}
+
+:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+}
+
+.layout {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+}
+
+.strip {
+    flex: none;
+    width: var(--strip);
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--line);
+}
+
+.strip button {
+    position: relative;
+    height: var(--strip);
+    display: grid;
+    place-items: center;
+    color: var(--dim);
+}
+
+.strip button:hover {
+    color: var(--text);
+}
+
+.strip button[aria-pressed="true"] {
+    color: var(--accent);
+}
+
+.strip .space {
+    flex: 1;
+}
+
+.strip .mark {
+    position: absolute;
+    bottom: 5px;
+    right: 5px;
+    padding: 0 2px;
+    background: var(--background);
+    color: var(--accent);
+    font-size: var(--small-size);
+    line-height: 1.2;
+}
+
+.left {
+    flex: 0 1 var(--left);
+    min-width: var(--min-left);
+    overflow: auto;
+}
+
+.middle {
+    flex: 1;
+    min-width: var(--min-middle);
+    display: flex;
+    flex-direction: column;
+}
+
+.middle > .view {
+    flex: 1;
+    min-height: 0;
+}
+
+/* The line is one pixel wide, and the place to grab it is wider. */
+.border {
+    position: relative;
+    flex: none;
+    width: 1px;
+    background: var(--line);
+    cursor: col-resize;
+    touch-action: none;
+}
+
+.border::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset: 0 -4px;
+}
+
+.border:hover,
+.border:active,
+.border:focus-visible {
+    background: var(--accent);
+    outline: 1px solid var(--accent);
+    outline-offset: 0;
+}
+
+.tabs {
+    flex: none;
+    height: var(--row);
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: none;
+    border-bottom: 1px solid var(--line);
+}
+
+.tab {
+    flex: none;
+    display: flex;
+    align-items: center;
+    border-right: 1px solid var(--line);
+    color: var(--dim);
+}
+
+.tab:hover {
+    background: var(--hover);
+}
+
+.tab.selected {
+    background: var(--selected);
+    color: var(--text);
+}
+
+.tab .name {
+    height: 100%;
+    padding: 0 4px 0 12px;
+    white-space: pre;
+}
+
+.tab .kind {
+    color: var(--dim);
+}
+
+.tab .close {
+    height: 100%;
+    padding: 0 8px 0 4px;
+    display: grid;
+    place-items: center;
+    visibility: hidden;
+}
+
+.tab:hover .close,
+.tab:focus-within .close,
+.tab.selected .close {
+    visibility: visible;
+}
+
+/* The terminal can have other colors than the page, because sai keeps those of its start. */
+.sai {
+    flex: 0 1 var(--sai);
+    position: relative;
+    min-width: var(--min-sai);
+    background: var(--background);
+    color: var(--text);
+}
+
+/* Without the middle, as in Chat. */
+.middle[hidden] ~ .sai {
+    flex: 1;
+}
+
+/* When another tab has a larger terminal, this one shows the end of it, where the input is. */
+.sai .screen {
+    position: absolute;
+    inset: 0 0 4px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    overflow: hidden;
+}
+
+/* An unused element of xterm.js, which is black and has a scroll bar. */
+.sai .xterm .xterm-viewport {
+    display: none;
+}
+
+.notice {
+    flex: none;
+    width: 100%;
+    padding: 5px 12px;
+    border-top: 1px solid var(--line);
+    background: var(--background);
+    text-align: left;
+}
+
+.sai .notice {
+    position: absolute;
+    bottom: 0;
+}
+
+.notice.error {
+    color: var(--red);
+}
+
+.notice.warning {
+    color: var(--yellow);
+}
+
+.notice .action {
+    color: var(--dim);
+}
+
+/* Stands last, so that it counts more than the classes above. */
+[hidden] {
+    display: none;
+}

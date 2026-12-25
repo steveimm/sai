@@ -1,0 +1,51 @@
+import { showView, switchLeft, switchSai } from "./panes.ts"
+import { closeTab, selectedTab } from "./tabs.ts"
+
+interface Action {
+    /** The first one is shown to the user. */
+    keys: string[]
+    run: () => void
+}
+
+function closeSelected() {
+    const tab = selectedTab()
+    if (tab) closeTab(tab)
+}
+
+/** Every shortcut of the page. */
+export const actions = {
+    files: { keys: ["ctrl+shift+e"], run: () => showView("files") },
+    search: { keys: ["ctrl+shift+f"], run: () => showView("search") },
+    changes: { keys: ["ctrl+shift+g"], run: () => showView("changes") },
+    left: { keys: ["ctrl+b"], run: switchLeft },
+    sai: { keys: ["ctrl+alt+b"], run: switchSai },
+    // Firefox closes its own tab with ctrl+w, unless the user has cleared that.
+    close: { keys: ["alt+w", "ctrl+w"], run: closeSelected },
+} satisfies Record<string, Action>
+
+/** The name of a pressed key, such as `ctrl+shift+e`. */
+export function nameOf(event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "altKey" | "shiftKey">): string {
+    // Other layouts, input methods and alt on macOS give another character for a letter.
+    const letter = /^Key([A-Z])$/.exec(event.code)?.[1]
+    const key = letter && !/^[a-z]$/i.test(event.key) ? letter : event.key
+    const held = [event.ctrlKey && "ctrl", event.altKey && "alt", event.shiftKey && "shift"]
+    return [...held.filter(Boolean), key.toLowerCase()].join("+")
+}
+
+/** sai uses many keys itself, so only those that no program in a terminal can get are for the page there. */
+export function actionFor(name: string, isInSai: boolean): Action | undefined {
+    if (isInSai && !name.startsWith("ctrl+shift+") && !actions.sai.keys.includes(name)) return undefined
+    return Object.values<Action>(actions).find((action) => action.keys.includes(name))
+}
+
+export function listenForKeys() {
+    const press = (event: KeyboardEvent) => {
+        const isInSai = document.activeElement?.closest(".sai") != null
+        const action = actionFor(nameOf(event), isInSai)
+        if (!action) return
+        event.preventDefault()
+        event.stopPropagation()
+        action.run()
+    }
+    addEventListener("keydown", press, { capture: true })
+}

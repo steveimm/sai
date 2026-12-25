@@ -1,0 +1,140 @@
+import Code from "lucide-solid/icons/code"
+import Files from "lucide-solid/icons/files"
+import GitBranch from "lucide-solid/icons/git-branch"
+import MessageSquare from "lucide-solid/icons/message-square"
+import PanelRight from "lucide-solid/icons/panel-right"
+import Search from "lucide-solid/icons/search"
+import { type Component, lazy, Show } from "solid-js"
+import { Dynamic } from "solid-js/web"
+import { Kept } from "./kept.tsx"
+import { actions } from "./keys.ts"
+import { Middle } from "./middle.tsx"
+import { hasRung, isCode, type Pane, setWidth, showsLeft, showsSai, showsView, switchMode, switchSai, switchView, widths } from "./panes.ts"
+import { Sai } from "./sai.tsx"
+import { git } from "./server.ts"
+
+const FilesView = lazy(() => import("./files.tsx"))
+const SearchView = lazy(() => import("./search.tsx"))
+const ChangesView = lazy(() => import("./changes.tsx"))
+
+/** How far an arrow key moves a border, in pixels. */
+const STEP = 16
+
+interface ButtonProps {
+    name: string
+    shortcut?: string
+    icon: Component<{ size: number }>
+    isPressed?: boolean
+    mark?: string
+    press: () => void
+}
+
+function Button(props: ButtonProps) {
+    return (
+        <button
+            type="button"
+            aria-label={props.name}
+            aria-pressed={props.isPressed}
+            title={[props.name, props.shortcut].filter(Boolean).join(" · ")}
+            onClick={() => props.press()}
+        >
+            <Dynamic component={props.icon} size={20} />
+            <Show when={props.mark}>
+                <span class="mark">{props.mark}</span>
+            </Show>
+        </button>
+    )
+}
+
+function Strip() {
+    const [files, search, changes] = [actions.files, actions.search, actions.changes].map((action) => action.keys[0])
+    return (
+        <nav class="strip">
+            <Show when={isCode()}>
+                <Button name="Files" shortcut={files} icon={Files} isPressed={showsView("files")} press={() => switchView("files")} />
+                <Button name="Search" shortcut={search} icon={Search} isPressed={showsView("search")} press={() => switchView("search")} />
+                <Button
+                    name="Changes"
+                    shortcut={changes}
+                    icon={GitBranch}
+                    isPressed={showsView("changes")}
+                    mark={git()?.files ? String(git()?.files) : undefined}
+                    press={() => switchView("changes")}
+                />
+            </Show>
+            <div class="space" />
+            <Show when={isCode()}>
+                <Button
+                    name="sai"
+                    shortcut={actions.sai.keys[0]}
+                    icon={PanelRight}
+                    isPressed={showsSai()}
+                    mark={hasRung() ? "●" : undefined}
+                    press={switchSai}
+                />
+            </Show>
+            <Button name={isCode() ? "Chat" : "Code"} icon={isCode() ? MessageSquare : Code} press={switchMode} />
+        </nav>
+    )
+}
+
+/** The line next to a pane. It changes the width of the pane, and the middle on its other side gets the rest. */
+function Border(props: { pane: Pane; isShown: boolean }) {
+    const isLeft = () => props.pane === "left"
+    const resize = (border: HTMLElement, change: (pane: HTMLElement) => number) => {
+        const neighbors = [border.previousElementSibling, border.nextElementSibling] as HTMLElement[]
+        const [pane, middle] = isLeft() ? neighbors : neighbors.reverse()
+        const room = middle.offsetWidth - Number.parseFloat(getComputedStyle(middle).minWidth)
+        setWidth(props.pane, Math.min(change(pane), pane.offsetWidth + room))
+        // The pane does not get narrower than style.css allows.
+        setWidth(props.pane, pane.offsetWidth)
+    }
+    const drag = (event: PointerEvent & { currentTarget: HTMLElement }) => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+        resize(event.currentTarget, (pane) => {
+            const { left, right } = pane.getBoundingClientRect()
+            return isLeft() ? event.clientX - left : right - event.clientX
+        })
+    }
+    const press = (event: KeyboardEvent & { currentTarget: HTMLElement }) => {
+        const step = { ArrowLeft: -STEP, ArrowRight: STEP }[event.key]
+        if (step) resize(event.currentTarget, (pane) => pane.offsetWidth + (isLeft() ? step : -step))
+    }
+    return (
+        // biome-ignore lint/a11y/useSemanticElements: no element of HTML is a border that moves
+        <div
+            class="border"
+            role="separator"
+            aria-orientation="vertical"
+            aria-valuenow={widths()[props.pane]}
+            tabIndex={0}
+            hidden={!props.isShown}
+            onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+            onPointerMove={drag}
+            onKeyDown={press}
+        />
+    )
+}
+
+export function Layout() {
+    return (
+        <main class="layout" style={{ "--left": `${widths().left}px`, "--sai": `${widths().sai}px` }}>
+            <Strip />
+            <section class="left" hidden={!showsLeft()}>
+                <Kept isShown={showsView("files")}>
+                    <FilesView />
+                </Kept>
+                <Kept isShown={showsView("search")}>
+                    <SearchView />
+                </Kept>
+                <Kept isShown={showsView("changes")}>
+                    <ChangesView />
+                </Kept>
+            </section>
+            <Border pane="left" isShown={showsLeft()} />
+            <Middle />
+            <Border pane="sai" isShown={isCode() && showsSai()} />
+            <Sai />
+        </main>
+    )
+}
