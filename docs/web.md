@@ -53,7 +53,7 @@ This counts for all pages.
 - A click on a file shows it in a tab with an italic name, which the next click on a file takes again.
   It becomes a normal tab when you edit the file, double-click the file or the tab, or open the file with **enter**.
 - A right click has **New file**, **New folder**, **Rename** and **Delete**.
-  A name with a `/` creates the folders too.
+  The name of a new one can have a `/`, which creates the folders too.
   A deleted file cannot be brought back here, and a folder is deleted with its content.
 - Files that git ignores are dim, and `.git` is not shown.
 - The page opens and changes only files in this folder.

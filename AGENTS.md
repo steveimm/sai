@@ -115,6 +115,7 @@ web/src/sai.tsx        the pane of sai, with paste.ts for what is pasted there
 web/src/server.ts      token, requests, the WebSocket and what has changed on disk
 web/src/keys.ts        every shortcut of the page
 web/src/codemirror.ts  colors, languages and extensions of every view with code
+web/src/paths.ts       the parts of a path
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
 web/src/files.tsx, search.tsx, changes.tsx  the views on the left
 web/src/rows.tsx       a long list of which only the rows on screen exist

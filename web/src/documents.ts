@@ -64,7 +64,10 @@ function createDocument(firstPath: string) {
         const now = content()
         if (now && isUnsaved()) setKept(storeDraft(path(), { text: stringOf(now), separator: now.separator, hash: base().hash }))
     }
+    let isDropped = false
     const mark = () => {
+        // What still arrives must not change the draft of a new document with this path.
+        if (isDropped) return
         if (isUnsaved()) {
             markUnsaved(path())
             timer ??= setTimeout(store, STORE_AFTER)
@@ -193,6 +196,7 @@ function createDocument(firstPath: string) {
         store,
         rename: setPath,
         drop() {
+            isDropped = true
             clearTimeout(timer)
             forgetDraft(path())
         },

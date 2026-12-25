@@ -96,8 +96,9 @@ export default function FilesView() {
             const list = await request<Entry[]>("GET", "/api/files", { path: folder } satisfies Location)
             setEntries(new Map(entries()).set(folder, list))
         } catch (error) {
+            if (!(error instanceof RequestError)) throw error
             // Without a connection, the page says so itself, and reads each folder again afterwards.
-            if (!(error instanceof RequestError) || error.status === 0) return
+            if (error.status === 0) return
             setFolder(folder, false)
             // The list above it no longer has a folder that is gone.
             if (error.status !== 404) setProblem(error.message)

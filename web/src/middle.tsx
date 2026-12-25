@@ -25,9 +25,9 @@ function TabName(props: { tab: Tab }) {
 
 function CloseDialog(props: { tab: Tab }) {
     const save = async () => {
-        const { documentAt } = await import("./documents.ts")
         const { tab } = props
         setClosing(undefined)
+        const { documentAt } = await import("./documents.ts")
         if (await documentAt(tab.path).save()) closeTab(tab)
         // Its view says why.
         else selectTab(tab)

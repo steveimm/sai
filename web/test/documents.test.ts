@@ -316,12 +316,12 @@ test("only the last tab with unsaved text asks before it is closed", async () =>
 })
 
 test("the tabs follow a renamed folder with their unsaved text", async () => {
-    const open1 = await open("src/a", "one")
+    const document = await open("src/a", "one")
     await open("src/b", "two")
     await open("lib/b", "three")
     await open("src-old", "four")
     openTab(file("src/a"))
-    open1.edit(Text.of(["mine"]))
+    document.edit(Text.of(["mine"]))
     for (const name of ["a", "b"]) {
         const text = files.get(`src/${name}`)
         files.delete(`src/${name}`)
@@ -329,11 +329,28 @@ test("the tabs follow a renamed folder with their unsaved text", async () => {
     }
     moveDocuments("src", "lib")
     assert.deepEqual(new Set(tabs().map((tab) => tab.path)), new Set(["lib/a", "src/b", "lib/b", "src-old"]))
-    assert.deepEqual([selectedTab()?.path, [...unsaved()], open1.path()], ["lib/a", ["lib/a"], "lib/a"])
-    assert.equal(documentAt("lib/a"), open1)
+    assert.deepEqual([selectedTab()?.path, [...unsaved()], document.path()], ["lib/a", ["lib/a"], "lib/a"])
+    assert.equal(documentAt("lib/a"), document)
     saveSelected()
     await settle()
     assert.equal(files.get("lib/a"), "mine")
+})
+
+test("a file that is opened again keeps its unsaved text when the last read of the closed one arrives", async () => {
+    await open("a", "one")
+    let go = () => {}
+    gate = new Promise((done) => {
+        go = done
+    })
+    socket.say({ type: "changed", paths: ["a"] })
+    await settle()
+    closeTab(file("a"))
+    gate = Promise.resolve()
+    const document = await open("a", "one")
+    document.edit(Text.of(["mine"]))
+    go()
+    await settle()
+    assert.deepEqual([...unsaved()], ["a"])
 })
 
 test("a file that cannot be shown says why", async () => {

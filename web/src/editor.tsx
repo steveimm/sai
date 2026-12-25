@@ -138,9 +138,14 @@ export default function Editor() {
             })
         })
         createEffect(() => {
-            const original = current()?.compared()
-            configure(comparison, original ? compareWith(original) : none)
-            if (original) goToNextChunk(view)
+            const [document, original] = [current(), current()?.compared()]
+            // Until a file is read, the view has the one before it.
+            if (!document?.text() || document !== shown) return
+            if (!original) return configure(comparison, none)
+            // It is still on when the user comes back from another file.
+            if (comparison.get(view.state) !== none) return
+            configure(comparison, compareWith(original))
+            goToNextChunk(view)
         })
 
         let reached: ReturnType<typeof target>
