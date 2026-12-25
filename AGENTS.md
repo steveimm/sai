@@ -150,6 +150,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   `sai mcp` and `sai skill` forget it when they install or remove, or the next one with this name would be off from the start.
   A sai that runs does not hear of that, because it reads `state.json` only at its start.
 - The agent can run several `sai mcp` at once, so `mcp.json` and `state.json` are read and replaced under a lock, see `files::lock`.
+  It waits only for a moment, because a folder that stays locked would freeze the interface.
 - A panic in any thread ends sai, see `start::watch_panics`.
   tokio only ends the task, and everything that waits for it would wait forever.
 - `App::shown` is the agent on screen.

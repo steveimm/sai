@@ -266,10 +266,10 @@ fn resolve(name: &str, scope: &Scope) -> Result<PathBuf> {
     if let Some((_, folder)) = skills_in(&skills).into_iter().find(|(other, _)| other == name) {
         return Ok(folder);
     }
-    // A link to a folder with several skills, or to nothing.
-    let link = folder_name(name).map(|name| skills.join(name));
-    if let Some(link) = link.filter(|link| link.is_symlink() && !link.join(SKILL_FILE).exists()) {
-        return Ok(link);
+    // A link to a folder with several skills or to nothing, or an installed skill that has lost its main file.
+    let is_rest = |folder: &Path| !folder.join(SKILL_FILE).exists() && (folder.is_symlink() || !matches!(Record::read(folder), Ok(None)));
+    if let Some(folder) = folder_name(name).map(|name| skills.join(name)).filter(|folder| is_rest(folder)) {
+        return Ok(folder);
     }
 
     let shown = display_path(&skills);

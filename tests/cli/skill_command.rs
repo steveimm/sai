@@ -175,6 +175,13 @@ fn a_skill_never_leaves_its_folder_or_replaces_another_one() {
     sandbox.answer(&["skill", "install", &source, "cafe\u{301}", "path"]);
     sandbox.answer(&["skill", "remove", "cafe\u{301}"]);
 
+    // Without its main file it is no skill any more, but it is still in the way of a new one.
+    std::fs::remove_file(sandbox.path("home/skills/path/SKILL.md")).unwrap();
+    assert!(sandbox.error(&["skill", "install", &source, "path"]).contains("is already there"));
+    assert!(sandbox.answer(&["skill", "update", "path"]).starts_with("path stays as it is, because its files were changed."));
+    sandbox.answer(&["skill", "remove", "path"]);
+    sandbox.answer(&["skill", "install", &source, "path"]);
+
     // One failure does not stop the others.
     skill(&sandbox, "source/path", "description: New.");
     let output = sandbox.sai(&["skill", "update", "taken", "path"]);

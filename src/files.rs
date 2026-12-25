@@ -1,4 +1,4 @@
-use std::fs::{self, File, Metadata, Permissions};
+use std::fs::{self, File, Metadata, Permissions, TryLockError};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -17,11 +17,17 @@ pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
 }
 
 /// Makes other sai processes wait before they change files in this folder, until the result is dropped.
-/// A second lock in the same process waits forever. Some network drives have no locks, and sai works there without them.
+/// None after two seconds, because the interface waits too, and on a drive without locks. sai goes on without the lock then.
 pub fn lock(folder: &Path) -> Option<File> {
     let folder = File::open(folder).ok()?;
-    folder.lock().ok()?;
-    Some(folder)
+    for _ in 0..200 {
+        match folder.try_lock() {
+            Ok(()) => return Some(folder),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            Err(TryLockError::Error(_)) => return None,
+        }
+    }
+    None
 }
 
 /// Writes a file as a whole, so that a crash or a full disk leaves the old one.

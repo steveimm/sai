@@ -126,6 +126,12 @@ fn commands_that_run_at_once_lose_nothing() {
     all(&|name| ["mcp", "remove", name].map(String::from).into());
     assert_eq!(sandbox.answer(&["mcp", "list"]), "There are no MCP servers for this folder.");
     assert_eq!(sandbox.state()["servers"], json!({}));
+
+    // Another program that never releases the folder does not stop sai.
+    let folder = std::fs::File::open(sandbox.path("home")).unwrap();
+    folder.lock().unwrap();
+    assert!(sandbox.limited(&["mcp", "install", "demo", "x"]).status.success());
+    assert_eq!(sandbox.answer(&["mcp", "list"]), "demo  x  ~/mcp.json");
 }
 
 #[test]
