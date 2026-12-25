@@ -1,7 +1,9 @@
 use std::collections::HashSet;
-use std::fs::File;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read};
-use std::path::Path;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hyper::StatusCode;
@@ -9,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::files::regular_file;
 use crate::web::api::{Failure, Nothing};
-use crate::web::git::{ChangedFile, failure, read, read_file};
+use crate::web::git::{ChangedFile, failure, read, read_file, shown};
 use crate::web::project::Project;
 
 /// How many of the latest commits the page shows.
@@ -103,20 +105,21 @@ pub struct Side {
 pub struct Sides {
     before: String,
     after: String,
+    /// What has changed besides the text.
+    note: Option<String>,
 }
 
 pub async fn list(project: Arc<Project>, _: Nothing) -> Result<Changes, Failure> {
     let folder = project.folder();
     let state = project.repository.state(folder).await?;
-    let (remotes, merge) = tokio::join!(read(folder, &["remote"]), read(folder, &["rev-parse", "--git-path", "MERGE_HEAD"]));
-    let has_remote = !remotes?.is_empty();
+    let has_remote = !read(folder, ["remote"]).await?.is_empty();
     // Without an upstream, a commit counts as pushed when any remote branch has it.
     let published = if state.ahead_behind.is_some() { "@{upstream}" } else { "--remotes" };
     let commits = if state.has_commits { commits(folder, has_remote.then_some(published)).await? } else { Vec::new() };
 
     let side = |staged: bool| {
         let change = |file: &ChangedFile| {
-            Some(Change { path: file.path.clone(), old_path: file.old_path(staged).map(String::from), letter: file.letter(staged)? })
+            Some(Change { path: file.name(), old_path: file.old_path(staged).map(shown), letter: file.letter(staged)? })
         };
         state.files.iter().filter_map(change).collect()
     };
@@ -128,7 +131,7 @@ pub async fn list(project: Arc<Project>, _: Nothing) -> Result<Changes, Failure>
         ahead: state.ahead_behind.map(|(ahead, _)| ahead),
         behind: state.ahead_behind.map_or(0, |(_, behind)| behind),
         has_remote,
-        is_merging: folder.join(merge?.trim_end_matches('\n')).exists(),
+        is_merging: state.is_merging,
         commits,
     })
 }
@@ -137,11 +140,11 @@ async fn commits(folder: &Path, published: Option<&str>) -> Result<Vec<Commit>, 
     let log = ["log", "-z", "--no-show-signature", "--encoding=UTF-8", "--format=%H%n%at%n%an%n%s", "-n", MAX_COMMITS];
     let unpushed = async {
         match published {
-            Some(published) => read(folder, &["rev-list", "-n", MAX_COMMITS, "HEAD", "--not", published]).await,
+            Some(published) => read(folder, ["rev-list", "-n", MAX_COMMITS, "HEAD", "--not", published]).await,
             None => Ok(String::new()),
         }
     };
-    let (log, unpushed) = tokio::join!(read(folder, &log), unpushed);
+    let (log, unpushed) = tokio::join!(read(folder, log), unpushed);
     let unpushed: HashSet<String> = unpushed?.lines().map(String::from).collect();
     let commit = |entry: &str| {
         let mut lines = entry.splitn(4, '\n').map(String::from);
@@ -155,30 +158,59 @@ async fn commits(folder: &Path, published: Option<&str>) -> Result<Vec<Commit>, 
 pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<Sides, Failure> {
     let folder = project.folder();
     let files = project.repository.state(folder).await?.files;
-    let file = files.into_iter().find(|file| file.path == path).unwrap_or_default();
-    let version = async |version: String| {
-        if file.is_submodule {
-            return read(folder, &["rev-parse", &version]).await.map(|commit| submodule(&commit));
+    let file = match files.into_iter().find(|file| file.name() == path) {
+        Some(file) => file,
+        None => {
+            project.resolve(&path)?;
+            ChangedFile { path: path.into(), ..ChangedFile::default() }
         }
-        text(&path, read_file(folder, &version, MAX_BYTES).await?)
     };
-    let latest = async || if staged { version(format!(":./{path}")).await } else { on_disk(&project, &path).await };
+    let version_of = |name: &str, path: &Path| {
+        let mut version = OsString::from(name);
+        version.push(":./");
+        version.push(path);
+        version
+    };
+    let version = async |name: &str, path: &Path| {
+        let version = version_of(name, path);
+        if file.is_submodule {
+            return read(folder, [OsStr::new("rev-parse"), &version]).await.map(|commit| submodule(&commit));
+        }
+        text(path, read_file(folder, &version, MAX_BYTES).await?)
+    };
+    let latest = async || if staged { version("", &file.path).await } else { on_disk(&project, &file.path).await };
     let Some(letter) = file.letter(staged) else {
         let text = if staged { latest().await.unwrap_or_default() } else { latest().await? };
-        return Ok(Sides { before: text.clone(), after: text });
+        return Ok(Sides { before: text.clone(), after: text, note: None });
     };
 
     let before = async {
         match letter {
             'A' | 'U' => Ok(String::new()),
             // Of a conflict, this is the version of the own branch. There is none when it was deleted there.
-            '!' => Ok(version(format!(":2:./{path}")).await.unwrap_or_default()),
-            _ => version(format!("{}:./{}", if staged { "HEAD" } else { "" }, file.old_path(staged).unwrap_or(&path))).await,
+            '!' => Ok(version(":2", &file.path).await.unwrap_or_default()),
+            _ => version(if staged { "HEAD" } else { "" }, file.old_path(staged).unwrap_or(&file.path)).await,
         }
     };
     let after = async { if letter == 'D' { Ok(String::new()) } else { latest().await } };
     let (before, after) = tokio::try_join!(before, after)?;
-    Ok(Sides { before, after })
+
+    let mut notes: Vec<_> =
+        file.new_mode(staged).map(|(old, new)| format!("The mode has changed from {old} to {new}.")).into_iter().collect();
+    let (old_ends, new_ends) = (line_ends(&before), line_ends(&after));
+    if old_ends != new_ends && old_ends.contains(&true) && new_ends.contains(&true) {
+        // When git writes other line ends than it stores, it ignores those of the file.
+        let version = version_of("", &file.path);
+        let is_converted = !staged && read(folder, [OsStr::new("cat-file"), OsStr::new("blob"), &version]).await? != before;
+        notes.extend((!is_converted).then(|| "The line ends have changed.".into()));
+    }
+    Ok(Sides { before, after, note: (!notes.is_empty()).then(|| notes.join(" ")) })
+}
+
+/// Which kinds of line ends a text has: CRLF, LF and CR. The page shows all of them the same.
+fn line_ends(text: &str) -> [bool; 3] {
+    let pairs = text.matches("\r\n").count();
+    [pairs > 0, text.matches('\n').count() > pairs, text.matches('\r').count() > pairs]
 }
 
 /// As `git diff` shows it.
@@ -186,8 +218,8 @@ fn submodule(commit: &str) -> String {
     format!("Subproject commit {commit}")
 }
 
-fn text(path: &str, bytes: Vec<u8>) -> Result<String, Failure> {
-    let refuse = |status, what: &str| Failure::new(status, format!("{path} is {what}."));
+fn text(path: &Path, bytes: Vec<u8>) -> Result<String, Failure> {
+    let refuse = |status, what: &str| Failure::new(status, format!("{} is {what}.", shown(path)));
     if bytes.len() as u64 > MAX_BYTES {
         return Err(refuse(StatusCode::PAYLOAD_TOO_LARGE, "larger than 5 MB"));
     }
@@ -198,14 +230,13 @@ fn text(path: &str, bytes: Vec<u8>) -> Result<String, Failure> {
 }
 
 /// The file as git sees it: of a link the text is where it leads, and a folder is a repository of its own.
-async fn on_disk(project: &Arc<Project>, path: &str) -> Result<String, Failure> {
-    let parts = Path::new(path);
-    let (Some(folder), Some(name)) = (parts.parent().and_then(Path::to_str), parts.file_name()) else {
-        return Err(failure(format!("{path} is no file.")));
+async fn on_disk(project: &Arc<Project>, path: &Path) -> Result<String, Failure> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(failure(format!("{} is no file.", shown(path))));
     };
     let place = project.resolve(folder)?.join(name);
     if place.symlink_metadata().is_ok_and(|metadata| metadata.is_dir()) {
-        return read(&place, &["rev-parse", "HEAD"]).await.map(|commit| submodule(&commit));
+        return read(&place, ["rev-parse", "HEAD"]).await.map(|commit| submodule(&commit));
     }
 
     let look = move || -> io::Result<Vec<u8>> {
@@ -221,7 +252,7 @@ async fn on_disk(project: &Arc<Project>, path: &str) -> Result<String, Failure> 
     match tokio::task::spawn_blocking(look).await.expect("a panic ends sai") {
         Ok(bytes) => text(path, bytes),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
-        Err(error) => Err(failure(format!("Cannot read {path}: {error}"))),
+        Err(error) => Err(failure(format!("Cannot read {}: {error}", shown(path)))),
     }
 }
 
@@ -229,75 +260,129 @@ async fn on_disk(project: &Arc<Project>, path: &str) -> Result<String, Failure> 
 async fn chosen(project: &Project, Paths { paths }: Paths, staged: bool) -> Result<Vec<ChangedFile>, Failure> {
     let paths: HashSet<String> = paths.into_iter().collect();
     let files = project.repository.state(project.folder()).await?.files;
-    Ok(files.into_iter().filter(|file| file.letter(staged).is_some() && paths.contains(&file.path)).collect())
+    Ok(files.into_iter().filter(|file| file.letter(staged).is_some() && paths.contains(&file.name())).collect())
 }
 
-/// Runs a git that changes these files. A renamed one has two paths.
-async fn change(project: &Project, args: &[&str], files: &[ChangedFile], staged: bool) -> Result<(), Failure> {
-    if files.is_empty() {
+/// Runs a git that changes these paths.
+async fn change<'a>(project: &Project, args: &[&str], paths: impl IntoIterator<Item = &'a Path>) -> Result<(), Failure> {
+    let paths: Vec<&[u8]> = paths.into_iter().map(|path| path.as_os_str().as_bytes()).collect();
+    if paths.is_empty() {
         return Ok(());
     }
-    let paths: Vec<&str> = files.iter().flat_map(|file| [Some(&*file.path), file.old_path(staged)]).flatten().collect();
-    project.repository.change(project.folder(), &[&[LITERAL], args, &PATHS].concat(), &paths.join("\0")).await
+    project.repository.change(project.folder(), [&[LITERAL], args, &PATHS].concat(), paths.join(&0)).await
 }
 
 pub async fn stage(project: Arc<Project>, paths: Paths) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
     let files = chosen(&project, paths, false).await?;
-    change(&project, &["add", "--all"], &files, false).await
+    change(&project, &["add", "--all"], files.iter().flat_map(|file| file.paths(false))).await?;
+    match files.iter().find(|file| file.changed == Some('M') && file.is_submodule && !file.has_new_commit) {
+        Some(file) => Err(failure(format!("{} is a repository of its own, so its changes have to be committed there.", file.name()))),
+        None => Ok(()),
+    }
 }
 
 /// `git restore --staged` does the same, but not before the first commit.
 pub async fn unstage(project: Arc<Project>, paths: Paths) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
     let files = chosen(&project, paths, true).await?;
-    change(&project, &["reset", "--quiet"], &files, true).await
+    change(&project, &["reset", "--quiet"], files.iter().flat_map(|file| file.paths(true))).await
 }
 
+/// Goes on without the files that cannot be discarded, and names one of them at the end.
 pub async fn discard(project: Arc<Project>, paths: Paths) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    let files = chosen(&project, paths, false).await?;
-    let (untracked, tracked): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| file.changed == Some('U'));
-    change(&project, &["restore"], &tracked, false).await?;
+    let (mut new, mut back, mut problem) = (Vec::new(), Vec::new(), None);
+    for file in chosen(&project, paths, false).await? {
+        match file.changed {
+            Some('!') => problem = Some(format!("{} has a conflict, so there is no single version to go back to.", file.name())),
+            _ if file.is_submodule => problem = Some(format!("{} is a repository of its own, so git does not change it.", file.name())),
+            // After `git add --intent-to-add`, git knows only the name, and restoring would empty the file.
+            Some('A' | 'R' | 'C' | 'U') => {
+                back.extend(file.paths(false).skip(1).map(Path::to_path_buf));
+                new.push(file);
+            }
+            _ => back.push(file.path),
+        }
+    }
 
-    let paths: Vec<&str> = untracked.iter().map(|file| &*file.path).collect();
-    for paths in paths.chunks(MAX_CLEAN) {
-        project.repository.change(project.folder(), &[&[LITERAL, "clean", "--force", "--quiet", "--"], paths].concat(), "").await?;
+    let known = new.iter().filter(|file| file.changed != Some('U'));
+    change(&project, &["reset", "--quiet"], known.map(|file| &*file.path)).await?;
+    for files in new.chunks(MAX_CLEAN) {
+        let args = [LITERAL, "clean", "--force", "--quiet", "--"].map(OsStr::new);
+        let args = args.into_iter().chain(files.iter().map(|file| file.path.as_os_str()));
+        project.repository.change(project.folder(), args, "").await?;
     }
-    match paths.iter().find(|path| project.folder().join(path).is_dir()) {
-        Some(path) => Err(failure(format!("{path} is a repository of its own, so git does not delete it."))),
-        None => Ok(()),
+
+    let folder = project.folder().to_path_buf();
+    let look = move || {
+        let kept = new.iter().find(|file| folder.join(&file.path).is_dir());
+        let kept = kept.map(|file| format!("{} is a repository of its own, so git does not delete it.", file.name()));
+        let (taken, back): (Vec<_>, Vec<_>) = back.into_iter().partition(|path| is_taken(&folder, path));
+        let taken = taken.first().map(|path| format!("Something else is at the place of {} now, and git would delete it.", shown(path)));
+        (back, kept.or(taken))
+    };
+    let (back, other_problem) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
+    change(&project, &["restore"], back.iter().map(PathBuf::as_path)).await?;
+    problem.or(other_problem).map_or(Ok(()), |problem| Err(failure(problem)))
+}
+
+/// Whether git would have to delete something else to bring this file back: files in a folder with its name, or a file in place of its folder.
+fn is_taken(project: &Path, path: &Path) -> bool {
+    fn has_files(folder: &Path) -> bool {
+        // What cannot be read counts as a file.
+        let is_folder = |entry: &fs::DirEntry| entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let has_file = |entry: io::Result<fs::DirEntry>| entry.map_or(true, |entry| !is_folder(&entry) || has_files(&entry.path()));
+        fs::read_dir(folder).map_or(true, |mut entries| entries.any(has_file))
     }
+    let kind = |path: &Path| project.join(path).symlink_metadata().ok().map(|metadata| metadata.file_type());
+    let mut folders = path.ancestors().skip(1);
+    let place = project.join(path);
+    folders.any(|folder| kind(folder).is_some_and(|kind| !kind.is_dir()))
+        || (kind(path).is_some_and(|kind| kind.is_dir()) && has_files(&place))
 }
 
 pub async fn commit(project: Arc<Project>, Message { message }: Message) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    project.repository.change(project.folder(), &["commit", "--quiet", "--file=-"], &message).await
+    project.repository.change(project.folder(), ["commit", "--quiet", "--file=-"], &message).await
 }
 
 /// Removes the latest commit and keeps its changes staged.
 pub async fn undo(project: Arc<Project>, Latest { id }: Latest) -> Result<Undone, Failure> {
     let _index = project.repository.index.lock().await;
     let (folder, repository) = (project.folder(), &project.repository);
-    if read(folder, &["rev-parse", "HEAD"]).await?.trim_end() != id {
-        return Err(Failure::new(StatusCode::CONFLICT, "There is a newer commit."));
+    let newer = async || read(folder, ["rev-parse", "HEAD"]).await.map(|latest| latest.trim_end() != id);
+    let refuse = |reason: &str| Failure::new(StatusCode::CONFLICT, reason);
+    if newer().await? {
+        return Err(refuse("There is a newer commit."));
+    }
+    if read(folder, ["rev-parse", "--verify", "MERGE_HEAD"]).await.is_ok() {
+        return Err(refuse("A merge is not finished yet."));
     }
 
-    let commit = read(folder, &["cat-file", "commit", "HEAD"]).await?;
+    // A shallow clone has no more than its latest commits, but each one names those before it.
+    let commit = read(folder, ["cat-file", "commit", &id]).await?;
     let (header, message) = commit.split_once("\n\n").unwrap_or((&commit, ""));
-    // Only the commit itself says for certain that it is the first one, because a shallow clone has no more than its latest ones.
-    if header.lines().any(|line| line.starts_with("parent ")) {
-        repository.change(folder, &["reset", "--quiet", "--soft", "HEAD~1"], "").await?;
-    } else {
-        let branch = read(folder, &["symbolic-ref", "HEAD"]).await?;
-        repository.change(folder, &["update-ref", "-d", branch.trim_end()], "").await?;
+    let parents: Vec<&str> = header.lines().filter_map(|line| line.strip_prefix("parent ")).collect();
+    // git compares the ID at the moment of the change. `git reset` would remove a commit that sai has made since then.
+    let undone = match parents[..] {
+        [] => {
+            let branch = read(folder, ["symbolic-ref", "HEAD"]).await?;
+            repository.change(folder, ["update-ref", "-d", branch.trim_end(), &id], "").await
+        }
+        [parent] => repository.change(folder, ["update-ref", "-m", "reset: moving to HEAD~1", "HEAD", parent, &id], "").await,
+        // Its commit would come back with one parent, and the other branch would no longer count as merged.
+        _ => return Err(refuse("The latest commit is a merge.")),
+    };
+    match undone {
+        Err(_) if newer().await? => Err(refuse("There is a newer commit.")),
+        undone => undone.map(|()| Undone { message: message.trim_end().into() }),
     }
-    Ok(Undone { message: message.trim_end().into() })
 }
 
 /// The first push of a branch sets its upstream.
 pub async fn push(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
-    project.repository.change(project.folder(), &["-c", "push.autoSetupRemote=true", "push"], "").await
+    project.repository.change(project.folder(), ["-c", "push.autoSetupRemote=true", "push"], "").await
 }
 
 #[cfg(test)]
@@ -415,6 +500,9 @@ mod tests {
         }
     }
 
+    /// Long enough for git to see where it was copied or moved to.
+    const LONG: &str = "a long text\nthat stays\nas it is\n";
+
     fn sides(before: &str, after: &str) -> (String, String) {
         (before.into(), after.into())
     }
@@ -497,6 +585,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_source_of_a_copy_keeps_its_changes() {
+        let trial = Trial::new("work");
+        trial.git(&["config", "diff.renames", "copies"]);
+        trial.write("a", LONG);
+        trial.commit_all("Start");
+        trial.write("b", LONG);
+        trial.write("a", format!("{LONG}staged\n"));
+        trial.git(&["add", "--all"]);
+        trial.write("a", format!("{LONG}later\n"));
+        assert_eq!(trial.shown().await, "M a, C b < a | M a");
+        assert_eq!(trial.sides("b", true).await, sides(LONG, LONG));
+        trial.unstage(&["b"]).await;
+        assert!(trial.git(&["show", ":a"]).ends_with("staged"));
+
+        trial.unstage(&["a"]).await;
+        trial.git(&["add", "--intent-to-add", "b"]);
+        assert_eq!(trial.shown().await, " | M a, C b < a");
+        trial.stage(&["b"]).await;
+        assert_eq!(trial.shown().await, "A b | M a");
+        trial.unstage(&["b"]).await;
+        trial.git(&["add", "--intent-to-add", "b"]);
+        trial.discard(&["b"]).await.unwrap();
+        assert_eq!(trial.shown().await, " | M a");
+        assert!(fs::read_to_string(trial.project.folder().join("a")).unwrap().ends_with("later\n"));
+    }
+
+    #[tokio::test]
+    async fn discard_takes_back_an_intent_to_add() {
+        let trial = Trial::new("work");
+        trial.write("a", LONG);
+        trial.commit_all("Start");
+        trial.write("new", "text\n");
+        fs::rename(trial.project.folder().join("a"), trial.project.folder().join("moved")).unwrap();
+        trial.git(&["add", "--intent-to-add", "new", "moved"]);
+        assert_eq!(trial.shown().await, " | R moved < a, A new");
+        trial.discard(&["new"]).await.unwrap();
+        assert_eq!(trial.shown().await, " | R moved < a");
+        trial.discard(&["moved"]).await.unwrap();
+        assert_eq!(trial.shown().await, " | ");
+        assert_eq!(fs::read_to_string(trial.project.folder().join("a")).unwrap(), LONG);
+    }
+
+    #[tokio::test]
+    async fn discard_deletes_nothing_that_has_taken_the_place_of_a_file() {
+        let trial = Trial::new("work");
+        trial.write(".gitignore", "*.log\n");
+        ["x", "y/a", "z", "kept"].iter().for_each(|path| trial.write(path, "old\n"));
+        trial.commit_all("Start");
+        let place = |path: &str| trial.project.folder().join(path);
+        ["x", "z"].iter().for_each(|path| fs::remove_file(place(path)).unwrap());
+        fs::remove_dir_all(place("y")).unwrap();
+        trial.write("x/ignored.log", "mine\n");
+        trial.write("y", "mine\n");
+        trial.write("z/deep/new", "mine\n");
+        trial.write("kept", "new\n");
+
+        let taken = |path: &str| format!("Something else is at the place of {path} now, and git would delete it.");
+        assert_eq!(trial.discard(&["x"]).await.unwrap_err(), taken("x"));
+        assert_eq!(trial.discard(&["y/a"]).await.unwrap_err(), taken("y/a"));
+        assert_eq!(trial.discard(&["z"]).await.unwrap_err(), taken("z"));
+        assert!(place("x/ignored.log").exists() && place("y").is_file() && place("z/deep/new").exists());
+
+        // What was chosen too is no obstacle, and the files without a problem go back.
+        assert_eq!(trial.discard(&["x", "y", "y/a", "z", "z/deep/new", "kept"]).await.unwrap_err(), taken("x"));
+        assert_eq!(trial.shown().await, " | D x");
+        assert!(place("x/ignored.log").exists());
+    }
+
+    #[tokio::test]
+    async fn a_name_that_is_not_utf_8_is_a_name_like_any_other() {
+        use std::os::unix::ffi::OsStrExt;
+        let trial = Trial::new("work");
+        let names: [&[u8]; 2] = [b"caf\xe9", b"caf\xe8"];
+        let place = |name: &[u8]| trial.project.folder().join(OsStr::from_bytes(name));
+        // Some file systems refuse such a name.
+        if fs::write(place(names[0]), "one\n").is_err() {
+            return;
+        }
+        fs::write(place(names[1]), "two\n").unwrap();
+        assert_eq!(trial.shown().await, r" | U caf\xe8, U caf\xe9");
+        assert_eq!(trial.sides(r"caf\xe9", false).await, sides("", "one\n"));
+        trial.stage(&[r"caf\xe9"]).await;
+        assert_eq!(trial.shown().await, r"A caf\xe9 | U caf\xe8");
+        assert_eq!(trial.sides(r"caf\xe9", true).await, sides("", "one\n"));
+        trial.discard(&[r"caf\xe8"]).await.unwrap();
+        assert!(!place(names[1]).exists() && place(names[0]).exists());
+    }
+
+    #[tokio::test]
     async fn a_project_can_be_a_part_of_a_repository() {
         let trial = Trial::new("work/a b/part");
         trial.write("in/old", "a long text that stays as it is\n");
@@ -512,6 +689,7 @@ mod tests {
         assert_eq!(trial.shown().await, " | U in/new, D in/old, U more");
         trial.stage(&["in/new", "in/old"]).await;
         trial.discard(&["more", "../out"]).await.unwrap();
+        assert!(trial.sides("../out", true).await.1.contains("outside of this project"));
         assert_eq!(trial.shown().await, "R in/new < in/old | ");
         assert!(trial.git(&["status", "--porcelain", "../out"]).contains("M "));
         assert!(trial.sides("../out", false).await.1.contains("outside of this project"));
@@ -545,8 +723,12 @@ mod tests {
         assert_eq!((trial.shown().await.as_str(), trial.list().await.is_merging), (" | ", true));
         trial.commit("Merge").await.unwrap();
         assert!(!trial.list().await.is_merging);
-        assert_eq!(trial.undo().await.unwrap(), "Merge");
-        assert_eq!(trial.list().await.commits[0].subject, "Ours");
+        // Committed again, it would have one parent, and the other branch would not count as merged.
+        assert_eq!(trial.undo().await.unwrap_err(), "The latest commit is a merge.");
+
+        trial.git(&["switch", "-qc", "third", "HEAD~1"]);
+        trial.git(&["merge", "-q", "--no-commit", "-s", "ours", "other"]);
+        assert_eq!(trial.undo().await.unwrap_err(), "A merge is not finished yet.");
     }
 
     #[tokio::test]
@@ -567,23 +749,39 @@ mod tests {
         let second = git_in(&module, &["rev-parse", "HEAD"]);
         trial.write("binary", b"a\0c");
         trial.write("latin", "café\n");
-        trial.write("large", "a".repeat(MAX_BYTES as usize + 1));
+        let large = "a".repeat(MAX_BYTES as usize + 1);
+        trial.write("large", &large);
         trial.write("windows", "one\n");
         assert_eq!(trial.shown().await, " | M binary, M large, M latin, M module, M windows");
         for (path, reason) in [("binary", "a binary file"), ("large", "larger than 5 MB"), ("latin", "not UTF-8")] {
             assert_eq!(trial.sides(path, false).await, sides("error", &format!("{path} is {reason}.")));
         }
+        // The version in git can be large too, also when the one on disk is small.
+        trial.stage(&["large"]).await;
+        trial.write("large", "small\n");
+        let started = std::time::Instant::now();
+        assert_eq!(trial.sides("large", false).await, sides("error", "large is larger than 5 MB."));
+        assert!(started.elapsed().as_secs() < 5);
         assert_eq!(trial.sides("windows", false).await, sides("one\r\n", "one\n"));
         let commit = |id: &str| format!("Subproject commit {id}\n");
         assert_eq!(trial.sides("module", false).await, (commit(&first), commit(&second)));
         trial.stage(&["module"]).await;
         assert_eq!(trial.sides("module", true).await, (commit(&first), commit(&second)));
+        fs::write(module.join("new"), "").unwrap();
+        assert!(trial.discard(&["module"]).await.unwrap_err().contains("repository of its own"));
+        let (project, paths) = trial.paths(&["module"]);
+        assert!(stage(project, paths).await.unwrap_err().error.contains("committed there"));
+        fs::set_permissions(trial.project.folder().join("windows"), fs::Permissions::from_mode(0o755)).unwrap();
+        let note = async || file(trial.project.clone(), Side { path: "windows".into(), staged: false }).await.unwrap().note;
+        assert_eq!(note().await.unwrap(), "The mode has changed from 100644 to 100755. The line ends have changed.");
 
         // The filters of git give the text as it is on disk.
         trial.write(".gitattributes", "windows text eol=crlf\n");
         trial.git(&["add", "windows"]);
         trial.write("windows", "two\r\n");
         assert_eq!(trial.sides("windows", false).await, sides("one\r\n", "two\r\n"));
+        trial.write("windows", "two\n");
+        assert_eq!(note().await, None);
     }
 
     #[tokio::test]
@@ -611,7 +809,7 @@ mod tests {
 
         fs::remove_dir_all(trial.project.folder().join(".git")).unwrap();
         let failure = list(trial.project.clone(), Nothing {}).await.err().unwrap();
-        assert!(failure.error.contains("not a git repository"), "{failure:?}");
+        assert_eq!(failure.error, "This folder has no git repository.");
     }
 
     #[tokio::test]
@@ -672,11 +870,18 @@ mod tests {
         git_in(trial.root.path(), &["clone", "-q", "--depth", "1", &format!("file://{}/work", trial.root.path().display()), "shallow"]);
         let project = Arc::new(Project::new(shallow.clone()).unwrap());
         let latest = Latest { id: git_in(&shallow, &["rev-parse", "HEAD"]) };
-        assert!(undo(project, latest).await.err().unwrap().error.contains("HEAD~1"));
+        assert!(undo(project, latest).await.err().unwrap().error.contains("nonexistent object"));
         assert_eq!(git_in(&shallow, &["log", "--format=%s"]), "two");
 
+        // A commit can come between the look at the latest one and its undo, so git has to compare it itself.
+        let (seen, before) = (trial.git(&["rev-parse", "HEAD"]), trial.git(&["rev-parse", "HEAD~1"]));
+        trial.git(&["commit", "-qm", "Of sai"]);
+        let args = ["update-ref", "HEAD", &before, &seen];
+        assert!(trial.project.repository.change(trial.project.folder(), args, "").await.unwrap_err().error.contains("but expected"));
+        assert_eq!(trial.git(&["log", "-1", "--format=%s"]), "Of sai");
+
         // Without a branch, the first commit has no other place to go back to.
-        trial.git(&["checkout", "-q", "--force", "--detach", "HEAD~1"]);
+        trial.git(&["checkout", "-q", "--force", "--detach", "HEAD~2"]);
         assert!(trial.undo().await.unwrap_err().contains("HEAD"));
         assert_eq!(trial.git(&["log", "--format=%s"]), "one");
     }

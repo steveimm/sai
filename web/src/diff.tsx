@@ -141,7 +141,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         const { path, staged } = props.tab
         try {
             const [sides, language] = await Promise.all([request<Sides>("GET", "/api/changes/file", { path, staged }), languageOf(path)])
-            const isSame = value?.sides?.before === sides.before && value.sides.after === sides.after
+            const isSame = value?.sides?.before === sides.before && value.sides.after === sides.after && value.sides.note === sides.note
             return isSame ? value : { sides, language }
         } catch (error) {
             // Without a connection, the last text stays.
@@ -203,11 +203,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         ),
     )
 
-    const note = () => {
-        const { sides, problem } = loaded.latest ?? {}
-        const hasOtherEnds = sides && sides.before !== sides.after && linesOf(sides.before).eq(linesOf(sides.after))
-        return hasOtherEnds ? "Only the line ends have changed." : problem
-    }
+    const note = () => loaded.latest?.problem ?? loaded.latest?.sides?.note
     return (
         <div class="diff">
             <Show when={note()}>

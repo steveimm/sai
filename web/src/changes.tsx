@@ -2,7 +2,7 @@ import Minus from "lucide-solid/icons/minus"
 import Plus from "lucide-solid/icons/plus"
 import Undo2 from "lucide-solid/icons/undo-2"
 import X from "lucide-solid/icons/x"
-import { type Component, createEffect, createMemo, createResource, createSignal, For, Show } from "solid-js"
+import { type Component, createEffect, createMemo, createResource, createSignal, Index, Show, untrack } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { nameOf } from "./keys.ts"
 import { setWanted, showsView, wanted } from "./panes.ts"
@@ -29,12 +29,14 @@ const LETTERS: Record<string, { name: string; color?: string }> = {
 
 interface Loaded {
     changes?: Changes
+    /** When the changes have arrived. */
+    since?: number
     problem?: string
 }
 
 async function load(_: unknown, { value }: { value: Loaded | undefined }): Promise<Loaded> {
     try {
-        return { changes: await request<Changes>("GET", "/api/changes") }
+        return { changes: await request<Changes>("GET", "/api/changes"), since: performance.now() }
     } catch (error) {
         // Without a connection, the last state stays.
         return error instanceof RequestError && error.status === 0 && value ? value : { problem: (error as Error).message }
@@ -48,18 +50,61 @@ function rowsOf(staged: boolean, files: Change[] = []): Row[] {
     return files.length > 0 ? [{ staged, files }, ...files.map((file) => ({ staged, file }))] : []
 }
 
-function Small(props: { name: string; icon: Component<{ size: number }>; press: () => void }) {
+/** How long a button waits after it got other files, in milliseconds. A press before that was meant for those that were there. */
+const NEW_FILES = 500
+
+const isSameList = (one: string[], other: string[]) => one.length === other.length && one.every((item, index) => item === other[index])
+
+interface SmallProps {
+    name: string
+    icon: Component<{ size: number }>
+    /** What it acts on: the paths of files, or the ID of a commit. */
+    on: string[]
+    /** When the list has arrived that is on screen. */
+    since?: number
+    isOff: boolean
+    press: (on: string[]) => void
+}
+
+/** Acts on what it stood for when it was pressed. The list can move until it is released. */
+function Small(props: SmallProps) {
+    const on = createMemo(() => props.on, undefined, { equals: isSameList })
+    let since = 0
+    createEffect(() => {
+        on()
+        since = untrack(() => props.since) ?? 0
+    })
+    const take = () => ({ on: performance.now() - since < NEW_FILES ? undefined : on() })
+    let pressed: ReturnType<typeof take> | undefined
+    const click = (event: MouseEvent) => {
+        // A click without a press comes from a tool, such as a screen reader.
+        const { on } = pressed ?? take()
+        pressed = undefined
+        // The second click of a double click is no action of its own.
+        if (on && event.detail < 2) props.press(on)
+    }
     return (
         <button
             type="button"
             aria-label={props.name}
             title={props.name}
-            // The second click of a double click can hit what has moved to this place.
-            onClick={(event) => event.detail < 2 && props.press()}
+            disabled={props.isOff}
+            onPointerDown={() => {
+                pressed = take()
+            }}
+            onKeyDown={() => {
+                pressed = take()
+            }}
+            onClick={click}
         >
             <Dynamic component={props.icon} size={14} />
         </button>
     )
+}
+
+/** One press of a key is one action, also when it is held. */
+function ignoreRepeated(event: KeyboardEvent) {
+    if (event.repeat && event.key === "Enter" && event.target instanceof HTMLButtonElement) event.preventDefault()
 }
 
 export default function ChangesView() {
@@ -105,24 +150,34 @@ export default function ChangesView() {
     }
     const undo = async (id: string) => {
         const undone = await act<Undone>("undo", { id })
-        if (undone && message().trim() === "") setMessage(undone.message)
+        if (!undone) return
+        setMessage([message(), undone.message].filter((text) => text.trim() !== "").join("\n\n"))
+        field.focus()
     }
 
     const Actions = (own: { staged: boolean; files: Change[]; all?: string }) => {
-        const change = (name: string) => act(name, { paths: own.files.map((file) => file.path) })
-        const named = (name: string) => name + (own.all ?? "")
+        const button = (name: string, icon: Component<{ size: number }>) => (
+            <Small
+                name={name + (own.all ?? "")}
+                icon={icon}
+                on={own.files.map((file) => file.path)}
+                since={loaded.latest?.since}
+                isOff={running() === "commit"}
+                press={(paths) => act(name.toLowerCase(), { paths })}
+            />
+        )
         return (
             <span class="actions">
                 <Show
                     when={own.staged}
                     fallback={
                         <>
-                            <Small name={named("Discard")} icon={Undo2} press={() => change("discard")} />
-                            <Small name={named("Stage")} icon={Plus} press={() => change("stage")} />
+                            {button("Discard", Undo2)}
+                            {button("Stage", Plus)}
                         </>
                     }
                 >
-                    <Small name={named("Unstage")} icon={Minus} press={() => change("unstage")} />
+                    {button("Unstage", Minus)}
                 </Show>
             </span>
         )
@@ -161,7 +216,14 @@ export default function ChangesView() {
             <span class="name">{own.commit.subject}</span>
             <Show when={own.canUndo}>
                 <span class="actions">
-                    <Small name="Undo" icon={Undo2} press={() => undo(own.commit.id)} />
+                    <Small
+                        name="Undo"
+                        icon={Undo2}
+                        on={[own.commit.id]}
+                        since={loaded.latest?.since}
+                        isOff={running() === "commit"}
+                        press={([id]) => undo(id)}
+                    />
                 </span>
             </Show>
             <span class="letter" title={own.commit.isPushed ? undefined : "Not pushed"}>
@@ -171,7 +233,8 @@ export default function ChangesView() {
     )
 
     return (
-        <div class="changes">
+        // biome-ignore lint/a11y/noStaticElementInteractions: it only looks at the keys of its buttons
+        <div class="changes" onKeyDown={ignoreRepeated}>
             <Show when={loaded.latest?.problem}>{(problem) => <p class="note">{problem()}</p>}</Show>
             <Show when={changes()}>
                 {(changes) => (
@@ -183,7 +246,7 @@ export default function ChangesView() {
                                 placeholder="Message"
                                 value={message()}
                                 onInput={(event) => setMessage(event.currentTarget.value)}
-                                onKeyDown={(event) => nameOf(event) === "ctrl+enter" && commit()}
+                                onKeyDown={(event) => nameOf(event) === "ctrl+enter" && !event.repeat && commit()}
                             />
                             <button type="button" class="action" disabled={!canCommit()} title="ctrl+enter" onClick={commit}>
                                 {running() === "commit" ? "● " : ""}Commit
@@ -200,7 +263,9 @@ export default function ChangesView() {
                                     ✗ {problem()}
                                 </span>
                                 <div>
-                                    <Small name="Close" icon={X} press={() => setProblem(undefined)} />
+                                    <button type="button" aria-label="Close" title="Close" onClick={() => setProblem(undefined)}>
+                                        <X size={14} />
+                                    </button>
                                 </div>
                             </div>
                         </Show>
@@ -223,7 +288,7 @@ export default function ChangesView() {
                                     </span>
                                 </Show>
                             </div>
-                            <For each={changes().commits}>{(commit, index) => <Latest commit={commit} canUndo={index() === 0} />}</For>
+                            <Index each={changes().commits}>{(commit, index) => <Latest commit={commit()} canUndo={index === 0} />}</Index>
                         </div>
                     </>
                 )}

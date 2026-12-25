@@ -451,17 +451,26 @@ web/src/compare.ts     finds what differs between two texts
   sai would take them for those of the shell, and a change in the config would have no effect.
 - Each tab looks at its own paths, and one loop looks at git for all of them, so a slow git holds up no file.
   Nothing runs while no page is visible.
+  A slow look is followed by a pause of 20 times its duration, but of at most 30 seconds, or the page would be out of date for minutes.
   A path that is new is reported once, because it can have changed since the page has read it.
   After an action of git, `Repository::change` calls `look`.
-- The list of changes and both sides of a diff come from the last `git status`, so they fit together.
-  An action only takes the files of a request that are still in the list, so a path of the page never reaches git as it is.
+- The list of changes and both sides of a diff come from the last `Look`, so they fit together.
+  It has more than `git status`, because a push without an upstream or a new remote repository does not change that.
+  What else `changes::list` shows has to be in it too, or the page does not hear of its change.
+- An action only takes the files of a request that are still in the list, so a path of the page never reaches git as it is.
+  Paths are bytes for git, and `ChangedFile::name` is only for the page.
+- An action must not lose what the user has not chosen, and git does not protect that when it gets a path.
+  So the source of a copy is no path of the copy, see `ChangedFile::paths`.
+  `changes::discard` restores no file whose place something else has taken, and `git update-ref` checks the commit of an undo itself.
 - An action of git has no terminal, so it fails when it needs a password.
   It runs until its end when the tab is closed, and ends with the server.
 - `--literal-pathspecs` is only for actions with paths, because hooks get it too and could not use patterns.
-- `git update-ref -d` undoes the first commit, and would lose all others in a shallow clone.
-  So `changes::undo` reads the commit itself, which names its parents in any case.
+- A shallow clone hides the parents of its last commit, and taking it for the first one would delete the branch.
+  So `changes::undo` reads the commit itself, which names them in any case.
 - The files on disk are compared with what git would write there, so `cat-file` runs the filters of the user, such as for line ends.
-- A second click of a double click does nothing in the lists of changes, because another file can be at this place by then.
+- The list of changes moves while the agent works.
+  So a button acts on the files that it had when it was pressed, and does nothing right after it got others, see `Small`.
+  After an action, the focus goes to the name of a file, because the button belongs to another one by then.
 - `@codemirror/merge` compares only characters and gives up early, which makes one change of everything.
   So `compare` compares the lines first.
 - Two columns do not wrap their lines.

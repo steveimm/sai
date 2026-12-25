@@ -26,8 +26,7 @@ export function restoreTabs(folder: string) {
 export const tabs = () => open().tabs
 export const selectedTab = (): Tab | undefined => tabs()[open().selected]
 
-/** The line that was asked for last. It is new each time, also when the line is the same. */
-/** The selected diff goes to its next change, or to the one before. It is new each time too. */
+/** The line that was asked for last, and how the selected diff has to move between its changes. Both are new each time. */
 export { step, target }
 
 export const goToChange = (by: 1 | -1) => setStep({ by })

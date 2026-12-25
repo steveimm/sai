@@ -38,6 +38,9 @@ pub enum Outcome {
 const NO_TERMINAL: [(&str, &str); 5] =
     [("PAGER", "cat"), ("GIT_PAGER", "cat"), ("TERM", "dumb"), ("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true")];
 
+/// Lets git and ssh fail when they need a password. Without a terminal, they would open a window on the screen of this computer.
+pub const NO_QUESTIONS: [(&str, &str); 3] = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""), ("SSH_ASKPASS_REQUIRE", "never")];
+
 /// How a command ended.
 pub struct End {
     pub outcome: Outcome,

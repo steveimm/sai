@@ -59,7 +59,11 @@ The changes show what git says about this folder.
   When a staged file changes again, it is in both lists, and "Changes" has only what is new.
 - **Discard** brings a file back to its staged version, or to that of the last commit, and deletes an untracked one.
   There is no question before and no way back.
-- **Undo** at the latest commit removes the commit and keeps its changes staged.
+  A conflict, a submodule and another repository stay as they are,
+  and so does a deleted file when something else is at its place now.
+- After the list has moved, its buttons do nothing for half a second.
+- **Undo** at the latest commit removes the commit, keeps its changes staged, and puts its message below your draft.
+  A merge cannot be undone here.
 - `○` marks a commit that is not pushed.
   **Push** shows how many there are, and creates the branch in the remote repository when it is not there yet.
 - A conflict has a `!`.

@@ -33,15 +33,23 @@ export function Rows<Row>(props: { rows: Row[]; children: (row: Accessor<NonNull
     const leave = (event: FocusEvent) => {
         if ((event.target as Element).isConnected) focused = undefined
     }
-    // The button with the focus can be gone, such as after it has moved its file to another place. Then a file nearby gets it.
-    createEffect(() => {
+    /** The name of this row or the next one below it. */
+    const focusFrom = (from: number) => {
         const size = props.rows.length
-        if (focused === undefined || list.contains(document.activeElement)) return
-        for (let index = Math.min(focused, size - 1); index < size; index++) {
+        for (let index = Math.min(from, size - 1); index < size; index++) {
             const name = nameAt(index)
             if (name) return name.focus()
         }
+    }
+    // The button with the focus can be gone, such as after it has moved its file to another place.
+    createEffect(() => {
+        props.rows
+        if (focused !== undefined && !list.contains(document.activeElement)) focusFrom(focused)
     })
+    // After an action, its button belongs to another file, and the next press of a key must not hit that.
+    const leaveButton = (event: MouseEvent) => {
+        if (focused !== undefined && (event.target as Element).closest("button:not(.name)")) focusFrom(focused)
+    }
 
     const move = (event: KeyboardEvent) => {
         const step = { ArrowUp: -1, ArrowDown: 1 }[event.key]
@@ -52,7 +60,7 @@ export function Rows<Row>(props: { rows: Row[]; children: (row: Accessor<NonNull
     }
     return (
         // biome-ignore lint/a11y/noStaticElementInteractions: the buttons in the rows have the focus
-        <div class="rows" ref={list} onScroll={look} onFocusIn={enter} onFocusOut={leave} onKeyDown={move}>
+        <div class="rows" ref={list} onScroll={look} onFocusIn={enter} onFocusOut={leave} onKeyDown={move} onClick={leaveButton}>
             <div style={{ height: `${props.rows.length * height()}px` }}>
                 <For each={indexes()}>
                     {(index) => (

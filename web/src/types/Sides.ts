@@ -3,4 +3,8 @@
 /**
  * A file before and after its change.
  */
-export type Sides = { before: string, after: string, };
+export type Sides = { before: string, after: string, 
+/**
+ * What has changed besides the text.
+ */
+note: string | null, };
