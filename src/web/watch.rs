@@ -13,9 +13,11 @@ use crate::web::tab::ToPage;
 /// The time between two looks at the disk. A look that takes long is followed by a pause of this many times its duration.
 const PAUSE: Duration = Duration::from_secs(1);
 const PAUSE_FACTOR: u32 = 20;
+/// Without it, the page would show an old state for minutes after a look that hung.
+const MAX_PAUSE: Duration = Duration::from_secs(30);
 
 pub fn pause_after(duration: Duration) -> Duration {
-    PAUSE.max(duration * PAUSE_FACTOR)
+    (duration * PAUSE_FACTOR).clamp(PAUSE, MAX_PAUSE)
 }
 
 /// What a tab shows of the project.

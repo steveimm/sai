@@ -1,0 +1,72 @@
+import { Change, diff, presentableDiff } from "@codemirror/merge"
+
+/** For the lines of a text whose parts were moved around, in milliseconds. After this time, the result has less detail. */
+const TIMEOUT = 500
+/** The same for the characters of changed lines, where a time would give another result on each computer. */
+const SCAN_LIMIT = 500
+/** Two characters of UTF-16 are one, and the algorithm never cuts between them. So those that begin or end such a pair stand for no line. */
+const PAIRS = { from: 0xd800, count: 0x800 }
+const MAX_IDS = 0x10000 - PAIRS.count
+
+interface Lines {
+    /** With their line ends. */
+    texts: string[]
+    /** Where each one starts, and the end of the last one. */
+    starts: number[]
+}
+
+function read(text: string): Lines {
+    const texts = text.split(/(?<=\n)/)
+    const starts = [0]
+    for (const line of texts) starts.push(starts[starts.length - 1] + line.length)
+    return { texts, starts }
+}
+
+/** The numbers of the lines that are the same on both sides, in order. */
+function pairs(a: string[], b: string[]): [number, number][] {
+    // A line of only one side can have no partner. Without these, also a text that has changed everywhere takes no time.
+    const known = new Set(a)
+    const ids = new Map([...new Set(b)].filter((line) => known.has(line)).map((line, index) => [line, index % MAX_IDS]))
+    const indexes = [a, b].map((lines) => [...lines.keys()].filter((index) => ids.has(lines[index])))
+    const [idsA, idsB] = [a, b].map((lines, side) => {
+        const letter = (index: number) => {
+            const id = ids.get(lines[index]) ?? 0
+            return String.fromCharCode(id < PAIRS.from ? id : id + PAIRS.count)
+        }
+        return indexes[side].map(letter).join("")
+    })
+
+    const found: [number, number][] = []
+    let [nextA, nextB] = [0, 0]
+    const end = new Change(idsA.length, idsA.length, idsB.length, idsB.length)
+    for (const { fromA, toA, toB } of [...diff(idsA, idsB, { timeout: TIMEOUT }), end]) {
+        for (; nextA < fromA; nextA++, nextB++) {
+            const [lineA, lineB] = [indexes[0][nextA], indexes[1][nextB]]
+            // With very many lines, different ones have the same character.
+            if (a[lineA] === b[lineB]) found.push([lineA, lineB])
+        }
+        ;[nextA, nextB] = [toA, toB]
+    }
+    return found
+}
+
+/**
+ * Finds the changed lines, and in them the changed characters.
+ * The algorithm of CodeMirror compares only characters, so a few changes in a long text would be one that covers everything.
+ */
+export function compare(before: string, after: string): Change[] {
+    const [a, b] = [read(before), read(after)]
+    const changes: Change[] = []
+    let [nextA, nextB] = [0, 0]
+    for (const [lineA, lineB] of [...pairs(a.texts, b.texts), [a.texts.length, b.texts.length]]) {
+        if (lineA > nextA || lineB > nextB) {
+            const [startA, startB] = [a.starts[nextA], b.starts[nextB]]
+            const [textA, textB] = [before.slice(startA, a.starts[lineA]), after.slice(startB, b.starts[lineB])]
+            for (const { fromA, toA, fromB, toB } of presentableDiff(textA, textB, { scanLimit: SCAN_LIMIT })) {
+                changes.push(new Change(fromA + startA, toA + startA, fromB + startB, toB + startB))
+            }
+        }
+        ;[nextA, nextB] = [lineA + 1, lineB + 1]
+    }
+    return changes
+}
