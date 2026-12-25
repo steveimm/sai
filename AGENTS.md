@@ -526,6 +526,10 @@ Ask before you change one.
 - The skills that come with sai are in `~/.sai/skills` with those of the user, and not in a folder of their own.
   `state.json` has a hash of what sai wrote, so an update never overwrites what the user has changed.
 - Search uses the library crates of ripgrep, so there is no separate program to ship or to download.
+- A refused `web_search` is sent only twice more, see `Web::take_turns`.
+  Without a key, Exa takes about three searches per second from one address, which the gap between them keeps to.
+  It also refuses single ones when the key that all users without one share is busy, and only waiting helps against that.
+  Each of these tries counts for the limit of the day.
 - `/provider` only adds text to the end of `config.toml`, so the rest stays as the user wrote it, with its comments.
   It does not edit or remove models, and has no list of known services, because such a list goes out of date.
 - sai opens without a provider and names `/provider`.

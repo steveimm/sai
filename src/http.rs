@@ -127,6 +127,31 @@ pub fn describe_direct(error: &reqwest::Error) -> String {
     text
 }
 
+/// The server wants no more requests for this long, which is zero when it does not say.
+#[derive(Debug)]
+pub struct TooManyRequests(pub Duration);
+
+impl std::fmt::Display for TooManyRequests {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The server takes no more requests for now")
+    }
+}
+
+impl std::error::Error for TooManyRequests {}
+
+/// How long the server asks to wait before the next request.
+pub fn retry_after(response: &Response) -> Option<Duration> {
+    if let Some(millis) = header(response, "retry-after-ms").and_then(|value| value.trim().parse().ok()) {
+        return Some(Duration::from_millis(millis));
+    }
+    let value = header(response, "retry-after")?;
+    let seconds = match value.trim().parse::<f64>() {
+        Ok(seconds) => seconds,
+        Err(_) => (chrono::DateTime::parse_from_rfc2822(value).ok()?.timestamp() - chrono::Utc::now().timestamp()) as f64,
+    };
+    Duration::try_from_secs_f64(seconds.max(0.0)).ok()
+}
+
 /// What an error response says, with its status. Most servers put the message into a JSON body.
 pub fn error_text(status: Option<u16>, body: &str, limit: usize) -> String {
     let parsed: Value = serde_json::from_str(body).unwrap_or_default();

@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{State, sai_dir};
 use crate::files::create_private_dir;
-use crate::http::{EventLines, client, describe, error_text, event_bytes, has_scheme, header, moved};
+use crate::http::{EventLines, TooManyRequests, client, describe, error_text, event_bytes, has_scheme, header, moved, retry_after};
 use crate::llm::message::{MAX_IMAGE_BYTES, Part, ToolStatus, image_mime, text_of};
 use crate::mcp::files::{Definition, Settings};
 use crate::process::exec::Group;
@@ -872,8 +872,12 @@ impl Http {
         }
         if !response.status().is_success() {
             let status = response.status().as_u16();
+            let after = retry_after(&response).unwrap_or_default();
             let body = response.text().await.unwrap_or_default();
             let error = anyhow!(error_text(Some(status), &body, 300));
+            if status == 429 {
+                return Err(error.context(TooManyRequests(after)));
+            }
             // The specification asks for 404, but many servers answer with 400.
             let body = body.to_lowercase();
             let is_expired = status == 404 || status == 400 && ["session", "not initialized"].iter().any(|text| body.contains(text));
@@ -1042,6 +1046,16 @@ mod tests {
     fn response(status: u16, session: u32, body: &str) -> String {
         let length = body.len();
         format!("HTTP/1.1 {status} x\r\nmcp-session-id: {session}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}")
+    }
+
+    #[tokio::test]
+    async fn a_server_can_say_how_long_it_takes_no_more_requests() {
+        for (header, seconds) in [("retry-after: 90\r\n", 90), ("", 0)] {
+            let url = serve(move |_, _, _| format!("HTTP/1.1 429 x\r\n{header}content-length: 4\r\nconnection: close\r\n\r\nfull")).await;
+            let error = Connection::http(&url, &BTreeMap::new()).await.map(drop).unwrap_err();
+            assert_eq!(error.downcast_ref::<TooManyRequests>().unwrap().0, Duration::from_secs(seconds));
+            assert!(format!("{error:#}").ends_with("HTTP 429: full"), "{error:#}");
+        }
     }
 
     #[tokio::test]

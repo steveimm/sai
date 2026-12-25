@@ -84,7 +84,10 @@ Write to one or ask the main agent to resume it, and it goes on with all it know
 ## Web
 
 `web_search` uses the hosted MCP service of [Exa](https://exa.ai/docs), which works without a key up to its free limit.
-Set the environment variable `EXA_API_KEY` to use your account.
+Searches without a key start half a second apart.
+One that Exa refuses because of its limit goes behind the others and is sent up to two more times, after pauses of 2 and 5 seconds.
+When the limit of the day is used up, sai does not try again.
+Set the environment variable `EXA_API_KEY` to use your account, which has higher limits.
 Behind a proxy or over IPv6, Exa requires a key.
 `web_fetch` loads public pages of up to 5 MB, without a proxy, and turns them into Markdown.
 It does not run JavaScript.

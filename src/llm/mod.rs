@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{Compaction, Kind, Model, ModelConfig, Provider};
-use crate::http::{EventLines, client, describe, error_text, event_bytes, header, moved};
+use crate::http::{EventLines, client, describe, error_text, event_bytes, header, moved, retry_after};
 use crate::llm::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
 use crate::text::{clip, expand_env, format_interval, new_id};
 
@@ -619,18 +619,6 @@ fn open(provider: &Provider, method: Method, path: &str) -> Result<RequestBuilde
         builder = builder.header(name, value);
     }
     Ok(builder)
-}
-
-fn retry_after(response: &Response) -> Option<Duration> {
-    if let Some(millis) = header(response, "retry-after-ms").and_then(|value| value.trim().parse().ok()) {
-        return Some(Duration::from_millis(millis));
-    }
-    let value = header(response, "retry-after")?;
-    let seconds = match value.trim().parse::<f64>() {
-        Ok(seconds) => seconds,
-        Err(_) => (chrono::DateTime::parse_from_rfc2822(value).ok()?.timestamp() - chrono::Utc::now().timestamp()) as f64,
-    };
-    Duration::try_from_secs_f64(seconds.max(0.0)).ok()
 }
 
 static OVERFLOW: LazyLock<Regex> = LazyLock::new(|| {
