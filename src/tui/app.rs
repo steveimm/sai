@@ -51,6 +51,7 @@ const ANIMATION: Duration = Duration::from_millis(100);
 /// For how many steps of the animation the icon of what runs is shown, and then left out.
 const BLINK: usize = 5;
 const NOTICE: Duration = Duration::from_secs(4);
+pub const NO_PROVIDER: &str = "Add a provider first, with /provider.";
 /// With more time between two ticks of a run, sai was stopped or the computer has slept.
 const PAUSE: Duration = Duration::from_secs(2);
 /// The wait for the rest of a key. crossterm gives out nothing without a wait, not even what it has already read.
@@ -1125,12 +1126,12 @@ impl App {
             return false;
         }
         if self.agent.is_running() {
-            // It can promise a summary, which does not come any more. After the first press, it can say that one was cancelled.
+            // It can promise a compaction, which does not come any more. After the first press, it can say that one was cancelled.
             if !self.agent.is_stopping() {
                 self.notice = None;
             }
             if self.agent.interrupt() {
-                self.notify("The waiting summary was cancelled.");
+                self.notify("The waiting compaction was cancelled.");
             }
             // At once, because the user can send the next message before the run has ended.
             self.restore_queue();
@@ -1401,7 +1402,7 @@ impl App {
     fn send(&mut self, prompt: Prompt, delivery: Delivery) {
         if !self.has_provider() {
             self.composer.put_back();
-            return self.tell(Icon::Failed, "Add a provider first, with /provider.");
+            return self.tell(Icon::Failed, NO_PROVIDER);
         }
         if let Err(error) = check_images(&self.shown(), &prompt) {
             return self.give_back(&error);
@@ -1841,13 +1842,12 @@ impl App {
         frame.buffer_mut().set_line(input.x + room - row::line_width(&notice) as u16, y, &notice, room);
     }
 
-    /// The name of the session, the model and what it uses, and the folder.
-    /// The folder is cut at its start or left out when there is not enough room.
-    /// In a narrow window, the end of the line is cut too.
+    /// The name of the session, the model, the folder, and what the session uses.
+    /// Without enough room, the folder is cut at its start or left out, and then the end of the line is cut.
     fn footer_facts(&self, room: usize) -> Line<'static> {
         let agent = self.shown();
         let model = match agent.choice() {
-            Some(choice) => choice.label(),
+            Some(choice) => single_line(&choice.label()),
             None if self.is_listed => "no model".into(),
             None => "connecting".into(),
         };
@@ -1865,7 +1865,7 @@ impl App {
 
         let name = self.agent.session().name().map(|name| Line::styled(single_line(name), bold()));
         let name = name.map(|name| truncate(&name, MAX_NAME.min(room / 3)));
-        let taken: usize = parts.iter().map(|part| part.iter().map(Span::width).sum::<usize>() + 3).sum();
+        let taken: usize = parts.iter().map(|part| row::line_width(&Line::from(part.clone())) + 3).sum();
         let taken = taken + name.as_ref().map_or(0, |name| row::line_width(name) + 3);
         let path = display_path(&agent.cwd());
         let shorter = path.match_indices('/').map(|(start, _)| format!("…{}", &path[start..]));

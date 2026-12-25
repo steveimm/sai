@@ -324,7 +324,7 @@ impl Transcript {
             Message::Note { .. } | Message::Servers { .. } | Message::Skills { .. } => {
                 self.push(Cell::Note(message.untagged_text().unwrap_or_default()));
             }
-            // The line with the duration says it.
+            // The lines with the duration and of the compaction say it.
             Message::Interrupted | Message::Summary { .. } => {}
         }
     }

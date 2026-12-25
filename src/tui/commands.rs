@@ -14,7 +14,7 @@ use crate::agent::memory;
 use crate::agent::prompt::{self, SKILL_COMMAND};
 use crate::agent::subagent::{self, Subagent};
 use crate::agent::{Choice, Role};
-use crate::config::{Config, Mode, State};
+use crate::config::{Config, Mode, Model, State};
 use crate::files::read_text;
 use crate::llm::message::Message;
 use crate::mcp;
@@ -30,7 +30,7 @@ use crate::tui::draft::{Image, Prompt};
 use crate::tui::history;
 use crate::tui::panel::SPLIT_WIDTH;
 use crate::tui::provider::Setup;
-use crate::tui::theme::{ALT, ANSWER_KEYS, EDIT_KEY, accent, bold, dim, error, hints};
+use crate::tui::theme::{ALT, ANSWER_KEYS, EDIT_KEY, bold, dim, error, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::tui::tree::Tree;
 use crate::tui::usage;
@@ -321,7 +321,7 @@ impl App {
 
     fn models(&self, current: &str) -> Vec<Item> {
         let models = self.shared.models.read().unwrap();
-        let item = |model: &std::sync::Arc<crate::config::Model>| {
+        let item = |model: &Arc<Model>| {
             let name = model.name();
             let assumed = if model.config.context_window.is_none() { " assumed" } else { "" };
             let window = format!("{} context{assumed}", format_tokens(model.config.window()));
@@ -497,17 +497,17 @@ impl App {
         if tasks.is_empty() {
             return self.proceed(next);
         }
-        let what = plural(tasks.len(), "unfinished task stops", "unfinished tasks stop");
+        let what = plural(tasks.len(), "unfinished task", "unfinished tasks");
         let more = tasks.len().saturating_sub(MAX_TASKS);
         let mut lines: Vec<Line> = tasks.iter().take(MAX_TASKS).map(|task| Line::raw(single_line(task))).collect();
         if more > 0 {
-            lines.push(Line::styled(format!("{more} more"), dim()));
+            lines.push(Line::styled(format!("… {more} more"), dim()));
         }
-        self.dialog = Some(Dialog::Confirm { title: format!("{what} with this session"), lines, then: next, list: None });
+        self.dialog = Some(Dialog::Confirm { title: format!("Leaving interrupts {what}"), lines, then: next, list: None });
         Ok(())
     }
 
-    /// What would stop together with the session.
+    /// What leaving the session would interrupt.
     fn running_tasks(&self) -> Vec<String> {
         let answer = self.agent.is_running().then(|| "agent: still working".to_string());
         let commands = self.shells.iter().map(|shell| format!("command: {}", shell.command));
@@ -923,10 +923,11 @@ impl App {
 
     fn task_details(&self, id: &str) -> Option<Vec<Line<'static>>> {
         let mut lines = Vec::new();
+        let exit_code = |code: Option<i32>| code.map(|code| format!(", exit code {code}")).unwrap_or_default();
         let (spec, error, output, log) = if let Ok(job) = self.agent.background.job(id) {
             let view = job.view();
-            let code = view.exit_code.map(|code| format!(", exit code {code}")).unwrap_or_default();
-            lines.extend(field("Status", &format!("{} {}{code}", view.status.name(), format_duration(view.elapsed))));
+            let elapsed = format_duration(view.elapsed);
+            lines.extend(field("Status", &format!("{} {elapsed}{}", view.status.name(), exit_code(view.exit_code))));
             lines.extend(field("Command", &job.spec.command));
             (job.spec.clone(), view.error, view.output, view.log_path)
         } else {
@@ -937,8 +938,7 @@ impl App {
                 lines.extend(field("Command", &watcher.spec.command));
             }
             if let Some(time) = view.last_check {
-                let code = view.exit_code.map(|code| format!(", exit code {code}")).unwrap_or_default();
-                lines.extend(field("Last check", &format!("{}{code}", time.format("%-I:%M:%S %p"))));
+                lines.extend(field("Last check", &format!("{}{}", time.format("%-I:%M:%S %p"), exit_code(view.exit_code))));
             }
             (watcher.spec.clone(), view.error, view.output, view.log_path)
         };
@@ -1008,12 +1008,16 @@ impl App {
         lines.extend(field("State", &server_state(&server).1));
         lines.push(Line::default());
         let loaded = self.agent.session().loaded_tools(0);
-        let tool = |tool: &std::sync::Arc<mcp::Tool>| {
+        let tool = |tool: &Arc<mcp::Tool>| {
             let style = if tool.definition.is_some() { bold() } else { dim() };
             let is_loaded = server.is_on_demand && tool.exposed().is_some_and(|name| loaded.iter().any(|loaded| loaded == name));
-            let mark = if is_loaded { " ● loaded" } else { "" };
-            let name = Span::styled(single_line(&tool.name), style);
-            Line::from(vec![name, Span::styled(mark, accent()), Span::styled(format!(" {}", tool.summary()), dim())])
+            let mut line = Line::from(Span::styled(single_line(&tool.name), style));
+            if is_loaded {
+                line.push_span(" ");
+                line.spans.extend(Icon::Running.with("loaded"));
+            }
+            line.push_span(Span::styled(format!(" {}", tool.summary()), dim()));
+            line
         };
         match &server.status {
             mcp::Status::Failed(error) => lines.extend(error_lines(error)),
@@ -1031,12 +1035,13 @@ impl App {
             ("↑", "earlier prompts"),
             ("ctrl+_", "undo"),
             ("ctrl+w/u/k", "delete a word or to the start or end of the line"),
+            ("ctrl+y", "insert what was deleted"),
             ("esc", "interrupt, close, or leave shell mode"),
             ("esc esc", "go back to a message or another branch"),
-            ("ctrl+c", "clear the input, pause the subagent on screen, or twice to quit"),
+            ("ctrl+c", "clear the input, interrupt, pause the subagent on screen, or twice to quit"),
             ("ctrl+d", "close the panel on the right, or quit"),
             ("shift+↑/↓", "pin the previous or next message, while one is in view"),
-            ("ctrl+x", "clear the side chat"),
+            ("ctrl+x", "clear the side chat, or stop the selected subagent"),
             ("tab", "send as a follow-up, or switch waiting messages when the input is empty"),
             (send.as_str(), "interrupt and send waiting messages now"),
             (EDIT_KEY, "edit waiting messages"),
@@ -1048,7 +1053,9 @@ impl App {
             ("ctrl+t", "show or hide thinking"),
             ("ctrl+g", "edit the input in $EDITOR"),
             ("ctrl+v", "paste an image or text"),
+            ("ctrl+z", "suspend sai"),
             ("pgup/pgdn", "scroll"),
+            ("ctrl+home/end", "go to the start or end of the conversation"),
             (ANSWER_KEYS, "previous or next answer"),
             ("@", "complete a file"),
             ("!", "shell mode: run a command and show its output to the model"),
@@ -1333,7 +1340,7 @@ impl App {
                     Kind::Agents | Kind::Memory | Kind::Tasks | Kind::Servers => keys.push(("enter", "view")),
                     Kind::Sessions { .. } => keys.push(("enter", "resume")),
                     Kind::Tree => keys.push(("enter", "continue")),
-                    Kind::Variables => keys.push(("enter", "edit")),
+                    Kind::Variables => keys.push(("enter", "change")),
                     _ => keys.push(("enter", "choose")),
                 }
                 if is_on.is_some() {
@@ -1379,7 +1386,7 @@ impl App {
                 pager.draw_bar(frame, area);
             }
             Dialog::Confirm { title: name, lines, then, .. } => {
-                let action = if matches!(then, Next::DeleteNote(_) | Next::DeleteVariable(_)) { "delete" } else { "continue" };
+                let action = if matches!(then, Next::DeleteNote(_) | Next::DeleteVariable(_)) { "delete" } else { "leave" };
                 draw_frame(frame, area, title(name), vec![lines.clone()], hints([("enter", action), ("esc", "cancel")]));
             }
             Dialog::Setup(setup) => setup.draw(frame, area),

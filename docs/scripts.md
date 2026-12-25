@@ -50,7 +50,7 @@ sai -c -p "And now the tests." < /dev/null
 
 - They ask no questions and need no model.
 - The result goes to standard output, and errors go to standard error with the exit code 1.
-- `mcp` and `skill` are commands only when `install`, `update`, `remove`, `list` or nothing follows.
+- `mcp` and `skill` are commands only when `install`, `update`, `remove`, `list`, `--help` or nothing follows.
   Everything else is a prompt, such as `sai mcp servers do not start`.
   Put a prompt in quotes when it starts like a command, such as `sai "skill list is empty"`.
 

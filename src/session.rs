@@ -298,7 +298,7 @@ impl Session {
         self.is_closed |= self.file.take().is_some();
     }
 
-    /// Folder for everything that belongs to this session: subagent transcripts and command logs.
+    /// Folder for everything that belongs to this session, such as the transcripts of subagents and side chats, and command logs.
     pub fn folder(&self) -> PathBuf {
         self.path.parent().unwrap_or(Path::new(".")).into()
     }

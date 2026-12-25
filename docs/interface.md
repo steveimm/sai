@@ -13,7 +13,7 @@ All keys and commands, the input box, messages while the agent works and the sta
 | **ctrl+a**, **ctrl+e** | Go to the start or end of the line. **ctrl+←** and **ctrl+→** go by word, on macOS **option+←** and **option+→**. |
 | **ctrl+w**, **ctrl+u**, **ctrl+k** | Delete a word or to the start or end of the line. **ctrl+y** inserts it again. |
 | **ctrl+_** | Undo. |
-| **esc** | Close a list, leave shell mode or interrupt the agent. Waiting messages return to the input. |
+| **esc** | Close a list, leave shell mode or interrupt the agent. Waiting messages return to the input. Otherwise go to the end of the conversation, or from a subagent back to the main agent. |
 | **esc** twice | Go back to a message or another branch, when nothing runs and the input is empty. Same as `/tree`. |
 | **ctrl+c** | Clear the input, or interrupt when it is empty. With a subagent on screen, pause this one. Twice to quit when nothing runs. |
 | **ctrl+d** | When the input is empty, close the panel on the right, or quit when no panel is on screen. |
@@ -53,10 +53,10 @@ There are no themes and no options for keys.
 | `/env` | Show the environment variables in `config.toml`. **enter** changes one, **a** adds one, and **x** deletes one, see [configuration.md](configuration.md). |
 | `/permissions` | Choose which tool calls need approval, see [permissions.md](permissions.md). |
 | `/new`, `/resume` | Start or continue a session. `/clear` does the same as `/new`. |
-| `/tree` | Go back to a message or another branch of the conversation, see [sessions.md](sessions.md). Files stay as they are. |
+| `/tree` | Go back to a message or another branch of the conversation, see [sessions.md](sessions.md). Files stay as they are. `/fork` and `/rewind` do the same. |
 | `/rename <name>` | Name the session, see [sessions.md](sessions.md). |
 | `/cd <folder>` | Continue the session in another folder. |
-| `/usage` | Show what fills the context window, the requests, tokens and cost of this session by model, and the limits of the Claude plan. |
+| `/usage` | Show what fills the context window, the requests, tokens and cost of this session by model, with its subagents and side chats, and the limits of the Claude plan. |
 | `/compact [focus]` | Summarize the conversation to free context. |
 | `/recap` | Show a short summary of the session, also while the agent works. |
 | `/agents` | View subagents. **x** stops one, and **+** and **-** change how many run at once. |
@@ -71,7 +71,7 @@ There are no themes and no options for keys.
 | `/help` | Show and search keys and commands. |
 | `/quit` | Quit. Also `/exit`. |
 
-`/model`, `/effort`, `/permissions` and `/resume` also take the choice directly, such as `/effort high`.
+`/model`, `/effort`, `/permissions`, `/provider` and `/resume` also take the choice directly, such as `/effort high`.
 
 ## Input
 
@@ -109,7 +109,8 @@ A recap that is being made goes on too, until you press **esc** again.
 ## What the screen shows
 
 - The line below the input shows the name that you gave the session with `/rename`, the model, its effort, the folder, the tokens in the context window with its size, what the session has cost, and the permission mode.
-  The cost needs the prices of the model, see [models.md](models.md).
+  The cost includes the subagents and side chats of the session.
+It needs the prices of the model, except with Claude Code, see [models.md](models.md).
   With a model of Claude Code, it also shows how much of the plan is used up: of the session of 5 hours, of the week, and of a model with a limit of its own.
 - Subagents that run, wait or are paused are listed below the input, with `●` for the conversation on screen.
   Each row shows the model of the subagent, how long it has worked, and the tokens in its context window.

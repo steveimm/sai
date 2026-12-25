@@ -724,7 +724,7 @@ impl Question {
             let body = self.pager.view(inner, area.height.saturating_sub(frame_rows(1)).into());
             let mut keys = hints([("esc", "reject")]);
             keys.extend(self.countdown().into_iter().flatten());
-            keys.extend([Span::styled(" · ", dim()), Span::styled("Enlarge to allow.", warning())]);
+            keys.extend([Span::styled(" · ", dim()), Span::styled("Enlarge the window to allow.", warning())]);
             draw_frame(frame, area, heading, vec![body], keys);
             return self.pager.draw_bar(frame, area);
         }
@@ -993,7 +993,7 @@ mod tests {
         assert!(shown.contains("line 1 ") && shown.contains("… 18 more rows") && shown.contains("› Allow"), "{shown}");
 
         let shown = draw(&mut question, 12);
-        assert!(shown.contains("esc reject · Enlarge to allow.") && !shown.contains("Allow\n"), "{shown}");
+        assert!(shown.contains("esc reject · Enlarge the window to allow.") && !shown.contains("Allow\n"), "{shown}");
         question.quiet_since = Some(Instant::now() - SETTLE);
         assert_eq!(question.key(KeyEvent::from(KeyCode::Enter)), Reply::Handled);
         assert_eq!(question.key(KeyEvent::from(KeyCode::Esc)), Reply::Answer(Answer::Reject));
@@ -1002,7 +1002,7 @@ mod tests {
     #[test]
     fn the_time_left_moves_nothing_and_stands_out_at_the_end() {
         // The second window is too low for the choices.
-        for (height, before, after) in [(30, "  Reject · ", " "), (12, "esc reject · ", " · Enlarge to allow.")] {
+        for (height, before, after) in [(30, "  Reject · ", " "), (12, "esc reject · ", " · Enlarge the window to allow.")] {
             let mut question = question(20);
             assert!(!draw(&mut question, height).contains("· in "));
             question.approval.limit = Some(Duration::from_secs(30));
