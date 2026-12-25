@@ -764,6 +764,8 @@ impl App {
                 view.run = None;
                 view.transcript.discard_live();
                 if is_main {
+                    // The agent can have written notes.
+                    self.show_memory();
                     self.run_ended(&outcome);
                 } else {
                     self.side_ended(id);
@@ -1262,13 +1264,13 @@ impl App {
         let cwd = child.agent.cwd();
         let mut transcript = Transcript::load_first(&child.agent.session(), child.opened);
         transcript.set_cwd(&cwd);
-        transcript.set_header(self.header(&cwd));
+        transcript.set_header(self.header(&cwd, false));
         self.views.insert(id.into(), View::new(child.agent.clone(), transcript));
     }
 
     /// Shows the folder in which a subagent goes on.
     fn show_new_folder(&mut self, id: &str, cwd: &Path) {
-        let header = self.header(cwd);
+        let header = self.header(cwd, id == self.agent.id);
         if let Some(view) = self.views.get_mut(id) {
             view.transcript.set_header(header);
         }

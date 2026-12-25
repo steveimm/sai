@@ -58,7 +58,8 @@ There are no themes and no options for keys.
 | `/bg` | View background tasks. **x** stops one. |
 | `/btw [question]` | Ask a side question in the panel on the right, also while the agent works. |
 | `/pin` | Choose a message from a list to keep it in view in the panel on the right. **x** in the list removes it. |
-| `/reload` | Read `config.toml`, `AGENTS.md`, skills and `mcp.json` again, see [configuration.md](configuration.md). |
+| `/reload` | Read `config.toml`, `AGENTS.md`, skills, notes and `mcp.json` again, see [configuration.md](configuration.md). |
+| `/memory` | Show the notes that the agent keeps for this project. **x** deletes one, and **space** on the first row turns memory off or on, see [memory.md](memory.md). |
 | `/mcp` | Read the `mcp.json` files again and show the MCP servers with their state. **space** turns one off or on, see [mcp.md](mcp.md). |
 | `/skills` | Read the skills again and show them, and why one was not loaded. **space** turns one off or on, see [skills.md](skills.md). |
 | `/skill:<name>` | Use a skill, see [skills.md](skills.md). |

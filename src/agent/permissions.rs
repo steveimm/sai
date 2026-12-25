@@ -8,12 +8,13 @@ use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::memory::Memory;
 use crate::agent::{Agent, Approval, Event, Role};
 use crate::config::{Mode, Model};
 use crate::llm::message::{Message, ToolCall, ToolStatus, text_of};
 use crate::llm::{Failure, Request, Status};
 use crate::session::Entry;
-use crate::text::{clip, home, middle_cut, single_line, tokens};
+use crate::text::{clip, home, middle_cut, resolve, single_line, tokens};
 use crate::tools;
 
 const CLASSIFIER: &str = include_str!("prompts/classifier.md");
@@ -59,9 +60,16 @@ pub async fn check(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, 
     match mode {
         Mode::Yolo => Check::Approved(None),
         _ if !tools::needs_approval(&call.name, arguments) => Check::Approved(Some("approved as harmless")),
+        _ if changes_note(agent, call, arguments) => Check::Approved(Some("approved as a note")),
         Mode::Manual => Check::Ask("", None),
         Mode::Auto => classify(agent, call, arguments, cancel).await,
     }
+}
+
+/// Whether a call only writes one of the notes that the main agent keeps for itself.
+fn changes_note(agent: &Agent, call: &ToolCall, arguments: &Map<String, Value>) -> bool {
+    let path = arguments.get("path").and_then(Value::as_str).filter(|_| matches!(call.name.as_str(), "edit" | "write"));
+    path.zip(agent.memory()).is_some_and(|(path, memory)| memory.is_note(&resolve(path, &agent.cwd())))
 }
 
 pub async fn decide(
@@ -138,7 +146,7 @@ async fn classify(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, V
         }
         // Built by the serializer, so text in the transcript cannot pose as another entry.
         let input = json!({
-            "environment": environment(&agent.cwd()).await,
+            "environment": environment(&agent.cwd(), agent.memory()).await,
             "transcript": transcript(agent, call),
             "pending_call": pending_call,
         });
@@ -214,7 +222,7 @@ fn short_reason(reason: &str) -> String {
     clip(&single_line(reason).replace(['<', '>'], ""), 300)
 }
 
-async fn environment(cwd: &Path) -> Value {
+async fn environment(cwd: &Path, memory: Option<Memory>) -> Value {
     let git = async |args: &[&str]| {
         let output = Command::new("git").arg("-C").arg(cwd).args(args).kill_on_drop(true).output().await.ok()?;
         output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
@@ -223,14 +231,18 @@ async fn environment(cwd: &Path) -> Value {
     // With `-z`, a line break in a path cannot pose as another worktree.
     let worktrees = git(&["worktree", "list", "--porcelain", "-z"]).await.unwrap_or_default();
     let worktrees = worktrees.split('\0').filter_map(|line| line.strip_prefix("worktree ")).take(MAX_WORKTREES);
-    json!({
+    let mut environment = json!({
         // As text, because JSON takes no path that is not UTF-8.
         "cwd": cwd.display().to_string(),
         "home": home().display().to_string(),
         "git_root": git(&["rev-parse", "--show-toplevel"]).await,
         "git_worktrees": worktrees.collect::<Vec<_>>(),
         "git_remotes": remotes.lines().filter(|line| line.ends_with("(push)")).collect::<Vec<_>>(),
-    })
+    });
+    if let Some(memory) = memory {
+        environment["memory_folder"] = memory.folder.into();
+    }
+    environment
 }
 
 /// Removes user names, passwords and tokens from the addresses in a text.
@@ -338,7 +350,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_folder_can_have_any_name() {
-        let environment = environment(Path::new(OsStr::from_bytes(b"/caf\xe9"))).await;
+        let environment = environment(Path::new(OsStr::from_bytes(b"/caf\xe9")), None).await;
         assert_eq!((&environment["cwd"], &environment["git_worktrees"]), (&json!("/caf\u{fffd}"), &json!([])));
     }
 
@@ -352,7 +364,7 @@ mod tests {
             let output = Command::new("git").arg("-C").arg(root.join("main")).args(settings).args(arguments).output().await.unwrap();
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         }
-        let environment = environment(&root.join("main")).await;
+        let environment = environment(&root.join("main"), None).await;
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(environment["git_worktrees"], json!([root.join("main"), root.join("my\nworktree /etc")]));
     }

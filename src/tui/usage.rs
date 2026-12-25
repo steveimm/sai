@@ -174,6 +174,7 @@ fn name_of(message: &Message, messages: &[&Message], cwd: &Path) -> String {
         Message::Subagents { .. } => "answers of subagents".into(),
         Message::Task { .. } => "a task of the main agent".into(),
         Message::Summary { .. } => "the summary of earlier messages".into(),
+        Message::Memory { .. } => "the list of notes".into(),
         Message::Note { .. } | Message::Servers { .. } | Message::Skills { .. } | Message::Interrupted => "a note of sai".into(),
     }
 }

@@ -10,10 +10,12 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
+use crate::agent::memory;
 use crate::agent::prompt::{self, SKILL_COMMAND};
 use crate::agent::subagent::{self, Subagent};
 use crate::agent::{Choice, Role};
 use crate::config::{Config, Mode, State};
+use crate::files::read_text;
 use crate::llm::message::Message;
 use crate::mcp;
 use crate::process::background::{Status, WatchMode};
@@ -63,7 +65,7 @@ impl Argument {
 }
 
 /// Name, description and argument.
-const COMMANDS: [(&str, &str, Argument); 21] = [
+const COMMANDS: [(&str, &str, Argument); 22] = [
     ("agents", "view subagents", Argument::None),
     ("bg", "view and stop background tasks", Argument::None),
     ("btw", "ask a side question, also while the agent works", Argument::Optional("[question]")),
@@ -72,6 +74,7 @@ const COMMANDS: [(&str, &str, Argument); 21] = [
     ("effort", "choose the effort", Argument::Optional("[level]")),
     ("help", "show keys and commands", Argument::None),
     ("mcp", "show MCP servers and turn them on or off", Argument::None),
+    ("memory", "show the notes of the agent and turn memory on or off", Argument::None),
     ("model", "choose the model", Argument::Optional("[name]")),
     ("new", "start a new session", Argument::None),
     ("permissions", "choose which tool calls need approval", Argument::Optional("[mode]")),
@@ -86,6 +89,9 @@ const COMMANDS: [(&str, &str, Argument); 21] = [
     ("tree", "go back to a message or another branch", Argument::None),
     ("usage", "show the context, tokens, cost and limits", Argument::None),
 ];
+
+/// How the line about memory in the header starts.
+const MEMORY_FACT: &str = "Memory: ";
 
 /// Other names of commands, which are not shown.
 const ALIASES: [(&str, &str); 4] = [("clear", "new"), ("exit", "quit"), ("fork", "tree"), ("rewind", "tree")];
@@ -103,10 +109,12 @@ pub enum Dialog {
         list: Option<Box<Dialog>>,
         source: Option<Source>,
     },
+    /// `list` is the dialog that is shown again after the answer.
     Confirm {
         title: String,
         lines: Vec<Line<'static>>,
         then: Next,
+        list: Option<Box<Dialog>>,
     },
     Setup(Box<Setup>),
 }
@@ -137,6 +145,7 @@ pub enum Kind {
     Classifier,
     Effort,
     Help,
+    Memory,
     Models,
     Permissions,
     Pins,
@@ -166,11 +175,12 @@ pub fn is_alias(name: &str) -> bool {
     ALIASES.iter().any(|(alias, _)| *alias == name)
 }
 
-/// What happens once the user accepts that background work ends.
+/// What happens once the user accepts that background work ends, or that a note is deleted.
 pub enum Next {
     New,
     Open(PathBuf),
     Quit,
+    DeleteNote(PathBuf),
 }
 
 fn ago(time: SystemTime) -> String {
@@ -214,6 +224,7 @@ impl App {
                 self.load_servers(false);
                 self.open_list(Kind::Servers, "MCP servers", List::new(self.servers(), "No MCP servers are configured."));
             }
+            "memory" => self.open_list(Kind::Memory, "Memory", List::new(self.memory_items(), "").with_switch()),
             "model" if argument.is_empty() => self.open_models(),
             "model" => return Some(self.set_model(argument)),
             "new" => return Some(self.leave(Next::New)),
@@ -486,7 +497,7 @@ impl App {
         if more > 0 {
             lines.push(Line::styled(format!("{more} more"), dim()));
         }
-        self.dialog = Some(Dialog::Confirm { title: format!("{what} with this session"), lines, then: next });
+        self.dialog = Some(Dialog::Confirm { title: format!("{what} with this session"), lines, then: next, list: None });
         Ok(())
     }
 
@@ -499,7 +510,7 @@ impl App {
 
     fn proceed(&mut self, next: Next) -> Result<()> {
         // The agent can have started to work while the question was open.
-        if !matches!(next, Next::Quit) {
+        if matches!(next, Next::New | Next::Open(_)) {
             self.check_idle()?;
         }
         match next {
@@ -510,6 +521,14 @@ impl App {
             }
             Next::Open(path) => self.switch(start::resume(&path, &self.agent.cwd())?),
             Next::Quit => self.exit = Some(0),
+            Next::DeleteNote(path) => {
+                self.agent.delete_note(&path).with_context(|| format!("Cannot delete {}", display_path(&path)))?;
+                self.show_memory();
+                let items = self.memory_items();
+                if let Some(Dialog::List { list, .. }) = &mut self.dialog {
+                    list.set_items_after_deletion(items);
+                }
+            }
         }
         Ok(())
     }
@@ -540,7 +559,7 @@ impl App {
         self.shared.update_skills();
         self.agent.enter(&self.agent.cwd());
         self.enter_folder(true);
-        self.notify("Reloaded the config, AGENTS.md, skills and MCP servers.");
+        self.notify("Reloaded the config, AGENTS.md, skills, notes and MCP servers.");
         if needs_restart {
             self.warn("The changes of [env] in the config count when sai starts again.".into());
         }
@@ -587,11 +606,13 @@ impl App {
     pub fn show_header(&mut self) {
         let has_header = |view: &View| !matches!(view.agent.role, Role::Side(_));
         let mut headers = HashMap::new();
+        let main = self.agent.id.clone();
+        let key = |view: &View| (view.agent.cwd(), view.agent.id == main);
         for view in self.views.values().filter(|view| has_header(view)) {
-            headers.entry(view.agent.cwd()).or_insert_with_key(|cwd| self.header(cwd));
+            headers.entry(key(view)).or_insert_with_key(|(cwd, is_main)| self.header(cwd, *is_main));
         }
         for view in self.views.values_mut().filter(|view| has_header(view)) {
-            if let Some(header) = headers.get(&view.agent.cwd()) {
+            if let Some(header) = headers.get(&key(view)) {
                 view.transcript.set_header(header.clone());
             }
         }
@@ -647,9 +668,58 @@ impl App {
         found.chain(skipped).collect()
     }
 
-    /// What a conversation in this folder starts with.
-    pub fn header(&self, cwd: &Path) -> Vec<Line<'static>> {
+    // Memory.
+
+    fn is_memory_on(&self) -> bool {
+        !self.shared.state.read().unwrap().memory_off
+    }
+
+    /// The switch, then the notes for the folder of the main agent.
+    fn memory_items(&self) -> Vec<Item> {
+        let is_on = self.is_memory_on();
+        let (icon, state) = if is_on { (Icon::Running, "on") } else { (Icon::Waiting, "off") };
+        let switch = Item::new("switch", format!("Memory is {state}"), "").icon(icon).on(Some(is_on));
+
+        let folder = memory::folder(&self.agent.cwd());
+        let note = |note: memory::Note| Item::new(note.path.to_string_lossy(), note.name, "").more(note.description);
+        let mut items: Vec<Item> = memory::notes(&folder).into_iter().map(note).collect();
+        if items.is_empty() {
+            items.push(Item::new("none", "No notes", display_path(&folder)));
+        }
+        items.insert(0, switch);
+        items
+    }
+
+    /// Turns memory on or off. The agent tells its model with the next message, also while it works.
+    fn switch_memory(&mut self) {
+        let is_off = self.is_memory_on();
+        self.save(|state| state.memory_off = is_off);
+        self.show_memory();
+    }
+
+    fn memory_fact(&self) -> String {
+        let count = || memory::notes(&memory::folder(&self.agent.cwd())).len();
+        let state = match self.is_memory_on().then(count) {
+            None => "off".into(),
+            Some(0) => "on · no notes".into(),
+            Some(count) => format!("on · {}", plural(count, "note", "notes")),
+        };
+        format!("{MEMORY_FACT}{state}")
+    }
+
+    /// Updates the header after the notes or the switch have changed.
+    /// Its other lines stay, because the model has the files and skills as they were when the header was made.
+    pub fn show_memory(&mut self) {
+        let fact = Line::styled(self.memory_fact(), dim());
+        self.main().set_header_line(MEMORY_FACT, fact);
+    }
+
+    /// What a conversation in this folder starts with. Only the main agent has memory.
+    pub fn header(&self, cwd: &Path, is_main: bool) -> Vec<Line<'static>> {
         let mut facts: Vec<String> = prompt::context_files(cwd).0.iter().map(|(path, _)| display_path(path)).collect();
+        if is_main {
+            facts.push(self.memory_fact());
+        }
         let (skills, skipped) = prompt::skills(&self.shared.config(), &self.shared.state.read().unwrap(), cwd);
         let skills: Vec<String> = skills.into_iter().filter(|skill| !skill.is_off).map(|skill| skill.name).collect();
         if !skills.is_empty() {
@@ -978,7 +1048,8 @@ impl App {
                     return;
                 }
                 KeyCode::Enter => {
-                    let Some(item) = list.selected().cloned() else { return self.dialog = Some(dialog) };
+                    let is_switch = |item: &&Item| *kind == Kind::Memory && item.is_on.is_some();
+                    let Some(item) = list.selected().filter(|item| !is_switch(item)).cloned() else { return self.dialog = Some(dialog) };
                     self.choose(*kind, item).unwrap_or_else(|error| self.report(&error));
                     if let Some(Dialog::Text { list, .. }) = &mut self.dialog {
                         *list = Some(Box::new(dialog));
@@ -995,13 +1066,16 @@ impl App {
                     }
                 }
                 // So the filter of the skills cannot have a space. No name of a skill has one.
-                KeyCode::Char(' ') if matches!(kind, Kind::Skills | Kind::Servers) => {
+                KeyCode::Char(' ') if matches!(kind, Kind::Skills | Kind::Servers | Kind::Memory) => {
                     let Some(item) = list.selected().filter(|item| item.is_on.is_some()).cloned() else {
                         return self.dialog = Some(dialog);
                     };
                     if *kind == Kind::Skills {
                         self.switch_skill(&item.id);
                         list.set_items(self.skill_items());
+                    } else if *kind == Kind::Memory {
+                        self.switch_memory();
+                        list.set_items(self.memory_items());
                     } else if let Err(error) = self.switch_server(&item.id) {
                         return self.report(&error);
                     }
@@ -1022,6 +1096,12 @@ impl App {
                 }
                 KeyCode::Char('+') if *kind == Kind::Agents => self.set_max_subagents(self.shared.max_subagents().saturating_add(1)),
                 KeyCode::Char('-') if *kind == Kind::Agents => self.set_max_subagents((self.shared.max_subagents() - 1).max(1)),
+                _ if is_x && *kind == Kind::Memory => {
+                    let Some(item) = list.selected().filter(|item| is_note(item)).cloned() else { return self.dialog = Some(dialog) };
+                    let lines = vec![Line::raw(item.label), Line::styled(item.more, dim())];
+                    let (title, then) = ("Delete this note".into(), Next::DeleteNote(item.id.into()));
+                    return self.dialog = Some(Dialog::Confirm { title, lines, then, list: Some(Box::new(dialog)) });
+                }
                 _ if is_x && matches!(kind, Kind::Pins | Kind::Tasks | Kind::Agents) => {
                     if let Some(item) = list.selected() {
                         self.remove(*kind, &item.id.clone());
@@ -1038,14 +1118,15 @@ impl App {
                 }
                 code => drop(pager.key(code)),
             },
-            Dialog::Confirm { .. } => match key.code {
+            Dialog::Confirm { list, .. } => match key.code {
                 KeyCode::Enter => {
-                    if let Dialog::Confirm { then, .. } = dialog {
+                    if let Dialog::Confirm { then, list, .. } = dialog {
+                        self.dialog = list.map(|list| *list);
                         self.proceed(then).unwrap_or_else(|error| self.report(&error));
                     }
                     return;
                 }
-                KeyCode::Esc => return,
+                KeyCode::Esc => return self.dialog = list.take().map(|list| *list),
                 _ => {}
             },
             Dialog::Setup(_) => {}
@@ -1082,7 +1163,15 @@ impl App {
                 // In front of a draft, which becomes the request.
                 self.composer.prepend(Prompt { text: format!("/{SKILL_COMMAND}{} ", item.id), images: Vec::new() });
             }
-            Kind::Help | Kind::Skills => self.open_text(item.label, text_lines(&item.detail), None),
+            Kind::Memory if is_note(&item) => {
+                let path = Path::new(&item.id);
+                let text = read_text(path).with_context(|| format!("Cannot read {}", display_path(path)))?;
+                let mut lines = field("File", &display_path(path));
+                lines.push(Line::default());
+                lines.extend(text_lines(&text));
+                self.open_text(item.label, lines, None);
+            }
+            Kind::Help | Kind::Skills | Kind::Memory => self.open_text(item.label, text_lines(&item.detail), None),
             Kind::Servers => {
                 let lines = self.server_details(&item.id).unwrap_or_default();
                 self.open_text(item.label, lines, Some(Source::Server(item.id)));
@@ -1129,7 +1218,7 @@ impl App {
                 // Updated with every new entry, because all messages of the session are in it.
                 Kind::Pins => {}
                 Kind::Effort | Kind::Help | Kind::Permissions | Kind::Providers => {}
-                Kind::Sessions { .. } | Kind::Skills | Kind::Tree => {}
+                Kind::Memory | Kind::Sessions { .. } | Kind::Skills | Kind::Tree => {}
             },
             Dialog::Text { pager, source: Some(source), .. } => {
                 let lines = match source {
@@ -1181,7 +1270,7 @@ impl App {
                 let selected = list.selected();
                 let id = selected.map(|item| item.id.as_str());
                 let is_on = selected.and_then(|item| item.is_on);
-                let is_active = selected.is_some_and(Item::is_active);
+                let (is_active, is_note) = (selected.is_some_and(Item::is_active), selected.is_some_and(is_note));
                 let limit = format!("max {}", self.shared.max_subagents());
                 let mut keys = Vec::new();
                 if list.count() > 0 {
@@ -1194,7 +1283,8 @@ impl App {
                     Kind::Skills | Kind::Help => keys.push(("enter", "use")),
                     Kind::Pins if id == pinned.as_deref() => keys.push(("x", "unpin")),
                     Kind::Pins => keys.push(("enter", "pin")),
-                    Kind::Agents | Kind::Tasks | Kind::Servers => keys.push(("enter", "view")),
+                    Kind::Memory if is_on.is_some() => {}
+                    Kind::Agents | Kind::Memory | Kind::Tasks | Kind::Servers => keys.push(("enter", "view")),
                     Kind::Sessions { .. } => keys.push(("enter", "resume")),
                     Kind::Tree => keys.push(("enter", "continue")),
                     _ => keys.push(("enter", "choose")),
@@ -1204,6 +1294,9 @@ impl App {
                 }
                 if matches!(kind, Kind::Tasks | Kind::Agents) && is_active {
                     keys.push(("x", "stop"));
+                }
+                if *kind == Kind::Memory && is_note {
+                    keys.push(("x", "delete"));
                 }
                 if *kind == Kind::Agents {
                     keys.push(("+/-", &limit));
@@ -1231,8 +1324,9 @@ impl App {
                 draw_frame(frame, area, title(name), vec![body], hints(keys));
                 pager.draw_bar(frame, area);
             }
-            Dialog::Confirm { title: name, lines, .. } => {
-                draw_frame(frame, area, title(name), vec![lines.clone()], hints([("enter", "continue"), ("esc", "cancel")]));
+            Dialog::Confirm { title: name, lines, then, .. } => {
+                let action = if matches!(then, Next::DeleteNote(_)) { "delete" } else { "continue" };
+                draw_frame(frame, area, title(name), vec![lines.clone()], hints([("enter", action), ("esc", "cancel")]));
             }
             Dialog::Setup(setup) => setup.draw(frame, area),
         }
@@ -1242,6 +1336,11 @@ impl App {
 /// Whether an item of the help is a command.
 fn is_command(item: &Item) -> bool {
     item.id.starts_with('/')
+}
+
+/// Whether an item of the memory is a note, which always has a description.
+fn is_note(item: &Item) -> bool {
+    !item.more.is_empty()
 }
 
 fn text_lines(text: &str) -> Vec<Line<'static>> {

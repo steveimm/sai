@@ -439,6 +439,8 @@ pub struct State {
     pub skills: BTreeMap<String, String>,
     /// The `SKILL.md` files that the user has turned off.
     pub skills_off: BTreeSet<PathBuf>,
+    /// Whether the user has turned off the notes that the agent keeps, see `memory::is_on`.
+    pub memory_off: bool,
     /// Whether a server of an `mcp.json` file is on, by its name, where the user wanted something else than the file said.
     pub servers: BTreeMap<PathBuf, BTreeMap<String, bool>>,
 }

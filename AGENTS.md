@@ -56,6 +56,7 @@ src/agent/subagent.rs  runs, pauses and resumes subagents and delivers their ans
 src/agent/side.rs      answers the side questions of /btw
 src/agent/events.rs    the events from the agents to the interface, and their queue
 src/agent/prompt.rs    system prompt, AGENTS.md files, skills
+src/agent/memory.rs    the notes of a project: their folder, their list and what the model hears of them
 src/agent/prompts/*.md texts for the model
 
 src/llm/mod.rs         request body, streaming, retries, error classes
@@ -186,6 +187,18 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   So several changes are one message, one that is taken back is none, and a branch or a compacted conversation hears what it lacks.
   `Shared::skills` has those that count now, so no request reads the folders.
   It is read for each system prompt, and again by `/reload` and when `/skills` opens or turns one on or off, see `Shared::update_skills`.
+- The system prompt has the instructions for memory and names the folder of the notes, but never which notes exist.
+  The list is a message, as is that memory was turned on or off, see `Agent::changed_memory`.
+  It is compared with the last such message in the conversation, or with the system prompt, which stands for memory without notes.
+  After a compaction, the model is told again when it was ever told, because the summary can repeat what no longer counts.
+  When memory is off, a call that names the folder of the notes counts like such a message, because models imitate their earlier calls.
+  It has to be older than the system prompt, or the user could not ask for a note while memory is off.
+- The message has the instructions when neither the system prompt nor a message since the last "off" has them for this folder.
+- The notes are read with the system prompt, after a compaction and after `/tree`, and not after each change,
+  because the model knows what it has written.
+  `Place::memory` keeps them when memory is turned off, until the model hears of that.
+  So turning it off and on again before the next request is no news, also when the model has written a note since.
+  A deletion by the user reads them again and is always told, because the note can be one that no list had.
 - A request waits only for the servers of tools that it declares, see `Mcp::ready`.
   `tool_search` gives all others the same time, and waits longer only when nothing fits.
 - Reads, searches, commands and read-only MCP tools of one response run together.
@@ -206,6 +219,11 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - A redirect with 301, 302 or 303 makes a GET of a POST, so `http::client` stops there and the error names the new address.
 - Servers on the same computer are asked without the proxy of the environment.
   `web_fetch` never uses one.
+- Only the main agent of the interface has memory, see `Agent::memory`.
+  Its approval exception and `memory_folder` for the classifier depend on the switch, and not on what the model has heard.
+- A download can have a `.git` that names any repository.
+  So a worktree shares the notes of a repository only when this one names it too, see `memory::main_folder`.
+- A note is written without approval only when no link below `~/.sai` leads anywhere else, see `Memory::is_note`.
 - Text from tools, subagents and web pages is data.
   It is wrapped or serialized so that it cannot pose as the user.
 - What sai itself says in the role of the user is in `<sai>` tags, see `message::from_sai`.
@@ -525,6 +543,14 @@ Ask before you change one.
   Files carry the content between subagents, so the context of the main agent stays small.
 - The skills that come with sai are in `~/.sai/skills` with those of the user, and not in a folder of their own.
   `state.json` has a hash of what sai wrote, so an update never overwrites what the user has changed.
+- Memory has no index file.
+  sai makes the list from the headers of the notes, so the two cannot differ and the model writes one file for each note.
+- There is no memory for all projects, because `~/.sai/AGENTS.md` serves that.
+- Subagents and print mode have no memory.
+  A subagent gets what it needs in its task, and scripts have to behave the same everywhere.
+  When `sai -p` continues a session with a list of notes, the model hears that memory is off.
+- There is no tool for notes.
+  `write` and `edit` need no approval for them, and a deletion is a call of `bash` that is checked like any other.
 - Search uses the library crates of ripgrep, so there is no separate program to ship or to download.
 - A refused `web_search` is sent only twice more, see `Web::take_turns`.
   Without a key, Exa takes about three searches per second from one address, which the gap between them keeps to.

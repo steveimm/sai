@@ -4,6 +4,7 @@ mod claude;
 mod home;
 mod mcp;
 mod mcp_command;
+mod memory;
 mod models;
 mod print;
 mod sandbox;

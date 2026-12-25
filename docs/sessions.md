@@ -40,7 +40,7 @@ Files stay as they are, so use git to restore them.
 
 ## Change the folder
 
-`/cd <folder>` continues the session in another folder, with the instructions, skills and MCP servers of that folder.
+`/cd <folder>` continues the session in another folder, with the instructions, skills, notes and MCP servers of that folder.
 From then on, `sai -c` finds the session in the new folder.
 
 ## Compaction

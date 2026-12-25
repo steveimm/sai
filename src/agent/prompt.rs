@@ -9,6 +9,7 @@ use regex::{Captures, Regex};
 use serde_json::json;
 
 use crate::agent::Shared;
+use crate::agent::memory::{self, Memory};
 use crate::config::{Config, State, project_folders, sai_dir};
 use crate::docs;
 use crate::files::read_text;
@@ -56,15 +57,19 @@ pub struct System {
     pub servers: Vec<String>,
     /// The skills that it names, see `usable_skills`.
     pub skills: Vec<String>,
+    /// The notes when it was built. It names only their folder, so it is the same whatever they are.
+    pub memory: Option<Memory>,
 }
 
 /// Built again only by /cd, /reload and `Subagent::ensure_folder`, because any change makes the server process the whole prompt again.
 /// `main` is the folder of the main agent, for a subagent. All agents share the MCP servers of that folder.
 pub fn system(shared: &Shared, cwd: &Path, main: Option<&Path>) -> System {
     let servers = mcp::on_demand(&shared.state.read().unwrap(), main.unwrap_or(cwd));
-    // What changes later is a message, see `Agent::changed_servers` and `Agent::changed_skills`.
+    // What changes later is a message, see `Agent::changed_servers`, `Agent::changed_skills` and `Agent::changed_memory`.
     let skills = shared.read_skills(cwd);
-    System { text: assemble(shared, cwd, main.is_some(), from_files(cwd, &skills, &servers)), servers, skills }
+    let memory = (main.is_none() && memory::is_on(shared)).then(|| Memory::read(cwd));
+    let text = assemble(shared, cwd, main.is_some(), memory.as_ref(), from_files(cwd, &skills, &servers));
+    System { text, servers, skills, memory }
 }
 
 /// The sections with what the user and the project add.
@@ -87,12 +92,13 @@ fn from_files(cwd: &Path, skills: &[String], servers: &[String]) -> Vec<String> 
 }
 
 /// Puts the added sections between those of sai.
-fn assemble(shared: &Shared, cwd: &Path, subagent: bool, added: Vec<String>) -> String {
+fn assemble(shared: &Shared, cwd: &Path, subagent: bool, memory: Option<&Memory>, added: Vec<String>) -> String {
     let mut sections = vec![SYSTEM.trim().to_string(), STYLE.trim().to_string(), docs::section()];
     sections.extend(added);
     if !subagent && shared.interactive {
         sections.push(BACKGROUND.trim().into());
     }
+    sections.extend(memory.map(Memory::section));
     let date = chrono::Local::now().format("%Y-%m-%d");
     sections.push(format!("# Environment\nWorking directory: {}\nPlatform: {}\nDate: {date}", cwd.display(), std::env::consts::OS));
     // Near the end like the other differences, so that the server can reuse what it has processed for the main agent.
@@ -220,7 +226,7 @@ pub fn split_header(text: &str) -> (&str, &str) {
 }
 
 /// A top-level field of the YAML header as one line. Covers plain, quoted and block text, and comments.
-fn field(header: &str, name: &str) -> Option<String> {
+pub fn field(header: &str, name: &str) -> Option<String> {
     static QUOTED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"(?s)^\s*(?:'((?:[^']|'')*)'|"((?:[^"\\]|\\.)*)")\s*(?:\s#.*)?$"#).unwrap());
     let uncommented = |text: &str| single_line(text.split(" #").next().unwrap_or_default());
@@ -327,10 +333,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_an_agent_with_background_tasks_hears_of_them() {
+    fn only_the_main_agent_hears_of_background_tasks_and_memory() {
         let (shared, cwd) = (Shared::in_memory(), Path::new("/"));
-        let (main, subagent) = (assemble(&shared, cwd, false, Vec::new()), assemble(&shared, cwd, true, Vec::new()));
-        assert!(main.contains("bg_watch") && !subagent.contains("bg_watch"));
+        shared.state.write().unwrap().memory_off = false;
+        let (main, subagent) = (system(&shared, cwd, None).text, system(&shared, cwd, Some(cwd)).text);
+        assert!(["bg_watch", "# Memory"].iter().all(|text| main.contains(text) && !subagent.contains(text)));
         // The server reuses everything in front of it, and the name of the model follows the environment.
         assert!(subagent.starts_with(main.split_once("# Waiting").unwrap().0));
         assert!(main.lines().last().unwrap().starts_with("Date: "));
