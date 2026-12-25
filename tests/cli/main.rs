@@ -9,6 +9,7 @@ mod models;
 mod print;
 mod sandbox;
 mod sessions;
+mod side_chat;
 mod skill_command;
 mod subagents;
 mod terminal;

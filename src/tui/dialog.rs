@@ -11,7 +11,7 @@ use regex::{Captures, Regex};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::agent::Approval;
+use crate::agent::{Approval, Caller};
 use crate::diff::DiffLine;
 use crate::text::{display_path, single_line};
 use crate::tui::cell::Icon;
@@ -559,6 +559,11 @@ impl Question {
         Self { approval, pager: Pager::default(), width: None, allow: Some(true), fits: false, quiet_since: None }
     }
 
+    /// Whether it is about a call of the side chat.
+    pub fn is_of_side(&self) -> bool {
+        self.approval.caller == Caller::Side
+    }
+
     /// Whether the user has seen the question and is not typing.
     pub fn is_ready(&self) -> bool {
         self.quiet_since.is_some_and(|since| since.elapsed() >= SETTLE)
@@ -671,9 +676,10 @@ impl Question {
         self.fits = height >= self.pager.rows(inner).min(CALL_ROWS);
 
         let tool = &self.approval.tool;
-        let heading = match &self.approval.subagent {
-            Some(subagent) => format!("Allow {tool} for the subagent \"{subagent}\"?"),
-            None => format!("Allow {tool}?"),
+        let heading = match &self.approval.caller {
+            Caller::Main => format!("Allow {tool}?"),
+            Caller::Subagent(title) => format!("Allow {tool} for the subagent \"{title}\"?"),
+            Caller::Side => format!("Allow {tool} for the side chat?"),
         };
         let heading = title(&reveal(&heading));
         if !self.fits {
@@ -891,8 +897,8 @@ mod tests {
     fn ask(arguments: Value, real_path: Option<PathBuf>) -> Question {
         let arguments = arguments.as_object().unwrap().clone();
         let (reply, _) = tokio::sync::oneshot::channel();
-        let (subagent, folder, preview, reason) = Default::default();
-        Question::new(Approval { subagent, folder, tool: "bash".into(), arguments, real_path, preview, reason, reply })
+        let (caller, folder, preview, reason) = Default::default();
+        Question::new(Approval { caller, folder, tool: "bash".into(), arguments, real_path, preview, reason, reply })
     }
 
     fn question(lines: usize) -> Question {

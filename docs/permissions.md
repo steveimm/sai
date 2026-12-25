@@ -23,6 +23,7 @@ An approved command can do anything that you can do.
 - Never: `read`, `grep`, `find`, `tool_search`, `subagent` without `cwd`, reminders, and listing, reading or stopping background tasks.
   `read`, `grep` and `find` also work outside of the working directory.
   Each call of a subagent is checked on its own.
+  So is each call of the side chat of `/btw`, which can only read in every mode, see [tools.md](tools.md).
 - Not for the notes of the main agent: `edit` and `write` when they change a note of its own project, while memory is on, see [memory.md](memory.md).
 - Always: `bash`, all other calls of `edit` and `write`, `web_search`, `web_fetch`, all MCP tools, `subagent` when it starts one with `cwd`, which names its folder, and starting a background command or a watcher with a command.
 

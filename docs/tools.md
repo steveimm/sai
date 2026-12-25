@@ -18,6 +18,9 @@ MCP servers add more, see [mcp.md](mcp.md).
 Independent calls of one response run at the same time.
 `edit`, `write` and MCP tools that are not marked as read-only by their server run alone and in order.
 
+The side chat of `/btw` can only use `read`, `grep`, `find`, `web_search`, `web_fetch`,
+and MCP tools that their server marks as read-only and that the main agent has loaded.
+
 ## Search
 
 `grep` and `find` skip `.git` and files that `.gitignore` or `.ignore` names.

@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::calls::Repeats;
 use crate::agent::events::Events;
-pub use crate::agent::events::{Approval, Event, Retry};
+pub use crate::agent::events::{Approval, Caller, Event, Retry};
 use crate::agent::memory::Memory;
 use crate::agent::prompt::System;
 use crate::agent::recap::Recap;
@@ -389,6 +389,11 @@ impl Agent {
         if let Role::Subagent(main) = &self.role { main.upgrade().map(|main| main.cwd()) } else { None }
     }
 
+    /// The main agent, for a side chat about its conversation.
+    pub fn asked_about(&self) -> Option<Arc<Agent>> {
+        if let Role::Side(main) = &self.role { main.upgrade() } else { None }
+    }
+
     /// The folder of a subagent that does not work in that of the main agent.
     pub fn other_folder(&self) -> Option<PathBuf> {
         let cwd = self.cwd();
@@ -406,6 +411,11 @@ impl Agent {
     pub fn change_dir(&self, cwd: &Path) {
         let old = self.cwd();
         self.enter(cwd);
+        self.record_dir(&old, cwd);
+    }
+
+    /// Stores that the working directory is another one now, and tells the model with the next message.
+    fn record_dir(&self, old: &Path, cwd: &Path) {
         let mut session = self.session();
         // After going back, the next message comes with the folder.
         let needs_note = session.is_saved() && session.moved().is_none();
@@ -413,7 +423,7 @@ impl Agent {
         self.check_saved(&session, result);
         drop(session);
         if needs_note {
-            self.note(Message::folder_changed(&old, cwd));
+            self.note(Message::folder_changed(old, cwd));
         }
     }
 
@@ -546,13 +556,13 @@ impl Agent {
     }
 
     /// Remembers the window that a server has named. From then on, it counts like one in the config.
-    /// A side chat asks with the conversation of the main agent.
+    /// A side chat asks with the conversation of the main agent, so it counts for both.
     fn learn_window(&self, model: &str, window: u64) {
-        let main = if let Role::Side(main) = &self.role { main.upgrade() } else { None };
-        let agent = main.as_deref().unwrap_or(self);
-        // Another model can check the calls.
-        if agent.choice().is_some_and(|choice| choice.model.name() == model) {
-            agent.window.store(window, Ordering::Relaxed);
+        for agent in [Some(self), self.asked_about().as_deref()].into_iter().flatten() {
+            // Another model can check the calls.
+            if agent.choice().is_some_and(|choice| choice.model.name() == model) {
+                agent.window.store(window, Ordering::Relaxed);
+            }
         }
     }
 
@@ -583,7 +593,8 @@ impl Agent {
                 Entry::Session { cwd, .. } | Entry::Cwd { cwd } => Some(cwd.clone()),
                 _ => None,
             });
-            let later = &session.entries()[after + 1..];
+            // A side chat changes no files and starts no tasks.
+            let later = if matches!(self.role, Role::Side(_)) { &[] } else { &session.entries()[after + 1..] };
             let has_work = later.iter().any(Entry::is_work);
             let may_have_ended = later.iter().any(|entry| entry.is_said() || matches!(entry, Entry::Closed))
                 && session.visible().iter().any(|(_, entry)| entry.is_work());
@@ -1279,15 +1290,27 @@ impl Agent {
     }
 
     async fn send(&self, choice: &Choice, messages: Vec<Value>, cancel: &CancellationToken) -> Result<Assistant, Failure> {
-        let (tools, config) = (tools::definitions(self), self.shared.config());
+        self.ask(choice, messages, &tools::definitions(self), self.update_context(), cancel).await
+    }
+
+    /// Asks for the next answer of a conversation, whose size in tokens is an estimate.
+    async fn ask(
+        &self,
+        choice: &Choice,
+        messages: Vec<Value>,
+        tools: &[Value],
+        prompt_tokens: u64,
+        cancel: &CancellationToken,
+    ) -> Result<Assistant, Failure> {
+        let config = self.shared.config();
         let request = Request {
             model: &choice.model,
             level: &choice.level,
             messages,
-            tools: &tools,
+            tools,
             response_format: None,
             allow_tools: true,
-            prompt_tokens: self.update_context(),
+            prompt_tokens,
             window: self.window(),
             compaction: &config.compaction,
             cwd: self.cwd(),
@@ -1384,7 +1407,10 @@ impl Agent {
     }
 
     /// Some servers count calls from zero in every response, which would mix up calls and results.
+    /// The requests of a side chat also have the calls of the main agent, which can get the same ID later. So it always gives its own.
+    /// Those of Claude Code are unique, and it needs them back.
     fn make_ids_unique(&self, message: &mut Assistant) {
+        let is_side = matches!(self.role, Role::Side(_)) && !self.uses_claude_code();
         let session = self.session();
         let mut used: HashSet<&str> = HashSet::new();
         for entry in session.entries() {
@@ -1394,8 +1420,9 @@ impl Agent {
         }
         let mut fresh: HashSet<String> = HashSet::new();
         for call in &mut message.tool_calls {
-            if used.contains(call.id.as_str()) || !fresh.insert(call.id.clone()) {
-                call.id = format!("call_{}", new_id());
+            if is_side || used.contains(call.id.as_str()) || !fresh.insert(call.id.clone()) {
+                // Mistral accepts only nine letters and digits.
+                call.id = format!("c{}", new_id());
                 fresh.insert(call.id.clone());
             }
         }

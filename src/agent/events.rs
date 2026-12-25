@@ -66,11 +66,20 @@ pub enum Event {
 /// The attempt that comes next, when it starts and why the last one has failed.
 pub type Retry = (u32, Instant, String);
 
+/// Who wants to make a call.
+#[derive(Default, PartialEq)]
+pub enum Caller {
+    #[default]
+    Main,
+    /// A subagent with this title.
+    Subagent(String),
+    Side,
+}
+
 /// A question for the user. Dropping `reply` counts as cancelled.
 pub struct Approval {
-    /// Title of the subagent that wants to make the call.
-    pub subagent: Option<String>,
-    /// Its folder, when that is not the one of the main agent.
+    pub caller: Caller,
+    /// The folder of a subagent, when that is not the one of the main agent.
     pub folder: Option<PathBuf>,
     pub tool: String,
     pub arguments: Map<String, Value>,

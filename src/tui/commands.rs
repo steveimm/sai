@@ -592,7 +592,7 @@ impl App {
             self.agent.session().entries().iter().filter_map(typed_prompt).map(|prompt| prompt.text_only()).collect();
         prompts.extend(history::load(&cwd));
         self.composer.set_history(prompts);
-        self.panel.set_cwd(&cwd);
+        self.set_side_folder(&cwd);
         self.main().set_cwd(&cwd);
         self.enter_shown_folder();
 
@@ -1034,6 +1034,7 @@ impl App {
             ("ctrl+c", "clear the input, pause the subagent on screen, or twice to quit"),
             ("ctrl+d", "close the panel on the right, or quit"),
             ("shift+↑/↓", "pin the previous or next message, while one is in view"),
+            ("ctrl+x", "clear the side chat"),
             ("tab", "send as a follow-up, or switch waiting messages when the input is empty"),
             (send.as_str(), "interrupt and send waiting messages now"),
             (EDIT_KEY, "edit waiting messages"),

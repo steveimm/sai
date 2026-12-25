@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::permissions::{self, Decision};
-use crate::agent::{Agent, Event, Outcome};
+use crate::agent::{Agent, Event, Outcome, Role};
 use crate::llm::message::{Assistant, Message, Part, Stop, ToolCall, ToolResult, ToolStatus};
 use crate::session::Entry;
 use crate::text::{clip, millis};
@@ -19,6 +19,7 @@ const MAX_EQUAL_CALLS: u32 = 12;
 /// Responses in a row whose calls were cut by the output limit, after which the run ends.
 const MAX_CUT_RESPONSES: u32 = 3;
 const NOT_RUN: &str = "Not run: the work was interrupted.";
+const ONLY_READS: &str = "Not run: the side chat can only use read, grep, find, web_search, web_fetch and loaded MCP tools that only read.";
 
 /// What happens to one tool call.
 enum Plan {
@@ -59,14 +60,19 @@ impl Agent {
         if let Some(refusal) = &call.refusal {
             return refuse(refusal.clone());
         }
+        let mut tools = tools::definitions(self);
+        tools.retain(|tool| tools::is_allowed(self, tools::name_of(tool)));
+        let tool = tools.iter().find(|tool| tools::name_of(tool) == call.name);
+        if tool.is_none() && matches!(self.role, Role::Side(_)) {
+            return refuse(ONLY_READS.into());
+        }
         if stop == Stop::Length {
             return refuse(
                 "Not run: the response hit the output limit, so the arguments may be incomplete. Send the call again in smaller parts."
                     .into(),
             );
         }
-        let tools = tools::definitions(self);
-        let Some(tool) = tools.iter().find(|tool| tools::name_of(tool) == call.name) else {
+        let Some(tool) = tool else {
             if self.shared.mcp.is_on_demand(&call.name) {
                 return refuse(format!("Not run: {} is not loaded. Load it with tool_search first, then call it.", call.name));
             }

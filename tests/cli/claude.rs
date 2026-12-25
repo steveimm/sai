@@ -6,7 +6,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::mcp::MCP_SERVER;
-use crate::sandbox::{Sandbox, calls, end_when, last, messages, text};
+use crate::sandbox::{Sandbox, calls, end_when, last, messages, text, wait_until};
+use crate::terminal::Terminal;
 
 /// Talks like Claude Code and writes down what it gets.
 const CLAUDE: &str = r#"#!/bin/sh
@@ -72,6 +73,8 @@ while hear; do
     *'Use a wrong tool'*) refuse tool_use ;;
     *'Use a blocked tool'*) refuse refusal ;;
     *'Take your time'*) call bash '{\"command\":\"touch started; sleep 30\"}' ;;
+    *'Wait for go'*) call bash '{\"command\":\"until [ -e go ]; do sleep 0.05; done\"}' ;;
+    *'Fetch it'*) call web_fetch '{\"url\":\"http://127.0.0.1:1/\"}' ;;
     *'Ask a subagent'*) call subagent '{\"action\":\"start\",\"task\":\"Look\"}' ;;
     *'"mcp_response"'*) [ -e "$HOME/busy" ] || message '{"type":"text"}' '{"type":"text_delta","text":"It says walrus."}' end_turn ;;
     *'"type":"user"'*'Read a.txt'* | *'Read a.txt'*'"type":"user"'*)
@@ -368,4 +371,38 @@ fn a_subagent_that_was_paused_when_sai_ended_goes_on_in_its_session_of_claude_co
     assert!(second.contains(" --resume session-") && second.contains(" --resume-session-at answer-"), "{second}");
     assert!(second.contains("\"tool_result\"") && second.contains("Continue where you stopped."), "{second}");
     assert!(!second.contains("Take your time"), "{second}");
+}
+
+#[test]
+fn a_side_question_gets_its_results_in_the_same_session_of_claude_code_while_the_main_agent_goes_on() {
+    let sandbox = sandbox("claude-side");
+    let logs = || (0..).map_while(|number| std::fs::read_to_string(sandbox.path(&format!("home/claude-{number}.log"))).ok());
+    let mut terminal = Terminal::start(command(&sandbox, &[]), "");
+    terminal.write("Wait for go\r");
+    terminal.wait_for("Elapsed");
+    terminal.write("/permissions manual\r");
+    terminal.wait_for("manual mode");
+    terminal.write("/btw Fetch it\r");
+    terminal.wait_for("Allow web_fetch for the side chat?");
+    let started = logs().count();
+
+    // The conversation of the main agent grows before the side chat has its result.
+    sandbox.write("work/go", "");
+    wait_until(&mut terminal.sai, || std::fs::read_to_string(sandbox.session_file()).unwrap().contains("It says walrus."));
+    std::thread::sleep(Duration::from_millis(600));
+    terminal.write("\r");
+    terminal.wait_for("It says walrus.");
+    terminal.wait_until_gone("Working");
+    assert_eq!(logs().count(), started);
+    let side = logs().last().unwrap();
+    let results: Vec<&str> = side.lines().filter(|line| line.contains(r#""result":{"content""#)).collect();
+    assert!(results.len() == 1 && results[0].contains("only reads public addresses"), "{results:?}");
+
+    // The next question comes after what the main agent has done meanwhile, so another process gets the rest.
+    terminal.write("Sure?\r");
+    terminal.wait_for("Yes.");
+    let next = logs().last().unwrap();
+    assert_eq!(logs().count(), started + 1);
+    assert!(next.contains(r#""name":"mcp__sai__web_fetch""#) && next.contains("Sure?") && !next.contains("not here yet"), "{next}");
+    terminal.close();
 }

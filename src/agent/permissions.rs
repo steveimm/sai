@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::memory::Memory;
-use crate::agent::{Agent, Approval, Event, Role};
+use crate::agent::{Agent, Approval, Caller, Event, Role};
 use crate::config::{Mode, Model};
 use crate::llm::message::{Message, ToolCall, ToolStatus, text_of};
 use crate::llm::{Failure, Request, Status};
@@ -97,9 +97,14 @@ pub async fn decide(
 
     let real_path = tools::real_path(&call.name, arguments, &agent.cwd(), cancel).await;
     let preview = tools::preview(&call.name, Value::Object(arguments.clone()), agent.cwd(), cancel).await;
+    let caller = match agent.role {
+        Role::Main => Caller::Main,
+        Role::Subagent(_) => Caller::Subagent(agent.session().title().unwrap_or_default().into()),
+        Role::Side(_) => Caller::Side,
+    };
     let (reply, answer) = oneshot::channel();
     agent.emit(Event::Approval(Box::new(Approval {
-        subagent: agent.session().title().map(String::from),
+        caller,
         folder: agent.other_folder(),
         tool: call.name.clone(),
         arguments: arguments.clone(),
@@ -254,11 +259,11 @@ fn without_logins(text: &str) -> String {
 /// The user's messages and the agent's calls. Model text and tool results are left out, as they can carry injected instructions.
 fn transcript(agent: &Agent, call: &ToolCall) -> Vec<Value> {
     match &agent.role {
-        Role::Subagent(main) => {
+        Role::Subagent(main) | Role::Side(main) => {
             let before = main.upgrade().map_or_else(Vec::new, |main| entries_of(&main, call));
             [before, entries_of(agent, call)].concat()
         }
-        Role::Main | Role::Side(_) => entries_of(agent, call),
+        Role::Main => entries_of(agent, call),
     }
 }
 

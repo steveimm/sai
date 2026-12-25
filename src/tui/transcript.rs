@@ -176,6 +176,10 @@ impl Transcript {
         self.cwd = cwd.into();
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+
     /// Shows which calls have used a skill. What was one stays one, also when the skills are others now, such as in another folder.
     pub fn set_skills(&mut self, skills: &Skills) {
         if Arc::ptr_eq(&self.skills, skills) {

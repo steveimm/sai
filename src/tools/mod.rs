@@ -76,7 +76,11 @@ impl Context {
 }
 
 /// The tools of an agent, always in the same order so that the prompt stays the same.
+/// A side chat has those of the main agent, so that the server can reuse its cache. `is_allowed` says which of them it can use.
 pub fn definitions(agent: &Agent) -> Vec<Value> {
+    if let Some(main) = agent.asked_about() {
+        return definitions(&main);
+    }
     let mut tools = vec![
         read::definition(),
         search::grep_definition(),
@@ -120,9 +124,18 @@ pub fn exists(agent: &Agent, name: &str) -> bool {
     definitions(agent).iter().any(|tool| name_of(tool) == name)
 }
 
+fn only_reads(agent: &Agent, name: &str) -> bool {
+    matches!(name, "read" | "grep" | "find" | "web_search" | "web_fetch") || agent.shared.mcp.is_read_only(name)
+}
+
+/// Whether the agent can use a tool of its definitions. A side chat only reads.
+pub fn is_allowed(agent: &Agent, name: &str) -> bool {
+    !matches!(agent.role, Role::Side(_)) || only_reads(agent, name)
+}
+
 /// Whether a call can run at the same time as its neighbours. All others run alone and in order.
 pub fn can_overlap(agent: &Agent, name: &str) -> bool {
-    matches!(name, "read" | "grep" | "find" | "bash" | "web_search" | "web_fetch") || agent.shared.mcp.is_read_only(name)
+    name == "bash" || only_reads(agent, name)
 }
 
 /// Whether manual and auto mode check a call. Each call of a subagent is checked on its own.
