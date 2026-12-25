@@ -1,7 +1,7 @@
 import { Text } from "@codemirror/state"
 import { batch, createEffect, createRoot, createSignal, untrack } from "solid-js"
 import { isWithin } from "./paths.ts"
-import { checkBeforeReload, RequestError, request, watch } from "./server.ts"
+import { RequestError, request, watch } from "./server.ts"
 import { isPreview, keepTab, renameTab, selectedTab, tabs } from "./tabs.ts"
 import type { Location } from "./types/Location.ts"
 import type { Save } from "./types/Save.ts"
@@ -296,11 +296,6 @@ createRoot(() => {
         setDocuments(open)
     })
 })
-const storeAll = () => {
+addEventListener("pagehide", () => {
     for (const document of documents()) document.store()
-}
-addEventListener("pagehide", storeAll)
-checkBeforeReload(() => {
-    storeAll()
-    return documents().every((document) => document.isKept())
 })

@@ -9,6 +9,8 @@ const files = new Map<string, string>()
 const requests: string[] = []
 let gate = Promise.resolve()
 let isConnected = true
+let folder = "/work"
+let isReloaded = false
 const listeners = new Map<string, (event: { preventDefault: () => void }) => void>()
 let socket!: Socket
 
@@ -46,7 +48,7 @@ const hashOf = (text: string) => `hash of ${text}`
 
 async function answer(address: string, { method, body, signal }: RequestInit) {
     const { pathname, searchParams } = new URL(address, "http://a")
-    if (pathname === "/api/project") return Response.json({ folder: "/work", version: "1" })
+    if (pathname === "/api/project") return Response.json({ folder, version: "1" })
     const input = method === "PUT" ? JSON.parse(String(body)) : { path: searchParams.get("path") }
     requests.push(`${method} ${input.path}`)
     const before = files.get(input.path)
@@ -73,13 +75,13 @@ Object.assign(globalThis, {
         getItem: () => null,
         setItem: (key: string) => assert(!key.startsWith("unsaved"), key),
     },
-    location: { hash: "", protocol: "http:", host: "a" },
+    location: { hash: "", protocol: "http:", host: "a", reload: () => (isReloaded = true) },
     fetch: answer,
 })
 
 const { closeTab, openTab, restoreTabs, selectedTab, tabs } = await import("../src/tabs.ts")
 const { close, closing, restoreUnsaved, setClosing, unsaved } = await import("../src/unsaved.ts")
-const { start } = await import("../src/server.ts")
+const { connection, start } = await import("../src/server.ts")
 restoreTabs("/work")
 const { documentAt, moveDocuments, saveSelected } = await import("../src/documents.ts")
 
@@ -439,4 +441,20 @@ test("a file that cannot be shown says why", async () => {
     assert.deepEqual([document.text(), document.error()], [undefined, "gone does not exist."])
     await change("gone", "here")
     assert.deepEqual([document.text()?.toString(), document.error()], ["here", undefined])
+})
+
+test("the page does not turn into another project while it has unsaved text", async () => {
+    const document = await open("a", "one")
+    document.edit(Text.of(["mine"]))
+    listeners.get("pagehide")?.({ preventDefault: () => {} })
+    folder = "/other"
+    socket.onclose()
+    mock.timers.tick(2000)
+    await settle()
+    assert.deepEqual([connection(), isReloaded, document.text()?.toString()], ["replaced", false, "mine"])
+
+    document.edit(Text.of(["one"]))
+    mock.timers.tick(2000)
+    await settle()
+    assert.equal(isReloaded, true)
 })

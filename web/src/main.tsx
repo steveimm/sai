@@ -23,8 +23,7 @@ function Page() {
                 </Match>
                 <Match when={connection() === "replaced"}>
                     <div class="notice warning">
-                        ■ Another project has this address now. The browser cannot keep your unsaved text, so copy it and load the page
-                        again.
+                        ■ Another project is at this address now. Copy your unsaved text, or start sai serve in {project()?.folder} again.
                     </div>
                 </Match>
                 <Match when={connection() === "outdated"}>

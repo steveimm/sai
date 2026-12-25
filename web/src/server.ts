@@ -13,7 +13,7 @@ const PROJECT = "/api/project"
 
 /**
  * `refused` means that the token is not that of this server, which makes a new one at each start.
- * `replaced` means that another project has this address, and `outdated` that sai has another version. The page cannot load itself then.
+ * `replaced` means that another project has this address, and `outdated` that sai has another version. Unsaved text keeps the page open then.
  */
 type Connection = "starting" | "open" | "lost" | "refused" | "replaced" | "outdated"
 
@@ -22,13 +22,9 @@ const [project, setProject] = createSignal<Welcome>()
 /** Null without a repository, and undefined until the server has looked. */
 const [git, setGit] = createSignal<Git | null>()
 
-let isLeaving = false
 let mayReload = () => true
 
 export { connection, git, project }
-
-/** Whether the page loads itself again, which the browser must not ask about. */
-export const isReloading = () => isLeaving
 
 /** Sets what has to be true before the page loads itself again. */
 export function checkBeforeReload(check: () => boolean) {
@@ -50,7 +46,7 @@ export async function request<Output>(
     method: string,
     path: string,
     input: Record<string, unknown> = {},
-    { token = storedToken(), signal }: { token?: string; signal?: AbortSignal } = {},
+    { token = ownToken, signal }: { token?: string; signal?: AbortSignal } = {},
 ): Promise<Output> {
     const isGet = method === "GET"
     const query = isGet ? `?${new URLSearchParams(Object.entries(input).map(([name, value]) => [name, String(value)]))}` : ""
@@ -59,10 +55,11 @@ export async function request<Output>(
     const fail = () => {
         throw new RequestError(0, "There is no connection to sai serve.")
     }
-    if (connection() === "replaced" && path !== PROJECT) fail()
     const body = isGet ? null : JSON.stringify(input)
     const either = AbortSignal.any([alive.signal, ...(signal ? [signal] : [])])
     const reply = await fetch(path + query, { method, headers, body, signal: either }).catch(fail)
+    // Another server has this address now, and only `connect` may talk to it.
+    if (reply.status === 401 && path !== PROJECT) fail()
     const answer = await reply.json().catch(fail)
     if (!reply.ok) throw new RequestError(reply.status, (answer as Failure).error)
     return answer
@@ -79,6 +76,9 @@ function endRequests() {
 function storedToken(): string {
     return localStorage.getItem("token") ?? ""
 }
+
+/** That of the server to which this page belongs. The stored one can already be that of another project. */
+let ownToken = ""
 
 /** A token from the address. Any other page can open this one with a wrong one, so it is stored only when the server takes it. */
 let givenToken: string | undefined
@@ -110,9 +110,10 @@ async function connect() {
     // The address can change until the server has answered, and only this token was tried then.
     const given = givenToken
     givenToken = undefined
+    const token = given ?? storedToken()
     let welcome: Welcome
     try {
-        welcome = await request("GET", PROJECT, {}, { token: given, signal: AbortSignal.timeout(SILENCE) })
+        welcome = await request("GET", PROJECT, {}, { token, signal: AbortSignal.timeout(SILENCE) })
     } catch (error) {
         if (error instanceof RequestError && error.status === 401) {
             if (given) connect()
@@ -127,14 +128,12 @@ async function connect() {
     if (given) localStorage.setItem("token", given)
 
     const known = project()
+    if (!known || known.folder === welcome.folder) ownToken = token
     // Another version of the page or another project has this address now.
     if (known && (known.folder !== welcome.folder || known.version !== welcome.version)) {
-        if (mayReload()) {
-            isLeaving = true
-            return location.reload()
-        }
+        if (mayReload()) return location.reload()
         setConnection(known.folder === welcome.folder ? "outdated" : "replaced")
-        // The user can save or undo the text, or start the right server again.
+        // The user can get rid of the unsaved text, or start the right server again.
         setTimeout(connect, RETRY)
         return
     }
@@ -164,7 +163,7 @@ function open() {
         lose()
     }
     let silence = setTimeout(giveUp, SILENCE)
-    next.onopen = () => next.send(JSON.stringify({ type: "login", token: storedToken() } satisfies FromPage))
+    next.onopen = () => next.send(JSON.stringify({ type: "login", token: ownToken } satisfies FromPage))
     next.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
         clearTimeout(silence)
         silence = setTimeout(giveUp, SILENCE)

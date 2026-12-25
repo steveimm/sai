@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js"
 import { storeItem } from "./remembered.ts"
-import { isReloading } from "./server.ts"
+import { checkBeforeReload } from "./server.ts"
 import { closeTab, focusTab, openTab, selectedTab, type Tab, tabs } from "./tabs.ts"
 
 /** A text that is not saved. It is still there after a reload, but only in this tab of the browser, so no other one can replace it. */
@@ -18,6 +18,9 @@ const [closing, setClosing] = createSignal<Tab>()
 
 export { closing, setClosing, unsaved }
 
+// A reload would keep the text, but Firefox does not ask before it closes a page that nobody has touched since.
+checkBeforeReload(() => unsaved().size === 0)
+
 let prefix = ""
 
 /** Comes before all others here, as `restoreTabs` does for the tabs. */
@@ -28,7 +31,7 @@ export function restoreUnsaved(folder: string) {
     // Its tab is missing when the browser had no room for the list of tabs.
     for (const path of unsaved()) if (!tabs().some((tab) => isEditable(tab) && tab.path === path)) openTab({ kind: "file", path })
     addEventListener("beforeunload", (event) => {
-        if (!isReloading() && tabs().some((tab) => isEditable(tab) && unsaved().has(tab.path))) event.preventDefault()
+        if (tabs().some((tab) => isEditable(tab) && unsaved().has(tab.path))) event.preventDefault()
     })
 }
 

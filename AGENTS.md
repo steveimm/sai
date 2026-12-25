@@ -497,8 +497,10 @@ web/src/compare.ts     finds what differs between two texts
   So a request that never ends would block the document, and each one has a limit and ends with a dead connection, see `endRequests`.
 - Unsaved text is in `sessionStorage`, because two tabs of the browser would replace each other's text in `localStorage`.
   What `remembered` stores is in both: each tab has its own, and a new one starts with the last value of all.
-- The page loads itself again only when all unsaved text is stored, see `checkBeforeReload`.
-  Until then, no request goes to another project, because the page would save its files there.
+- A page belongs to the project with which it has started, and never acts on another one that gets its address.
+  All its requests have `ownToken`, which `connect` changes only for a server of the same project.
+  It loads itself again only without any unsaved text, see `checkBeforeReload`.
+  After a reload, Firefox closes the tab without a question until the user has touched the page.
 - A file is saved with the bytes that it had, apart from what the user has changed.
   Only when all its line ends are those of Windows, they are the separator of the lines.
   Otherwise a carriage return is a character, see `contentOf`.
