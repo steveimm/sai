@@ -6,7 +6,7 @@ Where sai keeps its files, how `config.toml` works, and how to check a change.
 
 | Path | Content |
 | --- | --- |
-| `~/.sai/config.toml` | Your config. `/provider` adds models to its end. |
+| `~/.sai/config.toml` | Your config. `/provider` adds models to its end, and `/env` changes the variables in `[env]`. |
 | `~/.sai/AGENTS.md` | Your instructions for every project, see [skills.md](skills.md). |
 | `~/.sai/skills` | Your skills and those that come with sai, see [skills.md](skills.md). |
 | `~/.sai/mcp.json` | Your MCP servers, see [mcp.md](mcp.md). |
@@ -49,6 +49,13 @@ These variables are set for sai, the commands of the agent, MCP servers and Clau
 Each value is a text in quotes, also a number.
 One that is already set in the shell that starts sai keeps its value.
 A change counts from the next start of sai, not with `/reload`.
+
+`/env` shows, adds, changes and deletes these variables, also while the agent works.
+The list has at most the last 4 characters of each value, and **enter** shows all of it in a form.
+A variable without effect says why: the shell has another value, or it counts after a restart.
+`/env` leaves the rest of `config.toml` as it is, but deletes the comment behind a variable together with it.
+After a change, only you can read and write the file.
+Change the file by hand for a value with line breaks or tabs, and to add or delete one in `env = { ... }`.
 
 `${NAME}` in `api_key` and `headers` is replaced by the environment variable, also in `mcp.json`.
 The variable comes from the shell or from `[env]`.

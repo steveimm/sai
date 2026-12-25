@@ -1,4 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Frame;
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
@@ -6,6 +8,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::text::{plain, single_line};
 use crate::tui::cell::Icon;
 use crate::tui::composer::is_system_key;
+use crate::tui::dialog::{SIDE_COLUMNS, TOP_ROWS, draw_frame, frame_rows, inner_width, title};
 use crate::tui::draft::{Draft, paste_line};
 use crate::tui::row::{self, truncate, wrap};
 use crate::tui::theme::{accent, dim};
@@ -176,8 +179,13 @@ impl Form {
     }
 
     pub fn text(&self, field: usize) -> &str {
+        self.exact_text(field).trim()
+    }
+
+    /// The text with the spaces around it.
+    pub fn exact_text(&self, field: usize) -> &str {
         match &self.fields[field].input {
-            Input::Text { draft, .. } => draft.text.trim(),
+            Input::Text { draft, .. } => &draft.text,
             Input::Options { .. } => "",
         }
     }
@@ -239,9 +247,13 @@ impl Form {
     }
 
     pub fn paste(&mut self, text: &str) -> bool {
+        self.insert(&paste_line(text))
+    }
+
+    /// Puts a text without control characters at the cursor as it is. Returns whether the value has changed.
+    pub fn insert(&mut self, text: &str) -> bool {
         let Input::Text { draft, cursor, .. } = &mut self.fields[self.focus].input else { return false };
-        let text = paste_line(text);
-        draft.insert(*cursor, Draft::plain(text.as_str()));
+        draft.insert(*cursor, Draft::plain(text));
         *cursor += text.len();
         self.note = None;
         !text.is_empty()
@@ -264,8 +276,25 @@ impl Form {
         lines
     }
 
+    /// The rows of the dialog with the form.
+    pub fn height(&self, width: u16) -> u16 {
+        self.rows(inner_width(width)) + frame_rows(2)
+    }
+
+    /// Draws the dialog with the form.
+    pub fn draw(&self, frame: &mut Frame, area: Rect, name: &str, hints: Line<'static>) {
+        // In a very low window, the text gets the row of the divider above it.
+        let is_low = area.height < frame_rows(2) + 2;
+        let height = area.height.saturating_sub(frame_rows(if is_low { 1 } else { 2 }));
+        let ([fields, note], cursor) = self.lines(inner_width(area.width), height.into());
+        draw_frame(frame, area, title(name), vec![fields, note], hints);
+        if let Some((x, y)) = cursor {
+            frame.set_cursor_position((area.x + SIDE_COLUMNS + x, area.y + TOP_ROWS + y));
+        }
+    }
+
     /// The rows of the fields and of the text below them.
-    pub fn rows(&self, width: usize) -> u16 {
+    fn rows(&self, width: usize) -> u16 {
         u16::try_from(self.fields.len() + self.note(width).len()).unwrap_or(u16::MAX)
     }
 

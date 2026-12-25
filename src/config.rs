@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,6 +20,12 @@ pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh
 pub fn sai_dir() -> PathBuf {
     let given = std::env::var_os("SAI_HOME").filter(|path| !path.is_empty());
     given.map_or_else(|| home().join(".sai"), PathBuf::from)
+}
+
+/// Creates the folder of sai and makes other sai processes wait before they change the files in it, see `lock`.
+pub fn lock_sai_dir() -> Result<Option<File>> {
+    create_private_dir(&sai_dir()).with_context(|| format!("Cannot create {}", display_path(&sai_dir())))?;
+    Ok(lock(&sai_dir()))
 }
 
 /// Where the user keeps files for agents. All other folders belong to a project.
@@ -236,6 +242,17 @@ impl Effort {
     }
 }
 
+/// Whether sai can set this variable of `[env]`.
+pub fn check_variable(name: &str, value: &str) -> Result<()> {
+    if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
+        bail!("{name:?} in [env] cannot be an environment variable.");
+    }
+    if ["HOME", "SAI_HOME"].contains(&name) {
+        bail!("{name} cannot be in [env], because it says where this file is.");
+    }
+    Ok(())
+}
+
 impl Compaction {
     pub fn reserve(&self, window: u64) -> u64 {
         self.reserve_tokens.min(window / 4)
@@ -297,27 +314,31 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Self> {
-        let invalid = || format!("Invalid config in {}", Self::path().display());
-        let config: Self = toml::from_str(text).with_context(invalid)?;
-        config.validate().with_context(invalid)?;
+        let invalid = format!("Invalid config in {}", display_path(&Self::path()));
+        // The error itself also quotes the line, which can have a key.
+        let config: Self = toml::from_str(text).map_err(|error| {
+            let count = |end| text.bytes().take(end).filter(|byte| *byte == b'\n').count() + 1;
+            let line = error.span().map_or(String::new(), |span| format!(", line {}", count(span.start)));
+            anyhow!("{}", error.message()).context(format!("{invalid}{line}"))
+        })?;
+        config.validate().context(invalid)?;
         Ok(config)
     }
 
-    /// Sets the variables of `env`. Not safe once there are other threads, which could read one at the same time.
-    pub unsafe fn set_env(&self) {
-        for (name, value) in self.env.iter().filter(|(name, _)| std::env::var_os(name).is_none()) {
+    /// Sets the variables of `env` and returns the names of those that the shell had not set.
+    /// Not safe once there are other threads, which could read one at the same time.
+    pub unsafe fn set_env(&self) -> BTreeSet<String> {
+        let missing = self.env.iter().filter(|(name, _)| std::env::var_os(name).is_none());
+        let set = missing.map(|(name, value)| {
             unsafe { std::env::set_var(name, value) };
-        }
+            name.clone()
+        });
+        set.collect()
     }
 
     fn validate(&self) -> Result<()> {
         for (name, value) in &self.env {
-            if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
-                bail!("{name:?} in [env] cannot be an environment variable.");
-            }
-            if ["HOME", "SAI_HOME"].contains(&name.as_str()) {
-                bail!("{name} cannot be in [env], because it says where this file is.");
-            }
+            check_variable(name, value)?;
         }
         let known = |level: &str| LEVELS.contains(&level);
         for (name, provider) in &self.providers {
@@ -491,8 +512,7 @@ impl State {
 
     /// Saves one change on top of what other running sai processes saved. Their choices do not apply to this process.
     pub fn update(change: impl FnOnce(&mut Self)) -> Result<()> {
-        create_private_dir(&sai_dir()).with_context(|| format!("Cannot create {}", display_path(&sai_dir())))?;
-        let _lock = lock(&sai_dir());
+        let _lock = lock_sai_dir()?;
         Self::update_file(&Self::path(), change)
     }
 
@@ -529,6 +549,24 @@ mod tests {
             assert!(error(line).unwrap().ends_with("in [env] cannot be an environment variable."), "{line}");
         }
         assert!(error("SAI_HOME = \"/a\"").unwrap().contains("says where this file is"));
+    }
+
+    #[test]
+    fn an_error_names_the_line_without_quoting_it() {
+        let error = |text: &str| {
+            let error = format!("{:#}", Config::parse(text).unwrap_err());
+            assert!(!error.contains("sk-secret"), "{error}");
+            error.split_once("config.toml").unwrap().1.to_string()
+        };
+        assert_eq!(error("\n[env]\nA = sk-secret\n"), ", line 3: string values must be quoted, expected literal string");
+        assert_eq!(error("[env]\r\nA = \"sk-secret\r\n"), ", line 2: invalid basic string, expected `\"`");
+        // Only the names are in these, so the user sees what to change.
+        let provider = "[providers.a]\nbase_url = \"http://a\"\n";
+        assert!(
+            error(&format!("{provider}apikey = \"sk-secret\"")).starts_with(", line 3: unknown field `apikey`, expected one of `type`, ")
+        );
+        assert_eq!(error(&format!("{provider}[[providers.a.models]]\nname = \"sk-secret\"")), ", line 3: missing field `id`");
+        assert_eq!(error("max_subagents = 0"), ": max_subagents must be 1 or more.");
     }
 
     #[test]

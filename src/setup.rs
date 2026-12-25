@@ -10,8 +10,7 @@ use futures_util::future::join_all;
 use reqwest::{StatusCode, Url};
 use serde_json::{Map, Value, json};
 
-use crate::config::{Config, Kind, Model, Price, Provider, sai_dir};
-use crate::files::create_private_dir;
+use crate::config::{Config, Kind, Model, Price, Provider, lock_sai_dir};
 use crate::llm::{ask_models, claude, list_models, read_models};
 use crate::text::display_path;
 
@@ -42,6 +41,7 @@ pub fn has(kwargs: &Map<String, Value>, placeholder: &str) -> bool {
 impl Entry {
     /// Adds the model to the end of the config, where the rest of the file stays as the user wrote it. Returns `provider/model`.
     pub fn save(&self) -> Result<String> {
+        let _lock = lock_sai_dir()?;
         let text = Config::read()?;
         let (lines, name) = self.lines(&text)?;
         append(&text, &lines, !self.api_key.is_empty())?;
@@ -138,6 +138,7 @@ pub async fn check_claude_code() -> Result<()> {
 
 /// Adds Claude Code to the end of the config. Returns whether it was not there yet.
 pub fn add_claude_code() -> Result<bool> {
+    let _lock = lock_sai_dir()?;
     let text = Config::read()?;
     let Some(lines) = claude_code(&text)? else { return Ok(false) };
     append(&text, &lines, false)?;
@@ -154,7 +155,7 @@ fn claude_code(text: &str) -> Result<Option<String>> {
 }
 
 /// What stands between the text of the config and new lines at its end.
-fn gap(text: &str) -> &'static str {
+pub fn gap(text: &str) -> &'static str {
     match text {
         _ if text.trim().is_empty() => "",
         _ if text.ends_with('\n') => "\n",
@@ -168,7 +169,6 @@ fn append(text: &str, lines: &str, has_secret: bool) -> Result<()> {
     if Config::parse(&format!("{text}{lines}")).is_err() {
         bail!(closed(&path));
     }
-    create_private_dir(&sai_dir())?;
     let write = || {
         let mut file = File::options().append(true).create(true).mode(0o600).open(&path)?;
         if has_secret {
@@ -191,11 +191,11 @@ fn closed(path: &Path) -> String {
     )
 }
 
-fn quote(text: &str) -> String {
+pub fn quote(text: &str) -> String {
     toml::Value::from(text).to_string()
 }
 
-fn key(name: &str) -> String {
+pub fn key(name: &str) -> String {
     let is_bare = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     if !name.is_empty() && name.chars().all(is_bare) { name.into() } else { quote(name) }
 }

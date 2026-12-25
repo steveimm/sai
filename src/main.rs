@@ -16,7 +16,9 @@ mod text;
 mod tools;
 mod tui;
 mod update;
+mod variables;
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -61,6 +63,8 @@ pub struct Options {
     pub permissions: Option<Mode>,
     pub print: bool,
     pub prompt: String,
+    /// The variables that sai has set, see `Config::set_env`.
+    pub set_env: BTreeSet<String>,
 }
 
 enum Command {
@@ -127,12 +131,10 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode> {
     let command = parse_args()?;
     // What needs a valid config reads it again and shows the error.
-    if let Ok(config) = Config::load() {
-        // SAFETY: sai has started no thread yet.
-        unsafe { config.set_env() };
-    }
+    // SAFETY: sai has started no thread yet.
+    let set_env = Config::load().map(|config| unsafe { config.set_env() }).unwrap_or_default();
     let options = match command {
-        Command::Run(options) => options,
+        Command::Run(options) => Options { set_env, ..options },
         Command::Help => {
             let help = format!("{HELP}\n\nConfig: {}", display_path(&Config::path()));
             return print::show(&help).map(|()| ExitCode::SUCCESS);

@@ -88,7 +88,7 @@ Write to one or ask the main agent to resume it, and it goes on with all it know
 Searches without a key start half a second apart.
 One that Exa refuses because of its limit goes behind the others and is sent up to two more times, after pauses of 2 and 5 seconds.
 When the limit of the day is used up, sai does not try again.
-To use your account, which has higher limits, set the environment variable `EXA_API_KEY`, for example in `[env]` of `config.toml`, see [configuration.md](configuration.md).
+To use your account, which has higher limits, set the environment variable `EXA_API_KEY`, for example with `/env`, see [configuration.md](configuration.md).
 Behind a proxy or over IPv6, Exa requires a key.
 `web_fetch` loads public pages of up to 5 MB, without a proxy, and turns them into Markdown.
 It does not run JavaScript.

@@ -11,7 +11,7 @@ use crate::tui::app::{App, Done};
 use crate::tui::cell::Icon;
 use crate::tui::commands::{Dialog, Kind};
 use crate::tui::composer::is_system_key;
-use crate::tui::dialog::{Item, List, SIDE_COLUMNS, TOP_ROWS, draw_frame, frame_rows, inner_width, title};
+use crate::tui::dialog::{Item, List, frame_rows};
 use crate::tui::draft::paste_line;
 use crate::tui::form::{Field, Form};
 use crate::tui::theme::hints;
@@ -277,7 +277,7 @@ impl Setup {
     pub fn height(&self, width: u16) -> u16 {
         match &self.list {
             Some(list) => list.rows() + frame_rows(1),
-            None => self.form.rows(inner_width(width)) + frame_rows(2),
+            None => self.form.height(width),
         }
     }
 
@@ -288,19 +288,11 @@ impl Setup {
             return list.draw(frame, area, "Model ID", keys);
         }
 
-        // In a very low window, the text gets the row of the divider above it.
-        let is_low = area.height < frame_rows(2) + 2;
-        let height = area.height.saturating_sub(frame_rows(if is_low { 1 } else { 2 }));
-        let width = inner_width(area.width);
-        let ([fields, note], cursor) = self.form.lines(width, height.into());
         let options = self.form.is_on_options().then_some([("←/→", "select"), ("space", "toggle")]);
         let is_choosing = self.form.focus() == ID && self.form.text(ID).is_empty();
         let keys =
             options.into_iter().flatten().chain([("tab", "next"), ("enter", if is_choosing { "choose" } else { "add" }), ("esc", "close")]);
-        draw_frame(frame, area, title("Add a provider"), vec![fields, note], hints(keys));
-        if let Some((x, y)) = cursor {
-            frame.set_cursor_position((area.x + SIDE_COLUMNS + x, area.y + TOP_ROWS + y));
-        }
+        self.form.draw(frame, area, "Add a provider", hints(keys));
     }
 }
 
