@@ -1026,7 +1026,7 @@ mod tests {
         git_in(&other, &["-c", "user.name=b", "-c", "user.email=b@b", "commit", "-q", "--allow-empty", "-m", "Other"]);
         git_in(&other, &["push", "-q"]);
         let error = trial.push().await.unwrap_err();
-        assert!(error.contains("[rejected]") && error.contains("git pull"), "{error}");
+        assert!(error.contains("[rejected]") && error.contains("fetch first"), "{error}");
         trial.git(&["fetch", "-q"]);
         assert_eq!(pushed().await, (main, Some(1), 1, "○✓".into()));
 
