@@ -272,6 +272,41 @@ fn a_visible_page_hears_what_has_changed_on_disk() {
 }
 
 #[test]
+fn a_page_can_stage_and_commit() {
+    let sandbox = Sandbox::new("serve-changes", |_, _| text("Hello."));
+    let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(sandbox.path("work")).status().unwrap().success());
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "a"]);
+    git(&["config", "user.email", "a@a"]);
+    sandbox.write("work/one file", "text\n");
+    let server = Server::start(&sandbox);
+    let (login, origin) = (format!("Bearer {}", server.token), format!("http://{}", server.address));
+    let headers = [("authorization", &*login), ("origin", &*origin), ("content-type", "application/json")];
+    let ask = |method: &str, path: &str, body: Value| {
+        let (status, reply) = server.request(method, path, &headers, &body.to_string());
+        (status, serde_json::from_str::<Value>(reply.split_once("\r\n\r\n").unwrap().1).unwrap())
+    };
+
+    let mut tab = server.tab();
+    tab.say(json!({ "type": "show", "paths": [], "isVisible": true }));
+    let states = |tab: &Tab| tab.heard.iter().filter(|message| message["type"] == "git").count();
+    tab.wait("the state of git", |tab| states(tab) == 1);
+    let (_, sides) = ask("GET", "/api/changes/file?path=one+file&staged=false", json!(null));
+    assert_eq!(sides, json!({ "before": "", "after": "text\n", "note": null }));
+
+    // The tab hears of each action at once.
+    let files = ask("GET", "/api/changes", json!(null)).1["changed"].take();
+    assert_eq!(ask("POST", "/api/changes/stage", json!({ "files": files })).0, 200);
+    tab.wait("the staged file", |tab| states(tab) == 2);
+    assert_eq!(ask("GET", "/api/changes", json!(null)).1["staged"][0]["letter"], "A");
+    let (status, error) = ask("POST", "/api/changes/commit", json!({ "message": " " }));
+    assert!(status == 422 && error["error"].as_str().unwrap().contains("empty commit message"), "{error}");
+    assert_eq!(ask("POST", "/api/changes/commit", json!({ "message": "Start" })).0, 200);
+    tab.wait("the commit", |tab| states(tab) == 3);
+    assert_eq!(ask("GET", "/api/changes", json!(null)).1["commits"][0]["subject"], "Start");
+}
+
+#[test]
 fn a_git_that_hangs_does_not_hold_up_the_files() {
     let sandbox = Sandbox::new("serve-hang", |_, _| text("Hello."));
     std::fs::create_dir(sandbox.path("bin")).unwrap();

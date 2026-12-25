@@ -1,5 +1,5 @@
 import { showView, switchLeft, switchSai } from "./panes.ts"
-import { closeTab, selectedTab } from "./tabs.ts"
+import { closeTab, goToChange, selectedTab } from "./tabs.ts"
 
 interface Action {
     /** The first one is shown to the user. */
@@ -21,6 +21,9 @@ export const actions = {
     sai: { keys: ["ctrl+alt+b"], run: switchSai },
     // Firefox closes its own tab with ctrl+w, unless the user has cleared that.
     close: { keys: ["alt+w", "ctrl+w"], run: closeSelected },
+    // VS Code has alt+f5, which many Linux desktops keep for themselves.
+    nextChange: { keys: ["f7"], run: () => goToChange(1) },
+    previousChange: { keys: ["shift+f7"], run: () => goToChange(-1) },
 } satisfies Record<string, Action>
 
 /** The name of a pressed key, such as `ctrl+shift+e`. */

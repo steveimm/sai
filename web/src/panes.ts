@@ -14,10 +14,12 @@ const [widths, setWidths] = remembered(
     { left: 240, sai: Math.round(globalThis.innerWidth * 0.42) },
     (stored) => Number.isFinite(stored?.left) && Number.isFinite(stored?.sai),
 )
+/** The view that the user has asked for, until it has taken the focus. */
+const [wanted, setWanted] = createSignal<View>()
 /** Whether sai has rung the bell and nobody has looked at it since. */
 const [hasRung, setHasRung] = createSignal(false)
 
-export { hasRung, mode, setHasRung, view, widths }
+export { hasRung, mode, setHasRung, setWanted, view, wanted, widths }
 
 export const isCode = () => mode() === "code"
 export const showsLeft = () => isCode() && isLeftOpen()
@@ -28,6 +30,7 @@ export function showView(name: View) {
     setMode("code")
     setView(name)
     setLeftOpen(true)
+    setWanted(name)
 }
 
 /** What a click on its icon does. The icon of the view on screen closes the pane. */

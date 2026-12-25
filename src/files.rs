@@ -56,11 +56,11 @@ pub fn replace_file_with_mode(path: &Path, data: impl AsRef<[u8]>, mode: Option<
 pub struct TemporaryFile(PathBuf);
 
 impl TemporaryFile {
-    pub fn new(text: &str) -> std::io::Result<Self> {
+    pub fn new(text: impl AsRef<[u8]>) -> std::io::Result<Self> {
         let path = std::env::temp_dir().join(format!("sai-{}.md", new_id()));
         let mut file = File::options().write(true).create_new(true).mode(0o600).open(&path)?;
         let created = Self(path);
-        file.write_all(text.as_bytes())?;
+        file.write_all(text.as_ref())?;
         Ok(created)
     }
 

@@ -35,13 +35,14 @@ impl Project {
     }
 
     /// Where a path of the page leads, also when nothing is there yet. Links must not lead out of the project.
-    pub fn resolve(&self, path: &str) -> Result<PathBuf, Failure> {
-        let outside = || Failure::new(StatusCode::FORBIDDEN, format!("{path} is outside of this project."));
-        if !Path::new(path).components().all(|part| matches!(part, Component::Normal(_))) {
+    pub fn resolve(&self, path: impl AsRef<Path>) -> Result<PathBuf, Failure> {
+        let path = path.as_ref();
+        let outside = || Failure::new(StatusCode::FORBIDDEN, format!("{} is outside of this project.", path.display()));
+        if !path.components().all(|part| matches!(part, Component::Normal(_))) {
             return Err(outside());
         }
-        let path = self.folder.join(path);
-        let real = follow_links(&path).unwrap_or(path);
+        let place = self.folder.join(path);
+        let real = follow_links(&place).unwrap_or(place);
         if real.starts_with(&self.folder) { Ok(real) } else { Err(outside()) }
     }
 }

@@ -16,6 +16,7 @@ const isOpen = (stored: Partial<Open> | null) =>
 const none: Open = { tabs: [], selected: 0 }
 let [open, setOpen] = createSignal(none) as ReturnType<typeof remembered<Open>>
 const [target, setTarget] = createSignal<{ tab: Tab; line: number }>()
+const [step, setStep] = createSignal<{ by: 1 | -1 }>()
 
 /** Comes before all others here. Each project has its own tabs, because several can have the same address one after the other. */
 export function restoreTabs(folder: string) {
@@ -25,8 +26,10 @@ export function restoreTabs(folder: string) {
 export const tabs = () => open().tabs
 export const selectedTab = (): Tab | undefined => tabs()[open().selected]
 
-/** The line that was asked for last. It is new each time, also when the line is the same. */
-export { target }
+/** The line that was asked for last, and how the selected diff has to move between its changes. Both are new each time. */
+export { step, target }
+
+export const goToChange = (by: 1 | -1) => setStep({ by })
 
 export function isSame(one: Tab | undefined, other: Tab | undefined): boolean {
     const staged = (tab: Tab | undefined) => tab?.kind === "diff" && tab.staged

@@ -99,7 +99,8 @@ src/web/project.rs     the folder of the project and its paths
 src/web/tab.rs         the WebSocket of one tab and its messages
 src/web/pane.rs        sai in a pseudo-terminal, with modes.rs for what a later tab has to hear
 src/web/watch.rs       tells a tab what has changed on disk
-src/web/git.rs         the state of git, for all tabs
+src/web/git.rs         runs git, and its state for all tabs
+src/web/changes.rs     lists, compares, stages, commits and pushes changes
 src/web/types.rs       writes the types of the page
 
 web/src/main.tsx       starts the page
@@ -113,7 +114,9 @@ web/src/keys.ts        every shortcut of the page
 web/src/codemirror.ts  colors, languages and extensions of every view with code
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
 web/src/files.tsx, search.tsx, changes.tsx  the views on the left
+web/src/rows.tsx       a long list of which only the rows on screen exist
 web/src/editor.tsx, diff.tsx                the views in the middle
+web/src/compare.ts     finds what differs between two texts
 ```
 
 ### Where code belongs
@@ -448,8 +451,36 @@ web/src/editor.tsx, diff.tsx                the views in the middle
   sai would take them for those of the shell, and a change in the config would have no effect.
 - Each tab looks at its own paths, and one loop looks at git for all of them, so a slow git holds up no file.
   Nothing runs while no page is visible.
+  A slow look is followed by a pause of 20 times its duration, but of at most 30 seconds, or the page would be out of date for minutes.
   A path that is new is reported once, because it can have changed since the page has read it.
-  After an action of git, a handler calls `project.repository.look()`.
+  After an action of git, `Repository::change` calls `look`.
+- The list of changes and both sides of a diff come from the last `Look`, so they fit together.
+  It has more than `git status`, because a push without an upstream or a new remote repository does not change that.
+  What else `changes::list` shows has to be in it too, or the page does not hear of its change.
+- An action applies to a change that the page has shown, and not to a path.
+  The page sends its `ChangedFile::id`, and `changes::chosen` asks git again under the lock and takes only changes that still have it.
+  So a path of the page never reaches git, and what sai has changed in the meantime stays.
+  Only a new text of a file with an `M` is not noticed, because `git status` has no hash of it.
+- An action must not lose what the user has not chosen, and git does not protect that when it gets a path.
+  For `git add` and `git reset`, a path is also a folder with this name, so `changes::forget` takes single paths out of the index.
+  The source of a copy is not touched, see `ChangedFile::gone_path`.
+  `changes::discard` restores no file whose place something else has taken, and `git update-ref` checks the commit of an undo itself.
+  It does not check for a rebase or a merge that is not finished, so `changes::undo` does.
+- An action of git has no terminal, so it fails when it needs a password.
+  It runs until its end when the tab is closed, and ends with the server.
+- `--literal-pathspecs` is only for actions with paths, because hooks get it too and could not use patterns.
+- A shallow clone hides the parents of its last commit, and taking it for the first one would delete the branch.
+  So `changes::undo` reads the commit itself, which names them in any case.
+- The files on disk are compared with what git would write there, so `cat-file` runs the filters of the user, such as for line ends.
+- The list of changes moves while the agent works.
+  So a button acts on the files that it had when it was pressed, and does nothing right after it got others, see `Small`.
+  After an action, the focus goes to the name of a file, because the button belongs to another one by then.
+- `@codemirror/merge` compares only characters and gives up early, which makes one change of everything.
+  So `compare` compares the lines first.
+- Two columns do not wrap their lines.
+  CodeMirror estimates the height of wrapped lines that are off the screen, and `@codemirror/merge` then moves its spacers forever.
+- A diff keeps its place itself when its text or its form changes, see `goTo`.
+  CodeMirror does so only in an editor that scrolls itself or has the focus.
 - What is stored in the browser can come from another version, so `remembered` needs a check for it.
 - Colors, sizes and fonts are variables in `style.css`.
   xterm.js and CodeMirror take theirs from there.
@@ -723,6 +754,8 @@ Ask before you change one.
   They would add more to the program than the own code that replaces them.
 - The built page is not in git.
   Without it, `build.rs` embeds a page that says how to build it, so `cargo build` needs no Node.
+- git runs as a program, so hooks, credentials and the config of the user count.
+- A discard asks no question, and a commit without a staged file is not offered instead of staging everything.
 - xterm.js has no way to give its styles a nonce, so the CSP allows `unsafe-inline` for styles, and only for them.
 - `sai serve` sets `TERM_PROGRAM`, and sai copies through the browser then.
   Its own tools would use the clipboard of the computer with the server.

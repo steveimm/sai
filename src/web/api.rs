@@ -7,6 +7,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::web::changes;
 use crate::web::project::{self, Project};
 
 /// More than the text of any file that the page can edit.
@@ -20,7 +21,7 @@ pub type Reply = Response<Full<Bytes>>;
 pub struct Failure {
     #[serde(skip)]
     pub status: StatusCode,
-    error: String,
+    pub error: String,
 }
 
 impl Failure {
@@ -41,6 +42,14 @@ pub struct Nothing {}
 pub async fn answer(project: Arc<Project>, request: Request<Incoming>) -> Result<Reply, Failure> {
     match (request.method(), request.uri().path()) {
         (&Method::GET, "/api/project") => run(project, request, project::welcome).await,
+        (&Method::GET, "/api/changes") => run_git(project, request, changes::list).await,
+        (&Method::GET, "/api/changes/file") => run_git(project, request, changes::file).await,
+        (&Method::POST, "/api/changes/stage") => run_git(project, request, changes::stage).await,
+        (&Method::POST, "/api/changes/unstage") => run_git(project, request, changes::unstage).await,
+        (&Method::POST, "/api/changes/discard") => run_git(project, request, changes::discard).await,
+        (&Method::POST, "/api/changes/commit") => run_git(project, request, changes::commit).await,
+        (&Method::POST, "/api/changes/undo") => run_git(project, request, changes::undo).await,
+        (&Method::POST, "/api/changes/push") => run_git(project, request, changes::push).await,
         _ => Err(Failure::new(StatusCode::NOT_FOUND, "There is nothing at this address.")),
     }
 }
@@ -56,6 +65,22 @@ where
 {
     let input = read(request).await?;
     let output = tokio::task::spawn_blocking(move || handler(&project, input)).await.expect("a panic ends sai")?;
+    Ok(json(StatusCode::OK, &output))
+}
+
+/// For a handler that waits for git. It goes on when the tab is gone, and ends with the server.
+async fn run_git<Input, Output, Answer>(
+    project: Arc<Project>,
+    request: Request<Incoming>,
+    handler: impl FnOnce(Arc<Project>, Input) -> Answer,
+) -> Result<Reply, Failure>
+where
+    Input: DeserializeOwned,
+    Output: Serialize + Send + 'static,
+    Answer: Future<Output = Result<Output, Failure>> + Send + 'static,
+{
+    let input = read(request).await?;
+    let output = tokio::spawn(handler(project, input)).await.expect("a panic ends sai")?;
     Ok(json(StatusCode::OK, &output))
 }
 
