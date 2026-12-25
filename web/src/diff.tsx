@@ -4,6 +4,7 @@ import { EditorView } from "@codemirror/view"
 import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 import { common, languageOf } from "./codemirror.ts"
 import { changesTo, compare } from "./compare.ts"
+import { find } from "./find.tsx"
 import { Kept } from "./kept.tsx"
 import { git, RequestError, request, watch } from "./server.ts"
 import { isSame, selectedTab, step, type Tab, tabs } from "./tabs.ts"
@@ -159,7 +160,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         shown?.destroy()
         shown = undefined
         if (!sides) return
-        const extensions = [common, EditorState.readOnly.of(true), language ?? []]
+        const extensions = [common, find, EditorState.readOnly.of(true), language ?? []]
         shown = (form ? twoColumns : oneColumn)(container, sides, extensions)
         wasWide = form
         if (place) goTo(shown, place)

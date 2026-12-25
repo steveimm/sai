@@ -3,7 +3,8 @@ import { ClipboardAddon } from "@xterm/addon-clipboard"
 import { FitAddon } from "@xterm/addon-fit"
 import { type ITheme, Terminal as Xterm } from "@xterm/xterm"
 import { createEffect, createSignal, onMount, Show } from "solid-js"
-import { hasRung, setHasRung, showsSai } from "./panes.ts"
+import { followLinks } from "./links.ts"
+import { hasRung, setHasRung, showSai, showsSai } from "./panes.ts"
 import { takePaste } from "./paste.ts"
 import { listen, say, write } from "./server.ts"
 import type { Size } from "./types/Size.ts"
@@ -29,6 +30,14 @@ function themeOf(element: HTMLElement): ITheme {
     theme.brightBlack = color("dim")
     probe.remove()
     return theme
+}
+
+let paste = (_: string) => {}
+
+/** Shows sai and puts a text into its input, as if the user had pasted it. */
+export function insert(text: string) {
+    showSai()
+    paste(text)
 }
 
 /** The terminal of sai. The server runs sai, and all tabs show the same one. */
@@ -79,6 +88,7 @@ export function Sai() {
         document.addEventListener("visibilitychange", useInFront)
         addEventListener("focus", useInFront)
 
+        followLinks(xterm, container)
         // In a tab of another size, this place is another row by the time sai hears of the press.
         const takeOver = (event: MouseEvent) => {
             const now = terminal()?.size
@@ -89,6 +99,11 @@ export function Sai() {
         }
         container.addEventListener("mousedown", takeOver, { capture: true })
         focus = () => xterm.focus()
+        paste = (text) => {
+            use()
+            xterm.paste(text)
+            focus()
+        }
 
         const show = (next: Terminal, isFirst: boolean) => {
             if (terminal()?.isDark !== next.isDark) {

@@ -3,6 +3,7 @@ import { beforeEach, test } from "node:test"
 import { oneOf, remembered } from "../src/remembered.ts"
 import {
     closeTab,
+    focusTab,
     isPreview,
     keepTab,
     openTab,
@@ -39,8 +40,8 @@ test("a file is opened next to the selected one and only once", () => {
     openTab(file("d"))
     assert.deepEqual([paths(), selectedTab()?.path], [["a", "d", "b", "c"], "d"])
 
-    openTab(file("c"), 7)
-    assert.deepEqual([paths().length, selectedTab()?.path, target()?.line], [4, "c", 7])
+    focusTab(file("c"), { line: 7 })
+    assert.deepEqual([paths().length, selectedTab()?.path, target()?.place?.line], [4, "c", 7])
 })
 
 test("a file and its staged and unstaged changes are different tabs", () => {
@@ -79,7 +80,7 @@ test("clicks on files share one tab until it is kept", () => {
     restoreTabs("/work")
     keepTab(file("f"))
     previewTab(file("g"))
-    openTab(file("g"), 3)
+    openTab(file("g"))
     assert.deepEqual(state(), ["a", "f", "g", "c"])
 
     previewTab(file("h"))

@@ -297,6 +297,7 @@ dialog .choices {
 
 .changes,
 .files,
+.search,
 .editor,
 .diff {
     height: 100%;
@@ -360,6 +361,105 @@ dialog .choices {
     overflow: auto;
 }
 
+.problem.warning {
+    color: var(--yellow);
+}
+
+.fields {
+    flex: none;
+    max-width: 560px;
+    padding: 8px 12px;
+    display: grid;
+    gap: 4px;
+}
+
+.fields .line,
+.fields .field {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.fields .field {
+    flex: 1;
+    height: 26px;
+    padding-right: 2px;
+    border: 1px solid var(--line);
+}
+
+.fields .field:focus-within {
+    border-color: var(--accent);
+}
+
+.fields input,
+.names input {
+    flex: 1;
+    min-width: 0;
+    padding: 0 8px;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    outline: none;
+}
+
+.fields button {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    display: grid;
+    place-items: center;
+    color: var(--dim);
+}
+
+.fields button:hover {
+    background: var(--hover);
+    color: var(--text);
+}
+
+.fields button:disabled {
+    background: none;
+    color: var(--line);
+}
+
+.fields button[aria-pressed="true"] {
+    background: var(--selected);
+    color: var(--accent);
+}
+
+.search .note {
+    padding: 0 12px 4px;
+}
+
+.note.one-line {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.names {
+    width: min(560px, 90vw);
+    margin-top: 48px;
+    padding: 0;
+}
+
+.names[open] {
+    max-height: calc(100vh - 96px);
+    display: flex;
+    flex-direction: column;
+}
+
+.names input {
+    flex: none;
+    height: var(--row);
+}
+
+.names [role="listbox"] {
+    overflow: auto;
+    border-top: 1px solid var(--line);
+}
+
 /* The commits follow the files and stay in view when there are many. */
 .rows {
     position: relative;
@@ -385,7 +485,8 @@ dialog .choices {
     background: var(--hover);
 }
 
-.row:has(.name[aria-pressed="true"]) {
+.row:has(.name[aria-pressed="true"]),
+.row[aria-selected="true"] {
     background: var(--selected);
 }
 
@@ -402,6 +503,17 @@ dialog .choices {
 
 .row .folder {
     color: var(--dim);
+}
+
+.row .match {
+    padding-left: 28px;
+    font-family: var(--code-font);
+    tab-size: 4;
+}
+
+.row mark {
+    background: var(--selected);
+    color: var(--accent);
 }
 
 .row .actions {
@@ -424,6 +536,10 @@ dialog .choices {
 
 .row .actions button:hover {
     color: var(--text);
+}
+
+.row .actions button:disabled {
+    color: var(--line);
 }
 
 .row .letter {

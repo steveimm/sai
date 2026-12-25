@@ -1,4 +1,4 @@
-import { showView, switchLeft, switchSai } from "./panes.ts"
+import { setShowsNames, showView, switchLeft, switchSai } from "./panes.ts"
 import { goToChange, selectedTab } from "./tabs.ts"
 import { close } from "./unsaved.ts"
 
@@ -18,10 +18,12 @@ export const actions = {
     files: { keys: ["ctrl+shift+e"], run: () => showView("files") },
     search: { keys: ["ctrl+shift+f"], run: () => showView("search") },
     changes: { keys: ["ctrl+shift+g"], run: () => showView("changes") },
+    names: { keys: ["ctrl+p"], run: () => setShowsNames(true) },
     left: { keys: ["ctrl+b"], run: switchLeft },
     sai: { keys: ["ctrl+alt+b"], run: switchSai },
     // The documents need the text of CodeMirror, which the page does not load at the start.
     save: { keys: ["ctrl+s"], run: () => import("./documents.ts").then(({ saveSelected }) => saveSelected()) },
+    mention: { keys: ["ctrl+l"], run: () => import("./mention.ts").then(({ mention }) => mention()) },
     // Firefox closes its own tab with ctrl+w, unless the user has cleared that.
     close: { keys: ["alt+w", "ctrl+w"], run: closeSelected },
     // VS Code has alt+f5, which many Linux desktops keep for themselves.

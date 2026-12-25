@@ -1,8 +1,17 @@
 import { createSignal } from "solid-js"
+import { showMiddle } from "./panes.ts"
 import { remembered } from "./remembered.ts"
 
 /** Paths are relative to the folder of the project. */
 export type Tab = { kind: "file"; path: string } | { kind: "diff"; path: string; staged: boolean }
+
+/** Where the editor goes in a file. The line and the column count from 1. */
+export interface Place {
+    line: number
+    column?: number
+    /** What it selects there. */
+    length?: number
+}
 
 interface Open {
     tabs: Tab[]
@@ -20,7 +29,7 @@ const isOpen = (stored: Partial<Open> | null) =>
 
 const none: Open = { tabs: [], selected: 0 }
 let [open, setOpen] = createSignal(none) as ReturnType<typeof remembered<Open>>
-const [target, setTarget] = createSignal<{ tab: Tab; line?: number }>()
+const [target, setTarget] = createSignal<{ tab: Tab; place?: Place; takesFocus: boolean }>()
 const [step, setStep] = createSignal<{ by: 1 | -1 }>()
 
 /** Comes before all others here. Each project has its own tabs, because several can have the same address one after the other. */
@@ -33,7 +42,7 @@ export const selectedTab = (): Tab | undefined => tabs()[open().selected]
 export const isPreview = (tab: Tab) => isSame(tab, open().preview)
 
 /**
- * The tab whose view gets the focus, at a line when one was asked for, and how the selected diff has to move between its changes.
+ * The tab whose view goes to a place or gets the focus, and how the selected diff has to move between its changes.
  * Both are new each time.
  */
 export { step, target }
@@ -50,7 +59,7 @@ const indexOf = (tab: Tab) => tabs().findIndex((other) => isSame(tab, other))
 const change = (next: Partial<Open>) => setOpen({ ...open(), ...next })
 
 /** Opens a tab next to the selected one, or selects it when it is there already. */
-export function openTab(tab: Tab, line?: number) {
+export function openTab(tab: Tab) {
     if (indexOf(tab) < 0) {
         const at = Math.min(open().selected + 1, tabs().length)
         change({ tabs: tabs().toSpliced(at, 0, tab), selected: at })
@@ -58,11 +67,11 @@ export function openTab(tab: Tab, line?: number) {
         selectTab(tab)
         keepTab(tab)
     }
-    if (line !== undefined) setTarget({ tab, line })
 }
 
 /** Shows a file until the next one is shown like this, for a click in a list. All of them take the same tab. */
-export function previewTab(tab: Tab) {
+export function previewTab(tab: Tab, place?: Place) {
+    if (place) setTarget({ tab, place, takesFocus: false })
     if (indexOf(tab) >= 0) return selectTab(tab)
     const { preview } = open()
     const at = preview ? indexOf(preview) : -1
@@ -81,9 +90,11 @@ export function selectTab(tab: Tab) {
     if (index >= 0) change({ selected: index })
 }
 
-export function focusTab(tab: Tab) {
+/** Goes to the view of an open tab, which can be hidden. */
+export function focusTab(tab: Tab, place?: Place) {
+    showMiddle()
     selectTab(tab)
-    setTarget({ tab })
+    setTarget({ tab, place, takesFocus: true })
 }
 
 /** Does nothing when the new path has a tab already. */
