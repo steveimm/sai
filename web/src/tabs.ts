@@ -9,13 +9,17 @@ interface Open {
     selected: number
 }
 
+const isTab = (stored: Partial<Tab> | null) => typeof stored?.path === "string" && (stored.kind === "file" || stored.kind === "diff")
+const isOpen = (stored: Partial<Open> | null) =>
+    Number.isInteger(stored?.selected) && Array.isArray(stored?.tabs) && stored.tabs.every(isTab)
+
 const none: Open = { tabs: [], selected: 0 }
-let [open, setOpen] = remembered("tabs", none)
+let [open, setOpen] = createSignal(none) as ReturnType<typeof remembered<Open>>
 const [target, setTarget] = createSignal<{ tab: Tab; line: number }>()
 
 /** Comes before all others here. Each project has its own tabs, because several can have the same address one after the other. */
 export function restoreTabs(folder: string) {
-    ;[open, setOpen] = remembered(`tabs ${folder}`, none)
+    ;[open, setOpen] = remembered(`tabs ${folder}`, none, isOpen)
 }
 
 export const tabs = () => open().tabs

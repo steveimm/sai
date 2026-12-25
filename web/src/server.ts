@@ -7,6 +7,8 @@ import type { ToPage } from "./types/ToPage.ts"
 import type { Welcome } from "./types/Welcome.ts"
 
 const RETRY = 2000
+/** The server says something every 10 seconds. After this time without a word, the connection is dead. */
+const SILENCE = 20_000
 
 /** `refused` means that the token is not that of this server, which makes a new one at each start. */
 type Connection = "starting" | "open" | "lost" | "refused"
@@ -29,28 +31,34 @@ export class RequestError extends Error {
 }
 
 /** The input of a GET request goes into the address, so it can only have text, numbers and booleans. */
-export async function request<Output>(method: string, path: string, input: Record<string, unknown> = {}): Promise<Output> {
+export async function request<Output>(
+    method: string,
+    path: string,
+    input: Record<string, unknown> = {},
+    { token = storedToken(), signal }: { token?: string; signal?: AbortSignal } = {},
+): Promise<Output> {
     const isGet = method === "GET"
     const query = isGet ? `?${new URLSearchParams(Object.entries(input).map(([name, value]) => [name, String(value)]))}` : ""
-    const headers: Record<string, string> = { authorization: `Bearer ${token()}` }
+    const headers: Record<string, string> = { authorization: `Bearer ${token}` }
     if (!isGet) headers["content-type"] = "application/json"
-    const reply = await fetch(path + query, { method, headers, body: isGet ? null : JSON.stringify(input) }).catch(() => {
+    const reply = await fetch(path + query, { method, headers, body: isGet ? null : JSON.stringify(input), signal }).catch(() => {
         throw new RequestError(0, "There is no connection to sai serve.")
     })
     if (!reply.ok) throw new RequestError(reply.status, ((await reply.json()) as Failure).error)
     return reply.json()
 }
 
-function token(): string {
+function storedToken(): string {
     return localStorage.getItem("token") ?? ""
 }
 
+/** A token from the address. Any other page can open this one with a wrong one, so it is stored only when the server takes it. */
+let givenToken: string | undefined
+
 /** The part of an address after `#` is never sent, so only this page knows the token. */
 function takeToken() {
-    const given = /^#token=(\w+)$/.exec(location.hash)?.[1]
-    if (!given) return
-    localStorage.setItem("token", given)
-    history.replaceState(null, "", location.pathname)
+    givenToken = /^#token=(\w+)$/.exec(location.hash)?.[1]
+    if (givenToken) history.replaceState(null, "", location.pathname)
 }
 
 let socket: WebSocket | undefined
@@ -71,14 +79,24 @@ export function start() {
 }
 
 async function connect() {
+    // The address can change until the server has answered, and only this token was tried then.
+    const given = givenToken
+    givenToken = undefined
     let welcome: Welcome
     try {
-        welcome = await request<Welcome>("GET", "/api/project")
+        welcome = await request("GET", "/api/project", {}, { token: given, signal: AbortSignal.timeout(SILENCE) })
     } catch (error) {
-        if (error instanceof RequestError && error.status === 401) setConnection("refused")
-        else retry()
+        if (error instanceof RequestError && error.status === 401) {
+            if (given) connect()
+            else setConnection("refused")
+        } else {
+            givenToken ??= given
+            retry()
+        }
         return
     }
+    if (given) localStorage.setItem("token", given)
+
     const known = project()
     // Another version of the page or another project has this address now.
     if (known && (known.folder !== welcome.folder || known.version !== welcome.version)) return location.reload()
@@ -94,8 +112,21 @@ function retry() {
 function open() {
     const next = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/socket`)
     next.binaryType = "arraybuffer"
-    next.onopen = () => next.send(JSON.stringify({ type: "login", token: token() } satisfies FromPage))
+    const lose = () => {
+        clearTimeout(silence)
+        // A dead connection takes long to close, and nothing it still brings may count.
+        next.onmessage = null
+        next.onclose = null
+        next.close()
+        socket = undefined
+        retry()
+    }
+    let silence = setTimeout(lose, SILENCE)
+    next.onopen = () => next.send(JSON.stringify({ type: "login", token: storedToken() } satisfies FromPage))
     next.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
+        clearTimeout(silence)
+        silence = setTimeout(lose, SILENCE)
+
         // The first message is the answer to the login.
         const isFirst = socket !== next
         if (isFirst) {
@@ -106,16 +137,13 @@ function open() {
         if (typeof data === "string") hear(JSON.parse(data), isFirst)
         else listener?.output(new Uint8Array(data))
     }
-    next.onclose = () => {
-        socket = undefined
-        retry()
-    }
+    next.onclose = lose
 }
 
 function hear(message: ToPage, isFirst: boolean) {
     if (message.type === "git") setGit(message.state)
     else if (message.type === "terminal") listener?.terminal(message, isFirst)
-    else {
+    else if (message.type === "changed") {
         const changed = new Set(message.paths)
         for (const watcher of watchers) {
             const paths = untrack(watcher.paths).filter((path) => changed.has(path))

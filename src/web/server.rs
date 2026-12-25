@@ -2,17 +2,20 @@ use std::convert::Infallible;
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::service::service_fn;
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 
 use crate::web::api::{self, Failure, Reply};
 use crate::web::pane::Pane;
@@ -21,6 +24,8 @@ use crate::web::{page, tab};
 
 /// How long a connection may take to say what it wants.
 const REQUEST_TIME: Duration = Duration::from_secs(10);
+/// How long a connection without a login may stay, also when it reads nothing.
+const VISIT_TIME: Duration = Duration::from_secs(30);
 /// xterm.js adds its styles to the page and has no way to give them a nonce.
 const CONTENT_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
                               connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -53,13 +58,24 @@ impl Server {
     pub async fn connect(self: Arc<Self>, stream: TcpStream) {
         // Keys and their echo are small and must not wait for more.
         let _ = stream.set_nodelay(true);
-        let service = service_fn(move |request| {
+        let has_login = AtomicBool::new(false);
+        let service = service_fn(|request| {
+            has_login.fetch_or(self.has_token(&request), Ordering::Relaxed);
             let server = self.clone();
             async move { Ok::<_, Infallible>(server.answer(request).await) }
         });
         let mut connection = hyper::server::conn::http1::Builder::new();
         connection.timer(TokioTimer::new()).header_read_timeout(REQUEST_TIME);
-        let _ = connection.serve_connection(TokioIo::new(stream), service).with_upgrades().await;
+        let mut visit = pin!(connection.serve_connection(TokioIo::new(stream), service).with_upgrades());
+        // A WebSocket is no longer a part of this and has a time limit of its own.
+        if tokio::time::timeout(VISIT_TIME, &mut visit).await.is_err() && has_login.load(Ordering::Relaxed) {
+            let _ = visit.await;
+        }
+    }
+
+    fn has_token(&self, request: &Request<Incoming>) -> bool {
+        let token = text(request.headers(), header::AUTHORIZATION).and_then(|value| value.strip_prefix("Bearer "));
+        token.is_some_and(|token| self.is_token(token))
     }
 
     async fn answer(self: Arc<Self>, request: Request<Incoming>) -> Reply {
@@ -84,8 +100,7 @@ impl Server {
             return self.open_socket(request);
         }
 
-        let token = text(headers, header::AUTHORIZATION).and_then(|value| value.strip_prefix("Bearer "));
-        if !token.is_some_and(|token| self.is_token(token)) {
+        if !self.has_token(&request) {
             return Err(Failure::new(StatusCode::UNAUTHORIZED, "The token is missing or wrong."));
         }
         if request.method() != Method::GET {
@@ -99,22 +114,14 @@ impl Server {
 
     /// The token comes as the first message, because a page cannot add a header here.
     fn open_socket(self: Arc<Self>, mut request: Request<Incoming>) -> Result<Reply, Failure> {
-        let key = request.headers().get(header::SEC_WEBSOCKET_KEY).map(|key| derive_accept_key(key.as_bytes()));
-        let accept = key.and_then(|key| HeaderValue::from_str(&key).ok());
-        let accept = accept.ok_or_else(|| Failure::new(StatusCode::BAD_REQUEST, "This is not a WebSocket."))?;
+        let reply = create_response_with_body(&request, Full::default);
+        let reply = reply.map_err(|error| Failure::new(StatusCode::BAD_REQUEST, format!("This is not a WebSocket: {error}")))?;
         tokio::spawn(async move {
             if let Ok(stream) = hyper::upgrade::on(&mut request).await {
                 // It ends with an error when the tab is gone, which nobody has to know.
                 let _ = tab::talk(self, TokioIo::new(stream)).await;
             }
         });
-
-        let mut reply = Response::default();
-        *reply.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
-        let headers = reply.headers_mut();
-        headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
-        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
-        headers.insert(header::SEC_WEBSOCKET_ACCEPT, accept);
         Ok(reply)
     }
 }

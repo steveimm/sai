@@ -18,9 +18,16 @@ fn main() -> Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
 
     let mut files = Vec::new();
-    if dist.join("index.html").exists() {
+    if let Ok(page) = dist.join("index.html").metadata() {
         list(dist, &mut files)?;
         files.sort();
+
+        println!("cargo:rerun-if-changed=web/src");
+        let (mut sources, built) = (Vec::new(), page.modified()?);
+        list(Path::new("web/src"), &mut sources)?;
+        if sources.iter().any(|source| source.metadata().and_then(|source| source.modified()).is_ok_and(|changed| changed > built)) {
+            println!("cargo:warning=The page in web/dist is older than its sources. Run npm run build in the folder web.");
+        }
     }
 
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));

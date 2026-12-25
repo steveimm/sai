@@ -55,8 +55,7 @@ where
     Output: Serialize + Send + 'static,
 {
     let input = read(request).await?;
-    let output = tokio::task::spawn_blocking(move || handler(&project, input)).await;
-    let output = output.map_err(|_| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "sai crashed during this request."))??;
+    let output = tokio::task::spawn_blocking(move || handler(&project, input)).await.expect("a panic ends sai")?;
     Ok(json(StatusCode::OK, &output))
 }
 

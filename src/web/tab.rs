@@ -22,8 +22,10 @@ const LOGIN_TIME: Duration = Duration::from_secs(5);
 const MAX_LOGIN: usize = 1 << 10;
 /// Enough for a large text that is pasted into sai.
 const MAX_MESSAGE: usize = 16 << 20;
-/// How often a tab has to show that it is still there, and how long a message to it can take.
-const SIGN_OF_LIFE: Duration = Duration::from_secs(20);
+/// How often both sides show that they are still there. The page waits twice as long, see `SILENCE` in web/src/server.ts.
+const SIGN_OF_LIFE: Duration = Duration::from_secs(10);
+/// How long a message to a tab can take.
+const SEND_TIME: Duration = Duration::from_secs(20);
 
 /// What a tab says. The keys for sai come as binary messages.
 #[derive(Deserialize)]
@@ -53,6 +55,8 @@ pub enum ToPage {
     Git {
         state: Option<Git>,
     },
+    /// Comes regularly, because a page cannot see a ping.
+    Alive,
 }
 
 impl ToPage {
@@ -112,9 +116,10 @@ pub async fn talk(server: Arc<Server>, stream: Stream) -> Result<()> {
                 if !std::mem::take(&mut is_alive) {
                     bail!("The tab does not answer");
                 }
-                Message::Ping(Bytes::new())
+                tokio::time::timeout(SEND_TIME, sink.send(Message::Ping(Bytes::new()))).await??;
+                ToPage::Alive.message()
             }
         };
-        tokio::time::timeout(SIGN_OF_LIFE, sink.send(message)).await??;
+        tokio::time::timeout(SEND_TIME, sink.send(message)).await??;
     }
 }

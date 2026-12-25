@@ -15,6 +15,7 @@ It has a token, which is a new one after each start, and whoever has it can run 
 - The page shows the same interface as sai in a terminal, with its [keys and commands](interface.md).
 - sai goes on when you close the page.
   All tabs with this address show the same sai, in the size of the tab that you have used last.
+  In a tab of another size, the first click only turns to it.
 - After `/quit`, **enter** starts sai again, with a new session.
 - sai keeps the light or dark colors that the browser had at its start.
 - `serve` is a command only when nothing but options follow.
@@ -56,6 +57,7 @@ With Tailscale, run `tailscale serve 7240` next to `sai serve`.
 Open the address that it prints, with `/#token=` and the token of `sai serve` at its end.
 
 With `--host`, other computers reach the server directly.
+With `--host 0.0.0.0`, it listens on all addresses of this computer, so replace `0.0.0.0` in the printed address by its name.
 The connection is not encrypted, so anyone who can read it gets the token.
 Use it only in a network that encrypts itself, such as with the address of this computer in Tailscale.
 Browsers do not let such a page copy to the clipboard.

@@ -16,7 +16,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::start::BROWSER;
+use crate::start::{self, BROWSER};
 use crate::web::modes::Modes;
 use crate::web::tab::ToPage;
 
@@ -146,6 +146,8 @@ impl Pane {
     }
 
     fn spawn(&self, size: Size) -> Result<(Child, AsyncFd<OwnedFd>)> {
+        // Without it, the error would look as if the program did not exist.
+        start::find_folder(&self.folder)?;
         let (side, its) = open_terminal(size).context("Cannot open a terminal")?;
         // SAFETY: The descriptor belongs to `side` and stays open as long as it.
         let side = unsafe { AsyncFd::register(side) }?;

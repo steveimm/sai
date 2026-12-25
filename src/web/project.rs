@@ -7,10 +7,12 @@ use serde::Serialize;
 use crate::files::follow_links;
 use crate::start;
 use crate::web::api::{Failure, Nothing};
+use crate::web::git::Repository;
 
 /// The folder that the page shows. All paths of the page are relative to it.
 pub struct Project {
     folder: PathBuf,
+    pub repository: Repository,
 }
 
 /// What the page has to know before it can show anything.
@@ -25,7 +27,7 @@ pub struct Welcome {
 
 impl Project {
     pub fn new(folder: PathBuf) -> Result<Self> {
-        Ok(Self { folder: start::find_folder(&folder)? })
+        Ok(Self { folder: start::find_folder(&folder)?, repository: Repository::default() })
     }
 
     pub fn folder(&self) -> &Path {

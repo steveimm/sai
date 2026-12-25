@@ -1,8 +1,11 @@
 import { type Accessor, createSignal } from "solid-js"
 
-/** A signal whose value is still there after a reload. */
-export function remembered<Value>(key: string, initial: Value): [Accessor<Value>, (value: Value) => void] {
-    const [value, setValue] = createSignal(read(key, initial))
+/** What was stored can come from another version of the page. */
+type Check<Value> = (stored: Partial<Value> | null) => boolean
+
+/** A signal whose value is still there after a reload. Without a valid one, it starts with `initial`. */
+export function remembered<Value>(key: string, initial: Value, isValid: Check<Value>): [Accessor<Value>, (value: Value) => void] {
+    const [value, setValue] = createSignal(read(key, initial, isValid))
     const store = (next: Value) => {
         setValue(() => next)
         localStorage.setItem(key, JSON.stringify(next))
@@ -10,10 +13,15 @@ export function remembered<Value>(key: string, initial: Value): [Accessor<Value>
     return [value, store]
 }
 
-function read<Value>(key: string, initial: Value): Value {
+function read<Value>(key: string, initial: Value, isValid: Check<Value>): Value {
     try {
-        return JSON.parse(localStorage.getItem(key) ?? "") as Value
+        const stored = JSON.parse(localStorage.getItem(key) ?? "null")
+        return isValid(stored) ? stored : initial
     } catch {
         return initial
     }
+}
+
+export function oneOf(...values: unknown[]) {
+    return (stored: unknown) => values.includes(stored)
 }

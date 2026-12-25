@@ -1,15 +1,19 @@
 import { createSignal } from "solid-js"
-import { remembered } from "./remembered.ts"
+import { oneOf, remembered } from "./remembered.ts"
 
 export type View = "files" | "search" | "changes"
 export type Pane = "left" | "sai"
 
-const [mode, setMode] = remembered<"code" | "chat">("mode", "code")
-const [view, setView] = remembered<View>("view", "files")
-const [isLeftOpen, setLeftOpen] = remembered("left", true)
-const [isSaiOpen, setSaiOpen] = remembered("sai", true)
+const [mode, setMode] = remembered<"code" | "chat">("mode", "code", oneOf("code", "chat"))
+const [view, setView] = remembered<View>("view", "files", oneOf("files", "search", "changes"))
+const [isLeftOpen, setLeftOpen] = remembered("left", true, oneOf(true, false))
+const [isSaiOpen, setSaiOpen] = remembered("sai", true, oneOf(true, false))
 /** In pixels. */
-const [widths, setWidths] = remembered("widths", { left: 240, sai: Math.round(globalThis.innerWidth * 0.42) })
+const [widths, setWidths] = remembered(
+    "widths",
+    { left: 240, sai: Math.round(globalThis.innerWidth * 0.42) },
+    (stored) => Number.isFinite(stored?.left) && Number.isFinite(stored?.sai),
+)
 /** Whether sai has rung the bell and nobody has looked at it since. */
 const [hasRung, setHasRung] = createSignal(false)
 

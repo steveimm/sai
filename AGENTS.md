@@ -98,7 +98,8 @@ src/web/api.rs         the requests of the page and their handlers
 src/web/project.rs     the folder of the project and its paths
 src/web/tab.rs         the WebSocket of one tab and its messages
 src/web/pane.rs        sai in a pseudo-terminal, with modes.rs for what a later tab has to hear
-src/web/watch.rs       looks for changes on disk, with git.rs for the state of git
+src/web/watch.rs       tells a tab what has changed on disk
+src/web/git.rs         the state of git, for all tabs
 src/web/types.rs       writes the types of the page
 
 web/src/main.tsx       starts the page
@@ -106,11 +107,11 @@ web/src/layout.tsx     the strip and the panes, with kept.tsx for views that sta
 web/src/panes.ts       mode, view and widths
 web/src/middle.tsx     the tabs in the middle and the view of the selected one
 web/src/tabs.ts        the open tabs
-web/src/sai.tsx        the pane of sai
+web/src/sai.tsx        the pane of sai, with paste.ts for what is pasted there
 web/src/server.ts      token, requests, the WebSocket and what has changed on disk
 web/src/keys.ts        every shortcut of the page
 web/src/codemirror.ts  colors, languages and extensions of every view with code
-web/src/remembered.ts  signals that survive a reload
+web/src/remembered.ts  signals that survive a reload, with a check of what was stored
 web/src/files.tsx, search.tsx, changes.tsx  the views on the left
 web/src/editor.tsx, diff.tsx                the views in the middle
 ```
@@ -434,14 +435,22 @@ web/src/editor.tsx, diff.tsx                the views in the middle
   That test writes `web/src/types` and fails when they were out of date.
 - The terminal has the size of the tab that was used last, and only the input of this tab counts.
   Every xterm.js answers the questions of a program, so sai would get each answer several times.
-  So the page sends `use` in front of what the user does.
+  So the page sends `use` in front of what the user does, and otherwise only from a window with the focus.
+  The first press in a tab of another size only turns to it, because its place would be another row after the change of size.
+- xterm.js does not clean pasted text, so `takePaste` removes the escape characters.
+  With the end of a paste in it, the rest would count as typed keys and could run a command.
+- Any page can open the address with a wrong token, so the page stores one only after the server has accepted it.
+- A page cannot see a ping, so the server also sends `alive`, and the page connects again when it hears nothing.
 - A tab that joins gets the modes that are on.
   Then the terminal is one row smaller until sai has cleared the screen, because sai draws everything again only after a change of size.
 - sai asks for the background color once, so the pane keeps the colors with which sai was started, see `Terminal::is_dark`.
 - `sai serve` does not set the variables of `[env]`.
   sai would take them for those of the shell, and a change in the config would have no effect.
-- Each tab has its own look at the disk, and nothing runs while the page is not visible.
-  A path that is new there is reported once, because it can have changed since the page has read it.
+- Each tab looks at its own paths, and one loop looks at git for all of them, so a slow git holds up no file.
+  Nothing runs while no page is visible.
+  A path that is new is reported once, because it can have changed since the page has read it.
+  After an action of git, a handler calls `project.repository.look()`.
+- What is stored in the browser can come from another version, so `remembered` needs a check for it.
 - Colors, sizes and fonts are variables in `style.css`.
   xterm.js and CodeMirror take theirs from there.
 - The build of the page fails above the sizes in `vite.config.ts`.

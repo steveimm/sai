@@ -44,21 +44,27 @@ pub enum Command {
 pub fn parse(args: &[OsString]) -> Result<Option<Command>> {
     use lexopt::prelude::*;
     let (mut host, mut port) = ("127.0.0.1".to_string(), 7240);
+    let (mut needs_help, mut unknown) = (false, None);
     let mut parser = lexopt::Parser::from_args(args);
     while let Some(arg) = parser.next()? {
         match arg {
             Long("port") => port = parser.value()?.parse()?,
             Long("host") => host = parser.value()?.string()?,
-            Short('h') | Long("help") => return Ok(Some(Command::Help)),
+            Short('h') | Long("help") => needs_help = true,
             Value(_) => return Ok(None),
-            other => return Err(other.unexpected().into()),
+            // It can be an option for a prompt, which follows then.
+            other => unknown = unknown.or(Some(other.unexpected())),
         }
     }
-    Ok(Some(Command::Serve { host, port }))
+    match unknown {
+        Some(error) => Err(error.into()),
+        None => Ok(Some(if needs_help { Command::Help } else { Command::Serve { host, port } })),
+    }
 }
 
 pub async fn run(command: Command) -> Result<ExitCode> {
     let Command::Serve { host, port } = command else { return show(HELP).map(|()| ExitCode::SUCCESS) };
+    start::watch_panics();
     let server = Arc::new(Server::new(start::current_dir()?)?);
     let listener = TcpListener::bind((host.as_str(), port)).await.map_err(|error| match error.kind() {
         ErrorKind::AddrInUse => anyhow!("Port {port} is already in use. Choose another one with --port."),
@@ -72,9 +78,12 @@ pub async fn run(command: Command) -> Result<ExitCode> {
         warn("The connection is not encrypted. Whoever can read it can run commands on this computer.");
     }
 
+    let project = &server.project;
     tokio::select! {
         () = accept(&listener, &server) => Ok(ExitCode::SUCCESS),
+        () = project.repository.watch(project.folder()) => Ok(ExitCode::SUCCESS),
         code = stopped() => Ok(ExitCode::from(code)),
+        () = start::panicked() => Err(anyhow!("A part of sai crashed, so the server has ended.")),
     }
 }
 

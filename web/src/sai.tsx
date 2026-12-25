@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit"
 import { type ITheme, Terminal as Xterm } from "@xterm/xterm"
 import { createEffect, createSignal, onMount, Show } from "solid-js"
 import { hasRung, setHasRung, showsSai } from "./panes.ts"
+import { takePaste } from "./paste.ts"
 import { listen, say, write } from "./server.ts"
 import type { Size } from "./types/Size.ts"
 import type { Terminal } from "./types/Terminal.ts"
@@ -69,12 +70,24 @@ export function Sai() {
         for (const event of ["focus", "keydown", "pointerdown", "wheel", "paste"]) {
             container.addEventListener(event, use, { capture: true, passive: true })
         }
+        // A window that is only visible must not take the terminal from the one in use.
+        const useInFront = () => document.hasFocus() && use()
         new ResizeObserver(() => {
             measure()
-            use()
+            useInFront()
         }).observe(container)
+        document.addEventListener("visibilitychange", useInFront)
+        addEventListener("focus", useInFront)
 
-        document.addEventListener("visibilitychange", use)
+        // In a tab of another size, this place is another row by the time sai hears of the press.
+        const takeOver = (event: MouseEvent) => {
+            const now = terminal()?.size
+            if (!size || (now?.columns === size.columns && now.rows === size.rows)) return
+            event.preventDefault()
+            event.stopPropagation()
+            xterm.focus()
+        }
+        container.addEventListener("mousedown", takeOver, { capture: true })
         focus = () => xterm.focus()
 
         const show = (next: Terminal, isFirst: boolean) => {
@@ -87,8 +100,9 @@ export function Sai() {
             if (!isFirst) return
             xterm.reset()
             measure()
+            if (next.progress !== "waiting") return useInFront()
             use()
-            if (next.progress === "waiting") start()
+            start()
         }
         listen({ terminal: show, output: (bytes) => xterm.write(bytes) })
 
@@ -110,10 +124,7 @@ export function Sai() {
             // The browser pastes, because sai would take the clipboard of its own computer.
             return !(event.ctrlKey && !event.altKey && event.key === "v")
         })
-        container.addEventListener("paste", (event) => {
-            // sai reads an image itself, which works when the browser is on the same computer.
-            if (!event.clipboardData?.getData("text/plain")) write("\x16")
-        })
+        container.addEventListener("paste", (event) => takePaste(event, (text) => xterm.paste(text), write), { capture: true })
 
         createEffect(() => {
             if (showsSai()) focus()

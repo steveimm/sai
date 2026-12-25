@@ -1,5 +1,6 @@
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,11 @@ struct Server {
 
 impl Server {
     fn start(sandbox: &Sandbox) -> Self {
-        let mut process = sandbox.command(&["serve", "--port", "0"]).stdout(Stdio::piped()).spawn().unwrap();
+        Self::run(sandbox.command(&["serve", "--port", "0"]))
+    }
+
+    fn run(mut command: Command) -> Self {
+        let mut process = command.stdout(Stdio::piped()).spawn().unwrap();
         let mut line = String::new();
         BufReader::new(process.stdout.take().unwrap()).read_line(&mut line).unwrap();
         let (address, token) = line.trim().strip_prefix("http://").and_then(|line| line.split_once("/#token=")).unwrap();
@@ -61,8 +66,12 @@ impl Server {
 
     /// The process of sai in the terminal, if there is one.
     fn sai(&self) -> Option<String> {
-        let output = Command::new("pgrep").args(["-x", "-P", &self.process.id().to_string(), "sai"]).output().unwrap();
-        Some(String::from_utf8(output.stdout).unwrap().trim().to_string()).filter(|id| !id.is_empty())
+        self.children("sai").pop()
+    }
+
+    fn children(&self, name: &str) -> Vec<String> {
+        let output = Command::new("pgrep").args(["-x", "-P", &self.process.id().to_string(), name]).output().unwrap();
+        String::from_utf8(output.stdout).unwrap().lines().map(String::from).collect()
     }
 
     fn stop(mut self) -> ExitStatus {
@@ -263,10 +272,35 @@ fn a_visible_page_hears_what_has_changed_on_disk() {
 }
 
 #[test]
+fn a_git_that_hangs_does_not_hold_up_the_files() {
+    let sandbox = Sandbox::new("serve-hang", |_, _| text("Hello."));
+    std::fs::create_dir(sandbox.path("bin")).unwrap();
+    sandbox.write("bin/git", "#!/bin/sh\nexec sleep 60\n");
+    std::fs::set_permissions(sandbox.path("bin/git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = sandbox.command(&["serve", "--port", "0"]);
+    command.env("PATH", format!("{}:{}", sandbox.path("bin").display(), std::env::var("PATH").unwrap()));
+    let server = Server::run(command);
+
+    let mut tabs = [server.tab(), server.tab()];
+    for tab in &mut tabs {
+        tab.say(json!({ "type": "show", "paths": ["a"], "isVisible": true }));
+        tab.wait("the first look", |tab| tab.heard.iter().any(|message| message["type"] == "changed"));
+        tab.heard.retain(|message| message["type"] != "changed");
+    }
+    sandbox.write("work/a", "a");
+    for tab in &mut tabs {
+        tab.wait("the file", |tab| tab.heard.iter().any(|message| message["type"] == "changed"));
+    }
+    assert_eq!(server.children("sleep").len(), 1);
+}
+
+#[test]
 fn serve_is_a_command_only_with_options() {
     let sandbox = Sandbox::new("serve-command", |_, _| text("Hello."));
     assert!(sandbox.answer(&["serve", "--help"]).contains("--port <port>"));
     assert_eq!(sandbox.answer(&["serve", "the", "page", "--print"]), "Hello.");
+    assert_eq!(sandbox.answer(&["serve", "--print", "the", "page"]), "Hello.");
+    assert!(sandbox.error(&["serve", "--print"]).contains("--print"));
     assert!(sandbox.error(&["serve", "the", "page"]).contains("The interface needs a terminal."));
 
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
