@@ -1,0 +1,72 @@
+import { For, onMount, Show } from "solid-js"
+
+export interface Item {
+    name: string
+    shortcut?: string
+    run: () => void
+}
+
+/** A place in the window. */
+export interface Point {
+    x: number
+    y: number
+}
+
+interface Props {
+    at: Point
+    items: Item[]
+    close: () => void
+}
+
+/** The menu of a right click. */
+export function Menu(props: Props) {
+    let menu!: HTMLDivElement
+    const before = document.activeElement
+    onMount(() => {
+        menu.style.left = `${Math.max(0, Math.min(props.at.x, innerWidth - menu.offsetWidth))}px`
+        menu.style.top = `${Math.max(0, Math.min(props.at.y, innerHeight - menu.offsetHeight))}px`
+        menu.querySelector("button")?.focus()
+    })
+    const leave = () => {
+        if (before instanceof HTMLElement) before.focus()
+        props.close()
+    }
+    const press = (event: KeyboardEvent) => {
+        const buttons = [...menu.querySelectorAll("button")]
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+        const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: -1 }[event.key]
+        if (next !== undefined) buttons.at(next % buttons.length)?.focus()
+        else if (event.key === "Escape" || event.key === "Tab") leave()
+        else return
+        event.preventDefault()
+        event.stopPropagation()
+    }
+    return (
+        <div
+            class="menu"
+            role="menu"
+            ref={menu}
+            onKeyDown={press}
+            onContextMenu={(event) => event.preventDefault()}
+            onFocusOut={(event) => !menu.contains(event.relatedTarget as Node | null) && props.close()}
+        >
+            <For each={props.items}>
+                {(item) => (
+                    <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                            leave()
+                            item.run()
+                        }}
+                    >
+                        {item.name}
+                        <Show when={item.shortcut}>
+                            <span class="shortcut">{item.shortcut}</span>
+                        </Show>
+                    </button>
+                )}
+            </For>
+        </div>
+    )
+}

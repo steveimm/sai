@@ -1,0 +1,346 @@
+import assert from "node:assert/strict"
+import { beforeEach, mock, test } from "node:test"
+import { Text } from "@codemirror/state"
+import type { ToPage } from "../src/types/ToPage.ts"
+
+/** The disk of the server. */
+const files = new Map<string, string>()
+/** What the server gets, in order. A request waits for `gate`. */
+const requests: string[] = []
+let gate = Promise.resolve()
+let isConnected = true
+const listeners = new Map<string, (event: { preventDefault: () => void }) => void>()
+let socket!: Socket
+
+class Socket {
+    onopen = () => {}
+    onclose = () => {}
+    onmessage: ((_: { data: string }) => void) | null = null
+
+    constructor() {
+        socket = this
+    }
+
+    close() {}
+    send() {}
+    say(message: ToPage) {
+        this.onmessage?.({ data: JSON.stringify(message) })
+    }
+}
+
+/** As in a browser, its keys are those that were stored. */
+const storage = Object.create({
+    getItem(this: Record<string, string>, key: string) {
+        return this[key] ?? null
+    },
+    setItem(this: Record<string, string>, key: string, value: string) {
+        if (value.length > 5000) throw new Error("There is no room.")
+        this[key] = value
+    },
+    removeItem(this: Record<string, string>, key: string) {
+        delete this[key]
+    },
+})
+
+const hashOf = (text: string) => `hash of ${text}`
+
+async function answer(address: string, { method, body }: RequestInit) {
+    const { pathname, searchParams } = new URL(address, "http://a")
+    if (pathname === "/api/project") return Response.json({ folder: "/work", version: "1" })
+    const input = method === "PUT" ? JSON.parse(String(body)) : { path: searchParams.get("path") }
+    requests.push(`${method} ${input.path}`)
+    const before = files.get(input.path)
+    await gate
+    if (!isConnected) throw new TypeError()
+    if (method === "GET") {
+        if (before === undefined) return Response.json({ error: `${input.path} does not exist.` }, { status: 404 })
+        return Response.json({ text: before, hash: hashOf(before) })
+    }
+    const now = files.get(input.path)
+    if (now === "read-only") return Response.json({ error: "Permission denied" }, { status: 500 })
+    if (now !== undefined && hashOf(now) !== input.hash) return Response.json({ error: "It has changed." }, { status: 409 })
+    files.set(input.path, input.text)
+    return Response.json({ hash: hashOf(input.text) })
+}
+
+Object.assign(globalThis, {
+    WebSocket: Socket,
+    addEventListener: (name: string, listener: () => void) => listeners.set(name, listener),
+    document: { visibilityState: "visible", addEventListener: () => {} },
+    localStorage: storage,
+    location: { hash: "", protocol: "http:", host: "a" },
+    fetch: answer,
+})
+
+const { closeTab, openTab, restoreTabs, selectedTab, tabs } = await import("../src/tabs.ts")
+const { close, closing, restoreUnsaved, setClosing, unsaved } = await import("../src/unsaved.ts")
+const { start } = await import("../src/server.ts")
+restoreTabs("/work")
+const { documentAt, moveDocuments, saveSelected } = await import("../src/documents.ts")
+
+const settle = () => new Promise((done) => setImmediate(done))
+const file = (path: string) => ({ kind: "file", path }) as const
+
+/** Another program has written the file, and the server says so. */
+async function change(path: string, text: string | undefined) {
+    if (text === undefined) files.delete(path)
+    else files.set(path, text)
+    socket.say({ type: "changed", paths: [path] })
+    await settle()
+}
+
+async function open(path: string, text: string) {
+    files.set(path, text)
+    openTab(file(path))
+    const document = documentAt(path)
+    await settle()
+    return document
+}
+
+/** The document after a reload of the page. */
+async function reload(path: string) {
+    listeners.get("pagehide")?.({ preventDefault: () => {} })
+    const stored = { ...storage }
+    closeTab(file(path))
+    Object.assign(storage, stored)
+    restoreUnsaved("/work")
+    openTab(file(path))
+    const document = documentAt(path)
+    await settle()
+    return document
+}
+
+// The page connects again for as long as it is open, so with real timers this file would never end.
+mock.timers.enable({ apis: ["setTimeout"] })
+start()
+await settle()
+socket.say({ type: "terminal", size: { columns: 80, rows: 24 }, isDark: true, progress: "running" })
+
+beforeEach(() => {
+    for (const tab of tabs()) closeTab(tab)
+    for (const key of Object.keys(storage)) delete storage[key]
+    restoreUnsaved("/work")
+    files.clear()
+    requests.length = 0
+    gate = Promise.resolve()
+    isConnected = true
+})
+
+test("a saved file keeps its line ends and all other characters", async () => {
+    const texts = ["", "a", "a\n", "a\r\nb\r\n", "a\r\nb\nc\r\n", "\ufeffa\rb\n", "a\r\n\r", "\r\n", "\u2028\n\u0085"]
+    for (const [number, text] of texts.entries()) {
+        const document = await open(`file ${number}`, text)
+        const lines = document.text()
+        assert(lines)
+        assert.equal(document.isUnsaved(), false)
+        document.edit(Text.of(["new", ...lines.toJSON()]))
+        assert.equal(await document.save(), true)
+        const end = number === 3 || number === 7 ? "\r\n" : "\n"
+        assert.equal(files.get(document.path()), `new${end}${text}`)
+        document.edit(lines)
+        await document.save()
+        assert.equal(files.get(document.path()), text)
+    }
+})
+
+test("a text is unsaved until it is that of the file again", async () => {
+    const document = await open("a", "one")
+    document.edit(Text.of(["two"]))
+    assert.deepEqual([document.isUnsaved(), [...unsaved()]], [true, ["a"]])
+    document.edit(Text.of(["one"]))
+    assert.deepEqual([document.isUnsaved(), [...unsaved()], Object.keys(storage).filter((key) => key !== "tabs /work")], [false, [], []])
+
+    requests.length = 0
+    assert.equal(await document.save(), true)
+    assert.deepEqual(requests, [])
+})
+
+test("a file without unsaved text follows the disk", async () => {
+    const document = await open("a", "one")
+    await change("a", "of sai")
+    assert.deepEqual([document.text()?.toString(), document.isUnsaved(), document.hasChanged()], ["of sai", false, false])
+})
+
+test("unsaved text is neither replaced nor does it replace what is new on disk", async () => {
+    const document = await open("a", "one")
+    document.edit(Text.of(["mine"]))
+    // The page has not heard of the change yet.
+    files.set("a", "of sai")
+    assert.equal(await document.save(), false)
+    assert.deepEqual([document.text()?.toString(), document.hasChanged(), files.get("a")], ["mine", true, "of sai"])
+    assert.equal(await document.save(), false)
+    assert.equal(files.get("a"), "of sai")
+
+    // The user has compared one version, and then there is another one.
+    document.compare()
+    assert.deepEqual([document.hasChanged(), document.compared()?.toString()], [false, "of sai"])
+    await change("a", "of sai again")
+    assert.deepEqual([document.hasChanged(), document.compared()], [true, undefined])
+    document.compare()
+    assert.equal(await document.save(), true)
+    assert.deepEqual([files.get("a"), document.compared(), document.isUnsaved()], ["mine", undefined, false])
+})
+
+test("the version on disk can be loaded, before and after the user has compared it", async () => {
+    const document = await open("a", "one")
+    for (const isCompared of [false, true]) {
+        document.edit(Text.of(["mine"]))
+        await change("a", `of sai, ${isCompared}`)
+        if (isCompared) document.compare()
+        document.load()
+        const state = [document.text()?.toString(), document.isUnsaved(), document.hasChanged(), document.compared()]
+        assert.deepEqual(state, [`of sai, ${isCompared}`, false, false, undefined])
+    }
+})
+
+test("a change on disk that is taken back or has the same text is no conflict", async () => {
+    const document = await open("a", "one")
+    document.edit(Text.of(["mine"]))
+    await change("a", "of sai")
+    await change("a", "one")
+    assert.deepEqual([document.hasChanged(), document.isUnsaved()], [false, true])
+    await change("a", "mine")
+    assert.deepEqual([document.hasChanged(), document.isUnsaved()], [false, false])
+})
+
+test("a deleted file keeps its text, and saving creates it again", async () => {
+    const document = await open("a", "one")
+    await change("a", undefined)
+    assert.deepEqual([document.isGone(), document.isUnsaved(), document.text()?.toString()], [true, false, "one"])
+    assert.equal(await document.save(), true)
+    assert.deepEqual([document.isGone(), files.get("a")], [false, "one"])
+
+    await change("a", undefined)
+    await change("a", "back")
+    assert.deepEqual([document.isGone(), document.text()?.toString()], [false, "back"])
+})
+
+test("what was read before a save does not count after it", async () => {
+    const document = await open("a", "one")
+    document.edit(Text.of(["two"]))
+    let go = () => {}
+    gate = new Promise((done) => {
+        go = done
+    })
+    socket.say({ type: "changed", paths: ["a"] })
+    const saved = document.save()
+    // The user goes on while the text is saved.
+    await settle()
+    document.edit(Text.of(["three"]))
+    go()
+    assert.equal(await saved, true)
+    assert.deepEqual([files.get("a"), document.isUnsaved(), document.hasChanged()], ["three", false, false])
+    assert.equal(document.text()?.toString(), "three")
+})
+
+test("an edit during a save stays unsaved", async () => {
+    const document = await open("a", "one")
+    document.edit(Text.of(["two"]))
+    let go = () => {}
+    gate = new Promise((done) => {
+        go = done
+    })
+    const saved = document.save()
+    await settle()
+    document.edit(Text.of(["three"]))
+    go()
+    await saved
+    assert.deepEqual([files.get("a"), document.isUnsaved(), document.text()?.toString()], ["two", true, "three"])
+})
+
+test("a save that fails keeps the text and says why", async () => {
+    const document = await open("a", "read-only")
+    document.edit(Text.of(["two"]))
+    assert.equal(await document.save(), false)
+    assert.deepEqual([document.error(), document.isUnsaved()], ["Permission denied", true])
+
+    files.set("a", "read-only")
+    isConnected = false
+    assert.equal(await document.save(), false)
+    assert.deepEqual([document.error(), document.isUnsaved()], ["There is no connection to sai serve.", true])
+})
+
+test("unsaved text survives a reload, also when the file has changed or is gone", async () => {
+    // Its line ends are all those of Windows only after the change.
+    const text = "a\r\nb\nc"
+    for (const [now, state] of [
+        [text, [false, false]],
+        ["of sai", [true, false]],
+        [undefined, [false, true]],
+    ] as const) {
+        const before = await open("a", text)
+        before.edit(Text.of(["a\r", "bc"]))
+        if (now === undefined) files.delete("a")
+        else files.set("a", now)
+
+        const document = await reload("a")
+        assert.deepEqual([document.isUnsaved(), document.text()?.toJSON()], [true, ["a\r", "bc"]])
+        assert.deepEqual([document.hasChanged(), document.isGone()], state)
+        document.compare()
+        assert.equal(await document.save(), true)
+        assert.equal(files.get("a"), "a\r\nbc")
+        closeTab(file("a"))
+    }
+})
+
+test("the browser says when it has no room for the unsaved text", async () => {
+    const document = await open("a", "one")
+    document.edit(Text.of(["a".repeat(6000)]))
+    mock.timers.tick(500)
+    assert.equal(document.isKept(), false)
+    document.edit(Text.of(["short"]))
+    mock.timers.tick(500)
+    assert.equal(document.isKept(), true)
+})
+
+test("only the last tab with unsaved text asks before it is closed", async () => {
+    const document = await open("a", "one")
+    const diff = { kind: "diff", path: "a", staged: false } as const
+    openTab(diff)
+    document.edit(Text.of(["mine"]))
+    close(diff)
+    assert.deepEqual([closing(), tabs()], [undefined, [file("a")]])
+    openTab({ ...diff, staged: true })
+    close(file("a"))
+    assert.deepEqual(closing(), file("a"))
+
+    const isAsked = () => {
+        let isAsked = false
+        listeners.get("beforeunload")?.({ preventDefault: () => (isAsked = true) })
+        return isAsked
+    }
+    assert.equal(isAsked(), true)
+    setClosing(undefined)
+    closeTab(file("a"))
+    assert.deepEqual([unsaved().size, isAsked(), storage["unsaved /work\na"]], [0, false, undefined])
+})
+
+test("the tabs follow a renamed folder with their unsaved text", async () => {
+    const open1 = await open("src/a", "one")
+    await open("src/b", "two")
+    await open("lib/b", "three")
+    await open("src-old", "four")
+    openTab(file("src/a"))
+    open1.edit(Text.of(["mine"]))
+    for (const name of ["a", "b"]) {
+        const text = files.get(`src/${name}`)
+        files.delete(`src/${name}`)
+        if (text !== undefined) files.set(`lib/${name}`, text)
+    }
+    moveDocuments("src", "lib")
+    assert.deepEqual(new Set(tabs().map((tab) => tab.path)), new Set(["lib/a", "src/b", "lib/b", "src-old"]))
+    assert.deepEqual([selectedTab()?.path, [...unsaved()], open1.path()], ["lib/a", ["lib/a"], "lib/a"])
+    assert.equal(documentAt("lib/a"), open1)
+    saveSelected()
+    await settle()
+    assert.equal(files.get("lib/a"), "mine")
+})
+
+test("a file that cannot be shown says why", async () => {
+    openTab(file("gone"))
+    const document = documentAt("gone")
+    await settle()
+    assert.deepEqual([document.text(), document.error()], [undefined, "gone does not exist."])
+    await change("gone", "here")
+    assert.deepEqual([document.text()?.toString(), document.error()], ["here", undefined])
+})

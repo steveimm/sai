@@ -18,7 +18,12 @@ const [project, setProject] = createSignal<Welcome>()
 /** Null without a repository, and undefined until the server has looked. */
 const [git, setGit] = createSignal<Git | null>()
 
+let isLeaving = false
+
 export { connection, git, project }
+
+/** Whether the page loads itself again, which the browser must not ask about. */
+export const isReloading = () => isLeaving
 
 /** A request that the server has refused, with a sentence for the user. Without an answer, the status is 0. */
 export class RequestError extends Error {
@@ -99,7 +104,10 @@ async function connect() {
 
     const known = project()
     // Another version of the page or another project has this address now.
-    if (known && (known.folder !== welcome.folder || known.version !== welcome.version)) return location.reload()
+    if (known && (known.folder !== welcome.folder || known.version !== welcome.version)) {
+        isLeaving = true
+        return location.reload()
+    }
     if (!known) setProject(welcome)
     open()
 }
