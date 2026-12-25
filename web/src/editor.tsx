@@ -2,12 +2,13 @@ import { isolateHistory } from "@codemirror/commands"
 import { goToNextChunk, unifiedMergeView } from "@codemirror/merge"
 import { Compartment, EditorState, type Extension, type StateEffect, type Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
-import { createEffect, createMemo, type JSX, Match, onMount, Show, Switch, untrack } from "solid-js"
+import { createEffect, createMemo, onMount, Show, untrack } from "solid-js"
 import { common, indentationOf, languageOf, none } from "./codemirror.ts"
 import { changesTo, compare } from "./compare.ts"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
-import { focusTab, selectedTab, target } from "./tabs.ts"
+import { buttonFor, Notices } from "./notices.tsx"
+import { selectedTab, target } from "./tabs.ts"
 
 /** What the editor has to restore when the user comes back to a file. */
 interface Place {
@@ -21,64 +22,7 @@ const language = new Compartment()
 const comparison = new Compartment()
 
 /** Shows what is on disk above each place where the text differs. */
-function compareWith(original: Text): Extension {
-    const load = (kind: "accept" | "reject", run: (event: MouseEvent) => void) => {
-        const button = document.createElement("button")
-        button.textContent = "Load"
-        button.className = "action"
-        button.hidden = kind === "accept"
-        button.onmousedown = run
-        // The keyboard makes a click without a count.
-        button.onclick = (event) => event.detail === 0 && run(event)
-        return button
-    }
-    return unifiedMergeView({ original, mergeControls: load, diffConfig: { override: compare } })
-}
-
-function Notices(props: { document: Document }) {
-    const Warning = (warning: { children: JSX.Element }) => <div class="notice warning">■ {warning.children}</div>
-    const button = (name: string, run: () => void) => (
-        <button
-            type="button"
-            class="action"
-            onClick={() => {
-                run()
-                focusTab({ kind: "file", path: props.document.path() })
-            }}
-        >
-            {name}
-        </button>
-    )
-    const save = () => button("Save", props.document.save)
-    const load = () => button("Load", props.document.load)
-    return (
-        <>
-            <Show when={props.document.error()}>
-                <div class="notice error">✗ {props.document.error()}</div>
-            </Show>
-            <Show when={!props.document.isKept()}>
-                <Warning>The browser has no room to keep the unsaved text.</Warning>
-            </Show>
-            <Switch>
-                <Match when={props.document.isGone()}>
-                    <Warning>The file is no longer on disk. {save()}</Warning>
-                </Match>
-                <Match when={props.document.hasChanged()}>
-                    <Warning>
-                        The file has changed on disk. {button("Compare", props.document.compare)}
-                        {load()}
-                    </Warning>
-                </Match>
-                <Match when={props.document.compared()}>
-                    <Warning>
-                        The file has changed on disk. {save()}
-                        {load()}
-                    </Warning>
-                </Match>
-            </Switch>
-        </>
-    )
-}
+const compareWith = (original: Text) => unifiedMergeView({ original, mergeControls: buttonFor("Load"), diffConfig: { override: compare } })
 
 /** Shows the file of the selected tab. One editor serves all of them, with a state for each. */
 export default function Editor() {
@@ -124,6 +68,8 @@ export default function Editor() {
         }
 
         createEffect(() => {
+            // While the user types in the diff of the same file, this view is hidden and does not follow each key.
+            if (selectedTab()?.kind !== "file") return
             const document = current()
             const text = document?.text()
             if (!document || !text) return
@@ -169,7 +115,7 @@ export default function Editor() {
 
     return (
         <div class="editor">
-            <Show when={current()}>{(document) => <Notices document={document()} />}</Show>
+            <Show when={current()}>{(document) => <Notices document={document()} tab={{ kind: "file", path: document().path() }} />}</Show>
             <div class="text" ref={container} hidden={!current()?.text()} />
         </div>
     )

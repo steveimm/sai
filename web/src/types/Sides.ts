@@ -7,4 +7,8 @@ export type Sides = { before: string, after: string,
 /**
  * What has changed besides the text.
  */
-note: string | null, };
+note: string | null, 
+/**
+ * Whether `after` is the text of a file on disk that the page can open with this path. That of a link is only where it leads.
+ */
+canEdit: boolean, };

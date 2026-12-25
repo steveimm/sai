@@ -650,8 +650,21 @@ dialog .choices {
     height: 100%;
 }
 
-.diff .cm-mergeViewEditor + .cm-mergeViewEditor {
+.diff .cm-mergeViewEditor:last-child {
     border-left: 1px solid var(--line);
+}
+
+/* As high as a line, and as far from the top as the first one. */
+.cm-merge-revert .revert {
+    height: calc(1.5 * var(--size));
+    margin-top: 4px;
+    display: grid;
+    place-items: center;
+    color: var(--dim);
+}
+
+.cm-merge-revert .revert:hover {
+    color: var(--text);
 }
 
 /* The terminal can have other colors than the page, because sai keeps those of its start. */

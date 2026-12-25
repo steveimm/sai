@@ -130,6 +130,7 @@ web/src/small.tsx      such a button in a list that moves, which acts only on wh
 web/src/problem.tsx    says why something was not done
 web/src/rows.tsx       a long list of which only the rows on screen exist
 web/src/menu.tsx, dialog.tsx                the menu of a right click, and a question
+web/src/notices.tsx    what the views in the middle say about a file, such as a conflict
 web/src/editor.tsx, diff.tsx                the views in the middle
 web/src/compare.ts     finds what differs between two texts
 ```
@@ -495,7 +496,7 @@ web/src/compare.ts     finds what differs between two texts
   So `compare` compares the lines first.
 - Two columns do not wrap their lines.
   CodeMirror estimates the height of wrapped lines that are off the screen, and `@codemirror/merge` then moves its spacers forever.
-- A diff keeps its place itself when its text or its form changes, see `goTo`.
+- A diff keeps the line of the cursor, or the first one on screen, in its place when its text or its form changes, see `goTo`.
   CodeMirror does so only in an editor that scrolls itself or has the focus.
 - Unsaved text is never lost, and saving never replaces a version that the user has not seen.
   The page sends the hash of the version from which its text comes, and `files::save` compares it under `Project::changes`.
@@ -503,6 +504,11 @@ web/src/compare.ts     finds what differs between two texts
 - `documents.ts` has the text of a file, and no view does.
   A view passes each change to `edit`, and follows when `text` changes by itself, see `changesTo`.
   A view that can change the text has to be in `isEditable`, and one that cannot must not, or unsaved text is closed or saved unseen.
+- The diff of a file that is not staged shows the document, and only its other side comes from `changes::file`.
+  That says with `can_edit` whether the path leads to a normal file, because `files::open` follows a link and the diff shows where it leads.
+  Unsaved text stays in view in any case, also when the file is gone.
+- A hidden editor or diff follows its document only when it is shown, or each key in the other one would compare the whole text.
+- When a diff changes between one column and two, the new view gets the undo history of the old one, which needs exactly the same text.
 - The reads and saves of a document run one after the other.
   Otherwise, a read from before a save would look like a change of another program after it.
   So a request that never ends would block the document, and each one has a limit and ends with a dead connection, see `endRequests`.
@@ -821,6 +827,7 @@ Ask before you change one.
 - git runs as a program, so hooks, credentials and the config of the user count.
 - Deleting a file asks first, because no git brings an untracked one back, and the key for it is easy to hit.
 - Comparing with the version on disk uses the editor and no view of its own, so the user can edit and save there.
+  In a diff, that version takes the place of the one in git until the user has saved or loaded.
 - Replacing everything asks first, because it can change hundreds of files, some of which no git brings back.
   Replacing in one file or one match does not ask.
 - After a replacement, the server sends the new matches of only these files, so the list keeps its place.

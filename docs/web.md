@@ -129,6 +129,9 @@ The changes show what git says about this folder.
 - A click on a file shows it before and after its change.
   Below 900 pixels, both are in one column, so hide sai to see them side by side.
   A click on "unchanged lines" shows these lines.
+- You can edit the text after the change and save it, as in the [editor](#editor).
+  The button **Revert** at a change takes back this one, and **ctrl+z** undoes that.
+  Staged and deleted files, links and submodules can only be read.
 - The buttons of a file, and those of a whole list, are there when the pointer is on its row.
   **Stage** takes the file into the next commit, and **Unstage** takes it out again.
   When a staged file changes again, it is in both lists, and "Changes" has only what is new.

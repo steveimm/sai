@@ -83,7 +83,7 @@ const { closeTab, openTab, restoreTabs, selectedTab, tabs } = await import("../s
 const { close, closing, restoreUnsaved, setClosing, unsaved } = await import("../src/unsaved.ts")
 const { connection, start } = await import("../src/server.ts")
 restoreTabs("/work")
-const { documentAt, moveDocuments, saveSelected } = await import("../src/documents.ts")
+const { documentAt, moveDocuments, olderText, saveSelected } = await import("../src/documents.ts")
 
 const settle = () => new Promise((done) => setImmediate(done))
 const file = (path: string) => ({ kind: "file", path }) as const
@@ -346,12 +346,12 @@ test("the browser says when it has no room for the unsaved text", async () => {
     assert.equal(document.isKept(), true)
 })
 
-test("a tab with unsaved text asks before it is closed, also next to its diff", async () => {
+test("a tab with unsaved text asks before it is closed, also next to its staged version", async () => {
     const document = await open("a", "one")
-    const diff = { kind: "diff", path: "a", staged: false } as const
+    const diff = { kind: "diff", path: "a", staged: true } as const
     openTab(diff)
     document.edit(Text.of(["mine"]))
-    // A diff does not show the unsaved text, so it cannot save it either.
+    // It does not show the unsaved text, so it cannot save it either.
     saveSelected()
     await settle()
     assert.equal(files.get("a"), "one")
@@ -370,6 +370,61 @@ test("a tab with unsaved text asks before it is closed, also next to its diff", 
     setClosing(undefined)
     closeTab(file("a"))
     assert.deepEqual([unsaved().size, isAsked(), storage["unsaved /work\na"]], [0, false, undefined])
+})
+
+test("unsaved text has one document in the file and in its diff, and can be saved in both", async () => {
+    const changed = { kind: "diff", path: "a", staged: false } as const
+    files.set("a", "one")
+    openTab(changed)
+    const document = documentAt("a")
+    await settle()
+    document.edit(Text.of(["mine"]))
+    saveSelected()
+    await settle()
+    assert.deepEqual([files.get("a"), document.isUnsaved()], ["mine", false])
+
+    openTab(file("a"))
+    assert.equal(documentAt("a"), document)
+    document.edit(Text.of(["more"]))
+    close(changed)
+    assert.deepEqual([tabs(), closing(), document.isUnsaved()], [[file("a")], undefined, true])
+    openTab(changed)
+    close(file("a"))
+    assert.deepEqual([tabs(), closing(), documentAt("a").text()?.toString()], [[changed], undefined, "more"])
+    close(changed)
+    assert.deepEqual(closing(), changed)
+    setClosing(undefined)
+})
+
+test("saving in a diff does not bring a deleted file back", async () => {
+    files.set("a", "one")
+    openTab({ kind: "diff", path: "a", staged: false })
+    const document = documentAt("a")
+    await settle()
+    await change("a", undefined)
+    saveSelected()
+    await settle()
+    assert.equal(files.has("a"), false)
+    document.edit(Text.of(["mine"]))
+    saveSelected()
+    await settle()
+    assert.equal(files.get("a"), "mine")
+})
+
+test("only what has changed differs from an older version, whatever the line ends are", async () => {
+    const lines = (version: string, now: string) => olderText(version, now).toJSON()
+    assert.deepEqual(lines("a\r\nb\r\n", "a\r\nc\r\n"), ["a", "b", ""])
+    assert.deepEqual(lines("a\r\nb\r\n", "a\nb\n"), ["a", "b", ""])
+    // The document has the carriage returns in its lines, because this file has both kinds.
+    const document = await open("a", "a\r\nb\n")
+    assert.deepEqual(
+        [lines("a\r\nb\r\n", "a\r\nb\n"), document.text()?.toJSON()],
+        [
+            ["a\r", "b\r", ""],
+            ["a\r", "b", ""],
+        ],
+    )
+    assert.deepEqual(lines("\ufeffa\n", "\ufeffb\n"), ["a", ""])
 })
 
 test("the tabs follow a renamed folder with their unsaved text", async () => {

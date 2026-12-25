@@ -292,7 +292,7 @@ fn a_page_can_stage_and_commit() {
     let states = |tab: &Tab| tab.heard.iter().filter(|message| message["type"] == "git").count();
     tab.wait("the state of git", |tab| states(tab) == 1);
     let (_, sides) = ask("GET", "/api/changes/file?path=one+file&staged=false", json!(null));
-    assert_eq!(sides, json!({ "before": "", "after": "text\n", "note": null }));
+    assert_eq!(sides, json!({ "before": "", "after": "text\n", "note": null, "canEdit": true }));
 
     // The tab hears of each action at once.
     let files = ask("GET", "/api/changes", json!(null)).1["changed"].take();

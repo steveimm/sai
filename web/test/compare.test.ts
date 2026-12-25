@@ -44,6 +44,18 @@ test("a change is as small as possible", () => {
     ])
 })
 
+test("the changes always lead from one text to the other", () => {
+    assert.deepEqual(changed("\na\n", "b\n\na\n"), [["", "b\n"]])
+    // Always the same numbers, so a failure can be repeated.
+    let seed = 1
+    const random = (count: number) => {
+        seed = (seed * 48271) % 0x7fffffff
+        return seed % count
+    }
+    const text = () => Array.from({ length: random(12) }, () => ["a", "b", "\n", "\n", "a\n", "word"][random(6)]).join("")
+    for (let index = 0; index < 2000; index++) changed(text(), text())
+})
+
 test("more lines than there are characters", () => {
     const before = lines(150_000, (index) => `${index}`)
     // The new line has the same character as the old one in its place.

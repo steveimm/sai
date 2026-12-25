@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js"
 import { storeItem } from "./remembered.ts"
 import { checkBeforeReload } from "./server.ts"
-import { closeTab, focusTab, openTab, selectedTab, type Tab, tabs } from "./tabs.ts"
+import { closeTab, focusTab, isSame, openTab, selectedTab, type Tab, tabs } from "./tabs.ts"
 
 /** A text that is not saved. It is still there after a reload, but only in this tab of the browser, so no other one can replace it. */
 export interface Draft {
@@ -60,14 +60,15 @@ export function storeDraft(path: string, draft: Draft): boolean {
     return storeItem("sessionStorage", prefix + path, JSON.stringify(draft))
 }
 
-/** Whether a tab shows the text of the file itself and can change it. A diff can only be read. */
+/** Whether a tab shows the text of the file itself and can change it. The staged version can only be read. */
 export function isEditable(tab: Tab): boolean {
-    return tab.kind === "file"
+    return tab.kind === "file" || !tab.staged
 }
 
-/** Closes a tab, or asks before that when it has unsaved text. */
+/** Closes a tab, or asks before that when its unsaved text has no other tab. */
 export function close(tab: Tab) {
-    if (isEditable(tab) && unsaved().has(tab.path)) return setClosing(tab)
+    const isShown = tabs().some((other) => other.path === tab.path && isEditable(other) && !isSame(tab, other))
+    if (isEditable(tab) && unsaved().has(tab.path) && !isShown) return setClosing(tab)
     closeTab(tab)
     const next = selectedTab()
     if (next) focusTab(next)

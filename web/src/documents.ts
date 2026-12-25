@@ -39,6 +39,12 @@ function contentOf(text: string, separator = separatorOf(text)): Content {
 
 const stringOf = ({ text, separator, mark }: Content) => mark + text.sliceString(0, undefined, separator)
 
+/** An older version, for a comparison with the document of what is on disk now. Each line has its carriage return in both or in none. */
+export function olderText(version: string, now: string): Text {
+    const isMixed = now.includes("\r\n") && separatorOf(now) === "\n"
+    return contentOf(version, isMixed ? "\n" : undefined).text
+}
+
 const isEqual = (one: Content, other: Content) => one.separator === other.separator && one.mark === other.mark && one.text.eq(other.text)
 
 export type Document = ReturnType<typeof createDocument>
@@ -250,7 +256,8 @@ export function documentAt(path: string): Document {
 /** Saves the file of the selected tab. */
 export function saveSelected() {
     const tab = selectedTab()
-    if (tab && isEditable(tab)) documentAt(tab.path).save()
+    // A diff shows no text of a file that is gone, so saving must not bring that back.
+    if (tab?.kind === "file" || (tab && isEditable(tab) && unsaved().has(tab.path))) documentAt(tab.path).save()
 }
 
 /** Follows a file or a folder to its new name. What has a tab there already stays behind, because both can have unsaved text. */
