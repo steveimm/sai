@@ -167,10 +167,10 @@ impl Tool {
         Some((action, argument(&self.arguments, "id").unwrap_or_default().trim().into()))
     }
 
-    /// What the main agent writes to a subagent that is already there.
+    /// What the main agent writes to a subagent.
     fn task(&self) -> Option<String> {
-        let (action, _) = self.subagent_call()?;
-        argument(&self.arguments, "task").filter(|task| action == "resume" && !task.trim().is_empty())
+        let action = argument(&self.arguments, "action").filter(|_| self.name == "subagent")?;
+        argument(&self.arguments, "task").filter(|task| matches!(action.as_str(), "start" | "resume") && !task.trim().is_empty())
     }
 
     pub fn shell_arguments(command: &str) -> String {
@@ -244,16 +244,23 @@ impl Tool {
 
     /// What the call does. A subagent has its title there, and what it is told is in the body.
     fn summary(&self, expanded: bool) -> String {
-        let Some((action, id)) = self.subagent_call() else {
-            return summary(&self.name, &self.arguments, &self.cwd, expanded);
+        let (known, has_task) = (self.subagent_call(), self.task().is_some());
+        let title = match &known {
+            Some((action, id)) => format!("{action} {}", single_line(self.subagent.as_ref().unwrap_or(id))),
+            // A new one has its title in the call.
+            None if has_task => summary(&self.name, &self.arguments, &self.cwd, false),
+            None => return summary(&self.name, &self.arguments, &self.cwd, expanded),
         };
-        let title = format!("{action} {}", single_line(self.subagent.as_ref().unwrap_or(&id)));
         if !expanded {
             return title;
         }
-        let has_task = self.task().is_some();
         let mut others: Map<String, Value> = serde_json::from_str(&self.arguments).unwrap_or_default();
-        others.retain(|name, _| name != "action" && !(name == "task" && has_task));
+        others.retain(|name, value| match name.as_str() {
+            "action" => false,
+            "task" => !has_task,
+            "title" => known.is_some() || !value.is_string(),
+            _ => true,
+        });
         title + &argument_lines(&others)
     }
 
