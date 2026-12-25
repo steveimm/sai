@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::mcp::MCP_SERVER;
 use crate::sandbox::{Reply, Sandbox, calls, last, messages, text, wait_until};
 
 const COLUMNS: u16 = 80;
@@ -158,6 +159,21 @@ impl Terminal {
             }
         }
         changed.into_iter().map(|row| self.screen[row].iter().collect()).collect()
+    }
+
+    /// Whether sai still draws when nothing is typed and what was on its way has arrived.
+    fn is_drawn_again(&mut self) -> bool {
+        let started = Instant::now();
+        let mut buffer = [0; 4096];
+        loop {
+            let is_settled = started.elapsed() > Duration::from_millis(700);
+            let mut poll = libc::pollfd { fd: self.side.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            match unsafe { libc::poll(&mut poll, 1, 1200) } {
+                0 => return false,
+                _ if is_settled => return true,
+                _ => drop(self.side.read(&mut buffer).unwrap()),
+            }
+        }
     }
 
     /// Closes the terminal and returns the exit code of sai, unless it goes on without one.
@@ -906,6 +922,227 @@ fn a_click_opens_background_tasks_and_what_a_dialog_lists() {
     terminal.read_until("Instruction");
     terminal.write("x");
     terminal.read_until("stopped");
+    terminal.close();
+}
+
+/// Writes a skill for the user.
+fn write_skill(sandbox: &Sandbox, name: &str) {
+    std::fs::create_dir_all(sandbox.path(&format!("home/skills/{name}"))).unwrap();
+    sandbox.write(&format!("home/skills/{name}/SKILL.md"), &format!("---\ndescription: To {name}.\n---\nText of {name}."));
+}
+
+fn system(request: &Value) -> &str {
+    messages(request)[0]["content"].as_str().unwrap()
+}
+
+/// The messages of a request that tell the model which skills it has now.
+fn told_skills(request: &Value) -> Vec<&str> {
+    let texts = messages(request)[1..].iter().filter_map(|message| message["content"].as_str());
+    texts.filter(|text| text.contains("The skills have changed.")).collect()
+}
+
+#[test]
+fn skills_that_were_turned_off_are_told_once_and_stay_off() {
+    let sandbox = Sandbox::new("skills-off", |_, request| match last(request) {
+        "Go" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),
+        content => text(&format!("Answer to {}.", content.lines().last().unwrap_or("the call"))),
+    });
+    ["deploy", "review", "test"].iter().for_each(|name| write_skill(&sandbox, name));
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("one\r");
+    terminal.wait_for("Answer to one.");
+
+    // The filter stays as it was typed, and the cursor on its item.
+    terminal.write("/skills\rrev");
+    terminal.wait_for("● review · ~/skills/review");
+    terminal.wait_for("enter use · space toggle");
+    terminal.write(" ");
+    terminal.wait_for("○ review · off · ~/skills/review");
+    terminal.wait_for("enter view · space toggle");
+    terminal.write("\x7f\x7f\x7fdeploy ");
+    terminal.wait_for("○ deploy · off");
+    terminal.write("\x1b");
+    terminal.wait_until_gone("○ deploy");
+    terminal.write("two\r");
+    terminal.wait_for("Answer to two.");
+    terminal.write("/skill:review it\r");
+    terminal.wait_for("The skill \"review\" is turned off. Turn it on in /skills.");
+
+    // What was taken back is no news.
+    terminal.write("\x03/skills\rtest ");
+    terminal.wait_for("○ test · off");
+    terminal.write(" ");
+    terminal.wait_for("● test");
+    terminal.write("\x1b");
+    terminal.wait_until_gone("● test");
+    terminal.write("three\r");
+    terminal.wait_for("Answer to three.");
+
+    // A list that opens reads the folders again, and an agent that works hears of it with its next request.
+    terminal.write("Go\r");
+    terminal.wait_for("Elapsed");
+    write_skill(&sandbox, "new");
+    terminal.write("/skills\rdeploy ");
+    terminal.wait_for("● deploy");
+    terminal.write("\x1b");
+    sandbox.write("work/go", "");
+    wait_until(&mut terminal.sai, || sandbox.requests().len() == 5);
+    terminal.wait_until_gone("Working");
+
+    let requests = sandbox.requests();
+    let counts: Vec<usize> = requests.iter().map(|request| told_skills(request).len()).collect();
+    assert_eq!(counts, [0, 1, 1, 1, 2]);
+    assert!(requests.iter().all(|request| system(request) == system(&requests[0])));
+    let named = |text: &str| ["deploy", "new", "review", "test"].map(|name| text.contains(&format!("\n- {name} (")));
+    assert_eq!(named(system(&requests[0])), [true, false, true, true]);
+    let told = told_skills(&requests[4]);
+    assert_eq!([named(told[0]), named(told[1])], [[false, false, false, true], [true, true, false, true]]);
+    assert!(told[0].starts_with("<sai>\n") && told[0].contains("even if you have read it before"), "{}", told[0]);
+
+    // The new system prompt has it too, and the conversation has nothing to add.
+    terminal.write("/reload\r");
+    terminal.wait_for("Reloaded");
+    terminal.write("four\r");
+    terminal.wait_for("Answer to four.");
+    terminal.close();
+    sandbox.answer(&["-c", "-p", "five"]);
+    for request in &sandbox.requests()[5..] {
+        assert_eq!((named(system(request)), told_skills(request).len()), ([true, true, false, true], 2));
+    }
+    let output = sandbox.sai(&["-p", "/skill:review it"]);
+    assert!(!output.status.success() && String::from_utf8_lossy(&output.stderr).contains("is turned off"));
+
+    // Without the choices, everything counts as its files say.
+    sandbox.write("home/state.json", "{ \"skills_off\": 5 }");
+    let output = sandbox.sai(&["-p", "six"]);
+    assert!(output.status.success() && String::from_utf8_lossy(&output.stderr).contains("state.json is damaged"));
+    assert!(named(system(sandbox.requests().last().unwrap()))[2]);
+}
+
+#[test]
+fn a_subagent_that_works_hears_of_a_skill_that_was_turned_off() {
+    let sandbox = Sandbox::new("skills-subagent", |_, request| match last(request) {
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Find it", "cwd": "../tree" }))]),
+        _ => start_subagent(request),
+    });
+    std::fs::create_dir(sandbox.path("tree")).unwrap();
+    write_skill(&sandbox, "review");
+    let mut terminal = view_subagent(&sandbox);
+    terminal.wait_for("Skills: coding, review, subagent-orchestrate");
+    // Back to the main agent, so that the list is not for the folder of the subagent.
+    terminal.write("\x1b");
+    terminal.wait_for("back to Main");
+    terminal.write("\x1b");
+    terminal.wait_for("Started.");
+    terminal.write("/skills\rreview ");
+    terminal.wait_for("○ review · off");
+    terminal.write("\x1b");
+    terminal.wait_until_gone("○ review");
+    // At another place than the click before, or it could count as a double click.
+    terminal.click(8, 23);
+    terminal.wait_for("ctrl+x");
+    terminal.wait_for("Skills: coding, subagent-orchestrate");
+    terminal.write("\x1b");
+    terminal.wait_for("back to Main");
+    terminal.write("\x1b");
+    sandbox.write("tree/go", "");
+    terminal.wait_for("Bye.");
+    let requests = sandbox.requests();
+    let last_of = |start: &str| requests.iter().rfind(|request| messages(request)[1]["content"].as_str().unwrap().contains(start)).unwrap();
+    for request in [last_of("Find it"), last_of("Go")] {
+        let told = told_skills(request);
+        assert!(told.len() == 1 && !told[0].contains("- review ("), "{told:?}");
+    }
+    terminal.close();
+}
+
+#[test]
+fn a_server_is_turned_on_against_its_file_and_a_working_one_only_when_no_agent_uses_it() {
+    let sandbox = Sandbox::new("servers-off", |_, request| match last(request) {
+        "Go" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),
+        _ => text("Done."),
+    });
+    let server = |is_off: bool| json!({ "command": "sh", "args": [sandbox.path("work/server.sh")], "disabled": is_off });
+    let written = json!({ "mcpServers": { "demo": server(false), "idle": server(true), "only": { "disabled": true } } }).to_string();
+    sandbox.write("home/mcp.json", &written);
+    sandbox.write("work/server.sh", MCP_SERVER);
+    let state = || serde_json::from_str::<Value>(&std::fs::read_to_string(sandbox.path("home/state.json")).unwrap()).unwrap();
+    let file = sandbox.path("home/mcp.json").display().to_string();
+
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("Go\r");
+    terminal.wait_for("Elapsed");
+    terminal.write("/mcp\r");
+    terminal.wait_for("● demo · 2 tools on demand");
+    terminal.wait_for("○ idle · disabled");
+    terminal.write(" ");
+    terminal.wait_for("The agent is working.");
+    sandbox.write("work/go", "");
+    terminal.wait_for("Done.");
+    terminal.wait_until_gone("Working");
+
+    terminal.write("/mcp\r");
+    terminal.wait_for("space toggle · r reconnect");
+    terminal.write(" ");
+    terminal.wait_for("○ demo · off");
+    terminal.write("\x1b[B");
+    terminal.wait_for("› ○ idle");
+    terminal.write(" ");
+    terminal.wait_for("● idle · 2 tools on demand");
+    // It has nothing to start.
+    terminal.write("\x1b[B");
+    terminal.wait_for("› ○ only");
+    terminal.wait_until_gone("space");
+    terminal.write(" ");
+    terminal.write("\x1b");
+    terminal.wait_until_gone("MCP servers\u{20} ");
+    assert_eq!(state()["servers"], json!({ file.as_str(): { "demo": false, "idle": true } }));
+    terminal.write("More\r");
+    wait_until(&mut terminal.sai, || sandbox.requests().len() == 3);
+    terminal.close();
+
+    // The choices count after a restart, and the file is as it was.
+    sandbox.answer(&["-p", "Hello"]);
+    let requests = sandbox.requests();
+    let named = |text: &str| ["demo", "idle"].map(|name| text.contains(&format!("\n- {name}\n")));
+    let news = messages(&requests[2]).iter().filter_map(|message| message["content"].as_str());
+    let news: Vec<&str> = news.filter(|text| text.contains("The MCP servers have changed.")).collect();
+    assert_eq!((news.len(), named(news[0])), (1, [false, true]));
+    assert_eq!([named(system(&requests[0])), named(system(&requests[3]))], [[true, false], [false, true]]);
+    assert_eq!(std::fs::read_to_string(sandbox.path("home/mcp.json")).unwrap(), written);
+
+    // What the file says needs no choice.
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("/mcp\r");
+    terminal.wait_for("● idle");
+    terminal.write(" ");
+    terminal.wait_for("● demo");
+    terminal.write("\x1b[B ");
+    terminal.wait_for("○ idle · disabled");
+    assert_eq!(state()["servers"], json!({}));
+    terminal.close();
+}
+
+#[test]
+fn an_open_list_of_servers_is_drawn_again_only_while_one_connects() {
+    let sandbox = Sandbox::new("servers-live", |_, _| text("Hello."));
+    let server = |command: String| json!({ "command": "sh", "args": ["-c", command] });
+    let program = sandbox.path("work/server.sh").display().to_string();
+    // The second one would arrive with the event for all servers only when the first one has connected too.
+    let waits = server("until [ -e go ]; do sleep 0.05; done; exec sh server.sh".into());
+    let late = server(format!("until [ -e late ]; do sleep 0.05; done; exec sh {program}"));
+    sandbox.write("home/mcp.json", &json!({ "mcpServers": { "late": late, "waits": waits } }).to_string());
+    sandbox.write("work/server.sh", MCP_SERVER);
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("/mcp\r");
+    terminal.wait_for("● late · connecting");
+    terminal.wait_for("enter view · space toggle · esc close");
+    sandbox.write("work/late", "");
+    terminal.wait_for("● late · 2 tools on demand");
+    assert!(terminal.has("● waits · connecting"));
+    sandbox.write("work/go", "");
+    terminal.wait_for("● waits · 2 tools on demand");
+    assert!(!terminal.is_drawn_again());
     terminal.close();
 }
 

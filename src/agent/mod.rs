@@ -8,7 +8,7 @@ mod side;
 pub mod subagent;
 
 use std::borrow::Cow;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
@@ -57,6 +57,8 @@ pub struct Shared {
     /// Models whose server does not support `response_format`.
     pub without_schema: Mutex<HashSet<String>>,
     pub mcp: Mcp,
+    /// The skills that count now in each folder with a system prompt, so that no request has to read them, see `prompt::usable_skills`.
+    pub skills: Mutex<HashMap<PathBuf, Vec<String>>>,
     pub web: Web,
     /// Held while a file is changed, because subagents work at the same time.
     pub files: tokio::sync::Mutex<()>,
@@ -78,6 +80,23 @@ impl Shared {
         *models = config.models().into_iter().map(Arc::new).collect();
         *self.config.write().unwrap() = Arc::new(config);
         self.without_schema.lock().unwrap().clear();
+    }
+
+    /// Reads the skills of a folder for a system prompt. They stay the ones that count until `update_skills`.
+    pub fn read_skills(&self, cwd: &Path) -> Vec<String> {
+        let mut folders = self.skills.lock().unwrap();
+        let skills = prompt::usable_skills(&self.config(), &self.state.read().unwrap(), cwd);
+        folders.insert(cwd.into(), skills.clone());
+        skills
+    }
+
+    /// Reads the skills of all folders again. Each agent tells its model what has changed, see `Agent::changed_skills`.
+    /// A folder that is missing can come back before the next run, so its skills are not gone.
+    pub fn update_skills(&self) {
+        let mut folders = self.skills.lock().unwrap();
+        let (config, state) = (self.config(), self.state.read().unwrap());
+        let found = folders.iter_mut().filter(|(cwd, _)| cwd.is_dir());
+        found.for_each(|(cwd, skills)| *skills = prompt::usable_skills(&config, &state, cwd));
     }
 
     /// How many subagents run at once: the number chosen in the interface, or that of the config.
@@ -390,6 +409,11 @@ impl Agent {
         self.emit(Event::Changed);
     }
 
+    /// The skills that the system prompt names.
+    pub fn named_skills(&self) -> Vec<String> {
+        self.place.read().unwrap().system.skills.clone()
+    }
+
     pub fn queue(&self) -> MutexGuard<'_, Queue> {
         self.queue.lock().unwrap()
     }
@@ -548,17 +572,22 @@ impl Agent {
     /// The servers with tools on demand, when the conversation and the system prompt name others.
     fn changed_servers(&self) -> Option<Message> {
         let servers = self.shared.mcp.on_demand();
-        let session = self.session();
-        let context = session.context();
-        let told = context.iter().rev().find_map(|(_, message)| match message.as_ref() {
-            Message::Servers { servers } => Some(servers),
-            _ => None,
-        });
-        let is_known = match told {
-            Some(told) => *told == servers,
-            None => self.place.read().unwrap().system.servers == servers,
-        };
-        (!is_known).then_some(Message::Servers { servers })
+        let told = self.last_told(|message| if let Message::Servers { servers } = message { Some(servers) } else { None });
+        let known = told.unwrap_or_else(|| self.place.read().unwrap().system.servers.clone());
+        (known != servers).then_some(Message::Servers { servers })
+    }
+
+    /// The skills that the model can use, when the conversation and the system prompt name others.
+    fn changed_skills(&self) -> Option<Message> {
+        let skills = self.shared.skills.lock().unwrap().get(&self.cwd())?.clone();
+        let told = self.last_told(|message| if let Message::Skills { skills } = message { Some(skills) } else { None });
+        let known = told.unwrap_or_else(|| self.named_skills());
+        (known != skills).then_some(Message::Skills { skills })
+    }
+
+    /// The last list of a kind that the model has got as a message. After compaction and on another branch, it may have none.
+    fn last_told(&self, list: impl Fn(&Message) -> Option<&Vec<String>>) -> Option<Vec<String>> {
+        self.session().context().iter().rev().find_map(|(_, message)| list(message).cloned())
     }
 
     /// Stores an entry and shows it. The first thing that is said in another place comes after what has changed.
@@ -949,6 +978,7 @@ impl Agent {
             let goes_on = moment == Moment::AfterTools || inputs.iter().any(is_new);
             if goes_on {
                 self.push_all(self.changed_servers());
+                self.push_all(self.changed_skills());
             }
             self.push_all(inputs);
             if cancel.is_cancelled() {
@@ -1470,6 +1500,54 @@ mod tests {
         agent.push(Entry::Compaction { summary: "Hello.".into(), first_kept, tokens_before: 9 });
         assert_eq!([tell(), tell()], [true, false]);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn changed_skills_are_told_once_and_only_when_they_differ_from_what_the_model_knows() {
+        let [review, deploy] = ["review", "deploy"].map(String::from);
+        let both = vec![deploy.clone(), review.clone()];
+        let (agent, _, folder) = agent("skills", System { skills: both.clone(), ..System::default() });
+        let tell = |skills: &[String]| {
+            agent.shared.skills.lock().unwrap().insert(agent.cwd(), skills.to_vec());
+            let news = agent.changed_skills();
+            let is_new = news.is_some();
+            agent.push_all(news);
+            is_new
+        };
+        // No folder was read again.
+        assert!(agent.changed_skills().is_none());
+        agent.push_all([Message::User { content: vec![Part::text("Hello.")] }]);
+        let one = [review];
+        assert_eq!([tell(&both), tell(&one), tell(&one), tell(&[]), tell(&both), tell(&both)], [false, true, false, true, true, false]);
+        // The branch without the messages has only the system prompt, and so has the conversation after compaction.
+        agent.go_to(1);
+        assert_eq!([tell(&both), tell(&one), tell(&one)], [false, true, false]);
+        let first_kept = agent.session().entries().len();
+        agent.push(Entry::Compaction { summary: "Hello.".into(), first_kept, tokens_before: 9 });
+        assert_eq!([tell(&one), tell(&one)], [true, false]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_is_missing_for_a_moment_keeps_its_skills() {
+        let root = std::env::temp_dir().join(format!("sai-test-{}-missing", std::process::id()));
+        let (folder, away) = (root.join("tree"), root.join("away"));
+        let skill = folder.join(".sai/skills/near");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\ndescription: Looks near.\n---\n").unwrap();
+        let shared = Shared::in_memory();
+        shared.read_skills(&folder);
+        let has_skill = || {
+            shared.update_skills();
+            shared.skills.lock().unwrap()[&folder].iter().any(|skill| skill.starts_with("near ("))
+        };
+        std::fs::rename(&folder, &away).unwrap();
+        let while_missing = has_skill();
+        std::fs::rename(&away, &folder).unwrap();
+        std::fs::remove_dir_all(&skill).unwrap();
+        let after_removal = has_skill();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!((while_missing, after_removal), (true, false));
     }
 
     /// A command that the user ran.

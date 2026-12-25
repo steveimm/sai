@@ -9,7 +9,7 @@ use regex::{Captures, Regex};
 use serde_json::json;
 
 use crate::agent::Shared;
-use crate::config::{Config, project_folders, sai_dir};
+use crate::config::{Config, State, project_folders, sai_dir};
 use crate::docs;
 use crate::files::read_text;
 use crate::mcp;
@@ -47,6 +47,8 @@ pub struct Skill {
     pub path: PathBuf,
     /// Hidden skills are only started by the user.
     pub hidden: bool,
+    /// The user has turned it off, so nobody can use it.
+    pub is_off: bool,
     /// Comes with sai and was not changed. Any other skill with this name is used instead.
     is_shipped: bool,
 }
@@ -57,17 +59,21 @@ pub struct System {
     pub text: String,
     /// The MCP servers that it names, see `Mcp::on_demand`.
     pub servers: Vec<String>,
+    /// The skills that it names, see `usable_skills`.
+    pub skills: Vec<String>,
 }
 
 /// Built again only by /cd, /reload and `Subagent::ensure_folder`, because any change makes the server process the whole prompt again.
 /// `main` is the folder of the main agent, for a subagent. All agents share the MCP servers of that folder.
 pub fn system(shared: &Shared, cwd: &Path, main: Option<&Path>) -> System {
-    let servers = mcp::on_demand(main.unwrap_or(cwd));
-    System { text: assemble(shared, cwd, main.is_some(), from_files(&shared.config(), cwd, &servers)), servers }
+    let servers = mcp::on_demand(&shared.state.read().unwrap(), main.unwrap_or(cwd));
+    // What changes later is a message, see `Agent::changed_servers` and `Agent::changed_skills`.
+    let skills = shared.read_skills(cwd);
+    System { text: assemble(shared, cwd, main.is_some(), from_files(cwd, &skills, &servers)), servers, skills }
 }
 
 /// The sections with what the user and the project add.
-fn from_files(config: &Config, cwd: &Path, servers: &[String]) -> Vec<String> {
+fn from_files(cwd: &Path, skills: &[String], servers: &[String]) -> Vec<String> {
     let mut sections = Vec::new();
     let (files, _) = context_files(cwd);
     if !files.is_empty() {
@@ -76,11 +82,8 @@ fn from_files(config: &Config, cwd: &Path, servers: &[String]) -> Vec<String> {
         let files = files.iter().map(file).collect::<Vec<_>>().join("\n\n");
         sections.push(format!("# Project instructions\nLater files take precedence.\n\n{files}"));
     }
-    let list = skill_list(config, cwd);
-    if !list.is_empty() {
-        let intro = "When a task matches a skill, read its file first and follow it. \
-                     Paths in a skill are relative to its folder, so use absolute paths in tool calls.";
-        sections.push(format!("# Skills\n{intro}\n{list}"));
+    if !skills.is_empty() {
+        sections.push(format!("# Skills\n{}", skill_list(skills)));
     }
     if !servers.is_empty() {
         sections.push(format!("# MCP servers\n{}", server_list(servers)));
@@ -111,16 +114,24 @@ pub fn server_list(servers: &[String]) -> String {
     format!("The tools of these servers are not declared until you load them with tool_search:\n- {}", servers.join("\n- "))
 }
 
+/// Tells the model which skills it can use.
+pub fn skill_list(skills: &[String]) -> String {
+    let intro = "When a task matches a skill, read its file first and follow it. \
+                 Paths in a skill are relative to its folder, so use absolute paths in tool calls.";
+    format!("{intro}\n- {}", skills.join("\n- "))
+}
+
 /// One line for each skill that the model can use.
-fn skill_list(config: &Config, cwd: &Path) -> String {
-    let line = |skill: &Skill| format!("- {} ({}): {}", skill.name, skill.path.display(), skill.description);
-    skills(config, cwd).0.iter().filter(|skill| !skill.hidden).map(line).collect::<Vec<_>>().join("\n")
+pub fn usable_skills(config: &Config, state: &State, cwd: &Path) -> Vec<String> {
+    let line = |skill: &Skill| format!("{} ({}): {}", skill.name, skill.path.display(), skill.description);
+    skills(config, state, cwd).0.iter().filter(|skill| !skill.hidden && !skill.is_off).map(line).collect()
 }
 
 /// What the user adds to the system prompt, each with its size in bytes.
-pub fn additions(config: &Config, cwd: &Path) -> Vec<(String, usize)> {
+pub fn additions(cwd: &Path, skills: &[String]) -> Vec<(String, usize)> {
     let files = context_files(cwd).0.into_iter().map(|(path, text)| (display_path(&path), text.len()));
-    files.chain([("the list of skills".into(), skill_list(config, cwd).len())]).filter(|(_, size)| *size > 0).collect()
+    let skills = (!skills.is_empty()).then(|| ("the list of skills".into(), skill_list(skills).len()));
+    files.chain(skills).collect()
 }
 
 /// The user's own file, then those of every folder from the root to the working directory. Also says which cannot be read.
@@ -149,7 +160,8 @@ pub fn context_files(cwd: &Path) -> (Vec<(PathBuf, String)>, Vec<String>) {
 
 /// All usable skills, sorted by name, and the skipped files with the reason.
 /// The first folder that has a name wins, but a skill that comes with sai is used only when there is no other.
-pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)>) {
+/// Those that are off are in the list too, and hide others with their name.
+pub fn skills(config: &Config, state: &State, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)>) {
     let mut skills: Vec<Skill> = Vec::new();
     let mut skipped = Vec::new();
     // Folders can be links to each other.
@@ -160,7 +172,7 @@ pub fn skills(config: &Config, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)
         paths.sort();
         for path in paths.into_iter().filter(|path| seen.insert(path.canonicalize().ok())) {
             let skill = match read_skill(&path) {
-                Ok(skill) => skill,
+                Ok(skill) => Skill { is_off: state.skills_off.contains(&path), ..skill },
                 Err(error) => {
                     skipped.push((path, error.to_string()));
                     continue;
@@ -195,6 +207,7 @@ fn read_skill(path: &Path) -> Result<Skill> {
         name: composed(&name).into(),
         description,
         path: path.into(),
+        is_off: false,
         is_shipped: docs::is_shipped(&text),
         hidden: field(header, "disable-model-invocation").is_some_and(|value| YES.contains(&value.to_lowercase().as_str())),
     })
@@ -251,6 +264,9 @@ pub fn expand_skill(text: &str, skills: &[Skill]) -> Result<Option<String>> {
         let (name, rest) = line.split_at(line.find(char::is_whitespace).unwrap_or(line.len()));
         let skill =
             skills.iter().find(|skill| skill.name == composed(name)).with_context(|| format!("There is no skill named \"{name}\"."))?;
+        if skill.is_off {
+            bail!("The skill \"{name}\" is turned off. Turn it on in /skills.");
+        }
         parts.push(invoke_skill(skill)?);
         request = rest.trim_start();
         if rest[..rest.len() - request.len()].contains("\n\n") {
@@ -374,10 +390,10 @@ mod tests {
         }
         fs::write(root.join("AGENTS.md"), "Be brief.").unwrap();
         let config = Config { skills: vec![root.display().to_string()], ..Config::default() };
-        let (skills, _) = skills(&config, Path::new("/"));
+        let (skills, _) = skills(&config, &State::default(), Path::new("/"));
         let sent = |name: &str| expand_skill(&format!("/skill:{name} src"), &skills).unwrap().unwrap();
         let recalled = [typed, stored, "ตรวจที่", "say\"hi\""].map(|name| as_typed(&sent(name)));
-        let files = from_files(&Config::default(), &root, &[]).concat();
+        let files = from_files(&root, &[], &[]).concat();
         fs::remove_dir_all(&root).unwrap();
 
         assert_eq!(recalled, [typed, typed, "ตรวจที่", "say\"hi\""].map(|name| format!("/skill:{name} src")));
@@ -392,10 +408,20 @@ mod tests {
             fs::write(root.join(path).join("SKILL.md"), "---\nname: same\ndescription: Works.\n---\n").unwrap();
         }
         let config = Config { skills: ["near", "far"].map(|name| root.join(name).display().to_string()).into(), ..Config::default() };
-        let (skills, skipped) = skills(&config, Path::new("/"));
+        let nearest = root.join("near/one/SKILL.md");
+        let mut state = State::default();
+        let same = |state: &State| skills(&config, state, Path::new("/")).0.into_iter().find(|skill| skill.name == "same").unwrap();
+        let is_off = [&root.join("far/one/SKILL.md"), &nearest].map(|path| {
+            state.switch_skill(path, false);
+            let same = same(&state);
+            assert_eq!(same.path, nearest);
+            same.is_off
+        });
+        // Only the choice for the one that is used counts, and no other takes its place.
+        assert_eq!(is_off, [false, true]);
+        let (_, skipped) = skills(&config, &state, Path::new("/"));
         fs::remove_dir_all(&root).unwrap();
 
-        assert_eq!(skills.iter().find(|skill| skill.name == "same").unwrap().path, root.join("near/one/SKILL.md"));
         let skipped: Vec<_> = skipped.into_iter().filter(|(path, _)| path.starts_with(&root)).collect();
         let reason = format!("It has the same name as {}, which is used.", display_path(&root.join("near/one")));
         assert_eq!(skipped, [(root.join("near/two/SKILL.md"), reason)]);
@@ -415,12 +441,15 @@ mod tests {
         let typed = "/skill:a /skill:b Compare /skill:a\nwith </skill>";
         let prompts = [typed, "/skill:b", "/skill:b \n\n/skill:c", "/skill:b\n/skill:a"].map(|text| expand(text).unwrap());
         let unknown = expand("/skill:a /skill:c x").unwrap_err().to_string();
+        let off = [skills[0].clone(), Skill { is_off: true, ..skills[1].clone() }];
+        let turned_off = expand_skill("/skill:a /skill:b x", &off).unwrap_err().to_string();
         fs::remove_dir_all(&folder).unwrap();
 
         let texts = vec![("a".to_string(), "End it with\n</skill>\n\nor so."), ("b".to_string(), "Body")];
         assert_eq!(used_skills(&prompts[0]), (texts, "Compare /skill:a\nwith </skill>"));
         assert_eq!(prompts.each_ref().map(|prompt| as_typed(prompt)), [typed, "/skill:b", "/skill:b \n\n/skill:c", "/skill:b /skill:a"]);
         assert_eq!(unknown, "There is no skill named \"c\".");
+        assert_eq!(turned_off, "The skill \"b\" is turned off. Turn it on in /skills.");
         assert_eq!(used_skills("Follow this skill."), (vec![], "Follow this skill."));
     }
 

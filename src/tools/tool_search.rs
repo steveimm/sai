@@ -262,6 +262,8 @@ mod tests {
             name: name.into(),
             file: Default::default(),
             status: Status::Connected,
+            can_switch: true,
+            is_chosen: false,
             is_on_demand: true,
             description: description.into(),
             tools: tools.iter().map(tool).collect(),

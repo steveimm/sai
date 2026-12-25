@@ -125,7 +125,7 @@ fn context_lines(agent: &Agent) -> Vec<Line<'static>> {
 
 fn parts(agent: &Agent) -> Vec<Part> {
     let largest = |sizes: Vec<(String, u64)>| sizes.into_iter().max_by_key(|(_, size)| *size).filter(|(_, size)| *size > 0);
-    let additions = prompt::additions(&agent.shared.config(), &agent.cwd());
+    let additions = prompt::additions(&agent.cwd(), &agent.named_skills());
     let additions = additions.into_iter().map(|(name, bytes)| (name, tokens(bytes))).collect();
 
     let declared = tools::definitions(agent);
@@ -174,7 +174,7 @@ fn name_of(message: &Message, messages: &[&Message], cwd: &Path) -> String {
         Message::Subagents { .. } => "answers of subagents".into(),
         Message::Task { .. } => "a task of the main agent".into(),
         Message::Summary { .. } => "the summary of earlier messages".into(),
-        Message::Note { .. } | Message::Servers { .. } | Message::Interrupted => "a note of sai".into(),
+        Message::Note { .. } | Message::Servers { .. } | Message::Skills { .. } | Message::Interrupted => "a note of sai".into(),
     }
 }
 

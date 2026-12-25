@@ -24,7 +24,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::sai_dir;
+use crate::config::{State, sai_dir};
 use crate::files::create_private_dir;
 use crate::http::{EventLines, client, describe, error_text, event_bytes, has_scheme, header, moved};
 use crate::llm::message::{MAX_IMAGE_BYTES, Part, ToolStatus, image_mime, text_of};
@@ -103,6 +103,9 @@ pub struct ServerInfo {
     pub name: String,
     pub file: PathBuf,
     pub status: Status,
+    /// Whether the user can turn it on or off, and whether that is why it is on or off, see `Definition`.
+    pub can_switch: bool,
+    pub is_chosen: bool,
     /// Whether the model has to load its tools with tool_search.
     pub is_on_demand: bool,
     pub description: String,
@@ -113,18 +116,20 @@ pub struct ServerInfo {
 #[derive(Default)]
 pub struct Mcp {
     servers: Mutex<Vec<Arc<Server>>>,
+    /// Held while servers stop, because the user can turn one off and on again, or quit, in a moment.
+    stopping: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// The servers with tools on demand in the files for a folder. `Mcp::on_demand` has those that run.
-pub fn on_demand(cwd: &Path) -> Vec<String> {
-    files::on_demand(&files::read(cwd))
+pub fn on_demand(state: &State, cwd: &Path) -> Vec<String> {
+    files::on_demand(&files::read(state, cwd))
 }
 
 impl Mcp {
     /// Reads the `mcp.json` files for a folder. Servers with the same entry keep running, others stop and new ones start.
     /// With `retry`, those that have failed or ended start again too.
-    pub fn load(&self, cwd: &Path, retry: bool) {
-        self.replace(files::read(cwd), cwd, retry);
+    pub fn load(&self, state: &State, cwd: &Path, retry: bool) {
+        self.replace(files::read(state, cwd), cwd, retry);
     }
 
     fn replace(&self, definitions: Vec<Definition>, cwd: &Path, retry: bool) {
@@ -140,9 +145,14 @@ impl Mcp {
                 servers.push(server);
             }
         }
+        // At once, because one of them can be about to start.
+        old.iter().for_each(|server| server.stopped.cancel());
+        let stopping = self.stopping.clone();
         tokio::spawn(async move {
             // A changed server may need the port or the files that the old one still has.
+            let stopped = stopping.lock().await;
             join_all(old.iter().map(|server| server.stop())).await;
+            drop(stopped);
             join_all(new.iter().map(|server| server.start())).await;
         });
     }
@@ -175,7 +185,9 @@ impl Mcp {
             let new = Arc::new(Server::new(server.definition.clone(), &server.cwd));
             (std::mem::replace(server, new.clone()), new)
         };
+        let stopped = self.stopping.lock().await;
         old.stop().await;
+        drop(stopped);
         new.start().await;
     }
 
@@ -201,9 +213,10 @@ impl Mcp {
         self.list().into_iter().filter(is_open).map(|server| server.settled.clone().cancelled_owned()).collect()
     }
 
-    /// Ends all servers.
+    /// Ends all servers, also those that are still stopping.
     pub async fn close(&self) {
-        join_all(self.list().iter().map(|server| server.stop())).await;
+        let servers = self.list();
+        let _ = tokio::join!(self.stopping.lock(), join_all(servers.iter().map(|server| server.stop())));
     }
 
     /// The definitions that are part of every request.
@@ -238,6 +251,15 @@ impl Mcp {
 
     pub fn servers(&self) -> Vec<ServerInfo> {
         self.list().iter().map(|server| server.info()).collect()
+    }
+
+    /// The state of the server with this name.
+    pub fn status(&self, name: &str) -> Option<Status> {
+        self.list().iter().find(|server| server.definition.label() == name).map(|server| server.status())
+    }
+
+    pub fn is_connecting(&self) -> bool {
+        self.list().iter().any(|server| server.status() == Status::Connecting)
     }
 
     fn find(&self, name: &str) -> Option<(Arc<Server>, Arc<Tool>)> {
@@ -328,6 +350,8 @@ impl Server {
             name: self.definition.label(),
             file: self.definition.file.clone(),
             status: self.status(),
+            can_switch: self.definition.can_switch,
+            is_chosen: self.definition.is_chosen,
             is_on_demand: self.definition.is_on_demand(),
             description: self.definition.description().into(),
             tools: self.tools(),
@@ -900,7 +924,8 @@ mod tests {
 
     fn definition(name: &str, url: &str) -> Definition {
         let settings = Settings { url: Some(url.into()), ..Settings::default() };
-        Definition { name: Some(name.into()), file: PathBuf::new(), project: None, settings: Ok(settings) }
+        let name = Some(name.into());
+        Definition { name, file: PathBuf::new(), project: None, settings: Ok(settings), can_switch: true, is_chosen: false }
     }
 
     #[tokio::test]
@@ -1109,6 +1134,44 @@ mod tests {
         }
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(tools, ["add", "add", "find"]);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_changes_quickly_starts_after_the_old_one_has_ended_and_none_is_killed() {
+        let folder = std::env::temp_dir().join(format!("sai-mcp-twice-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // The folder stands for a port, which only one process can have.
+        let script = "mkdir port || exit 1
+            trap 'sleep 0.3; rmdir port; exit' TERM
+            read -r line; echo '{\"id\":1,\"result\":{}}'; read -r line
+            read -r line; echo '{\"id\":2,\"result\":{\"tools\":[]}}'
+            while :; do sleep 0.05; done";
+        let mut server = definition("dev", "");
+        server.settings = Ok(Settings { command: Some("sh".into()), args: vec!["-c".into(), script.into()], ..Settings::default() });
+        let mut off = server.clone();
+        off.settings.as_mut().unwrap().disabled = true;
+
+        let mcp = Mcp::default();
+        mcp.replace(vec![server.clone()], &folder, false);
+        mcp.settled().await;
+        let switch = async || {
+            mcp.replace(vec![off.clone()], &folder, false);
+            mcp.replace(vec![server.clone()], &folder, false);
+        };
+        switch().await;
+        mcp.settled().await;
+        let switched = mcp.status("dev");
+        tokio::join!(mcp.reconnect("dev"), switch());
+        mcp.settled().await;
+        let reconnected = mcp.status("dev");
+
+        // It is turned off, and sai ends while it is stopping.
+        mcp.replace(vec![off.clone()], &folder, false);
+        tokio::task::yield_now().await;
+        mcp.close().await;
+        let was_killed = folder.join("port").exists();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!((switched, reconnected, was_killed), (Some(Status::Connected), Some(Status::Connected), false));
     }
 
     #[tokio::test]

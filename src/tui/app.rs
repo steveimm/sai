@@ -521,7 +521,7 @@ impl App {
 
     /// Starts and stops MCP servers as the files for the working directory say. Problems are shown once they are known.
     pub fn load_servers(&mut self, retry: bool) {
-        self.shared.mcp.load(&self.agent.cwd(), retry);
+        self.shared.mcp.load(&self.shared.state.read().unwrap(), &self.agent.cwd(), retry);
         let (shared, done) = (self.shared.clone(), self.done.clone());
         tokio::spawn(async move {
             shared.mcp.started().await;

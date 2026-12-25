@@ -300,7 +300,9 @@ impl Transcript {
                 }
                 self.finish_tool(shell_result(id, output, *exit_code, moved_to.as_deref(), *duration_ms));
             }
-            Message::Note { .. } | Message::Servers { .. } => self.push(Cell::Note(message.untagged_text().unwrap_or_default())),
+            Message::Note { .. } | Message::Servers { .. } | Message::Skills { .. } => {
+                self.push(Cell::Note(message.untagged_text().unwrap_or_default()));
+            }
             // The line with the duration says it.
             Message::Interrupted | Message::Summary { .. } => {}
         }

@@ -47,7 +47,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
 async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: Events) -> Result<ExitCode> {
     let mut stopped = pin!(stopped());
     let session = start::open_session(&options.open, &start::current_dir()?)?;
-    shared.mcp.load(&session.cwd, false);
+    shared.mcp.load(&shared.state.read().unwrap(), &session.cwd, false);
 
     // Only a model or a classifier that is not known yet has to wait for the lists of the servers.
     let (lists, arrived) = (shared.clone(), Arc::new(Notify::new()));
@@ -75,7 +75,7 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
     }
     failed.into_iter().for_each(warn);
     prompt::context_files(&session.cwd).1.into_iter().for_each(warn);
-    let (skills, _) = prompt::skills(&shared.config(), &session.cwd);
+    let (skills, _) = prompt::skills(&shared.config(), &shared.state.read().unwrap(), &session.cwd);
     let prompt = prompt::expand_skill(prompt, &skills)?.unwrap_or_else(|| prompt.trim().into());
     let agent = start::agent(shared, session, Some(choice));
     let mut driver = tokio::spawn(agent.clone().drive());
