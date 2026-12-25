@@ -10,7 +10,7 @@ use crate::agent::{Agent, Choice};
 use crate::config::Model;
 use crate::llm::message::Message;
 use crate::start;
-use crate::text::{clip, single_line};
+use crate::text::{clip, resolve, single_line};
 
 const MAX_TITLE: usize = 80;
 /// Some providers have hundreds of models.
@@ -34,11 +34,16 @@ pub fn definition() -> Value {
          - stop: needs id. What it has so far arrives in a later message.\n\
          The subagent does not know this conversation, so the task must contain the goal, the relevant files, and all constraints. \
          You can finish your reply while it runs. Do not poll or wait for it. Some run at once and others wait their turn. \
-         They share the working directory, so never let two of them change the same files.",
+         Without cwd, they share your working directory. Never let two that share a folder change the same files.",
         json!({
             "action": { "type": "string", "enum": ["start", "list", "pause", "resume", "stop"] },
             "title": { "type": "string", "description": "For start: 3 to 5 words, shown to the user." },
             "task": { "type": "string", "description": "For start: the complete task. For resume: what to do next, or nothing to continue." },
+            "cwd": {
+                "type": "string",
+                "description": "For start: the folder to work in, such as a git worktree. Leave it out to use your own. \
+                                MCP servers always run in yours.",
+            },
             "model": { "type": "string", "description": "For start: a model from list. Leave it out to use your own." },
             "effort": { "type": "string", "description": "For start: a level from list. Leave it out to use the usual one." },
             "id": { "type": "string", "description": "For pause, resume and stop: the ID returned by start." },
@@ -52,13 +57,14 @@ struct Args {
     action: String,
     title: Option<String>,
     task: Option<String>,
+    cwd: Option<String>,
     model: Option<String>,
     effort: Option<String>,
     id: Option<String>,
 }
 
 pub fn run(args: Value, context: &Context) -> Result<Output> {
-    let Args { action, title, task, model, effort, id } = parse("subagent", args)?;
+    let Args { action, title, task, cwd, model, effort, id } = parse("subagent", args)?;
     let parent = &context.agent;
     let find = || parent.subagents.find(&filled(id).context("Provide the subagent ID.")?);
     let text = match action.as_str() {
@@ -67,9 +73,15 @@ pub fn run(args: Value, context: &Context) -> Result<Output> {
             let title = filled(title).unwrap_or_else(|| task.lines().next().unwrap_or_default().into());
             let choice = choose(parent, filled(model), filled(effort))?;
             let label = choice.label();
-            let child = subagent::start(parent, clip(&single_line(&title), MAX_TITLE), task, choice);
+            let cwd = match filled(cwd) {
+                Some(path) => start::find_folder(&resolve(&path, &context.cwd))?,
+                None => context.cwd.clone(),
+            };
+            let child = subagent::start(parent, &cwd, clip(&single_line(&title), MAX_TITLE), task, choice);
+            // A link can lead somewhere else than when the call was approved.
+            let place = child.agent.other_folder().map(|folder| format!(" It works in {}.", folder.display())).unwrap_or_default();
             format!(
-                "Started subagent \"{}\" with ID {} and the model {label}. Its answer will arrive in a later message.",
+                "Started subagent \"{}\" with ID {} and the model {label}.{place} Its answer will arrive in a later message.",
                 child.title,
                 child.id()
             )
@@ -143,10 +155,14 @@ fn list(parent: &Agent) -> Value {
         // Without room on the disk, there is no file.
         let transcript = Some(child.agent.session().path.clone()).filter(|path| path.exists()).map(|path| path.display().to_string());
         let level = choice.as_ref().map(|choice| choice.model.config.effort.chosen(&choice.level)).filter(|level| !level.is_empty());
-        json!({
+        let mut subagent = json!({
             "id": child.id(), "title": child.title, "model": choice.as_ref().map(|choice| choice.model.name()), "effort": level,
             "status": progress.status, "elapsed_seconds": progress.elapsed().as_secs(), "transcript": transcript,
-        })
+        });
+        if let Some(folder) = child.agent.other_folder() {
+            subagent["cwd"] = json!(folder.display().to_string());
+        }
+        subagent
     };
     // One line for each model, because JSON would need one for each level.
     let model = |model: &Arc<Model>| {

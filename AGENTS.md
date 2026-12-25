@@ -120,6 +120,11 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   One that has not delivered its work is paused, and none starts by itself.
   Its model may not be listed yet, so it gets it later, see `Agent::refresh_model`.
   The model named with `-m` is only for the main agent, see `start::choose_for_subagent`.
+- A subagent can work in another folder than the main agent, such as a git worktree.
+  sai does not create or remove such a folder.
+  Its choice needs approval, because later changes in it count as allowed and its instructions are followed, see `tools::needs_approval`.
+  The system prompt is for this folder, but names the MCP servers of the main agent's folder, because all agents share them.
+  When the folder is gone, the next run goes on in that of the main agent, and both hear of it, see `Subagent::ensure_folder`.
 - What the main agent writes to a subagent is a `Message::Task`, and what the user writes is a `Message::User`.
   The model and the classifier have to tell them apart, because only the user can give permission.
 - The side chat is an agent too, with a session of its own.

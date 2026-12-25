@@ -580,15 +580,22 @@ impl Question {
 
     /// Everything the call contains, with the part that says where it acts first.
     fn describe(&self, width: usize) -> Vec<Line<'static>> {
-        let Approval { arguments, real_path, preview, reason, .. } = &self.approval;
-        let mut lines = Vec::new();
-        if let Some(reason) = reason {
-            lines.push(Line::styled(single_line(&reveal(reason)), warning()));
-        }
+        let Approval { folder, arguments, real_path, preview, reason, .. } = &self.approval;
+        let place = |label: &'static str, path| Line::from(vec![Span::styled(label, dim()), Span::raw(reveal_name(&display_path(path)))]);
+        let mut lines = Vec::from_iter(folder.as_ref().map(|folder| place("in ", folder)));
+        let mut reason = reason.as_ref().map(|reason| Line::styled(single_line(&reveal(reason)), warning()));
         let mut fields: Vec<(&String, &Value)> = arguments.iter().collect();
-        fields.sort_by_key(|(name, _)| !matches!(name.as_str(), "command" | "path" | "url" | "action" | "title"));
+        fields.sort_by_key(|(name, _)| match name.as_str() {
+            // It and where a link leads have to be visible in a low window too, so a long reason comes after them.
+            "cwd" => 0,
+            "command" | "path" | "url" | "action" | "title" => 1,
+            _ => 2,
+        });
         let path = arguments.get("path").and_then(Value::as_str).unwrap_or_default();
         for (name, value) in fields {
+            if name != "cwd" {
+                lines.extend(reason.take());
+            }
             // The preview shows the same text with line numbers.
             if !preview.is_empty() && name != "path" {
                 continue;
@@ -609,12 +616,13 @@ impl Question {
                 lines.push(label.into());
                 lines.extend(code);
             }
-            if name == "path"
+            if matches!(name.as_str(), "path" | "cwd")
                 && let Some(real) = real_path
             {
-                lines.push(Line::from(vec![Span::styled("leads to ", dim()), Span::raw(reveal_name(&display_path(real)))]));
+                lines.push(place("leads to ", real));
             }
         }
+        lines.extend(reason);
         let preview: Vec<DiffLine> = preview.iter().map(|line| DiffLine { text: reveal(&line.text), ..line.clone() }).collect();
         lines.extend(diff::render(&preview, path, width).into_iter().map(|row| row.line));
         if arguments.is_empty() {
@@ -861,7 +869,8 @@ mod tests {
     fn ask(arguments: Value, real_path: Option<PathBuf>) -> Question {
         let arguments = arguments.as_object().unwrap().clone();
         let (reply, _) = tokio::sync::oneshot::channel();
-        Question::new(Approval { subagent: None, tool: "bash".into(), arguments, real_path, preview: Vec::new(), reason: None, reply })
+        let (subagent, folder, preview, reason) = Default::default();
+        Question::new(Approval { subagent, folder, tool: "bash".into(), arguments, real_path, preview, reason, reply })
     }
 
     fn question(lines: usize) -> Question {
@@ -943,7 +952,18 @@ mod tests {
     }
 
     #[test]
-    fn a_question_says_where_a_link_leads_and_that_nothing_is_missing() {
+    fn a_question_says_where_a_call_acts_and_that_nothing_is_missing() {
+        let mut question = ask(json!({ "command": "make clean" }), None);
+        question.approval.folder = Some("/tree".into());
+        let shown = draw(&mut question, 30);
+        assert!(shown.contains("│ in /tree "), "{shown}");
+        // The lowest window in which the call can be allowed.
+        let arguments = json!({ "action": "start", "task": "Look.\n".repeat(20), "title": "Look", "cwd": "link" });
+        let mut question = ask(arguments, Some("/tree".into()));
+        question.approval.reason = Some("It may change other files. ".repeat(9));
+        let shown = draw(&mut question, 13);
+        assert!(["│ cwd link ", "│ leads to /tree ", "more rows", "› Allow"].iter().all(|row| shown.contains(row)), "{shown}");
+
         let shown = draw(&mut ask(json!({ "content": "a", "path": "notes.md" }), Some("/etc/hosts".into())), 30);
         assert!(shown.contains("path notes.md") && shown.contains("leads to /etc/hosts"), "{shown}");
         let shown = draw(&mut ask(json!({ "path": "notes.md" }), Some("/etc/a  b".into())), 30);

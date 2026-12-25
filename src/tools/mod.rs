@@ -129,7 +129,9 @@ pub fn can_overlap(agent: &Agent, name: &str) -> bool {
 pub fn needs_approval(name: &str, arguments: &Map<String, Value>) -> bool {
     let text = |name: &str| arguments.get(name).and_then(Value::as_str).unwrap_or_default();
     match name {
-        "read" | "grep" | "find" | "tool_search" | "subagent" => false,
+        "read" | "grep" | "find" | "tool_search" => false,
+        // Later changes in this folder count as allowed, and the subagent follows the instructions in it.
+        "subagent" => text("action") == "start" && !text("cwd").trim().is_empty(),
         "bg_process" => text("action") == "start",
         // A reminder never runs its command.
         "bg_watch" => text("action") == "create" && text("mode") != "interval" && !text("command").trim().is_empty(),
@@ -201,10 +203,15 @@ pub async fn preview(name: &str, args: Value, cwd: PathBuf, cancel: &Cancellatio
     blocking(cancel, move |_| plan(args, &cwd)).await.map(|change| change.diff).unwrap_or_default()
 }
 
-/// The file that a call of edit or write changes, when links in its path lead somewhere else.
+/// The file that a call of edit or write changes, or the folder of a new subagent, when links in its path lead somewhere else.
 pub async fn real_path(name: &str, arguments: &Map<String, Value>, cwd: &Path, cancel: &CancellationToken) -> Option<PathBuf> {
-    let path = arguments.get("path").and_then(Value::as_str).filter(|_| matches!(name, "edit" | "write"))?;
-    let path = resolve(path, cwd);
+    let text = |name: &str| arguments.get(name).and_then(Value::as_str);
+    let path = match name {
+        "edit" | "write" => text("path"),
+        "subagent" => text("cwd").map(str::trim),
+        _ => None,
+    };
+    let path = resolve(path?, cwd);
     blocking(cancel, move |_| Ok(follow_links(&path))).await.ok()?
 }
 

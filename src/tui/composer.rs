@@ -1,5 +1,5 @@
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -59,6 +59,8 @@ pub struct Composer {
 
     commands: Vec<Command>,
     files: FileIndex,
+    /// Where a command with `!` runs, which can be another folder than that of `files`.
+    shell_cwd: PathBuf,
     folders: Option<Receiver<(String, Folders)>>,
     popup: Option<Popup>,
     /// Start of the token whose popup was closed by the user.
@@ -87,6 +89,7 @@ impl Composer {
             scroll: 0,
             commands: Vec::new(),
             files: FileIndex::new(PathBuf::from(".")),
+            shell_cwd: PathBuf::from("."),
             folders: None,
             popup: None,
             dismissed: None,
@@ -105,12 +108,28 @@ impl Composer {
     pub fn set_commands(&mut self, commands: Vec<Command>) {
         self.commands = commands;
         self.wrap();
+        if self.popup.as_ref().is_some_and(|popup| matches!(popup.source, Source::Commands)) {
+            self.refresh_popup();
+        }
+    }
+
+    pub fn cwd(&self) -> &Path {
+        self.files.cwd()
     }
 
     pub fn set_cwd(&mut self, cwd: PathBuf) {
+        self.shell_cwd.clone_from(&cwd);
         self.files = FileIndex::new(cwd);
         self.folders = None;
-        self.popup = None;
+        // An open list stays until the new files are there. Without it, enter would send what the user has not finished.
+        if self.popup.as_ref().is_some_and(|popup| matches!(popup.source, Source::Files)) {
+            self.files.refresh();
+        }
+    }
+
+    /// Names another folder for commands with `!`, until the next `set_cwd`.
+    pub fn set_shell_cwd(&mut self, cwd: PathBuf) {
+        self.shell_cwd = cwd;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -719,8 +738,12 @@ impl Composer {
                 return Key::Handled;
             }
             if self.is_shell() {
-                // A command would take the path for an option.
-                let path = if item.label.starts_with('-') { format!("./{}", item.label) } else { item.label.clone() };
+                let path = match &item.label {
+                    label if self.shell_cwd != self.files.cwd() => self.files.cwd().join(label).display().to_string(),
+                    // A command would take the path for an option.
+                    label if label.starts_with('-') => format!("./{label}"),
+                    label => label.clone(),
+                };
                 insert = complete::shell_quote(&path);
 
                 // Quotes that were typed around the path are replaced too.
@@ -1463,6 +1486,17 @@ mod tests {
         assert_eq!(complete("@srcfix b", &left(5, "tab enter")), ("src/ fix b".into(), false));
         assert_eq!(complete("(@src/tui/composer.rs)", &left(6, "tab enter")), ("(src/tui/composer.rs )".into(), false));
 
+        // The command runs somewhere else, where a file can have the same name.
+        composer.set_shell_cwd("/".into());
+        let mut complete = |text: &str| {
+            composer.take();
+            write(&mut composer, text);
+            press(&mut composer, "enter");
+            composer.text()
+        };
+        assert_eq!(complete("!cat @a.md"), format!("!cat '{}/my docs/a.md' ", root.display()));
+        assert_eq!(complete("@compo"), "src/tui/composer.rs ");
+
         // A list that esc has closed stays closed when the next esc leaves shell mode.
         composer.take();
         write(&mut composer, "!cat @compo");
@@ -1475,6 +1509,14 @@ mod tests {
         fs::remove_dir_all(root.join(".git")).unwrap();
         fs::create_dir(root.join(korean)).unwrap();
         fs::write(root.join(korean).join("a.md"), "").unwrap();
+        // An open list goes on with the new folder.
+        composer.take();
+        write(&mut composer, "@compo");
+        composer.set_cwd(root.join("src"));
+        assert!(composer.completing());
+        wait(&mut composer);
+        press(&mut composer, "enter");
+        assert_eq!(composer.text(), "tui/composer.rs ");
         composer.set_cwd(root.clone());
         let mut complete = |text: &str| {
             composer.take();

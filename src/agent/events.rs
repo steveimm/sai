@@ -70,9 +70,11 @@ pub type Retry = (u32, Instant, String);
 pub struct Approval {
     /// Title of the subagent that wants to make the call.
     pub subagent: Option<String>,
+    /// Its folder, when that is not the one of the main agent.
+    pub folder: Option<PathBuf>,
     pub tool: String,
     pub arguments: Map<String, Value>,
-    /// The file that is changed, when the path in the arguments leads to it through a link.
+    /// The file that is changed or the folder of a new subagent, when the path in the arguments leads to it through a link.
     pub real_path: Option<PathBuf>,
     /// What a file change would do.
     pub preview: Vec<DiffLine>,

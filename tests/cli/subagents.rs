@@ -457,3 +457,123 @@ fn a_subagent_uses_the_model_and_the_effort_that_it_was_started_with() {
     assert_eq!(list["models"]["mock/small"], "Small One: effort low, medium");
     assert_eq!((list["models"].as_object().unwrap().len(), &list["models_left_out"]), (40, &json!(13)));
 }
+
+#[test]
+fn a_subagent_works_in_the_folder_that_it_was_started_in() {
+    let start = |cwd: &str| ("subagent", json!({ "action": "start", "title": "Look", "task": "Look", "cwd": cwd }));
+    let sandbox = Sandbox::new("own-folder", move |_, request| match last(request) {
+        content if content.ends_with("Decide about pending_call.") => text("{\"allow\": true, \"reason\": \"\"}"),
+        "Go" => calls(&[start("gone"), start("a.txt"), start("../tree"), start("~/tree"), ("subagent", json!({ "action": "list" }))]),
+        "<task>\nLook\n</task>" => calls(&[
+            ("bash", json!({ "command": "pwd > b.txt" })),
+            ("edit", json!({ "path": "a.txt", "edits": [{ "old_text": "old", "new_text": "new" }] })),
+        ]),
+        content if content.starts_with("<sai>\nResults") => text("Done."),
+        _ => text("Waiting."),
+    });
+    let server = |name: &str| json!({ "mcpServers": { name: { "command": "false" } } }).to_string();
+    for folder in ["work", "tree", "home/tree"] {
+        std::fs::create_dir_all(sandbox.path(folder).join(".sai")).unwrap();
+        sandbox.write(&format!("{folder}/AGENTS.md"), &format!("Rules of {folder}."));
+        sandbox.write(&format!("{folder}/.sai/mcp.json"), &server(&format!("server-of-{}", folder.replace('/', "-"))));
+        sandbox.write(&format!("{folder}/a.txt"), "old");
+    }
+    let output = sandbox.sai(&["-p", "Go", "--permissions", "auto"]);
+    assert_eq!(output.stdout, b"Done.\n", "{}", String::from_utf8_lossy(&output.stderr));
+
+    let read = |path: &str| std::fs::read_to_string(sandbox.path(path)).unwrap_or_default();
+    assert_eq!((read("work/a.txt").as_str(), read("work/b.txt").as_str()), ("old", ""));
+    let requests = sandbox.requests();
+    for folder in ["tree", "home/tree"] {
+        let path = sandbox.path(folder).canonicalize().unwrap().display().to_string();
+        assert_eq!((read(&format!("{folder}/a.txt")), read(&format!("{folder}/b.txt"))), ("new".into(), format!("{path}\n")));
+        // The classifier judges both calls with the folder of the subagent.
+        let judged = requests.iter().map(last).filter(|content| content.ends_with("Decide about pending_call."));
+        assert_eq!(judged.filter(|content| content.contains(&format!("\"cwd\": \"{path}\""))).count(), 2);
+
+        // It has the instructions of its folder, and the servers of the main agent, which are the only ones that run.
+        let system = format!("Working directory: {path}\n");
+        let has_system = |request: &&Value| messages(request)[0]["content"].as_str().unwrap().contains(&system);
+        let own = requests.iter().find(has_system).unwrap();
+        let system = messages(own)[0]["content"].as_str().unwrap();
+        assert!(system.contains(&format!("Rules of {folder}.")) && !system.contains("Rules of work."), "{system}");
+        assert!(system.contains("- server-of-work\n") && !system.contains("- server-of-tree") && !system.contains("server-of-home"));
+        assert_eq!(last(own), "<task>\nLook\n</task>", "It hears of no other servers.");
+    }
+
+    // It also judges the choice of each folder, but not the list.
+    let is_choice = |content: &&str| content.rsplit("\"pending_call\"").next().unwrap().contains("\"tool\": \"subagent\"");
+    assert_eq!(requests.iter().map(last).filter(|content| content.ends_with("Decide about pending_call.")).filter(is_choice).count(), 4);
+
+    let main = requests.iter().find(|request| last(request).contains("max_running")).unwrap();
+    let results: Vec<&str> = messages(main)[3..].iter().map(|message| message["content"].as_str().unwrap()).collect();
+    assert!(results[0].starts_with("Cannot open ") && results[0].contains("/work/gone: No such file or directory"), "{}", results[0]);
+    assert!(results[1].starts_with("Cannot open ") && results[1].contains("/work/a.txt: Not a directory"), "{}", results[1]);
+    assert!(results[2].contains(&format!(" It works in {}. ", sandbox.path("tree").canonicalize().unwrap().display())), "{}", results[2]);
+    let list: Value = serde_json::from_str(results[4]).unwrap();
+    let folders: Vec<&Value> = list["subagents"].as_array().unwrap().iter().map(|subagent| &subagent["cwd"]).collect();
+    assert_eq!(folders, [&json!(sandbox.path("tree").canonicalize().unwrap()), &json!(sandbox.path("home/tree").canonicalize().unwrap())]);
+}
+
+#[test]
+fn only_a_subagent_with_a_folder_of_its_own_needs_approval() {
+    let start = |cwd: Value| ("subagent", json!({ "action": "start", "title": "Look", "task": "Look", "cwd": cwd }));
+    let sandbox = Sandbox::new("choice", move |_, request| match last(request) {
+        "Go" => calls(&[start(json!("..")), start(json!(null)), start(json!(" "))]),
+        "<task>\nLook\n</task>" => text("Found."),
+        content if content.starts_with("<sai>\nResults") => text("Done."),
+        _ => text("Waiting."),
+    });
+    assert_eq!(sandbox.answer(&["-p", "Go", "--permissions", "manual"]), "Done.");
+
+    let requests = sandbox.requests();
+    let main = requests.iter().find(|request| messages(request).len() > 4).unwrap();
+    let results: Vec<&str> = messages(main)[3..6].iter().map(|message| message["content"].as_str().unwrap()).collect();
+    assert_eq!(results[0], "Not run: this call needs approval and no one is available to give it.");
+    assert!(results[1..].iter().all(|result| result.starts_with("Started subagent")), "{results:?}");
+    assert_eq!(requests.iter().filter(|request| last(request) == "<task>\nLook\n</task>").count(), 2);
+}
+
+#[test]
+fn a_subagent_stays_in_its_folder_until_that_is_gone() {
+    // Whether the folder is missing when the session is opened again, and where the subagent goes on.
+    for (prompt, is_missing, place) in [("Remove it", false, "work"), ("Resume it", true, "work"), ("Bring it back", true, "tree")] {
+        let sandbox = Sandbox::new(&format!("lost-{}", prompt.replace(' ', "-")), |_, request| match last(request) {
+            "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Look", "cwd": "../tree" }))]),
+            "Resume it" => calls(&[act("resume", started(request))]),
+            "Remove it" => calls(&[("bash", json!({ "command": "rm -r ../tree" })), act("resume", started(request))]),
+            "Bring it back" => {
+                let command = "mkdir ../tree && echo Rules of tree. > ../tree/AGENTS.md";
+                calls(&[("bash", json!({ "command": command })), act("resume", started(request))])
+            }
+            content if content.contains("<sai>\nResults of subagents") => text("Done."),
+            content if content.ends_with("</task>") => calls(&[("bash", json!({ "command": "pwd" }))]),
+            _ => text("Waiting."),
+        });
+        std::fs::create_dir(sandbox.path("tree")).unwrap();
+        for folder in ["work", "tree"] {
+            sandbox.write(&format!("{folder}/AGENTS.md"), &format!("Rules of {folder}."));
+        }
+        let [work, tree] = ["work", "tree"].map(|folder| sandbox.path(folder).canonicalize().unwrap().display().to_string());
+        assert_eq!(sandbox.answer(&["-p", "Go"]), "Done.");
+        assert_eq!(sandbox.answer(&["-c", "-p", "Resume it"]), "Done.");
+        if is_missing {
+            std::fs::remove_dir_all(sandbox.path("tree")).unwrap();
+        }
+        assert_eq!(sandbox.answer(&["-c", "-p", prompt]), "Done.");
+
+        let requests = sandbox.requests();
+        let own: Vec<&Value> = requests.iter().filter(|request| last(request).ends_with("</task>")).collect();
+        let folders: Vec<&str> = requests.iter().map(last).filter(|content| content.starts_with('/')).collect();
+        assert_eq!(folders, [&tree, &tree, if place == "work" { &work } else { &tree }]);
+        assert!(messages(own[2])[0]["content"].as_str().unwrap().contains(&format!("Rules of {place}.")), "{}", own[2]);
+        let changed = format!("<sai>\nThe working directory changed from {tree} to {work}. ");
+        let has_moved = place == "work";
+        assert_eq!(own.iter().map(|request| last(request).starts_with(&changed)).collect::<Vec<_>>(), [false, false, has_moved]);
+
+        // The main agent hears of it once, with the answer at the latest.
+        let told = messages(requests.last().unwrap()).iter().filter_map(|message| message["content"].as_str()).collect::<String>();
+        let news = format!(" works in {work} from now on, because its folder {tree} no longer exists.\n</sai>");
+        assert_eq!(told.matches(&news).count(), usize::from(has_moved), "{told}");
+    }
+}
