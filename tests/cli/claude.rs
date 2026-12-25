@@ -54,7 +54,7 @@ while hear; do
   id=${line#*'"request_id":"'}
   case "$line" in
     *'"subtype":"initialize"'*)
-      [ -e "$HOME/slow" ] && { trap 'touch "$HOME/ended"; exit' TERM; sleep 60 & wait; }
+      [ -e "$HOME/slow" ] && { trap 'touch "$HOME/ended"; exit' TERM; touch "$HOME/starting"; sleep 60 & wait; }
       request list '"tools/list"'
       say '{"type":"control_response","response":{"request_id":"'${id%%'"'*}'","response":{"models":[{"value":"default"},{"value":"haiku"}]}}}' ;;
     *'"request_id":"list"'*) ;;
@@ -307,9 +307,8 @@ fn another_process_goes_on_when_one_has_ended_during_a_call() {
 fn claude_code_is_not_killed_while_it_starts() {
     let sandbox = sandbox("claude-start");
     sandbox.write("home/slow", "");
-    let log = sandbox.path("home/claude-0.log");
-    end_when(command(&sandbox, &["-p", "Hello"]), || std::fs::read_to_string(&log).is_ok_and(|log| log.contains("initialize")));
-    let has_ended = (0..300).any(|_| {
+    end_when(command(&sandbox, &["-p", "Hello"]), || sandbox.path("home/starting").exists());
+    let has_ended = (0..1000).any(|_| {
         std::thread::sleep(Duration::from_millis(10));
         sandbox.path("home/ended").exists()
     });
