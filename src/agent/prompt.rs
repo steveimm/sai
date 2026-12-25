@@ -145,7 +145,7 @@ pub fn context_files(cwd: &Path) -> (Vec<(PathBuf, String)>, Vec<String>) {
                 Ok(text) => (!text.trim().is_empty()).then_some((path, text)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(error) => {
-                    failed.push(format!("Cannot read {}: {error}.", display_path(&path)));
+                    failed.push(format!("Cannot read {}: {error}", display_path(&path)));
                     None
                 }
             }
@@ -157,9 +157,8 @@ pub fn context_files(cwd: &Path) -> (Vec<(PathBuf, String)>, Vec<String>) {
     (files, failed)
 }
 
-/// All usable skills, sorted by name, and the skipped files with the reason.
+/// All skills by name, also those that are off and hide others with their name, and the skipped files with the reason.
 /// The first folder that has a name wins, but a skill that comes with sai is used only when there is no other.
-/// Those that are off are in the list too, and hide others with their name.
 pub fn skills(config: &Config, state: &State, cwd: &Path) -> (Vec<Skill>, Vec<(PathBuf, String)>) {
     let mut skills: Vec<Skill> = Vec::new();
     let mut skipped = Vec::new();
@@ -199,7 +198,7 @@ pub fn skill_files(folder: &Path) -> Vec<PathBuf> {
 }
 
 pub fn read_skill(path: &Path) -> Result<Skill> {
-    let text = read_text(path).map_err(|error| anyhow!("It cannot be read: {error}."))?;
+    let text = read_text(path).map_err(|error| anyhow!("It cannot be read: {error}"))?;
     let (header, _) = split_header(&text);
     let folder = path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
     let Some(description) = field(header, "description").filter(|text| !text.is_empty()) else { bail!("It has no description.") };
@@ -267,9 +266,9 @@ pub fn expand_skill(text: &str, skills: &[Skill]) -> Result<Option<String>> {
     while let Some(line) = request.strip_prefix('/').and_then(|text| text.strip_prefix(SKILL_COMMAND)) {
         let (name, rest) = line.split_at(line.find(char::is_whitespace).unwrap_or(line.len()));
         let skill =
-            skills.iter().find(|skill| skill.name == composed(name)).with_context(|| format!("There is no skill named \"{name}\"."))?;
+            skills.iter().find(|skill| skill.name == composed(name)).with_context(|| format!("There is no skill named \"{name}\""))?;
         if skill.is_off {
-            bail!("The skill \"{name}\" is turned off. Turn it on in /skills.");
+            bail!("The skill \"{name}\" is turned off. Turn it on in /skills");
         }
         parts.push(invoke_skill(skill)?);
         request = rest.trim_start();
@@ -453,8 +452,8 @@ mod tests {
         let texts = vec![("a".to_string(), "End it with\n</skill>\n\nor so."), ("b".to_string(), "Body")];
         assert_eq!(used_skills(&prompts[0]), (texts, "Compare /skill:a\nwith </skill>"));
         assert_eq!(prompts.each_ref().map(|prompt| as_typed(prompt)), [typed, "/skill:b", "/skill:b \n\n/skill:c", "/skill:b /skill:a"]);
-        assert_eq!(unknown, "There is no skill named \"c\".");
-        assert_eq!(turned_off, "The skill \"b\" is turned off. Turn it on in /skills.");
+        assert_eq!(unknown, "There is no skill named \"c\"");
+        assert_eq!(turned_off, "The skill \"b\" is turned off. Turn it on in /skills");
         assert_eq!(used_skills("Follow this skill."), (vec![], "Follow this skill."));
     }
 

@@ -45,7 +45,8 @@ TOML needs the plain keys, such as `model`, before the first `[table]`.
 EXA_API_KEY = "..."
 ```
 
-These variables are set for sai, the commands of the agent, MCP servers and Claude Code, which gets none that start with `ANTHROPIC_`.
+These variables are set for sai, the commands of the agent, MCP servers and Claude Code.
+Claude Code gets none that start with `ANTHROPIC_`, except those for services such as Bedrock and Vertex.
 Each value is a text in quotes, also a number.
 One that is already set in the shell that starts sai keeps its value.
 Restart sai to apply a change, because `/reload` is not enough.

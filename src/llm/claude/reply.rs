@@ -64,7 +64,7 @@ impl Reply {
                 let changes = event["message"]["input_transformations"].as_array();
                 let dropped = changes.into_iter().flatten().filter(|change| change["type"] == "thinking_dropped").count();
                 if dropped > self.dropped {
-                    on(Delta::Notice(DROPPED));
+                    on(Delta::Warning(DROPPED));
                 }
                 self.dropped = dropped;
             }
@@ -294,7 +294,7 @@ mod tests {
             Delta::Reasoning(text) => seen.push_str(&text.to_uppercase()),
             Delta::Tool { name, arguments, .. } => seen.push_str(&format!("<{name} {arguments}>")),
             Delta::Usage(usage) => seen.push_str(&format!("[{} {} {}]", usage.input, usage.cached, usage.output)),
-            Delta::Notice(_) => seen.push('!'),
+            Delta::Warning(_) => seen.push('!'),
             Delta::Retry { .. } => seen.push('↻'),
             Delta::Window(_) | Delta::Limits(_) => {}
         };

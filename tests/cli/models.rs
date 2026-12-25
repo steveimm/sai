@@ -273,7 +273,7 @@ fn a_server_on_this_computer_needs_no_proxy_and_no_certificates() {
 fn a_redirect_that_loses_the_prompt_is_named() {
     let sandbox = Sandbox::new("moved", |_, _| Reply::Moved("https://example.com/v2/chat/completions?from=old"));
     let error = String::from_utf8(sandbox.sai(&["-p", "Hello"]).stderr).unwrap();
-    assert!(error.ends_with("/v1 redirects to https://example.com/v2. Change base_url in config.toml.\n"), "{error}");
+    assert!(error.ends_with("/v1 redirects to https://example.com/v2. Change base_url in config.toml\n"), "{error}");
     assert_eq!(sandbox.requests().len(), 1);
 }
 
@@ -338,9 +338,9 @@ fn a_model_is_found_by_its_id_when_only_one_provider_has_it() {
     sandbox.answer(&["-m", "n", "-p", "Hello"]);
     assert_eq!(sandbox.requests()[0]["model"], "n");
     let error = |args: &[&str]| String::from_utf8(sandbox.sai(args).stderr).unwrap();
-    assert_eq!(error(&["-m", "m", "-p", "Hello"]), "sai: Several models are named m: mock/m, other/m.\n");
-    assert_eq!(error(&["-m", "o", "-p", "Hello"]), "sai: There is no model named o. Available: mock/m, other/m, other/n.\n");
-    assert_eq!(error(&["-p", "Hello"]), "sai: The model mock/typo is not available. Using mock/m.\n");
+    assert_eq!(error(&["-m", "m", "-p", "Hello"]), "sai: Several models are named m: mock/m, other/m\n");
+    assert_eq!(error(&["-m", "o", "-p", "Hello"]), "sai: There is no model named o. Available: mock/m, other/m, other/n\n");
+    assert_eq!(error(&["-p", "Hello"]), "sai: The model mock/typo is not available.\nUsing mock/m\n");
 
     // A server that is down is named, also when another one answers. Nothing listens on port 1.
     sandbox.write("home/config.toml", &format!("{config}[providers.down]\nbase_url = \"http://127.0.0.1:1/v1\"\n"));

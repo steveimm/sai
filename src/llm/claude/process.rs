@@ -331,7 +331,7 @@ pub async fn within<T>(limit: Duration, work: impl Future<Output = Result<T>>) -
 }
 
 pub const NOT_SIGNED_IN: &str = "Claude Code is not signed in. Run `claude auth login` in a terminal.";
-const NOT_INSTALLED: &str = "Claude Code is not installed, or its program `claude` is not in PATH. See https://code.claude.com/docs.";
+const NOT_INSTALLED: &str = "Claude Code is not installed, or its program `claude` is not in PATH. See https://code.claude.com/docs";
 
 /// Fails when Claude Code is not installed or nobody is signed in.
 pub async fn check_login() -> Result<()> {

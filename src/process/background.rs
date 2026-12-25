@@ -186,6 +186,7 @@ fn add_survivors(error: &mut Option<String>) {
     let other = error.take().map(|text| text + " ").unwrap_or_default();
     *error = Some(other + SURVIVORS);
 }
+
 struct JobState {
     status: Status,
     background: bool,
@@ -196,7 +197,7 @@ struct JobState {
     log: Log,
 }
 
-/// A shell command started by the agent. It starts in the foreground for bash and can move to the background.
+/// A shell command of the agent or the user. One of the tool bash or with `!` starts in the foreground and can move to the background.
 pub struct Job {
     pub id: String,
     pub spec: CommandSpec,

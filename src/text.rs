@@ -90,6 +90,11 @@ pub fn count_tokens(count: u64) -> String {
     format!("{} {}", format_tokens(count), if count == 1 { "token" } else { "tokens" })
 }
 
+/// A sentence as an explanation in a list, where it has no period at its end.
+pub fn without_period(text: &str) -> &str {
+    text.strip_suffix('.').filter(|rest| !rest.ends_with('.')).unwrap_or(text)
+}
+
 /// What a compaction has freed, if there is something to say.
 pub fn count_freed(count: u64) -> String {
     if count == 0 { String::new() } else { format!("{} freed", count_tokens(count)) }
@@ -216,8 +221,7 @@ pub fn clean(text: &str) -> String {
     out
 }
 
-/// Skips the rest of an escape sequence. Another escape character starts the next one.
-/// One that was cut, for example by a program that shortens lines, ends with its line.
+/// Skips the rest of an escape sequence. Another escape character starts the next one, and one that was cut ends with its line.
 /// Returns whether the sequence erases what is before the cursor in its line, and what follows it.
 pub fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> (bool, bool) {
     match chars.next_if(|c| !['\u{1b}', '\n', '\r'].contains(c)) {

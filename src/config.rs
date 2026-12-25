@@ -18,6 +18,10 @@ use crate::text::{display_path, env_var, expand_env, home, resolve};
 pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 pub fn sai_dir() -> PathBuf {
+    // Unit tests must not touch the files of the user, so they have a folder next to their program.
+    if cfg!(test) {
+        return std::env::current_exe().expect("the test program has a path").with_file_name(".sai");
+    }
     let given = std::env::var_os("SAI_HOME").filter(|path| !path.is_empty());
     given.map_or_else(|| home().join(".sai"), PathBuf::from)
 }
@@ -309,7 +313,7 @@ impl Config {
         let path = Self::path();
         match fs::read_to_string(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-            result => result.with_context(|| format!("Cannot read {}", path.display())),
+            result => result.with_context(|| format!("Cannot read {}", display_path(&path))),
         }
     }
 
@@ -347,12 +351,12 @@ impl Config {
             if provider.kind == Kind::ClaudeCode {
                 let has_access = provider.api_key.is_some() || provider.api_key_env.is_some() || !provider.headers.is_empty();
                 if has_access || !provider.base_url.is_empty() {
-                    bail!("{name} is Claude Code, which uses its own account. Remove base_url, api_key, api_key_env and headers.");
+                    bail!("{name} is Claude Code, which uses its own account. Remove base_url, api_key, api_key_env and headers");
                 }
             } else if !has_scheme(&provider.base_url) {
-                bail!("The base_url of {name} must start with http:// or https://.");
+                bail!("The base_url of {name} must start with http:// or https://");
             } else if let Err(error) = Url::parse(&provider.base_url) {
-                bail!("The base_url of {name} is not an address: {error}.");
+                bail!("The base_url of {name} is not an address: {error}");
             }
             let mut described = HashSet::new();
             for model in &provider.models {
@@ -364,7 +368,7 @@ impl Config {
                     Effort::Values(values) => values.keys().find(|level| !levels.contains(&level.as_str())),
                 };
                 if let Some(level) = bad {
-                    bail!("Unknown effort level `{level}` for {name}/{}. Use one of {}.", model.id, levels.join(", "));
+                    bail!("Unknown effort level `{level}` for {name}/{}. Use one of {}", model.id, levels.join(", "));
                 }
                 let Price { input, output, cached_input, cache_write } = model.price;
                 if [input, output, cached_input, cache_write].iter().any(|price| !price.is_finite() || *price < 0.0) {
@@ -373,7 +377,7 @@ impl Config {
             }
         }
         if let Some(level) = self.effort.as_deref().filter(|level| !known(level)) {
-            bail!("Unknown effort level `{level}`. Use one of {}.", LEVELS.join(", "));
+            bail!("Unknown effort level `{level}`. Use one of {}", LEVELS.join(", "));
         }
         if self.max_subagents == Some(0) {
             bail!("max_subagents must be 1 or more.");
@@ -420,7 +424,7 @@ impl Mode {
 
     pub fn named(name: &str) -> Result<Self> {
         let mode = Self::ALL.into_iter().find(|mode| mode.name() == name);
-        mode.with_context(|| format!("There is no permission mode {name}. The modes are yolo, manual and auto."))
+        mode.with_context(|| format!("There is no permission mode {name}. The modes are yolo, manual and auto"))
     }
 
     pub fn name(self) -> &'static str {
@@ -440,7 +444,7 @@ impl Mode {
     }
 }
 
-/// Choices made inside sai, kept apart from the hand-written config.
+/// Choices made inside sai, such as the last model. They are in state.json, so config.toml stays as the user wants it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -495,13 +499,13 @@ impl State {
 
     pub fn load() -> Result<Self> {
         let path = Self::path();
-        serde_json::from_slice(&Self::read(&path)?).with_context(|| format!("{} is damaged", path.display()))
+        serde_json::from_slice(&Self::read(&path)?).with_context(|| format!("{} is damaged", display_path(&path)))
     }
 
     fn read(path: &Path) -> Result<Vec<u8>> {
         match fs::read(path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok("{}".into()),
-            result => result.with_context(|| format!("Cannot read {}", path.display())),
+            result => result.with_context(|| format!("Cannot read {}", display_path(path))),
         }
     }
 
@@ -575,8 +579,8 @@ mod tests {
             let config: Config = toml::from_str(&format!("[providers.local]\nbase_url = \"{address}\"")).unwrap();
             config.validate().unwrap_err().to_string()
         };
-        assert_eq!(error("localhost:8000/v1"), "The base_url of local must start with http:// or https://.");
-        assert_eq!(error("http://localhost:80800/v1"), "The base_url of local is not an address: invalid port number.");
+        assert_eq!(error("localhost:8000/v1"), "The base_url of local must start with http:// or https://");
+        assert_eq!(error("http://localhost:80800/v1"), "The base_url of local is not an address: invalid port number");
     }
 
     #[test]
@@ -586,7 +590,7 @@ mod tests {
             Config::parse(&text).err().map(|error| error.root_cause().to_string())
         };
         assert_eq!(error("base_url = \"http://a\""), None);
-        let expected = "Unknown effort level `minimal` for a/m. Use one of off, low, medium, high, xhigh, max.";
+        let expected = "Unknown effort level `minimal` for a/m. Use one of off, low, medium, high, xhigh, max";
         assert_eq!(error("type = \"claude-code\"").as_deref(), Some(expected));
     }
 

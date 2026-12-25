@@ -40,12 +40,12 @@ fn a_server_is_installed_changed_used_and_removed() {
     let script = sandbox.path("work/server.sh").display().to_string();
 
     let added = sandbox.answer(&["mcp", "install", "--description", "Says things.", "--env", "A=${B}=c", "demo", "sh", &script, "--env"]);
-    assert_eq!(added, "Added demo to ~/mcp.json.\nRun /reload in an open sai.");
+    assert_eq!(added, "Added demo to ~/mcp.json\nRun /reload in an open sai.");
     let entry = |name: &str| serde_json::from_str::<Value>(&read(&sandbox, "home/mcp.json")).unwrap()["mcpServers"][name].clone();
     let expected = json!({ "command": "sh", "args": [script, "--env"], "env": { "A": "${B}=c" }, "description": "Says things." });
     assert_eq!(entry("demo"), expected);
     assert_eq!(std::fs::metadata(sandbox.path("home/mcp.json")).unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(sandbox.error(&["mcp", "install", "demo", "x"]), "sai: demo is already in ~/mcp.json. Change it with sai mcp update.");
+    assert_eq!(sandbox.error(&["mcp", "install", "demo", "x"]), "sai: demo is already in ~/mcp.json. Change it with sai mcp update");
 
     sandbox.answer(&["mcp", "update", "demo", "sh", &script]);
     sandbox.answer(&["mcp", "update", "--env", "A=1", "--env", "C=2", "demo"]);
@@ -59,7 +59,7 @@ fn a_server_is_installed_changed_used_and_removed() {
     assert_eq!(list, format!("demo  https://…@example.com/mcp?…  {project}"));
     let note = format!("In this folder, the server with this name in {project} takes its place.");
     assert!(sandbox.answer(&["mcp", "update", "--description", "Talks.", "demo"]).contains(&note));
-    assert!(sandbox.answer(&["mcp", "remove", "--project", "demo"]).contains("Another server with this name is in ~/mcp.json."));
+    assert!(sandbox.answer(&["mcp", "remove", "--project", "demo"]).contains("Another server with this name is in ~/mcp.json\n"));
     let error = sandbox.error(&["mcp", "remove", "--project", "demo"]);
     assert_eq!(error, format!("sai: There is no server demo in {project}. It is in ~/mcp.json. Leave out --project to change it there."));
 
@@ -224,14 +224,14 @@ fn a_file_or_an_entry_that_would_not_work_is_never_written() {
         (&["install", "https://a"], "The name of the server is missing"),
         (&["install", "--env", "A=b", "a", "https://a"], "--env is only for a server with a command."),
         (&["install", "--header", "A: b", "a", "x"], "--header is only for a server with an address."),
-        (&["install", "--env", "secret", "a", "x"], "--env needs NAME=VALUE."),
-        (&["install", "--header", ": secret", "a", "https://a"], "--header needs \"Name: value\"."),
-        (&["install", "--header", "a b: secret", "a", "https://a"], "--header needs \"Name: value\"."),
+        (&["install", "--env", "secret", "a", "x"], "--env needs NAME=VALUE"),
+        (&["install", "--header", ": secret", "a", "https://a"], "--header needs \"Name: value\""),
+        (&["install", "--header", "a b: secret", "a", "https://a"], "--header needs \"Name: value\""),
         (&["install", "", "server", "./x"], "The name of the server is empty."),
         (&["install", "a", "", "x"], "The address or the command is empty."),
         (&["update", "a"], "There is nothing to change in a."),
-        (&["update", "a", "x"], "There is no server a in ~/mcp.json."),
-        (&["remove", "a"], "There is no server a in ~/mcp.json."),
+        (&["update", "a", "x"], "There is no server a in ~/mcp.json"),
+        (&["remove", "a"], "There is no server a in ~/mcp.json"),
         (&["remove", "a", "b"], "unexpected argument"),
     ] {
         let error = sandbox.error(&[&["mcp"], args].concat());

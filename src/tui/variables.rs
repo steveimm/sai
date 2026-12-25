@@ -39,7 +39,7 @@ pub struct Variable {
 
 impl Variable {
     fn new(old: Option<(&str, &str)>, selected: &str) -> Self {
-        let value = Field::text("Value", "empty", "It is saved in config.toml.");
+        let value = Field::text("Value", "empty", "It is saved in config.toml");
         let mut form = Form::new(vec![Field::text("Name", "such as EXA_API_KEY", ""), value]);
         if let Some((name, value)) = old {
             form.set_text(NAME, name);
@@ -54,7 +54,7 @@ impl Variable {
         let text = text.trim_end_matches(['\r', '\n']);
         if text.contains(char::is_control) {
             let file = display_path(&Config::path());
-            self.form.tell(Icon::Failed, format!("Line breaks do not fit here. Add this value in {file}."));
+            self.form.tell(Icon::Failed, format!("Line breaks do not fit here. Add this value in {file}"));
         } else {
             self.form.insert(text);
         }
@@ -68,7 +68,7 @@ impl Variable {
         let is_new = old.is_none_or(|(old, _)| old != name);
         let problem = match name {
             "" => Some("Enter a name.".into()),
-            _ if name.contains('=') => Some("A name cannot have =.".into()),
+            _ if name.contains('=') => Some("A name cannot have =".into()),
             _ if is_new && Config::load().map_err(failed)?.env.contains_key(name) => Some(format!("{name} already exists.")),
             _ => check_variable(name, value).err().map(|error| error.to_string()),
         };
@@ -159,7 +159,7 @@ impl App {
             return self.dialog = Some(Dialog::Variable(variable));
         }
         let name = variable.form.text(NAME);
-        self.notify(format!("Saved {name}."));
+        self.notify(format!("Saved {name}"));
         self.open_variables(name).unwrap_or_else(|error| self.report(&error));
     }
 
@@ -172,9 +172,9 @@ impl App {
         if let Some(Dialog::List { list, .. }) = &mut self.dialog {
             list.set_items_after_deletion(items);
         }
-        let deleted = format!("Deleted {}.", single_line(name));
+        let deleted = format!("Deleted {}", single_line(name));
         if self.set_env.contains(name) {
-            self.tell(Icon::Stopped, format!("{deleted} Restart required."));
+            self.tell(Icon::Stopped, format!("{deleted}. Restart required."));
         } else {
             self.notify(deleted);
         }
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn a_wrong_name_is_refused_without_quoting_it() {
-        for (name, problem) in [("", "Enter a name."), (" ", "Enter a name."), ("EXA_API_KEY=sk-secret", "A name cannot have =.")] {
+        for (name, problem) in [("", "Enter a name."), (" ", "Enter a name."), ("EXA_API_KEY=sk-secret", "A name cannot have =")] {
             let mut variable = Variable::new(None, "");
             variable.paste(name);
             assert_eq!(variable.save(), Err((NAME, problem.into())));

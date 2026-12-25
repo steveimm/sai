@@ -386,7 +386,7 @@ impl Server {
         }
         let tools = self.tools();
         let problem = |wanted: &String| match tools.iter().find(|tool| tool.name == *wanted) {
-            None => Some(format!("The MCP server {name} has no tool named {wanted}.")),
+            None => Some(format!("The MCP server {name} has no tool named {wanted}")),
             Some(tool) if tool.definition.is_none() => Some(format!(
                 "The tool {wanted} of the MCP server {name} is left out, because model servers do not accept the names of its parameters."
             )),
@@ -623,7 +623,7 @@ impl Connection {
         match (&settings.command, &settings.url) {
             (Some(command), _) => {
                 let log = sai_dir().join("logs").join(format!("mcp-{}.log", name.replace('/', "_")));
-                let (errors, printed) = new_log(&log).with_context(|| format!("Cannot write the log {}", log.display()))?;
+                let (errors, printed) = new_log(&log).with_context(|| format!("Cannot write the log {}", display_path(&log)))?;
                 let pipes = Pipes::spawn(command, settings, folder, errors)?;
                 let closed = pipes.closed.clone();
                 let connection = Self { transport: Transport::Stdio(pipes), next_id: AtomicU64::new(1) };
@@ -639,7 +639,7 @@ impl Connection {
             (None, Some(url)) => {
                 let url = expand_env(url)?;
                 if !has_scheme(&url) {
-                    bail!("Its url must start with http:// or https://.");
+                    bail!("Its url must start with http:// or https://");
                 }
                 let connection = Self::http(&url, &expand_values(&settings.headers)?).await?;
                 let tools = connection.list_tools().await?;

@@ -15,6 +15,7 @@ use crate::mcp::MCP_SERVER;
 #[cfg(debug_assertions)]
 use crate::print::{AFTER_REJECTED, four_calls, four_results};
 use crate::sandbox::{Reply, Sandbox, calls, last, messages, text, wait_until};
+use crate::subagents::{act, started};
 
 const COLUMNS: u16 = 80;
 const ROWS: u16 = 24;
@@ -87,7 +88,7 @@ impl Terminal {
     pub fn wait_for(&mut self, text: &str) {
         self.read_while(text, |terminal, written| {
             terminal.show(written);
-            !terminal.rows().iter().any(|row| row.contains(text))
+            !terminal.has(text)
         });
     }
 
@@ -101,6 +102,11 @@ impl Terminal {
 
     pub fn has(&self, text: &str) -> bool {
         self.rows().iter().any(|row| row.contains(text))
+    }
+
+    /// Waits until a question takes keys. Those that come at once are for something else, see `SETTLE` in src/tui/dialog.rs.
+    pub fn let_question_settle(&self) {
+        std::thread::sleep(Duration::from_millis(700));
     }
 
     /// Waits until the line below the input box starts with this text.
@@ -126,7 +132,7 @@ impl Terminal {
             if is_whole && !is_missing(self, &written) {
                 return;
             }
-            // An open dialog is drawn twice a second, so there is always something to read.
+            // What changes by itself, such as the time of a running task, is drawn again and again, so there can always be something to read.
             assert!(started.elapsed() < Duration::from_secs(10), "No {text:?} in {written:?} on {:#?}", self.rows());
             let mut poll = libc::pollfd { fd: self.side.as_raw_fd(), events: libc::POLLIN, revents: 0 };
             if unsafe { libc::poll(&mut poll, 1, 1000) } == 0 {
@@ -319,7 +325,7 @@ fn tab_sends_a_follow_up_that_waits_until_the_agent_is_done() {
     terminal.wait_for("follow-up one");
     terminal.write("two\t");
     terminal.wait_for("follow-up two");
-    assert!(terminal.rows().iter().any(|row| row.contains("follow-up one")));
+    assert!(terminal.has("follow-up one"));
     terminal.write("now\r");
     terminal.wait_for("steering now");
     terminal.wait_for("tab follow up");
@@ -482,10 +488,10 @@ fn tab_sends_nothing_behind_a_question() {
     terminal.wait_for("manual mode");
     terminal.write("Go\r");
     terminal.wait_for("Waiting for approval");
-    std::thread::sleep(Duration::from_millis(600));
+    terminal.let_question_settle();
     // A message that was sent would return in a line of its own, before the rest.
     terminal.write("half\t\t of it");
-    std::thread::sleep(Duration::from_millis(600));
+    terminal.let_question_settle();
     terminal.write("\x03");
     terminal.wait_for("Interrupted after");
     terminal.wait_for("› half of it");
@@ -599,10 +605,9 @@ fn tab_asks_in_the_side_chat_like_enter() {
 fn a_task_that_a_running_subagent_has_not_read_waits_above_the_input_box() {
     let sandbox = Sandbox::new("steering", |_, request| match last(request) {
         "Correct it" => {
-            let started = messages(request).iter().filter_map(|message| message["content"].as_str());
-            let started = started.into_iter().find(|content| content.starts_with("Started subagent")).unwrap();
-            let id = &started.split_once("with ID ").unwrap().1[..8];
-            calls(&[("subagent", json!({ "action": "resume", "id": id, "task": "Only in src" }))])
+            let (tool, mut arguments) = act("resume", started(request));
+            arguments["task"] = json!("Only in src");
+            calls(&[(tool, arguments)])
         }
         content if content.ends_with("Only in src\n</task>") => text("Nothing there."),
         content if content.contains("after its current calls") => text("Corrected."),
@@ -623,7 +628,7 @@ fn a_task_that_a_running_subagent_has_not_read_waits_above_the_input_box() {
     sandbox.write("work/go", "");
     terminal.wait_for("Nothing there.");
     terminal.wait_for("› Only in src");
-    assert!(!terminal.rows().iter().any(|row| row.contains("From Main Only")));
+    assert!(!terminal.has("From Main Only"));
     terminal.close();
 }
 
@@ -668,7 +673,7 @@ fn changed_variables_of_the_config_need_a_restart() {
     let mut terminal = Terminal::start(sandbox.command(&[]), "");
     let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
     sandbox.write("home/config.toml", &format!("{config}[env]\nSAI_TEST = \"a\"\n"));
-    let warning = "■ Restart sai to apply the changes of [env].";
+    let warning = "■ Restart sai to apply the changes of [env]";
     // It still needs one after the first time.
     for _ in 0..2 {
         terminal.write("/reload\r");
@@ -837,7 +842,7 @@ fn a_paused_subagent_is_there_after_a_restart_and_gets_what_the_user_writes() {
     terminal.wait_for("Look · m high · paused");
     // Nothing ends with this session, so sai asks nothing. The other one is opened in the same process.
     terminal.write("/new\r");
-    std::thread::sleep(Duration::from_millis(500));
+    terminal.wait_until_gone("paused");
     let folder = sandbox.session_file().parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
     terminal.write(&format!("/resume {}\r", folder.rsplit_once('_').unwrap().1));
     terminal.read_until("Look · m high · paused");
@@ -910,7 +915,6 @@ fn the_number_of_subagents_that_run_at_once_changes_while_they_run() {
         }
     });
     let has_started = |name: &str| sandbox.requests().iter().any(|request| last(request).contains(&format!("Wait for {name}")));
-    let state = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(sandbox.path("home/state.json")).unwrap()).unwrap();
     let mut terminal = Terminal::start(sandbox.command(&[]), "");
     terminal.write("/agents\r");
     terminal.read_until("+/- max 4");
@@ -925,7 +929,7 @@ fn the_number_of_subagents_that_run_at_once_changes_while_they_run() {
     // It stays at one, which is still the number of the config and no choice of the user.
     terminal.write("-\x03");
     terminal.read_until("Main");
-    assert!(has_started("one") && !has_started("two") && state()["max_subagents"].is_null());
+    assert!(has_started("one") && !has_started("two") && sandbox.state()["max_subagents"].is_null());
 
     terminal.write("/agents\r+");
     terminal.read_until("+/- max 2");
@@ -935,7 +939,7 @@ fn the_number_of_subagents_that_run_at_once_changes_while_they_run() {
     terminal.read_until("x stop · +/- max 2 · esc close");
     terminal.write("-");
     terminal.read_until("+/- max 1");
-    assert_eq!(state()["max_subagents"], 1);
+    assert_eq!(sandbox.state()["max_subagents"], 1);
 
     // Both still run, so the end of the first one leaves no room.
     sandbox.write("work/one", "");
@@ -1104,7 +1108,7 @@ fn skills_that_were_turned_off_are_told_once_and_stay_off() {
     terminal.write("two\r");
     terminal.wait_for("Answer to two.");
     terminal.write("/skill:review it\r");
-    terminal.wait_for("The skill \"review\" is turned off. Turn it on in /skills.");
+    terminal.wait_for("The skill \"review\" is turned off. Turn it on in /skills");
 
     // What was taken back is no news.
     terminal.write("\x03/skills\rtest ");
@@ -1204,7 +1208,6 @@ fn a_server_is_turned_on_against_its_file_and_a_working_one_only_when_no_agent_u
     let written = json!({ "mcpServers": { "demo": server(false), "idle": server(true), "only": { "disabled": true } } }).to_string();
     sandbox.write("home/mcp.json", &written);
     sandbox.write("work/server.sh", MCP_SERVER);
-    let state = || serde_json::from_str::<Value>(&std::fs::read_to_string(sandbox.path("home/state.json")).unwrap()).unwrap();
     let file = sandbox.path("home/mcp.json").display().to_string();
 
     let mut terminal = Terminal::start(sandbox.command(&[]), "");
@@ -1234,7 +1237,7 @@ fn a_server_is_turned_on_against_its_file_and_a_working_one_only_when_no_agent_u
     terminal.write(" ");
     terminal.write("\x1b");
     terminal.wait_until_gone("MCP servers\u{20} ");
-    assert_eq!(state()["servers"], json!({ file.as_str(): { "demo": false, "idle": true } }));
+    assert_eq!(sandbox.state()["servers"], json!({ file.as_str(): { "demo": false, "idle": true } }));
     terminal.write("More\r");
     wait_until(&mut terminal.sai, || sandbox.requests().len() == 3);
     terminal.close();
@@ -1257,7 +1260,7 @@ fn a_server_is_turned_on_against_its_file_and_a_working_one_only_when_no_agent_u
     terminal.wait_for("● demo");
     terminal.write("\x1b[B ");
     terminal.wait_for("○ idle · disabled");
-    assert_eq!(state()["servers"], json!({}));
+    assert_eq!(sandbox.state()["servers"], json!({}));
     terminal.close();
 }
 
@@ -1297,6 +1300,6 @@ fn quick_clicks_choose_nothing_in_the_list_that_the_first_one_has_opened() {
     terminal.click(10, 20);
     // The list is still open and takes a filter.
     terminal.write("nothing");
-    terminal.read_until("No match.");
+    terminal.read_until("No match");
     terminal.close();
 }

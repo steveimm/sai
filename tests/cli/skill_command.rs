@@ -62,9 +62,9 @@ fn a_skill_of_a_repository_is_installed_updated_and_removed() {
 
     let source = "https://github.com/owner/repo";
     let error = sandbox.error(&["skill", "install", "owner/repo"]);
-    assert_eq!(error, format!("sai: {source} has several skills. Name those that you want, or use --all: plan, review."));
+    assert_eq!(error, format!("sai: {source} has several skills. Name those that you want, or use --all: plan, review"));
     let error = sandbox.error(&["skill", "install", "owner/repo", "review", "broken"]);
-    assert!(error.ends_with("It has: inner, plan, review.\nbroken: It has no description."), "{error}");
+    assert!(error.ends_with("It has: inner, plan, review\nbroken: It has no description"), "{error}");
     assert!(!sandbox.path("home/skills").exists());
 
     let run = |args: &[&str]| {
@@ -74,7 +74,7 @@ fn a_skill_of_a_repository_is_installed_updated_and_removed() {
     };
     assert_eq!(
         run(&["skill", "install", "owner/repo", "review"]),
-        "Installed review in ~/skills/review.\nLeft out, because sai copies only regular files: secret.\nRun /reload in an open sai.\n"
+        "Installed review in ~/skills/review\nLeft out, because sai copies only regular files: secret\nRun /reload in an open sai.\n"
     );
     let folder = sandbox.path("home/skills/review");
     assert_eq!(names(&folder), [".sai-source.json", "SKILL.md", "examples", "old.md", "scripts"]);
@@ -113,7 +113,7 @@ fn a_skill_of_a_repository_is_installed_updated_and_removed() {
     assert!(run(&["skill", "update"]).starts_with("review stays as it is"));
     assert!(folder.join(".git/HEAD").exists());
 
-    assert_eq!(run(&["skill", "remove", "review"]), "Removed ~/skills/review.\nRun /reload in an open sai.\n");
+    assert_eq!(run(&["skill", "remove", "review"]), "Removed ~/skills/review\nRun /reload in an open sai.\n");
     assert!(!folder.exists() && plan.exists());
 }
 
@@ -149,12 +149,12 @@ fn a_skill_never_leaves_its_folder_or_replaces_another_one() {
     skill(&sandbox, "source/taken", "description: Is there already.");
     skill(&sandbox, "home/skills/taken", "description: Mine.");
     let source = sandbox.path("source").display().to_string();
-    assert!(sandbox.error(&["skill", "install", "../source/up"]).contains("Its name \"..\" cannot be the name of a folder."));
+    assert!(sandbox.error(&["skill", "install", "../source/up"]).contains("Its name \"..\" cannot be the name of a folder"));
 
     // As when sai loads it, the name of the folder takes the place of one with a slash.
     let output = sandbox.sai(&["skill", "install", "--all", &source]);
     let (shown, error) = (String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap());
-    assert_eq!((output.status.code(), shown.as_str()), (Some(1), "Installed path in ~/skills/path.\nRun /reload in an open sai.\n"));
+    assert_eq!((output.status.code(), shown.as_str()), (Some(1), "Installed path in ~/skills/path\nRun /reload in an open sai.\n"));
     assert_eq!(error, "sai: taken: ~/skills/taken is already there, so nothing was installed.\n");
     assert!(std::fs::read_to_string(sandbox.path("home/skills/taken/SKILL.md")).unwrap().contains("Mine."));
     assert_eq!(names(&sandbox.path("home/skills")), ["path", "taken"]);
@@ -168,7 +168,7 @@ fn a_skill_never_leaves_its_folder_or_replaces_another_one() {
     std::fs::rename(sandbox.path("home/skills/path"), sandbox.path("home/skills/group/renamed")).unwrap();
     assert_eq!(sandbox.answer(&["skill", "update"]), "path is up to date.");
     assert_eq!(sandbox.answer(&["skill", "update", "path"]), "path is up to date.");
-    assert!(sandbox.answer(&["skill", "remove", "path"]).starts_with("Removed ~/skills/group/renamed.\n"));
+    assert!(sandbox.answer(&["skill", "remove", "path"]).starts_with("Removed ~/skills/group/renamed\n"));
 
     // Finder stores the letter in parts, and sai as one.
     skill(&sandbox, "source/cafe\u{301}", "description: Coffee.");
@@ -185,7 +185,7 @@ fn a_skill_never_leaves_its_folder_or_replaces_another_one() {
     // One failure does not stop the others.
     skill(&sandbox, "source/path", "description: New.");
     let output = sandbox.sai(&["skill", "update", "taken", "path"]);
-    assert_eq!((output.status.code(), output.stdout.starts_with(b"Updated path.\n")), (Some(1), true));
+    assert_eq!((output.status.code(), output.stdout.starts_with(b"Updated path\n")), (Some(1), true));
     assert!(String::from_utf8(output.stderr).unwrap().starts_with("sai: taken: sai does not know where it comes from"));
 }
 
@@ -210,7 +210,7 @@ fn a_skill_that_is_off_stays_off_until_it_is_removed_or_installed_again() {
     let chosen = off(&[&one, &inner, &more]);
     sandbox.choose(&chosen);
     skill(&sandbox, "source/one", "description: New.");
-    assert!(sandbox.answer(&["skill", "update"]).contains("Updated one."));
+    assert!(sandbox.answer(&["skill", "update"]).contains("Updated one\n"));
     sandbox.error(&["skill", "install", &source, "one"]);
     assert_eq!(std::fs::read_to_string(sandbox.path("home/state.json")).unwrap(), chosen.to_string());
     let list = sandbox.answer(&["skill", "list"]);
@@ -298,7 +298,7 @@ fn a_clone_that_fails_or_is_stopped_leaves_nothing() {
         String::from_utf8(output.stderr).unwrap()
     };
     let error = failed(command(&["skill", "install", &address]));
-    assert!(error.starts_with(&format!("sai: Cannot get {address}.\nfatal: ")), "{error}");
+    assert!(error.starts_with(&format!("sai: Cannot get {address}\nfatal: ")), "{error}");
     // An address that looks like an option stays an address.
     let option = format!("--upload-pack=touch {}://", sandbox.path("started").display());
     failed(command(&["skill", "install", "--", &option]));

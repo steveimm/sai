@@ -195,7 +195,7 @@ fn a_question_about_a_call_names_the_side_chat_and_keeps_it_in_view() {
         assert!(terminal.has("Side chat"), "{:#?}", terminal.rows());
         // The main agent does nothing.
         assert_eq!(terminal.rows().iter().filter(|row| row.contains("Waiting for approval")).count(), 1, "{:#?}", terminal.rows());
-        std::thread::sleep(Duration::from_millis(600));
+        terminal.let_question_settle();
         terminal.write(answer);
         terminal.wait_until_gone("Allow web_fetch");
     };
@@ -262,7 +262,7 @@ fn ctrl_x_starts_an_empty_side_chat_and_leaves_the_rest_alone() {
         content if content.starts_with("Started subagent") => text("Started."),
         content if content.contains("status=\"completed\"") => text("Bye."),
         content if content.ends_with("Slow") => {
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(Duration::from_secs(60));
             text("Too late.")
         }
         content if is_side(request) => text(&format!("Answer to {}.", content.lines().last().unwrap())),
@@ -348,7 +348,7 @@ fn a_side_question_that_does_not_fit_says_what_is_too_long() {
     terminal.write("/btw One\r");
     terminal.wait_for("Answer to One.");
     terminal.write("Two\r");
-    terminal.wait_for("The side chat is too long. Clear it with ctrl+x.");
+    terminal.wait_for("The side chat is too long. Clear it with ctrl+x");
     terminal.wait_for("The prompt is too long.");
     terminal.write("\x18");
     terminal.wait_until_gone("The side chat is too long.");

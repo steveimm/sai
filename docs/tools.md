@@ -15,11 +15,12 @@ What the model can do, with its limits: files, search, commands, web, subagents 
 | `bg_process`, `bg_watch` | Run a command in the background, or repeat a check. |
 
 MCP servers add more, see [mcp.md](mcp.md).
-Independent calls of one response run at the same time.
-`edit`, `write` and MCP tools that are not marked as read-only by their server run alone and in order.
+When one response has several calls, reads, searches, web pages, commands and MCP tools that their server marks as read-only run at the same time.
+All other calls run alone and in order.
 
 The side chat of `/btw` can only use `read`, `grep`, `find`, `web_search`, `web_fetch`,
-and MCP tools that their server marks as read-only and that the main agent has loaded.
+and MCP tools that their server marks as read-only.
+The main agent has to load such a tool first, unless its server has `"exposure": "direct"`.
 
 ## Search
 
@@ -31,8 +32,8 @@ Each stops after 30 seconds and returns what it has found.
 ## Commands
 
 Every command runs in a new `bash` in the working directory, without terminal input.
-It has the environment that sai was started with.
-Only `TERM`, `PAGER`, `GIT_PAGER`, `GIT_EDITOR` and `GIT_TERMINAL_PROMPT` are set, so that no pager, editor or password prompt opens.
+It has the environment that sai was started with and the variables of `[env]`, see [configuration.md](configuration.md).
+sai also sets `TERM`, `PAGER`, `GIT_PAGER`, `GIT_EDITOR` and `GIT_TERMINAL_PROMPT`, so that no pager, editor or password prompt opens.
 It does not read `~/.bashrc`, so aliases do not work.
 A program that needs a password or a menu fails instead of waiting.
 There is no time limit unless the model sets one.
@@ -61,6 +62,8 @@ It does not get the notes of the main agent, see [memory.md](memory.md).
 It uses the model and effort of the main agent unless you ask for others, such as "Let a subagent with low effort look for it".
 Its answer arrives by itself, and you can keep talking to the main agent.
 The main agent can also write to a subagent that runs, pause it, and resume one that is paused or has ended, with all it knows.
+Pausing a subagent interrupts it, and the main agent gets no answer until it goes on.
+Stopping one ends its work, and the main agent gets what it has so far.
 In the view of a subagent, "From Main" stands above what the main agent has written.
 `/agents` lists all of them, **enter** shows what one does and **x** stops it.
 Those that run, wait or are paused are also listed below the input, where **↓** or a click selects them and **ctrl+x** stops one.

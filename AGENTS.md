@@ -13,7 +13,7 @@ Read it before you change anything.
 - **Any OpenAI-compatible endpoint.**
   Never require a feature that only one server has.
   What a server may lack has a fallback.
-  Claude Code is the only other kind of provider, and what is special about it stays in `src/llm/claude`.
+  Claude Code is the only other kind of provider, and its process and protocol stay in `src/llm/claude`.
 - **The prompt prefix is stable.**
   A request repeats the previous one and adds to its end.
   This keeps the KV cache of local servers valid.
@@ -28,7 +28,7 @@ Read it before you change anything.
 ## Structure
 
 ```text
-src/main.rs            command line, chooses between interface, print mode and update
+src/main.rs            command line, chooses between interface, print mode, update, sai mcp and sai skill
 src/start.rs           what both modes need to start: shared state, session, model, a watch for panics
 src/print.rs           sai -p
 src/update.rs          sai update, runs the embedded install.sh
@@ -74,7 +74,7 @@ src/mcp/mod.rs         MCP client for stdio and HTTP, with files.rs for the mcp.
 src/tools/             one file per tool, or per group of similar tools
 
 src/tui/app.rs         state of the interface, event loop, keys, mouse, layout
-src/tui/commands.rs    slash commands and the content of all dialogs
+src/tui/commands.rs    slash commands and the content of all dialogs without a file of their own
 src/tui/usage.rs       content of /usage
 src/tui/tree.rs        content of /tree, and where the conversation continues from each row
 src/tui/transcript.rs  list of cells with scrolling, selection and the live response
@@ -88,7 +88,7 @@ src/tui/scrollbar.rs   scroll bar of the transcript and the pager
 src/tui/composer.rs    input box, draft.rs has its text and images, complete.rs its popup
 src/tui/history.rs     what the user typed, for later sessions
 src/tui/editor.rs      edits a text in $EDITOR
-src/tui/markdown/      markdown, with stream.rs for unfinished text
+src/tui/markdown/      markdown, with table.rs for tables and stream.rs for unfinished text
 src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 ```
 
@@ -187,7 +187,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - The system prompt changes only with the folder or the model, and with `/reload`.
   It has the date, but no time and no version of sai.
 - The list of tools stands in front of the conversation, so each change of it makes the server process everything again.
-  Only `tool_search`, a change of the servers in `mcp.json` and the restart of a server by the user may change it.
+  Only `tool_search`, `/tree`, a change of the servers in `mcp.json` or `/mcp`, a server that connects late and the restart of a server by the user may change it.
   Loaded tools go to its end.
   See `tools::definitions`.
 - The system prompt names the servers with tools on demand, and never whether they work.
@@ -319,7 +319,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 ### Sessions
 
-- A session is a folder with `session.jsonl`, `meta.json`, transcripts of subagents and side chats, and command logs.
+- A session is a folder with `session.jsonl`, `meta.json`, transcripts of subagents and side chats, command logs, and long results of MCP tools.
 - `session.jsonl` only grows.
   Entries refer to each other by index, so a line is never removed and never half written.
 - What became of a subagent is in the session of the main agent, because only an answer that is there was delivered.
@@ -360,10 +360,10 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   Any other agent counts only its own requests, see `Agent::count`.
 - `Rewind` is how 1.0.0 went back.
   It is still read and never written.
-- For now, a new version does not have to read the files of an old one, because the owner deletes `~/.sai`.
-  Do not write code that converts or removes old files.
 - New fields need `#[serde(default)]`, so that old sessions still open.
   Unknown entry types are kept as `Unknown`.
+- For now, sai does no more than that for the files of an old version, because the owner deletes `~/.sai`.
+  Do not write code that converts or removes old files.
 
 ### Interface
 
@@ -401,7 +401,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 - Say only what the user needs at this place, and leave out everything else, also when it is true and useful.
   It distracts from what matters there, and the guides have room for it.
-  So a field says "It is saved in config.toml.", and not "It is saved in config.toml, which the agent can read."
+  So a field says "It is saved in config.toml", and not "It is saved in config.toml, which the agent can read"
 - Hints are a **bold key** and a dim action, joined by ` · `.
   Use `theme::hints`.
   Keys are lowercase, such as `enter`, `esc` and `ctrl+o`.
@@ -440,7 +440,11 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Dialogs have a rounded frame, an accent title, dim dividers and a hint line.
   `esc` closes them or goes back.
 - Full sentences end with a period.
-  Messages that end in a value do not, such as `Config: ~/.sai/config.toml`.
+  These texts do not:
+  - An explanation in a list, such as why a skill was not loaded, see `text::without_period`, and a line of hints.
+    The tables of the guides are an exception, because many of their cells have several sentences.
+  - What ends in a value, such as a path, an address, a version, a name, a command or a key: `Installed sai 1.5.0 in ~/.local/bin`.
+  - What is no sentence, such as `In tokens`, and what is being done, such as `Downloading sai 1.5.0`.
 - Write "approved" and "rejected".
   Titles in sentences are in double quotes.
 - Cut text ends in `…`.
@@ -457,7 +461,7 @@ It comes from the skills in no-slop-101.
 - README, changelog and guides have only what a reader acts on.
   Leave out how a requirement was met, reassurances, reasons for a design and side facts.
   This file is the place for such details.
-- Put each sentence on its own line in Markdown files.
+- Put each sentence on its own line in Markdown files, except in `src/agent/prompts` and `skills`, which models read.
   Break a line only at the end of a sentence or after a comma.
 
 ### Code
@@ -485,8 +489,11 @@ It comes from the skills in no-slop-101.
   It has a file for each topic, and they are one program, because each file directly in `tests` is built and linked on its own.
 - Check changes of the interface in a real terminal, for example with tmux, at a normal and a narrow size, on a dark and a light background.
 - `SAI_TEST_ANSWER_SECONDS` shortens the time to answer the question about a flagged call, only in debug builds.
-- Tests must not touch `~/.sai`, so set `SAI_HOME`.
-  Unset `DISPLAY` and `WAYLAND_DISPLAY`, or a test replaces the user's clipboard.
+- Tests must not touch `~/.sai`.
+  `sai_dir` gives unit tests a folder of their own, and `Sandbox::command` sets `SAI_HOME`, as everything else that starts sai has to.
+  The temporary folder must not be below the home folder, or sai takes the real `~/.sai` for that of a project.
+- Unset `DISPLAY` and `WAYLAND_DISPLAY`, or a test replaces the user's clipboard.
+  `Sandbox::command` does that too.
 
 ## Changes and releases
 

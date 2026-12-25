@@ -103,6 +103,11 @@ fn install(sandbox: &Sandbox) {
     std::fs::set_permissions(sandbox.path("bin/claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// What each start of Claude Code got, the first one first.
+fn logs(sandbox: &Sandbox) -> Vec<String> {
+    (0..).map_while(|number| std::fs::read_to_string(sandbox.path(&format!("home/claude-{number}.log"))).ok()).collect()
+}
+
 fn command(sandbox: &Sandbox, args: &[&str]) -> Command {
     let mut command = sandbox.command(args);
     command.env("PATH", format!("{}:{}", sandbox.path("bin").display(), std::env::var("PATH").unwrap()));
@@ -253,8 +258,7 @@ fn only_a_conversation_with_the_user_pays_for_a_long_cache() {
     for prompt in ["Ask a subagent", "Read a.txt and fill the window"] {
         assert!(command(&sandbox, &["-p", prompt]).output().unwrap().status.success());
     }
-    let logs = (0..).map_while(|number| std::fs::read_to_string(sandbox.path(&format!("home/claude-{number}.log"))).ok());
-    let logs: Vec<String> = logs.collect();
+    let logs = logs(&sandbox);
     let has_short_cache = |message: &str| {
         let log = logs.iter().find(|log| log.contains(message)).unwrap();
         log.lines().next().unwrap().contains(r#""promptCacheTtl":"5m""#)
@@ -333,8 +337,7 @@ fn a_subagent_that_is_resumed_goes_on_in_its_session_of_claude_code() {
     let output = command(&sandbox, &["-p", "Go"]).output().unwrap();
     assert_eq!(output.stdout, b"Done.\n", "{}", String::from_utf8_lossy(&output.stderr));
 
-    let log = |number: usize| std::fs::read_to_string(sandbox.path(&format!("home/claude-{number}.log"))).unwrap_or_default();
-    let starts: Vec<String> = (0..9).map(log).filter(|log| log.contains("<task>")).collect();
+    let starts: Vec<String> = logs(&sandbox).into_iter().filter(|log| log.contains("<task>")).collect();
     let [first, second] = &starts[..] else { panic!("{starts:?}") };
     assert!(!first.contains("--resume") && second.contains(" --resume session-") && !second.contains("--fork-session"), "{second}");
     assert!(second.contains("Continue where you stopped.") && !second.contains("Look"), "{second}");
@@ -363,8 +366,7 @@ fn a_subagent_that_was_paused_when_sai_ended_goes_on_in_its_session_of_claude_co
     let output = command(&sandbox, &["-c", "-p", "Resume it"]).output().unwrap();
     assert_eq!(output.stdout, b"Done.\n", "{}", String::from_utf8_lossy(&output.stderr));
 
-    let log = |number: usize| std::fs::read_to_string(sandbox.path(&format!("home/claude-{number}.log"))).unwrap_or_default();
-    let starts: Vec<String> = (0..9).map(log).filter(|log| log.contains("<task>")).collect();
+    let starts: Vec<String> = logs(&sandbox).into_iter().filter(|log| log.contains("<task>")).collect();
     let [first, second] = &starts[..] else { panic!("{starts:?}") };
     assert!(!first.contains("--resume"), "{first}");
     assert!(second.contains(" --resume session-") && second.contains(" --resume-session-at answer-"), "{second}");
@@ -375,7 +377,6 @@ fn a_subagent_that_was_paused_when_sai_ended_goes_on_in_its_session_of_claude_co
 #[test]
 fn a_side_question_gets_its_results_in_the_same_session_of_claude_code_while_the_main_agent_goes_on() {
     let sandbox = sandbox("claude-side");
-    let logs = || (0..).map_while(|number| std::fs::read_to_string(sandbox.path(&format!("home/claude-{number}.log"))).ok());
     let mut terminal = Terminal::start(command(&sandbox, &[]), "");
     terminal.write("Wait for go\r");
     terminal.wait_for("Elapsed");
@@ -383,25 +384,25 @@ fn a_side_question_gets_its_results_in_the_same_session_of_claude_code_while_the
     terminal.wait_for("manual mode");
     terminal.write("/btw Fetch it\r");
     terminal.wait_for("Allow web_fetch for the side chat?");
-    let started = logs().count();
+    let started = logs(&sandbox).len();
 
     // The conversation of the main agent grows before the side chat has its result.
     sandbox.write("work/go", "");
     wait_until(&mut terminal.sai, || std::fs::read_to_string(sandbox.session_file()).unwrap().contains("It says walrus."));
-    std::thread::sleep(Duration::from_millis(600));
+    terminal.let_question_settle();
     terminal.write("\r");
     terminal.wait_for("It says walrus.");
     terminal.wait_until_gone("Working");
-    assert_eq!(logs().count(), started);
-    let side = logs().last().unwrap();
+    assert_eq!(logs(&sandbox).len(), started);
+    let side = logs(&sandbox).pop().unwrap();
     let results: Vec<&str> = side.lines().filter(|line| line.contains(r#""result":{"content""#)).collect();
     assert!(results.len() == 1 && results[0].contains("only reads public addresses"), "{results:?}");
 
     // The next question comes after what the main agent has done meanwhile, so another process gets the rest.
     terminal.write("Sure?\r");
     terminal.wait_for("Yes.");
-    let next = logs().last().unwrap();
-    assert_eq!(logs().count(), started + 1);
+    let next = logs(&sandbox).pop().unwrap();
+    assert_eq!(logs(&sandbox).len(), started + 1);
     assert!(next.contains(r#""name":"mcp__sai__web_fetch""#) && next.contains("Sure?") && !next.contains("not here yet"), "{next}");
     terminal.close();
 }

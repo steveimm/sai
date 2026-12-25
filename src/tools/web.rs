@@ -40,7 +40,7 @@ const DEFAULT_CHARS: u64 = 12_000;
 const MAX_CHARS: u64 = 24_000;
 const MAX_PASSAGES: usize = 10;
 const MAX_TITLE: usize = 300;
-/// An article that holds less of the page than this is probably a cookie notice or a teaser.
+/// An article with less than one part in this many of the page is probably a cookie notice or a teaser.
 const MIN_ARTICLE_SHARE: usize = 4;
 /// The conversion calls itself for each level, so a page with thousands of them would overflow the stack.
 const MAX_NESTING: usize = 300;

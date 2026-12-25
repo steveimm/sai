@@ -9,7 +9,7 @@ use regex::{Captures, Regex};
 use reqwest::header::HeaderName;
 use serde_json::{Map, Value, json};
 
-use crate::cli::{RELOAD, Scope, facts, overview, state};
+use crate::cli::{RELOAD, Scope, facts, is_same, overview, reason, state};
 use crate::config::{State, sai_dir};
 use crate::http::has_scheme;
 use crate::mcp::files::{self, Definition, FILE, Settings};
@@ -71,7 +71,7 @@ fn parse(args: &[OsString], changes: bool) -> Result<Option<Options>> {
             Long("project") => options.is_project = true,
             Long("env") if changes => {
                 let pair = parser.value()?.string()?;
-                let (name, value) = pair.split_once('=').filter(|(name, _)| !name.is_empty()).context("--env needs NAME=VALUE.")?;
+                let (name, value) = pair.split_once('=').filter(|(name, _)| !name.is_empty()).context("--env needs NAME=VALUE")?;
                 options.env.push((name.into(), value.into()));
             }
             Long("header") if changes => {
@@ -79,7 +79,7 @@ fn parse(args: &[OsString], changes: bool) -> Result<Option<Options>> {
                 let (name, value) = pair
                     .split_once(':')
                     .filter(|(name, _)| name.trim().parse::<HeaderName>().is_ok())
-                    .context("--header needs \"Name: value\".")?;
+                    .context("--header needs \"Name: value\"")?;
                 options.headers.push((name.trim().into(), value.trim().into()));
             }
             Long("description") if changes => options.description = Some(parser.value()?.string()?),
@@ -117,7 +117,7 @@ fn save(options: &Options, is_update: bool) -> Result<String> {
     let has_change = !options.env.is_empty() || !options.headers.is_empty() || options.description.is_some();
     if options.target.is_empty() && !(is_update && has_change) {
         if is_update {
-            bail!("There is nothing to change in {name}. Give an address, a command or an option such as --env.");
+            bail!("There is nothing to change in {name}. Give an address, a command or an option such as --env");
         }
         bail!("The address or the command of {name} is missing.");
     }
@@ -130,7 +130,7 @@ fn save(options: &Options, is_update: bool) -> Result<String> {
     }
     files::change(&file, !scope.is_project, |servers| {
         match servers.get(name) {
-            Some(_) if !is_update => bail!("{name} is already in {shown}. Change it with sai mcp update."),
+            Some(_) if !is_update => bail!("{name} is already in {shown}. Change it with sai mcp update"),
             None if is_update => return Err(missing(name, &file, &scope)),
             _ => {}
         }
@@ -139,7 +139,7 @@ fn save(options: &Options, is_update: bool) -> Result<String> {
         files::check(entry.clone()).with_context(|| format!("{name} was not saved"))
     })?;
 
-    let done = if is_update { format!("Changed {name} in {shown}.") } else { format!("Added {name} to {shown}.") };
+    let done = if is_update { format!("Changed {name} in {shown}") } else { format!("Added {name} to {shown}") };
     if !is_update {
         forget(&file, name, &done)?;
     }
@@ -211,11 +211,11 @@ fn remove(options: &Options) -> Result<String> {
         return Err(missing(name, &file, &scope));
     }
     files::change(&file, !scope.is_project, |servers| servers.shift_remove(name).map(drop).ok_or_else(|| missing(name, &file, &scope)))?;
-    let done = format!("Removed {name} from {}.", display_path(&file));
+    let done = format!("Removed {name} from {}", display_path(&file));
     forget(&file, name, &done)?;
 
     let mut lines = vec![done];
-    lines.extend(used(name, &scope.cwd).map(|other| format!("Another server with this name is in {}.", display_path(&other.file))));
+    lines.extend(used(name, &scope.cwd).map(|other| format!("Another server with this name is in {}", display_path(&other.file))));
     lines.push(RELOAD.into());
     Ok(lines.join("\n"))
 }
@@ -226,7 +226,7 @@ fn forget(file: &Path, name: &str, done: &str) -> Result<()> {
     // Without a choice, state.json stays as it is, because a damaged one would be replaced.
     if State::load().is_ok_and(|state| state.server_choice(file, name).is_some()) {
         State::update(|state| state.switch_server(file, name, None))
-            .with_context(|| format!("{done} But your choice for it in /mcp was not forgotten"))?;
+            .with_context(|| format!("{done}. But your choice for it in /mcp was not forgotten"))?;
     }
     Ok(())
 }
@@ -236,14 +236,9 @@ fn used(name: &str, cwd: &Path) -> Option<Definition> {
     files::read(&state(), cwd).into_iter().find(|definition| definition.name.as_deref() == Some(name))
 }
 
-/// Folders can be links to each other.
-fn is_same(one: &Path, other: &Path) -> bool {
-    one.canonicalize().ok() == other.canonicalize().ok()
-}
-
 fn missing(name: &str, file: &Path, scope: &Scope) -> anyhow::Error {
-    let place = |other: Definition| format!(" It is in {}.{}", display_path(&other.file), scope.hint(&other.file));
-    anyhow!("There is no server {name} in {}.{}", display_path(file), used(name, &scope.cwd).map(place).unwrap_or_default())
+    let place = |other: Definition| format!(". It is in {}{}", display_path(&other.file), scope.hint(&other.file));
+    anyhow!("There is no server {name} in {}{}", display_path(file), used(name, &scope.cwd).map(place).unwrap_or_default())
 }
 
 fn list() -> Result<String> {
@@ -263,8 +258,8 @@ fn list() -> Result<String> {
                 };
                 usable.push(vec![label, target(settings), file, facts(&[state])]);
             }
-            Err(error) if server.name.is_none() => unusable.push(vec![label, single_line(error)]),
-            Err(error) => unusable.push(vec![label, file, single_line(error)]),
+            Err(error) if server.name.is_none() => unusable.push(vec![label, reason(error)]),
+            Err(error) => unusable.push(vec![label, file, reason(error)]),
         }
     }
     Ok(overview(&usable, &unusable, "Not usable"))

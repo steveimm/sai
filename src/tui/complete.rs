@@ -14,7 +14,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Clear;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::text::{composed, resolve, single_line};
+use crate::text::{composed, resolve, single_line, without_period};
 use crate::tools::search::walker;
 use crate::tui::row;
 use crate::tui::theme::{accent, dim, theme};
@@ -86,7 +86,7 @@ pub fn match_commands<'a>(commands: impl Iterator<Item = &'a Command>, query: &s
         Item {
             label: name.clone(),
             matched: matched.into_iter().map(|at| at + 1).collect(),
-            description: single_line(&command.description),
+            description: without_period(&single_line(&command.description)).into(),
             insert: name,
         }
     };

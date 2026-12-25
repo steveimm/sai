@@ -16,7 +16,7 @@ The agent cannot run it, so it asks you to after it has added a server.
 | --- | --- |
 | `sai mcp install <name> <url>` | Add a server with an address. |
 | `sai mcp install <name> <command> [args]...` | Add a server that sai starts. |
-| `sai mcp update <name> ...` | Change what you give, with the same arguments and options. Everything else in the entry stays. |
+| `sai mcp update <name> ...` | Change what you give, with the same arguments and options. Everything else in the entry stays, but a change from a command to an address or back removes the fields that no longer fit. |
 | `sai mcp remove <name>` | Remove a server. |
 | `sai mcp list` | Show the servers for this folder and their files, without the values of `env` and `headers`. It starts none. |
 

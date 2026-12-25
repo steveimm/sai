@@ -1,7 +1,7 @@
 # sai
 
 A lean coding agent for the terminal.
-It works with any OpenAI-compatible endpoint, Claude subscription.
+It works with any OpenAI-compatible endpoint, and with a Claude subscription through Claude Code.
 Subagents, background tasks, side questions, MCP servers, skills, memory, web search and permissions are built in.
 
 ## Install

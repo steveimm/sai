@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent::prompt::as_typed;
 use crate::agent::{Agent, Delivery};
-use crate::tui::app::{App, Focus, View, check_images, drive, take_back, take_rows, waiting_lines};
+use crate::tui::app::{App, Focus, NO_PROVIDER, View, check_images, drive, take_back, take_rows, waiting_lines};
 use crate::tui::commands::{is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::Question;
@@ -226,7 +226,7 @@ impl App {
     /// Opens the side chat and asks, or lets the user type when there is no question.
     pub fn ask_aside(&mut self, mut question: Prompt) -> Result<()> {
         if !self.has_provider() {
-            bail!("Add a provider first, with /provider.");
+            bail!(NO_PROVIDER);
         }
         check_images(&self.agent, &question)?;
         if self.panel.side.is_none() {

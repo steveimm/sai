@@ -121,8 +121,8 @@ pub fn paste() -> Result<Pasted, &'static str> {
     }
     Err(match has_image_tool {
         true => "No image or text found on the clipboard.",
-        false if cfg!(target_os = "macos") => "No text found on the clipboard. Pasting an image needs pngpaste.",
-        false => "Install wl-clipboard or xclip to paste with ctrl+v.",
+        false if cfg!(target_os = "macos") => "No text found on the clipboard. Pasting an image needs pngpaste",
+        false => "Install wl-clipboard or xclip to paste with ctrl+v",
     })
 }
 

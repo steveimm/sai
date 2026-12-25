@@ -53,7 +53,7 @@ impl Settings {
             bail!("The transport sse is not supported. Use the address for Streamable HTTP if the server has one.");
         }
         if self.command.is_some() == self.url.is_some() {
-            bail!("Its entry needs either command or url.");
+            bail!("Its entry needs either command or url");
         }
         Ok(())
     }
@@ -156,7 +156,7 @@ fn entries(file: &Path) -> Result<Map<String, Value>> {
     let mut content: Value = serde_json::from_str(&text).context("The file is not valid JSON")?;
     match content.get_mut("mcpServers").map(Value::take) {
         Some(Value::Object(entries)) => Ok(entries),
-        _ => bail!("The file has no object named mcpServers."),
+        _ => bail!("The file has no object named mcpServers"),
     }
 }
 

@@ -112,7 +112,7 @@ pub fn describe_direct(error: &reqwest::Error) -> String {
         return format!("Cannot connect to {server}: {cause}.{hint}");
     }
     if let Some((server, cause)) = server.as_ref().zip(causes.last()).filter(|_| error.is_request()) {
-        return format!("The connection broke: {cause} ({server}).");
+        return format!("The connection broke: {cause} ({server})");
     }
 
     let mut text = error.to_string();
@@ -210,7 +210,7 @@ mod tests {
         let url = format!("{address}/secret?key=secret");
         let error = client(&Method::POST, &url).post(&url).send().await.unwrap_err();
         let text = describe(&error);
-        assert!(text.starts_with("The connection broke: ") && text.ends_with(&format!(" ({address}).")), "{text}");
+        assert!(text.starts_with("The connection broke: ") && text.ends_with(&format!(" ({address})")), "{text}");
     }
 
     #[test]

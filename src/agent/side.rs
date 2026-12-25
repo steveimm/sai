@@ -134,7 +134,7 @@ impl Agent {
         if may_be_image && has_new_image || question > earlier.max(start.tokens) {
             "The question and what was read for it are too large. Ask a smaller one."
         } else if earlier > start.tokens {
-            "The side chat is too long. Clear it with ctrl+x."
+            "The side chat is too long. Clear it with ctrl+x"
         } else if start.conversation.is_empty() {
             "The system prompt and the tools leave no room for this question. Choose a model with a larger window."
         } else {

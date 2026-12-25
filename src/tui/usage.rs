@@ -45,7 +45,7 @@ pub fn lines(agent: &Agent) -> Vec<Line<'static>> {
             0 => "  The server reported no tokens.".into(),
             _ => format!("  {input} input, {cached} of it cached · {output} output{}", cost_of(usage.cost)),
         };
-        lines.push(vec![Span::raw(model), Span::styled(count, dim())].into());
+        lines.push(vec![Span::raw(single_line(&model)), Span::styled(count, dim())].into());
         lines.push(Line::styled(used, dim()));
     }
     lines.extend(limit_lines(&agent.shared));
