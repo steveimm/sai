@@ -171,7 +171,12 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         try {
             const [sides, language] = await Promise.all([request<Sides>("GET", "/api/changes/file", { path, staged }), languageOf(path)])
             const { before, after, canEdit, note } = sides
-            const texts = { before: canEdit ? olderText(before, after) : linesOf(before), after: linesOf(after) }
+            // The state of git also changes with other files, and then the view must not move.
+            const known = (text: Text, last?: Text) => (last?.eq(text) ? last : text)
+            const texts = {
+                before: known(canEdit ? olderText(before, after) : linesOf(before), value?.texts?.before),
+                after: known(linesOf(after), value?.texts?.after),
+            }
             return { texts, canEdit, note: note ?? undefined, language }
         } catch (error) {
             // Without a connection, the last text stays.
