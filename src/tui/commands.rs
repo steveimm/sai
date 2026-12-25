@@ -376,7 +376,7 @@ impl App {
     fn set_level(&mut self, level: &str) -> Result<()> {
         let mut choice = self.effort_choice()?;
         if !choice.model.config.effort.levels().contains(&level) {
-            bail!("{} has no effort level {level}.", choice.model.name());
+            bail!("{} has no effort level {level}", choice.model.name());
         }
         choice.level = level.into();
         let name = choice.model.name();
@@ -457,12 +457,12 @@ impl App {
     fn rename(&mut self, argument: &str) -> Result<()> {
         let name = single_line(argument);
         if name.is_empty() {
-            bail!("Add a name, such as /rename login page.");
+            bail!("Add a name, such as /rename login page");
         }
         if name.chars().count() > MAX_NAME {
             bail!("The name is too long. It can have {MAX_NAME} characters.");
         }
-        self.notify(format!("Named the session \"{name}\"."));
+        self.notify(format!("Named the session \"{name}\""));
         self.agent.push(Entry::Name { name });
         self.show_title();
         Ok(())
@@ -542,7 +542,7 @@ impl App {
 
     fn change_dir(&mut self, argument: &str) -> Result<()> {
         if argument.is_empty() {
-            bail!("Name a folder, such as /cd src.");
+            bail!("Name a folder, such as /cd src");
         }
         self.check_unused()?;
         let path = start::find_folder(&typed_path(argument, &self.shown().cwd()))?;
@@ -568,7 +568,7 @@ impl App {
         self.enter_folder(true);
         self.notify("Reloaded the config, AGENTS.md, skills, notes and MCP servers.");
         if needs_restart {
-            self.warn("Restart sai to apply the changes of [env].".into());
+            self.warn("Restart sai to apply the changes of [env]".into());
         }
         Ok(())
     }
@@ -577,7 +577,7 @@ impl App {
     fn check_unused(&self) -> Result<()> {
         self.check_idle()?;
         if self.agent.subagents.has_active() {
-            bail!("Subagents are running. Wait for them or stop them in /agents.");
+            bail!("Subagents are running. Wait for them or stop them in /agents");
         }
         Ok(())
     }
@@ -1258,7 +1258,7 @@ impl App {
                     let current = self.current_model();
                     list.set_items(self.models(&current));
                     list.follow(&current);
-                    list.empty = if self.is_listed { "No model is available." } else { "Asking the servers for their models." };
+                    list.empty = if self.is_listed { "No model is available." } else { "Asking the servers for their models" };
                 }
                 Kind::Classifier => {
                     let current = self.current_classifier();

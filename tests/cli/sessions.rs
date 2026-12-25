@@ -45,7 +45,7 @@ fn a_session_returns_to_its_model_after_another_one_took_its_place() {
     for (args, wanted) in [(&["-p", "Hello"][..], "m"), (&["-c", "-p", "Hello"], "mock/m")] {
         sandbox.write("home/config.toml", &other);
         let warning = String::from_utf8(sandbox.sai(args).stderr).unwrap();
-        assert_eq!(warning, format!("sai: The model {wanted} is not available. Using mock/mock/m.\n"));
+        assert_eq!(warning, format!("sai: The model {wanted} is not available.\nUsing mock/mock/m\n"));
         sandbox.write("home/config.toml", &both);
         sandbox.answer(&["-c", "-p", "Hello"]);
         // What is chosen in another session does not count for one that has a model.

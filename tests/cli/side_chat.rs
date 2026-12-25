@@ -348,7 +348,7 @@ fn a_side_question_that_does_not_fit_says_what_is_too_long() {
     terminal.write("/btw One\r");
     terminal.wait_for("Answer to One.");
     terminal.write("Two\r");
-    terminal.wait_for("The side chat is too long. Clear it with ctrl+x.");
+    terminal.wait_for("The side chat is too long. Clear it with ctrl+x");
     terminal.wait_for("The prompt is too long.");
     terminal.write("\x18");
     terminal.wait_until_gone("The side chat is too long.");

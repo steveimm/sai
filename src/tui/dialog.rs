@@ -13,7 +13,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::agent::{Answer, Approval, Caller};
 use crate::diff::DiffLine;
-use crate::text::{display_path, single_line};
+use crate::text::{display_path, single_line, without_period};
 use crate::tui::cell::Icon;
 use crate::tui::diff;
 use crate::tui::highlight::{highlight, language_of};
@@ -373,7 +373,7 @@ impl List {
         self.drawn.clear();
         let shown = self.shown();
         if shown.is_empty() {
-            let text = if self.items.is_empty() { self.empty } else { "No match." };
+            let text = if self.items.is_empty() { self.empty } else { "No match" };
             lines.push(Line::styled(text, dim()));
             return lines;
         }
@@ -403,10 +403,10 @@ pub fn item_line(item: &Item, selected: bool, has_icons: bool, width: usize) -> 
     if has_icons {
         spans.extend([item.icon.map_or(Span::raw(" "), Icon::span), Span::raw(" ")]);
     }
-    let part = |text: &str| if text.is_empty() { String::new() } else { format!(" · {}", single_line(text)) };
+    let part = |text: &str| if text.is_empty() { String::new() } else { format!(" · {}", without_period(&single_line(text))) };
     let mut after = vec![Span::styled(part(&item.detail), dim())];
     if !item.problem.is_empty() {
-        let problem = single_line(&item.problem);
+        let problem = without_period(&single_line(&item.problem)).to_string();
         after.push(Span::styled(" · ", dim()));
         // The icon of an error is in front of the item.
         match item.icon {
@@ -690,7 +690,7 @@ impl Question {
         let preview: Vec<DiffLine> = preview.iter().map(|line| DiffLine { text: reveal(&line.text), ..line.clone() }).collect();
         lines.extend(diff::render(&preview, path, width).into_iter().map(|row| row.line));
         if arguments.is_empty() {
-            lines.push(Line::styled("No arguments.", dim()));
+            lines.push(Line::styled("No arguments", dim()));
         }
         lines
     }
@@ -724,7 +724,7 @@ impl Question {
             let body = self.pager.view(inner, area.height.saturating_sub(frame_rows(1)).into());
             let mut keys = hints([("esc", "reject")]);
             keys.extend(self.countdown().into_iter().flatten());
-            keys.extend([Span::styled(" · ", dim()), Span::styled("Enlarge the window to allow.", warning())]);
+            keys.extend([Span::styled(" · ", dim()), Span::styled("Enlarge the window to allow", warning())]);
             draw_frame(frame, area, heading, vec![body], keys);
             return self.pager.draw_bar(frame, area);
         }
@@ -743,7 +743,7 @@ impl Question {
         keys.push(("esc", "reject"));
         let mut keys = hints(keys);
         if self.allow.is_none() && self.has_typed {
-            keys.push_span(Span::styled(" · Your text is in the input.", dim()));
+            keys.push_span(Span::styled(" · Your text is in the input", dim()));
         }
         draw_frame(frame, area, heading, vec![body, choices], keys);
         self.pager.draw_bar(frame, area);
@@ -973,7 +973,7 @@ mod tests {
         assert_eq!(question.key(KeyEvent::from(KeyCode::Char('a'))), Reply::Ignored);
         question.typed();
         let shown = draw(&mut question, 30);
-        assert!(!shown.contains("enter confirm") && shown.contains("esc reject · Your text is in the input."), "{shown}");
+        assert!(!shown.contains("enter confirm") && shown.contains("esc reject · Your text is in the input"), "{shown}");
         assert_eq!(question.key(enter), Reply::Handled);
         assert_eq!(question.key(KeyEvent::from(KeyCode::Esc)), Reply::Handled);
 
@@ -993,7 +993,7 @@ mod tests {
         assert!(shown.contains("line 1 ") && shown.contains("… 18 more rows") && shown.contains("› Allow"), "{shown}");
 
         let shown = draw(&mut question, 12);
-        assert!(shown.contains("esc reject · Enlarge the window to allow.") && !shown.contains("Allow\n"), "{shown}");
+        assert!(shown.contains("esc reject · Enlarge the window to allow") && !shown.contains("Allow\n"), "{shown}");
         question.quiet_since = Some(Instant::now() - SETTLE);
         assert_eq!(question.key(KeyEvent::from(KeyCode::Enter)), Reply::Handled);
         assert_eq!(question.key(KeyEvent::from(KeyCode::Esc)), Reply::Answer(Answer::Reject));
@@ -1002,7 +1002,7 @@ mod tests {
     #[test]
     fn the_time_left_moves_nothing_and_stands_out_at_the_end() {
         // The second window is too low for the choices.
-        for (height, before, after) in [(30, "  Reject · ", " "), (12, "esc reject · ", " · Enlarge the window to allow.")] {
+        for (height, before, after) in [(30, "  Reject · ", " "), (12, "esc reject · ", " · Enlarge the window to allow")] {
             let mut question = question(20);
             assert!(!draw(&mut question, height).contains("· in "));
             question.approval.limit = Some(Duration::from_secs(30));
@@ -1069,7 +1069,7 @@ mod tests {
             question.approval.reason = reason;
             let shown = draw(&mut question, 30);
             let last = shown.lines().take_while(|row| !row.starts_with('╰')).last().unwrap();
-            assert!(shown.contains("No arguments.") && last.contains("esc reject"), "{shown}");
+            assert!(shown.contains("No arguments") && last.contains("esc reject"), "{shown}");
         }
     }
 }

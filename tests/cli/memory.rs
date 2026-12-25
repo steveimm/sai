@@ -531,16 +531,16 @@ fn the_dialog_shows_and_deletes_notes_also_while_memory_is_off() {
     terminal.write("\x1b");
     terminal.wait_for("›   kept · kept");
     terminal.write("\x1b[B");
-    terminal.wait_for("›   linked · Stay.");
+    terminal.wait_for("›   linked · Stay");
     terminal.write("x");
     terminal.wait_for("Delete this note");
     terminal.wait_for("enter delete · esc cancel");
     terminal.write("\x1b");
-    terminal.wait_for("›   linked · Stay.");
+    terminal.wait_for("›   linked · Stay");
     terminal.write("x");
     terminal.wait_for("Delete this note");
     terminal.write("\r");
-    terminal.wait_for("›   own · Mine.");
+    terminal.wait_for("›   own · Mine");
     terminal.wait_until_gone("linked");
     assert!(std::fs::symlink_metadata(Path::new(&folder).join("linked.md")).is_err() && sandbox.path("work/target.md").exists());
 
@@ -549,7 +549,7 @@ fn the_dialog_shows_and_deletes_notes_also_while_memory_is_off() {
     terminal.wait_for("Delete this note");
     terminal.write("\r");
     terminal.wait_for("›   kept · kept");
-    terminal.wait_until_gone("own · Mine.");
+    terminal.wait_until_gone("own · Mine");
     terminal.write("\x1b");
     terminal.wait_until_gone("↑/↓ select");
     let all = on(&list(&folder, &["kept"]));

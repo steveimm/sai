@@ -527,7 +527,7 @@ async fn stream(
     if let Some(mut url) = moved(post.url().as_str(), &response) {
         url.set_query(None);
         let address = url.as_str().trim_end_matches('/').trim_end_matches("/chat/completions");
-        let message = format!("{} redirects to {address}. Change base_url in config.toml.", request.model.server.base_url);
+        let message = format!("{} redirects to {address}. Change base_url in config.toml", request.model.server.base_url);
         return Err(Attempt::Final(Failure::Fatal { status: Some(Status::Code(status)), message }));
     }
     let after = retry_after(&response);

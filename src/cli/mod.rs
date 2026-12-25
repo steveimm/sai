@@ -11,6 +11,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::config::{State, agent_paths, sai_dir};
 use crate::start;
+use crate::text::{single_line, without_period};
 
 /// What can follow `sai mcp` and `sai skill`.
 const COMMANDS: [&str; 6] = ["install", "update", "remove", "list", "-h", "--help"];
@@ -39,7 +40,7 @@ impl Scope {
         let cwd = start::current_dir()?;
         let folder = if is_project { cwd.join(".sai") } else { sai_dir() };
         if !agent_paths("", &cwd).contains(&folder) {
-            bail!("sai does not use a .sai in this folder, because it is your home folder or a shared one such as /tmp.");
+            bail!("sai does not use a .sai in this folder, because it is your home folder or a shared one such as /tmp");
         }
         Ok(Self { is_project: is_project && folder != sai_dir(), cwd, folder })
     }
@@ -51,8 +52,8 @@ impl Scope {
     /// How to change what was found in the other of the two folders.
     fn hint(&self, path: &Path) -> &'static str {
         match self.is_project {
-            false if path.starts_with(self.cwd.join(".sai")) => " Add --project to change it there.",
-            true if path.starts_with(sai_dir()) => " Leave out --project to change it there.",
+            false if path.starts_with(self.cwd.join(".sai")) => ". Add --project to change it there.",
+            true if path.starts_with(sai_dir()) => ". Leave out --project to change it there.",
             _ => "",
         }
     }
@@ -72,6 +73,11 @@ fn table(rows: &[Vec<String>]) -> String {
 /// The last column of a list, such as the state of a server. Empty ones are left out.
 fn facts(facts: &[&str]) -> String {
     facts.iter().filter(|fact| !fact.is_empty()).copied().collect::<Vec<_>>().join(" · ")
+}
+
+/// Why something cannot be used, for a list.
+fn reason(text: &str) -> String {
+    without_period(&single_line(text)).into()
 }
 
 /// What sai uses, and below it what it cannot use with the reason.

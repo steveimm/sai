@@ -28,7 +28,7 @@ pub fn change(old: Option<Variable>, new: Option<Variable>) -> Result<()> {
 
 /// What the user has to do when sai cannot change a variable.
 pub fn by_hand() -> String {
-    format!("Change this variable in {}.", display_path(&Config::path()))
+    format!("Change this variable in {}", display_path(&Config::path()))
 }
 
 /// The text of the config after the change.

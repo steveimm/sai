@@ -29,14 +29,14 @@ target() {
 
 # The page of the latest release redirects to its tag.
 latest() {
-	page=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$RELEASES/latest") || fail "Cannot reach $RELEASES."
+	page=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$RELEASES/latest") || fail "Cannot reach $RELEASES"
 	case "$page" in
 	*/tag/v*) echo "${page##*/tag/v}" ;;
 	esac
 }
 
 fetch() {
-	curl -fsSL -o "$folder/$1" "$RELEASES/download/v$version/$1" || fail "Cannot download $1 of sai $version."
+	curl -fsSL -o "$folder/$1" "$RELEASES/download/v$version/$1" || fail "Cannot download $1 of sai $version"
 }
 
 verify() {
@@ -81,7 +81,7 @@ main() {
 	if [ -n "${SAI_CURRENT:-}" ]; then return; fi
 	case ":$PATH:" in
 	*":$bin:"*) ;;
-	*) echo "Add $bin to your PATH to run it as sai." ;;
+	*) echo "Add $bin to your PATH to run it as sai" ;;
 	esac
 }
 

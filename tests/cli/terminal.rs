@@ -668,7 +668,7 @@ fn changed_variables_of_the_config_need_a_restart() {
     let mut terminal = Terminal::start(sandbox.command(&[]), "");
     let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
     sandbox.write("home/config.toml", &format!("{config}[env]\nSAI_TEST = \"a\"\n"));
-    let warning = "■ Restart sai to apply the changes of [env].";
+    let warning = "■ Restart sai to apply the changes of [env]";
     // It still needs one after the first time.
     for _ in 0..2 {
         terminal.write("/reload\r");
@@ -1104,7 +1104,7 @@ fn skills_that_were_turned_off_are_told_once_and_stay_off() {
     terminal.write("two\r");
     terminal.wait_for("Answer to two.");
     terminal.write("/skill:review it\r");
-    terminal.wait_for("The skill \"review\" is turned off. Turn it on in /skills.");
+    terminal.wait_for("The skill \"review\" is turned off. Turn it on in /skills");
 
     // What was taken back is no news.
     terminal.write("\x03/skills\rtest ");
@@ -1297,6 +1297,6 @@ fn quick_clicks_choose_nothing_in_the_list_that_the_first_one_has_opened() {
     terminal.click(10, 20);
     // The list is still open and takes a filter.
     terminal.write("nothing");
-    terminal.read_until("No match.");
+    terminal.read_until("No match");
     terminal.close();
 }

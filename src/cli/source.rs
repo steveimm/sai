@@ -14,7 +14,7 @@ use tokio::process::Command;
 use crate::agent::prompt::{SKILL_FILE, read_skill};
 use crate::files::TemporaryFolder;
 use crate::process::exec::Group;
-use crate::text::{composed, display_path, resolve, tail_str};
+use crate::text::{composed, display_path, resolve, tail_str, without_period};
 
 /// How much of the output of git an error has.
 const MAX_ERROR: usize = 1000;
@@ -69,7 +69,7 @@ impl Source {
         let (root, folder) = match self {
             Self::Folder(path) => {
                 if !path.is_dir() {
-                    bail!("There is no folder {}.", display_path(path));
+                    bail!("There is no folder {}", display_path(path));
                 }
                 (path.canonicalize().with_context(|| format!("Cannot open {}", display_path(path)))?, None)
             }
@@ -117,7 +117,7 @@ impl Fetched {
             let mut names: Vec<&str> = self.skills.iter().map(|skill| skill.name.as_str()).collect();
             names.sort();
             names.dedup();
-            format!("There is no skill {name} in {}. It has: {}.{}", self.source, names.join(", "), reasons(&self.unusable))
+            format!("There is no skill {name} in {}. It has: {}{}", self.source, names.join(", "), reasons(&self.unusable))
         })
     }
 
@@ -138,14 +138,14 @@ impl Fetched {
         }
         if chosen.len() > 1 && !all {
             let names: Vec<&str> = chosen.iter().map(|skill| skill.name.as_str()).collect();
-            bail!("{} has several skills. Name those that you want, or use --all: {}.", self.source, names.join(", "));
+            bail!("{} has several skills. Name those that you want, or use --all: {}", self.source, names.join(", "));
         }
         Ok(chosen)
     }
 }
 
 fn reasons(unusable: &[(String, String)]) -> String {
-    unusable.iter().map(|(place, reason)| format!("\n{place}: {reason}")).collect()
+    unusable.iter().map(|(place, reason)| format!("\n{place}: {}", without_period(reason))).collect()
 }
 
 /// The name of a folder when the text is nothing else, so that it cannot lead to another place.
@@ -196,7 +196,7 @@ async fn clone(address: &str, folder: &Path) -> Result<()> {
     git.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
 
     let (child, mut group) = Group::spawn(&mut git).map_err(|error| match error.kind() {
-        ErrorKind::NotFound => anyhow::anyhow!("git is not installed or not in PATH, and sai needs it to get skills from {address}."),
+        ErrorKind::NotFound => anyhow::anyhow!("git is not installed or not in PATH, and sai needs it to get skills from {address}"),
         _ => anyhow::Error::from(error).context("Cannot run git"),
     })?;
     let output = child.wait_with_output().await.context("Cannot run git")?;
@@ -207,7 +207,7 @@ async fn clone(address: &str, folder: &Path) -> Result<()> {
     let error = String::from_utf8_lossy(&output.stderr);
     // GitHub does not tell a repository that does not exist from a private one.
     let hint = if error.contains("could not read Username") { "\nThe repository does not exist, or git has to sign in first." } else { "" };
-    bail!("Cannot get {address}.\n{}{hint}", tail_str(error.trim(), MAX_ERROR))
+    bail!("Cannot get {address}\n{}{hint}", tail_str(error.trim(), MAX_ERROR))
 }
 
 #[cfg(test)]

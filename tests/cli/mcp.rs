@@ -44,7 +44,7 @@ fn mcp_tools_are_offered_and_called() {
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.contains("The MCP server web in ~/mcp.json is not available. Its entry needs either command or url.\n"), "{error}");
     assert!(error.contains(&format!("Cannot run sh: The folder {} does not exist.\n", sandbox.path("gone").display())), "{error}");
-    assert!(error.contains("The MCP server demo has no tool named nope.\n"), "{error}");
+    assert!(error.contains("The MCP server demo has no tool named nope\n"), "{error}");
     assert!(error.contains("The tool odd of the MCP server demo is left out, because "), "{error}");
     let requests = sandbox.requests();
     assert_eq!(messages(&requests[1])[3]["content"], "heard: over here");
@@ -166,5 +166,5 @@ fn a_failed_mcp_server_is_named_with_its_last_words() {
     assert!(error.starts_with("sai: The MCP server demo in ~/mcp.json is not available. It ended at start.\nNo token.\nLog: "), "{error}");
     // One that ends after the handshake, and leaves a child that has its output.
     assert!(error.contains("The MCP server late in ~/mcp.json is not available. It ended at start.\nNo license.\nLog: "), "{error}");
-    assert!(error.contains("The MCP server web in ~/mcp.json is not available. Its url must start with http:// or https://.\n"), "{error}");
+    assert!(error.contains("The MCP server web in ~/mcp.json is not available. Its url must start with http:// or https://\n"), "{error}");
 }

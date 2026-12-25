@@ -46,7 +46,7 @@ fn variables_are_changed_while_the_agent_works_and_their_values_stay_in_the_conf
     terminal.wait_for("› Value  first-secret-1234");
     terminal.write("5\r");
     terminal.wait_for("› SAI_TEST_A · ••••2345 · ■ restart required");
-    wait_for_notice(&mut terminal, "Saved SAI_TEST_A.");
+    wait_for_notice(&mut terminal, "Saved SAI_TEST_A");
 
     // What was typed is still there after an error.
     terminal.write("aSAI_TEST_B\t\\new  \"한\" it's\r");
@@ -115,7 +115,7 @@ fn the_first_variable_makes_a_private_config_and_a_damaged_one_is_not_touched() 
 
     // It was never set, so nothing stays.
     terminal.write("x\r");
-    wait_for_notice(&mut terminal, "Deleted SAI_TEST.");
+    wait_for_notice(&mut terminal, "Deleted SAI_TEST");
     terminal.wait_for("There are no variables.");
     assert_eq!(fs::read_to_string(&file).unwrap(), "[env]\n");
 
@@ -126,7 +126,7 @@ fn the_first_variable_makes_a_private_config_and_a_damaged_one_is_not_touched() 
     terminal.write("/env\r");
     terminal.wait_for("› SAI_TEST");
     terminal.write("\r");
-    terminal.wait_for("Change this variable in ~/config.toml.");
+    terminal.wait_for("Change this variable in ~/config.toml");
     terminal.wait_for("line  two");
     terminal.write("\x1b");
     terminal.wait_for("a add");
@@ -193,7 +193,7 @@ fn a_value_of_the_shell_counts_also_when_the_config_had_the_same() {
     terminal.write("2\r");
     terminal.wait_for("› SAI_TEST · •••• · ■ overridden by the shell");
     terminal.write("x\r");
-    wait_for_notice(&mut terminal, "Deleted SAI_TEST.");
+    wait_for_notice(&mut terminal, "Deleted SAI_TEST");
 
     // The shell still sets it, so a restart would change nothing.
     terminal.write("\x1b");

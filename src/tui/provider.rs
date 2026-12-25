@@ -85,7 +85,7 @@ impl Setup {
                 "choose from the server",
                 "The name of the model on the server. Press enter while it is empty to see the list.",
             ),
-            Field::text("Name", "same as the model ID", "How sai shows the model."),
+            Field::text("Name", "same as the model ID", "How sai shows the model"),
             Field::options("Effort", &LEVELS, "The levels of reasoning that the model supports. Leave all off when it has none."),
             Field::text(
                 "Template kwargs",
@@ -93,12 +93,12 @@ impl Setup {
                 "Optional chat_template_kwargs as JSON. \
                  $thinking is true, or false for off. $effort is the level. For off, it is none, or left out if $thinking is used.",
             ),
-            Field::text("Context window", "as the server says", "In tokens."),
-            Field::options("Images", &["supported"], "Whether the model can read images."),
+            Field::text("Context window", "as the server says", "In tokens"),
+            Field::options("Images", &["supported"], "Whether the model can read images"),
             Field::text("Input price", "0", "In dollars per million tokens. With prices, sai shows what a session costs."),
-            Field::text("Output price", "0", "In dollars per million tokens."),
-            Field::text("Cached input price", "0", "In dollars per million tokens of the input that the server had in its cache."),
-            Field::text("Cache write price", "0", "In dollars per million tokens of the input that the server wrote to its cache."),
+            Field::text("Output price", "0", "In dollars per million tokens"),
+            Field::text("Cached input price", "0", "In dollars per million tokens of the input that the server had in its cache"),
+            Field::text("Cache write price", "0", "In dollars per million tokens of the input that the server wrote to its cache"),
         ];
         Self { form: Form::new(fields), list: None, known: None, asked: None }
     }
@@ -112,11 +112,11 @@ impl Setup {
         };
         let template_kwargs = match self.form.text(KWARGS) {
             "" => Map::new(),
-            json => serde_json::from_str(json).map_err(|error| (KWARGS, format!("This is not a JSON object: {error}.")))?,
+            json => serde_json::from_str(json).map_err(|error| (KWARGS, format!("This is not a JSON object: {error}")))?,
         };
         let levels = self.form.chosen(EFFORT);
         if levels.is_empty() && ["$thinking", "$effort"].iter().any(|placeholder| has(&template_kwargs, placeholder)) {
-            return Err((EFFORT, "The template kwargs use the level, so choose the levels, such as off and high.".into()));
+            return Err((EFFORT, "The template kwargs use the level, so choose the levels, such as off and high".into()));
         }
         let context_window = match self.form.text(WINDOW).replace(['_', ',', ' '], "").as_str() {
             "" => None,
@@ -135,7 +135,7 @@ impl Setup {
                 .parse()
                 .ok()
                 .filter(|price: &f64| price.is_finite() && *price >= 0.0)
-                .ok_or((field, "This is not a price, such as 0.28.".into())),
+                .ok_or((field, "This is not a price, such as 0.28".into())),
         }
     }
 
@@ -312,10 +312,10 @@ impl App {
             CLAUDE_CODE if self.shared.config().has_claude_code() => self.open_models(),
             CLAUDE_CODE => {
                 let done = self.done.clone();
-                self.notify("Asking Claude Code for its models.");
+                self.notify("Asking Claude Code for its models");
                 tokio::spawn(async move { done.send(Done::ClaudeCode(setup::check_claude_code().await)) });
             }
-            _ => bail!("There is no provider {kind}. sai knows {}.", KINDS.map(|(name, _)| name).join(" and ")),
+            _ => bail!("There is no provider {kind}. sai knows {}", KINDS.map(|(name, _)| name).join(" and ")),
         }
         Ok(())
     }
@@ -337,8 +337,8 @@ impl App {
         // When the user did not wait for the answer, the list would get what they type.
         let is_busy = self.dialog.is_some() || !self.typing().is_empty();
         if is_new {
-            let next = if is_busy { " Choose a model with /model." } else { "" };
-            self.notify(format!("Added Claude Code to {}.{next}", display_path(&Config::path())));
+            let next = if is_busy { ". Choose a model with /model" } else { "" };
+            self.notify(format!("Added Claude Code to {}{next}", display_path(&Config::path())));
         }
         if !is_busy {
             self.open_models();
@@ -370,7 +370,7 @@ impl App {
     }
 
     fn ask_server(&self, setup: &mut Setup, is_submitted: bool) {
-        setup.form.tell(Icon::Running, "Asking the server for its models.");
+        setup.form.tell(Icon::Running, "Asking the server for its models");
         if let Some(question) = &mut setup.asked {
             question.is_submitted |= is_submitted;
             return;
@@ -406,7 +406,7 @@ impl App {
 
     fn save_setup(&mut self, mut setup: Box<Setup>, entry: &Entry) {
         match self.save_entry(entry) {
-            Ok(()) => self.notify(format!("Added {} to {}.", entry.id, display_path(&Config::path()))),
+            Ok(()) => self.notify(format!("Added {} to {}", entry.id, display_path(&Config::path()))),
             Err(error) => {
                 setup.form.tell(Icon::Failed, format!("{error:#}"));
                 self.dialog = Some(Dialog::Setup(setup));
@@ -503,7 +503,7 @@ mod tests {
         setup.form.set_text(PRICES[0], "$0.28");
         setup.form.set_text(PRICES[1], "cheap");
         assert!(matches!(setup.submit(), Step::Stay));
-        assert_eq!((setup.form.focus(), note(&setup).as_str()), (PRICES[1], "✗ This is not a price, such as 0.28."));
+        assert_eq!((setup.form.focus(), note(&setup).as_str()), (PRICES[1], "✗ This is not a price, such as 0.28"));
         setup.form.set_text(PRICES[1], "");
         let Step::Add(entry) = setup.submit() else { panic!("it is complete") };
         assert_eq!(entry.price, Price { input: 0.28, ..Price::default() });

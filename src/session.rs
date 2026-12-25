@@ -674,7 +674,7 @@ fn pick(sessions: &[Info], wanted: &str) -> Result<Info> {
     let mut matches = ways.iter().map(|way| sessions.iter().filter(|session| way(session)).collect::<Vec<_>>());
 
     match matches.find(|found| !found.is_empty()).as_deref() {
-        None => bail!("There is no session \"{wanted}\"."),
+        None => bail!("There is no session \"{wanted}\""),
         Some([session]) => Ok((*session).clone()),
         Some(_) => bail!("Several sessions match \"{wanted}\". Choose one in the list, or use the full ID."),
     }
@@ -970,7 +970,7 @@ mod tests {
         assert_eq!(find("c").unwrap(), "ef78", "a name wins over the start of an ID");
         assert_eq!(find("ab12").unwrap(), "ab12", "a full ID wins over a name");
         for unknown in ["login", "Hello"] {
-            assert_eq!(find(unknown).unwrap_err(), format!("There is no session \"{unknown}\"."));
+            assert_eq!(find(unknown).unwrap_err(), format!("There is no session \"{unknown}\""));
         }
         for several in ["ab", "Twice"] {
             assert!(find(several).unwrap_err().starts_with("Several sessions match"), "{several}");

@@ -401,7 +401,7 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 - Say only what the user needs at this place, and leave out everything else, also when it is true and useful.
   It distracts from what matters there, and the guides have room for it.
-  So a field says "It is saved in config.toml.", and not "It is saved in config.toml, which the agent can read."
+  So a field says "It is saved in config.toml", and not "It is saved in config.toml, which the agent can read"
 - Hints are a **bold key** and a dim action, joined by ` · `.
   Use `theme::hints`.
   Keys are lowercase, such as `enter`, `esc` and `ctrl+o`.
@@ -440,7 +440,10 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Dialogs have a rounded frame, an accent title, dim dividers and a hint line.
   `esc` closes them or goes back.
 - Full sentences end with a period.
-  Messages that end in a value do not, such as `Config: ~/.sai/config.toml`.
+  These texts do not:
+  - An explanation in a list, such as why a skill was not loaded, see `text::without_period`, and a line of hints.
+  - What ends in a value, such as a path, an address, a version, a name, a command or a key: `Installed sai 1.5.0 in ~/.local/bin`.
+  - What is no sentence, such as `In tokens`, and what is being done, such as `Downloading sai 1.5.0`.
 - Write "approved" and "rejected".
   Titles in sentences are in double quotes.
 - Cut text ends in `…`.

@@ -186,9 +186,7 @@ fn append(text: &str, lines: &str, has_secret: bool) -> Result<()> {
 /// Why a valid file does not take new lines.
 fn closed(path: &Path) -> String {
     let path = display_path(path);
-    format!(
-        "All providers in {path} are in one pair of brackets, so sai cannot add to them. Write each one below its own [providers.name]."
-    )
+    format!("All providers in {path} are in one pair of brackets, so sai cannot add to them. Write each one below its own [providers.name]")
 }
 
 pub fn quote(text: &str) -> String {
@@ -219,7 +217,7 @@ fn free_name(name: &str, taken: &BTreeMap<String, Provider>) -> String {
 pub fn addresses(typed: &str) -> Result<Vec<String>> {
     let typed = typed.trim();
     if typed.is_empty() {
-        bail!("Enter the address of the server, such as http://localhost:8000/v1.");
+        bail!("Enter the address of the server, such as http://localhost:8000/v1");
     }
     let host = typed.split(['/', ':']).next().unwrap_or_default();
     let is_local = !host.contains('.') || host.parse::<IpAddr>().is_ok() || LOCAL_DOMAINS.iter().any(|domain| host.ends_with(domain));
@@ -227,7 +225,7 @@ pub fn addresses(typed: &str) -> Result<Vec<String>> {
     let address = if typed.contains("://") { typed.to_string() } else { format!("{scheme}://{typed}") };
 
     let url = Url::parse(&address).ok().filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
-    let url = url.context("This is not an address. Enter one such as http://localhost:8000/v1.")?;
+    let url = url.context("This is not an address. Enter one such as http://localhost:8000/v1")?;
     if url.query().is_some() || url.fragment().is_some() {
         bail!("Leave out the end of the address, from ? or # on.");
     }

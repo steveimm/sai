@@ -51,7 +51,7 @@ const ANIMATION: Duration = Duration::from_millis(100);
 /// For how many steps of the animation the icon of what runs is shown, and then left out.
 const BLINK: usize = 5;
 const NOTICE: Duration = Duration::from_secs(4);
-pub const NO_PROVIDER: &str = "Add a provider first, with /provider.";
+pub const NO_PROVIDER: &str = "Add a provider first, with /provider";
 /// With more time between two ticks of a run, sai was stopped or the computer has slept.
 const PAUSE: Duration = Duration::from_secs(2);
 /// The wait for the rest of a key. crossterm gives out nothing without a wait, not even what it has already read.
@@ -1209,7 +1209,7 @@ impl App {
             // On macOS, option+← arrives as alt+b too, and goes back a word in a draft.
             KeyCode::Char('b') if alt && self.typing().is_empty() => {
                 let Some(id) = self.agent.background.move_latest() else { return false };
-                self.notify(format!("Moved to the background as {id}."));
+                self.notify(format!("Moved to the background as {id}"));
             }
             KeyCode::Char('d') if ctrl && self.typing().is_empty() => {
                 if !self.close_panel() {

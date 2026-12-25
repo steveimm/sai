@@ -138,10 +138,10 @@ impl Shared {
         }
         let similar: Vec<String> = models.iter().filter(|model| model.is_named(name)).map(|model| model.name()).collect();
         if !similar.is_empty() {
-            return format!("Several models are named {name}: {}.", first_names(&similar));
+            return format!("Several models are named {name}: {}", first_names(&similar));
         }
         let names: Vec<String> = models.iter().map(|model| model.name()).collect();
-        format!("There is no model named {name}. Available: {}.", first_names(&names))
+        format!("There is no model named {name}. Available: {}", first_names(&names))
     }
 }
 

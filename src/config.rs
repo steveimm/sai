@@ -350,9 +350,9 @@ impl Config {
                     bail!("{name} is Claude Code, which uses its own account. Remove base_url, api_key, api_key_env and headers.");
                 }
             } else if !has_scheme(&provider.base_url) {
-                bail!("The base_url of {name} must start with http:// or https://.");
+                bail!("The base_url of {name} must start with http:// or https://");
             } else if let Err(error) = Url::parse(&provider.base_url) {
-                bail!("The base_url of {name} is not an address: {error}.");
+                bail!("The base_url of {name} is not an address: {error}");
             }
             let mut described = HashSet::new();
             for model in &provider.models {
@@ -364,7 +364,7 @@ impl Config {
                     Effort::Values(values) => values.keys().find(|level| !levels.contains(&level.as_str())),
                 };
                 if let Some(level) = bad {
-                    bail!("Unknown effort level `{level}` for {name}/{}. Use one of {}.", model.id, levels.join(", "));
+                    bail!("Unknown effort level `{level}` for {name}/{}. Use one of {}", model.id, levels.join(", "));
                 }
                 let Price { input, output, cached_input, cache_write } = model.price;
                 if [input, output, cached_input, cache_write].iter().any(|price| !price.is_finite() || *price < 0.0) {
@@ -373,7 +373,7 @@ impl Config {
             }
         }
         if let Some(level) = self.effort.as_deref().filter(|level| !known(level)) {
-            bail!("Unknown effort level `{level}`. Use one of {}.", LEVELS.join(", "));
+            bail!("Unknown effort level `{level}`. Use one of {}", LEVELS.join(", "));
         }
         if self.max_subagents == Some(0) {
             bail!("max_subagents must be 1 or more.");
@@ -575,8 +575,8 @@ mod tests {
             let config: Config = toml::from_str(&format!("[providers.local]\nbase_url = \"{address}\"")).unwrap();
             config.validate().unwrap_err().to_string()
         };
-        assert_eq!(error("localhost:8000/v1"), "The base_url of local must start with http:// or https://.");
-        assert_eq!(error("http://localhost:80800/v1"), "The base_url of local is not an address: invalid port number.");
+        assert_eq!(error("localhost:8000/v1"), "The base_url of local must start with http:// or https://");
+        assert_eq!(error("http://localhost:80800/v1"), "The base_url of local is not an address: invalid port number");
     }
 
     #[test]
@@ -586,7 +586,7 @@ mod tests {
             Config::parse(&text).err().map(|error| error.root_cause().to_string())
         };
         assert_eq!(error("base_url = \"http://a\""), None);
-        let expected = "Unknown effort level `minimal` for a/m. Use one of off, low, medium, high, xhigh, max.";
+        let expected = "Unknown effort level `minimal` for a/m. Use one of off, low, medium, high, xhigh, max";
         assert_eq!(error("type = \"claude-code\"").as_deref(), Some(expected));
     }
 

@@ -50,7 +50,7 @@ pub fn shared(options: &Options) -> Result<(Arc<Shared>, Events, Option<String>)
         Err(error) => (State::cautious(), Some(error)),
     };
     state.permissions = options.permissions.unwrap_or(state.permissions);
-    let warning = error.map(|error| format!("{error:#}. Permissions are set to {}.", state.permissions.name()));
+    let warning = error.map(|error| format!("{error:#}. Permissions are set to {}", state.permissions.name()));
     let events = Events::default();
     let shared = Shared {
         state: RwLock::new(state),
@@ -197,7 +197,7 @@ fn first_available(shared: &Shared, session: &Session, asked: Option<String>) ->
             Some(_) => shared.unknown_model(name),
             None => format!("The model {name} is not available."),
         };
-        format!("{problem} Using {}.", model.name())
+        format!("{problem}\nUsing {}", model.name())
     });
     // A wrong name after `-m` counts for nothing, so the next one is what the user wants.
     let is_fallback = missing > usize::from(asked.is_some());
@@ -319,11 +319,11 @@ mod tests {
         let new = choose_with("{ id = \"m\", context_window = 9, effort = [\"low\", \"medium\"] }");
         assert_eq!(new, ("p/m".into(), 9, "medium".into(), None));
         let (name, .., warning) = choose_with("{ id = \"other\" }");
-        assert_eq!((name.as_str(), warning.as_deref()), ("p/other", Some("The model p/m is not available. Using p/other.")));
+        assert_eq!((name.as_str(), warning.as_deref()), ("p/other", Some("The model p/m is not available.\nUsing p/other")));
 
         *shared.asked.lock().unwrap() = Some("typo".into());
         let (.., warning) = choose_with("{ id = \"other\" }");
-        assert_eq!(warning.as_deref(), Some("There is no model named typo. Available: p/other. Using p/other."));
+        assert_eq!(warning.as_deref(), Some("There is no model named typo. Available: p/other\nUsing p/other"));
     }
 
     #[test]
@@ -332,7 +332,7 @@ mod tests {
         shared.set_config(config("[providers.p]\nbase_url = \"http://a\"\nmodels = [{ id = \"other\" }, { id = \"m\" }]"));
         *shared.asked.lock().unwrap() = Some("other".into());
         let mut session = Session::new(Path::new("/"));
-        for (own, expected) in [("p/m", ("p/m", None)), ("p/gone", ("p/other", Some("The model p/gone is not available. Using p/other.")))]
+        for (own, expected) in [("p/m", ("p/m", None)), ("p/gone", ("p/other", Some("The model p/gone is not available.\nUsing p/other")))]
         {
             session.push(Entry::Model { model: own.into(), level: String::new() }).unwrap();
             let (choice, warning) = choose_for_subagent(&shared, &session).unwrap();
@@ -405,7 +405,7 @@ mod tests {
             *shared.asked.lock().unwrap() = Some("typo".into());
             shared.state.write().unwrap().model = Some(used.into());
             let (choice, warning) = choose(&shared, &Session::new(Path::new("/"))).unwrap();
-            assert_eq!(warning.unwrap(), "There is no model named typo. Available: p/m. Using p/m.");
+            assert_eq!(warning.unwrap(), "There is no model named typo. Available: p/m\nUsing p/m");
             choice.is_fallback
         };
         assert_eq!([is_fallback("p/m"), is_fallback("p/gone")], [false, true]);

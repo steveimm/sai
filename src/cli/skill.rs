@@ -10,7 +10,7 @@ use lexopt::prelude::*;
 use crate::agent::prompt::{self, SKILL_FILE, Skill, read_skill, skill_files};
 use crate::cli::installed::{Copy, Record};
 use crate::cli::source::{Fetched, Found, Source, folder_name};
-use crate::cli::{RELOAD, Scope, facts, overview, state};
+use crate::cli::{RELOAD, Scope, facts, overview, reason, state};
 use crate::config::{Config, State, sai_dir};
 use crate::files::create_private_dir;
 use crate::print::{interrupted, show, stopped, warn};
@@ -125,7 +125,7 @@ fn forget(folder: &Path, done: &str) -> Result<()> {
     // Without a choice, state.json stays as it is, because a damaged one would be replaced.
     if State::load().is_ok_and(|state| state.skills_off.iter().any(|file| file.starts_with(folder))) {
         State::update(|state| state.skills_off.retain(|file| !file.starts_with(folder)))
-            .with_context(|| format!("{done} But your choice for it in /skills was not forgotten"))?;
+            .with_context(|| format!("{done}. But your choice for it in /skills was not forgotten"))?;
     }
     Ok(())
 }
@@ -161,7 +161,7 @@ async fn install_one(skill: &Found, source: &str, scope: &Scope) -> Result<Strin
     }
     let copy = Copy::new(skill, source, &skills).await?;
     copy.install(&folder)?;
-    let done = format!("Installed {} in {}.", skill.name, display_path(&folder));
+    let done = format!("Installed {} in {}", skill.name, display_path(&folder));
     forget(&folder, &done)?;
 
     let mut lines = vec![done];
@@ -174,7 +174,7 @@ async fn install_one(skill: &Found, source: &str, scope: &Scope) -> Result<Strin
 }
 
 fn left_out(copy: &Copy) -> Option<String> {
-    (!copy.left_out.is_empty()).then(|| format!("Left out, because sai copies only regular files: {}.", copy.left_out.join(", ")))
+    (!copy.left_out.is_empty()).then(|| format!("Left out, because sai copies only regular files: {}", copy.left_out.join(", ")))
 }
 
 async fn update(options: &Options) -> Result<ExitCode> {
@@ -188,7 +188,7 @@ async fn update(options: &Options) -> Result<ExitCode> {
         options.words.iter().map(|name| (name.clone(), resolve(name, &scope))).collect()
     };
     if folders.is_empty() {
-        let text = format!("No skill in {} was installed with sai skill install.", display_path(&scope.path("skills")));
+        let text = format!("No skill in {} was installed with sai skill install", display_path(&scope.path("skills")));
         return show(&text).map(|()| ExitCode::SUCCESS);
     }
 
@@ -230,7 +230,7 @@ async fn update_one(
         if docs::has_skill(name) && !scope.is_project {
             bail!("It comes with sai, so sai update updates it as long as you have not changed it.");
         }
-        bail!("sai does not know where it comes from, because it was not installed with sai skill install.");
+        bail!("sai does not know where it comes from, because it was not installed with sai skill install");
     };
     if folder.is_symlink() {
         bail!("{} is a link, so update the skill where it is.", display_path(folder));
@@ -257,7 +257,7 @@ async fn update_one(
         return Ok((false, changed()));
     }
     copy.replace(folder)?;
-    Ok((true, [Some(format!("Updated {name}.")), left_out].into_iter().flatten().collect::<Vec<_>>().join("\n")))
+    Ok((true, [Some(format!("Updated {name}")), left_out].into_iter().flatten().collect::<Vec<_>>().join("\n")))
 }
 
 /// The folder of a skill in the scope. Fails for one that is anywhere else.
@@ -274,10 +274,10 @@ fn resolve(name: &str, scope: &Scope) -> Result<PathBuf> {
 
     let shown = display_path(&skills);
     let Some(skill) = usable(&scope.cwd).into_iter().find(|skill| skill.name == name) else {
-        bail!("There is no skill named {name} in {shown}.");
+        bail!("There is no skill named {name} in {shown}");
     };
     let folder = folder_of(&skill);
-    bail!("This skill is in {} and not in a folder below {shown}.{}", display_path(folder), scope.hint(folder))
+    bail!("This skill is in {} and not in a folder below {shown}{}", display_path(folder), scope.hint(folder))
 }
 
 fn remove(options: &Options) -> Result<ExitCode> {
@@ -298,16 +298,16 @@ fn remove_one(name: &str, scope: &Scope) -> Result<String> {
     let done = if folder.is_symlink() {
         let target = fs::read_link(&folder).unwrap_or_default();
         fs::remove_file(&folder).with_context(|| format!("Cannot remove {shown}"))?;
-        format!("Removed the link {shown}, which led to {}.", display_path(&target))
+        format!("Removed the link {shown}, which led to {}", display_path(&target))
     } else {
         fs::remove_dir_all(&folder).with_context(|| format!("Cannot remove {shown}"))?;
-        format!("Removed {shown}.")
+        format!("Removed {shown}")
     };
     forget(&folder, &done)?;
 
     let mut lines = vec![done];
     if let Some(other) = usable(&scope.cwd).into_iter().find(|skill| skill.name == name) {
-        lines.push(format!("Another skill with this name is in {}.", display_path(folder_of(&other))));
+        lines.push(format!("Another skill with this name is in {}", display_path(folder_of(&other))));
     }
     Ok(lines.join("\n"))
 }
@@ -329,7 +329,6 @@ fn list() -> Result<String> {
         vec![skill.name.clone(), display_path(folder_of(skill)), facts(&[state, &single_line(&origin), hidden])]
     };
     let usable: Vec<_> = skills.iter().map(row).collect();
-    let skipped: Vec<_> =
-        skipped.iter().map(|(path, reason)| vec![display_path(path.parent().unwrap_or(path)), single_line(reason)]).collect();
+    let skipped: Vec<_> = skipped.iter().map(|(path, why)| vec![display_path(path.parent().unwrap_or(path)), reason(why)]).collect();
     Ok(overview(&usable, &skipped, "Not loaded"))
 }
