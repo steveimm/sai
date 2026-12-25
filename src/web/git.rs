@@ -129,27 +129,27 @@ pub struct Git {
 /// What git says about the branch, its commit and the changed files in this folder. It can start a filter that the config names.
 async fn status(folder: &Path) -> Result<Bytes, Failure> {
     let args = ["status", "--porcelain=v2", "-z", "--branch", "--ahead-behind", "--untracked-files=all", "--", "."];
-    look(folder, &args, u64::MAX).await.map(Bytes::from)
+    output_of(folder, &args, u64::MAX).await.map(Bytes::from)
 }
 
-async fn in_time<Output>(look: impl Future<Output = Result<Output, Failure>>) -> Result<Output, Failure> {
-    let result = tokio::time::timeout(MAX_TIME, look).await;
+async fn in_time<Output>(answer: impl Future<Output = Result<Output, Failure>>) -> Result<Output, Failure> {
+    let result = tokio::time::timeout(MAX_TIME, answer).await;
     result.unwrap_or_else(|_| Err(failure(format!("git has not answered in {} seconds.", MAX_TIME.as_secs()))))
 }
 
 /// What a git prints that changes nothing.
 pub async fn read(folder: &Path, args: &[&str]) -> Result<String, Failure> {
-    let output = in_time(look(folder, args, u64::MAX)).await?;
+    let output = in_time(output_of(folder, args, u64::MAX)).await?;
     Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
 /// The same for the content of a file. One byte more than `max` says that it is larger.
 pub async fn read_file(folder: &Path, version: &str, max: u64) -> Result<Vec<u8>, Failure> {
-    in_time(look(folder, &["cat-file", "--filters", version], max + 1)).await
+    in_time(output_of(folder, &["cat-file", "--filters", version], max + 1)).await
 }
 
 /// It takes no locks, because it runs all the time.
-async fn look(folder: &Path, args: &[&str], max: u64) -> Result<Vec<u8>, Failure> {
+async fn output_of(folder: &Path, args: &[&str], max: u64) -> Result<Vec<u8>, Failure> {
     let mut command = Command::new("git");
     command.args(["--no-optional-locks", "-c", "core.fsmonitor=false"]).args(args).current_dir(folder);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());

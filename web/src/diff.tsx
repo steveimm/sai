@@ -130,7 +130,8 @@ interface Loaded {
 
 function Diff(props: { tab: DiffTab; isShown: boolean }) {
     let container!: HTMLDivElement
-    const [width, setWidth] = createSignal(0)
+    /** Undefined until the view was on screen. */
+    const [isWide, setWide] = createSignal<boolean>()
     const [changedOnDisk, setChangedOnDisk] = createSignal({})
     watch(
         () => (props.isShown && !props.tab.staged ? [props.tab.path] : []),
@@ -151,13 +152,13 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
 
     let shown: Shown | undefined
     let place: Place | undefined
-    let wasWide = false
+    let wasWide: boolean | undefined
     onMount(() => {
-        // A hidden view has no width. It keeps its form, but the browser forgets its place.
+        // A hidden view keeps its form, but the browser forgets its place.
         let wasHidden = false
         const observer = new ResizeObserver(() => {
             const isHidden = container.clientWidth === 0
-            if (!isHidden) setWidth(container.clientWidth)
+            if (!isHidden) setWide(container.clientWidth >= MIN_TWO_COLUMNS)
             if (!isHidden && wasHidden && shown && place) goTo(shown, place)
             wasHidden = isHidden
         })
@@ -170,9 +171,9 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
     })
     createEffect(() => {
         const { sides, language } = loaded.latest ?? {}
-        const isWide = width() >= MIN_TWO_COLUMNS
-        if (width() === 0 || (shown && sides && isWide === wasWide)) {
-            if (!sides || !shown) return
+        const form = isWide()
+        if (form === undefined) return
+        if (shown && sides && form === wasWide) {
             if (container.clientWidth > 0) place = placeOf(shown)
             const changes = shown.update(sides)
             if (!place) return
@@ -184,8 +185,8 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         shown = undefined
         if (!sides) return
         const extensions = [common, EditorState.readOnly.of(true), theme, language ?? []]
-        shown = (isWide ? twoColumns : oneColumn)(container, sides, extensions)
-        wasWide = isWide
+        shown = (form ? twoColumns : oneColumn)(container, sides, extensions)
+        wasWide = form
         if (place) goTo(shown, place)
     })
     onCleanup(() => shown?.destroy())
