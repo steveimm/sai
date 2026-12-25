@@ -14,3 +14,4 @@ mod subagents;
 mod terminal;
 mod tools;
 mod update;
+mod variables;

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -181,6 +181,8 @@ pub struct App {
     pub is_listed: bool,
     /// `[env]` of the config with which sai has started.
     pub first_env: BTreeMap<String, String>,
+    /// Those of `first_env` that sai has set, because the shell had not.
+    pub set_env: BTreeSet<String>,
     /// The last problem with the lists of models, which is shown once.
     list_problem: String,
 
@@ -240,6 +242,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     // Uses the colors that the terminal has just reported.
     highlight::warm();
     let mut app = App::new(shared, session, done);
+    app.set_env = options.set_env;
     if let Some(warning) = warning {
         app.warn(warning);
     }
@@ -371,6 +374,7 @@ impl App {
             settled,
             is_listed: false,
             first_env: shared.config().env.clone(),
+            set_env: BTreeSet::new(),
             list_problem: String::new(),
             views: HashMap::new(),
             viewing: agent.id.clone(),
@@ -882,6 +886,7 @@ impl App {
         match &mut self.dialog {
             Some(Dialog::List { list, .. }) => list.type_filter(&paste_line(text)),
             Some(Dialog::Setup(setup)) => setup.paste(text),
+            Some(Dialog::Variable(variable)) => variable.paste(text),
             Some(_) => {}
             None => {
                 self.leave_list();
@@ -912,7 +917,9 @@ impl App {
             question.settle();
         }
         match pasted {
-            Ok(Pasted::Image(_)) if matches!(self.dialog, Some(Dialog::Setup(_))) => self.notify("Only text can be pasted here."),
+            Ok(Pasted::Image(_)) if matches!(self.dialog, Some(Dialog::Setup(_) | Dialog::Variable(_))) => {
+                self.notify("Only text can be pasted here.");
+            }
             Ok(Pasted::Image(image)) => {
                 self.typing().attach(image);
                 if let Some(question) = self.question() {

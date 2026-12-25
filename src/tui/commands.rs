@@ -34,6 +34,7 @@ use crate::tui::theme::{ALT, ANSWER_KEYS, EDIT_KEY, accent, bold, dim, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::tui::tree::Tree;
 use crate::tui::usage;
+use crate::tui::variables::Variable;
 
 const PAGER_ROWS: u16 = 24;
 const HELP_ROWS: usize = 20;
@@ -65,13 +66,14 @@ impl Argument {
 }
 
 /// Name, description and argument.
-const COMMANDS: [(&str, &str, Argument); 22] = [
+const COMMANDS: [(&str, &str, Argument); 23] = [
     ("agents", "view subagents", Argument::None),
     ("bg", "view and stop background tasks", Argument::None),
     ("btw", "ask a side question, also while the agent works", Argument::Optional("[question]")),
     ("cd", "change the working directory", Argument::Required("<folder>")),
     ("compact", "summarize the conversation to free context", Argument::Optional("[focus]")),
     ("effort", "choose the effort", Argument::Optional("[level]")),
+    ("env", "show and change environment variables", Argument::None),
     ("help", "show keys and commands", Argument::None),
     ("mcp", "show MCP servers and turn them on or off", Argument::None),
     ("memory", "show the notes of the agent and turn memory on or off", Argument::None),
@@ -117,6 +119,7 @@ pub enum Dialog {
         list: Option<Box<Dialog>>,
     },
     Setup(Box<Setup>),
+    Variable(Box<Variable>),
 }
 
 impl Dialog {
@@ -125,7 +128,7 @@ impl Dialog {
         match self {
             Self::List { list, .. } => Some(list),
             Self::Setup(setup) => setup.list.as_mut(),
-            Self::Text { .. } | Self::Confirm { .. } => None,
+            Self::Text { .. } | Self::Confirm { .. } | Self::Variable(_) => None,
         }
     }
 }
@@ -155,6 +158,7 @@ pub enum Kind {
     Skills,
     Tasks,
     Tree,
+    Variables,
 }
 
 /// The name and the argument of a line that starts with a slash.
@@ -175,12 +179,13 @@ pub fn is_alias(name: &str) -> bool {
     ALIASES.iter().any(|(alias, _)| *alias == name)
 }
 
-/// What happens once the user accepts that background work ends, or that a note is deleted.
+/// What happens once the user accepts that background work ends, or that a note or a variable is deleted.
 pub enum Next {
     New,
     Open(PathBuf),
     Quit,
     DeleteNote(PathBuf),
+    DeleteVariable(String),
 }
 
 fn ago(time: SystemTime) -> String {
@@ -218,6 +223,7 @@ impl App {
             "compact" => self.compact(argument),
             "effort" if argument.is_empty() => return Some(self.open_effort()),
             "effort" => return Some(self.set_level(argument)),
+            "env" => return Some(self.open_variables("")),
             "help" => self.open_help(),
             "mcp" => {
                 // The files may have changed, for example because the agent has added a server.
@@ -276,7 +282,7 @@ impl App {
         self.dialog = Some(Dialog::List { kind, title, list });
     }
 
-    fn open_text(&mut self, title: impl Into<String>, lines: Vec<Line<'static>>, source: Option<Source>) {
+    pub fn open_text(&mut self, title: impl Into<String>, lines: Vec<Line<'static>>, source: Option<Source>) {
         self.dialog = Some(Dialog::Text { title: title.into(), pager: Pager::new(lines), list: None, source });
     }
 
@@ -529,6 +535,7 @@ impl App {
                     list.set_items_after_deletion(items);
                 }
             }
+            Next::DeleteVariable(name) => self.delete_variable(&name)?,
         }
         Ok(())
     }
@@ -1057,6 +1064,9 @@ impl App {
         if let Dialog::Setup(setup) = dialog {
             return self.setup_key(setup, key);
         }
+        if let Dialog::Variable(variable) = dialog {
+            return self.variable_key(variable, key);
+        }
         let is_x = key.code == KeyCode::Char('x') && key.modifiers.is_empty();
         match &mut dialog {
             Dialog::List { kind, list, .. } => match key.code {
@@ -1115,11 +1125,22 @@ impl App {
                 }
                 KeyCode::Char('+') if *kind == Kind::Agents => self.set_max_subagents(self.shared.max_subagents().saturating_add(1)),
                 KeyCode::Char('-') if *kind == Kind::Agents => self.set_max_subagents((self.shared.max_subagents() - 1).max(1)),
-                _ if is_x && *kind == Kind::Memory => {
-                    let Some(item) = list.selected().filter(|item| is_note(item)).cloned() else { return self.dialog = Some(dialog) };
-                    let lines = vec![Line::raw(item.label), Line::styled(item.more, dim())];
-                    let (title, then) = ("Delete this note".into(), Next::DeleteNote(item.id.into()));
-                    return self.dialog = Some(Dialog::Confirm { title, lines, then, list: Some(Box::new(dialog)) });
+                KeyCode::Char('a') if *kind == Kind::Variables && key.modifiers.is_empty() => {
+                    let selected = list.selected().map(|item| item.id.clone()).unwrap_or_default();
+                    return self.add_variable(&selected);
+                }
+                _ if is_x && matches!(kind, Kind::Memory | Kind::Variables) => {
+                    let is_variable = *kind == Kind::Variables;
+                    let Some(item) = list.selected().filter(|item| is_variable || is_note(item)).cloned() else {
+                        return self.dialog = Some(dialog);
+                    };
+                    let (title, more, then) = if is_variable {
+                        ("Delete this variable", item.detail, Next::DeleteVariable(item.id))
+                    } else {
+                        ("Delete this note", item.more, Next::DeleteNote(item.id.into()))
+                    };
+                    let lines = vec![Line::raw(single_line(&item.label)), Line::styled(single_line(&more), dim())];
+                    return self.dialog = Some(Dialog::Confirm { title: title.into(), lines, then, list: Some(Box::new(dialog)) });
                 }
                 _ if is_x && matches!(kind, Kind::Pins | Kind::Tasks | Kind::Agents) => {
                     if let Some(item) = list.selected() {
@@ -1148,7 +1169,7 @@ impl App {
                 KeyCode::Esc => return self.dialog = list.take().map(|list| *list),
                 _ => {}
             },
-            Dialog::Setup(_) => {}
+            Dialog::Setup(_) | Dialog::Variable(_) => {}
         }
         self.dialog = Some(dialog);
     }
@@ -1201,6 +1222,7 @@ impl App {
                 self.open_text(item.label, lines, Some(Source::Task(item.id)));
             }
             Kind::Tree => self.continue_from(item.id.parse()?)?,
+            Kind::Variables => self.edit_variable(&item.id)?,
         }
         Ok(())
     }
@@ -1237,7 +1259,7 @@ impl App {
                 // Updated with every new entry, because all messages of the session are in it.
                 Kind::Pins => {}
                 Kind::Effort | Kind::Help | Kind::Permissions | Kind::Providers => {}
-                Kind::Memory | Kind::Sessions { .. } | Kind::Skills | Kind::Tree => {}
+                Kind::Memory | Kind::Sessions { .. } | Kind::Skills | Kind::Tree | Kind::Variables => {}
             },
             Dialog::Text { pager, source: Some(source), .. } => {
                 let lines = match source {
@@ -1249,7 +1271,7 @@ impl App {
                     pager.set_lines(lines);
                 }
             }
-            Dialog::Text { .. } | Dialog::Confirm { .. } | Dialog::Setup(_) => {}
+            Dialog::Text { .. } | Dialog::Confirm { .. } | Dialog::Setup(_) | Dialog::Variable(_) => {}
         }
         self.dialog = Some(dialog);
     }
@@ -1277,6 +1299,7 @@ impl App {
             }
             Some(Dialog::Confirm { lines, .. }) => lines.len() as u16 + frame_rows(1),
             Some(Dialog::Setup(setup)) => setup.height(width),
+            Some(Dialog::Variable(variable)) => variable.height(width),
             None => 0,
         }
     }
@@ -1306,6 +1329,7 @@ impl App {
                     Kind::Agents | Kind::Memory | Kind::Tasks | Kind::Servers => keys.push(("enter", "view")),
                     Kind::Sessions { .. } => keys.push(("enter", "resume")),
                     Kind::Tree => keys.push(("enter", "continue")),
+                    Kind::Variables => keys.push(("enter", "edit")),
                     _ => keys.push(("enter", "choose")),
                 }
                 if is_on.is_some() {
@@ -1314,7 +1338,10 @@ impl App {
                 if matches!(kind, Kind::Tasks | Kind::Agents) && is_active {
                     keys.push(("x", "stop"));
                 }
-                if *kind == Kind::Memory && is_note {
+                if *kind == Kind::Variables {
+                    keys.push(("a", "add"));
+                }
+                if (*kind == Kind::Memory && is_note) || (*kind == Kind::Variables && id.is_some()) {
                     keys.push(("x", "delete"));
                 }
                 if *kind == Kind::Agents {
@@ -1328,6 +1355,10 @@ impl App {
                     keys.push(("tab", if *all { "show fewer" } else { "show all" }));
                 }
                 keys.push(("esc", if *kind == Kind::Classifier { "back" } else { "close" }));
+                // The key that is easiest to guess gives way to the others.
+                if hints(keys.iter().copied()).width() > inner_width(area.width) {
+                    keys.retain(|(key, _)| *key != "↑/↓");
+                }
                 list.draw(frame, area, name, hints(keys));
             }
             Dialog::Text { title: name, pager, list, source } => {
@@ -1344,10 +1375,11 @@ impl App {
                 pager.draw_bar(frame, area);
             }
             Dialog::Confirm { title: name, lines, then, .. } => {
-                let action = if matches!(then, Next::DeleteNote(_)) { "delete" } else { "continue" };
+                let action = if matches!(then, Next::DeleteNote(_) | Next::DeleteVariable(_)) { "delete" } else { "continue" };
                 draw_frame(frame, area, title(name), vec![lines.clone()], hints([("enter", action), ("esc", "cancel")]));
             }
             Dialog::Setup(setup) => setup.draw(frame, area),
+            Dialog::Variable(variable) => variable.draw(frame, area),
         }
     }
 }
@@ -1362,7 +1394,7 @@ fn is_note(item: &Item) -> bool {
     !item.more.is_empty()
 }
 
-fn text_lines(text: &str) -> Vec<Line<'static>> {
+pub fn text_lines(text: &str) -> Vec<Line<'static>> {
     plain(text).lines().map(|line| Line::raw(line.to_string())).collect()
 }
 

@@ -20,6 +20,7 @@ Read it before you change anything.
 - **Nothing is lost.**
   What the user typed returns to the input box when it was not sent.
   What the agent did is in the session file.
+  Only the form of `/env` drops what was typed after `esc`, because it can be a key.
 - **Boring code.**
   Take the simplest solution that is robust.
   No special case for one server, model or input.
@@ -38,8 +39,9 @@ src/cli/skill.rs       sai skill
 src/cli/source.rs      finds the skills in a folder or a git repository
 src/cli/installed.rs   copies a skill, replaces it as a whole, and knows where it came from
 
-src/config.rs          config.toml (written by the user and /provider) and state.json (written by sai)
+src/config.rs          config.toml (written by the user, /provider and /env) and state.json (written by sai)
 src/setup.rs           what /provider does: finds the server and adds the model to config.toml
+src/variables.rs       what /env does: changes one variable in the text of config.toml
 src/session.rs         session files
 src/docs.rs            puts the guides of docs/ into ~/.sai/docs and the skills of skills/ into ~/.sai/skills
 src/files.rs           private folders and files, and safe ways to read and replace a file
@@ -81,6 +83,7 @@ src/tui/panel.rs       the column on the right with the side chat or the pinned 
 src/tui/dialog.rs      dialog frame, list, pager, approval question
 src/tui/form.rs        fields to fill in
 src/tui/provider.rs    the form of /provider
+src/tui/variables.rs   the list and the form of /env
 src/tui/scrollbar.rs   scroll bar of the transcript and the pager
 src/tui/composer.rs    input box, draft.rs has its text and images, complete.rs its popup
 src/tui/history.rs     what the user typed, for later sessions
@@ -561,6 +564,15 @@ Ask before you change one.
   Each of these tries counts for the limit of the day.
 - `/provider` only adds text to the end of `config.toml`, so the rest stays as the user wrote it, with its comments.
   It does not edit or remove models, and has no list of known services, because such a list goes out of date.
+- `/env` changes only the text of one variable in `[env]`, whose place the parser of `toml` gives.
+  Then the new text is parsed and compared: `env` has to be what the user wanted, and everything else as before.
+  Otherwise nothing is written, so `variables::edit` does not have to know every form of TOML.
+  Nothing is written either when another program has changed the variable since the user opened it.
+  `/provider` and `/env` read and write the file under one lock, see `config::lock_sai_dir`.
+- `/env` shows a whole value only when the user opens it.
+  Its list and notices never have one.
+- An error in `config.toml` names the line and does not quote it, as the errors of `toml` do, because it can have a key.
+  Only its message can name a value, when that has the wrong type.
 - `[env]` of `config.toml` sets real environment variables at the start, so libraries, commands and MCP servers have them too.
   Once there are threads, none can be set safely, so `/reload` only says that they need a restart.
   The shell comes first, so a variable can still be set for one run.
