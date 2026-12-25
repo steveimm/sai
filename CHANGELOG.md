@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.5.0](https://github.com/steveimm/sai/compare/v1.4.0...v1.5.0) (2026-12-25)
+
+
+### Features
+
+* keep notes across sessions, with /memory to see and delete them ([#124](https://github.com/steveimm/sai/issues/124)) ([b1f8dc3](https://github.com/steveimm/sai/commit/b1f8dc3b257811632dc9f0e9539cc02b96399b51)), refs [#90](https://github.com/steveimm/sai/issues/90)
+* let /btw read files and the web, and clear it with ctrl+x ([#129](https://github.com/steveimm/sai/issues/129)) ([3424476](https://github.com/steveimm/sai/commit/342447682d392f1be2bfaf707a980c3e2540c4dd))
+* pin the previous or next message with shift+↑ and shift+↓ ([#126](https://github.com/steveimm/sai/issues/126)) ([049b067](https://github.com/steveimm/sai/commit/049b067625b173fab0f6526c8fc8db93a473b48e))
+* reject a flagged call after 30 seconds without input ([#131](https://github.com/steveimm/sai/issues/131)) ([d22d8cb](https://github.com/steveimm/sai/commit/d22d8cb0d52933fc67f56d16db937e8b4d88838f))
+* see, add, change and delete environment variables with /env ([#128](https://github.com/steveimm/sai/issues/128)) ([9d3302f](https://github.com/steveimm/sai/commit/9d3302f742ca20d0bbb3048b461c93ce3bc92784))
+* set environment variables in config.toml ([#122](https://github.com/steveimm/sai/issues/122)) ([8960e17](https://github.com/steveimm/sai/commit/8960e1745a331a5cf2f1e63e83656fe59a90f61c))
+* set up MCP servers and skills with sai mcp and sai skill ([#119](https://github.com/steveimm/sai/issues/119)) ([de02ec3](https://github.com/steveimm/sai/commit/de02ec309ed9ddeca6b91ff6d74ed766c3c1a9c0))
+* show the task of a new subagent when its call is opened ([422ccc3](https://github.com/steveimm/sai/commit/422ccc3fbdfc259a0097d734df09749763338cc0))
+
+
+### Bug Fixes
+
+* do not show a line of config.toml in an error, as it can have a key ([9d3302f](https://github.com/steveimm/sai/commit/9d3302f742ca20d0bbb3048b461c93ce3bc92784))
+* send a web search again that was refused because of a limit ([#121](https://github.com/steveimm/sai/issues/121)) ([9a67ec2](https://github.com/steveimm/sai/commit/9a67ec2177d65721becdf92ffdd73ced9a7eda3c))
+
 ## [1.4.0](https://github.com/steveimm/sai/compare/v1.3.0...v1.4.0) (2026-12-25)
 
 
