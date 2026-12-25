@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read};
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::files::regular_file;
 use crate::web::api::{Failure, Nothing};
-use crate::web::git::{ChangedFile, failure, read, read_file, shown};
+use crate::web::git::{ChangedFile, failure, is_unfinished, read, read_file, shown, state_now};
 use crate::web::project::Project;
 
 /// How many of the latest commits the page shows.
@@ -55,6 +55,8 @@ pub struct Change {
     /// The name before it was renamed or copied.
     old_path: Option<String>,
     letter: char,
+    /// An action needs it, so that it only applies to the change that the page has shown.
+    id: String,
 }
 
 #[derive(Serialize)]
@@ -71,8 +73,15 @@ pub struct Commit {
 }
 
 #[derive(Deserialize)]
-pub struct Paths {
-    paths: Vec<String>,
+pub struct Files {
+    files: Vec<Shown>,
+}
+
+/// A change as the page has shown it.
+#[derive(Deserialize)]
+pub struct Shown {
+    path: String,
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -119,7 +128,8 @@ pub async fn list(project: Arc<Project>, _: Nothing) -> Result<Changes, Failure>
 
     let side = |staged: bool| {
         let change = |file: &ChangedFile| {
-            Some(Change { path: file.name(), old_path: file.old_path(staged).map(shown), letter: file.letter(staged)? })
+            let old_path = file.old_path(staged).map(shown);
+            Some(Change { path: file.name(), old_path, letter: file.letter(staged)?, id: file.id(staged) })
         };
         state.files.iter().filter_map(change).collect()
     };
@@ -158,7 +168,8 @@ async fn commits(folder: &Path, published: Option<&str>) -> Result<Vec<Commit>, 
 pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<Sides, Failure> {
     let folder = project.folder();
     let files = project.repository.state(folder).await?.files;
-    let file = match files.into_iter().find(|file| file.name() == path) {
+    // After `git rm --cached`, a file is in the state twice, with one letter each.
+    let file = match files.into_iter().filter(|file| file.name() == path).max_by_key(|file| file.letter(staged).is_some()) {
         Some(file) => file,
         None => {
             project.resolve(&path)?;
@@ -256,11 +267,25 @@ async fn on_disk(project: &Arc<Project>, path: &Path) -> Result<String, Failure>
     }
 }
 
-/// The files of a list on the page that are still in this list.
-async fn chosen(project: &Project, Paths { paths }: Paths, staged: bool) -> Result<Vec<ChangedFile>, Failure> {
-    let paths: HashSet<String> = paths.into_iter().collect();
-    let files = project.repository.state(project.folder()).await?.files;
-    Ok(files.into_iter().filter(|file| file.letter(staged).is_some() && paths.contains(&file.name())).collect())
+struct Chosen {
+    /// Those whose change is still the one that the page has shown.
+    files: Vec<ChangedFile>,
+    /// All others in the state.
+    others: Vec<ChangedFile>,
+    /// What to say about the first one that has another change by now.
+    problem: Option<String>,
+}
+
+async fn chosen(project: &Project, Files { files }: Files, staged: bool) -> Result<Chosen, Failure> {
+    let mut wanted: HashMap<String, String> = files.into_iter().map(|file| (file.id, file.path)).collect();
+    let is_wanted = |file: &ChangedFile| file.letter(staged).is_some() && wanted.remove(&file.id(staged)).is_some();
+    let (files, others) = state_now(project.folder()).await?.files.into_iter().partition(is_wanted);
+    let problem = wanted.into_values().min().map(|path| {
+        // The page has shown something old.
+        project.repository.look();
+        format!("{path} has changed in the meantime, so nothing was done to it.")
+    });
+    Ok(Chosen { files, others, problem })
 }
 
 /// Runs a git that changes these paths.
@@ -269,45 +294,74 @@ async fn change<'a>(project: &Project, args: &[&str], paths: impl IntoIterator<I
     if paths.is_empty() {
         return Ok(());
     }
-    project.repository.change(project.folder(), [&[LITERAL], args, &PATHS].concat(), paths.join(&0)).await
+    project.repository.change(project.folder(), args, paths.join(&0)).await
 }
 
-pub async fn stage(project: Arc<Project>, paths: Paths) -> Result<(), Failure> {
+/// Takes exactly these paths out of the index. For `git add` and `git reset`, a path is also a folder with all that is in it.
+async fn forget<'a>(project: &Project, paths: impl IntoIterator<Item = &'a Path>) -> Result<(), Failure> {
+    change(project, &["update-index", "--force-remove", "-z", "--stdin"], paths).await
+}
+
+fn result(problem: Option<String>) -> Result<(), Failure> {
+    problem.map_or(Ok(()), |problem| Err(failure(problem)))
+}
+
+pub async fn stage(project: Arc<Project>, files: Files) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    let files = chosen(&project, paths, false).await?;
-    change(&project, &["add", "--all"], files.iter().flat_map(|file| file.paths(false))).await?;
-    match files.iter().find(|file| file.changed == Some('M') && file.is_submodule && !file.has_new_commit) {
-        Some(file) => Err(failure(format!("{} is a repository of its own, so its changes have to be committed there.", file.name()))),
-        None => Ok(()),
+    let Chosen { files, mut problem, .. } = chosen(&project, files, false).await?;
+    // They go first, because a link or a file can be in place of their folder.
+    forget(&project, files.iter().filter_map(|file| file.gone_path(false))).await?;
+    let there = files.iter().filter(|file| file.changed != Some('D')).map(|file| &*file.path);
+    change(&project, &[&[LITERAL, "add", "--all"], &PATHS[..]].concat(), there).await?;
+
+    if let Some(file) = files.iter().find(|file| file.changed == Some('M') && file.is_submodule && !file.has_new_commit) {
+        problem = Some(format!("{} is a repository of its own, so its changes have to be committed there.", file.name()));
     }
+    result(problem)
 }
 
-/// `git restore --staged` does the same, but not before the first commit.
-pub async fn unstage(project: Arc<Project>, paths: Paths) -> Result<(), Failure> {
+/// `git restore --staged` would do the same as `git reset`, but not before the first commit.
+pub async fn unstage(project: Arc<Project>, files: Files) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    let files = chosen(&project, paths, true).await?;
-    change(&project, &["reset", "--quiet"], files.iter().flat_map(|file| file.paths(true))).await
+    let Chosen { mut files, others, mut problem } = chosen(&project, files, true).await?;
+    let is_new = |file: &ChangedFile| matches!(file.staged, Some('A' | 'R' | 'C'));
+
+    // A file cannot be in the index together with a folder of the same name, so git would drop what is staged there.
+    files.retain(|file| {
+        let Some(gone) = file.gone_path(true) else { return true };
+        let mut staged = others.iter().filter(|other| is_new(other));
+        let taken = staged.find(|other| other.path.starts_with(gone) || gone.starts_with(&other.path));
+        if let Some(other) = taken {
+            problem = Some(format!("{} is staged at the place of {}, so unstage it first.", other.name(), shown(gone)));
+        }
+        taken.is_none()
+    });
+
+    forget(&project, files.iter().filter(|file| is_new(file)).map(|file| &*file.path)).await?;
+    let back = files.iter().filter_map(|file| if is_new(file) { file.gone_path(true) } else { Some(&file.path) });
+    change(&project, &[&[LITERAL, "reset", "--quiet"], &PATHS[..]].concat(), back).await?;
+    result(problem)
 }
 
 /// Goes on without the files that cannot be discarded, and names one of them at the end.
-pub async fn discard(project: Arc<Project>, paths: Paths) -> Result<(), Failure> {
+pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    let (mut new, mut back, mut problem) = (Vec::new(), Vec::new(), None);
-    for file in chosen(&project, paths, false).await? {
+    let Chosen { files, mut problem, .. } = chosen(&project, files, false).await?;
+    let (mut new, mut back) = (Vec::new(), Vec::new());
+    for file in files {
         match file.changed {
             Some('!') => problem = Some(format!("{} has a conflict, so there is no single version to go back to.", file.name())),
             _ if file.is_submodule => problem = Some(format!("{} is a repository of its own, so git does not change it.", file.name())),
             // After `git add --intent-to-add`, git knows only the name, and restoring would empty the file.
             Some('A' | 'R' | 'C' | 'U') => {
-                back.extend(file.paths(false).skip(1).map(Path::to_path_buf));
+                back.extend(file.gone_path(false).map(Path::to_path_buf));
                 new.push(file);
             }
             _ => back.push(file.path),
         }
     }
 
-    let known = new.iter().filter(|file| file.changed != Some('U'));
-    change(&project, &["reset", "--quiet"], known.map(|file| &*file.path)).await?;
+    forget(&project, new.iter().filter(|file| file.changed != Some('U')).map(|file| &*file.path)).await?;
     for files in new.chunks(MAX_CLEAN) {
         let args = [LITERAL, "clean", "--force", "--quiet", "--"].map(OsStr::new);
         let args = args.into_iter().chain(files.iter().map(|file| file.path.as_os_str()));
@@ -323,8 +377,8 @@ pub async fn discard(project: Arc<Project>, paths: Paths) -> Result<(), Failure>
         (back, kept.or(taken))
     };
     let (back, other_problem) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
-    change(&project, &["restore"], back.iter().map(PathBuf::as_path)).await?;
-    problem.or(other_problem).map_or(Ok(()), |problem| Err(failure(problem)))
+    change(&project, &[&[LITERAL, "restore"], &PATHS[..]].concat(), back.iter().map(PathBuf::as_path)).await?;
+    result(problem.or(other_problem))
 }
 
 /// Whether git would have to delete something else to bring this file back: files in a folder with its name, or a file in place of its folder.
@@ -356,8 +410,10 @@ pub async fn undo(project: Arc<Project>, Latest { id }: Latest) -> Result<Undone
     if newer().await? {
         return Err(refuse("There is a newer commit."));
     }
-    if read(folder, ["rev-parse", "--verify", "MERGE_HEAD"]).await.is_ok() {
-        return Err(refuse("A merge is not finished yet."));
+    // The latest commit can belong to another branch in a rebase, and git itself refuses this only while there is a conflict.
+    let has_conflict = state_now(folder).await?.files.iter().any(|file| file.changed == Some('!'));
+    if has_conflict || is_unfinished(folder).await? {
+        return Err(refuse("git is in the middle of something, such as a merge or a rebase. Finish it first."));
     }
 
     // A shallow clone has no more than its latest commits, but each one names those before it.
@@ -459,23 +515,28 @@ mod tests {
             [changes.staged, changes.changed].map(|files| files.iter().map(name).collect::<Vec<_>>().join(", ")).join(" | ")
         }
 
-        fn paths(&self, paths: &[&str]) -> (Arc<Project>, Paths) {
-            (self.project.clone(), Paths { paths: paths.iter().map(|path| path.to_string()).collect() })
+        /// These files as the page shows them now. One that is in no list has no ID.
+        async fn files(&self, paths: &[&str], staged: bool) -> Files {
+            let changes = self.list().await;
+            let list = if staged { changes.staged } else { changes.changed };
+            let id = |path: &str| list.iter().find(|change| change.path == path).map(|change| change.id.clone()).unwrap_or_default();
+            Files { files: paths.iter().map(|path| Shown { path: path.to_string(), id: id(path) }).collect() }
         }
 
         async fn stage(&self, paths: &[&str]) {
-            let (project, paths) = self.paths(paths);
-            stage(project, paths).await.unwrap();
+            stage(self.project.clone(), self.files(paths, false).await).await.unwrap();
         }
 
         async fn unstage(&self, paths: &[&str]) {
-            let (project, paths) = self.paths(paths);
-            unstage(project, paths).await.unwrap();
+            unstage(self.project.clone(), self.files(paths, true).await).await.unwrap();
         }
 
         async fn discard(&self, paths: &[&str]) -> Result<(), String> {
-            let (project, paths) = self.paths(paths);
-            discard(project, paths).await.map_err(|failure| failure.error)
+            self.discard_shown(self.files(paths, false).await).await
+        }
+
+        async fn discard_shown(&self, files: Files) -> Result<(), String> {
+            discard(self.project.clone(), files).await.map_err(|failure| failure.error)
         }
 
         async fn commit(&self, message: &str) -> Result<(), String> {
@@ -503,6 +564,12 @@ mod tests {
     /// Long enough for git to see where it was copied or moved to.
     const LONG: &str = "a long text\nthat stays\nas it is\n";
 
+    const UNFINISHED: &str = "git is in the middle of something, such as a merge or a rebase. Finish it first.";
+
+    fn meanwhile(path: &str) -> String {
+        format!("{path} has changed in the meantime, so nothing was done to it.")
+    }
+
     fn sides(before: &str, after: &str) -> (String, String) {
         (before.into(), after.into())
     }
@@ -519,7 +586,7 @@ mod tests {
         trial.stage(&["*"]).await;
         trial.stage(&["-A"]).await;
         assert_eq!(trial.shown().await, format!("A *, A -A | {}", all.replace("U *, U -A, ", "")));
-        trial.stage(&names).await;
+        trial.stage(&names[2..]).await;
         trial.unstage(&["*", ":(glob)**"]).await;
         assert_eq!(trial.shown().await, format!("A -A, A {}, A {} | U *, U :(glob)**", names[3], names[4]));
         assert_eq!(trial.sides(names[3], true).await, sides("", "one\n"));
@@ -557,8 +624,14 @@ mod tests {
         assert_eq!(trial.sides("new", true).await, sides(text, text));
 
         // It goes back to what is staged, and what is not in the list stays.
-        trial.discard(&["a", "gone", "new"]).await.unwrap();
+        trial.discard(&["a", "gone"]).await.unwrap();
         assert_eq!(trial.shown().await, "M a, R new < old | ");
+        // git names a file twice that is only gone from the index.
+        trial.git(&["rm", "-q", "--cached", "a"]);
+        assert_eq!(trial.shown().await, "D a, R new < old | U a");
+        assert_eq!(trial.sides("a", true).await, sides("one\n", ""));
+        assert_eq!(trial.sides("a", false).await, sides("", "two\n"));
+        trial.git(&["add", "a"]);
         trial.unstage(&["new"]).await;
         assert_eq!(trial.shown().await, "M a | U new, D old");
     }
@@ -654,6 +727,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_action_applies_only_to_the_change_that_was_shown() {
+        let trial = Trial::new("work");
+        ["deleted", "changed", "partly"].iter().for_each(|path| trial.write(path, "old\n"));
+        trial.commit_all("Start");
+        let place = |path: &str| trial.project.folder().join(path);
+        fs::remove_file(place("deleted")).unwrap();
+        ["new", "named", "partly", "changed"].iter().for_each(|path| trial.write(path, "shown\n"));
+        trial.git(&["add", "--intent-to-add", "named"]);
+        let all = ["changed", "deleted", "named", "new", "partly"];
+        let shown = trial.files(&all, false).await;
+
+        // sai goes on before the page hears of it.
+        trial.write("deleted", "written again\n");
+        fs::remove_file(place("new")).unwrap();
+        trial.write("new/one", "in a folder\n");
+        trial.git(&["add", "named", "partly"]);
+        trial.write("partly", "later\n");
+        assert_eq!(trial.discard_shown(shown).await.unwrap_err(), meanwhile("deleted"));
+        let texts = ["deleted", "new/one", "named", "partly", "changed"].map(|path| fs::read_to_string(place(path)).unwrap());
+        assert_eq!(texts, ["written again\n", "in a folder\n", "shown\n", "later\n", "old\n"]);
+        assert_eq!(trial.shown().await, "A named, M partly | M deleted, U new/one, M partly");
+
+        // The staged side is not touched by a later change of the same file.
+        let shown = trial.files(&["partly"], true).await;
+        trial.write("partly", "even later\n");
+        unstage(trial.project.clone(), shown).await.unwrap();
+        assert_eq!(trial.shown().await, "A named | M deleted, U new/one, M partly");
+    }
+
+    #[tokio::test]
+    async fn a_path_is_not_the_folder_that_has_taken_its_place() {
+        let trial = Trial::new("work");
+        ["x", "d/a", "d/b", "other"].iter().for_each(|path| trial.write(path, "old\n"));
+        trial.commit_all("Start");
+        fs::remove_file(trial.project.folder().join("x")).unwrap();
+        trial.write("x/one", "1\n");
+        fs::remove_dir_all(trial.project.folder().join("d")).unwrap();
+        symlink("x", trial.project.folder().join("d")).unwrap();
+        trial.write("other", "new\n");
+        let before = " | U d, D d/a, D d/b, M other, D x, U x/one";
+        assert_eq!(trial.shown().await, before);
+
+        trial.stage(&["x", "d/a"]).await;
+        assert_eq!(trial.shown().await, "D d/a, D x | U d, D d/b, M other, U x/one");
+        trial.stage(&["d", "d/b", "other", "x/one"]).await;
+        assert_eq!(trial.shown().await, "A d, D d/a, D d/b, M other, D x, A x/one | ");
+
+        // Only one of both can be staged, and the version that is only there must not get lost.
+        trial.write("x/one", "2\n");
+        let error = unstage(trial.project.clone(), trial.files(&["x", "other"], true).await).await.unwrap_err().error;
+        assert_eq!(error, "x/one is staged at the place of x, so unstage it first.");
+        assert_eq!(trial.git(&["show", ":x/one"]), "1");
+        trial.unstage(&["d"]).await;
+        assert_eq!(trial.shown().await, "D d/a, D d/b, D x, A x/one | U d, M other, M x/one");
+        trial.unstage(&["d/a", "d/b", "x", "x/one"]).await;
+        assert_eq!(trial.shown().await, before);
+    }
+
+    #[tokio::test]
+    async fn undo_waits_for_the_end_of_a_rebase() {
+        let trial = Trial::new("work");
+        trial.write("a", "base\n");
+        trial.commit_all("Start");
+        trial.git(&["switch", "-qc", "topic"]);
+        trial.write("a", "topic\n");
+        trial.commit_all("Topic");
+        trial.git(&["switch", "-q", "main"]);
+        trial.write("a", "main\n");
+        trial.commit_all("Main");
+        let fails = |args: &[&str]| {
+            assert!(!Command::new("git").args(args).current_dir(trial.project.folder()).output().unwrap().status.success());
+        };
+
+        for command in ["rebase", "cherry-pick"] {
+            trial.git(&["switch", "-q", if command == "rebase" { "topic" } else { "main" }]);
+            fails(&[command, if command == "rebase" { "main" } else { "topic" }]);
+            assert_eq!(trial.shown().await, " | ! a");
+            assert_eq!(trial.undo().await.unwrap_err(), UNFINISHED);
+            trial.write("a", "both\n");
+            trial.stage(&["a"]).await;
+            assert_eq!(trial.undo().await.unwrap_err(), UNFINISHED);
+            assert_eq!(trial.git(&["log", "-1", "--format=%s"]), "Main");
+            trial.git(&[command, "--abort"]);
+        }
+
+        // Nothing but the conflict tells of a stash.
+        trial.write("a", "stashed\n");
+        trial.git(&["stash", "-q"]);
+        trial.write("a", "other\n");
+        trial.commit_all("Other");
+        fails(&["stash", "pop"]);
+        assert_eq!(trial.undo().await.unwrap_err(), UNFINISHED);
+        trial.git(&["reset", "-q", "--hard"]);
+        assert_eq!(trial.undo().await.unwrap(), "Other");
+    }
+
+    #[tokio::test]
     async fn a_name_that_is_not_utf_8_is_a_name_like_any_other() {
         use std::os::unix::ffi::OsStrExt;
         let trial = Trial::new("work");
@@ -671,6 +841,18 @@ mod tests {
         assert_eq!(trial.sides(r"caf\xe9", true).await, sides("", "one\n"));
         trial.discard(&[r"caf\xe8"]).await.unwrap();
         assert!(!place(names[1]).exists() && place(names[0]).exists());
+
+        // Another file can really have this name, but its change has another ID.
+        trial.unstage(&[r"caf\xe9"]).await;
+        trial.write(r"caf\xe9", "plain\n");
+        let changes = trial.list().await.changed;
+        assert_eq!(changes.len(), 2);
+        let plain = ChangedFile { path: r"caf\xe9".into(), ..ChangedFile::default() }.name();
+        assert!(changes.iter().all(|change| change.path == plain));
+        for Change { path, id, .. } in changes.into_iter().take(1) {
+            trial.discard_shown(Files { files: vec![Shown { path, id }] }).await.unwrap();
+        }
+        assert_eq!(trial.list().await.changed.len(), 1);
     }
 
     #[tokio::test]
@@ -688,7 +870,7 @@ mod tests {
         trial.unstage(&["in/new"]).await;
         assert_eq!(trial.shown().await, " | U in/new, D in/old, U more");
         trial.stage(&["in/new", "in/old"]).await;
-        trial.discard(&["more", "../out"]).await.unwrap();
+        assert_eq!(trial.discard(&["more", "../out"]).await.unwrap_err(), meanwhile("../out"));
         assert!(trial.sides("../out", true).await.1.contains("outside of this project"));
         assert_eq!(trial.shown().await, "R in/new < in/old | ");
         assert!(trial.git(&["status", "--porcelain", "../out"]).contains("M "));
@@ -728,7 +910,7 @@ mod tests {
 
         trial.git(&["switch", "-qc", "third", "HEAD~1"]);
         trial.git(&["merge", "-q", "--no-commit", "-s", "ours", "other"]);
-        assert_eq!(trial.undo().await.unwrap_err(), "A merge is not finished yet.");
+        assert_eq!(trial.undo().await.unwrap_err(), UNFINISHED);
     }
 
     #[tokio::test]
@@ -769,8 +951,8 @@ mod tests {
         assert_eq!(trial.sides("module", true).await, (commit(&first), commit(&second)));
         fs::write(module.join("new"), "").unwrap();
         assert!(trial.discard(&["module"]).await.unwrap_err().contains("repository of its own"));
-        let (project, paths) = trial.paths(&["module"]);
-        assert!(stage(project, paths).await.unwrap_err().error.contains("committed there"));
+        let files = trial.files(&["module"], false).await;
+        assert!(stage(trial.project.clone(), files).await.unwrap_err().error.contains("committed there"));
         fs::set_permissions(trial.project.folder().join("windows"), fs::Permissions::from_mode(0o755)).unwrap();
         let note = async || file(trial.project.clone(), Side { path: "windows".into(), staged: false }).await.unwrap().note;
         assert_eq!(note().await.unwrap(), "The mode has changed from 100644 to 100755. The line ends have changed.");

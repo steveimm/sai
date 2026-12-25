@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::files::TemporaryFile;
 use crate::process::exec::{self, Group, NO_QUESTIONS, Outcome};
-use crate::text::clean;
+use crate::text::{NO_HASH, clean, hash};
 use crate::web::api::Failure;
 use crate::web::watch::pause_after;
 
@@ -90,14 +90,7 @@ impl Repository {
     /// The state that the tabs have heard of last.
     pub async fn state(&self, folder: &Path) -> Result<State, Failure> {
         let last = self.status.borrow().clone().flatten();
-        let look = match last {
-            Some(look) => look,
-            None => match in_time(look_at(folder)).await {
-                Err(_) if is_missing(folder).await => return Err(failure("This folder has no git repository.".into())),
-                look => look?,
-            },
-        };
-        Ok(State { is_merging: look.is_merging, ..State::new(&look.status, look.prefix()) })
+        if let Some(look) = last { Ok(look.state()) } else { state_now(folder).await }
     }
 
     /// Runs a git that changes something, with the hooks and the credentials of the user. What it needs from a user makes it fail.
@@ -139,8 +132,17 @@ pub struct Git {
 }
 
 impl Look {
-    fn prefix(&self) -> &[u8] {
-        self.places.split(|byte| *byte == b'\n').next().unwrap_or_default()
+    fn state(&self) -> State {
+        let prefix = self.places.split(|byte| *byte == b'\n').next().unwrap_or_default();
+        State { is_merging: self.is_merging, ..State::new(&self.status, prefix) }
+    }
+}
+
+/// The state at this moment. What the tabs show can be some seconds old.
+pub async fn state_now(folder: &Path) -> Result<State, Failure> {
+    match in_time(look_at(folder)).await {
+        Err(_) if is_missing(folder).await => Err(failure("This folder has no git repository.".into())),
+        look => look.map(|look| look.state()),
     }
 }
 
@@ -162,6 +164,20 @@ async fn look_at(folder: &Path) -> Result<Look, Failure> {
 async fn is_missing(folder: &Path) -> bool {
     let answer = Command::new("git").arg("rev-parse").current_dir(folder).env("LC_ALL", "C").stdin(Stdio::null()).output().await;
     answer.is_ok_and(|answer| String::from_utf8_lossy(&answer.stderr).contains("not a git repository"))
+}
+
+/// What git leaves in its folder while a merge, a rebase, or a series of picked or reverted commits is not finished.
+const UNFINISHED: [&str; 6] = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"];
+
+pub async fn is_unfinished(folder: &Path) -> Result<bool, Failure> {
+    let args = UNFINISHED.iter().flat_map(|name| ["--git-path", name]);
+    let places = read(folder, ["rev-parse"].into_iter().chain(args)).await?;
+    for place in places.lines() {
+        if tokio::fs::symlink_metadata(folder.join(place)).await.is_ok() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 async fn in_time<Output>(answer: impl Future<Output = Result<Output, Failure>>) -> Result<Output, Failure> {
@@ -232,6 +248,8 @@ pub struct ChangedFile {
     pub has_new_commit: bool,
     /// In the last commit, staged and on disk. Empty when git does not name them.
     pub modes: Vec<String>,
+    /// One for the staged change and one for the later one, see `ChangedFile::id`.
+    pub ids: [u64; 2],
 }
 
 impl ChangedFile {
@@ -245,15 +263,24 @@ impl ChangedFile {
         if staged { self.staged } else { self.changed }
     }
 
+    /// Stands for all that git says about this change: its letter, the modes, the hashes and the bytes of the path.
+    /// So another change of the same file has another one. Only a new text on disk is not in it, because git does not say its hash.
+    pub fn id(&self, staged: bool) -> String {
+        format!("{:016x}", self.ids[usize::from(!staged)])
+    }
+
     /// The old path, when this change is the one that has renamed or copied it.
     pub fn old_path(&self, staged: bool) -> Option<&Path> {
         self.old_path.as_deref().filter(|_| matches!(self.letter(staged), Some('R' | 'C')))
     }
 
-    /// The paths that this change has touched. The source of a copy has changes of its own, so it is not one of them.
-    pub fn paths(&self, staged: bool) -> impl Iterator<Item = &Path> {
-        let old_path = self.old_path(staged).filter(|_| self.letter(staged) == Some('R'));
-        [Some(&*self.path), old_path].into_iter().flatten()
+    /// The path that is gone by this change. The source of a copy is still there, with changes of its own.
+    pub fn gone_path(&self, staged: bool) -> Option<&Path> {
+        match self.letter(staged) {
+            Some('D') => Some(&self.path),
+            Some('R') => self.old_path.as_deref(),
+            _ => None,
+        }
     }
 
     /// The mode before and after a change of a file that stays, such as with `chmod`.
@@ -294,11 +321,12 @@ impl State {
                 Some(b'?') => 2,
                 _ => continue,
             };
+            let id = |parts: &[&[u8]]| parts.iter().fold(NO_HASH, |id, part| hash(hash(id, part), b" "));
             let mut fields: Vec<&[u8]> = entry.splitn(fields, |byte| *byte == b' ').collect();
             let path = path_of(fields.pop().unwrap_or_default());
             let fields: Vec<_> = fields.into_iter().map(String::from_utf8_lossy).collect();
 
-            let mut file = ChangedFile { path, ..ChangedFile::default() };
+            let mut file = ChangedFile { path, ids: [id(&[entry]); 2], ..ChangedFile::default() };
             match &*fields[0] {
                 "?" => file.changed = Some('U'),
                 "u" => file.changed = Some('!'),
@@ -306,7 +334,17 @@ impl State {
                     let mut letters = fields[1].chars().map(|letter| (letter != '.').then_some(letter));
                     (file.staged, file.changed) = (letters.next().flatten(), letters.next().flatten());
                     file.modes = fields[3..6].iter().map(|mode| mode.to_string()).collect();
-                    file.old_path = if kind == "2" { entries.next().map(path_of) } else { None };
+                    let old_path = if kind == "2" { entries.next() } else { None };
+                    file.old_path = old_path.map(path_of);
+
+                    // The modes and the hashes are those of the last commit and the staged ones. On disk, there is only a mode.
+                    let [letters, submodule, old_mode, mode, new_mode, old_hash, hash] =
+                        [1, 2, 3, 4, 5, 6, 7].map(|at| fields[at].as_bytes());
+                    let names = [file.path.as_os_str().as_bytes(), old_path.unwrap_or_default()];
+                    file.ids = [
+                        id(&[&letters[..1], old_mode, mode, old_hash, hash, names[0], names[1]]),
+                        id(&[&letters[1..], submodule, mode, new_mode, hash, names[0], names[1]]),
+                    ];
                 }
             }
             if let Some(submodule) = fields.get(2) {

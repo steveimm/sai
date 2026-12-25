@@ -4,4 +4,8 @@ export type Change = { path: string,
 /**
  * The name before it was renamed or copied.
  */
-oldPath: string | null, letter: string, };
+oldPath: string | null, letter: string, 
+/**
+ * An action needs it, so that it only applies to the change that the page has shown.
+ */
+id: string, };

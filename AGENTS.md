@@ -457,11 +457,15 @@ web/src/compare.ts     finds what differs between two texts
 - The list of changes and both sides of a diff come from the last `Look`, so they fit together.
   It has more than `git status`, because a push without an upstream or a new remote repository does not change that.
   What else `changes::list` shows has to be in it too, or the page does not hear of its change.
-- An action only takes the files of a request that are still in the list, so a path of the page never reaches git as it is.
-  Paths are bytes for git, and `ChangedFile::name` is only for the page.
+- An action applies to a change that the page has shown, and not to a path.
+  The page sends its `ChangedFile::id`, and `changes::chosen` asks git again under the lock and takes only changes that still have it.
+  So a path of the page never reaches git, and what sai has changed in the meantime stays.
+  Only a new text of a file with an `M` is not noticed, because `git status` has no hash of it.
 - An action must not lose what the user has not chosen, and git does not protect that when it gets a path.
-  So the source of a copy is no path of the copy, see `ChangedFile::paths`.
+  For `git add` and `git reset`, a path is also a folder with this name, so `changes::forget` takes single paths out of the index.
+  The source of a copy is not touched, see `ChangedFile::gone_path`.
   `changes::discard` restores no file whose place something else has taken, and `git update-ref` checks the commit of an undo itself.
+  It does not check for a rebase or a merge that is not finished, so `changes::undo` does.
 - An action of git has no terminal, so it fails when it needs a password.
   It runs until its end when the tab is closed, and ends with the server.
 - `--literal-pathspecs` is only for actions with paths, because hooks get it too and could not use patterns.

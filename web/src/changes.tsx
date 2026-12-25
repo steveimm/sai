@@ -53,21 +53,25 @@ function rowsOf(staged: boolean, files: Change[] = []): Row[] {
 /** How long a button waits after it got other files, in milliseconds. A press before that was meant for those that were there. */
 const NEW_FILES = 500
 
-const isSameList = (one: string[], other: string[]) => one.length === other.length && one.every((item, index) => item === other[index])
+interface Item {
+    id: string
+}
 
-interface SmallProps {
+const isSameList = (one: Item[], other: Item[]) => one.length === other.length && one.every(({ id }, index) => id === other[index].id)
+
+interface SmallProps<Kind extends Item> {
     name: string
     icon: Component<{ size: number }>
-    /** What it acts on: the paths of files, or the ID of a commit. */
-    on: string[]
+    /** The files or the commit on which it acts. */
+    on: Kind[]
     /** When the list has arrived that is on screen. */
     since?: number
     isOff: boolean
-    press: (on: string[]) => void
+    press: (on: Kind[]) => void
 }
 
 /** Acts on what it stood for when it was pressed. The list can move until it is released. */
-function Small(props: SmallProps) {
+function Small<Kind extends Item>(props: SmallProps<Kind>) {
     const on = createMemo(() => props.on, undefined, { equals: isSameList })
     let since = 0
     createEffect(() => {
@@ -160,10 +164,10 @@ export default function ChangesView() {
             <Small
                 name={name + (own.all ?? "")}
                 icon={icon}
-                on={own.files.map((file) => file.path)}
+                on={own.files}
                 since={loaded.latest?.since}
                 isOff={running() === "commit"}
-                press={(paths) => act(name.toLowerCase(), { paths })}
+                press={(files) => act(name.toLowerCase(), { files })}
             />
         )
         return (
@@ -219,10 +223,10 @@ export default function ChangesView() {
                     <Small
                         name="Undo"
                         icon={Undo2}
-                        on={[own.commit.id]}
+                        on={[own.commit]}
                         since={loaded.latest?.since}
                         isOff={running() === "commit"}
-                        press={([id]) => undo(id)}
+                        press={([{ id }]) => undo(id)}
                     />
                 </span>
             </Show>

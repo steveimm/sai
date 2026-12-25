@@ -295,7 +295,8 @@ fn a_page_can_stage_and_commit() {
     assert_eq!(sides, json!({ "before": "", "after": "text\n", "note": null }));
 
     // The tab hears of each action at once.
-    assert_eq!(ask("POST", "/api/changes/stage", json!({ "paths": ["one file"] })).0, 200);
+    let files = ask("GET", "/api/changes", json!(null)).1["changed"].take();
+    assert_eq!(ask("POST", "/api/changes/stage", json!({ "files": files })).0, 200);
     tab.wait("the staged file", |tab| states(tab) == 2);
     assert_eq!(ask("GET", "/api/changes", json!(null)).1["staged"][0]["letter"], "A");
     let (status, error) = ask("POST", "/api/changes/commit", json!({ "message": " " }));

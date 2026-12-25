@@ -62,8 +62,9 @@ The changes show what git says about this folder.
   A conflict, a submodule and another repository stay as they are,
   and so does a deleted file when something else is at its place now.
 - After the list has moved, its buttons do nothing for half a second.
+  A file that sai has changed in another way since the list was shown stays as it is, and the page says so.
 - **Undo** at the latest commit removes the commit, keeps its changes staged, and puts its message below your draft.
-  A merge cannot be undone here.
+  A merge cannot be undone here, and nothing can while a merge or a rebase is not finished.
 - `○` marks a commit that is not pushed.
   **Push** shows how many there are, and creates the branch in the remote repository when it is not there yet.
 - A conflict has a `!`.
