@@ -14,7 +14,7 @@ use tokio::process::Command;
 use crate::agent::prompt::{SKILL_FILE, read_skill};
 use crate::files::TemporaryFolder;
 use crate::process::exec::Group;
-use crate::text::{display_path, resolve, tail_str};
+use crate::text::{composed, display_path, resolve, tail_str};
 
 /// How much of the output of git an error has.
 const MAX_ERROR: usize = 1000;
@@ -124,7 +124,7 @@ impl Fetched {
     /// The skills that the user wants. Without names, that is the only one or all of them.
     pub fn choose(&self, names: &[String], all: bool) -> Result<Vec<&Found>> {
         if !names.is_empty() {
-            return names.iter().map(|name| self.find(name, "")).collect();
+            return names.iter().map(|name| self.find(&composed(name), "")).collect();
         }
 
         // One inside the folder of another one comes with it.

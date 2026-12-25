@@ -16,6 +16,14 @@ pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
+/// Makes other sai processes wait before they change files in this folder, until the result is dropped.
+/// A second lock in the same process waits forever. Some network drives have no locks, and sai works there without them.
+pub fn lock(folder: &Path) -> Option<File> {
+    let folder = File::open(folder).ok()?;
+    folder.lock().ok()?;
+    Some(folder)
+}
+
 /// Writes a file as a whole, so that a crash or a full disk leaves the old one.
 pub fn replace_file(path: &Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
     replace_file_with_mode(path, data, None)

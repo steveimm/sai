@@ -10,13 +10,13 @@ use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::source::Found;
-use crate::files::TemporaryFolder;
+use crate::files::{TemporaryFolder, read_text};
 use crate::text::{self, NO_HASH, display_path};
 
 /// Next to the `SKILL.md` of an installed skill. The model has no reason to read it.
 const RECORD: &str = ".sai-source.json";
 /// What other programs add to a folder. It is no part of a skill, so it is neither copied nor counts as a change.
-const FOREIGN: [&str; 3] = [".git", "__pycache__", ".DS_Store"];
+const FOREIGN: [&str; 2] = ["__pycache__", ".DS_Store"];
 
 /// What an update needs to know about an installed skill.
 #[derive(Debug, Serialize, Deserialize)]
@@ -32,16 +32,16 @@ impl Record {
     /// None for a skill that was not installed by sai.
     pub fn read(folder: &Path) -> Result<Option<Self>> {
         let path = folder.join(RECORD);
-        match fs::read(&path) {
+        match read_text(&path) {
             Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
             Err(error) => Err(error).with_context(|| format!("Cannot read {}", display_path(&path))),
-            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).with_context(|| format!("{} is damaged", display_path(&path))),
+            Ok(text) => serde_json::from_str(&text).map(Some).with_context(|| format!("{} is damaged", display_path(&path))),
         }
     }
 
     /// Whether the files in the folder are still those that were installed.
-    pub fn is_unchanged(&self, folder: &Path) -> Result<bool> {
-        Ok(hash(folder)? == self.hash)
+    pub async fn is_unchanged(&self, folder: &Path) -> Result<bool> {
+        Ok(hash(folder).await? == self.hash)
     }
 }
 
@@ -56,7 +56,7 @@ pub struct Copy {
 
 impl Copy {
     /// `skills` is the folder where all skills are.
-    pub fn new(skill: &Found, source: &str, skills: &Path) -> Result<Self> {
+    pub async fn new(skill: &Found, source: &str, skills: &Path) -> Result<Self> {
         let real = skills.canonicalize().with_context(|| format!("Cannot open {}", display_path(skills)))?;
         if real.starts_with(&skill.folder) {
             bail!("It contains the folder {}, where it would go.", display_path(skills));
@@ -65,7 +65,9 @@ impl Copy {
         let staging = TemporaryFolder::new(real.parent().unwrap_or(&real)).context("Cannot create a temporary folder")?;
         let mut copy = Self { hash: String::new(), left_out: Vec::new(), staging };
         let folder = copy.new_folder();
-        for (path, kind) in files(&skill.folder)? {
+        // The repository of the source is no part of it, but one in an installed skill is from the user, so it counts as a change.
+        for (path, kind) in files(&skill.folder)?.into_iter().filter(|(path, _)| !path.iter().any(|part| part == ".git")) {
+            tokio::task::yield_now().await;
             if !kind.is_file() {
                 copy.left_out.push(path.display().to_string());
                 continue;
@@ -73,7 +75,7 @@ impl Copy {
             copy_file(&skill.folder.join(&path), &folder.join(&path)).with_context(|| format!("Cannot copy {}", path.display()))?;
         }
 
-        copy.hash = hash(&folder)?;
+        copy.hash = hash(&folder).await?;
         let record = Record { source: source.into(), place: skill.place.clone(), hash: copy.hash.clone() };
         fs::write(folder.join(RECORD), serde_json::to_string_pretty(&record)? + "\n").context("Cannot write the source of the skill")?;
         Ok(copy)
@@ -92,7 +94,7 @@ impl Copy {
         fs::rename(self.new_folder(), folder).with_context(|| format!("Cannot write {}", display_path(folder)))
     }
 
-    /// Takes the place of an older version. When that fails, the older one stays.
+    /// Takes the place of an older version. When that fails, the older one stays. Without a pause, so that no signal stops it halfway.
     pub fn replace(self, folder: &Path) -> Result<()> {
         let old = self.staging.path().join("old");
         fs::rename(folder, &old).with_context(|| format!("Cannot replace {}", display_path(folder)))?;
@@ -135,9 +137,11 @@ fn files(folder: &Path) -> Result<Vec<(PathBuf, FileType)>> {
     Ok(files)
 }
 
-fn hash(folder: &Path) -> Result<String> {
+/// Pauses between files, so that a signal can stop it.
+async fn hash(folder: &Path) -> Result<String> {
     let mut hash = NO_HASH;
     for (path, kind) in files(folder)? {
+        tokio::task::yield_now().await;
         let full = folder.join(&path);
         let read = || -> std::io::Result<(&str, Vec<u8>)> {
             Ok(match () {

@@ -1,4 +1,6 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
+use std::process::{Child, Stdio};
 
 use serde_json::{Value, json};
 
@@ -50,11 +52,11 @@ fn a_server_is_installed_changed_used_and_removed() {
     assert_eq!(entry("demo"), json!({ "command": "sh", "args": [script], "env": { "A": "1", "C": "2" }, "description": "Says things." }));
 
     // The project has another server with the same name. Keys are not shown.
-    let url = "https://example.com/mcp?key=secret";
+    let url = "https://user:secret@example.com/mcp?key=secret";
     sandbox.answer(&["mcp", "install", "--project", "demo", url, "--header", "X-Key: secret"]);
     let project = sandbox.path("work/.sai/mcp.json").canonicalize().unwrap().display().to_string();
     let list = sandbox.answer(&["mcp", "list"]);
-    assert_eq!(list, format!("demo  https://example.com/mcp?…  {project}"));
+    assert_eq!(list, format!("demo  https://…@example.com/mcp?…  {project}"));
     let note = format!("In this folder, the server with this name in {project} takes its place.");
     assert!(sandbox.answer(&["mcp", "update", "--description", "Talks.", "demo"]).contains(&note));
     assert!(sandbox.answer(&["mcp", "remove", "--project", "demo"]).contains("Another server with this name is in ~/mcp.json."));
@@ -102,6 +104,53 @@ fn a_server_that_is_off_stays_off_until_it_is_removed_or_installed_again() {
     sandbox.answer(&["mcp", "remove", "demo"]);
     assert!(sandbox.answer(&["mcp", "list"]).contains("on    a  ~/mcp.json  disabled"));
     assert_eq!(read(&sandbox, "home/state.json"), "{damaged");
+}
+
+#[test]
+fn commands_that_run_at_once_lose_nothing() {
+    let sandbox = Sandbox::new("mcp-parallel", |_, _| text("Hello."));
+    let names: Vec<String> = (0..20).map(|number| format!("s{number}")).collect();
+    let all = |args: &dyn Fn(&str) -> Vec<String>| {
+        let start = |name: &String| {
+            let args = args(name);
+            sandbox.command(&args.iter().map(String::as_str).collect::<Vec<_>>()).stdout(Stdio::null()).spawn().unwrap()
+        };
+        let children: Vec<Child> = names.iter().map(start).collect();
+        children.into_iter().for_each(|mut child| assert!(child.wait().unwrap().success()));
+    };
+    all(&|name| ["mcp", "install", name, "x"].map(String::from).into());
+    assert_eq!(sandbox.answer(&["mcp", "list"]).lines().count(), 20);
+
+    let choices: Value = names.iter().map(|name| (name.clone(), json!(false))).collect::<serde_json::Map<_, _>>().into();
+    sandbox.choose(&json!({ "servers": { sandbox.path("home/mcp.json").display().to_string(): choices } }));
+    all(&|name| ["mcp", "remove", name].map(String::from).into());
+    assert_eq!(sandbox.answer(&["mcp", "list"]), "There are no MCP servers for this folder.");
+    assert_eq!(sandbox.state()["servers"], json!({}));
+}
+
+#[test]
+fn a_choice_is_forgotten_only_after_the_change() {
+    let sandbox = Sandbox::new("mcp-read-only", |_, _| text("Hello."));
+    sandbox.answer(&["mcp", "install", "--project", "demo", "x"]);
+    let folder = sandbox.path("work/.sai").canonicalize().unwrap();
+    let state = json!({ "servers": { folder.join("mcp.json").display().to_string(): { "demo": false } } });
+    sandbox.choose(&state);
+    let set_mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+
+    set_mode(&folder, 0o555);
+    let error = sandbox.error(&["mcp", "remove", "--project", "demo"]);
+    set_mode(&folder, 0o755);
+    assert!(error.contains("Cannot write "), "{error}");
+    assert_eq!(sandbox.state(), state);
+
+    // Only the second step fails.
+    set_mode(&sandbox.path("home"), 0o555);
+    let error = sandbox.error(&["mcp", "remove", "--project", "demo"]);
+    set_mode(&sandbox.path("home"), 0o755);
+    let expected =
+        format!("sai: Removed demo from {}/mcp.json. But your choice for it in /mcp was not forgotten: Cannot write ", folder.display());
+    assert!(error.starts_with(&expected), "{error}");
+    assert_eq!(sandbox.answer(&["mcp", "list"]), "There are no MCP servers for this folder.");
 }
 
 #[test]
@@ -170,6 +219,10 @@ fn a_file_or_an_entry_that_would_not_work_is_never_written() {
         (&["install", "--env", "A=b", "a", "https://a"], "--env is only for a server with a command."),
         (&["install", "--header", "A: b", "a", "x"], "--header is only for a server with an address."),
         (&["install", "--env", "secret", "a", "x"], "--env needs NAME=VALUE."),
+        (&["install", "--header", ": secret", "a", "https://a"], "--header needs \"Name: value\"."),
+        (&["install", "--header", "a b: secret", "a", "https://a"], "--header needs \"Name: value\"."),
+        (&["install", "", "server", "./x"], "The name of the server is empty."),
+        (&["install", "a", "", "x"], "The address or the command is empty."),
         (&["update", "a"], "There is nothing to change in a."),
         (&["update", "a", "x"], "There is no server a in ~/mcp.json."),
         (&["remove", "a"], "There is no server a in ~/mcp.json."),

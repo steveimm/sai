@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, anyhow, bail};
 use lexopt::prelude::*;
 
-use crate::agent::prompt::{self, SKILL_FILE, Skill, read_skill};
+use crate::agent::prompt::{self, SKILL_FILE, Skill, read_skill, skill_files};
 use crate::cli::installed::{Copy, Record};
 use crate::cli::source::{Fetched, Found, Source, folder_name};
 use crate::cli::{RELOAD, Scope, facts, overview, state};
@@ -40,21 +40,22 @@ struct Options {
     words: Vec<String>,
 }
 
-pub async fn run(args: &[OsString]) -> Result<ExitCode> {
+/// Stops at the next pause of the work after a signal, so that its temporary files are deleted.
+/// Only for work that has some, because a signal does nothing while it does not pause.
+async fn until_stopped(work: impl Future<Output = Result<ExitCode>>) -> Result<ExitCode> {
     tokio::select! {
-        // First, so that no signal ends sai before it has deleted its temporary files.
         biased;
         code = stopped() => Ok(interrupted(code)),
-        result = run_command(args) => result,
+        result = work => result,
     }
 }
 
-async fn run_command(args: &[OsString]) -> Result<ExitCode> {
+pub async fn run(args: &[OsString]) -> Result<ExitCode> {
     let action = args.first().and_then(|action| action.to_str()).unwrap_or_default();
     let options = if args.is_empty() { None } else { parse(&args[1..], action)? };
     match (action, options) {
-        ("install", Some(options)) => install(&options).await,
-        ("update", Some(options)) => update(&options).await,
+        ("install", Some(options)) => until_stopped(install(&options)).await,
+        ("update", Some(options)) => until_stopped(update(&options)).await,
         ("remove", Some(options)) => remove(&options),
         ("list", Some(_)) => show(&list()?).map(|()| ExitCode::SUCCESS),
         _ => {
@@ -75,7 +76,7 @@ fn parse(args: &[OsString], action: &str) -> Result<Option<Options>> {
             Long("all") if action == "install" => options.all = true,
             Value(word) if action == "install" => options.words.push(word.string()?),
             // A shell that completes the name of a folder adds a slash.
-            Value(name) if action != "list" => options.words.push(name.string()?.trim_end_matches('/').into()),
+            Value(name) if action != "list" => options.words.push(composed(name.string()?.trim_end_matches('/')).into()),
             other => return Err(other.unexpected().into()),
         }
     }
@@ -119,10 +120,12 @@ fn usable(cwd: &Path) -> Vec<Skill> {
 }
 
 /// Forgets which skills in a folder are off, or the next one there would be off from the start.
-fn forget(folder: &Path) -> Result<()> {
+/// It comes after the change, which can fail. `done` says what has happened when only this fails.
+fn forget(folder: &Path, done: &str) -> Result<()> {
     // Without a choice, state.json stays as it is, because a damaged one would be replaced.
     if State::load().is_ok_and(|state| state.skills_off.iter().any(|file| file.starts_with(folder))) {
-        State::update(|state| state.skills_off.retain(|file| !file.starts_with(folder)))?;
+        State::update(|state| state.skills_off.retain(|file| !file.starts_with(folder)))
+            .with_context(|| format!("{done} But your choice for it in /skills was not forgotten"))?;
     }
     Ok(())
 }
@@ -145,22 +148,23 @@ async fn install(options: &Options) -> Result<ExitCode> {
     created.with_context(|| format!("Cannot create {}", display_path(&skills)))?;
     let mut report = Report::default();
     for skill in chosen {
-        report.add(&skill.name, install_one(skill, &fetched.source, &scope).map(|text| (true, text)))?;
+        report.add(&skill.name, install_one(skill, &fetched.source, &scope).await.map(|text| (true, text)))?;
     }
     report.end()
 }
 
-fn install_one(skill: &Found, source: &str, scope: &Scope) -> Result<String> {
+async fn install_one(skill: &Found, source: &str, scope: &Scope) -> Result<String> {
     let skills = scope.path("skills");
     let folder = skills.join(&skill.name);
     if folder.symlink_metadata().is_ok() {
         bail!("{} is already there, so nothing was installed.", display_path(&folder));
     }
-    let copy = Copy::new(skill, source, &skills)?;
-    forget(&folder)?;
+    let copy = Copy::new(skill, source, &skills).await?;
     copy.install(&folder)?;
+    let done = format!("Installed {} in {}.", skill.name, display_path(&folder));
+    forget(&folder, &done)?;
 
-    let mut lines = vec![format!("Installed {} in {}.", skill.name, display_path(&folder))];
+    let mut lines = vec![done];
     lines.extend(left_out(&copy));
     let used = usable(&scope.cwd).into_iter().find(|other| other.name == skill.name);
     if let Some(other) = used.filter(|other| folder_of(other).canonicalize().ok() != folder.canonicalize().ok()) {
@@ -170,14 +174,16 @@ fn install_one(skill: &Found, source: &str, scope: &Scope) -> Result<String> {
 }
 
 fn left_out(copy: &Copy) -> Option<String> {
-    (!copy.left_out.is_empty()).then(|| format!("Left out, because sai copies no links: {}.", copy.left_out.join(", ")))
+    (!copy.left_out.is_empty()).then(|| format!("Left out, because sai copies only regular files: {}.", copy.left_out.join(", ")))
 }
 
 async fn update(options: &Options) -> Result<ExitCode> {
     let scope = Scope::new(options.is_project)?;
     let folders: Vec<(String, Result<PathBuf>)> = if options.words.is_empty() {
-        let name = |folder: &Path| folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        installed(&scope.path("skills"))?.into_iter().map(|folder| (name(&folder), Ok(folder))).collect()
+        // A damaged record is an error of this skill, and a link is up to the user.
+        let is_installed = |folder: &Path| !folder.is_symlink() && !matches!(Record::read(folder), Ok(None));
+        let folders = skills_in(&scope.path("skills")).into_iter().filter(|(_, folder)| is_installed(folder));
+        folders.map(|(name, folder)| (name, Ok(folder))).collect()
     } else {
         options.words.iter().map(|name| (name.clone(), resolve(name, &scope))).collect()
     };
@@ -198,18 +204,19 @@ async fn update(options: &Options) -> Result<ExitCode> {
     report.end()
 }
 
-/// The folders with a skill that sai has installed.
-fn installed(skills: &Path) -> Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(skills) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        result => result.with_context(|| format!("Cannot read {}", display_path(skills)))?,
+/// The name and the folder of each skill in the folder of the scope, as sai finds them. One that cannot be loaded has that of its folder.
+/// Without those behind a link to a folder with several skills, because they are somewhere else.
+fn skills_in(skills: &Path) -> Vec<(String, PathBuf)> {
+    let is_inside = |folder: &Path| {
+        let parent = folder.parent().and_then(|parent| parent.canonicalize().ok());
+        parent.zip(skills.canonicalize().ok()).is_some_and(|(parent, skills)| parent.starts_with(skills))
     };
-    // A damaged record is an error of this skill, and a link is up to the user.
-    let is_installed =
-        |entry: &fs::DirEntry| entry.file_type().is_ok_and(|kind| kind.is_dir()) && !matches!(Record::read(&entry.path()), Ok(None));
-    let mut folders: Vec<PathBuf> = entries.flatten().filter(is_installed).map(|entry| entry.path()).collect();
-    folders.sort();
-    Ok(folders)
+    let named = |file: PathBuf| {
+        let folder = file.parent().filter(|folder| is_inside(folder))?;
+        let of_folder = || composed(&folder.file_name().unwrap_or_default().to_string_lossy()).into_owned();
+        Some((read_skill(&file).map_or_else(|_| of_folder(), |skill| skill.name), folder.into()))
+    };
+    skill_files(skills).into_iter().filter_map(named).collect()
 }
 
 /// Gets each source only once. Returns whether something has changed, and what to say.
@@ -228,11 +235,10 @@ async fn update_one(
     if folder.is_symlink() {
         bail!("{} is a link, so update the skill where it is.", display_path(folder));
     }
-    if !record.is_unchanged(folder)? {
-        return Ok((
-            false,
-            format!("{name} stays as it is, because its files were changed. To get the latest version, remove it and install it again."),
-        ));
+    let changed =
+        || format!("{name} stays as it is, because its files were changed. To get the latest version, remove it and install it again.");
+    if !record.is_unchanged(folder).await? {
+        return Ok((false, changed()));
     }
 
     let source = Source::parse(&record.source, &scope.cwd)?;
@@ -241,13 +247,15 @@ async fn update_one(
         sources.insert(source.clone(), fetched);
     }
     let fetched = sources[&source].as_ref().map_err(|error| anyhow!(error.clone()))?;
-    // The folder can have another name now.
-    let skill = read_skill(&folder.join(SKILL_FILE)).map_or_else(|_| name.to_string(), |skill| skill.name);
-    let copy = Copy::new(fetched.find(&skill, &record.place)?, &fetched.source, &scope.path("skills"))?;
+    let copy = Copy::new(fetched.find(name, &record.place)?, &fetched.source, &scope.path("skills")).await?;
     if copy.is_same(&record) {
         return Ok((false, format!("{name} is up to date.")));
     }
     let left_out = left_out(&copy);
+    // Getting the source can take long enough for a change.
+    if !record.is_unchanged(folder).await? {
+        return Ok((false, changed()));
+    }
     copy.replace(folder)?;
     Ok((true, [Some(format!("Updated {name}.")), left_out].into_iter().flatten().collect::<Vec<_>>().join("\n")))
 }
@@ -255,24 +263,20 @@ async fn update_one(
 /// The folder of a skill in the scope. Fails for one that is anywhere else.
 fn resolve(name: &str, scope: &Scope) -> Result<PathBuf> {
     let skills = scope.path("skills");
-    if let Some(folder) = folder_name(name).map(|name| skills.join(name)) {
-        let is_skill = folder.is_symlink() || folder.join(SKILL_FILE).exists() || matches!(Record::read(&folder), Ok(Some(_)));
-        // The name in the file counts, which can differ from that of the folder.
-        if is_skill && read_skill(&folder.join(SKILL_FILE)).map_or(true, |skill| skill.name == composed(name)) {
-            return Ok(folder);
-        }
+    if let Some((_, folder)) = skills_in(&skills).into_iter().find(|(other, _)| other == name) {
+        return Ok(folder);
+    }
+    // A link to a folder with several skills, or to nothing.
+    let link = folder_name(name).map(|name| skills.join(name));
+    if let Some(link) = link.filter(|link| link.is_symlink() && !link.join(SKILL_FILE).exists()) {
+        return Ok(link);
     }
 
     let shown = display_path(&skills);
-    let Some(skill) = usable(&scope.cwd).into_iter().find(|skill| skill.name == composed(name)) else {
+    let Some(skill) = usable(&scope.cwd).into_iter().find(|skill| skill.name == name) else {
         bail!("There is no skill named {name} in {shown}.");
     };
     let folder = folder_of(&skill);
-    // A folder with several skills can be a link to another place.
-    let parent = folder.parent().and_then(|parent| parent.canonicalize().ok());
-    if parent.zip(skills.canonicalize().ok()).is_some_and(|(parent, skills)| parent.starts_with(skills)) {
-        return Ok(folder.into());
-    }
     bail!("This skill is in {} and not in a folder below {shown}.{}", display_path(folder), scope.hint(folder))
 }
 
@@ -291,16 +295,18 @@ fn remove(options: &Options) -> Result<ExitCode> {
 fn remove_one(name: &str, scope: &Scope) -> Result<String> {
     let folder = resolve(name, scope)?;
     let shown = display_path(&folder);
-    forget(&folder)?;
-    let mut lines = if folder.is_symlink() {
+    let done = if folder.is_symlink() {
         let target = fs::read_link(&folder).unwrap_or_default();
         fs::remove_file(&folder).with_context(|| format!("Cannot remove {shown}"))?;
-        vec![format!("Removed the link {shown}. The skill stays in {}.", display_path(&target))]
+        format!("Removed the link {shown}, which led to {}.", display_path(&target))
     } else {
         fs::remove_dir_all(&folder).with_context(|| format!("Cannot remove {shown}"))?;
-        vec![format!("Removed {shown}.")]
+        format!("Removed {shown}.")
     };
-    if let Some(other) = usable(&scope.cwd).into_iter().find(|skill| skill.name == composed(name)) {
+    forget(&folder, &done)?;
+
+    let mut lines = vec![done];
+    if let Some(other) = usable(&scope.cwd).into_iter().find(|skill| skill.name == name) {
         lines.push(format!("Another skill with this name is in {}.", display_path(folder_of(&other))));
     }
     Ok(lines.join("\n"))

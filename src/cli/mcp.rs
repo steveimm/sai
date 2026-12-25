@@ -1,9 +1,12 @@
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result, anyhow, bail};
 use lexopt::prelude::*;
+use regex::{Captures, Regex};
+use reqwest::header::HeaderName;
 use serde_json::{Map, Value, json};
 
 use crate::cli::{RELOAD, Scope, facts, overview, state};
@@ -73,13 +76,25 @@ fn parse(args: &[OsString], changes: bool) -> Result<Option<Options>> {
             }
             Long("header") if changes => {
                 let pair = parser.value()?.string()?;
-                let (name, value) = pair.split_once(':').context("--header needs \"Name: value\".")?;
+                let (name, value) = pair
+                    .split_once(':')
+                    .filter(|(name, _)| name.trim().parse::<HeaderName>().is_ok())
+                    .context("--header needs \"Name: value\".")?;
                 options.headers.push((name.trim().into(), value.trim().into()));
             }
             Long("description") if changes => options.description = Some(parser.value()?.string()?),
-            Value(name) if options.name.is_empty() => options.name = name.string()?,
+            Value(name) if options.name.is_empty() => {
+                options.name = name.string()?;
+                // Otherwise the next word would count as the name.
+                if options.name.trim().is_empty() {
+                    bail!("The name of the server is empty.");
+                }
+            }
             Value(target) if changes && options.target.is_empty() => {
                 options.target.push(target.string()?);
+                if options.target[0].trim().is_empty() {
+                    bail!("The address or the command is empty.");
+                }
                 if !has_scheme(&options.target[0]) {
                     let args: Result<Vec<String>, _> = parser.raw_args()?.map(|arg| arg.string()).collect();
                     options.target.extend(args?);
@@ -110,6 +125,9 @@ fn save(options: &Options, is_update: bool) -> Result<String> {
     let scope = Scope::new(options.is_project)?;
     let file = scope.path(FILE);
     let shown = display_path(&file);
+    if is_update && !file.exists() {
+        return Err(missing(name, &file, &scope));
+    }
     files::change(&file, !scope.is_project, |servers| {
         match servers.get(name) {
             Some(_) if !is_update => bail!("{name} is already in {shown}. Change it with sai mcp update."),
@@ -118,11 +136,13 @@ fn save(options: &Options, is_update: bool) -> Result<String> {
         }
         let entry = servers.entry(name).or_insert_with(|| json!({}));
         edit(entry.as_object_mut().with_context(|| format!("The entry of {name} in {shown} is not an object."))?, options)?;
-        files::check(entry.clone()).with_context(|| format!("{name} was not saved"))?;
-        if is_update { Ok(()) } else { forget(&file, name) }
+        files::check(entry.clone()).with_context(|| format!("{name} was not saved"))
     })?;
 
     let done = if is_update { format!("Changed {name} in {shown}.") } else { format!("Added {name} to {shown}.") };
+    if !is_update {
+        forget(&file, name, &done)?;
+    }
     let note = used(name, &scope.cwd).and_then(|used| match &used.settings {
         _ if !is_same(&used.file, &file) => {
             Some(format!("In this folder, the server with this name in {} takes its place.", display_path(&used.file)))
@@ -190,22 +210,23 @@ fn remove(options: &Options) -> Result<String> {
     if !file.exists() {
         return Err(missing(name, &file, &scope));
     }
-    files::change(&file, !scope.is_project, |servers| {
-        servers.shift_remove(name).ok_or_else(|| missing(name, &file, &scope))?;
-        forget(&file, name)
-    })?;
+    files::change(&file, !scope.is_project, |servers| servers.shift_remove(name).map(drop).ok_or_else(|| missing(name, &file, &scope)))?;
+    let done = format!("Removed {name} from {}.", display_path(&file));
+    forget(&file, name, &done)?;
 
-    let mut lines = vec![format!("Removed {name} from {}.", display_path(&file))];
+    let mut lines = vec![done];
     lines.extend(used(name, &scope.cwd).map(|other| format!("Another server with this name is in {}.", display_path(&other.file))));
     lines.push(RELOAD.into());
     Ok(lines.join("\n"))
 }
 
 /// Forgets whether the user has turned a server off or on, or the next one with its name would start with that.
-fn forget(file: &Path, name: &str) -> Result<()> {
+/// It comes after the change, which can fail. `done` says what has happened when only this fails.
+fn forget(file: &Path, name: &str, done: &str) -> Result<()> {
     // Without a choice, state.json stays as it is, because a damaged one would be replaced.
     if State::load().is_ok_and(|state| state.server_choice(file, name).is_some()) {
-        State::update(|state| state.switch_server(file, name, None))?;
+        State::update(|state| state.switch_server(file, name, None))
+            .with_context(|| format!("{done} But your choice for it in /mcp was not forgotten"))?;
     }
     Ok(())
 }
@@ -249,10 +270,12 @@ fn list() -> Result<String> {
     Ok(overview(&usable, &unusable, "Not usable"))
 }
 
-/// The address without its query, which can have a key, or the command.
+/// The command, or the address without a user, a password and the query, which can have keys.
 fn target(settings: &Settings) -> String {
     if let Some(url) = &settings.url {
-        return single_line(&url.split_once('?').map_or_else(|| url.clone(), |(address, _)| format!("{address}?…")));
+        static SECRET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)^(https?://)[^/?#]*@|\?.*").unwrap());
+        let hide = |found: &Captures| found.get(1).map_or_else(|| "?…".into(), |scheme| format!("{}…@", scheme.as_str()));
+        return single_line(&SECRET.replace_all(url, hide));
     }
     let quote = |word: &String| if word.is_empty() || word.contains(char::is_whitespace) { json!(word).to_string() } else { word.clone() };
     single_line(&settings.command.iter().chain(&settings.args).map(quote).collect::<Vec<_>>().join(" "))

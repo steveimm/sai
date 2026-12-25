@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::config::{State, agent_paths, own_folders};
-use crate::files::{create_private_dir, follow_links, read_text, regular_file, replace_file_with_mode};
+use crate::files::{create_private_dir, follow_links, lock, read_text, regular_file, replace_file_with_mode};
 use crate::text::{display_path, single_line};
 
 pub const FILE: &str = "mcp.json";
@@ -166,6 +166,11 @@ pub fn change(file: &Path, is_private: bool, edit: impl FnOnce(&mut Map<String, 
     let shown = display_path(file);
     // The file can be a link into a folder with all settings of the user.
     let file = follow_links(file).unwrap_or_else(|| file.into());
+    let folder = file.parent().unwrap_or(Path::new("/"));
+    let create = if is_private { create_private_dir(folder) } else { fs::create_dir_all(folder) };
+    create.with_context(|| format!("Cannot create {}", display_path(folder)))?;
+    // The agent can add several servers at once.
+    let _lock = lock(folder);
     let mut content = match regular_file(&file).and_then(|_| fs::read(&file)) {
         // `read_text` would replace what is not UTF-8, which is lost then.
         Ok(bytes) => serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
@@ -178,10 +183,8 @@ pub fn change(file: &Path, is_private: bool, edit: impl FnOnce(&mut Map<String, 
     edit(servers)?;
 
     let text = serde_json::to_string_pretty(&content)? + "\n";
-    let folder = file.parent().unwrap_or(Path::new("/"));
-    let create = if is_private { create_private_dir(folder) } else { fs::create_dir_all(folder) };
     let mode = if is_private { Some(0o600) } else { fs::metadata(&file).ok().map(|metadata| metadata.mode() & 0o777) };
-    create.and_then(|()| replace_file_with_mode(&file, text, mode)).with_context(|| format!("Cannot write {shown}"))
+    replace_file_with_mode(&file, text, mode).with_context(|| format!("Cannot write {shown}"))
 }
 
 /// Whether sai can use an entry. One that is disabled can have nothing to start, see `Definition::read`.

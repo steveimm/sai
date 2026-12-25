@@ -78,6 +78,7 @@ The source is one of these:
 
 With `--project`, `install`, `update` and `remove` use `.sai/skills` in the working directory.
 To share these skills, commit them with their `.sai-source.json`, which `sai skill update` needs.
+Others can only update those that come from an address for git or from GitHub, because your folders are not on their computer.
 
 sai does not copy links, and names those that it left out.
 It never replaces a skill that is already there.

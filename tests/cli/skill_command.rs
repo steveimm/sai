@@ -74,7 +74,7 @@ fn a_skill_of_a_repository_is_installed_updated_and_removed() {
     };
     assert_eq!(
         run(&["skill", "install", "owner/repo", "review"]),
-        "Installed review in ~/skills/review.\nLeft out, because sai copies no links: secret.\nRun /reload in an open sai.\n"
+        "Installed review in ~/skills/review.\nLeft out, because sai copies only regular files: secret.\nRun /reload in an open sai.\n"
     );
     let folder = sandbox.path("home/skills/review");
     assert_eq!(names(&folder), [".sai-source.json", "SKILL.md", "examples", "old.md", "scripts"]);
@@ -107,9 +107,38 @@ fn a_skill_of_a_repository_is_installed_updated_and_removed() {
     assert!(run(&["skill", "update"]).starts_with("review stays as it is, because its files were changed."));
     assert_eq!(std::fs::read_to_string(folder.join("new.md")).unwrap(), "mine");
     assert_eq!(names(&sandbox.path("home/skills")), ["review"]);
+    // The user keeps the own version in a repository.
+    std::fs::write(folder.join("new.md"), "new").unwrap();
+    git(&folder, &["init", "--quiet"]);
+    assert!(run(&["skill", "update"]).starts_with("review stays as it is"));
+    assert!(folder.join(".git/HEAD").exists());
 
     assert_eq!(run(&["skill", "remove", "review"]), "Removed ~/skills/review.\nRun /reload in an open sai.\n");
     assert!(!folder.exists() && plan.exists());
+}
+
+#[test]
+fn a_change_that_is_made_while_the_source_is_fetched_stays() {
+    let sandbox = sandbox("skill-changed");
+    let repository = sandbox.path("source");
+    skill(&sandbox, "source", "name: a\ndescription: First.");
+    git(&repository, &["init", "--quiet"]);
+    commit(&repository);
+    sandbox.answer(&["skill", "install", &format!("file://{}", repository.display())]);
+    skill(&sandbox, "source", "name: a\ndescription: Second.");
+    commit(&repository);
+
+    // The user writes while git works.
+    write(&sandbox, "bin/git", "#!/bin/sh\nPATH=\"$REAL_PATH\" git \"$@\" && echo Mine. >> \"$HOME/skills/a/SKILL.md\"\n");
+    std::fs::set_permissions(sandbox.path("bin/git"), PermissionsExt::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let mut update = sandbox.command(&["skill", "update"]);
+    update.env("PATH", format!("{}:{path}", sandbox.path("bin").display())).env("REAL_PATH", &path);
+    let output = update.output().unwrap();
+    let shown = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success() && shown.starts_with("a stays as it is, because its files were changed."), "{shown}");
+    let text = std::fs::read_to_string(sandbox.path("home/skills/a/SKILL.md")).unwrap();
+    assert!(text.contains("First.") && text.ends_with("Mine.\n"), "{text}");
 }
 
 #[test]
@@ -131,12 +160,20 @@ fn a_skill_never_leaves_its_folder_or_replaces_another_one() {
     assert_eq!(names(&sandbox.path("home/skills")), ["path", "taken"]);
     assert_eq!(names(&sandbox.root), ["home", "source", "tmp", "work"]);
 
-    // The user can give the folder another name.
+    // The user can move the folder and give it another name. In the project, another skill hides it.
     skill(&sandbox, "source/path", "name: path\ndescription: Has a name.");
     sandbox.answer(&["skill", "update"]);
-    std::fs::rename(sandbox.path("home/skills/path"), sandbox.path("home/skills/renamed")).unwrap();
-    assert_eq!(sandbox.answer(&["skill", "update"]), "renamed is up to date.");
-    std::fs::rename(sandbox.path("home/skills/renamed"), sandbox.path("home/skills/path")).unwrap();
+    skill(&sandbox, "work/.sai/skills/path", "description: In the project.");
+    std::fs::create_dir(sandbox.path("home/skills/group")).unwrap();
+    std::fs::rename(sandbox.path("home/skills/path"), sandbox.path("home/skills/group/renamed")).unwrap();
+    assert_eq!(sandbox.answer(&["skill", "update"]), "path is up to date.");
+    assert_eq!(sandbox.answer(&["skill", "update", "path"]), "path is up to date.");
+    assert!(sandbox.answer(&["skill", "remove", "path"]).starts_with("Removed ~/skills/group/renamed.\n"));
+
+    // Finder stores the letter in parts, and sai as one.
+    skill(&sandbox, "source/cafe\u{301}", "description: Coffee.");
+    sandbox.answer(&["skill", "install", &source, "cafe\u{301}", "path"]);
+    sandbox.answer(&["skill", "remove", "cafe\u{301}"]);
 
     // One failure does not stop the others.
     skill(&sandbox, "source/path", "description: New.");
@@ -174,6 +211,48 @@ fn a_skill_that_is_off_stays_off_until_it_is_removed_or_installed_again() {
 
     sandbox.answer(&["skill", "remove", "one"]);
     assert_eq!(sandbox.state()["skills_off"], json!([more]));
+}
+
+#[test]
+fn a_record_that_is_no_regular_file_is_not_read() {
+    let sandbox = sandbox("skill-record");
+    for name in ["device", "pipe"] {
+        skill(&sandbox, &format!("home/skills/{name}"), "description: Has a strange record.");
+    }
+    symlink("/dev/zero", sandbox.path("home/skills/device/.sai-source.json")).unwrap();
+    assert!(Command::new("mkfifo").arg(sandbox.path("home/skills/pipe/.sai-source.json")).status().unwrap().success());
+
+    let output = sandbox.limited(&["skill", "list"]);
+    assert_eq!((output.status.code(), output.stdout.is_empty()), (Some(0), false));
+    let output = sandbox.limited(&["skill", "update"]);
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!((output.status.code(), error.matches("it is not a regular file").count()), (Some(1), 2), "{error}");
+}
+
+#[test]
+fn a_signal_stops_the_copying_of_a_large_skill() {
+    let sandbox = sandbox("skill-signal");
+    skill(&sandbox, "source/large", "description: Is large.");
+    for number in 0..100 {
+        std::fs::File::create(sandbox.path(&format!("source/large/{number}"))).unwrap().set_len(1_000_000).unwrap();
+    }
+    let is_copying = || names(&sandbox.path("home")).iter().any(|name| name.starts_with("sai-"));
+    assert_eq!(end_when(sandbox.command(&["skill", "install", "../source"]), is_copying).code(), Some(143));
+    assert_eq!((is_copying(), names(&sandbox.path("home/skills"))), (false, vec![]));
+}
+
+#[test]
+fn a_skill_that_cannot_be_removed_stays_off() {
+    let sandbox = sandbox("skill-read-only");
+    skill(&sandbox, "home/skills/one", "description: One.");
+    let folder = sandbox.path("home/skills/one");
+    let state = json!({ "skills_off": [folder.join("SKILL.md")] });
+    sandbox.choose(&state);
+    std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o555)).unwrap();
+    let error = sandbox.error(&["skill", "remove", "one"]);
+    std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(error.contains("Cannot remove ~/skills/one"), "{error}");
+    assert_eq!(sandbox.state(), state);
 }
 
 #[test]
