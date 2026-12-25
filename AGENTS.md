@@ -524,12 +524,15 @@ web/src/compare.ts     finds what differs between two texts
 - The answer to a search is a stream with a line of JSON for each file, and it ends when the page closes the connection.
   So a new search only has to abort the request of the last one.
 - A replacement names each match by its first byte and the hash of the file, and the server searches the file again for them.
-  It writes with `files::change`, as saving does, which refuses another hash.
-  The new text is made of the same bytes that were compared, because a second read can bring another version or half of one.
+  It writes with `files::write`, as saving does, which refuses another hash.
+  The version from which the new text comes is compared too, because each read can bring another one or half of one.
+  The lock is held only for the write, because an expression can take many seconds.
   So it needs the query of the list, and not that of the fields, which can be newer.
 - The buttons to replace are off until the list is complete and fits the fields.
   Otherwise another match could be below the pointer by the time of the click.
   After a replacement, the list moves, so those of the rows are `Small`, as in the changes.
+  Nothing above the list changes its height then, or a match that the user has skipped gets below the pointer.
+  For the same reason, `Rows` keeps its place at the end, see `length`.
 - A file with unsaved text is not replaced, or its text would be in conflict with the disk.
   Only the page knows about it, so it leaves the file out itself.
 - A match never has a line end in it, and `Matches` looks at each line without its end.

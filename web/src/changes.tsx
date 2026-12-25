@@ -65,6 +65,10 @@ export default function ChangesView() {
         field.focus()
     })
 
+    const closeProblem = () => {
+        setProblem(undefined)
+        field.focus()
+    }
     /** Undefined when it has failed. */
     const act = async <Output,>(name: string, input = {}): Promise<Output | undefined> => {
         setProblem(undefined)
@@ -200,7 +204,7 @@ export default function ChangesView() {
                         </div>
                         <Show when={problem()}>
                             {/* A hook can say a lot before it names the reason. */}
-                            {(problem) => <Problem text={problem()} showsEnd close={() => setProblem(undefined)} />}
+                            {(problem) => <Problem text={problem()} showsEnd close={closeProblem} />}
                         </Show>
                         <Rows rows={rows()}>
                             {(row) => {

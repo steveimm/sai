@@ -20,7 +20,7 @@ pub const MAX_BYTES: u64 = 5_000_000;
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Location {
-    path: String,
+    pub path: String,
 }
 
 /// What is in a folder.
@@ -38,17 +38,17 @@ pub struct Entry {
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct TextFile {
-    text: String,
-    hash: String,
+    pub text: String,
+    pub hash: String,
 }
 
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Save {
-    path: String,
-    text: String,
+    pub path: String,
+    pub text: String,
     /// That of the file from which the text comes.
-    hash: String,
+    pub hash: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,7 +76,7 @@ pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", crate::text::hash(NO_HASH, bytes))
 }
 
-pub fn failed(action: &str, path: &str, error: &io::Error) -> Failure {
+fn failed(action: &str, path: &str, error: &io::Error) -> Failure {
     match error.kind() {
         ErrorKind::NotFound => Failure::new(StatusCode::NOT_FOUND, format!("{path} does not exist.")),
         _ => Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot {action} {path}: {error}")),
@@ -136,32 +136,29 @@ pub fn open(project: &Project, Location { path }: Location) -> Result<TextFile, 
     Ok(TextFile { hash: hash(&bytes), text: text(&path, bytes)? })
 }
 
-/// Creates a file that has been deleted since again, because nothing is lost by that.
-pub fn save(project: &Project, Save { path, text, hash }: Save) -> Result<Saved, Failure> {
-    change(project, &path, &hash, |_| Ok(text))
+pub fn has_changed(path: &str) -> Failure {
+    Failure::new(StatusCode::CONFLICT, format!("{path} has changed on disk."))
 }
 
-/// Writes the text that `edit` makes of a file, which is None when it is gone. The file must still have this hash.
-/// `edit` gets the bytes that were compared, because a second read could bring another version.
-pub fn change(
-    project: &Project,
-    path: &str,
-    known: &str,
-    edit: impl FnOnce(Option<&[u8]>) -> Result<String, Failure>,
-) -> Result<Saved, Failure> {
+/// Creates a file that has been deleted since again, because nothing is lost by that.
+pub fn save(project: &Project, input: Save) -> Result<Saved, Failure> {
+    write(project, &input, true)
+}
+
+/// Writes a text over the version with this hash. Only with `creates`, the file can also be gone.
+pub fn write(project: &Project, Save { path, text, hash: known }: &Save, creates: bool) -> Result<Saved, Failure> {
+    if text.len() as u64 > MAX_BYTES {
+        return Err(too_large(path));
+    }
     let _lock = project.changes.lock().expect("a panic ends sai");
     let file = project.resolve(path)?;
     let old = match read(&file) {
         Ok(old) => Some(old),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) if creates && error.kind() == ErrorKind::NotFound => None,
         Err(error) => return Err(failed("read", path, &error)),
     };
-    if old.as_ref().is_some_and(|old| hash(old) != known) {
-        return Err(Failure::new(StatusCode::CONFLICT, format!("{path} has changed on disk.")));
-    }
-    let text = edit(old.as_deref())?;
-    if text.len() as u64 > MAX_BYTES {
-        return Err(too_large(path));
+    if old.as_ref().is_some_and(|old| hash(old) != *known) {
+        return Err(has_changed(path));
     }
 
     let written = overwrite(&file, path, old.as_deref(), text.as_bytes());

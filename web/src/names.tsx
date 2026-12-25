@@ -87,7 +87,7 @@ export default function Names() {
                 </div>
             </Show>
             <Show when={found.latest?.hasMore}>
-                <p class="note">■ The project has more files than sai looks at.</p>
+                <p class="note warning">■ The project has more files than sai looks at.</p>
             </Show>
         </dialog>
     )

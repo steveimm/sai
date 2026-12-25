@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use crate::find::{denied, walker};
 use crate::text::{clip, tail_str};
 use crate::web::api::{Failure, Reply};
-use crate::web::files::{self, MAX_BYTES};
+use crate::web::files::{self, Location, MAX_BYTES, Save, TextFile};
 use crate::web::project::Project;
 
 /// The most matches that the page gets.
@@ -306,23 +306,34 @@ pub fn replace(project: &Project, Replace { query, replacement, files }: Replace
     Ok(Replaced { count, files: now, problems })
 }
 
+/// Holds up no save of another file while it looks for the matches, which can take long.
 fn replace_in(project: &Project, matcher: &RegexMatcher, replacement: &str, is_regex: bool, chosen: &Chosen) -> Result<(), Failure> {
-    let edit = |old: Option<&[u8]>| {
-        let old = old.ok_or_else(|| files::failed("read", &chosen.path, &ErrorKind::NotFound.into()))?;
-        let (mut new, mut copied) = (Vec::with_capacity(old.len()), 0);
-        for_each_match(matcher, old, |captures, line, line_start, _| {
-            let found = captures.get(0).expect("group 0 is the match").offset(line_start);
-            if chosen.starts.contains(&found.start()) {
-                new.extend_from_slice(&old[copied..found.start()]);
-                copied = found.end();
-                if is_regex { expand(replacement, line, captures, &mut new) } else { new.extend_from_slice(replacement.as_bytes()) }
+    let Chosen { path, hash, starts } = chosen;
+    let TextFile { text: old, hash: found_hash } = files::open(project, Location { path: path.clone() })?;
+    // `write` reads the file again and compares only that, so the new text could come from another version.
+    if found_hash != *hash {
+        return Err(files::has_changed(path));
+    }
+    let (old, mut left) = (old.as_bytes(), starts.len());
+    let (mut new, mut copied) = (Vec::with_capacity(old.len()), 0);
+    for_each_match(matcher, old, |captures, line, line_start, _| {
+        let found = captures.get(0).expect("group 0 is the match").offset(line_start);
+        if starts.contains(&found.start()) {
+            new.extend_from_slice(&old[copied..found.start()]);
+            copied = found.end();
+            if is_regex {
+                expand(replacement, line, captures, &mut new)
+            } else {
+                new.extend_from_slice(replacement.as_bytes())
             }
-            true
-        });
-        new.extend_from_slice(&old[copied..]);
-        files::text(&chosen.path, new)
-    };
-    files::change(project, &chosen.path, &chosen.hash, edit).map(drop)
+            left -= 1;
+        }
+        left > 0
+    });
+    new.extend_from_slice(&old[copied..]);
+
+    let save = Save { path: path.clone(), text: files::text(path, new)?, hash: hash.clone() };
+    files::write(project, &save, false).map(drop)
 }
 
 /// Adds a replacement with the groups that it names. A number without a group stays, and of `$12` only `$1` counts when there is no group 12.

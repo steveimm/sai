@@ -58,9 +58,10 @@ export default function SearchView() {
     const [isSearching, setSearching] = createSignal(false)
     const [isReplacing, setReplacing] = createSignal(false)
     const [isAsking, setAsking] = createSignal(false)
+    /** Why there is no list. */
     const [error, setError] = createSignal<string>()
-    /** Why files were left out by a replacement. */
-    const [leftOut, setLeftOut] = createSignal<string[]>([])
+    /** Why the last replacement has failed or left out files. */
+    const [leftOut, setLeftOut] = createSignal<{ text: string; isWarning: boolean }>()
     /** How many matches the last replacement has replaced. */
     const [replaced, setReplaced] = createSignal(0)
     const [opened, setOpened] = createSignal<Match>()
@@ -70,9 +71,10 @@ export default function SearchView() {
     const total = createMemo(() => rows().length - (list()?.files.length ?? 0))
     const summary = () => {
         const [found, files] = [list(), count(list()?.files.length ?? 0, "file", "files")]
-        if (!found || (total() === 0 && isSearching())) return ""
-        if (found.hasMore) return `The first ${count(total(), "match", "matches")} in ${files}`
-        return total() === 0 ? "No matches" : `${count(total(), "match", "matches")} in ${files}`
+        const done = replaced() ? `Replaced ${count(replaced(), "match", "matches")}` : ""
+        if (!found || (total() === 0 && isSearching())) return done
+        const matches = total() === 0 ? "No matches" : `${count(total(), "match", "matches")} in ${files}`
+        return [done, found.hasMore ? `The first ${matches}` : matches].filter(Boolean).join(" · ")
     }
 
     let running: AbortController | undefined
@@ -84,8 +86,12 @@ export default function SearchView() {
     }
     const clearNotes = () => {
         setError(undefined)
-        setLeftOut([])
+        setLeftOut(undefined)
         setReplaced(0)
+    }
+    const closeNotes = () => {
+        clearNotes()
+        field.focus()
     }
     const searchAgain = () => {
         clearNotes()
@@ -148,21 +154,22 @@ export default function SearchView() {
             return { path, hash, starts: (match ? [match] : matches).map(({ start }) => start) }
         }
         const files = chosen.filter((row) => !isOpen(row)).map(choose)
+        const unsavedFiles = chosen.filter(isOpen).map(({ file }) => `${file.path} has unsaved text.`)
         setReplacing(true)
         clearNotes()
-        setLeftOut(chosen.filter(isOpen).map(({ file }) => `${file.path} has unsaved text.`))
         try {
             const done = await request<Replaced>("POST", "/api/replace", { query: now.query, replacement: replacement(), files })
             const changed = new Map(done.files.map((file) => [file.path, file]))
             const left = now.files.map((file) => changed.get(file.path) ?? file).filter((file) => file.matches.length > 0)
             setReplaced(done.count)
-            setLeftOut([...leftOut(), ...done.problems])
+            const problems = [...unsavedFiles, ...done.problems]
+            if (problems.length > 0) setLeftOut({ text: `Not replaced:\n${problems.join("\n")}`, isWarning: true })
             if (list() !== now) return
             setList({ ...now, since: performance.now(), files: left })
             // There was no room for the others until now.
             if (left.length === 0 && now.hasMore) search()
         } catch (problem) {
-            setError((problem as Error).message)
+            setLeftOut({ text: (problem as Error).message, isWarning: false })
         } finally {
             setReplacing(false)
         }
@@ -234,18 +241,12 @@ export default function SearchView() {
                 onReady={(ready) => (field = ready)}
                 press={(event, isReplacement) => event.key === "Enter" && event.target === field && !isReplacement && searchAgain()}
             />
-            <Show when={error()}>{(error) => <Problem text={error()} close={() => setError(undefined)} />}</Show>
-            <Show when={leftOut().length > 0}>
-                <Problem text={`Not replaced:\n${leftOut().join("\n")}`} isWarning close={() => setLeftOut([])} />
-            </Show>
-            <Show when={replaced()}>
-                <p class="note">Replaced {count(replaced(), "match", "matches")}</p>
-            </Show>
+            <Show when={error()}>{(error) => <Problem text={error()} close={closeNotes} />}</Show>
             <Show when={summary()}>
-                <p class="note">
-                    {summary()}
-                    {isSearching() || isReplacing() ? " ●" : ""}
-                </p>
+                <div class="note summary" title={summary()}>
+                    <span class="one-line">{summary()}</span>
+                    {isSearching() || isReplacing() ? "●" : ""}
+                </div>
             </Show>
             <Show when={list()?.notSearched.length}>
                 <p class="note one-line" title={list()?.notSearched.join("\n")}>
@@ -255,6 +256,14 @@ export default function SearchView() {
             <Rows rows={rows()} onReady={(ready) => (show = ready)}>
                 {(row) => <Entry row={row()} />}
             </Rows>
+            {/* Above the list, it would move another match below the pointer. */}
+            <Show when={leftOut()}>
+                {(problem) => (
+                    <div class="left-out">
+                        <Problem {...problem()} close={closeNotes} />
+                    </div>
+                )}
+            </Show>
             <Show when={isAsking()}>
                 <Dialog
                     question={`Replace ${count(total(), "match", "matches")} in ${count(list()?.files.length ?? 0, "file", "files")}?`}

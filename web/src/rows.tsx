@@ -37,6 +37,12 @@ export function Rows<Row>(props: {
         return new Map(indexes.map((index) => [keyAt(index), index]))
     })
 
+    /** At the end of a scrolled list, a row that goes would pull another one below the pointer, so its room stays until the next scroll. */
+    const length = createMemo(() => {
+        const [{ top, height: seen }, all] = [screen(), props.rows.length * height()]
+        return top > 0 && all > top ? Math.max(all, top + seen) : all
+    })
+
     const nameAt = (index: number) => list.querySelector<HTMLElement>(`[data-index="${index}"] :is(button.name, input)`)
     props.onReady?.((index, takesFocus) => {
         const top = index * height()
@@ -85,7 +91,7 @@ export function Rows<Row>(props: {
     return (
         // biome-ignore lint/a11y/noStaticElementInteractions: the buttons in the rows have the focus
         <div class="rows" ref={list} onScroll={look} onFocusIn={enter} onFocusOut={leave} onKeyDown={move} onClick={leaveButton}>
-            <div style={{ height: `${props.rows.length * height()}px` }}>
+            <div style={{ height: `${length()}px` }}>
                 <For each={[...places().keys()]}>
                     {(key) => {
                         const index = () => places().get(key) ?? -1

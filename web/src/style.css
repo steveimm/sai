@@ -431,8 +431,13 @@ dialog .choices {
     overflow: auto;
 }
 
-.problem.warning {
+.problem.warning,
+.note.warning {
     color: var(--yellow);
+}
+
+.search {
+    position: relative;
 }
 
 .search .note {
@@ -440,7 +445,28 @@ dialog .choices {
     padding: 0 12px 4px;
 }
 
-.note.one-line {
+.search .summary {
+    display: flex;
+    gap: 4px;
+}
+
+/* It lies on the end of the list, so nothing moves when it comes and goes. */
+.search .left-out {
+    position: absolute;
+    inset: auto 0 0;
+    max-height: 40%;
+    display: flex;
+    flex-direction: column;
+    background: var(--background);
+}
+
+.left-out .problem {
+    flex: 0 1 auto;
+    max-height: none;
+    min-height: 0;
+}
+
+.one-line {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
