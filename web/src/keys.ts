@@ -1,5 +1,6 @@
 import { showView, switchLeft, switchSai } from "./panes.ts"
-import { closeTab, goToChange, selectedTab } from "./tabs.ts"
+import { goToChange, selectedTab } from "./tabs.ts"
+import { close } from "./unsaved.ts"
 
 interface Action {
     /** The first one is shown to the user. */
@@ -9,7 +10,7 @@ interface Action {
 
 function closeSelected() {
     const tab = selectedTab()
-    if (tab) closeTab(tab)
+    if (tab) close(tab)
 }
 
 /** Every shortcut of the page. */
@@ -19,6 +20,8 @@ export const actions = {
     changes: { keys: ["ctrl+shift+g"], run: () => showView("changes") },
     left: { keys: ["ctrl+b"], run: switchLeft },
     sai: { keys: ["ctrl+alt+b"], run: switchSai },
+    // The documents need the text of CodeMirror, which the page does not load at the start.
+    save: { keys: ["ctrl+s"], run: () => import("./documents.ts").then(({ saveSelected }) => saveSelected()) },
     // Firefox closes its own tab with ctrl+w, unless the user has cleared that.
     close: { keys: ["alt+w", "ctrl+w"], run: closeSelected },
     // VS Code has alt+f5, which many Linux desktops keep for themselves.

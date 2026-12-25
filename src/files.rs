@@ -1,8 +1,11 @@
 use std::fs::{self, File, Metadata, Permissions, TryLockError};
 use std::io::{Read, Write};
+use std::os::fd::IntoRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use anyhow::{Context, Result};
 
 use crate::text::new_id;
 
@@ -50,6 +53,35 @@ pub fn replace_file_with_mode(path: &Path, data: impl AsRef<[u8]>, mode: Option<
         let _ = fs::remove_file(&temporary);
     }
     replaced
+}
+
+/// Writes a file in place, because a new one with the same name would break hard links and files that are mounted into a container.
+/// `old` is its content until then, which comes back after an error. None creates the file, and its folder too.
+pub fn overwrite(path: &Path, name: &str, old: Option<&[u8]>, data: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|_| old.is_none()) {
+        fs::create_dir_all(parent).with_context(|| format!("Cannot create the folder of {name}"))?;
+    }
+
+    if let Err(error) = write_in_place(path, data) {
+        let _ = match old {
+            Some(old) => write_in_place(path, old),
+            // The path can be a link, which stays.
+            None => fs::canonicalize(path).and_then(fs::remove_file),
+        };
+        let state = if fs::read(path).ok().as_deref() == old { "" } else { ", which is incomplete now" };
+        return Err(error).with_context(|| format!("Cannot write {name}{state}"));
+    }
+    Ok(())
+}
+
+/// Does not empty the file first, so that on a full disk the old content still has its place.
+fn write_in_place(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut file = File::options().write(true).create(true).truncate(false).open(path)?;
+    file.write_all(data)?;
+    file.set_len(data.len() as u64)?;
+
+    // Network drives can report a full disk only here.
+    if unsafe { libc::close(file.into_raw_fd()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 /// A new file that only the user can read. It is deleted when this is dropped.

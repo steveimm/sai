@@ -1,0 +1,396 @@
+use std::collections::HashSet;
+use std::fs::{self, File, Metadata};
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+use hyper::StatusCode;
+use serde::{Deserialize, Serialize};
+
+use crate::files::{overwrite, regular_file};
+use crate::text::NO_HASH;
+use crate::tools::read::HEAD_BYTES;
+use crate::tools::search::walker;
+use crate::web::api::Failure;
+use crate::web::project::Project;
+
+/// The browser keeps unsaved text in a storage that has room for five million characters.
+pub const MAX_BYTES: u64 = 5_000_000;
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Location {
+    path: String,
+}
+
+/// What is in a folder.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Entry {
+    name: String,
+    /// Also for a link to one.
+    is_folder: bool,
+    /// What is in an ignored folder is not marked itself.
+    is_ignored: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct TextFile {
+    text: String,
+    hash: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Save {
+    path: String,
+    text: String,
+    /// That of the file from which the text comes.
+    hash: String,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Saved {
+    hash: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct NewEntry {
+    path: String,
+    is_folder: bool,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Rename {
+    from: String,
+    to: String,
+}
+
+fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", crate::text::hash(NO_HASH, bytes))
+}
+
+fn failed(action: &str, path: &str, error: &io::Error) -> Failure {
+    match error.kind() {
+        ErrorKind::NotFound => Failure::new(StatusCode::NOT_FOUND, format!("{path} does not exist.")),
+        _ => Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot {action} {path}: {error}")),
+    }
+}
+
+/// The entries of a folder without `.git`, folders first. A name that is not UTF-8 cannot be a path of the page and is left out.
+pub fn list(project: &Project, Location { path }: Location) -> Result<Vec<Entry>, Failure> {
+    let folder = project.resolve(&path)?;
+    let names: Vec<_> = fs::read_dir(&folder)
+        .and_then(|entries| entries.map(|entry| Ok(entry?.file_name())).collect::<io::Result<_>>())
+        .map_err(|error| failed("read", &path, &error))?;
+    let found = walker(&folder).max_depth(Some(1)).build().flatten().filter(|entry| entry.depth() == 1);
+    let not_ignored: HashSet<_> = found.map(|entry| entry.file_name().to_owned()).collect();
+
+    let names = names.into_iter().filter(|name| name != ".git");
+    let mut entries: Vec<Entry> = names
+        .filter_map(|name| {
+            let (is_folder, is_ignored) = (folder.join(&name).is_dir(), !not_ignored.contains(&name));
+            Some(Entry { name: name.into_string().ok()?, is_folder, is_ignored })
+        })
+        .collect();
+    entries.sort_by_cached_key(|entry| (!entry.is_folder, entry.name.to_lowercase(), entry.name.clone()));
+    Ok(entries)
+}
+
+/// One byte more than the page can edit is enough for `text` to refuse it.
+pub fn read(file: &Path) -> io::Result<Vec<u8>> {
+    regular_file(file)?;
+    let mut bytes = Vec::new();
+    File::open(file)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// The text of a file with this name. What the page would damage by saving it again is refused.
+pub fn text(name: &str, bytes: Vec<u8>) -> Result<String, Failure> {
+    let refuse = |what: &str| Failure::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, format!("{name} is {what}."));
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(too_large(name));
+    }
+    if bytes.iter().take(HEAD_BYTES as usize).any(|byte| *byte == 0) {
+        return Err(refuse("a binary file"));
+    }
+    String::from_utf8(bytes).map_err(|_| refuse("not UTF-8"))
+}
+
+fn too_large(name: &str) -> Failure {
+    Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("{name} is larger than 5 MB."))
+}
+
+pub fn open(project: &Project, Location { path }: Location) -> Result<TextFile, Failure> {
+    let bytes = read(&project.resolve(&path)?).map_err(|error| failed("read", &path, &error))?;
+    Ok(TextFile { hash: hash(&bytes), text: text(&path, bytes)? })
+}
+
+/// Creates a file that has been deleted since again, because nothing is lost by that.
+pub fn save(project: &Project, Save { path, text, hash: known }: Save) -> Result<Saved, Failure> {
+    if text.len() as u64 > MAX_BYTES {
+        return Err(too_large(&path));
+    }
+    let _lock = project.changes.lock().expect("a panic ends sai");
+    let file = project.resolve(&path)?;
+    let old = match read(&file) {
+        Ok(old) => Some(old),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(failed("read", &path, &error)),
+    };
+    if old.as_ref().is_some_and(|old| hash(old) != known) {
+        return Err(Failure::new(StatusCode::CONFLICT, format!("{path} has changed on disk.")));
+    }
+
+    let written = overwrite(&file, &path, old.as_deref(), text.as_bytes());
+    written.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")))?;
+    Ok(Saved { hash: hash(text.as_bytes()) })
+}
+
+fn already_there(path: &str) -> Failure {
+    Failure::new(StatusCode::CONFLICT, format!("{path} already exists."))
+}
+
+/// Creates the folders above it too.
+pub fn create(project: &Project, NewEntry { path, is_folder }: NewEntry) -> Result<(), Failure> {
+    let _lock = project.changes.lock().expect("a panic ends sai");
+    let place = project.place(&path)?;
+    let create = || {
+        fs::create_dir_all(place.parent().unwrap_or(&place))?;
+        if is_folder { fs::create_dir(&place) } else { File::create_new(&place).map(drop) }
+    };
+    create().map_err(|error| if place.symlink_metadata().is_ok() { already_there(&path) } else { failed("create", &path, &error) })
+}
+
+pub fn rename(project: &Project, Rename { from, to }: Rename) -> Result<(), Failure> {
+    let _lock = project.changes.lock().expect("a panic ends sai");
+    let (old, new) = (project.place(&from)?, project.place(&to)?);
+    let there = old.symlink_metadata().map_err(|error| failed("rename", &from, &error))?;
+    // On macOS, a name that differs only in case is already there, as the same file. Another hard link to it is not renamed.
+    let is_same = |other: &Metadata| from.to_lowercase() == to.to_lowercase() && (other.dev(), other.ino()) == (there.dev(), there.ino());
+    if new.symlink_metadata().is_ok_and(|other| !is_same(&other)) {
+        return Err(already_there(&to));
+    }
+    let renamed = fs::rename(&old, &new);
+    renamed.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot rename {from} to {to}: {error}")))
+}
+
+/// Deletes a folder with its content, and of a link only the link.
+pub fn delete(project: &Project, Location { path }: Location) -> Result<(), Failure> {
+    let _lock = project.changes.lock().expect("a panic ends sai");
+    let place = project.place(&path)?;
+    let delete = || if place.symlink_metadata()?.is_dir() { fs::remove_dir_all(&place) } else { fs::remove_file(&place) };
+    delete().map_err(|error| failed("delete", &path, &error))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::sync::Barrier;
+
+    use super::*;
+    use crate::files::TemporaryFolder;
+
+    /// A project in the folder `work`, and the folder `other` next to it.
+    fn project(files: &[(&str, &str)]) -> (TemporaryFolder, Project) {
+        let root = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        fs::create_dir_all(root.path().join("other")).unwrap();
+        for (path, text) in files {
+            let path = root.path().join("work").join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let project = Project::new(root.path().join("work")).unwrap();
+        (root, project)
+    }
+
+    fn at(path: &str) -> Location {
+        Location { path: path.into() }
+    }
+
+    fn change(project: &Project, path: &str, text: &str, hash: &str) -> Result<String, StatusCode> {
+        let input = Save { path: path.into(), text: text.into(), hash: hash.into() };
+        save(project, input).map(|saved| saved.hash).map_err(|failure| failure.status)
+    }
+
+    fn move_to(project: &Project, from: &str, to: &str) -> Result<(), StatusCode> {
+        rename(project, Rename { from: from.into(), to: to.into() }).map_err(|failure| failure.status)
+    }
+
+    fn make(project: &Project, path: &str, is_folder: bool) -> Result<(), StatusCode> {
+        create(project, NewEntry { path: path.into(), is_folder }).map_err(|failure| failure.status)
+    }
+
+    #[test]
+    fn a_folder_has_its_entries_in_order_and_marks_the_ignored_ones() {
+        let files = [
+            (".git/config", ""),
+            (".gitignore", "*.log\n/out/\n"),
+            ("b.rs", ""),
+            ("A.rs", ""),
+            ("a.log", ""),
+            ("src/a.log", ""),
+            ("out/a", ""),
+        ];
+        let (_root, project) = project(&files);
+        symlink("src", project.folder().join("code")).unwrap();
+        let shown = |path: &str| -> Vec<String> {
+            let mark = |entry: Entry| {
+                let folder = if entry.is_folder { "/" } else { "" };
+                format!("{}{folder}{}", entry.name, if entry.is_ignored { " ignored" } else { "" })
+            };
+            list(&project, at(path)).unwrap().into_iter().map(mark).collect()
+        };
+        assert_eq!(shown(""), ["code/", "out/ ignored", "src/", ".gitignore", "a.log ignored", "A.rs", "b.rs"]);
+        // The rules of the folders above count too.
+        assert_eq!(shown("src"), ["a.log ignored"]);
+        assert_eq!(list(&project, at("gone")).unwrap_err().status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn saving_changes_only_the_text() {
+        let windows = "\u{feff}one\r\ntwo\nthree\r\n\r";
+        let (root, project) = project(&[("run.sh", windows), ("empty", "")]);
+        let file = project.folder().join("run.sh");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o750)).unwrap();
+        fs::hard_link(&file, root.path().join("other/twin")).unwrap();
+        symlink("run.sh", project.folder().join("link")).unwrap();
+
+        let TextFile { text, hash } = open(&project, at("link")).unwrap();
+        assert_eq!(text, windows);
+        let hash = change(&project, "link", "short", &hash).unwrap();
+        assert_eq!(hash, open(&project, at("run.sh")).unwrap().hash);
+        assert!(project.folder().join("link").is_symlink());
+        assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o750);
+        assert_eq!(fs::read_to_string(root.path().join("other/twin")).unwrap(), "short");
+
+        let empty = open(&project, at("empty")).unwrap();
+        change(&project, "empty", "text", &empty.hash).unwrap();
+        assert_eq!(open(&project, at("empty")).unwrap().text, "text");
+    }
+
+    #[test]
+    fn a_file_that_has_changed_is_not_overwritten() {
+        let (_root, project) = project(&[("src/a", "one")]);
+        let known = open(&project, at("src/a")).unwrap().hash;
+        let file = project.folder().join("src/a");
+        fs::write(&file, "of sai").unwrap();
+        assert_eq!(change(&project, "src/a", "mine", &known), Err(StatusCode::CONFLICT));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "of sai");
+
+        // Nothing is overwritten when it is gone, also with its folder.
+        fs::remove_dir_all(project.folder().join("src")).unwrap();
+        change(&project, "src/a", "mine", &known).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
+    }
+
+    #[test]
+    fn of_several_tabs_that_save_at_once_only_one_succeeds() {
+        let (_root, project) = project(&[("a", "one")]);
+        let known = open(&project, at("a")).unwrap().hash;
+        let (project, known, barrier) = (&project, &known, &Barrier::new(8));
+        let saved: Vec<&str> = std::thread::scope(|scope| {
+            let tabs = ["1", "2", "3", "4", "5", "6", "7", "8"].map(|text| {
+                scope.spawn(move || {
+                    barrier.wait();
+                    change(project, "a", text, known).ok().map(|_| text)
+                })
+            });
+            tabs.into_iter().filter_map(|tab| tab.join().unwrap()).collect()
+        });
+        assert_eq!(saved, [fs::read_to_string(project.folder().join("a")).unwrap()]);
+    }
+
+    #[test]
+    fn what_is_no_text_is_refused() {
+        let (_root, project) = project(&[("a/b", "")]);
+        let write = |name: &str, bytes: &[u8]| fs::write(project.folder().join(name), bytes).unwrap();
+        write("binary", b"a\0b");
+        write("latin", b"caf\xe9");
+        write("large", &vec![b'a'; MAX_BYTES as usize + 1]);
+        let error = |path: &str| serde_json::to_value(open(&project, at(path)).unwrap_err()).unwrap()["error"].to_string();
+        assert_eq!(error("binary"), r#""binary is a binary file.""#);
+        assert_eq!(error("latin"), r#""latin is not UTF-8.""#);
+        assert_eq!(error("large"), r#""large is larger than 5 MB.""#);
+        assert_eq!(error("a"), r#""Cannot read a: it is not a regular file""#);
+        assert_eq!(error("gone"), r#""gone does not exist.""#);
+
+        // It could not be opened again.
+        let known = open(&project, at("a/b")).unwrap().hash;
+        assert_eq!(change(&project, "a/b", &"a".repeat(MAX_BYTES as usize + 1), &known), Err(StatusCode::PAYLOAD_TOO_LARGE));
+    }
+
+    #[test]
+    fn nothing_is_replaced_by_a_new_name() {
+        let (_root, project) = project(&[("a", "a"), ("b", "b"), ("src/c", "c")]);
+        for (path, is_folder) in [("a", false), ("src", false), ("src", true), ("a", true)] {
+            assert_eq!(make(&project, path, is_folder), Err(StatusCode::CONFLICT), "{path}");
+        }
+        make(&project, "new/folder/file", false).unwrap();
+        make(&project, "new/empty", true).unwrap();
+        assert_eq!(open(&project, at("new/folder/file")).unwrap().text, "");
+
+        for to in ["b", "src", "new/empty"] {
+            assert_eq!(move_to(&project, "a", to), Err(StatusCode::CONFLICT), "{to}");
+        }
+        fs::hard_link(project.folder().join("a"), project.folder().join("twin")).unwrap();
+        assert_eq!(move_to(&project, "a", "twin"), Err(StatusCode::CONFLICT));
+        assert_eq!(move_to(&project, "gone", "d"), Err(StatusCode::NOT_FOUND));
+        move_to(&project, "src", "code").unwrap();
+        move_to(&project, "a", "code/a").unwrap();
+        assert_eq!(open(&project, at("code/a")).unwrap().text, "a");
+        assert_eq!(open(&project, at("b")).unwrap().text, "b");
+    }
+
+    #[test]
+    fn renaming_and_deleting_a_link_keep_what_it_leads_to() {
+        let (root, project) = project(&[("src/a", "a")]);
+        let other = root.path().join("other");
+        fs::write(other.join("file"), "kept").unwrap();
+        for (target, link) in [("../other", "outside"), ("src", "code"), ("nowhere", "broken"), ("../../other", "src/deep")] {
+            symlink(target, project.folder().join(link)).unwrap();
+        }
+
+        assert_eq!(move_to(&project, "src", "broken"), Err(StatusCode::CONFLICT));
+        for link in ["outside", "code", "broken"] {
+            move_to(&project, link, "moved").unwrap();
+            assert!(project.folder().join("moved").is_symlink());
+            delete(&project, at("moved")).unwrap();
+        }
+        assert!(project.folder().join("src/a").exists());
+        delete(&project, at("src")).unwrap();
+        assert!(!project.folder().join("src").exists());
+        assert_eq!(fs::read_to_string(other.join("file")).unwrap(), "kept");
+    }
+
+    #[test]
+    fn no_request_leads_out_of_the_project_or_to_the_project_itself() {
+        let (root, project) = project(&[("a", "a")]);
+        let other = root.path().join("other");
+        fs::write(other.join("file"), "kept").unwrap();
+        symlink("../other", project.folder().join("link")).unwrap();
+        for path in ["link/file", "../other/file", "a/../../other/file"] {
+            let refused = [
+                open(&project, at(path)).unwrap_err().status,
+                change(&project, path, "new", "").unwrap_err(),
+                move_to(&project, path, "b").unwrap_err(),
+                move_to(&project, "a", path).unwrap_err(),
+                make(&project, path, false).unwrap_err(),
+                delete(&project, at(path)).unwrap_err().status,
+            ];
+            assert_eq!(refused, [StatusCode::FORBIDDEN; 6], "{path}");
+        }
+        for path in ["", "..", "a/.."] {
+            assert_eq!(delete(&project, at(path)).unwrap_err().status, StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(move_to(&project, path, "b"), Err(StatusCode::BAD_REQUEST), "{path}");
+        }
+        assert_eq!(fs::read_to_string(other.join("file")).unwrap(), "kept");
+        assert_eq!(open(&project, at("a")).unwrap().text, "a");
+    }
+}

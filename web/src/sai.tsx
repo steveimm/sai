@@ -152,7 +152,7 @@ export function Sai() {
                         focus()
                     }}
                 >
-                    sai has ended. <b>enter</b> <span class="action">start again</span>
+                    sai has ended. <b>enter</b> <span class="dim">start again</span>
                 </button>
             </Show>
         </section>

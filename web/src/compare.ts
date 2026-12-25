@@ -1,4 +1,5 @@
 import { Change, diff, presentableDiff } from "@codemirror/merge"
+import { ChangeSet, type Text } from "@codemirror/state"
 
 /** For the lines of a text whose parts were moved around, in milliseconds. After this time, the result has less detail. */
 const TIMEOUT = 500
@@ -75,4 +76,11 @@ export function compare(before: string, after: string): Change[] {
         ;[nextA, nextB] = [lineA + 1, lineB + 1]
     }
     return changes
+}
+
+/** Replaces only what differs, so cursors and what is on screen stay at their place. */
+export function changesTo(before: Text, after: Text): ChangeSet {
+    const changes = compare(before.toString(), after.toString())
+    const replace = changes.map(({ fromA, toA, fromB, toB }) => ({ from: fromA, to: toA, insert: after.slice(fromB, toB) }))
+    return ChangeSet.of(replace, before.length)
 }

@@ -1,0 +1,74 @@
+import { createSignal } from "solid-js"
+import { storeItem } from "./remembered.ts"
+import { checkBeforeReload } from "./server.ts"
+import { closeTab, focusTab, openTab, selectedTab, type Tab, tabs } from "./tabs.ts"
+
+/** A text that is not saved. It is still there after a reload, but only in this tab of the browser, so no other one can replace it. */
+export interface Draft {
+    text: string
+    separator: string
+    /** That of the file from which the text comes. */
+    hash: string
+}
+
+/** The paths of all files with unsaved text, also of those that nobody has looked at since the page was loaded. */
+const [unsaved, setUnsaved] = createSignal<ReadonlySet<string>>(new Set())
+/** The tab whose unsaved text would be lost. The user has to decide before it is closed. */
+const [closing, setClosing] = createSignal<Tab>()
+
+export { closing, setClosing, unsaved }
+
+// A reload would keep the text, but Firefox does not ask before it closes a page that nobody has touched since.
+checkBeforeReload(() => unsaved().size === 0)
+
+let prefix = ""
+
+/** Comes before all others here, as `restoreTabs` does for the tabs. */
+export function restoreUnsaved(folder: string) {
+    prefix = `unsaved ${folder}\n`
+    const keys = Object.keys(sessionStorage).filter((key) => key.startsWith(prefix))
+    setUnsaved(new Set(keys.map((key) => key.slice(prefix.length))))
+    // Its tab is missing when the browser had no room for the list of tabs.
+    for (const path of unsaved()) if (!tabs().some((tab) => isEditable(tab) && tab.path === path)) openTab({ kind: "file", path })
+    addEventListener("beforeunload", (event) => {
+        if (tabs().some((tab) => isEditable(tab) && unsaved().has(tab.path))) event.preventDefault()
+    })
+}
+
+export function markUnsaved(path: string) {
+    if (!unsaved().has(path)) setUnsaved(new Set(unsaved()).add(path))
+}
+
+export function forgetDraft(path: string) {
+    if (!unsaved().has(path)) return
+    sessionStorage.removeItem(prefix + path)
+    setUnsaved(new Set([...unsaved()].filter((other) => other !== path)))
+}
+
+export function draftOf(path: string): Draft | undefined {
+    try {
+        const draft: Partial<Draft> | null = JSON.parse(sessionStorage.getItem(prefix + path) ?? "null")
+        const isValid = [draft?.text, draft?.separator, draft?.hash].every((value) => typeof value === "string")
+        return isValid ? (draft as Draft) : undefined
+    } catch {
+        return undefined
+    }
+}
+
+/** Returns whether the browser had room for it. */
+export function storeDraft(path: string, draft: Draft): boolean {
+    return storeItem("sessionStorage", prefix + path, JSON.stringify(draft))
+}
+
+/** Whether a tab shows the text of the file itself and can change it. A diff can only be read. */
+export function isEditable(tab: Tab): boolean {
+    return tab.kind === "file"
+}
+
+/** Closes a tab, or asks before that when it has unsaved text. */
+export function close(tab: Tab) {
+    if (isEditable(tab) && unsaved().has(tab.path)) return setClosing(tab)
+    closeTab(tab)
+    const next = selectedTab()
+    if (next) focusTab(next)
+}

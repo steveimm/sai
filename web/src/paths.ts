@@ -1,0 +1,10 @@
+/** The last part of a path. */
+export const nameIn = (path: string) => path.slice(path.lastIndexOf("/") + 1)
+
+/** The folder of a path, which is empty for that of the project. */
+export const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")))
+
+export const join = (folder: string, name: string) => (folder ? `${folder}/${name}` : name)
+
+/** Whether a path is this file or folder, or something in it. */
+export const isWithin = (path: string, parent: string) => path === parent || path.startsWith(`${parent}/`)

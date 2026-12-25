@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::web::changes;
+use crate::web::files;
 use crate::web::project::{self, Project};
 
 /// More than the text of any file that the page can edit.
@@ -50,6 +51,12 @@ pub async fn answer(project: Arc<Project>, request: Request<Incoming>) -> Result
         (&Method::POST, "/api/changes/commit") => run_git(project, request, changes::commit).await,
         (&Method::POST, "/api/changes/undo") => run_git(project, request, changes::undo).await,
         (&Method::POST, "/api/changes/push") => run_git(project, request, changes::push).await,
+        (&Method::GET, "/api/files") => run(project, request, files::list).await,
+        (&Method::POST, "/api/files/create") => run(project, request, files::create).await,
+        (&Method::POST, "/api/files/rename") => run(project, request, files::rename).await,
+        (&Method::POST, "/api/files/delete") => run(project, request, files::delete).await,
+        (&Method::GET, "/api/file") => run(project, request, files::open).await,
+        (&Method::PUT, "/api/file") => run(project, request, files::save).await,
         _ => Err(Failure::new(StatusCode::NOT_FOUND, "There is nothing at this address.")),
     }
 }

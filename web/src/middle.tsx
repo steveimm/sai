@@ -1,19 +1,21 @@
 import X from "lucide-solid/icons/x"
-import { For, lazy, Show } from "solid-js"
+import { createEffect, For, lazy, onMount, Show } from "solid-js"
+import { Dialog } from "./dialog.tsx"
 import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
 import { isCode } from "./panes.ts"
-import { closeTab, isSame, selectedTab, selectTab, type Tab, tabs } from "./tabs.ts"
+import { nameIn } from "./paths.ts"
+import { closeTab, focusTab, isPreview, isSame, keepTab, selectedTab, selectTab, type Tab, tabs } from "./tabs.ts"
+import { close, closing, forgetDraft, isEditable, setClosing, unsaved } from "./unsaved.ts"
 
 const EditorView = lazy(() => import("./editor.tsx"))
 const DiffView = lazy(() => import("./diff.tsx"))
 
 function TabName(props: { tab: Tab }) {
-    const name = () => props.tab.path.slice(props.tab.path.lastIndexOf("/") + 1)
     const kind = () => props.tab.kind === "diff" && (props.tab.staged ? " staged" : " changed")
     return (
         <>
-            {name()}
+            {nameIn(props.tab.path)}
             <Show when={kind()}>
                 <span class="kind">{kind()}</span>
             </Show>
@@ -21,23 +23,62 @@ function TabName(props: { tab: Tab }) {
     )
 }
 
+function CloseDialog(props: { tab: Tab }) {
+    const save = async () => {
+        const { tab } = props
+        setClosing(undefined)
+        const { documentAt } = await import("./documents.ts")
+        if (await documentAt(tab.path).save()) closeTab(tab)
+        // Its view says why.
+        else selectTab(tab)
+    }
+    const drop = () => {
+        const { tab } = props
+        setClosing(undefined)
+        forgetDraft(tab.path)
+        closeTab(tab)
+    }
+    return (
+        <Dialog
+            question={`Save "${nameIn(props.tab.path)}" before it is closed?`}
+            choices={[
+                { name: "Save", run: save },
+                { name: "Do not save", run: drop },
+            ]}
+            cancel={() => setClosing(undefined)}
+        />
+    )
+}
+
 /** The open files and changes, and below them the one that is selected. */
 export function Middle() {
     const shows = (kind: Tab["kind"]) => selectedTab()?.kind === kind
+    const isUnsaved = (tab: Tab) => isEditable(tab) && unsaved().has(tab.path)
+    let middle!: HTMLElement
+    const reveal = () => middle.querySelector(".tab.selected")?.scrollIntoView({ block: "nearest", inline: "nearest" })
+    createEffect(() => {
+        selectedTab()
+        reveal()
+    })
+    onMount(() => new ResizeObserver(reveal).observe(middle))
     return (
-        <section class="middle" hidden={!isCode()}>
+        <section class="middle" ref={middle} hidden={!isCode()}>
             <Show when={tabs().length > 0}>
                 <div class="tabs">
                     <For each={tabs()}>
                         {(tab) => (
-                            <div class="tab" classList={{ selected: isSame(tab, selectedTab()) }}>
+                            <div
+                                class="tab"
+                                classList={{ selected: isSame(tab, selectedTab()), preview: isPreview(tab), unsaved: isUnsaved(tab) }}
+                            >
                                 <button
                                     type="button"
                                     class="name"
                                     aria-pressed={isSame(tab, selectedTab())}
                                     title={tab.path}
-                                    onClick={() => selectTab(tab)}
-                                    onAuxClick={(event) => event.button === 1 && closeTab(tab)}
+                                    onClick={() => focusTab(tab)}
+                                    onDblClick={() => keepTab(tab)}
+                                    onAuxClick={(event) => event.button === 1 && close(tab)}
                                 >
                                     <TabName tab={tab} />
                                 </button>
@@ -46,9 +87,14 @@ export function Middle() {
                                     class="close"
                                     aria-label="Close"
                                     title={`Close · ${actions.close.keys[0]}`}
-                                    onClick={() => closeTab(tab)}
+                                    onClick={() => close(tab)}
                                 >
                                     <X size={14} />
+                                    <Show when={isUnsaved(tab)}>
+                                        <span role="img" aria-label="Unsaved">
+                                            ●
+                                        </span>
+                                    </Show>
                                 </button>
                             </div>
                         )}
@@ -61,6 +107,7 @@ export function Middle() {
             <Kept isShown={shows("diff")}>
                 <DiffView />
             </Kept>
+            <Show when={closing()}>{(tab) => <CloseDialog tab={tab()} />}</Show>
         </section>
     )
 }

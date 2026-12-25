@@ -1,4 +1,5 @@
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::Result;
 use hyper::StatusCode;
@@ -13,6 +14,8 @@ use crate::web::git::Repository;
 pub struct Project {
     folder: PathBuf,
     pub repository: Repository,
+    /// Held by a request that changes files, so that no other one gets between its look at a file and its change.
+    pub changes: Mutex<()>,
 }
 
 /// What the page has to know before it can show anything.
@@ -27,7 +30,7 @@ pub struct Welcome {
 
 impl Project {
     pub fn new(folder: PathBuf) -> Result<Self> {
-        Ok(Self { folder: start::find_folder(&folder)?, repository: Repository::default() })
+        Ok(Self { folder: start::find_folder(&folder)?, repository: Repository::default(), changes: Mutex::default() })
     }
 
     pub fn folder(&self) -> &Path {
@@ -44,6 +47,15 @@ impl Project {
         let place = self.folder.join(path);
         let real = follow_links(&place).unwrap_or(place);
         if real.starts_with(&self.folder) { Ok(real) } else { Err(outside()) }
+    }
+
+    /// The place of a path itself, also when it is a link, which `resolve` would follow. The project itself has none.
+    pub fn place(&self, path: impl AsRef<Path>) -> Result<PathBuf, Failure> {
+        let path = path.as_ref();
+        match (path.parent(), path.file_name()) {
+            (Some(folder), Some(name)) => Ok(self.resolve(folder)?.join(name)),
+            _ => Err(Failure::new(StatusCode::BAD_REQUEST, "This is not the name of a file or a folder.")),
+        }
     }
 }
 

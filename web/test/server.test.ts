@@ -7,6 +7,7 @@ const stored = new Map([["token", "right"]])
 const status = { now: 200, folder: "/work", token: "right" }
 const sockets: Socket[] = []
 let isReloaded = false
+let lastToken: string | undefined
 let hashchange = () => {}
 
 class Socket {
@@ -41,12 +42,13 @@ Object.assign(globalThis, {
     location: { hash: "#token=wrong", pathname: "/", protocol: "https:", host: "a", reload: () => (isReloaded = true) },
     fetch: async (_: string, { headers }: RequestInit) => {
         if (status.now === 0) throw new TypeError()
-        const isKnown = (headers as Record<string, string>).authorization === `Bearer ${status.token}`
+        lastToken = (headers as Record<string, string>).authorization.replace("Bearer ", "")
+        const isKnown = lastToken === status.token
         return isKnown ? Response.json({ folder: status.folder, version: "1" }) : Response.json({ error: "Wrong." }, { status: 401 })
     },
 })
 
-const { connection, git, start, watch } = await import("../src/server.ts")
+const { checkBeforeReload, connection, git, RequestError, request, start, watch } = await import("../src/server.ts")
 const settle = () => new Promise((done) => setImmediate(done))
 const terminal: ToPage = { type: "terminal", size: { columns: 80, rows: 24 }, isDark: true, progress: "running" }
 
@@ -112,9 +114,23 @@ test("the page connects again and says anew what it shows", async (context) => {
     await settle()
     assert.deepEqual([stored.get("token"), sockets.length], ["new", 3])
 
-    // The page of another project has to start from nothing.
-    status.folder = "/other"
+    // Another project gets the address, and another tab has stored its token already.
+    Object.assign(status, { folder: "/other", token: "other" })
     sockets[2].onclose()
+    stored.set("token", "other")
+    const save = async () => {
+        await assert.rejects(request("PUT", "/api/file"), (error) => error instanceof RequestError && error.status === 0)
+        assert.equal(lastToken, "new")
+    }
+    await save()
+    checkBeforeReload(() => false)
+    context.mock.timers.tick(2000)
+    await settle()
+    assert.deepEqual([connection(), isReloaded, sockets.length], ["replaced", false, 3])
+    await save()
+
+    // The page of another project has to start from nothing.
+    checkBeforeReload(() => true)
     context.mock.timers.tick(2000)
     await settle()
     assert.deepEqual([isReloaded, sockets.length], [true, 3])
