@@ -1614,7 +1614,7 @@ mod tests {
         agent.go_to(1);
         assert_eq!([tell(), tell()], [true, false]);
         let first_kept = agent.session().entries().len();
-        agent.push(Entry::Compaction { summary: "Hello.".into(), first_kept, tokens_before: 9 });
+        agent.push(Entry::Compaction { summary: "Hello.".into(), first_kept, tokens_freed: 9 });
         assert_eq!([tell(), tell()], [true, false]);
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -1640,7 +1640,7 @@ mod tests {
         agent.go_to(1);
         assert_eq!([tell(&both), tell(&one), tell(&one)], [false, true, false]);
         let first_kept = agent.session().entries().len();
-        agent.push(Entry::Compaction { summary: "Hello.".into(), first_kept, tokens_before: 9 });
+        agent.push(Entry::Compaction { summary: "Hello.".into(), first_kept, tokens_freed: 9 });
         assert_eq!([tell(&one), tell(&one)], [true, false]);
         std::fs::remove_dir_all(folder).unwrap();
     }

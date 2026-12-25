@@ -16,7 +16,7 @@ use crate::llm::message::{
 };
 use crate::process::background::Update;
 use crate::session::{Entry, Session};
-use crate::text::{count_tokens, format_duration, plain, plural, single_line};
+use crate::text::{count_freed, format_duration, plain, plural, single_line};
 use crate::tui::cell::{self, Cell, FROM_MAIN, Icon, Tool, skill_title};
 use crate::tui::markdown::Stream;
 use crate::tui::row::{self, Join, Row};
@@ -272,13 +272,14 @@ impl Transcript {
         self.next = index + 1;
         match entry {
             Entry::Message { message } => self.add_message(message),
-            Entry::Compaction { summary, tokens_before, .. } => {
+            Entry::Compaction { summary, tokens_freed, .. } => {
                 // The window can fill up during a response, which is then requested again.
                 self.discard_live();
-                let title = vec![
-                    Span::styled("Compacted the conversation", bold()),
-                    Span::styled(format!(" · {} before", count_tokens(*tokens_before)), dim()),
-                ];
+                let mut title = vec![Span::styled("Compacted the conversation", bold())];
+                let freed = count_freed(*tokens_freed);
+                if !freed.is_empty() {
+                    title.push(Span::styled(format!(" · {freed}"), dim()));
+                }
                 self.push(Cell::Event { icon: Icon::Done, title: title.into(), details: summary.clone() });
             }
             // Below a response that is arriving, because it could be off the screen above a long one.
@@ -1554,9 +1555,13 @@ mod tests {
     fn a_response_that_filled_the_window_is_replaced_by_the_next_one() {
         let mut transcript = Transcript::default();
         transcript.text("Half of");
-        transcript.add(0, &Entry::Compaction { summary: "Summary".into(), first_kept: 0, tokens_before: 1000 });
+        transcript.add(0, &Entry::Compaction { summary: "Summary".into(), first_kept: 0, tokens_freed: 1000 });
         transcript.text("All");
-        assert_eq!(draw(&mut transcript, 20)[..4], ["✓ Compacted the conversation · 1.0k", "  tokens before", "", "• All"]);
+        assert_eq!(draw(&mut transcript, 20)[..4], ["✓ Compacted the conversation · 1.0k", "  tokens freed", "", "• All"]);
+
+        // Sessions of earlier versions do not have the number.
+        transcript.add(1, &Entry::Compaction { summary: "Summary".into(), first_kept: 0, tokens_freed: 0 });
+        assert!(draw(&mut transcript, 60).contains(&"✓ Compacted the conversation".to_string()));
     }
 
     #[test]

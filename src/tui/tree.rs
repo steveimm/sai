@@ -1,6 +1,6 @@
 use crate::llm::message::Message;
 use crate::session::{Entry, Session};
-use crate::text::{clip, count_tokens, plural};
+use crate::text::{clip, count_freed, plural};
 use crate::tui::commands::{ASSISTANT, message_label};
 use crate::tui::dialog::Item;
 
@@ -132,9 +132,7 @@ fn silent_ends(session: &Session, parents: &[usize], items: &[Option<Item>]) -> 
 fn item(index: usize, entry: &Entry) -> Option<Item> {
     let (label, detail) = match entry {
         Entry::Message { message: Message::Shell { command, .. } } => (format!("You: !{}", clip(command, 300)), String::new()),
-        Entry::Compaction { tokens_before, .. } => {
-            ("Compacted the conversation".into(), format!("{} before", count_tokens(*tokens_before)))
-        }
+        Entry::Compaction { tokens_freed, .. } => ("Compacted the conversation".into(), count_freed(*tokens_freed)),
         _ => (message_label(entry)?, String::new()),
     };
     Some(Item::new(index.to_string(), label, detail))
@@ -202,6 +200,14 @@ mod tests {
         entries.push(prompt("18"));
         let drawn = drawn(&Session::of(entries));
         assert!(drawn.starts_with("├─ ● You: 18\n└─ ○ You: 1\n   ○ Assistant: 2\n   ├─ ○ You: 3\n"), "{drawn}");
+    }
+
+    #[test]
+    fn a_compaction_says_what_it_has_freed_if_that_is_known() {
+        for (tokens_freed, detail) in [(1000, "1.0k tokens freed"), (0, "")] {
+            let entry = Entry::Compaction { summary: "Summary".into(), first_kept: 0, tokens_freed };
+            assert_eq!(item(1, &entry).unwrap().detail, detail);
+        }
     }
 
     #[test]
