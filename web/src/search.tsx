@@ -139,12 +139,16 @@ export default function SearchView() {
             const replaced = await request<Replaced>("POST", "/api/replace", { query: now.query, replacement: replacement(), files })
             const changed = new Map(replaced.files.map((file) => [file.path, file]))
             const left = now.files.map((file) => changed.get(file.path) ?? file).filter((file) => file.matches.length > 0)
-            if (list() === now) setList({ ...now, files: left })
             setLeftOut([...leftOut(), ...replaced.problems])
+            if (list() !== now) return
+            setList({ ...now, files: left })
+            // There was no room for the others until now.
+            if (left.length === 0 && now.hasMore) search()
         } catch (problem) {
             setError((problem as Error).message)
+        } finally {
+            setReplacing(false)
         }
-        setReplacing(false)
     }
 
     const open = ({ file, match = file.matches[0] }: Row, isPreview: boolean) => {

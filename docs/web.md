@@ -33,8 +33,10 @@ It has a token, which is a new one after each start, and whoever has it can run 
 | Key | Action |
 | --- | --- |
 | **ctrl+shift+e** | Show the files. |
-| **ctrl+shift+f** | Show the search. |
+| **ctrl+shift+f** | Show the search, for the selected text of the editor. |
 | **ctrl+shift+g** | Show the changes. |
+| **ctrl+p** | Open a file by its name, see below. |
+| **ctrl+l** | Put the selected file and lines into the input of sai, such as `@src/main.rs#10-20`. |
 | **ctrl+b** | Show or hide the pane on the left. |
 | **ctrl+alt+b** | Show or hide sai. |
 | **ctrl+s** | Save the selected file. |
@@ -43,6 +45,11 @@ It has a token, which is a new one after each start, and whoever has it can run 
 | **f7**, **shift+f7** | Go to the next or the previous change of the selected file. |
 
 While sai has the focus, it gets every key, except **ctrl+alt+b** and those with **ctrl+shift**.
+So **ctrl+p** and **ctrl+l** open a file and name one only when the focus is elsewhere.
+
+**ctrl+click** on a path in sai, such as `src/main.rs:12`, opens the file at this line.
+While **ctrl** is held, a path of an existing file in this folder is underlined.
+On macOS, **cmd** does the same.
 
 Firefox uses **ctrl+w**, **ctrl+t** and **ctrl+n** itself.
 To use them in sai, and **ctrl+w** to close a tab of the middle, open `about:keyboard` and clear them there.
@@ -67,6 +74,29 @@ This counts for all pages.
 | **f2** | Rename. |
 | **delete** | Delete, after a question. |
 
+**ctrl+p** finds a file by any letters of its path in their order, such as `wsrs` for `src/web/search.rs`.
+Add a line with `search.rs:12`.
+It leaves out what git ignores, and in a very large folder, it knows the first 50,000 files and folders.
+
+## Search
+
+- The search looks in all files of this folder.
+  It leaves out what git ignores, `.git`, links and binary files, and names the files that are larger than 5 MB.
+  It looks at what is on disk, so not at unsaved text.
+- The three switches are for upper and lower case, whole words and [regular expressions](https://docs.rs/regex/latest/regex/#syntax).
+  A match is always in one line.
+- The list ends after 10,000 matches.
+- A click on a match shows it in the tab for the preview.
+  **enter** or a double-click opens it in a normal tab.
+- The list does not follow later changes on disk.
+  **enter** in the field searches again.
+- The buttons to replace are in the rows for one match and for one file, and next to the second field for all.
+  They replace only what the list shows, and nothing brings the old text back, except **ctrl+z** in a file that is open.
+- A file that has changed since the search is not replaced, and neither is one with unsaved text.
+  The page names both.
+  Save the file, search again and replace the rest.
+- With a regular expression, `$1` in the replacement stands for the first group, `$&` for the whole match and `$$` for a dollar sign.
+
 ## Editor
 
 - A `●` in a tab marks unsaved text.
@@ -80,7 +110,8 @@ This counts for all pages.
 
 | Key | Action |
 | --- | --- |
-| **ctrl+f** | Search and replace in the file. |
+| **ctrl+f** | Search and replace in the file, and **esc** to close it. |
+| **f3**, **shift+f3** | Go to the next or the previous match. |
 | **ctrl+alt+g** | Go to a line. |
 | **ctrl+z**, **ctrl+y** | Undo and redo. |
 | **ctrl+d** | Select the next place with the same text too. |

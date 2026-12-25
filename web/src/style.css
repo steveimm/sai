@@ -231,8 +231,8 @@ dialog .choices {
 
 .strip .mark {
     position: absolute;
-    bottom: 5px;
-    right: 5px;
+    bottom: 3px;
+    right: 3px;
     padding: 0 2px;
     background: var(--background);
     color: var(--accent);
