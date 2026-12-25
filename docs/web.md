@@ -37,6 +37,7 @@ It has a token, which is a new one after each start, and whoever has it can run 
 | **ctrl+shift+g** | Show the changes. |
 | **ctrl+b** | Show or hide the pane on the left. |
 | **ctrl+alt+b** | Show or hide sai. |
+| **ctrl+s** | Save the selected file. |
 | **alt+w** | Close the selected tab of the middle. |
 | **ctrl+enter** | In the message of the changes: commit. |
 | **f7**, **shift+f7** | Go to the next or the previous change of the selected file. |
@@ -46,6 +47,45 @@ While sai has the focus, it gets every key, except **ctrl+alt+b** and those with
 Firefox uses **ctrl+w**, **ctrl+t** and **ctrl+n** itself.
 To use them in sai, and **ctrl+w** to close a tab of the middle, open `about:keyboard` and clear them there.
 This counts for all pages.
+
+## Files
+
+- A click on a file shows it in a tab with an italic name, which the next click on a file takes again.
+  It becomes a normal tab when you edit the file, double-click the file or the tab, or open the file with **enter**.
+- A right click has **New file**, **New folder**, **Rename** and **Delete**.
+  A name with a `/` creates the folders too.
+  A deleted file cannot be brought back here, and a folder is deleted with its content.
+- Files that git ignores are dim, and `.git` is not shown.
+- The page opens and changes only files in this folder.
+  A link that leads out of it can only be renamed or deleted.
+
+| Key | Action |
+| --- | --- |
+| **↑**, **↓**, **home**, **end** | Go to another file. |
+| **→**, **←** | Open or close a folder, or go into it or out of it. |
+| **enter** | Open the file and go to the editor. |
+| **f2** | Rename. |
+| **delete** | Delete, after a question. |
+
+## Editor
+
+- A `●` in a tab marks unsaved text.
+  The browser keeps it when the page is loaded again, unless a line above the text says that there is no room.
+- When sai or another program changes a file without unsaved text, the editor shows the new version, and **ctrl+z** goes back.
+- When it changes one with unsaved text, a line says so, and the file cannot be saved at first.
+  **Compare** shows both versions, and **Save** overwrites the one on disk after that.
+  **Load** takes the version on disk, for the whole file or for one place.
+- Files that are not UTF-8, binary or larger than 5 MB cannot be opened.
+
+| Key | Action |
+| --- | --- |
+| **ctrl+f** | Search and replace in the file. |
+| **ctrl+alt+g** | Go to a line. |
+| **ctrl+z**, **ctrl+y** | Undo and redo. |
+| **ctrl+d** | Select the next place with the same text too. |
+| **ctrl+click**, **ctrl+alt+↑**, **ctrl+alt+↓** | Add a cursor. |
+| **ctrl+/** | Turn the lines into a comment, or back. |
+| **alt+↑**, **alt+↓** | Move the lines. |
 
 ## Changes
 

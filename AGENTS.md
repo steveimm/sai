@@ -101,13 +101,16 @@ src/web/pane.rs        sai in a pseudo-terminal, with modes.rs for what a later 
 src/web/watch.rs       tells a tab what has changed on disk
 src/web/git.rs         runs git, and its state for all tabs
 src/web/changes.rs     lists, compares, stages, commits and pushes changes
+src/web/files.rs       lists, reads, saves, creates, renames and deletes files
 src/web/types.rs       writes the types of the page
 
 web/src/main.tsx       starts the page
 web/src/layout.tsx     the strip and the panes, with kept.tsx for views that stay while they are hidden
 web/src/panes.ts       mode, view and widths
 web/src/middle.tsx     the tabs in the middle and the view of the selected one
-web/src/tabs.ts        the open tabs
+web/src/tabs.ts        the open tabs, one of which can be the preview
+web/src/documents.ts   the open files: their text, saving and conflicts
+web/src/unsaved.ts     which files have unsaved text, and its copy in the browser
 web/src/sai.tsx        the pane of sai, with paste.ts for what is pasted there
 web/src/server.ts      token, requests, the WebSocket and what has changed on disk
 web/src/keys.ts        every shortcut of the page
@@ -115,6 +118,7 @@ web/src/codemirror.ts  colors, languages and extensions of every view with code
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
 web/src/files.tsx, search.tsx, changes.tsx  the views on the left
 web/src/rows.tsx       a long list of which only the rows on screen exist
+web/src/menu.tsx, dialog.tsx                the menu of a right click, and a question
 web/src/editor.tsx, diff.tsx                the views in the middle
 web/src/compare.ts     finds what differs between two texts
 ```
@@ -481,6 +485,22 @@ web/src/compare.ts     finds what differs between two texts
   CodeMirror estimates the height of wrapped lines that are off the screen, and `@codemirror/merge` then moves its spacers forever.
 - A diff keeps its place itself when its text or its form changes, see `goTo`.
   CodeMirror does so only in an editor that scrolls itself or has the focus.
+- Unsaved text is never lost, and saving never replaces a version that the user has not seen.
+  The page sends the hash of the version from which its text comes, and `files::save` compares it under `Project::changes`.
+  After `Document::compare`, the text counts as coming from the version on disk, so the next save may replace it.
+- `documents.ts` has the text of a file, and no view does.
+  A view passes each change to `edit`, and follows when `text` changes by itself, see `changesTo`.
+  So a file can be open as itself and as a diff.
+- The reads and saves of a document run one after the other.
+  Otherwise, a read from before a save would look like a change of another program after it.
+- A file is saved with the bytes that it had, apart from what the user has changed.
+  Only when all its line ends are those of Windows, they are the separator of the lines.
+  Otherwise a carriage return is a character, see `contentOf`.
+- `Project::resolve` follows a link, and `Project::place` does not.
+  Reading and saving need the first one, and renaming and deleting the second, or they would act on what the link leads to.
+- `documents.ts` needs the text of CodeMirror, so what the page loads at the start may import it only with `import()`.
+- The page connects again for as long as it is open.
+  So a test that calls `start` needs mocked timers, or it never ends.
 - What is stored in the browser can come from another version, so `remembered` needs a check for it.
 - Colors, sizes and fonts are variables in `style.css`.
   xterm.js and CodeMirror take theirs from there.
@@ -755,6 +775,8 @@ Ask before you change one.
 - The built page is not in git.
   Without it, `build.rs` embeds a page that says how to build it, so `cargo build` needs no Node.
 - git runs as a program, so hooks, credentials and the config of the user count.
+- Deleting a file asks first, because no git brings an untracked one back, and the key for it is easy to hit.
+- Comparing with the version on disk uses the editor and no view of its own, so the user can edit and save there.
 - A discard asks no question, and a commit without a staged file is not offered instead of staging everything.
 - xterm.js has no way to give its styles a nonce, so the CSP allows `unsafe-inline` for styles, and only for them.
 - `sai serve` sets `TERM_PROGRAM`, and sai copies through the browser then.

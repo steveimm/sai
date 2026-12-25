@@ -309,6 +309,7 @@ fn a_page_can_stage_and_commit() {
 #[test]
 fn a_file_is_saved_only_over_the_version_that_was_read() {
     let sandbox = Sandbox::new("serve-files", |_, _| text("Hello."));
+    std::fs::create_dir(sandbox.path("work/src")).unwrap();
     sandbox.write("work/src/a b", "one\r\n");
     let server = Server::start(&sandbox);
     let (login, own) = (format!("Bearer {}", server.token), format!("http://{}", server.address));
