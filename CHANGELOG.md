@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.4.0](https://github.com/steveimm/sai/compare/v1.3.0...v1.4.0) (2026-12-25)
+
+
+### Features
+
+* edit waiting messages only with alt+↑, no longer with shift+← ([#109](https://github.com/steveimm/sai/issues/109)) ([a380979](https://github.com/steveimm/sai/commit/a380979d3c76a64ad474e737b21a196a4be6b7f7))
+* let a subagent work in a folder of its own ([#117](https://github.com/steveimm/sai/issues/117)) ([05cacff](https://github.com/steveimm/sai/commit/05cacfff3f88f4d8586f84a92b1b08d5127dd91f))
+* let the agent read files with line numbers ([#110](https://github.com/steveimm/sai/issues/110)) ([d5aea16](https://github.com/steveimm/sai/commit/d5aea1694a542fd0ffbcfc12bd3c478b82c958cd))
+* make a recap at once, also while the agent works ([#114](https://github.com/steveimm/sai/issues/114)) ([97a686c](https://github.com/steveimm/sai/commit/97a686c8948483359a8d5020f735719759e14d4b))
+* resume subagents after sai was restarted ([#111](https://github.com/steveimm/sai/issues/111)) ([aa3be4a](https://github.com/steveimm/sai/commit/aa3be4a98e76d8549b928ee2231337b92bf2988e))
+* say "Queuing" while a subagent waits for its turn ([#108](https://github.com/steveimm/sai/issues/108)) ([0627171](https://github.com/steveimm/sai/commit/0627171bb99f20197cd20c38e296a28f811c48e8))
+* say "Steer or follow up" in the input box while the agent works ([#103](https://github.com/steveimm/sai/issues/103)) ([4be18f1](https://github.com/steveimm/sai/commit/4be18f1307d575517fc3fd6efae9fafd0856afce))
+* show only the tokens in use in the list of subagents ([#101](https://github.com/steveimm/sai/issues/101)) ([e90c68e](https://github.com/steveimm/sai/commit/e90c68eb6d6866b2e816aa8734df622db78d6b53))
+* show the title and the message when the agent writes to a subagent ([#112](https://github.com/steveimm/sai/issues/112)) ([80834fb](https://github.com/steveimm/sai/commit/80834fbf0acdca19d4353c1a3b5055ff6057df4e))
+* tell the model which messages come from sai ([#113](https://github.com/steveimm/sai/issues/113)) ([956eb93](https://github.com/steveimm/sai/commit/956eb932f18554e06ad8af190d1326435004cf60))
+* turn skills and MCP servers on or off in /skills and /mcp ([#118](https://github.com/steveimm/sai/issues/118)) ([4440767](https://github.com/steveimm/sai/commit/44407679dd113a495fa85a644b2037390b2866d3))
+
+
+### Bug Fixes
+
+* do not send all instructions again only because sai was updated ([#107](https://github.com/steveimm/sai/issues/107)) ([edb8346](https://github.com/steveimm/sai/commit/edb834642f13cc42a614cf5157c8300d90f397dc))
+* end the download and install messages without a period ([#104](https://github.com/steveimm/sai/issues/104)) ([e78fce9](https://github.com/steveimm/sai/commit/e78fce901163181254d1cc11889014d7ba7728c6))
+* keep the usage of the Claude plan from falling back to 0% ([#116](https://github.com/steveimm/sai/issues/116)) ([1ac3abc](https://github.com/steveimm/sai/commit/1ac3abcf29f8d6ecf44343a0fb081f57d20ed8ac))
+* keep the working indicator steady while you type ([#115](https://github.com/steveimm/sai/issues/115)) ([de8496c](https://github.com/steveimm/sai/commit/de8496c9ce1c010d4f32148c523bac29225125dc))
+
 ## [1.3.0](https://github.com/steveimm/sai/compare/v1.2.2...v1.3.0) (2026-12-24)
 
 
