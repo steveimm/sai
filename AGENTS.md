@@ -498,7 +498,8 @@ web/src/compare.ts     finds what differs between two texts
 - An empty line starts and ends at the same place, so the package does not see that one at the start of a change is new, and shows no mark.
   So `compare` moves such a change behind the empty line that follows, see `leaveEmptyLines`.
 - The package takes back a change with a string, and CodeMirror splits a string at each carriage return.
-  So all buttons use `takeBack`, which takes the lines of the older version as they are, and `olderText` makes them fit the document.
+  So all buttons use `takeBack`, which takes the lines of the older version as they are.
+  Only the document knows whether its lines keep a carriage return, so each older version goes through its `linesOf`, or saving writes `\r\r\n`.
 - The cursor must not stay in folded lines, or the user types where nobody can see it, see `unfoldAtCursor`.
 - Two columns do not wrap their lines.
   CodeMirror estimates the height of wrapped lines that are off the screen, and `@codemirror/merge` then moves its spacers forever.

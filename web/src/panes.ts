@@ -11,7 +11,7 @@ const [isSaiOpen, setSaiOpen] = remembered("sai", true, oneOf(true, false))
 /** In pixels. */
 const [widths, setWidths] = remembered(
     "widths",
-    { left: 240, sai: Math.round(globalThis.innerWidth * 0.42) },
+    { left: 240, sai: Math.round(globalThis.innerWidth / 3) },
     (stored) => Number.isFinite(stored?.left) && Number.isFinite(stored?.sai),
 )
 /** The view that the user has asked for, until it has taken the focus. */

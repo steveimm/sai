@@ -5,7 +5,7 @@ import { EditorView } from "@codemirror/view"
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"
 import { common, indentationOf, languageOf } from "./codemirror.ts"
 import { goTo, oneColumn, type Place, placeOf, readOnly, type Shown, type Start, type Texts, twoColumns } from "./columns.tsx"
-import { type Document, documentAt, olderText } from "./documents.ts"
+import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
 import { Kept } from "./kept.tsx"
 import { Notices } from "./notices.tsx"
@@ -23,9 +23,7 @@ const linesOf = (text: string) => Text.of(text.split(/\r\n?|\n/))
 
 interface Loaded {
     /** What git has, and what was on disk then. */
-    texts?: Texts
-    canEdit?: boolean
-    note?: string
+    sides?: Sides
     language?: Extension
     problem?: string
 }
@@ -46,14 +44,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         const { path, staged } = props.tab
         try {
             const [sides, language] = await Promise.all([request<Sides>("GET", "/api/changes/file", { path, staged }), languageOf(path)])
-            const { before, after, canEdit, note } = sides
-            // The state of git also changes with other files, and then the view must not move.
-            const known = (text: Text, last?: Text) => (last?.eq(text) ? last : text)
-            const texts = {
-                before: known(canEdit ? olderText(before, after) : linesOf(before), value?.texts?.before),
-                after: known(linesOf(after), value?.texts?.after),
-            }
-            return { texts, canEdit, note: note ?? undefined, language }
+            return { sides, language }
         } catch (error) {
             // Without a connection, the last text stays.
             if (error instanceof RequestError && error.status === 0 && value) return value
@@ -65,17 +56,26 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
     const isUnsaved = () => !props.tab.staged && unsaved().has(props.tab.path)
     /** The document that the user edits here. Unsaved text stays in view, also when the file is gone. */
     const edited = createMemo<Document | undefined>((before) => {
-        const { canEdit, problem, texts } = loaded.latest ?? {}
+        const { sides, problem } = loaded.latest ?? {}
         // A file that was gone is there again as soon as it is saved, and git says so only later.
-        const isBack = !canEdit && texts?.after.length === 0 && before?.isGone() === false
-        return isUnsaved() || (!problem && (canEdit || isBack)) ? documentAt(props.tab.path) : undefined
+        const isBack = sides?.canEdit === false && sides.after === "" && before?.isGone() === false
+        return isUnsaved() || (!problem && (sides?.canEdit || isBack)) ? documentAt(props.tab.path) : undefined
     })
+    // The state of git also changes with other files, and the view must not move when the texts are the same.
+    const [oldString, newString] = [createMemo(() => loaded.latest?.sides?.before), createMemo(() => loaded.latest?.sides?.after)]
+    const lineEnds = createMemo(() => edited()?.lineEnds())
+    const before = createMemo(() => {
+        const [text, document] = [oldString(), edited()]
+        lineEnds()
+        return text === undefined ? undefined : untrack(() => (document?.linesOf ?? linesOf)(text))
+    })
+    const onDisk = createMemo(() => linesOf(newString() ?? ""))
     const texts = createMemo((): Texts | undefined => {
-        const [document, last] = [edited(), loaded.latest]
-        if (!document) return last?.problem ? undefined : last?.texts
+        const [document, old] = [edited(), before()]
+        if (!document) return loaded.latest?.problem || !old ? undefined : { before: old, after: onDisk() }
         const after = document.text()
         // To compare, the version on disk takes the place of the one in git.
-        return after && { before: document.compared() ?? last?.texts?.before ?? after, after }
+        return after && { before: document.compared() ?? old ?? after, after }
     })
 
     let shown: Shown | undefined
@@ -182,9 +182,9 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
     )
 
     const note = () => {
-        const { problem, note } = loaded.latest ?? {}
+        const { problem, sides } = loaded.latest ?? {}
         // The document has the same problem when it was read at the same time.
-        return problem === edited()?.error() ? note : (problem ?? note)
+        return (problem !== edited()?.error() && problem) || sides?.note
     }
     return (
         <div class="diff">

@@ -85,7 +85,7 @@ const { closeTab, openTab, restoreTabs, selectedTab, tabs } = await import("../s
 const { close, closing, restoreUnsaved, setClosing, unsaved } = await import("../src/unsaved.ts")
 const { connection, start } = await import("../src/server.ts")
 restoreTabs("/work")
-const { documentAt, moveDocuments, olderText, saveSelected } = await import("../src/documents.ts")
+const { documentAt, moveDocuments, saveSelected } = await import("../src/documents.ts")
 
 const settle = () => new Promise((done) => setImmediate(done))
 const file = (path: string) => ({ kind: "file", path }) as const
@@ -413,20 +413,29 @@ test("saving in a diff does not bring a deleted file back", async () => {
     assert.equal(files.get("a"), "mine")
 })
 
+/** Takes back these changes of a document, as the buttons do. */
+function revert(document: ReturnType<typeof documentAt>, original: Text, choose = (_: number) => true): number {
+    const now = document.text()
+    assert(now)
+    const chunks = Chunk.build(original, now, { override: compare })
+    const changes = chunks.filter((_, index) => choose(index)).map((chunk) => takeBack(chunk, original, now))
+    document.edit(ChangeSet.of(changes, now.length).apply(now))
+    return chunks.length
+}
+
 test("only what has changed differs from an older version, whatever the line ends are", async () => {
-    const lines = (version: string, now: string) => olderText(version, now).toJSON()
-    assert.deepEqual(lines("a\r\nb\r\n", "a\r\nc\r\n"), ["a", "b", ""])
-    assert.deepEqual(lines("a\r\nb\r\n", "a\nb\n"), ["a", "b", ""])
+    const lines = async (before: string, now: string) => {
+        const document = await open(`${before} to ${now}`, now)
+        return [document.linesOf(before).toJSON(), document.text()?.toJSON()]
+    }
+    assert.deepEqual((await lines("a\r\nb\r\n", "a\r\nc\r\n"))[0], ["a", "b", ""])
+    assert.deepEqual((await lines("a\r\nb\r\n", "a\nb\n"))[0], ["a", "b", ""])
     // The document has the carriage returns in its lines, because this file has both kinds.
-    const document = await open("a", "a\r\nb\n")
-    assert.deepEqual(
-        [lines("a\r\nb\r\n", "a\r\nb\n"), document.text()?.toJSON()],
-        [
-            ["a\r", "b\r", ""],
-            ["a\r", "b", ""],
-        ],
-    )
-    assert.deepEqual(lines("\ufeffa\n", "\ufeffb\n"), ["a", ""])
+    assert.deepEqual(await lines("a\r\nb\r\n", "a\r\nb\n"), [
+        ["a\r", "b\r", ""],
+        ["a\r", "b", ""],
+    ])
+    assert.deepEqual((await lines("\ufeffa\n", "\ufeffb\n"))[0], ["a", ""])
 })
 
 test("a change that is taken back has the bytes of the older version", async () => {
@@ -441,22 +450,59 @@ test("a change that is taken back has the bytes of the older version", async () 
     ]
     for (const [number, [before, after]] of pairs.entries()) {
         const document = await open(`file ${number}`, after)
-        const now = document.text()
-        assert(now)
-        const original = olderText(before, after)
-        const chunks = Chunk.build(original, now, { override: compare })
-        document.edit(
-            ChangeSet.of(
-                chunks.map((chunk) => takeBack(chunk, original, now)),
-                now.length,
-            ).apply(now),
-        )
+        revert(document, document.linesOf(before))
         await document.save()
         assert.equal(files.get(document.path()), before)
     }
+})
 
-    // The file has only line ends of Windows now, so a line of the older version cannot bring another one.
-    assert.deepEqual(olderText("one\r\ntwo\n", "ONE\r\ntwo\r\n").toJSON(), ["one", "two", ""])
+test("taking back changes writes no line end that neither version had", async () => {
+    const kinds = { CRLF: ["\r\n"], LF: ["\n"], both: ["\r\n", "\n"] }
+    type Kind = keyof typeof kinds
+    const write = (lines: string[], kind: Kind) => lines.map((line, index) => line + kinds[kind][index % kinds[kind].length]).join("")
+    const endsIn = (text: string) => new Set(text.match(/\r*\n/g))
+    const names = Object.keys(kinds) as Kind[]
+    const [old, now] = [
+        ["one", "", "two", "three", "", "four"],
+        ["ONE", "", "two", "new", "", "three", "FOUR"],
+    ]
+
+    for (const [oldKind, nowKind] of names.flatMap((one) => names.map((other) => [one, other] as const))) {
+        const [before, after] = [write(old, oldKind), write(now, nowKind)]
+        // The older version is that of git, or the one on disk after "Compare".
+        for (const isCompared of [false, true]) {
+            const start = async (name: string) => {
+                const document = await open(`${oldKind} ${nowKind} ${isCompared} ${name}`, after)
+                if (!isCompared) return { document, original: document.linesOf(before) }
+                const text = document.text()
+                document.edit(Text.of(["mine", ...(text?.toJSON() ?? [])]))
+                await change(document.path(), before)
+                document.compare()
+                const original = document.compared()
+                assert(original)
+                return { document, original }
+            }
+            const saved = async ({ document }: Awaited<ReturnType<typeof start>>) => {
+                assert.equal(await document.save(), true)
+                const text = files.get(document.path()) ?? ""
+                assert(endsIn(text).isSubsetOf(endsIn(before + after)), JSON.stringify([before, after, text]))
+                return text
+            }
+
+            const all = await start("all")
+            const count = revert(all.document, all.original)
+            const text = await saved(all)
+            // A document has all lines with the same end, unless its file had both kinds when it was read.
+            const fits = nowKind === "both" || nowKind === oldKind || (nowKind === "LF" && oldKind === "both")
+            const wanted = fits ? before : write(old, nowKind)
+            assert.equal(text, wanted, JSON.stringify([before, after, isCompared]))
+            for (let index = 0; index < count; index++) {
+                const one = await start(`${index}`)
+                revert(one.document, one.original, (other) => other === index)
+                await saved(one)
+            }
+        }
+    }
 })
 
 test("a rename takes the diff along, with its unsaved text", async () => {

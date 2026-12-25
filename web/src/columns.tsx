@@ -55,10 +55,13 @@ const ownStep = isolateHistory.of("full")
 function buttonThat(run: () => void): HTMLButtonElement {
     const button = document.createElement("button")
     button.onmousedown = (event) => {
-        event.preventDefault()
         event.stopPropagation()
+        if (event.button !== 0) return
+        event.preventDefault()
         run()
     }
+    // A click without a count comes from a tool, such as a screen reader.
+    button.onclick = (event) => event.detail === 0 && run()
     // The focus goes to the text afterwards, where a key that is still held would type.
     const press = (event: KeyboardEvent) => {
         if (event.key !== "Enter" && event.key !== " ") return
@@ -95,9 +98,11 @@ export const revertWith = (name: string) => (kind: "accept" | "reject") => {
 /** Shows unchanged lines again when the cursor gets there, such as by a search, or what the user types would land out of sight. */
 const unfoldAtCursor = EditorView.updateListener.of(({ view, selectionSet, docChanged, focusChanged }) => {
     if (!selectionSet && !docChanged && !(focusChanged && view.hasFocus)) return
-    const { head } = view.state.selection.main
+    const { head, from: start, to: end } = view.state.selection.main
     const { type, from } = view.lineBlockAt(head)
-    if (type !== BlockType.WidgetRange) return
+    // What is typed over everything is in view.
+    const isEverything = start === 0 && end === view.state.doc.length && end > 0
+    if (type !== BlockType.WidgetRange || isEverything) return
     view.dispatch({ effects: [uncollapseUnchanged.of(from), EditorView.scrollIntoView(head, { y: "center" })] })
 
     const other = mergeViewSiblings(view)?.a
