@@ -1821,6 +1821,25 @@ mod tests {
         finish(&mut transcript, ToolStatus::Failed, "Unknown subagent: abc");
         assert_eq!(rows(&mut transcript), ["✗ subagent resume abc", "│ Go on.", "│ Unknown subagent: abc", "╰ Took 0.0s", ""]);
 
+        // A new one has its title in the call, and shows what it is told in the same way.
+        let mut transcript = calls(json!({ "action": "start", "title": "Read\nit", "task": task, "effort": "high" }));
+        assert_eq!(rows(&mut transcript)[..2], ["○ subagent start Read it", "│ step 1"]);
+        finish(&mut transcript, ToolStatus::Completed, "Started.");
+        let closed = rows(&mut transcript);
+        assert_eq!(closed[10..], ["│ step 10", "│ … 4 more lines · ctrl+o expand", "╰ Took 0.0s", ""]);
+        click(&mut transcript, &closed, "more lines");
+        let open = rows(&mut transcript);
+        assert_eq!(open[..3], ["✓ subagent start Read it", "  effort: high", "│ step 1"]);
+        assert_eq!(open[14..], ["│ step 13", "│ step 14", "│ Started.", "╰ Took 0.0s", ""]);
+
+        // A wrong value stays in view.
+        let mut transcript = calls(json!({ "action": "start", "title": 5, "task": "Go." }));
+        finish(&mut transcript, ToolStatus::Failed, "Invalid.");
+        let closed = rows(&mut transcript);
+        click(&mut transcript, &closed, "Took");
+        let open = rows(&mut transcript).iter().map(|row| row.trim_end().to_string()).collect::<Vec<_>>();
+        assert_eq!(open, ["✗ subagent start", "  title: 5", "│ Go.", "│ Invalid.", "╰ Took 0.0s", ""]);
+
         // Without a task there is only the call. What the others do not use is not lost in the open one.
         for (action, task) in [("resume", " "), ("pause", "Wait"), ("stop", "End")] {
             let mut transcript = calls(json!({ "action": action, "id": "2e364683", "task": task }));
@@ -1841,7 +1860,9 @@ mod tests {
         let task = "Some words of a task that has several lines.\n".repeat(30);
         let resume = json!({ "action": "resume", "id": "2e364683", "task": task });
         let read = json!({ "path": "a" });
-        for (name, arguments, output) in [("subagent", resume, "It goes on."), ("read", read, task.as_str())] {
+        let start = json!({ "action": "start", "title": "Read", "task": task });
+        let calls = [("subagent", start, "Started."), ("subagent", resume, "It goes on."), ("read", read, task.as_str())];
+        for (name, arguments, output) in calls {
             for has_result in [false, true] {
                 let mut tool = Tool::new("1", name, &arguments.to_string(), Path::new(""));
                 tool.result = has_result.then(|| ToolResult::new("1", name, ToolStatus::Completed, vec![Part::text(output)]));
