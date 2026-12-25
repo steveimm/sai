@@ -609,6 +609,28 @@ fn the_effort_and_a_pause_are_for_the_subagent_on_screen() {
 }
 
 #[test]
+fn changed_variables_of_the_config_need_a_restart() {
+    let sandbox = Sandbox::new("reload-variables", |_, _| text("Hello."));
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    sandbox.write("home/config.toml", &format!("{config}[env]\nSAI_TEST = \"a\"\n"));
+    let warning = "The changes of [env] in the config count when sai starts again.";
+    // It still needs one after the first time.
+    for _ in 0..2 {
+        terminal.write("/reload\r");
+        terminal.wait_for(warning);
+        terminal.write("/new\r");
+        terminal.wait_until_gone(warning);
+    }
+    // The change is taken back.
+    sandbox.write("home/config.toml", &config);
+    terminal.write("/reload\rHi\r");
+    terminal.wait_for("Hello.");
+    assert!(!terminal.has(warning));
+    terminal.close();
+}
+
+#[test]
 fn a_subagent_on_screen_has_the_new_config_and_the_skills_of_its_folder() {
     let sandbox = Sandbox::new("folder", |_, request| match last(request) {
         content if content.ends_with("Now") => text("It is near."),

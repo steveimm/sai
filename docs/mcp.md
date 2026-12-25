@@ -72,7 +72,7 @@ Opening a folder with an `mcp.json` starts its programs without a question, so l
 
 `${NAME}` is replaced by the environment variable in `command`, `args`, `env`, `cwd`, `url` and `headers`.
 When it is not set, the server does not start.
-The variable must be exported in the shell that starts sai.
+The variable comes from the shell that starts sai or from `[env]` in `config.toml`, see [configuration.md](configuration.md).
 Use it for keys, above all in a project whose files others can read.
 
 An entry below `mcpServers` in the documentation of a server works as it is.

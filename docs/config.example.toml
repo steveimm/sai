@@ -9,6 +9,10 @@ max_subagents = 4
 # More folders with skills. Relative paths start at the working directory.
 skills = ["~/.claude/skills", ".claude/skills"]
 
+# Environment variables for sai and everything that it starts. One that the shell has set stays.
+[env]
+# EXA_API_KEY = "..."
+
 [compaction]
 auto = true
 # Compact when fewer tokens than this are left, and keep about this much of the recent conversation.
@@ -46,7 +50,7 @@ name = "gpt-oss"
 context_window = 131072
 effort = ["low", "medium", "high"]
 
-# A hosted service. The key comes from an environment variable.
+# A hosted service. The key comes from an environment variable, of the shell or of [env].
 [providers.deepseek]
 base_url = "https://api.deepseek.com/v1"
 api_key_env = "DEEPSEEK_API_KEY"

@@ -533,12 +533,17 @@ impl App {
     /// Reads all files that configure sai again. An error in the config changes nothing.
     fn reload(&mut self) -> Result<()> {
         self.check_unused()?;
-        self.use_config(Config::load()?);
+        let config = Config::load()?;
+        let needs_restart = config.env != self.first_env;
+        self.use_config(config);
         // Subagents can be in other folders than the one that is entered now.
         self.shared.update_skills();
         self.agent.enter(&self.agent.cwd());
         self.enter_folder(true);
         self.notify("Reloaded the config, AGENTS.md, skills and MCP servers.");
+        if needs_restart {
+            self.warn("The changes of [env] in the config count when sai starts again.".into());
+        }
         Ok(())
     }
 

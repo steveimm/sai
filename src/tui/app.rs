@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -179,6 +179,8 @@ pub struct App {
     pub settled: CancellationToken,
     /// Whether all servers have listed their models or failed. False while they are asked again.
     pub is_listed: bool,
+    /// `[env]` of the config with which sai has started.
+    pub first_env: BTreeMap<String, String>,
     /// The last problem with the lists of models, which is shown once.
     list_problem: String,
 
@@ -368,6 +370,7 @@ impl App {
             closing: Vec::new(),
             settled,
             is_listed: false,
+            first_env: shared.config().env.clone(),
             list_problem: String::new(),
             views: HashMap::new(),
             viewing: agent.id.clone(),

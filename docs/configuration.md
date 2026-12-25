@@ -31,20 +31,36 @@ An unknown option or a wrong value is an error, and sai does not start until it 
 | `effort` | How much the model thinks, until you choose a level with `/effort`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. |
 | `max_subagents` | How many subagents run at once, until you change the number in `/agents`: 1 or more, 4 by default. |
 | `skills` | More folders with skills. Relative paths start at the working directory. |
+| `[env]` | Environment variables for sai and everything that it starts, see below. |
 | `[compaction]` | When and how a long conversation is summarized, see [sessions.md](sessions.md). |
 | `[providers.<name>]` | A server with models, or Claude Code, see [models.md](models.md). |
 
 TOML needs the plain keys, such as `model`, before the first `[table]`.
 
+### Environment variables
+
+```toml
+[env]
+EXA_API_KEY = "..."
+```
+
+These variables are set for sai, the commands of the agent, MCP servers and Claude Code, which gets none that start with `ANTHROPIC_`.
+Each value is a text in quotes, also a number.
+One that is already set in the shell that starts sai keeps its value.
+A change counts from the next start of sai, not with `/reload`.
+
 `${NAME}` in `api_key` and `headers` is replaced by the environment variable, also in `mcp.json`.
-Keep secrets in environment variables and not in this file.
-The variable must be exported in the shell that starts sai.
+The variable comes from the shell or from `[env]`.
+
+The agent can read `config.toml` and all environment variables.
+Do not publish the file when it has keys, for example with your dotfiles.
 
 ## What takes effect when
 
 - `/reload` applies changes of `config.toml`, `AGENTS.md`, skills and `mcp.json` to the open session.
   The agent cannot run it, so it asks you to after it has changed one of these files.
   When `config.toml` has an error, sai shows it and reloads nothing.
+  Only `[env]` needs a restart.
 - Without `/reload`, `config.toml` is read when sai starts, and the other files also when you open a session or change the folder with `/cd`.
 - An open session keeps its model and effort, also after `/reload` and `/new`.
   A changed `model` in `config.toml` counts when sai starts.
@@ -63,6 +79,9 @@ A second sai reads the new config and shows whether it works:
 sai -p "Say hello." < /dev/null                    # the config, the MCP servers of this folder and the current model
 sai -m local/new-model -p "Say hello." < /dev/null # a new provider or model
 ```
+
+A command of the agent has the variables that `[env]` had when sai started.
+To check a changed one, remove the old value first, such as with `env -u EXA_API_KEY sai -p "Say hello." < /dev/null`.
 
 Problems go to standard error, such as a wrong option, a provider that does not list its models or an MCP server that did not start.
 A provider with `models` in the config is asked only when you use one of them, so use `-m` after you add one.
