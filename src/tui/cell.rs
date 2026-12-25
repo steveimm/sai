@@ -226,10 +226,10 @@ impl Tool {
         expanded || !on_demand || result.status != ToolStatus::Completed
     }
 
-    /// One row for the call, one for its status, and the task and the output between them.
+    /// One row for the call, one for its status, and the task of an opened call and the output between them.
     fn estimate(&self, width: usize, expanded: bool) -> usize {
         let shown = |rows: usize, limit: usize| if expanded { rows } else { rows.min(limit) };
-        let task = self.task().map_or(0, |task| shown(estimate(task.len(), width), PREVIEW_ROWS));
+        let task = self.task().filter(|_| expanded).map_or(0, |task| estimate(task.len(), width));
         let Some(result) = self.result.as_ref().filter(|result| self.shows_output(result, expanded)) else { return 2 + task };
         let length = |part: &Part| match part {
             Part::Text { text } => text.len(),
@@ -299,8 +299,8 @@ impl Tool {
 
     fn body(&self, width: usize, expanded: bool) -> Vec<Row> {
         let limit = if expanded { usize::MAX } else { PREVIEW_ROWS };
-        let task = self.task().map(|task| head_rows(plain(&task).trim_matches('\n'), width, limit, Style::new()));
-        let mut rows = task.unwrap_or_default();
+        let task = self.task().filter(|_| expanded);
+        let mut rows = task.map_or_else(Vec::new, |task| head_rows(plain(&task).trim_matches('\n'), width, limit, Style::new()));
         rows.extend(self.output(width, limit, expanded));
         rows
     }
