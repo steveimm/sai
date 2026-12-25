@@ -18,8 +18,8 @@ const COLUMNS: u16 = 80;
 const ROWS: u16 = 24;
 
 /// The interface of sai, seen from the side of the terminal.
-struct Terminal {
-    sai: Child,
+pub struct Terminal {
+    pub sai: Child,
     side: File,
     /// The characters of each row.
     screen: Vec<Vec<char>>,
@@ -29,7 +29,7 @@ struct Terminal {
 
 impl Terminal {
     /// Starts sai when this text was already typed. The answer about the colors comes as late as over a slow connection.
-    fn start(mut command: Command, typed: &str) -> Self {
+    pub fn start(mut command: Command, typed: &str) -> Self {
         let (mut ours, mut its) = (0, 0);
         let (ours, its) = unsafe {
             assert_eq!(libc::openpty(&mut ours, &mut its, null_mut(), null_mut(), null_mut()), 0);
@@ -62,7 +62,7 @@ impl Terminal {
         assert_eq!(unsafe { libc::ioctl(self.side.as_raw_fd(), libc::TIOCSWINSZ as _, &size) }, 0);
     }
 
-    fn write(&mut self, keys: &str) {
+    pub fn write(&mut self, keys: &str) {
         self.side.write_all(keys.as_bytes()).unwrap();
     }
 
@@ -81,7 +81,7 @@ impl Terminal {
     }
 
     /// Waits until this text is on the screen, which it can be already.
-    fn wait_for(&mut self, text: &str) {
+    pub fn wait_for(&mut self, text: &str) {
         self.read_while(text, |terminal, written| {
             terminal.show(written);
             !terminal.rows().iter().any(|row| row.contains(text))
@@ -89,14 +89,14 @@ impl Terminal {
     }
 
     /// Waits until this text is no longer on the screen.
-    fn wait_until_gone(&mut self, text: &str) {
+    pub fn wait_until_gone(&mut self, text: &str) {
         self.read_while(text, |terminal, written| {
             terminal.show(written);
             terminal.has(text)
         });
     }
 
-    fn has(&self, text: &str) -> bool {
+    pub fn has(&self, text: &str) -> bool {
         self.rows().iter().any(|row| row.contains(text))
     }
 
@@ -108,7 +108,7 @@ impl Terminal {
         });
     }
 
-    fn rows(&self) -> Vec<String> {
+    pub fn rows(&self) -> Vec<String> {
         self.screen.iter().map(|row| row.iter().collect()).collect()
     }
 
@@ -177,7 +177,7 @@ impl Terminal {
     }
 
     /// Closes the terminal and returns the exit code of sai, unless it goes on without one.
-    fn close(mut self) -> Option<i32> {
+    pub fn close(mut self) -> Option<i32> {
         drop(self.side);
         for _ in 0..1000 {
             if let Some(status) = self.sai.try_wait().unwrap() {
@@ -652,6 +652,10 @@ fn a_subagent_on_screen_has_the_new_config_and_the_skills_of_its_folder() {
     terminal.read_until("completed");
     terminal.write("\r");
     terminal.wait_for("back to Main");
+    // Only the main agent has memory.
+    terminal.write("\x1b[5~\x1b[5~");
+    terminal.wait_for("Skills: ");
+    assert!(!terminal.has("Memory: "));
 
     sandbox.configure("effort = [\"low\", \"high\"]");
     terminal.write("/reload\r");
@@ -953,7 +957,7 @@ fn write_skill(sandbox: &Sandbox, name: &str) {
     sandbox.write(&format!("home/skills/{name}/SKILL.md"), &format!("---\ndescription: To {name}.\n---\nText of {name}."));
 }
 
-fn system(request: &Value) -> &str {
+pub fn system(request: &Value) -> &str {
     messages(request)[0]["content"].as_str().unwrap()
 }
 

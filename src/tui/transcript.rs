@@ -16,7 +16,7 @@ use crate::llm::message::{
 };
 use crate::process::background::Update;
 use crate::session::{Entry, Session};
-use crate::text::{count_tokens, format_duration, plain, single_line};
+use crate::text::{count_tokens, format_duration, plain, plural, single_line};
 use crate::tui::cell::{self, Cell, FROM_MAIN, Icon, Tool, skill_title};
 use crate::tui::markdown::Stream;
 use crate::tui::row::{self, Join, Row};
@@ -248,6 +248,14 @@ impl Transcript {
         }
     }
 
+    /// Replaces the line of the header that starts like this.
+    pub fn set_header_line(&mut self, start: &str, line: Line<'static>) {
+        let Some(Cell::Header(lines)) = self.blocks.first().map(|block| &block.cell) else { return };
+        let mut lines = lines.clone();
+        lines.iter_mut().filter(|old| old.to_string().starts_with(start)).for_each(|old| *old = line.clone());
+        self.set_header(lines);
+    }
+
     pub fn push(&mut self, cell: Cell) {
         self.blocks.push(Block::new(cell, false));
     }
@@ -299,6 +307,14 @@ impl Transcript {
                     None => self.push(self.call(id, SHELL, &Tool::shell_arguments(command))),
                 }
                 self.finish_tool(shell_result(id, output, *exit_code, moved_to.as_deref(), *duration_ms));
+            }
+            Message::Memory { memory, .. } => {
+                let (icon, state) = match memory {
+                    Some(memory) => (Icon::Done, plural(memory.notes.len() + memory.left_out, "note", "notes")),
+                    None => (Icon::Waiting, "off".into()),
+                };
+                let title = vec![Span::styled("Memory", bold()), Span::styled(format!(" · {state}"), dim())];
+                self.push(Cell::Event { icon, title: title.into(), details: message.untagged_text().unwrap_or_default() });
             }
             Message::Note { .. } | Message::Servers { .. } | Message::Skills { .. } => {
                 self.push(Cell::Note(message.untagged_text().unwrap_or_default()));

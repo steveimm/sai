@@ -1,6 +1,7 @@
 mod calls;
 mod compact;
 pub mod events;
+pub mod memory;
 mod permissions;
 pub mod prompt;
 mod recap;
@@ -9,6 +10,7 @@ pub mod subagent;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
@@ -23,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::calls::Repeats;
 use crate::agent::events::Events;
 pub use crate::agent::events::{Approval, Event, Retry};
+use crate::agent::memory::Memory;
 use crate::agent::prompt::System;
 use crate::agent::recap::Recap;
 use crate::agent::subagent::Subagents;
@@ -277,6 +280,8 @@ pub struct Agent {
     recap: Mutex<Option<Recap>>,
     pub role: Role,
     place: RwLock<Place>,
+    /// Whether the user has deleted a note since the model last got the list. The model may have written it itself, so no list has it.
+    has_deleted_note: AtomicBool,
     session: Mutex<Session>,
     choice: Mutex<Option<Choice>>,
     queue: Mutex<Queue>,
@@ -310,6 +315,16 @@ pub enum Role {
 struct Place {
     cwd: PathBuf,
     system: System,
+    /// The notes as they were last read. They stay when memory is turned off, until the model hears of that, see `Agent::changed_memory`.
+    memory: Option<Memory>,
+    /// How many entries the session had when the system prompt was built.
+    start: usize,
+}
+
+impl Place {
+    fn new(cwd: &Path, system: System, session: &Session) -> Self {
+        Self { cwd: cwd.into(), memory: system.memory.clone(), system, start: session.entries().len() }
+    }
 }
 
 /// When a batch of queued messages is taken.
@@ -339,7 +354,8 @@ impl Agent {
             by_user: Mutex::default(),
             recap: Mutex::default(),
             role,
-            place: RwLock::new(Place { cwd: session.cwd.clone(), system }),
+            place: RwLock::new(Place::new(&session.cwd, system, &session)),
+            has_deleted_note: AtomicBool::new(false),
             session: Mutex::new(session),
             choice: Mutex::new(choice),
             queue: Mutex::default(),
@@ -404,7 +420,8 @@ impl Agent {
     /// Builds the system prompt for a directory from what the files say now.
     pub fn enter(&self, cwd: &Path) {
         let system = prompt::system(&self.shared, cwd, self.main_folder().as_deref());
-        *self.place.write().unwrap() = Place { cwd: cwd.into(), system };
+        let place = Place::new(cwd, system, &self.session());
+        *self.place.write().unwrap() = place;
         self.update_context();
         self.emit(Event::Changed);
     }
@@ -412,6 +429,29 @@ impl Agent {
     /// The skills that the system prompt names.
     pub fn named_skills(&self) -> Vec<String> {
         self.place.read().unwrap().system.skills.clone()
+    }
+
+    fn has_memory(&self) -> bool {
+        matches!(self.role, Role::Main) && memory::is_on(&self.shared)
+    }
+
+    /// The notes that count now. None for a subagent and while memory is off.
+    fn memory(&self) -> Option<Memory> {
+        self.place.read().unwrap().memory.clone().filter(|_| self.has_memory())
+    }
+
+    /// Reads the notes again. The model knows what it has written itself, so this does not happen after each change of a file.
+    fn update_memory(&self) {
+        let memory = self.has_memory().then(|| Memory::read(&self.cwd()));
+        self.place.write().unwrap().memory = memory;
+    }
+
+    /// Deletes a note for the user. Of a link, only the link itself.
+    pub fn delete_note(&self, path: &Path) -> std::io::Result<()> {
+        std::fs::remove_file(path).or_else(|error| if error.kind() == ErrorKind::NotFound { Ok(()) } else { Err(error) })?;
+        self.has_deleted_note.store(true, Ordering::Relaxed);
+        self.update_memory();
+        Ok(())
     }
 
     pub fn queue(&self) -> MutexGuard<'_, Queue> {
@@ -529,6 +569,8 @@ impl Agent {
     pub fn go_to(&self, after: usize) {
         self.queue().hold = true;
         self.push(Entry::Branch { after });
+        // The other branch can have saved and deleted notes.
+        self.update_memory();
         self.update_context();
     }
 
@@ -583,6 +625,51 @@ impl Agent {
         let told = self.last_told(|message| if let Message::Skills { skills } = message { Some(skills) } else { None });
         let known = told.unwrap_or_else(|| self.named_skills());
         (known != skills).then_some(Message::Skills { skills })
+    }
+
+    /// The notes and whether memory is on, when the conversation and the system prompt say something else.
+    fn changed_memory(&self) -> Option<Message> {
+        if !matches!(self.role, Role::Main) {
+            return None;
+        }
+        // Turned off and on again before the model hears of it, the notes are not read again and nothing is news.
+        if self.memory().is_none() {
+            self.update_memory();
+        }
+        let memory = self.memory();
+        let has_deleted_note = self.has_deleted_note.swap(false, Ordering::Relaxed) && memory.is_some();
+        let (named, start) = {
+            let place = self.place.read().unwrap();
+            (place.system.memory.clone(), place.start)
+        };
+
+        let session = self.session();
+        let context = session.context();
+        let told = || {
+            context.iter().rev().filter_map(|(_, message)| match message.as_ref() {
+                Message::Memory { memory, with_section } => Some((memory, *with_section)),
+                _ => None,
+            })
+        };
+        let is_here = |other: &Memory| memory.as_ref().is_some_and(|memory| memory.folder == other.folder);
+        // "Off" has replaced each section before it.
+        let mut since_off = told().map_while(|(memory, with_section)| Some((memory.as_ref()?, with_section)));
+        let has_section = named.as_ref().is_some_and(is_here) || since_off.any(|(other, with_section)| with_section && is_here(other));
+        let with_section = memory.is_some() && !has_section;
+
+        // A summary can repeat an earlier message, and the model imitates calls that it made when the system prompt had the section.
+        let is_reminder = |(index, entry): &(usize, &Entry)| match entry {
+            Entry::Message { message: Message::Memory { .. } } => true,
+            Entry::Message { message: Message::Assistant(answer) } => {
+                memory.is_none() && *index < start && answer.tool_calls.iter().any(memory::names_folder)
+            }
+            _ => false,
+        };
+        let is_known = match told().next() {
+            Some((told, _)) => *told == memory && !with_section,
+            None => named.map(Memory::without_notes) == memory && !session.visible().iter().any(is_reminder),
+        };
+        (has_deleted_note || !is_known).then_some(Message::Memory { memory, with_section })
     }
 
     /// The last list of a kind that the model has got as a message. After compaction and on another branch, it may have none.
@@ -979,6 +1066,7 @@ impl Agent {
             if goes_on {
                 self.push_all(self.changed_servers());
                 self.push_all(self.changed_skills());
+                self.push_all(self.changed_memory());
             }
             self.push_all(inputs);
             if cancel.is_cancelled() {
@@ -1415,9 +1503,10 @@ fn estimate(messages: &[(usize, Cow<Message>)]) -> u64 {
 }
 #[cfg(test)]
 impl Shared {
-    /// Without a config and servers.
+    /// Without a config and servers, and without the notes of whoever runs the tests.
     pub fn in_memory() -> Arc<Self> {
-        Arc::new(Self { interactive: true, ..Self::default() })
+        let state = RwLock::new(State { memory_off: true, ..State::default() });
+        Arc::new(Self { interactive: true, state, ..Self::default() })
     }
 }
 
@@ -1438,6 +1527,7 @@ mod tests {
 
     use super::*;
     use crate::config::{ModelConfig, Provider};
+    use crate::llm::message::ToolCall;
     use crate::process::background::{CommandSpec, WatchMode};
 
     fn agent(name: &str, system: System) -> (Arc<Agent>, Events, PathBuf) {
@@ -1526,6 +1616,22 @@ mod tests {
         agent.push(Entry::Compaction { summary: "Hello.".into(), first_kept, tokens_before: 9 });
         assert_eq!([tell(&one), tell(&one)], [true, false]);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_the_main_agent_hears_that_memory_is_off() {
+        let path = crate::config::sai_dir().join("memory/a/b.md");
+        let arguments = serde_json::json!({ "path": path }).to_string();
+        let call = ToolCall { id: "a".into(), name: "read".into(), arguments, extra_content: None, refusal: None };
+        let answer = Message::Assistant(Assistant { tool_calls: vec![call], ..Assistant::default() });
+        let shared = Shared::in_memory();
+        let agent = |role| {
+            let session = Session::of([Entry::Message { message: answer.clone() }]);
+            Agent::new(shared.clone(), session, System::default(), None, role)
+        };
+        let main = agent(Role::Main);
+        let subagent = agent(Role::Subagent(Arc::downgrade(&main)));
+        assert_eq!([&main, &subagent].map(|agent| agent.changed_memory().is_some()), [true, false]);
     }
 
     #[test]

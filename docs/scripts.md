@@ -42,7 +42,7 @@ sai -c -p "And now the tests." < /dev/null
 - The run is saved as a session, so `-c` continues it, also in the interface.
 - A call that needs approval is rejected, see [permissions.md](permissions.md).
 - sai waits for its subagents, except paused ones.
-  Background tasks are not available.
+  Background tasks and [memory](memory.md) are not available.
 
 ## sai mcp and sai skill
 

@@ -54,6 +54,7 @@ It works in the folder of the main agent, or in one that the main agent names, s
 Naming a folder needs approval in the modes manual and auto, see [permissions.md](permissions.md).
 When that folder no longer exists, the subagent goes on in the folder of the main agent, and both are told.
 The MCP servers are always those of the main agent.
+It does not get the notes of the main agent, see [memory.md](memory.md).
 It uses the model and effort of the main agent unless you ask for others, such as "Let a subagent with low effort look for it".
 Its answer arrives by itself, and you can keep talking to the main agent.
 The main agent can also write to a subagent that runs, pause it, and resume one that is paused or has ended, with all it knows.

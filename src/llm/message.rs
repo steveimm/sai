@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::agent::memory::{self, Memory};
 use crate::agent::prompt;
 use crate::agent::subagent::Status;
 use crate::config::{Kind, Model, Replay};
@@ -347,6 +348,13 @@ pub enum Message {
     Skills {
         skills: Vec<String>,
     },
+    /// The notes of the main agent as they are now, or that it has none because memory is off.
+    Memory {
+        memory: Option<Memory>,
+        /// Whether it has the instructions too, because neither the system prompt nor an earlier message that still counts does.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        with_section: bool,
+    },
     /// Without it, the model continues work that was stopped. The main agent can interrupt a subagent, so it does not say who it was.
     Interrupted,
     /// Replaces everything before it after compaction.
@@ -418,6 +426,7 @@ impl Message {
                     prompt::skill_list(skills)
                 )
             }
+            Self::Memory { memory, with_section } => memory::news(memory.as_ref(), *with_section),
             Self::Interrupted => INTERRUPTED.into(),
             Self::Summary { text } => {
                 format!(
@@ -652,6 +661,13 @@ mod tests {
             (Message::Servers { servers: Vec::new() }, "The MCP servers have changed. None of them "),
             (Message::Skills { skills: vec![foreign()] }, "The skills have changed. This is the whole list "),
             (Message::Skills { skills: Vec::new() }, "The skills have changed. The list is empty "),
+            (
+                Message::Memory {
+                    memory: Some(Memory { folder: "/notes".into(), notes: vec![foreign()], left_out: 0 }),
+                    with_section: false,
+                },
+                "Memory is on, as the section ",
+            ),
             (Message::Interrupted, "The work was interrupted here on request."),
             (Message::Updates { updates: vec![serde_json::from_value(update).unwrap()] }, "Background updates."),
             (Message::Subagents { results: vec![serde_json::from_value(result).unwrap()] }, "Results of subagents."),

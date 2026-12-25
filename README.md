@@ -2,7 +2,7 @@
 
 A lean coding agent for the terminal.
 It works with any OpenAI-compatible endpoint, Claude subscription.
-Subagents, background tasks, side questions, MCP servers, skills, web search and permissions are built in.
+Subagents, background tasks, side questions, MCP servers, skills, memory, web search and permissions are built in.
 
 ## Install
 
@@ -57,6 +57,7 @@ By default, sai runs every tool call without asking.
 - [Tools](docs/tools.md)
 - [MCP servers](docs/mcp.md)
 - [Project instructions and skills](docs/skills.md)
+- [Memory](docs/memory.md)
 - [Command line and scripts](docs/scripts.md)
 
 ## Development

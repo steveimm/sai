@@ -135,7 +135,9 @@ impl Entry {
 
     /// Whether the work of a subagent went on with it. A note only states a fact, such as another folder.
     pub fn is_progress(&self) -> bool {
-        let is_fact = |message: &Message| matches!(message, Message::Note { .. } | Message::Servers { .. } | Message::Skills { .. });
+        let is_fact = |message: &Message| {
+            matches!(message, Message::Note { .. } | Message::Servers { .. } | Message::Skills { .. } | Message::Memory { .. })
+        };
         matches!(self, Self::Message { message } if !is_fact(message))
     }
 

@@ -127,6 +127,7 @@ impl Agent {
         let first_kept = first_kept.unwrap_or_else(|| self.session().entries().len());
         let summary = format!("{summary}{}", self.appendix());
         self.push(Entry::Compaction { summary, first_kept, tokens_before });
+        self.update_memory();
         self.refused.store(false, Ordering::Relaxed);
         self.update_context();
         self.emit(Event::Changed);

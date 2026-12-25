@@ -17,6 +17,7 @@ After a change, run `/reload`.
 
 Good content is what the model cannot see in the code: commands to build and test, rules, and decisions with their reasons.
 Keep it short, because it is part of every request.
+What the agent notes down by itself is separate from these files, see [memory.md](memory.md).
 
 ## Skills
 

@@ -23,7 +23,8 @@ An approved command can do anything that you can do.
 - Never: `read`, `grep`, `find`, `tool_search`, `subagent` without `cwd`, reminders, and listing, reading or stopping background tasks.
   `read`, `grep` and `find` also work outside of the working directory.
   Each call of a subagent is checked on its own.
-- Always: `bash`, `edit`, `write`, `web_search`, `web_fetch`, all MCP tools, `subagent` when it starts one with `cwd`, which names its folder, and starting a background command or a watcher with a command.
+- Not for the notes of the main agent: `edit` and `write` when they change a note of its own project, while memory is on, see [memory.md](memory.md).
+- Always: `bash`, all other calls of `edit` and `write`, `web_search`, `web_fetch`, all MCP tools, `subagent` when it starts one with `cwd`, which names its folder, and starting a background command or a watcher with a command.
 
 ## Answer a question
 
@@ -41,8 +42,8 @@ The classifier is the model of the session, with little or no thinking.
 Choose another one in `/permissions`.
 It sees your messages, the earlier calls and the pending call, and answers whether the call is safe.
 Reading, building, testing and changes in the working directory are normally approved.
-So are starting a subagent in a git worktree of the project and its changes there.
-Deleting outside of the working directory, starting a subagent outside of the project, running downloaded code, publishing, and changing sai's own files are flagged, unless you asked for exactly that.
+So are starting a subagent in a git worktree of the project and its changes there, and deleting single notes of the main agent, see [memory.md](memory.md).
+Deleting anything else outside of the working directory, deleting all notes at once, starting a subagent outside of the project, running downloaded code, publishing, and changing sai's own files are flagged, unless you asked for exactly that.
 Sending secrets or code to a place that you did not name, and that is no git remote of the project, is always flagged.
 When it does not answer within 30 seconds, its answer is unclear, or a call has more than 20 KB of arguments, such as a long new file, sai asks you.
 

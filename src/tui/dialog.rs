@@ -153,6 +153,8 @@ pub struct List {
     from_end: bool,
     /// Whether the user has moved the cursor to another item.
     is_moved: bool,
+    /// Whether the first item is a switch for all others, which the title does not count.
+    has_switch: bool,
     scroll: usize,
     /// The most rows of items on screen.
     height: usize,
@@ -173,6 +175,11 @@ impl List {
 
     pub fn filterable(mut self) -> Self {
         self.filter = Some(String::new());
+        self
+    }
+
+    pub fn with_switch(mut self) -> Self {
+        self.has_switch = true;
         self
     }
 
@@ -213,6 +220,14 @@ impl List {
         if had_none {
             self.restart();
         }
+    }
+
+    /// Replaces the items after the selected one was deleted. The one after it is selected then, or the last one.
+    pub fn set_items_after_deletion(&mut self, items: Vec<Item>) {
+        let place = self.position(&self.shown());
+        self.set_items(items);
+        let shown = self.shown();
+        self.selected = place.and_then(|place| shown.get(place).or(shown.last())).map(|item| item.id.clone());
     }
 
     fn shown(&self) -> Vec<&Item> {
@@ -317,7 +332,7 @@ impl List {
     fn title(&self, text: &str) -> Line<'static> {
         let mut line = title(text);
         if self.count() > self.visible {
-            line.push_span(Span::styled(format!(" · {}", self.count()), dim()));
+            line.push_span(Span::styled(format!(" · {}", self.count() - usize::from(self.has_switch)), dim()));
         }
         line
     }
