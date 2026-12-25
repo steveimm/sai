@@ -132,6 +132,7 @@ web/src/rows.tsx       a long list of which only the rows on screen exist
 web/src/menu.tsx, dialog.tsx                the menu of a right click, and a question
 web/src/notices.tsx    what the views in the middle say about a file, such as a conflict
 web/src/editor.tsx, diff.tsx                the views in the middle
+web/src/columns.tsx    two texts in one or two editors, with the buttons to take back a change
 web/src/compare.ts     finds what differs between two texts
 ```
 
@@ -494,6 +495,11 @@ web/src/compare.ts     finds what differs between two texts
   After an action, the focus goes to the name of a file, because the button belongs to another one by then.
 - `@codemirror/merge` compares only characters and gives up early, which makes one change of everything.
   So `compare` compares the lines first.
+- An empty line starts and ends at the same place, so the package does not see that one at the start of a change is new, and shows no mark.
+  So `compare` moves such a change behind the empty line that follows, see `leaveEmptyLines`.
+- The package takes back a change with a string, and CodeMirror splits a string at each carriage return.
+  So all buttons use `takeBack`, which takes the lines of the older version as they are, and `olderText` makes them fit the document.
+- The cursor must not stay in folded lines, or the user types where nobody can see it, see `unfoldAtCursor`.
 - Two columns do not wrap their lines.
   CodeMirror estimates the height of wrapped lines that are off the screen, and `@codemirror/merge` then moves its spacers forever.
 - A diff keeps the line of the cursor, or the first one on screen, in its place when its text or its form changes, see `goTo`.

@@ -39,10 +39,15 @@ function contentOf(text: string, separator = separatorOf(text)): Content {
 
 const stringOf = ({ text, separator, mark }: Content) => mark + text.sliceString(0, undefined, separator)
 
-/** An older version, for a comparison with the document of what is on disk now. Each line has its carriage return in both or in none. */
+/**
+ * An older version, for a comparison with the document of what is on disk now.
+ * A line of it can be taken over as it is, so it has its carriage return only when the document keeps it in the lines too.
+ */
 export function olderText(version: string, now: string): Text {
-    const isMixed = now.includes("\r\n") && separatorOf(now) === "\n"
-    return contentOf(version, isMixed ? "\n" : undefined).text
+    const { text, mark } = contentOf(version)
+    if (separatorOf(now) === "\r\n") return Text.of(version.slice(mark.length).split(/\r?\n/))
+    const hasReturns = now.includes("\r\n") || !now.includes("\n")
+    return hasReturns ? contentOf(version, "\n").text : text
 }
 
 const isEqual = (one: Content, other: Content) => one.separator === other.separator && one.mark === other.mark && one.text.eq(other.text)
@@ -264,15 +269,17 @@ export function saveSelected() {
 export function moveDocuments(from: string, to: string) {
     const isTaken = (path: string) => unsaved().has(path) || tabs().some((tab) => tab.path === path && isEditable(tab))
     batch(() => {
-        for (const tab of tabs().filter((tab) => tab.kind === "file" && isWithin(tab.path, from))) {
-            const target = to + tab.path.slice(from.length)
+        const moved = tabs().filter((tab) => isEditable(tab) && isWithin(tab.path, from))
+        for (const path of new Set(moved.map((tab) => tab.path))) {
+            const target = to + path.slice(from.length)
             if (isTaken(target)) continue
             // A draft that nobody has looked at since the page was loaded is opened for this.
-            if (unsaved().has(tab.path)) documentAt(tab.path)
+            if (unsaved().has(path)) documentAt(path)
             documents()
-                .find((document) => document.path() === tab.path)
+                .find((document) => document.path() === path)
                 ?.rename(target)
-            renameTab(tab, target)
+            // The file and its diff can both have a tab.
+            for (const tab of moved.filter((tab) => tab.path === path)) renameTab(tab, target)
         }
     })
 }

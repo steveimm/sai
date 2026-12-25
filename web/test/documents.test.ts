@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { beforeEach, mock, test } from "node:test"
-import { Text } from "@codemirror/state"
+import { Chunk } from "@codemirror/merge"
+import { ChangeSet, Text } from "@codemirror/state"
+import { compare, takeBack } from "../src/compare.ts"
 import type { ToPage } from "../src/types/ToPage.ts"
 
 /** The disk of the server. */
@@ -425,6 +427,54 @@ test("only what has changed differs from an older version, whatever the line end
         ],
     )
     assert.deepEqual(lines("\ufeffa\n", "\ufeffb\n"), ["a", ""])
+})
+
+test("a change that is taken back has the bytes of the older version", async () => {
+    const pairs = [
+        ["one\r\ntwo\r\nthree\r\n", "one\r\nTWO\nthree\r\n"],
+        ["one\r\ntwo\nthree\r\n", "ONE\r\ntwo\nTHREE\r\n"],
+        ["a\rb\nc\n", "a\rX\nc\n"],
+        ["one\r\ntwo\r\n", "one\r\n"],
+        ["one\r\ntwo\r\n", ""],
+        ["one\r\ntwo", "one\r\ntwo\r\n\r\n"],
+        ["\ufeffone\r\n\r\ntwo\r\n", "\ufeffone\r\n\r\nnew\r\n\r\ntwo\r\n"],
+    ]
+    for (const [number, [before, after]] of pairs.entries()) {
+        const document = await open(`file ${number}`, after)
+        const now = document.text()
+        assert(now)
+        const original = olderText(before, after)
+        const chunks = Chunk.build(original, now, { override: compare })
+        document.edit(
+            ChangeSet.of(
+                chunks.map((chunk) => takeBack(chunk, original, now)),
+                now.length,
+            ).apply(now),
+        )
+        await document.save()
+        assert.equal(files.get(document.path()), before)
+    }
+
+    // The file has only line ends of Windows now, so a line of the older version cannot bring another one.
+    assert.deepEqual(olderText("one\r\ntwo\n", "ONE\r\ntwo\r\n").toJSON(), ["one", "two", ""])
+})
+
+test("a rename takes the diff along, with its unsaved text", async () => {
+    const changed = { kind: "diff", path: "src/a", staged: false } as const
+    const staged = { ...changed, staged: true }
+    files.set("src/a", "one")
+    openTab(changed)
+    openTab(staged)
+    const document = documentAt("src/a")
+    await settle()
+    document.edit(Text.of(["mine"]))
+    openTab(file("src/b"))
+    openTab({ ...changed, path: "src/b" })
+
+    moveDocuments("src", "lib")
+    const paths = tabs().map((tab) => `${tab.kind} ${tab.path}`)
+    assert.deepEqual(paths.toSorted(), ["diff lib/a", "diff lib/b", "diff src/a", "file lib/b"])
+    assert.deepEqual([documentAt("lib/a"), [...unsaved()]], [document, ["lib/a"]])
 })
 
 test("the tabs follow a renamed folder with their unsaved text", async () => {

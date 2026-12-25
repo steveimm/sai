@@ -218,6 +218,10 @@ pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<
         let is_converted = !staged && read(folder, [OsStr::new("cat-file"), OsStr::new("blob"), &version]).await? != before;
         notes.extend((!is_converted).then(|| "The line ends have changed.".into()));
     }
+    // The page leaves it out, because it is no character of the text.
+    if before.starts_with('\u{feff}') != after.starts_with('\u{feff}') && !before.is_empty() && !after.is_empty() {
+        notes.push("The byte order mark has changed.".into());
+    }
     Ok(Sides { before, after, note: (!notes.is_empty()).then(|| notes.join(" ")), can_edit })
 }
 
@@ -949,6 +953,9 @@ mod tests {
         fs::set_permissions(trial.project.folder().join("windows"), fs::Permissions::from_mode(0o755)).unwrap();
         let note = async || file(trial.project.clone(), Side { path: "windows".into(), staged: false }).await.unwrap().note;
         assert_eq!(note().await.unwrap(), "The mode has changed from 100644 to 100755. The line ends have changed.");
+        trial.write("windows", "\u{feff}one\r\n");
+        assert_eq!(note().await.unwrap(), "The mode has changed from 100644 to 100755. The byte order mark has changed.");
+        trial.write("windows", "one\n");
 
         // The filters of git give the text as it is on disk.
         trial.write(".gitattributes", "windows text eol=crlf\n");

@@ -4,10 +4,11 @@ import { Compartment, EditorState, type Extension, type StateEffect, type Text }
 import { EditorView } from "@codemirror/view"
 import { createEffect, createMemo, onMount, Show, untrack } from "solid-js"
 import { common, indentationOf, languageOf, none } from "./codemirror.ts"
+import { revertWith } from "./columns.tsx"
 import { changesTo, compare } from "./compare.ts"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
-import { buttonFor, Notices } from "./notices.tsx"
+import { Notices } from "./notices.tsx"
 import { selectedTab, target } from "./tabs.ts"
 
 /** What the editor has to restore when the user comes back to a file. */
@@ -22,7 +23,7 @@ const language = new Compartment()
 const comparison = new Compartment()
 
 /** Shows what is on disk above each place where the text differs. */
-const compareWith = (original: Text) => unifiedMergeView({ original, mergeControls: buttonFor("Load"), diffConfig: { override: compare } })
+const compareWith = (original: Text) => unifiedMergeView({ original, mergeControls: revertWith("Load"), diffConfig: { override: compare } })
 
 /** Shows the file of the selected tab. One editor serves all of them, with a state for each. */
 export default function Editor() {

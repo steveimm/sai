@@ -1,15 +1,14 @@
-import { historyField, isolateHistory } from "@codemirror/commands"
-import { getOriginalDoc, goToNextChunk, goToPreviousChunk, MergeView, originalDocChangeEffect, unifiedMergeView } from "@codemirror/merge"
-import { type ChangeSet, type EditorSelection, EditorState, type Extension, Text } from "@codemirror/state"
+import { historyField } from "@codemirror/commands"
+import { getChunks, goToNextChunk, goToPreviousChunk } from "@codemirror/merge"
+import { type Extension, Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
-import Undo2 from "lucide-solid/icons/undo-2"
-import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"
 import { common, indentationOf, languageOf } from "./codemirror.ts"
-import { changesTo, compare } from "./compare.ts"
-import { documentAt, olderText } from "./documents.ts"
+import { goTo, oneColumn, type Place, placeOf, readOnly, type Shown, type Start, type Texts, twoColumns } from "./columns.tsx"
+import { type Document, documentAt, olderText } from "./documents.ts"
 import { find } from "./find.tsx"
 import { Kept } from "./kept.tsx"
-import { buttonFor, Notices } from "./notices.tsx"
+import { Notices } from "./notices.tsx"
 import { git, RequestError, request, watch } from "./server.ts"
 import { isSame, selectedTab, step, type Tab, tabs, target } from "./tabs.ts"
 import type { Sides } from "./types/Sides.ts"
@@ -17,133 +16,10 @@ import { unsaved } from "./unsaved.ts"
 
 /** Below this width in pixels, both sides are in one column, as in VS Code. */
 const MIN_TWO_COLUMNS = 900
-/** Of a new or a deleted file, everything has changed, so nothing in its lines stands out. */
-const optionsFor = ({ before, after }: Texts) => ({
-    diffConfig: { override: compare },
-    collapseUnchanged: {},
-    highlightChanges: before.length > 0 && after.length > 0,
-})
 
 type DiffTab = Extract<Tab, { kind: "diff" }>
 
-interface Texts {
-    before: Text
-    after: Text
-}
-
-/** What an editor starts with. */
-interface Start {
-    /** Those of both sides. */
-    extensions: Extension
-    /** Those of the text after the change. */
-    main: Extension
-    /** Where the cursors were in the same text before. */
-    selection?: EditorSelection
-    canEdit: boolean
-}
-
-/** The text before and after the change, in one or two editors. */
-interface Shown {
-    /** The one with the text after the change, or both. */
-    main: EditorView
-    scroller: HTMLElement
-    /** Returns what has changed in `main`. */
-    update: (texts: Texts) => ChangeSet
-    destroy: () => void
-}
-
 const linesOf = (text: string) => Text.of(text.split(/\r\n?|\n/))
-
-const readOnly = EditorState.readOnly.of(true)
-/** What comes from outside is a step of its own, so the user can undo it. */
-const ownStep = isolateHistory.of("full")
-
-function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main, selection, canEdit }: Start): Shown {
-    // The package misses changes of the height that come while it waits for the next frame. Then both sides would not be aligned.
-    // With wrapped lines, it would never be done, because it changes the height that it assumes for the lines off the screen.
-    const align = EditorView.updateListener.of((update) => {
-        if (update.heightChanged || update.viewportChanged) view.reconfigure({})
-    })
-    const scrollBoth = EditorView.domEventHandlers({
-        scroll: (_, { scrollDOM }) => {
-            const { scrollLeft } = scrollDOM
-            for (const side of [view.a, view.b]) side.scrollDOM.scrollLeft = scrollLeft
-        },
-    })
-    const icon = (<Undo2 size={14} />) as Element
-    const revert = () => {
-        const button = document.createElement("button")
-        button.title = button.ariaLabel = "Revert"
-        button.className = "revert"
-        button.append(icon.cloneNode(true))
-        // The package only listens to the mouse, and the keyboard makes a click without a count.
-        button.onclick = (event) => event.detail === 0 && button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))
-        return button
-    }
-    const shared = [extensions, align, scrollBoth]
-    const view: MergeView = new MergeView({
-        parent,
-        a: { doc: texts.before, extensions: [shared, readOnly] },
-        b: { doc: texts.after, extensions: [shared, main], selection },
-        ...optionsFor(texts),
-        ...(canEdit && { revertControls: "a-to-b", renderRevertControl: revert }),
-    })
-    const update = (editor: EditorView, text: Text) => {
-        const changes = changesTo(editor.state.doc, text)
-        if (!changes.empty) editor.dispatch({ changes, annotations: ownStep })
-        return changes
-    }
-    return {
-        main: view.b,
-        scroller: view.dom,
-        update: ({ before, after }) => {
-            update(view.a, before)
-            return update(view.b, after)
-        },
-        destroy: () => view.destroy(),
-    }
-}
-
-function oneColumn(parent: HTMLElement, texts: Texts, start: Start): Shown {
-    const mergeControls = start.canEdit && buttonFor("Revert")
-    const merge = unifiedMergeView({ original: texts.before, mergeControls, ...optionsFor(texts) })
-    const extensions = [start.extensions, start.main, EditorView.lineWrapping, merge]
-    const main = new EditorView({ parent, doc: texts.after, selection: start.selection, extensions })
-    const update = ({ before, after }: Texts) => {
-        const original = changesTo(getOriginalDoc(main.state), before)
-        const changes = changesTo(main.state.doc, after)
-        const effects = originalDocChangeEffect(main.state, original)
-        if (!original.empty || !changes.empty) main.dispatch({ changes, effects, annotations: ownStep })
-        return changes
-    }
-    return { main, scroller: main.scrollDOM, update, destroy: () => main.destroy() }
-}
-
-/** The line of the cursor or else the first one on screen, and how far its text is from the top. */
-interface Place {
-    position: number
-    margin: number
-}
-
-function placeOf({ main, scroller }: Shown): Place {
-    const { top, bottom } = scroller.getBoundingClientRect()
-    const { head } = main.state.selection.main
-    const cursor = main.hasFocus && main.coordsAtPos(head)
-    if (cursor && cursor.top >= top && cursor.bottom <= bottom) return { position: head, margin: cursor.top - top }
-    const position = main.lineBlockAtHeight(top - main.documentTop).from
-    return { position, margin: (main.coordsAtPos(position)?.top ?? top) - top }
-}
-
-/** What unfolds or grows above this place does not move it. */
-function goTo({ main }: Shown, { position, margin }: Place) {
-    const go = () => {
-        const target = Math.min(position, main.state.doc.length)
-        if (main.dom.isConnected) main.dispatch({ effects: EditorView.scrollIntoView(target, { y: "start", yMargin: margin }) })
-    }
-    go()
-    // Two columns get the space that aligns their lines only in the next frame.
-    requestAnimationFrame(go)
-}
 
 interface Loaded {
     /** What git has, and what was on disk then. */
@@ -188,11 +64,11 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
 
     const isUnsaved = () => !props.tab.staged && unsaved().has(props.tab.path)
     /** The document that the user edits here. Unsaved text stays in view, also when the file is gone. */
-    const edited = createMemo(() => {
-        const isFile = loaded.latest?.canEdit && !loaded.latest.problem
-        const document = isFile || isUnsaved() ? documentAt(props.tab.path) : undefined
-        // After a rename in the files, it belongs to the new path.
-        return document?.path() === props.tab.path ? document : undefined
+    const edited = createMemo<Document | undefined>((before) => {
+        const { canEdit, problem, texts } = loaded.latest ?? {}
+        // A file that was gone is there again as soon as it is saved, and git says so only later.
+        const isBack = !canEdit && texts?.after.length === 0 && before?.isGone() === false
+        return isUnsaved() || (!problem && (canEdit || isBack)) ? documentAt(props.tab.path) : undefined
     })
     const texts = createMemo((): Texts | undefined => {
         const [document, last] = [edited(), loaded.latest]
@@ -205,7 +81,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
     let shown: Shown | undefined
     let place: Place | undefined
     /** What the view was made for, and the texts that it has got last. */
-    let made: { isWide: boolean; document: ReturnType<typeof edited>; texts: Texts } | undefined
+    let made: { isWide: boolean; document: Document | undefined; texts: Texts } | undefined
     const destroy = () => {
         shown?.destroy()
         shown = made = undefined
@@ -228,6 +104,12 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         container.addEventListener("scroll", remember, { capture: true, passive: true })
     })
 
+    /** Also when the view is made, because it can be asked for before that. */
+    const takeFocus = (goal: ReturnType<typeof target>) => {
+        if (!shown || !goal?.takesFocus || goal === reached || !isSame(goal.tab, props.tab)) return
+        reached = goal
+        shown.main.focus()
+    }
     const follow = (shown: Shown, now: Texts) => {
         if (container.clientWidth > 0) place = placeOf(shown)
         const old = place
@@ -236,7 +118,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         place = { ...old, position: changes.mapPos(old.position) }
         goTo(shown, place)
     }
-    const make = (isWide: boolean, document: ReturnType<typeof edited>, now: Texts) => {
+    const make = (isWide: boolean, document: Document | undefined, now: Texts) => {
         const old = shown?.main
         const state = made?.document === document && old?.state.doc === now.after ? old.state : undefined
         const hadFocus = old?.hasFocus
@@ -261,8 +143,12 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         }
         shown = (isWide ? twoColumns : oneColumn)(container, now, start)
         made = { isWide, document, texts: now }
+        // At the start of the text, the cursor would be in folded lines.
+        const first = state ? undefined : getChunks(shown.main.state)?.chunks[0]
+        if (first) shown.main.dispatch({ selection: { anchor: first.fromB } })
         if (hadFocus) shown.main.focus()
         if (place) goTo(shown, place)
+        takeFocus(untrack(target))
     }
     createEffect(() => {
         // While it is hidden, the file can change with each key in another tab.
@@ -282,12 +168,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         if (now.before !== last.before || !isThere) follow(shown, now)
     })
 
-    createEffect(() => {
-        const goal = target()
-        if (!texts() || !shown || !goal || goal === reached || !isSame(goal.tab, props.tab)) return
-        reached = goal
-        shown.main.focus()
-    })
+    createEffect(() => takeFocus(target()))
     createEffect(
         on(
             step,
@@ -300,7 +181,11 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         ),
     )
 
-    const note = () => loaded.latest?.problem ?? loaded.latest?.note
+    const note = () => {
+        const { problem, note } = loaded.latest ?? {}
+        // The document has the same problem when it was read at the same time.
+        return problem === edited()?.error() ? note : (problem ?? note)
+    }
     return (
         <div class="diff">
             <Show when={edited()}>{(document) => <Notices document={document()} tab={props.tab} />}</Show>
