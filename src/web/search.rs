@@ -24,7 +24,7 @@ use crate::web::project::Project;
 /// The most matches that the page gets.
 const MAX_MATCHES: usize = 10_000;
 /// How much the page shows of a line before a match, and of the match and what follows it, in bytes.
-const MAX_BEFORE: usize = 20;
+const MAX_BEFORE: usize = 12;
 const MAX_TEXT: usize = 200;
 /// How long a match waits for others that go to the page with it.
 const SEND_AFTER: Duration = Duration::from_millis(50);
@@ -405,8 +405,8 @@ mod tests {
             "b/one.rs:1:4 fn [one]() {}",
             "b/one.rs:2:9 let [one] = \"😀 One\"; // none",
             // The symbol counts as two, as in the editor.
-            "b/one.rs:2:19 let one = \"😀 [One]\"; // none",
-            "b/one.rs:2:29 …e = \"😀 One\"; // n[one]",
+            "b/one.rs:2:19 …one = \"😀 [One]\"; // none",
+            "b/one.rs:2:29 … One\"; // n[one]",
             "latin:1:6 caf\u{fffd} [one]",
         ];
         assert_eq!(shown(&project, "one", ""), expected);
@@ -414,7 +414,7 @@ mod tests {
         assert_eq!(shown(&project, r"^\s+(\w+) one\b", "r"), ["b/one.rs:2:1 [    let one] = \"😀 One\"; // none"]);
         assert_eq!(shown(&project, "(", ""), ["b/one.rs:1:7 fn one[(]) {}"]);
         let long = shown(&project, "x{250}$", "r");
-        assert_eq!(long, [format!("a.txt:1:51 …{}[{}…]", "x".repeat(20), "x".repeat(200))]);
+        assert_eq!(long, [format!("a.txt:1:51 …{}[{}…]", "x".repeat(12), "x".repeat(200))]);
 
         let error = query("a(", "r").matcher().unwrap_err().error;
         assert_eq!(error, "Invalid regular expression: unclosed group");
