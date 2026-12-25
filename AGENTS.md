@@ -385,6 +385,9 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 ### Interface text
 
+- Say only what the user needs at this place, and leave out everything else, also when it is true and useful.
+  It distracts from what matters there, and the guides have room for it.
+  So a field says "It is saved in config.toml.", and not "It is saved in config.toml, which the agent can read."
 - Hints are a **bold key** and a dim action, joined by ` · `.
   Use `theme::hints`.
   Keys are lowercase, such as `enter`, `esc` and `ctrl+o`.
