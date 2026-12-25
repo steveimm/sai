@@ -11,7 +11,7 @@ use regex::{Captures, Regex};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::agent::{Approval, Caller};
+use crate::agent::{Answer, Approval, Caller};
 use crate::diff::DiffLine;
 use crate::text::{display_path, single_line};
 use crate::tui::cell::Icon;
@@ -27,7 +27,9 @@ const BRANCH_WIDTH: usize = 3;
 /// Columns that `Item::more` needs at least. With fewer it would only look like a cut detail.
 const MIN_MORE: usize = 10;
 /// Keys typed for something else must not answer a question.
-const SETTLE: Duration = Duration::from_millis(500);
+pub const SETTLE: Duration = Duration::from_millis(500);
+/// The time left of a question stands out from here on.
+const HURRY: u64 = 10;
 /// Rows of a dialog above its first section: the border, the title and a divider.
 pub const TOP_ROWS: u16 = 3;
 /// Columns of a dialog on each side of its text: the border and a space.
@@ -534,16 +536,13 @@ pub struct Question {
     width: Option<usize>,
     /// What enter confirms. Typing clears it, so that enter cannot answer by accident.
     allow: Option<bool>,
+    has_typed: bool,
     /// Whether enough of the call is on screen to allow it.
     fits: bool,
     /// When it was first on screen, or when the user last typed.
-    quiet_since: Option<Instant>,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum Answer {
-    Allow,
-    Reject,
+    pub quiet_since: Option<Instant>,
+    /// Since when it is on screen without any input. Each input clears it, and the next frame starts it again.
+    pub waiting_since: Option<Instant>,
 }
 
 /// What a key did to a question.
@@ -556,7 +555,26 @@ pub enum Reply {
 
 impl Question {
     pub fn new(approval: Approval) -> Self {
-        Self { approval, pager: Pager::default(), width: None, allow: Some(true), fits: false, quiet_since: None }
+        let (pager, allow) = (Pager::default(), Some(true));
+        Self { approval, pager, width: None, allow, has_typed: false, fits: false, quiet_since: None, waiting_since: None }
+    }
+
+    /// Makes the user choose before enter answers.
+    pub fn deselect(&mut self) {
+        self.allow = None;
+    }
+
+    /// How long it still waits for the user, when it has a limit.
+    pub fn time_left(&self) -> Option<Duration> {
+        let waited = self.waiting_since.map_or(Duration::ZERO, |since| since.elapsed());
+        self.approval.limit.map(|limit| limit.saturating_sub(waited))
+    }
+
+    /// When the call is rejected by itself. It always takes the same room, so nothing after it moves.
+    fn countdown(&self) -> Option<[Span<'static>; 2]> {
+        let seconds = self.time_left()?.as_millis().div_ceil(1000) as u64;
+        let style = if seconds <= HURRY { warning() } else { dim() };
+        Some([Span::styled(" · ", dim()), Span::styled(format!("{:<6}", format!("in {seconds}s")), style)])
     }
 
     /// Whether it is about a call of the side chat.
@@ -571,7 +589,8 @@ impl Question {
 
     pub fn typed(&mut self) {
         self.settle();
-        self.allow = None;
+        self.deselect();
+        self.has_typed = true;
     }
 
     /// Keys that come right now were pressed for something else.
@@ -587,7 +606,8 @@ impl Question {
         match key.code {
             KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Esc if !self.is_ready() => {}
             KeyCode::Esc => return Reply::Answer(Answer::Reject),
-            KeyCode::Up | KeyCode::Down => self.allow = Some(!self.allow.unwrap_or(false)),
+            // Without a choice, the first one is to reject, because the key can be meant for another question.
+            KeyCode::Up | KeyCode::Down => self.allow = Some(self.allow == Some(false)),
             KeyCode::Enter => match self.allow.filter(|_| self.fits) {
                 Some(true) => return Reply::Answer(Answer::Allow),
                 Some(false) => return Reply::Answer(Answer::Reject),
@@ -671,6 +691,7 @@ impl Question {
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         self.quiet_since.get_or_insert_with(Instant::now);
+        self.waiting_since.get_or_insert_with(Instant::now);
         let inner = inner_width(area.width);
         let height = usize::from(area.height.saturating_sub(QUESTION_ROWS));
         self.fits = height >= self.pager.rows(inner).min(CALL_ROWS);
@@ -685,14 +706,16 @@ impl Question {
         if !self.fits {
             let body = self.pager.view(inner, area.height.saturating_sub(frame_rows(1)).into());
             let mut keys = hints([("esc", "reject")]);
-            keys.extend([Span::styled(" · ", dim()), Span::styled("Enlarge the window to allow.", warning())]);
+            keys.extend(self.countdown().into_iter().flatten());
+            keys.extend([Span::styled(" · ", dim()), Span::styled("Enlarge to allow.", warning())]);
             draw_frame(frame, area, heading, vec![body], keys);
             return self.pager.draw_bar(frame, area);
         }
 
         let body = self.pager.view(inner, height);
         let choice = |label: &str, selected: bool| item_line(&Item::new("", label, ""), selected, false, inner);
-        let choices = vec![choice("Allow", self.allow == Some(true)), choice("Reject", self.allow == Some(false))];
+        let mut choices = vec![choice("Allow", self.allow == Some(true)), choice("Reject", self.allow == Some(false))];
+        choices[1].extend(self.countdown().into_iter().flatten());
         let mut keys = vec![("↑/↓", "select")];
         if self.allow.is_some() {
             keys.push(("enter", "confirm"));
@@ -702,7 +725,7 @@ impl Question {
         }
         keys.push(("esc", "reject"));
         let mut keys = hints(keys);
-        if self.allow.is_none() {
+        if self.allow.is_none() && self.has_typed {
             keys.push_span(Span::styled(" · Your text is in the input.", dim()));
         }
         draw_frame(frame, area, heading, vec![body, choices], keys);
@@ -898,7 +921,8 @@ mod tests {
         let arguments = arguments.as_object().unwrap().clone();
         let (reply, _) = tokio::sync::oneshot::channel();
         let (caller, folder, preview, reason) = Default::default();
-        Question::new(Approval { caller, folder, tool: "bash".into(), arguments, real_path, preview, reason, reply })
+        let limit = None;
+        Question::new(Approval { caller, folder, tool: "bash".into(), arguments, real_path, preview, reason, limit, reply })
     }
 
     fn question(lines: usize) -> Question {
@@ -935,6 +959,8 @@ mod tests {
         question.quiet_since = Some(Instant::now() - SETTLE);
         assert_eq!(question.key(enter), Reply::Handled);
         question.key(KeyEvent::from(KeyCode::Down));
+        assert_eq!(question.key(enter), Reply::Answer(Answer::Reject));
+        question.key(KeyEvent::from(KeyCode::Down));
         assert_eq!(question.key(enter), Reply::Answer(Answer::Allow));
     }
 
@@ -945,10 +971,29 @@ mod tests {
         assert!(shown.contains("line 1 ") && shown.contains("… 18 more rows") && shown.contains("› Allow"), "{shown}");
 
         let shown = draw(&mut question, 12);
-        assert!(shown.contains("esc reject · Enlarge the window") && !shown.contains("Allow\n"), "{shown}");
+        assert!(shown.contains("esc reject · Enlarge to allow.") && !shown.contains("Allow\n"), "{shown}");
         question.quiet_since = Some(Instant::now() - SETTLE);
         assert_eq!(question.key(KeyEvent::from(KeyCode::Enter)), Reply::Handled);
         assert_eq!(question.key(KeyEvent::from(KeyCode::Esc)), Reply::Answer(Answer::Reject));
+    }
+
+    #[test]
+    fn the_time_left_moves_nothing_and_stands_out_at_the_end() {
+        // The second window is too low for the choices.
+        for (height, before, after) in [(30, "  Reject · ", " "), (12, "esc reject · ", " · Enlarge to allow.")] {
+            let mut question = question(20);
+            assert!(!draw(&mut question, height).contains("· in "));
+            question.approval.limit = Some(Duration::from_secs(30));
+            for (waited, time, style) in [(0, "in 30s", dim()), (19, "in 11s", dim()), (20, "in 10s", warning()), (21, "in 9s ", warning())]
+            {
+                question.waiting_since = Instant::now().checked_sub(Duration::from_secs(waited));
+                let shown = draw(&mut question, height);
+                assert!(shown.contains(&format!("{before}{time}{after}")), "{waited}: {shown}");
+                assert_eq!(question.countdown().unwrap()[1].style, style);
+            }
+            question.waiting_since = Instant::now().checked_sub(Duration::from_secs(31));
+            assert_eq!(question.time_left(), Some(Duration::ZERO));
+        }
     }
 
     #[test]

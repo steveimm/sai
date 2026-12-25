@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::calls::Repeats;
 use crate::agent::events::Events;
-pub use crate::agent::events::{Approval, Caller, Event, Retry};
+pub use crate::agent::events::{Answer, Approval, Caller, Event, Retry};
 use crate::agent::memory::Memory;
 use crate::agent::prompt::System;
 use crate::agent::recap::Recap;

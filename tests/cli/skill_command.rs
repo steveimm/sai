@@ -317,5 +317,10 @@ fn a_clone_that_fails_or_is_stopped_leaves_nothing() {
     assert_eq!(end_when(slow, is_cloning).code(), Some(143));
     assert!(names(&sandbox.path("tmp")).is_empty() && !sandbox.path("home/skills").exists());
     let process = std::fs::read_to_string(sandbox.path("started")).unwrap();
-    assert!(!Command::new("kill").args(["-0", process.trim()]).output().unwrap().status.success());
+    // The system removes a killed process a moment later.
+    let has_ended = (0..1000).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        !Command::new("kill").args(["-0", process.trim()]).output().unwrap().status.success()
+    });
+    assert!(has_ended, "git goes on.");
 }

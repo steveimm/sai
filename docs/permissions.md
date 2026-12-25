@@ -48,6 +48,11 @@ Deleting anything else outside of the working directory, deleting all notes at o
 Sending secrets or code to a place that you did not name, and that is no git remote of the project, is always flagged.
 When it does not answer within 30 seconds, its answer is unclear, or a call has more than 20 KB of arguments, such as a long new file, sai asks you.
 
+The question about a flagged call waits 30 seconds for you and shows how long is left.
+Any input in sai starts them again.
+Without one, sai rejects the call, and the run goes on with other work.
+A question about a call that the classifier could not judge has no time limit, and neither has one in manual mode.
+
 ## Without an interface
 
 `sai -p` cannot ask.

@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::mcp::MCP_SERVER;
+#[cfg(debug_assertions)]
+use crate::print::{AFTER_REJECTED, four_calls, four_results};
 use crate::sandbox::{Reply, Sandbox, calls, last, messages, text, wait_until};
 
 const COLUMNS: u16 = 80;
@@ -492,6 +494,58 @@ fn tab_sends_nothing_behind_a_question() {
     terminal.wait_for("Understood.");
     assert_eq!(last(&sandbox.requests()[1]), "half of it");
     terminal.close();
+}
+
+/// Only a debug build can wait for less than 30 seconds.
+#[cfg(debug_assertions)]
+#[test]
+fn a_flagged_call_that_nobody_answers_is_rejected_and_the_run_goes_on() {
+    let sandbox = Sandbox::new("no-answer", |_, request| match last(request) {
+        content if content.ends_with("Decide about pending_call.") => {
+            let is_safe = !content.rsplit("pending_call\"").next().unwrap().contains("risky");
+            text(&json!({ "allow": is_safe, "reason": "It deletes the backups" }).to_string())
+        }
+        "Go" => calls(&[("bash", json!({ "command": "touch risky" }))]),
+        content if content.starts_with("Not run") => calls(&[("bash", json!({ "command": "touch other" }))]),
+        _ => text("The backups are left."),
+    });
+    sandbox.choose(&json!({ "permissions": "auto" }));
+    let mut command = sandbox.command(&[]);
+    command.env("SAI_TEST_ANSWER_SECONDS", "3");
+    let mut terminal = Terminal::start(command, "");
+    terminal.write("Go\r");
+    terminal.wait_for("  Reject · in ");
+    terminal.wait_for("flagged by classifier, rejected, no answer in 3s");
+    terminal.wait_for("The backups are left.");
+    terminal.wait_until_gone("Working");
+    assert!(!sandbox.path("work/risky").exists() && sandbox.path("work/other").exists());
+    assert!(!terminal.is_drawn_again());
+    terminal.close();
+
+    let requests = sandbox.requests();
+    let [_, _, told, check, _] = &requests[..] else { panic!("{requests:#?}") };
+    let result = "Not run: this call needs approval, and the user did not answer within 3 seconds. \
+                  Auto mode flagged this call: It deletes the backups\n";
+    assert!(last(told).starts_with(result), "{}", last(told));
+    assert!(last(check).contains("\"outcome\": \"rejected\""), "{}", last(check));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn after_a_call_that_nobody_answers_the_later_ones_neither_ask_nor_run() {
+    let sandbox = Sandbox::new("no-answer-later", |_, request| four_calls(request));
+    sandbox.choose(&json!({ "permissions": "auto" }));
+    let mut command = sandbox.command(&[]);
+    command.env("SAI_TEST_ANSWER_SECONDS", "2");
+    let mut terminal = Terminal::start(command, "");
+    terminal.write("Go\r");
+    terminal.wait_for("Finished.");
+    let notes = |text: &str| terminal.rows().iter().filter(|row| row.contains(text)).count();
+    assert_eq!((notes("no answer in 2s"), notes("╰ not run, an earlier call was rejected")), (1, 2), "{:#?}", terminal.rows());
+    terminal.close();
+    let results = four_results(&sandbox);
+    assert!(results[0].contains("did not answer within 2 seconds") && !results[2].starts_with("Not run"), "{results:?}");
+    assert_eq!([&results[1], &results[3]], [AFTER_REJECTED; 2]);
 }
 
 #[test]
