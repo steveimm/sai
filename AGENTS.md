@@ -32,6 +32,12 @@ src/start.rs           what both modes need to start: shared state, session, mod
 src/print.rs           sai -p
 src/update.rs          sai update, runs the embedded install.sh
 
+src/cli/mod.rs         what sai mcp and sai skill share
+src/cli/mcp.rs         sai mcp
+src/cli/skill.rs       sai skill
+src/cli/source.rs      finds the skills in a folder or a git repository
+src/cli/installed.rs   copies a skill, replaces it as a whole, and knows where it came from
+
 src/config.rs          config.toml (written by the user and /provider) and state.json (written by sai)
 src/setup.rs           what /provider does: finds the server and adds the model to config.toml
 src/session.rs         session files
@@ -141,6 +147,10 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   Both return what is off too, because it still hides what has the same name further away.
   Whoever uses a skill has to look at `Skill::is_off`.
   A choice for a server is stored when its file says the opposite, and stays when the file changes later, see `Definition::is_chosen`.
+  `sai mcp` and `sai skill` forget it when they install or remove, or the next one with this name would be off from the start.
+  A sai that runs does not hear of that, because it reads `state.json` only at its start.
+- The agent can run several `sai mcp` at once, so `mcp.json` and `state.json` are read and replaced under a lock, see `files::lock`.
+  It waits only for a moment, because a folder that stays locked would freeze the interface.
 - A panic in any thread ends sai, see `start::watch_panics`.
   tokio only ends the task, and everything that waits for it would wait forever.
 - `App::shown` is the agent on screen.
@@ -522,9 +532,16 @@ Ask before you change one.
   Print mode stops with an error.
 - Claude Code is used only through its own program.
   sai has no login for it, and no proxy that offers its models to other programs.
-- MCP servers are set up only in `mcp.json`, in the format of other programs.
+- MCP servers are set up only in `mcp.json`, in the format of other programs, apart from the choice in `/mcp`.
   A folder with one starts its servers without a question.
   Only a shared folder with the sticky bit, such as `/tmp`, is skipped, see `project_folders`.
+  `sai mcp` changes these files and has no list of its own.
+  It writes the whole file again, so it keeps all fields and their order, but not the line breaks of the user.
+- `sai mcp` and `sai skill` find servers and skills with `mcp::files::read` and `prompt::skills`, so their lists agree with `/mcp` and `/skills`.
+- An installed skill has a `.sai-source.json` in its folder, and there is no list of installed skills anywhere else.
+  So a skill can be moved, deleted or shared through git, and `update` still works.
+- `sai skill` does not copy links, because they can lead to any file of the user.
+  It does not warn of scripts, because the text of a skill can do as much harm as a script, and most skills would have the warning.
 - No `rmcp`: the client that sai needs is one file, and the crate would add many dependencies.
 - Alternate screen instead of terminal scrollback: only an application-owned transcript can fold cells, pin messages and redraw on resize.
 - Compaction keeps recent messages as they are and replaces the rest by one summary.

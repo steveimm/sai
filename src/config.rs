@@ -10,7 +10,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::files::{create_private_dir, replace_file};
+use crate::files::{create_private_dir, lock, replace_file};
 use crate::http::has_scheme;
 use crate::llm::message::Usage;
 use crate::text::{display_path, env_var, expand_env, home, resolve};
@@ -473,6 +473,7 @@ impl State {
     /// Saves one change on top of what other running sai processes saved. Their choices do not apply to this process.
     pub fn update(change: impl FnOnce(&mut Self)) -> Result<()> {
         create_private_dir(&sai_dir()).with_context(|| format!("Cannot create {}", display_path(&sai_dir())))?;
+        let _lock = lock(&sai_dir());
         Self::update_file(&Self::path(), change)
     }
 

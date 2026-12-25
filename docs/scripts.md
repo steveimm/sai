@@ -9,6 +9,8 @@ sai -c                     # continue the latest session of this folder
 sai --resume               # choose a session
 sai -p "explain main.rs"   # print the answer and exit
 sai update                 # install the latest version
+sai mcp                    # show how to install, update, remove and list MCP servers
+sai skill                  # the same for skills
 ```
 
 | Option | Meaning |
@@ -41,6 +43,16 @@ sai -c -p "And now the tests." < /dev/null
 - A call that needs approval is rejected, see [permissions.md](permissions.md).
 - sai waits for its subagents, except paused ones.
   Background tasks are not available.
+
+## sai mcp and sai skill
+
+`sai mcp` changes MCP servers, see [mcp.md](mcp.md), and `sai skill` changes skills, see [skills.md](skills.md).
+
+- They ask no questions and need no model.
+- The result goes to standard output, and errors go to standard error with the exit code 1.
+- `mcp` and `skill` are commands only when `install`, `update`, `remove`, `list` or nothing follows.
+  Everything else is a prompt, such as `sai mcp servers do not start`.
+  Put a prompt in quotes when it starts like a command, such as `sai "skill list is empty"`.
 
 ## Update
 

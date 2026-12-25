@@ -1,4 +1,4 @@
-mod files;
+pub mod files;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;

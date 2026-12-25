@@ -1,4 +1,5 @@
 mod agent;
+mod cli;
 mod config;
 mod diff;
 mod docs;
@@ -16,6 +17,7 @@ mod tools;
 mod tui;
 mod update;
 
+use std::ffi::OsString;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -29,6 +31,8 @@ sai, a lean coding agent for the terminal
 
 Usage: sai [options] [prompt]
        sai update             install the latest version
+       sai mcp                install, update, remove and list MCP servers
+       sai skill              install, update, remove and list skills
 
   -c, --continue         continue the latest session of this folder
   -r, --resume [session] choose a session to continue, or give its ID or name
@@ -64,13 +68,19 @@ enum Command {
     Help,
     Version,
     Update,
+    Mcp(Vec<OsString>),
+    Skill(Vec<OsString>),
 }
 
 fn parse_args() -> Result<Command> {
     use lexopt::prelude::*;
     // With anything else beside it, the word belongs to a prompt.
-    if std::env::args_os().skip(1).eq(["update"]) {
-        return Ok(Command::Update);
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match args.split_first() {
+        Some((word, [])) if word == "update" => return Ok(Command::Update),
+        Some((word, rest)) if word == "mcp" && cli::is_command(rest) => return Ok(Command::Mcp(rest.into())),
+        Some((word, rest)) if word == "skill" && cli::is_command(rest) => return Ok(Command::Skill(rest.into())),
+        _ => {}
     }
 
     let mut parser = lexopt::Parser::from_env();
@@ -123,13 +133,19 @@ fn run() -> Result<ExitCode> {
         }
         Command::Version => return print::show(concat!("sai ", env!("CARGO_PKG_VERSION"))).map(|()| ExitCode::SUCCESS),
         Command::Update => return update::run(),
+        Command::Mcp(args) => return cli::mcp::run(&args),
+        Command::Skill(args) => return block_on(cli::skill::run(&args)),
     };
     if options.print && options.open == Open::Choose {
         bail!("No ID or name of a saved session follows --resume, and --print needs one.");
     }
     start::watch_panics();
+    block_on(async { if options.print { print::run(options).await } else { tui::app::run(options).await } })
+}
+
+fn block_on(work: impl Future<Output = Result<ExitCode>>) -> Result<ExitCode> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("Cannot start the async runtime")?;
-    let result = runtime.block_on(async { if options.print { print::run(options).await } else { tui::app::run(options).await } });
+    let result = runtime.block_on(work);
     // Work on a blocking thread, such as a search, cannot be cancelled and must not delay the exit.
     runtime.shutdown_timeout(Duration::from_secs(1));
     result

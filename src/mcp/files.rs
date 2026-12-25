@@ -1,15 +1,18 @@
 use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::config::{State, agent_paths, own_folders};
-use crate::files::read_text;
+use crate::files::{create_private_dir, follow_links, lock, read_text, regular_file, replace_file_with_mode};
 use crate::text::{display_path, single_line};
 
-const FILE: &str = "mcp.json";
+pub const FILE: &str = "mcp.json";
 
 /// How the model gets the tools of a server. The names are those of pi.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -155,6 +158,39 @@ fn entries(file: &Path) -> Result<Map<String, Value>> {
         Some(Value::Object(entries)) => Ok(entries),
         _ => bail!("The file has no object named mcpServers."),
     }
+}
+
+/// Changes the servers of a file, which is created when there is none. All its other content stays.
+/// A private file is only for the user, because it can have keys.
+pub fn change(file: &Path, is_private: bool, edit: impl FnOnce(&mut Map<String, Value>) -> Result<()>) -> Result<()> {
+    let shown = display_path(file);
+    // The file can be a link into a folder with all settings of the user.
+    let file = follow_links(file).unwrap_or_else(|| file.into());
+    let folder = file.parent().unwrap_or(Path::new("/"));
+    let create = if is_private { create_private_dir(folder) } else { fs::create_dir_all(folder) };
+    create.with_context(|| format!("Cannot create {}", display_path(folder)))?;
+    // The agent can add several servers at once.
+    let _lock = lock(folder);
+    let mut content = match regular_file(&file).and_then(|_| fs::read(&file)) {
+        // `read_text` would replace what is not UTF-8, which is lost then.
+        Ok(bytes) => serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+            .with_context(|| format!("{shown} is not valid JSON, so it was not changed"))?,
+        Err(error) if error.kind() == ErrorKind::NotFound => json!({}),
+        Err(error) => return Err(error).with_context(|| format!("Cannot read {shown}")),
+    };
+    let servers = content.as_object_mut().map(|content| content.entry("mcpServers").or_insert_with(|| json!({})));
+    let Some(Value::Object(servers)) = servers else { bail!("{shown} has no object named mcpServers, so it was not changed.") };
+    edit(servers)?;
+
+    let text = serde_json::to_string_pretty(&content)? + "\n";
+    let mode = if is_private { Some(0o600) } else { fs::metadata(&file).ok().map(|metadata| metadata.mode() & 0o777) };
+    replace_file_with_mode(&file, text, mode).with_context(|| format!("Cannot write {shown}"))
+}
+
+/// Whether sai can use an entry. One that is disabled can have nothing to start, see `Definition::read`.
+pub fn check(entry: Value) -> Result<()> {
+    let settings: Settings = serde_json::from_value(entry).context("Its entry is wrong")?;
+    if settings.disabled { Ok(()) } else { settings.check() }
 }
 
 #[cfg(test)]

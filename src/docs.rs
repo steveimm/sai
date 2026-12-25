@@ -74,6 +74,11 @@ pub fn is_shipped(skill: &str) -> bool {
     SKILLS.iter().any(|(_, text)| *text == skill)
 }
 
+/// Whether a skill with this name comes with sai, also when the user has changed it.
+pub fn has_skill(name: &str) -> bool {
+    SKILLS.iter().any(|(shipped, _)| *shipped == name)
+}
+
 fn write(folder: &Path) -> Result<()> {
     for (name, text) in GUIDES.into_iter().chain(OTHERS) {
         let path = folder.join(name);

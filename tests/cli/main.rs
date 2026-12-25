@@ -3,10 +3,12 @@
 mod claude;
 mod home;
 mod mcp;
+mod mcp_command;
 mod models;
 mod print;
 mod sandbox;
 mod sessions;
+mod skill_command;
 mod subagents;
 mod terminal;
 mod tools;

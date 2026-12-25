@@ -142,7 +142,7 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
 }
 
 /// Waits for a signal that asks sai to stop. Returns the exit code as a shell reports it: 128 and the number of the signal.
-async fn stopped() -> u8 {
+pub async fn stopped() -> u8 {
     let next = async |kind: SignalKind| match (!is_ignored(kind)).then(|| signal(kind)) {
         Some(Ok(mut signals)) => signals.recv().await,
         _ => std::future::pending().await,
@@ -160,7 +160,7 @@ fn is_ignored(kind: SignalKind) -> bool {
     unsafe { libc::sigaction(kind.as_raw_value(), std::ptr::null(), &mut action) == 0 && action.sa_sigaction == libc::SIG_IGN }
 }
 
-fn interrupted(code: u8) -> ExitCode {
+pub fn interrupted(code: u8) -> ExitCode {
     warn("Interrupted.");
     ExitCode::from(code)
 }

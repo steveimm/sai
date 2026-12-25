@@ -37,6 +37,13 @@ sai --resume               # choose a session
 sai -p "explain main.rs"   # print the answer and exit
 ```
 
+Add [MCP servers](docs/mcp.md) and [skills](docs/skills.md) from the command line:
+
+```bash
+sai mcp install files npx -y @modelcontextprotocol/server-filesystem .
+sai skill install anthropics/skills pdf
+```
+
 By default, sai runs every tool call without asking.
 `/permissions` changes that, and `/help` shows the keys and commands.
 

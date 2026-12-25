@@ -3,7 +3,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -94,6 +94,44 @@ impl Sandbox {
         let output = self.sai(args);
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).unwrap().trim().into()
+    }
+
+    /// Runs sai with little time and memory, because it can take all of them when something is broken.
+    pub fn limited(&self, args: &[&str]) -> Output {
+        let sai = self.command(args);
+        let mut command = Command::new("sh");
+        // macOS has no limit for the memory, but it has one for the time of the processor.
+        command
+            .args(["-c", "ulimit -t 10; ulimit -v 8000000 2> /dev/null; exec \"$0\" \"$@\""])
+            .arg(sai.get_program())
+            .args(sai.get_args());
+        command.current_dir(self.path("work")).envs(sai.get_envs().filter_map(|(name, value)| Some((name, value?))));
+        let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(10) {
+                child.kill().unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.wait_with_output().unwrap()
+    }
+
+    /// Writes what the user has chosen in the interface.
+    pub fn choose(&self, state: &Value) {
+        self.write("home/state.json", &state.to_string());
+    }
+
+    /// The choices that are saved.
+    pub fn state(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.path("home/state.json")).unwrap()).unwrap()
+    }
+
+    /// What a command that fails writes to standard error.
+    pub fn error(&self, args: &[&str]) -> String {
+        let output = self.sai(args);
+        assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stdout));
+        String::from_utf8(output.stderr).unwrap().trim().into()
     }
 
     pub fn requests(&self) -> Vec<Value> {

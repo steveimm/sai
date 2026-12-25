@@ -36,7 +36,7 @@ const SKILL_DEPTH: usize = 4;
 pub const SKILL_COMMAND: &str = "skill:";
 /// How the text of a skill starts in a prompt.
 const SKILL_START: &str = "Follow this skill. Its paths are relative to ";
-const SKILL_FILE: &str = "SKILL.md";
+pub const SKILL_FILE: &str = "SKILL.md";
 /// How YAML files say yes.
 const YES: [&str; 3] = ["true", "yes", "on"];
 
@@ -50,7 +50,7 @@ pub struct Skill {
     /// The user has turned it off, so nobody can use it.
     pub is_off: bool,
     /// Comes with sai and was not changed. Any other skill with this name is used instead.
-    is_shipped: bool,
+    pub is_shipped: bool,
 }
 
 /// The system prompt for a folder.
@@ -167,10 +167,7 @@ pub fn skills(config: &Config, state: &State, cwd: &Path) -> (Vec<Skill>, Vec<(P
     // Folders can be links to each other.
     let mut seen = HashSet::new();
     for folder in config.skill_dirs(cwd).into_iter().filter(|folder| folder.is_dir()) {
-        let files = WalkBuilder::new(&folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();
-        let mut paths: Vec<PathBuf> = files.flatten().map(|entry| entry.into_path()).filter(|path| path.ends_with(SKILL_FILE)).collect();
-        paths.sort();
-        for path in paths.into_iter().filter(|path| seen.insert(path.canonicalize().ok())) {
+        for path in skill_files(&folder).into_iter().filter(|path| seen.insert(path.canonicalize().ok())) {
             let skill = match read_skill(&path) {
                 Ok(skill) => Skill { is_off: state.skills_off.contains(&path), ..skill },
                 Err(error) => {
@@ -194,7 +191,15 @@ pub fn skills(config: &Config, state: &State, cwd: &Path) -> (Vec<Skill>, Vec<(P
     (skills, skipped)
 }
 
-fn read_skill(path: &Path) -> Result<Skill> {
+/// The `SKILL.md` files in one of the folders with skills, sorted by path.
+pub fn skill_files(folder: &Path) -> Vec<PathBuf> {
+    let files = WalkBuilder::new(folder).standard_filters(false).follow_links(true).max_depth(Some(SKILL_DEPTH)).build();
+    let mut paths: Vec<PathBuf> = files.flatten().map(|entry| entry.into_path()).filter(|path| path.ends_with(SKILL_FILE)).collect();
+    paths.sort();
+    paths
+}
+
+pub fn read_skill(path: &Path) -> Result<Skill> {
     let text = read_text(path).map_err(|error| anyhow!("It cannot be read: {error}."))?;
     let (header, _) = split_header(&text);
     let folder = path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
