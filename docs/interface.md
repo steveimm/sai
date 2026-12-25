@@ -59,8 +59,8 @@ There are no themes and no options for keys.
 | `/btw [question]` | Ask a side question in the panel on the right, also while the agent works. |
 | `/pin` | Choose a message from a list to keep it in view in the panel on the right. **x** in the list removes it. |
 | `/reload` | Read `config.toml`, `AGENTS.md`, skills and `mcp.json` again, see [configuration.md](configuration.md). |
-| `/mcp` | Read the `mcp.json` files again and show the MCP servers with their state, see [mcp.md](mcp.md). |
-| `/skills` | Show the skills and why one was not loaded. |
+| `/mcp` | Read the `mcp.json` files again and show the MCP servers with their state. **space** turns one off or on, see [mcp.md](mcp.md). |
+| `/skills` | Read the skills again and show them, and why one was not loaded. **space** turns one off or on, see [skills.md](skills.md). |
 | `/skill:<name>` | Use a skill, see [skills.md](skills.md). |
 | `/help` | Show and search keys and commands. |
 | `/quit` | Quit. Also `/exit`. |

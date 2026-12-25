@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -420,9 +420,35 @@ pub struct State {
     pub thoughts: bool,
     /// A hash of each skill that sai has installed, see `docs::install_skills`.
     pub skills: BTreeMap<String, String>,
+    /// The `SKILL.md` files that the user has turned off.
+    pub skills_off: BTreeSet<PathBuf>,
+    /// Whether a server of an `mcp.json` file is on, by its name, where the user wanted something else than the file said.
+    pub servers: BTreeMap<PathBuf, BTreeMap<String, bool>>,
 }
 
 impl State {
+    pub fn switch_skill(&mut self, file: &Path, is_on: bool) {
+        if is_on {
+            self.skills_off.remove(file);
+        } else {
+            self.skills_off.insert(file.into());
+        }
+    }
+
+    /// None leaves it to the file.
+    pub fn switch_server(&mut self, file: &Path, name: &str, is_on: Option<bool>) {
+        let servers = self.servers.entry(file.into()).or_default();
+        match is_on {
+            Some(is_on) => drop(servers.insert(name.into(), is_on)),
+            None => drop(servers.remove(name)),
+        }
+        self.servers.retain(|_, servers| !servers.is_empty());
+    }
+
+    pub fn server_choice(&self, file: &Path, name: &str) -> Option<bool> {
+        self.servers.get(file)?.get(name).copied()
+    }
+
     fn path() -> PathBuf {
         sai_dir().join("state.json")
     }

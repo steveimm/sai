@@ -45,7 +45,7 @@ Opening a folder with an `mcp.json` starts its programs without a question, so l
 | `description` | What the server offers, in a sentence. It helps the model to find the tools. |
 | `exposure` | `"direct"` puts all tools into every request, for a server with a few tools that you need all the time. Left out or `"deferred"`, the model loads the tools that it needs. |
 | `tools` | Only these tools can be used, with the names that the server uses. Left out, all of them can. |
-| `disabled` | `true` keeps the entry and does not start the server. |
+| `disabled` | `true` keeps the entry and does not start the server, until you turn it on in `/mcp`. |
 
 `${NAME}` is replaced by the environment variable in `command`, `args`, `env`, `cwd`, `url` and `headers`.
 When it is not set, the server does not start.
@@ -67,6 +67,19 @@ The servers of all files run together.
 When two files define a server with the same name, the first one is used.
 So `"github": { "disabled": true }` in a project turns off your own server there.
 
+## Turn a server off or on
+
+Select it in `/mcp` and press **space**.
+This stops or starts it at once.
+The model learns of it with your next message, or with its next request while it works.
+A server that works can be turned off only while no agent works.
+
+The choice counts instead of `disabled` in the entry, also in later sessions and in `sai -p`.
+It is for this entry in this file, so turning off a server of a project changes nothing in other projects.
+sai does not change `mcp.json`.
+In the list, `off` is your choice and `disabled` is that of the file.
+An entry without `command` and `url` that is disabled cannot be turned on.
+
 ## Tools
 
 The tools of a server are named `mcp__<server>__<tool>`.
@@ -80,7 +93,8 @@ In the permission modes manual and auto, every call of an MCP tool needs approva
 ## Find a problem
 
 - `/mcp` shows the state of each server and the file that it comes from.
-  **enter** shows its tools or the whole error, and **r** reads the files again and restarts the selected server.
+  **enter** shows its tools or the whole error, **space** turns the selected server off or on,
+  and **r** reads the files again and restarts it.
   A file that is not valid JSON or a wrong entry is a failed row there, and all other servers still start.
   The model cannot use dim tools, because `tools` leaves them out or a parameter has a name that model servers do not accept.
 - `sai -p "Say hello." < /dev/null` works without the interface and uses the servers of the working directory.

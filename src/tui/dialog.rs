@@ -107,6 +107,8 @@ pub struct Item {
     pub more: String,
     /// Makes the label bold, as for the agent on screen.
     pub is_shown: bool,
+    /// Whether it is on, for an item that space turns on or off.
+    pub is_on: Option<bool>,
 }
 
 impl Item {
@@ -124,12 +126,17 @@ impl Item {
         self
     }
 
+    pub fn on(mut self, is_on: Option<bool>) -> Self {
+        self.is_on = is_on;
+        self
+    }
+
     /// Marks the current choice of a list.
     pub fn current(self, current: bool) -> Self {
         self.icon(if current { Icon::Running } else { Icon::Waiting })
     }
 
-    /// Whether the icon of a task, subagent or server says that it runs or waits.
+    /// Whether the icon of a task or subagent says that it runs or waits.
     pub fn is_active(&self) -> bool {
         matches!(self.icon, Some(Icon::Running | Icon::Waiting))
     }

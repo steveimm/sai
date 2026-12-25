@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -70,7 +71,7 @@ const COMMANDS: [(&str, &str, Argument); 21] = [
     ("compact", "summarize the conversation to free context", Argument::Optional("[focus]")),
     ("effort", "choose the effort", Argument::Optional("[level]")),
     ("help", "show keys and commands", Argument::None),
-    ("mcp", "show MCP servers", Argument::None),
+    ("mcp", "show MCP servers and turn them on or off", Argument::None),
     ("model", "choose the model", Argument::Optional("[name]")),
     ("new", "start a new session", Argument::None),
     ("permissions", "choose which tool calls need approval", Argument::Optional("[mode]")),
@@ -81,7 +82,7 @@ const COMMANDS: [(&str, &str, Argument); 21] = [
     ("reload", "load the configuration again", Argument::None),
     ("rename", "name the session", Argument::Required("<name>")),
     ("resume", "continue another session", Argument::Optional("[id or name]")),
-    ("skills", "show skills", Argument::None),
+    ("skills", "show skills and turn them on or off", Argument::None),
     ("tree", "go back to a message or another branch", Argument::None),
     ("usage", "show the context, tokens, cost and limits", Argument::None),
 ];
@@ -227,6 +228,8 @@ impl App {
             "resume" if !argument.is_empty() => return Some(self.resume(argument)),
             "resume" => return Some(self.check_idle().map(|()| self.open_sessions(false))),
             "skills" => {
+                // A skill may have been added or removed, and the agents hear of it with this.
+                self.update_skills();
                 let list = List::new(self.skill_items(), "There are no skills.").filterable();
                 self.open_list(Kind::Skills, "Skills", list);
             }
@@ -531,6 +534,8 @@ impl App {
     fn reload(&mut self) -> Result<()> {
         self.check_unused()?;
         self.use_config(Config::load()?);
+        // Subagents can be in other folders than the one that is entered now.
+        self.shared.update_skills();
         self.agent.enter(&self.agent.cwd());
         self.enter_folder(true);
         self.notify("Reloaded the config, AGENTS.md, skills and MCP servers.");
@@ -573,17 +578,39 @@ impl App {
         self.requests.push(Request::Title(format!("sai · {}", name.replace(char::is_control, " "))));
     }
 
-    /// Shows the header of the conversation as it is now, also in the views of its subagents. Those in another folder keep theirs.
+    /// Shows the header of the conversation as it is now, also in the views of its subagents, each for its own folder.
     pub fn show_header(&mut self) {
-        let cwd = self.agent.cwd();
-        let header = self.header(&cwd);
-        let has_it = |view: &&mut View| !matches!(view.agent.role, Role::Side(_)) && view.agent.cwd() == cwd;
-        self.views.values_mut().filter(has_it).for_each(|view| view.transcript.set_header(header.clone()));
+        let has_header = |view: &View| !matches!(view.agent.role, Role::Side(_));
+        let mut headers = HashMap::new();
+        for view in self.views.values().filter(|view| has_header(view)) {
+            headers.entry(view.agent.cwd()).or_insert_with_key(|cwd| self.header(cwd));
+        }
+        for view in self.views.values_mut().filter(|view| has_header(view)) {
+            if let Some(header) = headers.get(&view.agent.cwd()) {
+                view.transcript.set_header(header.clone());
+            }
+        }
+    }
+
+    /// Reads the skills again for all agents, the header and the input box.
+    fn update_skills(&mut self) {
+        self.shared.update_skills();
+        self.load_skills();
+        self.show_header();
+    }
+
+    /// Turns the skill of an item on or off. Each agent tells its model with the next message, also while it works.
+    fn switch_skill(&mut self, name: &str) {
+        let Some(skill) = self.skills.iter().find(|skill| skill.name == name) else { return };
+        let (file, is_on) = (skill.path.clone(), skill.is_off);
+        self.save(|state| state.switch_skill(&file, is_on));
+        self.update_skills();
     }
 
     /// Finds the skills for the folder of the agent on screen and completes them together with the commands.
     pub fn load_skills(&mut self) {
-        (self.skills, self.skipped) = prompt::skills(&self.shared.config(), &self.shown().cwd());
+        (self.skills, self.skipped) = prompt::skills(&self.shared.config(), &self.shared.state.read().unwrap(), &self.shown().cwd());
+        // Those that are off too, because the model may have read them before.
         let files = self.skills.iter().map(|skill| (skill.path.clone(), skill.name.clone())).collect();
         if *self.skill_files != files {
             self.skill_files = Arc::new(files);
@@ -595,7 +622,7 @@ impl App {
             argument: argument.hint(),
             needs_argument: matches!(argument, Argument::Required(_)),
         });
-        let skills = self.skills.iter().map(|skill| Command {
+        let skills = self.skills.iter().filter(|skill| !skill.is_off).map(|skill| Command {
             name: format!("{SKILL_COMMAND}{}", skill.name),
             description: skill.description.clone(),
             argument: "[request]",
@@ -606,19 +633,20 @@ impl App {
 
     fn skill_items(&self) -> Vec<Item> {
         let folder = |path: &Path| display_path(path.parent().unwrap_or(path));
-        let usable = self.skills.iter().map(|skill| {
+        let found = self.skills.iter().map(|skill| {
+            let (icon, state) = if skill.is_off { (Icon::Waiting, "off · ") } else { (Icon::Running, "") };
             let hidden = if skill.hidden { "only you · " } else { "" };
-            Item::new(&skill.name, &skill.name, format!("{hidden}{}", folder(&skill.path)))
+            Item::new(&skill.name, &skill.name, format!("{state}{hidden}{}", folder(&skill.path))).icon(icon).on(Some(!skill.is_off))
         });
         let skipped = self.skipped.iter().map(|(path, reason)| Item::new(folder(path), folder(path), reason).icon(Icon::Failed));
-        usable.chain(skipped).collect()
+        found.chain(skipped).collect()
     }
 
     /// What a conversation in this folder starts with.
     pub fn header(&self, cwd: &Path) -> Vec<Line<'static>> {
         let mut facts: Vec<String> = prompt::context_files(cwd).0.iter().map(|(path, _)| display_path(path)).collect();
-        let (skills, skipped) = prompt::skills(&self.shared.config(), cwd);
-        let skills: Vec<String> = skills.into_iter().map(|skill| skill.name).collect();
+        let (skills, skipped) = prompt::skills(&self.shared.config(), &self.shared.state.read().unwrap(), cwd);
+        let skills: Vec<String> = skills.into_iter().filter(|skill| !skill.is_off).map(|skill| skill.name).collect();
         if !skills.is_empty() {
             facts.push(format!("Skills: {}", first_names(&skills)));
         }
@@ -850,9 +878,25 @@ impl App {
             let file = display_path(&server.file);
             // A file that cannot be used has its path as the name.
             let detail = if server.name == file { state } else { format!("{state} · {file}") };
-            Item::new(&server.name, &server.name, detail).icon(icon)
+            let is_on = server.can_switch.then_some(server.status != mcp::Status::Disabled);
+            Item::new(&server.name, &server.name, detail).icon(icon).on(is_on)
         };
         self.shared.mcp.servers().into_iter().map(item).collect()
+    }
+
+    /// Turns the server of an item on or off, which starts or stops it at once.
+    fn switch_server(&mut self, name: &str) -> Result<()> {
+        let servers = self.shared.mcp.servers();
+        let Some(server) = servers.into_iter().find(|server| server.name == name && server.can_switch) else { return Ok(()) };
+        // An agent may be using one that works.
+        if server.status == mcp::Status::Connected {
+            self.check_unused()?;
+        }
+        // The opposite of a choice is what the file says, which needs none.
+        let choice = (!server.is_chosen).then_some(server.status == mcp::Status::Disabled);
+        self.save(|state| state.switch_server(&server.file, &server.name, choice));
+        self.load_servers(false);
+        Ok(())
     }
 
     /// Where a server comes from and its state, then its error or its tools. Tools that the model cannot get are dim.
@@ -945,10 +989,22 @@ impl App {
                         return;
                     }
                 }
+                // So the filter of the skills cannot have a space. No name of a skill has one.
+                KeyCode::Char(' ') if matches!(kind, Kind::Skills | Kind::Servers) => {
+                    let Some(item) = list.selected().filter(|item| item.is_on.is_some()).cloned() else {
+                        return self.dialog = Some(dialog);
+                    };
+                    if *kind == Kind::Skills {
+                        self.switch_skill(&item.id);
+                        list.set_items(self.skill_items());
+                    } else if let Err(error) = self.switch_server(&item.id) {
+                        return self.report(&error);
+                    }
+                }
                 KeyCode::Char('r') if *kind == Kind::Servers => {
                     let selected = list.selected().cloned();
                     // An agent may be using one that works.
-                    if selected.as_ref().is_some_and(|item| matches!(item.icon, Some(Icon::Done)))
+                    if selected.as_ref().is_some_and(|item| self.shared.mcp.status(&item.id) == Some(mcp::Status::Connected))
                         && let Err(error) = self.check_unused()
                     {
                         return self.report(&error);
@@ -1016,7 +1072,7 @@ impl App {
                 }
             }
             Kind::Providers => self.add_provider(&item.id)?,
-            Kind::Skills if item.icon.is_none() => {
+            Kind::Skills if item.is_on == Some(true) => {
                 self.focus = Focus::Input;
                 // In front of a draft, which becomes the request.
                 self.composer.prepend(Prompt { text: format!("/{SKILL_COMMAND}{} ", item.id), images: Vec::new() });
@@ -1089,11 +1145,11 @@ impl App {
     pub fn is_dialog_live(&self) -> bool {
         match &self.dialog {
             // The items are those of the last frame, so the end of the last active one is still drawn.
-            Some(Dialog::List { kind: Kind::Agents | Kind::Tasks | Kind::Servers, list, .. }) => list.has_active(),
+            Some(Dialog::List { kind: Kind::Agents | Kind::Tasks, list, .. }) => list.has_active(),
             Some(Dialog::Text { source: Some(Source::Task(id)), .. }) => self.agent.background.is_active(id),
             // `Done::Servers` arrives only when the slowest one has connected or failed.
-            Some(Dialog::Text { source: Some(Source::Server(_)), .. }) => {
-                self.shared.mcp.servers().iter().any(|server| server.status == mcp::Status::Connecting)
+            Some(Dialog::List { kind: Kind::Servers, .. } | Dialog::Text { source: Some(Source::Server(_)), .. }) => {
+                self.shared.mcp.is_connecting()
             }
             _ => false,
         }
@@ -1119,7 +1175,7 @@ impl App {
             Dialog::List { kind, title: name, list } => {
                 let selected = list.selected();
                 let id = selected.map(|item| item.id.as_str());
-                let is_failed = selected.is_some_and(|item| matches!(item.icon, Some(Icon::Failed)));
+                let is_on = selected.and_then(|item| item.is_on);
                 let is_active = selected.is_some_and(Item::is_active);
                 let limit = format!("max {}", self.shared.max_subagents());
                 let mut keys = Vec::new();
@@ -1129,7 +1185,7 @@ impl App {
                 match kind {
                     _ if id.is_none() => {}
                     Kind::Help if !selected.is_some_and(is_command) => keys.push(("enter", "view")),
-                    Kind::Skills if is_failed => keys.push(("enter", "view")),
+                    Kind::Skills if is_on != Some(true) => keys.push(("enter", "view")),
                     Kind::Skills | Kind::Help => keys.push(("enter", "use")),
                     Kind::Pins if id == pinned.as_deref() => keys.push(("x", "unpin")),
                     Kind::Pins => keys.push(("enter", "pin")),
@@ -1138,13 +1194,17 @@ impl App {
                     Kind::Tree => keys.push(("enter", "continue")),
                     _ => keys.push(("enter", "choose")),
                 }
+                if is_on.is_some() {
+                    keys.push(("space", "toggle"));
+                }
                 if matches!(kind, Kind::Tasks | Kind::Agents) && is_active {
                     keys.push(("x", "stop"));
                 }
                 if *kind == Kind::Agents {
                     keys.push(("+/-", &limit));
                 }
-                if *kind == Kind::Servers && selected.is_some_and(|item| matches!(item.icon, Some(Icon::Done | Icon::Failed))) {
+                let status = id.filter(|_| *kind == Kind::Servers).and_then(|id| self.shared.mcp.status(id));
+                if matches!(status, Some(mcp::Status::Connected | mcp::Status::Failed(_))) {
                     keys.push(("r", "reconnect"));
                 }
                 if let Kind::Sessions { all } = kind {
@@ -1185,14 +1245,15 @@ fn text_lines(text: &str) -> Vec<Line<'static>> {
 
 fn server_state(server: &mcp::ServerInfo) -> (Icon, String) {
     match server.status {
-        mcp::Status::Connecting => (Icon::Waiting, "connecting".into()),
+        mcp::Status::Connecting => (Icon::Running, "connecting".into()),
         mcp::Status::Connected => {
             let count = server.tools.iter().filter(|tool| tool.definition.is_some()).count();
             let access = if server.is_on_demand { "on demand" } else { "always loaded" };
-            (Icon::Done, format!("{} {access}", plural(count, "tool", "tools")))
+            (Icon::Running, format!("{} {access}", plural(count, "tool", "tools")))
         }
         mcp::Status::Failed(_) => (Icon::Failed, "failed".into()),
-        mcp::Status::Disabled => (Icon::Stopped, "disabled".into()),
+        // By the user, or with `disabled` in its file.
+        mcp::Status::Disabled => (Icon::Waiting, if server.is_chosen { "off" } else { "disabled" }.into()),
     }
 }
 

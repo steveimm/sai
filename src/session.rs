@@ -135,7 +135,8 @@ impl Entry {
 
     /// Whether the work of a subagent went on with it. A note only states a fact, such as another folder.
     pub fn is_progress(&self) -> bool {
-        matches!(self, Self::Message { message } if !matches!(message, Message::Note { .. } | Message::Servers { .. }))
+        let is_fact = |message: &Message| matches!(message, Message::Note { .. } | Message::Servers { .. } | Message::Skills { .. });
+        matches!(self, Self::Message { message } if !is_fact(message))
     }
 
     /// Part of the conversation, and so of one branch. All other entries are facts that count on every branch, except for a recap.

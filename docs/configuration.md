@@ -10,7 +10,7 @@ Where sai keeps its files, how `config.toml` works, and how to check a change.
 | `~/.sai/AGENTS.md` | Your instructions for every project, see [skills.md](skills.md). |
 | `~/.sai/skills` | Your skills and those that come with sai, see [skills.md](skills.md). |
 | `~/.sai/mcp.json` | Your MCP servers, see [mcp.md](mcp.md). |
-| `~/.sai/state.json` | Choices made in the interface: model, effort of each model, permissions, classifier, number of subagents that run at once, width of the panel, whether thinking is shown. |
+| `~/.sai/state.json` | Choices made in the interface: model, effort of each model, permissions, classifier, number of subagents that run at once, width of the panel, whether thinking is shown, skills and MCP servers that you turned off or on. |
 | `~/.sai/history.jsonl` | What you typed, for **↑**. Delete it to forget. |
 | `~/.sai/sessions` | One folder for each session, see [sessions.md](sessions.md). |
 | `~/.sai/logs` | Standard error of MCP servers, one `mcp-<name>.log` each. |

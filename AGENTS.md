@@ -135,6 +135,12 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   So a recap does not change what `esc` does to the others, and the status line shows the key where it acts.
 - `Shared` holds what all agents have in common.
   It never holds the state of one agent.
+- What the user turns on or off in `/skills` and `/mcp` is in `state.json`, by the path of the `SKILL.md` or by the `mcp.json` and the name.
+  The files stay as they are, because others can share them.
+  `prompt::skills` and `mcp::files::read` apply it, so all of sai agrees.
+  Both return what is off too, because it still hides what has the same name further away.
+  Whoever uses a skill has to look at `Skill::is_off`.
+  A choice for a server is stored when its file says the opposite, and stays when the file changes later, see `Definition::is_chosen`.
 - A panic in any thread ends sai, see `start::watch_panics`.
   tokio only ends the task, and everything that waits for it would wait forever.
 - `App::shown` is the agent on screen.
@@ -165,6 +171,11 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   See `tools::definitions`.
 - The system prompt names the servers with tools on demand, and never whether they work.
   When they change, the model gets a message, see `Agent::changed_servers`.
+- It names the skills too, and a change of them is a message for the same reason, see `Agent::changed_skills`.
+  Each agent compares the skills that count now in its folder with the last list in its conversation, or with its system prompt.
+  So several changes are one message, one that is taken back is none, and a branch or a compacted conversation hears what it lacks.
+  `Shared::skills` has those that count now, so no request reads the folders.
+  It is read for each system prompt, and again by `/reload` and when `/skills` opens or turns one on or off, see `Shared::update_skills`.
 - A request waits only for the servers of tools that it declares, see `Mcp::ready`.
   `tool_search` gives all others the same time, and waits longer only when nothing fits.
 - Reads, searches, commands and read-only MCP tools of one response run together.
@@ -351,10 +362,12 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
   Keys are lowercase, such as `enter`, `esc` and `ctrl+o`.
   Actions are short verbs without "to".
   `theme::ALT` shows `option` on macOS.
-- Icons: `○` waiting, `●` running or on, `✓` success, `✗` error, `■` stopped or warning.
+- Icons: `○` waiting or off, `●` running or on, `✓` success, `✗` error, `■` stopped or warning.
   Use `cell::Icon`.
+  A server that connects has the same one as a server that works, so ask for its state, see `Mcp::status`.
   In lists with a current choice, `●` marks it and `○` all others, see `Item::current`.
   The agents below the input box are such a list, so there the icon does not say whether one runs.
+- What can be on or off has `●` or `○`, or `✗` when it has failed, and `space` with the hint "toggle" switches it, in lists and in forms.
 - In the transcript, the `●` of a running tool call and the `•` of a thought that is arriving blink: they are left out every other half second.
   All use one clock, see `Transcript::set_blink`.
   Icons in lists and `○` do not blink.

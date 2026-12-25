@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::config::{agent_paths, own_folders};
+use crate::config::{State, agent_paths, own_folders};
 use crate::files::read_text;
 use crate::text::{display_path, single_line};
 
@@ -43,6 +43,19 @@ pub struct Settings {
     pub disabled: bool,
 }
 
+impl Settings {
+    /// Whether there is something to start.
+    fn check(&self) -> Result<()> {
+        if self.kind.as_deref() == Some("sse") {
+            bail!("The transport sse is not supported. Use the address for Streamable HTTP if the server has one.");
+        }
+        if self.command.is_some() == self.url.is_some() {
+            bail!("Its entry needs either command or url.");
+        }
+        Ok(())
+    }
+}
+
 /// An entry of an `mcp.json` file, or a file that cannot be used.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Definition {
@@ -51,11 +64,30 @@ pub struct Definition {
     pub file: PathBuf,
     /// The project that the file belongs to. None for the user's own files.
     pub project: Option<PathBuf>,
-    /// The error says what is wrong with the entry or the file.
+    /// The error says what is wrong with the entry or the file. `disabled` is what counts, so the choice of the user is in it.
     pub settings: Result<Settings, String>,
+    /// Whether the user can turn it on or off. A file that cannot be used and an entry that only says `disabled` have nothing to start.
+    pub can_switch: bool,
+    /// Whether it is on or off because of the user, and its file says the opposite.
+    pub is_chosen: bool,
 }
 
 impl Definition {
+    /// Reads an entry. The choice of the user takes the place of its `disabled`.
+    fn read(mut self, entry: Value, choice: Option<bool>) -> Self {
+        let written: Result<Settings> = serde_json::from_value(entry).context("Its entry is wrong");
+        let settings = written.and_then(|mut settings| {
+            let (is_off, usable) = (settings.disabled, settings.check());
+            self.can_switch = !is_off || usable.is_ok();
+            settings.disabled = choice.filter(|_| self.can_switch).map_or(is_off, |is_on| !is_on);
+            self.is_chosen = settings.disabled != is_off;
+            // An entry that only says `disabled` turns off a server of a file further away.
+            if settings.disabled { Ok(settings) } else { usable.map(|()| settings) }
+        });
+        self.settings = settings.map_err(|error| format!("{error:#}"));
+        self
+    }
+
     pub fn label(&self) -> String {
         self.name.clone().unwrap_or_else(|| display_path(&self.file))
     }
@@ -78,12 +110,13 @@ pub fn on_demand<'a>(definitions: impl IntoIterator<Item = &'a Definition>) -> V
     definitions.into_iter().filter(|definition| definition.is_on_demand()).map(|definition| single_line(&line(definition))).collect()
 }
 
-/// The servers for a folder, sorted by name, then the files that cannot be used. The nearest file that has a name wins.
-pub fn read(cwd: &Path) -> Vec<Definition> {
-    collect(agent_paths(FILE, cwd))
+/// The servers for a folder, sorted by name, then the files that cannot be used. The nearest file that has a name wins,
+/// also when the server is off there.
+pub fn read(state: &State, cwd: &Path) -> Vec<Definition> {
+    collect(state, agent_paths(FILE, cwd))
 }
 
-fn collect(files: Vec<PathBuf>) -> Vec<Definition> {
+fn collect(state: &State, files: Vec<PathBuf>) -> Vec<Definition> {
     let own: Vec<PathBuf> = own_folders().iter().filter_map(|folder| folder.canonicalize().ok()).collect();
     let mut servers: BTreeMap<String, Definition> = BTreeMap::new();
     let mut damaged = Vec::new();
@@ -93,17 +126,23 @@ fn collect(files: Vec<PathBuf>) -> Vec<Definition> {
         let folder = file.parent().unwrap_or(Path::new("/"));
         let is_own = folder.canonicalize().is_ok_and(|folder| own.contains(&folder));
         let project = folder.parent().filter(|_| !is_own).map(PathBuf::from);
-        let define = |name, settings: Result<Settings>| {
-            let settings = settings.map_err(|error| format!("{error:#}"));
-            Definition { name, file: file.clone(), project: project.clone(), settings }
+        let define = |name, settings| Definition {
+            name,
+            file: file.clone(),
+            project: project.clone(),
+            settings,
+            can_switch: false,
+            is_chosen: false,
         };
         match entries(&file) {
             Ok(entries) => {
                 for (name, entry) in entries {
-                    servers.entry(name.clone()).or_insert_with(|| define(Some(name), settings(entry)));
+                    let choice = state.server_choice(&file, &name);
+                    let server = || define(Some(name.clone()), Ok(Settings::default())).read(entry, choice);
+                    servers.entry(name.clone()).or_insert_with(server);
                 }
             }
-            Err(error) => damaged.push(define(None, Err(error))),
+            Err(error) => damaged.push(define(None, Err(format!("{error:#}")))),
         }
     }
     servers.into_values().chain(damaged).collect()
@@ -116,21 +155,6 @@ fn entries(file: &Path) -> Result<Map<String, Value>> {
         Some(Value::Object(entries)) => Ok(entries),
         _ => bail!("The file has no object named mcpServers."),
     }
-}
-
-fn settings(entry: Value) -> Result<Settings> {
-    let settings: Settings = serde_json::from_value(entry).context("Its entry is wrong")?;
-    // An entry that only says `disabled` turns off a server of a file further away.
-    if settings.disabled {
-        return Ok(settings);
-    }
-    if settings.kind.as_deref() == Some("sse") {
-        bail!("The transport sse is not supported. Use the address for Streamable HTTP if the server has one.");
-    }
-    if settings.command.is_some() == settings.url.is_some() {
-        bail!("Its entry needs either command or url.");
-    }
-    Ok(settings)
 }
 
 #[cfg(test)]
@@ -167,7 +191,7 @@ mod tests {
             ),
         ];
         let twice = [files.clone(), files].concat();
-        let found = collect(twice);
+        let found = collect(&State::default(), twice);
         fs::remove_dir_all(&root).unwrap();
 
         let labels: Vec<Option<&str>> = found.iter().map(|definition| definition.name.as_deref()).collect();
@@ -186,5 +210,57 @@ mod tests {
             let error = found[index].settings.as_ref().unwrap_err();
             assert!(error.contains(reason), "{error}");
         }
+    }
+
+    #[test]
+    fn the_choice_of_the_user_counts_for_one_entry_and_replaces_only_its_disabled() {
+        let root = std::env::temp_dir().join(format!("sai-mcp-choice-{}", std::process::id()));
+        let entries = r#"{ "mcpServers": {
+            "both": { "command": "x" }, "off": { "command": "x", "disabled": true }, "only": { "disabled": true },
+            "broken": { "command": 5 }, "neither": {}
+        } }"#;
+        let files = ["near", "far"].map(|folder| {
+            fs::create_dir_all(root.join(folder)).unwrap();
+            fs::write(root.join(folder).join(FILE), entries).unwrap();
+            root.join(folder).join(FILE)
+        });
+        let mut state = State::default();
+        // Those of the other file change nothing, because the nearer one has the names too.
+        for name in ["both", "off"] {
+            state.switch_server(&files[1], name, Some(name == "off"));
+        }
+        let read = |state: &State| {
+            let found = collect(state, files.to_vec());
+            let is_on = |server: &Definition| server.settings.as_ref().map(|settings| !settings.disabled).ok();
+            found.iter().map(|server| (server.label(), is_on(server), server.can_switch, server.is_chosen)).collect::<Vec<_>>()
+        };
+        let server = |name: &str, is_on, can_switch, is_chosen| (name.to_string(), is_on, can_switch, is_chosen);
+        let as_written = [
+            server("both", Some(true), true, false),
+            server("broken", None, false, false),
+            server("neither", None, true, false),
+            server("off", Some(false), true, false),
+            server("only", Some(false), false, false),
+        ];
+        assert_eq!(read(&state), as_written);
+
+        for name in ["both", "broken", "neither", "off", "only"] {
+            state.switch_server(&files[0], name, Some(["off", "only"].contains(&name)));
+        }
+        let switched = [
+            server("both", Some(false), true, true),
+            server("broken", None, false, false),
+            server("neither", Some(false), true, true),
+            server("off", Some(true), true, true),
+            server("only", Some(false), false, false),
+        ];
+        assert_eq!(read(&state), switched);
+
+        for name in ["both", "broken", "neither", "off", "only"] {
+            state.switch_server(&files[0], name, None);
+        }
+        assert_eq!(read(&state), as_written);
+        assert_eq!(state.servers.keys().collect::<Vec<_>>(), [&files[1]]);
+        fs::remove_dir_all(&root).unwrap();
     }
 }

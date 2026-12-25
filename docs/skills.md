@@ -72,8 +72,20 @@ A skill with the same name in any other folder is used instead of it, as long as
   What follows the name is added after the text of the skill, and placeholders such as `$ARGUMENTS` are not replaced.
   Several skills can come first, such as `/skill:review /skill:security src/main.rs`.
   This also works in `sai -p "/skill:review src/main.rs"`.
-- `/skills` lists the skills in use and says why one was not loaded.
+- `/skills` lists the skills and says why one was not loaded.
+  **space** turns the selected one off or on, see below.
   A skill that one from another folder replaces is not listed.
 
-A skill that you add while sai runs works with `/skill:<name>` at once.
-The model learns of it after `/reload`.
+A skill that you add, change or remove while sai runs counts for `/skill:<name>` at once.
+The model learns of it with your next message after you have opened `/skills`, or after `/reload`.
+
+## Turn a skill off
+
+Select it in `/skills` and press **space**.
+Neither the model nor `/skill:<name>` can use it then, until you turn it on again there.
+The model learns of it with your next message, or with its next request while it works, and so do its subagents.
+It is not told of a skill with `disable-model-invocation`, which it does not know.
+
+The choice also counts in later sessions and in `sai -p`.
+It is for this one `SKILL.md`, so turning off a skill of a project changes nothing in other projects, and nothing in its files.
+A skill that is off still replaces those with the same name that come after it in the order above.
