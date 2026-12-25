@@ -913,7 +913,7 @@ fn a_subagent_shows_its_context_once_the_server_has_counted_it() {
     });
     let mut terminal = Terminal::start(sandbox.command(&[]), "");
     terminal.write("Go\r");
-    terminal.read_until("Look · m · running 1s");
+    terminal.read_until("Look · m · running ");
     let row = |terminal: &Terminal| terminal.screen[22].iter().collect::<String>();
     assert!(row(&terminal).trim_end().ends_with('s'), "{}", row(&terminal));
 

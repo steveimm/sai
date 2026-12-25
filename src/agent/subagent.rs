@@ -616,7 +616,7 @@ mod tests {
 
     #[test]
     fn a_subagent_does_not_go_on_for_a_message_that_was_taken_back() {
-        let (parent, child, _) = running("unsent");
+        let (parent, child, folder) = running("unsent");
         // Nothing starts, as while all places are taken.
         parent.subagents.inner().is_closed = true;
         let status = || child.progress().status;
@@ -660,6 +660,7 @@ mod tests {
                 assert_eq!((status(), parent.subagents.has_results(), parent.queue().notes.len()), (before, false, 1));
             }
         }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     /// The main agent of the saved session in a folder, as when sai starts with it. The models are not known yet.
