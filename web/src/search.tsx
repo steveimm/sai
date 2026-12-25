@@ -9,6 +9,7 @@ import { folderOf, nameIn } from "./paths.ts"
 import { Rows } from "./rows.tsx"
 import { RequestError, request, requestLines } from "./server.ts"
 import { focusTab, openTab, previewTab, type Tab } from "./tabs.ts"
+import type { Chosen } from "./types/Chosen.ts"
 import type { Found } from "./types/Found.ts"
 import type { FoundFile } from "./types/FoundFile.ts"
 import type { Match } from "./types/Match.ts"
@@ -128,10 +129,10 @@ export default function SearchView() {
         const now = list()
         if (!now || !canReplace()) return
         const isOpen = ({ file }: Row) => unsaved().has(file.path)
-        const files = chosen
-            .filter((row) => !isOpen(row))
-            .map(({ file, match }) => ({ ...file, starts: (match ? [match] : file.matches).map(({ start }) => start) }))
-            .map(({ path, hash, starts }) => ({ path, hash, starts }))
+        const choose = ({ file: { path, hash, matches }, match }: Row): Chosen => {
+            return { path, hash, starts: (match ? [match] : matches).map(({ start }) => start) }
+        }
+        const files = chosen.filter((row) => !isOpen(row)).map(choose)
         setReplacing(true)
         setError(undefined)
         setLeftOut(chosen.filter(isOpen).map(({ file }) => `${file.path} has unsaved text.`))

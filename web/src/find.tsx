@@ -36,7 +36,7 @@ function createPanel(view: EditorView): Panel {
     }
     const press = (event: KeyboardEvent, isReplacement: boolean) => {
         if (!runScopeHandlers(view, event, "search-panel")) {
-            if (event.key !== "Enter" || !(event.target instanceof HTMLInputElement)) return
+            if (event.key !== "Enter" || event.isComposing || !(event.target instanceof HTMLInputElement)) return
             if (isReplacement) replaceNext(view)
             else (event.shiftKey ? findPrevious : findNext)(view)
         }
