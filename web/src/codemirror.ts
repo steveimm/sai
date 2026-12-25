@@ -45,7 +45,14 @@ const theme = EditorView.theme({
     "&.cm-merge-b .cm-changedText": { background: "var(--added-text)" },
     "&.cm-merge-a .cm-changedLineGutter, .cm-deletedLineGutter": { background: "var(--red)" },
     "&.cm-merge-b .cm-changedLineGutter": { background: "var(--green)" },
-    ".cm-deletedChunk button.action": { color: "var(--text)", background: "var(--background)", borderRadius: 0 },
+    ".cm-deletedChunk button.action": {
+        padding: "0 8px",
+        border: "1px solid var(--line)",
+        borderRadius: 0,
+        color: "var(--text)",
+        background: "var(--background)",
+        font: "var(--size) var(--font)",
+    },
     // The package counts on this height until it can measure it.
     ".cm-collapsedLines": {
         height: "27px",

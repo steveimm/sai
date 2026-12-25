@@ -130,7 +130,9 @@ web/src/small.tsx      such a button in a list that moves, which acts only on wh
 web/src/problem.tsx    says why something was not done
 web/src/rows.tsx       a long list of which only the rows on screen exist
 web/src/menu.tsx, dialog.tsx                the menu of a right click, and a question
+web/src/notices.tsx    what the views in the middle say about a file, such as a conflict
 web/src/editor.tsx, diff.tsx                the views in the middle
+web/src/columns.tsx    two texts in one or two editors, with the buttons to take back a change
 web/src/compare.ts     finds what differs between two texts
 ```
 
@@ -493,9 +495,15 @@ web/src/compare.ts     finds what differs between two texts
   After an action, the focus goes to the name of a file, because the button belongs to another one by then.
 - `@codemirror/merge` compares only characters and gives up early, which makes one change of everything.
   So `compare` compares the lines first.
+- An empty line starts and ends at the same place, so the package does not see that one at the start of a change is new, and shows no mark.
+  So `compare` moves such a change behind the empty line that follows, see `leaveEmptyLines`.
+- The package takes back a change with a string, and CodeMirror splits a string at each carriage return.
+  So all buttons use `takeBack`, which takes the lines of the older version as they are.
+  Only the document knows whether its lines keep a carriage return, so each older version goes through its `linesOf`, or saving writes `\r\r\n`.
+- The cursor must not stay in folded lines, or the user types where nobody can see it, see `unfoldAtCursor`.
 - Two columns do not wrap their lines.
   CodeMirror estimates the height of wrapped lines that are off the screen, and `@codemirror/merge` then moves its spacers forever.
-- A diff keeps its place itself when its text or its form changes, see `goTo`.
+- A diff keeps the line of the cursor, or the first one on screen, in its place when its text or its form changes, see `goTo`.
   CodeMirror does so only in an editor that scrolls itself or has the focus.
 - Unsaved text is never lost, and saving never replaces a version that the user has not seen.
   The page sends the hash of the version from which its text comes, and `files::save` compares it under `Project::changes`.
@@ -503,6 +511,11 @@ web/src/compare.ts     finds what differs between two texts
 - `documents.ts` has the text of a file, and no view does.
   A view passes each change to `edit`, and follows when `text` changes by itself, see `changesTo`.
   A view that can change the text has to be in `isEditable`, and one that cannot must not, or unsaved text is closed or saved unseen.
+- The diff of a file that is not staged shows the document, and only its other side comes from `changes::file`.
+  That says with `can_edit` whether the path leads to a normal file, because `files::open` follows a link and the diff shows where it leads.
+  Unsaved text stays in view in any case, also when the file is gone.
+- A hidden editor or diff follows its document only when it is shown, or each key in the other one would compare the whole text.
+- When a diff changes between one column and two, the new view gets the undo history of the old one, which needs exactly the same text.
 - The reads and saves of a document run one after the other.
   Otherwise, a read from before a save would look like a change of another program after it.
   So a request that never ends would block the document, and each one has a limit and ends with a dead connection, see `endRequests`.
@@ -821,6 +834,7 @@ Ask before you change one.
 - git runs as a program, so hooks, credentials and the config of the user count.
 - Deleting a file asks first, because no git brings an untracked one back, and the key for it is easy to hit.
 - Comparing with the version on disk uses the editor and no view of its own, so the user can edit and save there.
+  In a diff, that version takes the place of the one in git until the user has saved or loaded.
 - Replacing everything asks first, because it can change hundreds of files, some of which no git brings back.
   Replacing in one file or one match does not ask.
 - After a replacement, the server sends the new matches of only these files, so the list keeps its place.

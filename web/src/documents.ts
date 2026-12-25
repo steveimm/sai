@@ -19,6 +19,8 @@ interface Content {
     text: Text
     separator: string
     mark: string
+    /** Whether a carriage return at the end of a line is a character of it here, because the file does not have it in each line. */
+    keepsReturns: boolean
 }
 
 /** A file as it is or was on disk. */
@@ -34,7 +36,9 @@ function separatorOf(text: string): string {
 
 function contentOf(text: string, separator = separatorOf(text)): Content {
     const mark = text.startsWith("\ufeff") ? "\ufeff" : ""
-    return { text: Text.of(text.slice(mark.length).split(separator)), separator, mark }
+    // A text of one line shows no line end, so it can take those of another version as they are.
+    const keepsReturns = separator === "\n" && (text.includes("\r\n") || !text.includes("\n"))
+    return { text: Text.of(text.slice(mark.length).split(separator)), separator, mark, keepsReturns }
 }
 
 const stringOf = ({ text, separator, mark }: Content) => mark + text.sliceString(0, undefined, separator)
@@ -55,7 +59,8 @@ function createDocument(firstPath: string) {
     const [base, setBase] = createSignal<Partial<Version> & { hash: string }>({ hash: draft?.hash ?? "" })
     /** What is on disk instead, when the text does not follow it. */
     const [disk, setDisk] = createSignal<Version | "gone">()
-    const [isCompared, setCompared] = createSignal(false)
+    /** The version on disk with which the user compares the text. */
+    const [compared, setCompared] = createSignal<Text>()
     const [error, setError] = createSignal<string>()
     /** Whether the last save got no answer. The user has to see that also after the connection is back. */
     const [isUnanswered, setUnanswered] = createSignal(false)
@@ -84,7 +89,7 @@ function createDocument(firstPath: string) {
             clearTimeout(timer)
             timer = undefined
             forgetDraft(path())
-            setCompared(false)
+            setCompared(undefined)
             setKept(true)
             setUnanswered(false)
         }
@@ -112,7 +117,7 @@ function createDocument(firstPath: string) {
         } else if (typeof other !== "object" || other.hash !== version.hash) {
             batch(() => {
                 setDisk(version)
-                setCompared(false)
+                setCompared(undefined)
             })
         }
     }
@@ -143,7 +148,7 @@ function createDocument(firstPath: string) {
             batch(() => {
                 setBase({ hash, content: now })
                 setDisk(undefined)
-                setCompared(false)
+                setCompared(undefined)
                 setError(undefined)
                 setUnanswered(false)
                 mark()
@@ -166,6 +171,14 @@ function createDocument(firstPath: string) {
         return next
     }
 
+    /** Another version with its lines as this document has them, so they can be taken over and saved as they are. */
+    const linesOf = (version: string): Text => {
+        const now = content()
+        const { text, mark } = contentOf(version)
+        if (now?.separator === "\r\n") return Text.of(version.slice(mark.length).split(/\r?\n/))
+        return now?.keepsReturns ? contentOf(version, "\n").text : text
+    }
+
     let waiting: Promise<boolean> | undefined
 
     return {
@@ -173,13 +186,16 @@ function createDocument(firstPath: string) {
         /** Undefined until the file was read, and when it cannot be shown. */
         text: () => content()?.text,
         isUnsaved,
+        linesOf,
+        /** Changes when `linesOf` gives another result. */
+        lineEnds: () => `${content()?.separator} ${content()?.keepsReturns}`,
         /** Why the last request has failed. */
         error: () => error() ?? (isUnanswered() ? "The file was not saved, because there was no connection." : undefined),
         isGone: () => disk() === "gone",
         /** Whether the file has another version than the one from which the unsaved text comes. It is saved only after `compare`. */
         hasChanged: () => typeof disk() === "object",
         /** What the user compares the text with. */
-        compared: () => (isCompared() ? base().content?.text : undefined),
+        compared,
         /** Whether the unsaved text is still there after a reload. */
         isKept,
 
@@ -206,7 +222,7 @@ function createDocument(firstPath: string) {
             batch(() => {
                 setBase(version)
                 setDisk(undefined)
-                setCompared(true)
+                setCompared(linesOf(stringOf(version.content)))
                 mark()
             })
         },
@@ -250,22 +266,25 @@ export function documentAt(path: string): Document {
 /** Saves the file of the selected tab. */
 export function saveSelected() {
     const tab = selectedTab()
-    if (tab && isEditable(tab)) documentAt(tab.path).save()
+    // A diff shows no text of a file that is gone, so saving must not bring that back.
+    if (tab?.kind === "file" || (tab && isEditable(tab) && unsaved().has(tab.path))) documentAt(tab.path).save()
 }
 
 /** Follows a file or a folder to its new name. What has a tab there already stays behind, because both can have unsaved text. */
 export function moveDocuments(from: string, to: string) {
     const isTaken = (path: string) => unsaved().has(path) || tabs().some((tab) => tab.path === path && isEditable(tab))
     batch(() => {
-        for (const tab of tabs().filter((tab) => tab.kind === "file" && isWithin(tab.path, from))) {
-            const target = to + tab.path.slice(from.length)
+        const moved = tabs().filter((tab) => isEditable(tab) && isWithin(tab.path, from))
+        for (const path of new Set(moved.map((tab) => tab.path))) {
+            const target = to + path.slice(from.length)
             if (isTaken(target)) continue
             // A draft that nobody has looked at since the page was loaded is opened for this.
-            if (unsaved().has(tab.path)) documentAt(tab.path)
+            if (unsaved().has(path)) documentAt(path)
             documents()
-                .find((document) => document.path() === tab.path)
+                .find((document) => document.path() === path)
                 ?.rename(target)
-            renameTab(tab, target)
+            // The file and its diff can both have a tab.
+            for (const tab of moved.filter((tab) => tab.path === path)) renameTab(tab, target)
         }
     })
 }

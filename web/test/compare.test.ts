@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { compare } from "../src/compare.ts"
+import { Chunk } from "@codemirror/merge"
+import { Text } from "@codemirror/state"
+import { compare, takeBack } from "../src/compare.ts"
 
 const lines = (count: number, line: (index: number) => string) => Array.from({ length: count }, (_, index) => `${line(index)}\n`).join("")
 
@@ -42,6 +44,52 @@ test("a change is as small as possible", () => {
         ["b", "x"],
         ["c", "y"],
     ])
+})
+
+/** Pairs of texts with many empty lines, with and without a line break at the end. They are always the same, so a failure can be repeated. */
+function* randomTexts(count: number): Generator<[string, string]> {
+    let seed = 1
+    const random = (count: number) => {
+        seed = (seed * 48271) % 0x7fffffff
+        return seed % count
+    }
+    const parts = ["a", "b", "\n", "\n", "a\n", "}\n", "a\r\n", "word"]
+    const text = () => Array.from({ length: random(25) }, () => parts[random(parts.length)])
+    for (let index = 0; index < count; index++) {
+        const before = text()
+        const after = random(2) ? text() : before.flatMap((part) => (random(4) ? [part] : text().slice(0, 3)))
+        yield [before.join(""), after.join("")]
+    }
+}
+
+test("the changes always lead from one text to the other", () => {
+    assert.deepEqual(changed("\na\n", "b\n\na\n"), [["", "b\n"]])
+    for (const [before, after] of randomTexts(5000)) changed(before, after)
+})
+
+/** What is left of the second text when all of its changes are taken back, as the lines that the user sees. */
+function takenBack(before: string, after: string) {
+    const [original, now] = [before, after].map((text) => Text.of(text.split("\n")))
+    const chunks = Chunk.build(original, now, { override: compare })
+    let text = now
+    for (const chunk of chunks.toReversed()) {
+        const { from, to, insert } = takeBack(chunk, original, text) as { from: number; to: number; insert: Text }
+        text = text.replace(from, to, insert)
+    }
+    return {
+        text: text.toString(),
+        chunks: chunks.map(({ fromA, endA, fromB, endB }) => [original.sliceString(fromA, endA), now.sliceString(fromB, endB)]),
+    }
+}
+
+test("all changes taken back give the text before", () => {
+    // The new empty line is a part of the change, or it would stay without any mark.
+    const [before, after] = ["fn a() {}\n\nfn c() {}\n", "fn a() {}\n\nfn new() {}\n\nfn c() {}\n"]
+    assert.deepEqual(takenBack(before, after), { text: before, chunks: [["", "fn new() {}\n"]] })
+    assert.equal(takenBack(after, before).text, after)
+    // Two new parts become one when the first one is moved behind the empty line between them.
+    assert.equal(takenBack("x\n\n\n", "y\n\n\n\nnew\n\n").text, "x\n\n\n")
+    for (const [before, after] of randomTexts(20_000)) assert.equal(takenBack(before, after).text, before, JSON.stringify([before, after]))
 })
 
 test("more lines than there are characters", () => {

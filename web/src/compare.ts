@@ -1,5 +1,5 @@
-import { Change, diff, presentableDiff } from "@codemirror/merge"
-import { ChangeSet, type Text } from "@codemirror/state"
+import { Change, type Chunk, diff, presentableDiff } from "@codemirror/merge"
+import { ChangeSet, type ChangeSpec, Text } from "@codemirror/state"
 
 /** For the lines of a text whose parts were moved around, in milliseconds. After this time, the result has less detail. */
 const TIMEOUT = 500
@@ -57,11 +57,73 @@ function pairs(a: string[], b: string[]): [number, number][] {
     return found
 }
 
+/** How many characters are the same from the start of both texts to the start of a line, and from there on at the end. */
+function sameEnds(a: string, b: string): [number, number] {
+    const max = Math.min(a.length, b.length)
+    let start = 0
+    while (start < max && a.charCodeAt(start) === b.charCodeAt(start)) start++
+    if (start === a.length && start === b.length) return [start, 0]
+    start = a.slice(0, start).lastIndexOf("\n") + 1
+
+    let end = 0
+    while (end < max - start && a.charCodeAt(a.length - 1 - end) === b.charCodeAt(b.length - 1 - end)) end++
+    const line = a.indexOf("\n", a.length - end)
+    return [start, line < 0 || end === 0 ? 0 : a.length - line - 1]
+}
+
 /**
  * Finds the changed lines, and in them the changed characters.
  * The algorithm of CodeMirror compares only characters, so a few changes in a long text would be one that covers everything.
  */
 export function compare(before: string, after: string): Change[] {
+    // Most of the time, a few lines of a file have changed, such as with each key that the user presses.
+    const [start, end] = sameEnds(before, after)
+    const changes = compareLines(before.slice(start, before.length - end), after.slice(start, after.length - end))
+    const inTexts = changes.map(({ fromA, toA, fromB, toB }) => new Change(fromA + start, toA + start, fromB + start, toB + start))
+    return leaveEmptyLines(inTexts, before, after)
+}
+
+/**
+ * Moves each insertion and deletion down until it does not start at an empty line that follows it too.
+ * It is still the same one. But an empty line starts and ends at the same place, so the package would not see that it is new or gone.
+ */
+function leaveEmptyLines(changes: Change[], before: string, after: string): Change[] {
+    const isEmptyLine = (text: string, at: number) => text[at] === "\n" && (at === 0 || text[at - 1] === "\n")
+    const moved: Change[] = []
+    for (let change of changes.toReversed()) {
+        let isDone = false
+        while (!isDone) {
+            const { fromA, toA, fromB, toB } = change
+            const next = moved.at(-1)
+            if (next && next.fromA === toA && next.fromB === toB) {
+                moved.pop()
+                change = new Change(fromA, next.toA, fromB, next.toB)
+            } else if (
+                (fromA === toA || fromB === toB) &&
+                isEmptyLine(before, fromA) &&
+                isEmptyLine(after, fromB) &&
+                before[toA] === "\n" &&
+                after[toB] === "\n"
+            ) {
+                change = new Change(fromA + 1, toA + 1, fromB + 1, toB + 1)
+            } else {
+                isDone = true
+            }
+        }
+        moved.push(change)
+    }
+    return moved.reverse()
+}
+
+/** Takes back a change. Its lines keep their bytes, and only a string would be split at each carriage return. */
+export function takeBack({ fromA, toA, fromB, toB }: Chunk, original: Text, now: Text): ChangeSpec {
+    const lines = original.slice(fromA, Math.max(fromA, toA - 1))
+    // A chunk ends behind the line break of its last line, also when that is the last one of the text and has none.
+    const insert = fromA !== toA && toB <= now.length ? lines.append(Text.of(["", ""])) : lines
+    return { from: fromB, to: Math.min(now.length, toB), insert }
+}
+
+function compareLines(before: string, after: string): Change[] {
     const [a, b] = [read(before), read(after)]
     const changes: Change[] = []
     let [nextA, nextB] = [0, 0]

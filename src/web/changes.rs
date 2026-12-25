@@ -106,12 +106,15 @@ pub struct Side {
 
 /// A file before and after its change.
 #[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Sides {
     before: String,
     after: String,
     /// What has changed besides the text.
     note: Option<String>,
+    /// Whether `after` is the text of a file on disk that the page can open with this path. That of a link is only where it leads.
+    can_edit: bool,
 }
 
 pub async fn list(project: Arc<Project>, _: Nothing) -> Result<Changes, Failure> {
@@ -185,10 +188,14 @@ pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<
         }
         files::text(&shown(path), read_file(folder, &version, MAX_BYTES).await?)
     };
-    let latest = async || if staged { version("", &file.path).await } else { on_disk(&project, &file.path).await };
+    let latest = async || {
+        if staged { Ok((version("", &file.path).await?, false)) } else { on_disk(&project, &file.path).await }
+    };
     let Some(letter) = file.letter(staged) else {
-        let text = if staged { latest().await.unwrap_or_default() } else { latest().await? };
-        return Ok(Sides { before: text.clone(), after: text, note: None });
+        let (after, can_edit) = if staged { latest().await.unwrap_or_default() } else { latest().await? };
+        // What the user has just saved is not in the state yet, but the staged version tells what is new in it.
+        let before = version("", &file.path).await.unwrap_or_else(|_| after.clone());
+        return Ok(Sides { before, after, note: None, can_edit });
     };
 
     let before = async {
@@ -199,8 +206,8 @@ pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<
             _ => version(if staged { "HEAD" } else { "" }, file.old_path(staged).unwrap_or(&file.path)).await,
         }
     };
-    let after = async { if letter == 'D' { Ok(String::new()) } else { latest().await } };
-    let (before, after) = tokio::try_join!(before, after)?;
+    let after = async { if letter == 'D' { Ok((String::new(), false)) } else { latest().await } };
+    let (before, (after, can_edit)) = tokio::try_join!(before, after)?;
 
     let mut notes: Vec<_> =
         file.new_mode(staged).map(|(old, new)| format!("The mode has changed from {old} to {new}.")).into_iter().collect();
@@ -211,7 +218,11 @@ pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<
         let is_converted = !staged && read(folder, [OsStr::new("cat-file"), OsStr::new("blob"), &version]).await? != before;
         notes.extend((!is_converted).then(|| "The line ends have changed.".into()));
     }
-    Ok(Sides { before, after, note: (!notes.is_empty()).then(|| notes.join(" ")) })
+    // The page leaves it out, because it is no character of the text.
+    if before.starts_with('\u{feff}') != after.starts_with('\u{feff}') && !before.is_empty() && !after.is_empty() {
+        notes.push("The byte order mark has changed.".into());
+    }
+    Ok(Sides { before, after, note: (!notes.is_empty()).then(|| notes.join(" ")), can_edit })
 }
 
 /// Which kinds of line ends a text has: CRLF, LF and CR. The page shows all of them the same.
@@ -225,23 +236,25 @@ fn submodule(commit: &str) -> String {
     format!("Subproject commit {commit}")
 }
 
-/// The file as git sees it: of a link the text is where it leads, and a folder is a repository of its own.
-async fn on_disk(project: &Arc<Project>, path: &Path) -> Result<String, Failure> {
+/// The file as git sees it, and whether the page can edit it: of a link the text is where it leads, and a folder is a repository of its own.
+async fn on_disk(project: &Arc<Project>, path: &Path) -> Result<(String, bool), Failure> {
     let place = project.place(path)?;
     if place.symlink_metadata().is_ok_and(|metadata| metadata.is_dir()) {
-        return read(&place, ["rev-parse", "HEAD"]).await.map(|commit| submodule(&commit));
+        return read(&place, ["rev-parse", "HEAD"]).await.map(|commit| (submodule(&commit), false));
     }
 
-    let look = move || -> io::Result<Vec<u8>> {
+    // Another file can have the name that the page has for one that is not UTF-8.
+    let is_plain = path.to_str().is_some();
+    let look = move || -> io::Result<(Vec<u8>, bool)> {
         let metadata = place.symlink_metadata()?;
         if metadata.is_symlink() {
-            return Ok(place.read_link()?.into_os_string().into_encoded_bytes());
+            return Ok((place.read_link()?.into_os_string().into_encoded_bytes(), false));
         }
-        files::read(&place)
+        Ok((files::read(&place)?, is_plain))
     };
     match tokio::task::spawn_blocking(look).await.expect("a panic ends sai") {
-        Ok(bytes) => files::text(&shown(path), bytes),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Ok((bytes, can_edit)) => Ok((files::text(&shown(path), bytes)?, can_edit)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok((String::new(), false)),
         Err(error) => Err(failure(format!("Cannot read {}: {error}", shown(path)))),
     }
 }
@@ -545,6 +558,10 @@ mod tests {
 
     const UNFINISHED: &str = "git is in the middle of something, such as a merge or a rebase. Finish it first.";
 
+    async fn can_edit(trial: &Trial, path: &str, staged: bool) -> bool {
+        file(trial.project.clone(), Side { path: path.into(), staged }).await.unwrap().can_edit
+    }
+
     fn meanwhile(path: &str) -> String {
         format!("{path} has changed in the meantime, so nothing was done to it.")
     }
@@ -815,6 +832,7 @@ mod tests {
         fs::write(place(names[1]), "two\n").unwrap();
         assert_eq!(trial.shown().await, r" | U caf\xe8, U caf\xe9");
         assert_eq!(trial.sides(r"caf\xe9", false).await, sides("", "one\n"));
+        assert!(!can_edit(&trial, r"caf\xe9", false).await);
         trial.stage(&[r"caf\xe9"]).await;
         assert_eq!(trial.shown().await, r"A caf\xe9 | U caf\xe8");
         assert_eq!(trial.sides(r"caf\xe9", true).await, sides("", "one\n"));
@@ -935,6 +953,9 @@ mod tests {
         fs::set_permissions(trial.project.folder().join("windows"), fs::Permissions::from_mode(0o755)).unwrap();
         let note = async || file(trial.project.clone(), Side { path: "windows".into(), staged: false }).await.unwrap().note;
         assert_eq!(note().await.unwrap(), "The mode has changed from 100644 to 100755. The line ends have changed.");
+        trial.write("windows", "\u{feff}one\r\n");
+        assert_eq!(note().await.unwrap(), "The mode has changed from 100644 to 100755. The byte order mark has changed.");
+        trial.write("windows", "one\n");
 
         // The filters of git give the text as it is on disk.
         trial.write(".gitattributes", "windows text eol=crlf\n");
@@ -943,6 +964,32 @@ mod tests {
         assert_eq!(trial.sides("windows", false).await, sides("one\r\n", "two\r\n"));
         trial.write("windows", "two\n");
         assert_eq!(note().await, None);
+    }
+
+    #[tokio::test]
+    async fn only_a_file_on_disk_can_be_edited() {
+        let trial = Trial::new("work");
+        let place = |path: &str| trial.project.folder().join(path);
+        ["a", "gone", "file"].iter().for_each(|path| trial.write(path, "one\n"));
+        symlink("a", place("link")).unwrap();
+        init(&place("module"));
+        git_in(&place("module"), &["commit", "-q", "--allow-empty", "-m", "One"]);
+        trial.git(&["-c", "advice.addEmbeddedRepo=false", "add", "."]);
+        trial.git(&["commit", "-qm", "Start"]);
+
+        ["a", "new"].iter().for_each(|path| trial.write(path, "two\n"));
+        ["gone", "file", "link"].iter().for_each(|path| fs::remove_file(place(path)).unwrap());
+        symlink("gone", place("link")).unwrap();
+        symlink("a", place("file")).unwrap();
+        git_in(&place("module"), &["commit", "-q", "--allow-empty", "-m", "Two"]);
+        assert_eq!(trial.shown().await, " | M a, T file, D gone, M link, M module, U new");
+        for (path, is_editable) in [("a", true), ("new", true), ("gone", false), ("file", false), ("link", false), ("module", false)] {
+            assert_eq!(can_edit(&trial, path, false).await, is_editable, "{path}");
+        }
+        trial.stage(&["a"]).await;
+        assert!(!can_edit(&trial, "a", true).await && can_edit(&trial, "a", false).await);
+        // Here, the state still has no change of the file.
+        assert_eq!(trial.sides("a", false).await, sides("two\n", "two\n"));
     }
 
     #[tokio::test]
