@@ -25,7 +25,7 @@ Each task says:
 
 Rules:
 - Each file has one writer.
-- Only one subagent changes the project at a time. When several have to, give each its own git worktree, and merge the branches yourself.
+- Only one subagent changes the project at a time. When several have to, create a git worktree for each, name it as `cwd` when you start the subagent, and merge the branches yourself.
 - Use a smaller model or a lower effort for simple work, and a strong one to merge, judge and review.
 
 # Stages

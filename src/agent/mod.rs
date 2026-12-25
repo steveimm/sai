@@ -349,6 +349,17 @@ impl Agent {
         self.place.read().unwrap().cwd.clone()
     }
 
+    /// The folder of the main agent, for a subagent.
+    fn main_folder(&self) -> Option<PathBuf> {
+        if let Role::Subagent(main) = &self.role { main.upgrade().map(|main| main.cwd()) } else { None }
+    }
+
+    /// The folder of a subagent that does not work in that of the main agent.
+    pub fn other_folder(&self) -> Option<PathBuf> {
+        let cwd = self.cwd();
+        self.main_folder().filter(|main| *main != cwd).map(|_| cwd)
+    }
+
     /// Names the model, because some models skip their reasoning when the prompt does not say what they are.
     pub fn system(&self) -> String {
         let system = self.place.read().unwrap().system.text.clone();
@@ -373,7 +384,7 @@ impl Agent {
 
     /// Builds the system prompt for a directory from what the files say now.
     pub fn enter(&self, cwd: &Path) {
-        let system = prompt::system(&self.shared, cwd, false);
+        let system = prompt::system(&self.shared, cwd, self.main_folder().as_deref());
         *self.place.write().unwrap() = Place { cwd: cwd.into(), system };
         self.update_context();
         self.emit(Event::Changed);

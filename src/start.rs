@@ -94,7 +94,7 @@ pub fn resume(path: &Path, cwd: &Path) -> Result<Session> {
 }
 
 /// Continues a saved session in `cwd` when its own folder no longer exists.
-pub fn leave_lost_folder(session: &mut Session, cwd: &Path) -> Result<()> {
+fn leave_lost_folder(session: &mut Session, cwd: &Path) -> Result<()> {
     if session.cwd.is_dir() {
         return Ok(());
     }
@@ -234,7 +234,7 @@ pub fn level(shared: &Shared, session: &Session, model: &Model) -> String {
 
 /// The main agent of a session, with the subagents that the session already has.
 pub fn agent(shared: &Arc<Shared>, session: Session, choice: Option<Choice>) -> Arc<Agent> {
-    let system = prompt::system(shared, &session.cwd, false);
+    let system = prompt::system(shared, &session.cwd, None);
     let agent = Agent::new(shared.clone(), session, system, choice, Role::Main);
     subagent::reopen(&agent);
     record_crash(&agent);
@@ -262,6 +262,15 @@ pub fn check_folder(path: &Path) -> Result<()> {
         bail!("Cannot work in {}. This path is not valid UTF-8, so rename the folder first.", display_path(path));
     }
     Ok(())
+}
+
+/// The real path of a folder that the user or the model has named, if an agent can work there.
+pub fn find_folder(path: &Path) -> Result<PathBuf> {
+    let context = || format!("Cannot open {}", display_path(path));
+    let folder = path.canonicalize().with_context(context)?;
+    check_folder(&folder)?;
+    std::fs::read_dir(&folder).with_context(context)?;
+    Ok(folder)
 }
 
 #[cfg(test)]

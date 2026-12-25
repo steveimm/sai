@@ -630,6 +630,82 @@ fn a_subagent_on_screen_has_the_new_config_and_the_skills_of_its_folder() {
     terminal.close();
 }
 
+/// Whether the main agent has the answer of the subagent and heard that its folder is gone, which can have come with an earlier message.
+fn knows_new_folder(request: &Value) -> bool {
+    let has_note = |message: &Value| message["content"].as_str().is_some_and(|text| text.contains(" no longer exists.\n</sai>"));
+    last(request).contains("It is here.") && messages(request).iter().any(has_note)
+}
+
+#[test]
+fn a_subagent_on_screen_shows_its_folder_and_where_it_goes_on_when_that_is_gone() {
+    let sandbox = Sandbox::new("gone-folder", |_, request| match last(request) {
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Find it", "cwd": "../tree" }))]),
+        content if content.ends_with("Again") => text("It is here."),
+        _ => start_subagent(request),
+    });
+    std::fs::create_dir(sandbox.path("tree")).unwrap();
+    sandbox.write("work/near.txt", "");
+    sandbox.write("tree/near.txt", "");
+    let mut terminal = view_subagent(&sandbox);
+    terminal.wait_for("/tree · ");
+    // The command would run in the folder of the main agent, which has a file with the same name.
+    terminal.write("!cat @nea");
+    terminal.wait_for("near.txt");
+    terminal.write("\r");
+    terminal.wait_for("/tree/near.txt");
+    terminal.write("\x03");
+    sandbox.write("tree/go", "");
+    terminal.wait_for("Done.");
+
+    std::fs::remove_dir_all(sandbox.path("tree")).unwrap();
+    terminal.write("Again\r");
+    terminal.wait_for("It is here.");
+    terminal.wait_for("/work · ");
+    terminal.write("@nea");
+    terminal.wait_for("near.txt");
+    // The main agent has sent nothing, but it has to know where the changes are.
+    wait_until(&mut terminal.sai, || sandbox.requests().iter().any(knows_new_folder));
+    terminal.close();
+}
+
+#[test]
+fn a_subagent_that_loses_its_folder_before_its_turn_leaves_the_list_of_files_open() {
+    for is_on_screen in [false, true] {
+        let sandbox = Sandbox::new(&format!("lost-turn-{is_on_screen}"), |_, request| match last(request) {
+            "Go" => calls(&[
+                ("subagent", json!({ "action": "start", "title": "First", "task": "Find it" })),
+                ("subagent", json!({ "action": "start", "title": "Second", "task": "Look", "cwd": "../tree" })),
+            ]),
+            content if content.ends_with("<task>\nLook\n</task>") => text("It is here."),
+            _ => start_subagent(request),
+        });
+        let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+        sandbox.write("home/config.toml", &format!("max_subagents = 1\n{config}"));
+        std::fs::create_dir(sandbox.path("tree")).unwrap();
+        sandbox.write("work/near.txt", "");
+        sandbox.write("tree/near.txt", "");
+        let mut terminal = Terminal::start(sandbox.command(&[]), "");
+        terminal.write("Go\r");
+        terminal.wait_for("Second · m · queued");
+        if is_on_screen {
+            terminal.click(6, 23);
+            terminal.wait_for("/tree · ");
+        }
+        terminal.write("@nea");
+        terminal.wait_for("› near.txt");
+        std::fs::remove_dir_all(sandbox.path("tree")).unwrap();
+        sandbox.write("work/go", "");
+        wait_until(&mut terminal.sai, || sandbox.requests().iter().any(knows_new_folder));
+        terminal.wait_for(if is_on_screen { "It is here." } else { "completed Second" });
+        terminal.wait_for("› near.txt");
+        // Enter takes the file from the list and sends nothing.
+        terminal.write("\ris it");
+        terminal.wait_for("› near.txt is it");
+        assert!(sandbox.requests().iter().all(|request| !last(request).contains("@nea")));
+        terminal.close();
+    }
+}
+
 #[test]
 fn a_message_that_a_stopped_subagent_has_not_read_returns_to_the_input_box() {
     let sandbox = Sandbox::new("unread", |_, request| start_subagent(request));

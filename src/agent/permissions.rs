@@ -23,6 +23,8 @@ const MAX_USER_MESSAGE: usize = 8_000;
 const MAX_USER_TOTAL: usize = 60_000;
 const MAX_ACTION: usize = 4_000;
 const MAX_ACTIONS_TOTAL: usize = 40_000;
+/// With more, the user is asked about a subagent in one that is left out.
+const MAX_WORKTREES: usize = 100;
 
 pub enum Decision {
     /// The text says who approved the call, unless nothing was checked.
@@ -90,6 +92,7 @@ pub async fn decide(
     let (reply, answer) = oneshot::channel();
     agent.emit(Event::Approval(Box::new(Approval {
         subagent: agent.session().title().map(String::from),
+        folder: agent.other_folder(),
         tool: call.name.clone(),
         arguments: arguments.clone(),
         real_path,
@@ -217,11 +220,15 @@ async fn environment(cwd: &Path) -> Value {
         output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
     };
     let remotes = without_logins(&git(&["remote", "-v"]).await.unwrap_or_default());
+    // With `-z`, a line break in a path cannot pose as another worktree.
+    let worktrees = git(&["worktree", "list", "--porcelain", "-z"]).await.unwrap_or_default();
+    let worktrees = worktrees.split('\0').filter_map(|line| line.strip_prefix("worktree ")).take(MAX_WORKTREES);
     json!({
         // As text, because JSON takes no path that is not UTF-8.
         "cwd": cwd.display().to_string(),
         "home": home().display().to_string(),
         "git_root": git(&["rev-parse", "--show-toplevel"]).await,
+        "git_worktrees": worktrees.collect::<Vec<_>>(),
         "git_remotes": remotes.lines().filter(|line| line.ends_with("(push)")).collect::<Vec<_>>(),
     })
 }
@@ -332,6 +339,21 @@ mod tests {
     #[tokio::test]
     async fn a_folder_can_have_any_name() {
         let environment = environment(Path::new(OsStr::from_bytes(b"/caf\xe9"))).await;
-        assert_eq!(environment["cwd"], "/caf\u{fffd}");
+        assert_eq!((&environment["cwd"], &environment["git_worktrees"]), (&json!("/caf\u{fffd}"), &json!([])));
+    }
+
+    #[tokio::test]
+    async fn the_classifier_gets_the_worktrees_of_the_project() {
+        let root = std::env::temp_dir().join(format!("sai-worktrees-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("main")).unwrap();
+        let root = root.canonicalize().unwrap();
+        let settings = ["-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false"];
+        for arguments in [&["init"][..], &["commit", "--allow-empty", "-m", "a"], &["worktree", "add", "-b", "b", "../my\nworktree /etc"]] {
+            let output = Command::new("git").arg("-C").arg(root.join("main")).args(settings).args(arguments).output().await.unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        }
+        let environment = environment(&root.join("main")).await;
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(environment["git_worktrees"], json!([root.join("main"), root.join("my\nworktree /etc")]));
     }
 }

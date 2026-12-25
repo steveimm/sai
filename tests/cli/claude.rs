@@ -11,7 +11,7 @@ use crate::sandbox::{Sandbox, calls, end_when, last, messages, text};
 /// Talks like Claude Code and writes down what it gets.
 const CLAUDE: &str = r#"#!/bin/sh
 log="$HOME/claude-$(ls "$HOME" | grep -c '^claude-').log"
-printf '%s key=%s%s limit=%s ' "$*" "$ANTHROPIC_API_KEY" "$ANTHROPIC_BASE_URL" "$MCP_TOOL_TIMEOUT" > "$log"
+printf '%s in=%s key=%s%s limit=%s ' "$*" "$(pwd)" "$ANTHROPIC_API_KEY" "$ANTHROPIC_BASE_URL" "$MCP_TOOL_TIMEOUT" > "$log"
 printf 'outer=%s service=%s%s\n' "$CLAUDE_CODE_ENTRYPOINT" "$CLAUDE_CODE_USE_BEDROCK" "$ANTHROPIC_BEDROCK_BASE_URL" >> "$log"
 case "$*" in *--resume*) [ -e "$HOME/gone" ] && { echo "No conversation found with session ID" >&2; exit 1; } ;; esac
 # Each message costs a dollar. A copy of a session goes on with what that has cost.
@@ -316,7 +316,7 @@ fn claude_code_is_not_killed_while_it_starts() {
 #[test]
 fn a_subagent_that_is_resumed_goes_on_in_its_session_of_claude_code() {
     let sandbox = Sandbox::new("claude-subagent", |_, request| match last(request) {
-        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Look", "model": "haiku" }))]),
+        "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Look", "model": "haiku", "cwd": "../tree" }))]),
         content if content.contains("\nYes.\n</subagent>") && messages(request).len() < 8 => {
             let id = content.split_once("id=\"").unwrap().1.split_once('"').unwrap().0;
             calls(&[("subagent", json!({ "action": "resume", "id": id }))])
@@ -324,6 +324,7 @@ fn a_subagent_that_is_resumed_goes_on_in_its_session_of_claude_code() {
         _ => text("Done."),
     });
     install(&sandbox);
+    std::fs::create_dir(sandbox.path("tree")).unwrap();
     let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
     // With a model in the config, nothing waits for the list.
     sandbox.write("home/config.toml", &format!("model = \"mock/m\"\n{config}{CONFIG}models = [{{ id = \"haiku\" }}]\n"));
@@ -335,6 +336,8 @@ fn a_subagent_that_is_resumed_goes_on_in_its_session_of_claude_code() {
     let [first, second] = &starts[..] else { panic!("{starts:?}") };
     assert!(!first.contains("--resume") && second.contains(" --resume session-") && !second.contains("--fork-session"), "{second}");
     assert!(second.contains("Continue where you stopped.") && !second.contains("Look"), "{second}");
+    let place = format!(" in={} key=", sandbox.path("tree").canonicalize().unwrap().display());
+    assert!(first.contains(&place) && second.contains(&place), "{second}");
 }
 
 #[test]

@@ -90,7 +90,7 @@ async fn answer(options: &Options, prompt: &str, shared: &Arc<Shared>, events: E
         let mut warned = HashSet::new();
         loop {
             match events.recv().await {
-                // Subagents use the same servers and the same folder, so they can report the same problem.
+                // Subagents use the same servers and often the same folder, so they can report the same problem.
                 (_, Event::Warning(text)) => {
                     if warned.insert(text.clone()) {
                         warn(text);

@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -78,6 +78,8 @@ pub struct Progress {
     pub is_stopping: bool,
     /// The number of its session entries when its last answer was delivered.
     delivered: usize,
+    /// Whether its folder was missing when it was opened again, so its system prompt has nothing from there.
+    was_lost: bool,
 }
 
 impl Subagent {
@@ -102,7 +104,7 @@ impl Subagent {
 impl Progress {
     fn new() -> Self {
         let status = Status::Queued;
-        Self { status, before: status, earlier: Duration::ZERO, since: None, is_stopping: false, delivered: 0 }
+        Self { status, before: status, earlier: Duration::ZERO, since: None, is_stopping: false, delivered: 0, was_lost: false }
     }
 
     /// What it was when its session was left. `last` is the last of its answers that the main agent has got.
@@ -116,7 +118,7 @@ impl Progress {
 
         let duration = |entry: &Entry| if let Entry::Timing { duration_ms, .. } = entry { *duration_ms } else { 0 };
         let worked = last.map_or(0, |result| result.duration_ms) + later.iter().map(duration).sum::<u64>();
-        Self { status, before: status, earlier: Duration::from_millis(worked), delivered, ..Self::new() }
+        Self { status, before: status, earlier: Duration::from_millis(worked), delivered, was_lost: !session.cwd.is_dir(), ..Self::new() }
     }
 
     /// Whether it works or waits for its turn, and nobody has paused or stopped it.
@@ -311,6 +313,28 @@ impl Subagent {
         messages
     }
 
+    /// Checks its folder before a run. When it no longer exists, such as a git worktree that was removed,
+    /// the subagent goes on in that of the main agent, and both hear of it.
+    fn ensure_folder(&self, parent: &Agent) {
+        let was_lost = std::mem::take(&mut self.state().was_lost);
+        let old = self.agent.cwd();
+        let new = if old.is_dir() { old.clone() } else { parent.cwd() };
+        if new == old && !was_lost {
+            return;
+        }
+
+        self.agent.enter(&new);
+        self.agent.session().cwd.clone_from(&new);
+        // Also when it is back, because the interface has to read its files again.
+        self.agent.push(Entry::Cwd { cwd: new.clone() });
+        if new != old {
+            self.agent.push(Entry::Message { message: Message::folder_changed(&old, &new) });
+            let (title, id, old, new) = (&self.title, self.id(), old.display(), new.display());
+            let text = format!("Subagent \"{title}\" with ID {id} works in {new} from now on, because its folder {old} no longer exists.");
+            parent.note(Message::Note { text });
+        }
+    }
+
     /// Delivers what the subagent has done since its last answer.
     fn end(&self, inner: &mut Inner, state: &mut Progress, status: Status, outcome: &Outcome) {
         state.status = status;
@@ -333,10 +357,10 @@ impl Subagent {
     }
 }
 
-pub fn start(parent: &Arc<Agent>, title: String, task: String, choice: Choice) -> Arc<Subagent> {
-    let cwd = parent.cwd();
-    let session = Session::child(&cwd, &parent.session().folder(), &title);
-    let system = prompt::system(&parent.shared, &cwd, true);
+/// Starts a subagent that works in `cwd`.
+pub fn start(parent: &Arc<Agent>, cwd: &Path, title: String, task: String, choice: Choice) -> Arc<Subagent> {
+    let session = Session::child(cwd, &parent.session().folder(), &title);
+    let system = prompt::system(&parent.shared, cwd, Some(&parent.cwd()));
     let agent = Agent::new(parent.shared.clone(), session, system, Some(choice), Role::Subagent(Arc::downgrade(parent)));
 
     let child = Arc::new(Subagent { title, agent, opened: 0, state: Mutex::new(Progress::new()) });
@@ -349,16 +373,12 @@ pub fn start(parent: &Arc<Agent>, title: String, task: String, choice: Choice) -
 pub fn reopen(parent: &Arc<Agent>) {
     let (cwd, folder) = (parent.cwd(), parent.session().folder());
     let mut systems: HashMap<PathBuf, prompt::System> = HashMap::new();
-    for mut session in session::subagents(&folder) {
-        // With a full disk, the next entry writes this or shows the error.
-        let _ = start::leave_lost_folder(&mut session, &cwd);
-        session.close();
-
+    for session in session::subagents(&folder) {
         let state = Progress::of_saved(&session, parent.session().last_result(&session.id));
         let unread = session.waiting().map_or_else(Vec::new, |(_, messages)| messages.to_vec());
         let (title, opened) = (session.title().unwrap_or("(no title)").to_string(), session.entries().len());
         // Most have the same folder, whose files are read once.
-        let system = systems.entry(session.cwd.clone()).or_insert_with_key(|own| prompt::system(&parent.shared, own, true)).clone();
+        let system = systems.entry(session.cwd.clone()).or_insert_with_key(|own| prompt::system(&parent.shared, own, Some(&cwd))).clone();
         let choice = start::last_choice(&parent.shared, &session);
 
         let agent = Agent::new(parent.shared.clone(), session, system, choice, Role::Subagent(Arc::downgrade(parent)));
@@ -399,6 +419,7 @@ pub fn start_queued(parent: &Arc<Agent>) {
 
 async fn run(parent: Arc<Agent>, child: Arc<Subagent>) {
     loop {
+        child.ensure_folder(&parent);
         child.agent.refresh_model();
         let outcome = child.agent.run().await;
         child.agent.background.shutdown().await;
@@ -493,8 +514,6 @@ fn rejected_call(agent: &Agent) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use chrono::Local;
     use serde_json::{Value, json};
     use tokio_util::sync::CancellationToken;
@@ -676,7 +695,7 @@ mod tests {
             assert!(finish(&parent, child, &outcome));
         };
         let titles = ["completed", "went on", "taken back", "never ran", "queued", "crashed"];
-        let children = titles.map(|title| start(&parent, title.into(), format!("Task of {title}"), choice("p/m", "low")));
+        let children = titles.map(|title| start(&parent, &parent.cwd(), title.into(), format!("Task of {title}"), choice("p/m", "low")));
         let [completed, went_on, taken_back, never_ran, queued, crashed] = &children;
         for child in [completed, went_on, taken_back] {
             work(child, "Found.");

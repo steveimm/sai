@@ -50,6 +50,10 @@ In `sai -p` there are none.
 
 The model gives a self-contained task to a subagent, such as a broad search or a review.
 A subagent has its own context and the same tools except subagents and background tasks.
+It works in the folder of the main agent, or in one that the main agent names, such as a git worktree, with the `AGENTS.md` files and skills of that folder.
+Naming a folder needs approval in the modes manual and auto, see [permissions.md](permissions.md).
+When that folder no longer exists, the subagent goes on in the folder of the main agent, and both are told.
+The MCP servers are always those of the main agent.
 It uses the model and effort of the main agent unless you ask for others, such as "Let a subagent with low effort look for it".
 Its answer arrives by itself, and you can keep talking to the main agent.
 The main agent can also write to a subagent that runs, pause it, and resume one that is paused or has ended, with all it knows.
@@ -70,7 +74,7 @@ With a subagent on screen, you work with this one:
 - `/model`, `/effort` and **shift+tab** change only this subagent, from its next request on.
 - **ctrl+c** with an empty input pauses it, and the main agent is told.
   **esc** goes back to the main agent and stops nothing.
-- Commands with `!` run for the main agent, and all other slash commands are about the session.
+- Commands with `!` run for the main agent and in its folder, and all other slash commands are about the session.
 
 Subagents stay with their session.
 When you leave it, or when sai crashes, those that run or wait are paused.

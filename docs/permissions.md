@@ -20,10 +20,10 @@ An approved command can do anything that you can do.
 
 ## Which calls need approval
 
-- Never: `read`, `grep`, `find`, `tool_search`, `subagent`, reminders, and listing, reading or stopping background tasks.
+- Never: `read`, `grep`, `find`, `tool_search`, `subagent` without `cwd`, reminders, and listing, reading or stopping background tasks.
   `read`, `grep` and `find` also work outside of the working directory.
   Each call of a subagent is checked on its own.
-- Always: `bash`, `edit`, `write`, `web_search`, `web_fetch`, all MCP tools, and starting a background command or a watcher with a command.
+- Always: `bash`, `edit`, `write`, `web_search`, `web_fetch`, all MCP tools, `subagent` when it starts one with `cwd`, which names its folder, and starting a background command or a watcher with a command.
 
 ## Answer a question
 
@@ -33,7 +33,7 @@ Rejecting a call stops the run, so you can say what to do instead.
 Text that you type while a question is open goes to the input box.
 After that, choose again before **enter** answers.
 Changes of files show their diff, and hidden characters are made visible.
-When a link in the path of a file leads somewhere else, the question names that place.
+When a link in the path of a file or of a subagent's folder leads somewhere else, the question names that place.
 
 ## Auto mode
 
@@ -41,7 +41,8 @@ The classifier is the model of the session, with little or no thinking.
 Choose another one in `/permissions`.
 It sees your messages, the earlier calls and the pending call, and answers whether the call is safe.
 Reading, building, testing and changes in the working directory are normally approved.
-Deleting outside of it, running downloaded code, publishing, and changing sai's own files are flagged, unless you asked for exactly that.
+So are starting a subagent in a git worktree of the project and its changes there.
+Deleting outside of the working directory, starting a subagent outside of the project, running downloaded code, publishing, and changing sai's own files are flagged, unless you asked for exactly that.
 Sending secrets or code to a place that you did not name, and that is no git remote of the project, is always flagged.
 When it does not answer within 30 seconds, its answer is unclear, or a call has more than 20 KB of arguments, such as a long new file, sai asks you.
 

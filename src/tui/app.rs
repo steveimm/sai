@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -773,6 +773,10 @@ impl App {
                     view.transcript.add(index, &entry);
                 }
                 self.refresh_pins();
+                // Only a subagent whose folder is gone changes it by itself.
+                if let Entry::Cwd { cwd } = &entry {
+                    self.show_new_folder(id, cwd);
+                }
             }
             Event::Text(text) => view.transcript.text(&text),
             Event::Reasoning(text) => view.transcript.reasoning(&text),
@@ -1259,15 +1263,30 @@ impl App {
         self.views.insert(id.into(), View::new(child.agent.clone(), transcript));
     }
 
+    /// Shows the folder in which a subagent goes on.
+    fn show_new_folder(&mut self, id: &str, cwd: &Path) {
+        let header = self.header(cwd);
+        if let Some(view) = self.views.get_mut(id) {
+            view.transcript.set_header(header);
+        }
+        if id == self.viewing {
+            self.enter_shown_folder();
+        }
+    }
+
+    /// Gives the input box the files and skills of the agent on screen. A command with `!` runs in the folder of the main agent.
+    pub fn enter_shown_folder(&mut self) {
+        self.composer.set_cwd(self.shown().cwd());
+        self.composer.set_shell_cwd(self.agent.cwd());
+        self.load_skills();
+    }
+
     pub fn view(&mut self, id: &str) {
         self.prepare_view(id);
         if self.viewing != id && self.views.contains_key(id) {
-            let before = self.shown().cwd();
             self.viewing = id.into();
-            let cwd = self.shown().cwd();
-            if cwd != before {
-                self.composer.set_cwd(cwd);
-                self.load_skills();
+            if self.shown().cwd() != self.composer.cwd() {
+                self.enter_shown_folder();
             }
             if self.shared.limits.current().is_empty() {
                 self.show_limits();

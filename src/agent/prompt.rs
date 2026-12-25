@@ -59,10 +59,11 @@ pub struct System {
     pub servers: Vec<String>,
 }
 
-/// Built at the start and again only by /cd and /reload, because any change makes the server process the whole prompt again.
-pub fn system(shared: &Shared, cwd: &Path, subagent: bool) -> System {
-    let servers = mcp::on_demand(cwd);
-    System { text: assemble(shared, cwd, subagent, from_files(&shared.config(), cwd, &servers)), servers }
+/// Built again only by /cd, /reload and `Subagent::ensure_folder`, because any change makes the server process the whole prompt again.
+/// `main` is the folder of the main agent, for a subagent. All agents share the MCP servers of that folder.
+pub fn system(shared: &Shared, cwd: &Path, main: Option<&Path>) -> System {
+    let servers = mcp::on_demand(main.unwrap_or(cwd));
+    System { text: assemble(shared, cwd, main.is_some(), from_files(&shared.config(), cwd, &servers)), servers }
 }
 
 /// The sections with what the user and the project add.

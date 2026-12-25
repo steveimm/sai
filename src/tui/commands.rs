@@ -516,10 +516,7 @@ impl App {
             bail!("Name a folder, such as /cd src.");
         }
         self.check_unused()?;
-        let path = typed_path(argument, &self.shown().cwd());
-        let path = path.canonicalize().with_context(|| format!("Cannot open {}", display_path(&path)))?;
-        start::check_folder(&path)?;
-        std::fs::read_dir(&path).with_context(|| format!("Cannot open {}", display_path(&path)))?;
+        let path = start::find_folder(&typed_path(argument, &self.shown().cwd()))?;
         if path == self.agent.cwd() {
             self.notify("This is already the working directory.");
             return Ok(());
@@ -551,7 +548,6 @@ impl App {
 
     /// Loads what depends on the working directory.
     pub fn enter_folder(&mut self, retry_servers: bool) {
-        self.load_skills();
         self.load_servers(retry_servers);
         let cwd = self.agent.cwd();
         self.show_title();
@@ -562,7 +558,7 @@ impl App {
         self.composer.set_history(prompts);
         self.panel.set_cwd(&cwd);
         self.main().set_cwd(&cwd);
-        self.composer.set_cwd(self.shown().cwd());
+        self.enter_shown_folder();
 
         self.show_header();
         let (_, failed) = prompt::context_files(&cwd);
