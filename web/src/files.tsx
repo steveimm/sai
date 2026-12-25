@@ -159,9 +159,10 @@ export default function FilesView() {
     let isBusy = false
     const finishNaming = async (typed: string, isLeft: boolean) => {
         const now = naming()
-        const name = typed.trim()
         if (!now || isBusy) return
-        if (!name || (now.path && name === nameIn(now.path))) return setNaming(undefined)
+        const parts = typed.trim().split("/")
+        const name = parts.filter((part) => part && part !== ".").join("/")
+        if (!name || (now.path && typed === nameIn(now.path))) return setNaming(undefined)
         const path = join(now.folder, name)
         isBusy = true
         const isDone = await (now.path ? act("rename", { from: now.path, to: path }) : act("create", { path, isFolder: now.isFolder }))
@@ -273,7 +274,7 @@ export default function FilesView() {
     return (
         // biome-ignore lint/a11y/noStaticElementInteractions: the buttons in the rows have the focus
         <div class="files" onKeyDown={press} onContextMenu={openMenu}>
-            <Rows rows={rows()} onReady={(ready) => (show = ready)}>
+            <Rows rows={rows()} keyOf={(row) => row.path} onReady={(ready) => (show = ready)}>
                 {(row) => (
                     <div class="entry" style={{ "--depth": row().depth }}>
                         <Show when={row().isNamed} fallback={<Name row={row()} />}>

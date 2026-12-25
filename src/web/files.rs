@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -172,8 +172,9 @@ pub fn rename(project: &Project, Rename { from, to }: Rename) -> Result<(), Fail
     let _lock = project.changes.lock().expect("a panic ends sai");
     let (old, new) = (project.place(&from)?, project.place(&to)?);
     let there = old.symlink_metadata().map_err(|error| failed("rename", &from, &error))?;
-    // On macOS, a name that differs only in case is already there, as the same file.
-    if new.symlink_metadata().is_ok_and(|other| (other.dev(), other.ino()) != (there.dev(), there.ino())) {
+    // On macOS, a name that differs only in case is already there, as the same file. Another hard link to it is not renamed.
+    let is_same = |other: &Metadata| from.to_lowercase() == to.to_lowercase() && (other.dev(), other.ino()) == (there.dev(), there.ino());
+    if new.symlink_metadata().is_ok_and(|other| !is_same(&other)) {
         return Err(already_there(&to));
     }
     let renamed = fs::rename(&old, &new);
@@ -338,6 +339,8 @@ mod tests {
         for to in ["b", "src", "new/empty"] {
             assert_eq!(move_to(&project, "a", to), Err(StatusCode::CONFLICT), "{to}");
         }
+        fs::hard_link(project.folder().join("a"), project.folder().join("twin")).unwrap();
+        assert_eq!(move_to(&project, "a", "twin"), Err(StatusCode::CONFLICT));
         assert_eq!(move_to(&project, "gone", "d"), Err(StatusCode::NOT_FOUND));
         move_to(&project, "src", "code").unwrap();
         move_to(&project, "a", "code/a").unwrap();

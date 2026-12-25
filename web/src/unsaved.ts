@@ -1,8 +1,9 @@
 import { createSignal } from "solid-js"
+import { storeItem } from "./remembered.ts"
 import { isReloading } from "./server.ts"
-import { closeTab, isSame, type Tab, tabs } from "./tabs.ts"
+import { closeTab, focusTab, openTab, selectedTab, type Tab, tabs } from "./tabs.ts"
 
-/** A text that is not saved. The browser keeps it, so it is still there after a reload. */
+/** A text that is not saved. It is still there after a reload, but only in this tab of the browser, so no other one can replace it. */
 export interface Draft {
     text: string
     separator: string
@@ -22,8 +23,10 @@ let prefix = ""
 /** Comes before all others here, as `restoreTabs` does for the tabs. */
 export function restoreUnsaved(folder: string) {
     prefix = `unsaved ${folder}\n`
-    const keys = Object.keys(localStorage).filter((key) => key.startsWith(prefix))
+    const keys = Object.keys(sessionStorage).filter((key) => key.startsWith(prefix))
     setUnsaved(new Set(keys.map((key) => key.slice(prefix.length))))
+    // Its tab is missing when the browser had no room for the list of tabs.
+    for (const path of unsaved()) if (!tabs().some((tab) => isEditable(tab) && tab.path === path)) openTab({ kind: "file", path })
     addEventListener("beforeunload", (event) => {
         if (!isReloading() && tabs().some((tab) => isEditable(tab) && unsaved().has(tab.path))) event.preventDefault()
     })
@@ -34,16 +37,14 @@ export function markUnsaved(path: string) {
 }
 
 export function forgetDraft(path: string) {
-    // It can be that of another window, which this one knows nothing about.
     if (!unsaved().has(path)) return
-    localStorage.removeItem(prefix + path)
+    sessionStorage.removeItem(prefix + path)
     setUnsaved(new Set([...unsaved()].filter((other) => other !== path)))
 }
 
 export function draftOf(path: string): Draft | undefined {
-    if (!unsaved().has(path)) return undefined
     try {
-        const draft: Partial<Draft> | null = JSON.parse(localStorage.getItem(prefix + path) ?? "null")
+        const draft: Partial<Draft> | null = JSON.parse(sessionStorage.getItem(prefix + path) ?? "null")
         const isValid = [draft?.text, draft?.separator, draft?.hash].every((value) => typeof value === "string")
         return isValid ? (draft as Draft) : undefined
     } catch {
@@ -53,30 +54,18 @@ export function draftOf(path: string): Draft | undefined {
 
 /** Returns whether the browser had room for it. */
 export function storeDraft(path: string, draft: Draft): boolean {
-    try {
-        localStorage.setItem(prefix + path, JSON.stringify(draft))
-        return true
-    } catch {
-        return false
-    }
+    return storeItem("sessionStorage", prefix + path, JSON.stringify(draft))
 }
 
-export function moveDraft(from: string, to: string) {
-    if (!unsaved().has(from)) return
-    const stored = localStorage.getItem(prefix + from)
-    if (stored) localStorage.setItem(prefix + to, stored)
-    forgetDraft(from)
-    markUnsaved(to)
-}
-
-/** Whether a tab shows the text of the file itself, as the page can edit it. */
+/** Whether a tab shows the text of the file itself and can change it. A diff can only be read. */
 export function isEditable(tab: Tab): boolean {
-    return tab.kind === "file" || !tab.staged
+    return tab.kind === "file"
 }
 
-/** Closes a tab, or asks before that when its unsaved text has no other tab. */
+/** Closes a tab, or asks before that when it has unsaved text. */
 export function close(tab: Tab) {
-    const isShown = tabs().some((other) => other.path === tab.path && isEditable(other) && !isSame(tab, other))
-    if (isEditable(tab) && unsaved().has(tab.path) && !isShown) setClosing(tab)
-    else closeTab(tab)
+    if (isEditable(tab) && unsaved().has(tab.path)) return setClosing(tab)
+    closeTab(tab)
+    const next = selectedTab()
+    if (next) focusTab(next)
 }

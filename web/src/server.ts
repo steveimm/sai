@@ -9,9 +9,13 @@ import type { Welcome } from "./types/Welcome.ts"
 const RETRY = 2000
 /** The server says something every 10 seconds. After this time without a word, the connection is dead. */
 const SILENCE = 20_000
+const PROJECT = "/api/project"
 
-/** `refused` means that the token is not that of this server, which makes a new one at each start. */
-type Connection = "starting" | "open" | "lost" | "refused"
+/**
+ * `refused` means that the token is not that of this server, which makes a new one at each start.
+ * `replaced` means that another project has this address, and `outdated` that sai has another version. The page cannot load itself then.
+ */
+type Connection = "starting" | "open" | "lost" | "refused" | "replaced" | "outdated"
 
 const [connection, setConnection] = createSignal<Connection>("starting")
 const [project, setProject] = createSignal<Welcome>()
@@ -19,11 +23,17 @@ const [project, setProject] = createSignal<Welcome>()
 const [git, setGit] = createSignal<Git | null>()
 
 let isLeaving = false
+let mayReload = () => true
 
 export { connection, git, project }
 
 /** Whether the page loads itself again, which the browser must not ask about. */
 export const isReloading = () => isLeaving
+
+/** Sets what has to be true before the page loads itself again. */
+export function checkBeforeReload(check: () => boolean) {
+    mayReload = check
+}
 
 /** A request that the server has refused, with a sentence for the user. Without an answer, the status is 0. */
 export class RequestError extends Error {
@@ -46,11 +56,24 @@ export async function request<Output>(
     const query = isGet ? `?${new URLSearchParams(Object.entries(input).map(([name, value]) => [name, String(value)]))}` : ""
     const headers: Record<string, string> = { authorization: `Bearer ${token}` }
     if (!isGet) headers["content-type"] = "application/json"
-    const reply = await fetch(path + query, { method, headers, body: isGet ? null : JSON.stringify(input), signal }).catch(() => {
+    const fail = () => {
         throw new RequestError(0, "There is no connection to sai serve.")
-    })
-    if (!reply.ok) throw new RequestError(reply.status, ((await reply.json()) as Failure).error)
-    return reply.json()
+    }
+    if (connection() === "replaced" && path !== PROJECT) fail()
+    const body = isGet ? null : JSON.stringify(input)
+    const either = AbortSignal.any([alive.signal, ...(signal ? [signal] : [])])
+    const reply = await fetch(path + query, { method, headers, body, signal: either }).catch(fail)
+    const answer = await reply.json().catch(fail)
+    if (!reply.ok) throw new RequestError(reply.status, (answer as Failure).error)
+    return answer
+}
+
+/** Ends when the connection is dead, because a request would wait for its answer forever. */
+let alive = new AbortController()
+
+function endRequests() {
+    alive.abort()
+    alive = new AbortController()
 }
 
 function storedToken(): string {
@@ -89,13 +112,14 @@ async function connect() {
     givenToken = undefined
     let welcome: Welcome
     try {
-        welcome = await request("GET", "/api/project", {}, { token: given, signal: AbortSignal.timeout(SILENCE) })
+        welcome = await request("GET", PROJECT, {}, { token: given, signal: AbortSignal.timeout(SILENCE) })
     } catch (error) {
         if (error instanceof RequestError && error.status === 401) {
             if (given) connect()
             else setConnection("refused")
         } else {
             givenToken ??= given
+            endRequests()
             retry()
         }
         return
@@ -105,8 +129,14 @@ async function connect() {
     const known = project()
     // Another version of the page or another project has this address now.
     if (known && (known.folder !== welcome.folder || known.version !== welcome.version)) {
-        isLeaving = true
-        return location.reload()
+        if (mayReload()) {
+            isLeaving = true
+            return location.reload()
+        }
+        setConnection(known.folder === welcome.folder ? "outdated" : "replaced")
+        // The user can save or undo the text, or start the right server again.
+        setTimeout(connect, RETRY)
+        return
     }
     if (!known) setProject(welcome)
     open()
@@ -129,11 +159,15 @@ function open() {
         socket = undefined
         retry()
     }
-    let silence = setTimeout(lose, SILENCE)
+    const giveUp = () => {
+        endRequests()
+        lose()
+    }
+    let silence = setTimeout(giveUp, SILENCE)
     next.onopen = () => next.send(JSON.stringify({ type: "login", token: storedToken() } satisfies FromPage))
     next.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
         clearTimeout(silence)
-        silence = setTimeout(lose, SILENCE)
+        silence = setTimeout(giveUp, SILENCE)
 
         // The first message is the answer to the login.
         const isFirst = socket !== next

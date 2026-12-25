@@ -70,7 +70,8 @@ This counts for all pages.
 ## Editor
 
 - A `●` in a tab marks unsaved text.
-  The browser keeps it when the page is loaded again, unless a line above the text says that there is no room.
+  It is still there after the page is loaded again, unless a line above the text says that there is no room.
+  It belongs to this tab of the browser: another one shows the version on disk, and closing the tab loses it, after a question.
 - When sai or another program changes a file without unsaved text, the editor shows the new version, and **ctrl+z** goes back.
 - When it changes one with unsaved text, a line says so, and the file cannot be saved at first.
   **Compare** shows both versions, and **Save** overwrites the one on disk after that.

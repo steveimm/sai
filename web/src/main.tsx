@@ -21,6 +21,15 @@ function Page() {
                 <Match when={connection() === "lost"}>
                     <div class="notice warning">■ No connection to sai serve</div>
                 </Match>
+                <Match when={connection() === "replaced"}>
+                    <div class="notice warning">
+                        ■ Another project has this address now. The browser cannot keep your unsaved text, so copy it and load the page
+                        again.
+                    </div>
+                </Match>
+                <Match when={connection() === "outdated"}>
+                    <div class="notice warning">■ sai has another version now. Save your files, and the page loads itself again.</div>
+                </Match>
                 <Match when={connection() === "refused"}>
                     <div class="notice error">✗ The login is missing or out of date. Open the address that sai serve shows.</div>
                 </Match>

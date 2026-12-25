@@ -1,5 +1,5 @@
 import X from "lucide-solid/icons/x"
-import { createEffect, For, lazy, Show } from "solid-js"
+import { createEffect, For, lazy, onMount, Show } from "solid-js"
 import { Dialog } from "./dialog.tsx"
 import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
@@ -55,10 +55,12 @@ export function Middle() {
     const shows = (kind: Tab["kind"]) => selectedTab()?.kind === kind
     const isUnsaved = (tab: Tab) => isEditable(tab) && unsaved().has(tab.path)
     let middle!: HTMLElement
+    const reveal = () => middle.querySelector(".tab.selected")?.scrollIntoView({ block: "nearest", inline: "nearest" })
     createEffect(() => {
         selectedTab()
-        middle.querySelector(".tab.selected")?.scrollIntoView({ block: "nearest", inline: "nearest" })
+        reveal()
     })
+    onMount(() => new ResizeObserver(reveal).observe(middle))
     return (
         <section class="middle" ref={middle} hidden={!isCode()}>
             <Show when={tabs().length > 0}>

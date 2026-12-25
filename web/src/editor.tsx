@@ -27,6 +27,8 @@ function compareWith(original: Text): Extension {
         button.className = "action"
         button.hidden = kind === "accept"
         button.onmousedown = run
+        // The keyboard makes a click without a count.
+        button.onclick = (event) => event.detail === 0 && run(event)
         return button
     }
     return unifiedMergeView({ original, mergeControls: load, diffConfig: { override: compare } })

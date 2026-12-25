@@ -491,12 +491,20 @@ web/src/compare.ts     finds what differs between two texts
   After `Document::compare`, the text counts as coming from the version on disk, so the next save may replace it.
 - `documents.ts` has the text of a file, and no view does.
   A view passes each change to `edit`, and follows when `text` changes by itself, see `changesTo`.
-  So a file can be open as itself and as a diff.
+  A view that can change the text has to be in `isEditable`, and one that cannot must not, or unsaved text is closed or saved unseen.
 - The reads and saves of a document run one after the other.
   Otherwise, a read from before a save would look like a change of another program after it.
+  So a request that never ends would block the document, and each one has a limit and ends with a dead connection, see `endRequests`.
+- Unsaved text is in `sessionStorage`, because two tabs of the browser would replace each other's text in `localStorage`.
+  What `remembered` stores is in both: each tab has its own, and a new one starts with the last value of all.
+- The page loads itself again only when all unsaved text is stored, see `checkBeforeReload`.
+  Until then, no request goes to another project, because the page would save its files there.
 - A file is saved with the bytes that it had, apart from what the user has changed.
   Only when all its line ends are those of Windows, they are the separator of the lines.
   Otherwise a carriage return is a character, see `contentOf`.
+  A byte order mark is not in the text, or the user could type in front of it.
+- The rows of the tree have keys, because files appear while the user types a name or goes through them.
+  Those of the changes have none, so the focus stays at its place on the screen, see `Rows`.
 - `Project::resolve` follows a link, and `Project::place` does not.
   Reading and saving need the first one, and renaming and deleting the second, or they would act on what the link leads to.
 - `documents.ts` needs the text of CodeMirror, so what the page loads at the start may import it only with `import()`.
