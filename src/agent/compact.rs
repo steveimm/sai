@@ -126,7 +126,7 @@ impl Agent {
 
         let summary = reply.map_err(|failure| format!("Compaction failed. {}", failure.message()))?;
         let first_kept = first_kept.unwrap_or_else(|| self.session().entries().len());
-        let summary = format!("{summary}{}", self.appendix());
+        let summary = format!("{summary}{}", self.appendix(&summary));
         // After `/tree`, `push` stores these in front of the summary, and they stay.
         let news: u64 = self.changes().iter().map(Message::estimate).sum();
         let tokens_after = start + kept_tokens + news + Message::Summary { text: summary.clone() }.estimate();
@@ -161,13 +161,13 @@ impl Agent {
     }
 
     /// What a summary may leave out: the IDs of background work, which the agent needs to manage it, and the path of the transcript.
-    fn appendix(&self) -> String {
+    /// The model can have copied them from the summary before. Only the path is still right then, so the lists are always added.
+    pub(super) fn appendix(&self, summary: &str) -> String {
         let tasks = self.task_labels();
-        let transcript = self.session().path.display().to_string();
-        let running =
-            if tasks.is_empty() { String::new() } else { format!("\n\nStill running in the background:\n- {}", tasks.join("\n- ")) };
-        let paused = self.paused_note().map(|note| format!("\n\n{note}")).unwrap_or_default();
-        format!("{running}{paused}\n\nThe full conversation is in {transcript}, one JSON entry per line.")
+        let running = (!tasks.is_empty()).then(|| format!("Still running in the background:\n- {}", tasks.join("\n- ")));
+        let transcript = format!("The full conversation is in {}, one JSON entry per line.", self.session().path.display());
+        let transcript = Some(transcript).filter(|line| !summary.contains(line.as_str()));
+        [running, self.paused_note(), transcript].into_iter().flatten().map(|part| format!("\n\n{part}")).collect()
     }
 }
 
@@ -251,6 +251,14 @@ mod tests {
     use super::*;
     use crate::agent::prompt::System;
     use crate::llm::message::{Assistant, Part, ToolCall, ToolResult, ToolStatus};
+
+    #[tokio::test]
+    async fn the_path_that_the_model_has_copied_from_the_summary_before_is_not_added_again() {
+        let (agent, _) = Agent::in_folder("appendix", System::default());
+        let first = agent.appendix("You wanted a build.");
+        assert!(first.starts_with("\n\nThe full conversation is in ") && first.ends_with(".jsonl, one JSON entry per line."), "{first}");
+        assert_eq!(agent.appendix(&format!("You wanted a test.{first}")), "");
+    }
 
     #[tokio::test]
     async fn images_that_the_model_has_not_seen_go_last() {

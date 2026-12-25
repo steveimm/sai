@@ -663,6 +663,15 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    #[tokio::test]
+    async fn a_summary_ends_with_the_current_list_also_after_an_older_one() {
+        let (parent, _child, _) = running("summary");
+        let list = parent.appendix("").split("\n\nThe full").next().unwrap().to_string();
+        assert!(list.starts_with("\n\nStill running in the background:\n- subagent ") && list.ends_with(": Look"), "{list}");
+        // The model has copied a list with one that has ended since.
+        assert!(parent.appendix(&format!("Summary.{list}\n- subagent b2: Tests")).starts_with(&list));
+    }
+
     /// The main agent of the saved session in a folder, as when sai starts with it. The models are not known yet.
     fn open(folder: &Path) -> Arc<Agent> {
         start::agent(&Shared::in_memory(), Session::open(&folder.join("session.jsonl")).unwrap(), None)
