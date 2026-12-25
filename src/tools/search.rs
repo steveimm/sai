@@ -7,7 +7,6 @@ use anyhow::{Context as _, Result, bail};
 use grep_matcher::LineTerminator;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch};
-use ignore::WalkBuilder;
 use ignore::overrides::OverrideBuilder;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -15,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::read::HEAD_BYTES;
 use super::{MAX_BYTES, Output, given, tool};
+use crate::find::walker;
 use crate::text::{clip, composed, expand_home, first_names, resolve};
 
 const MAX_MATCHES: usize = 100;
@@ -128,16 +128,6 @@ fn search_root(path: Option<&str>, cwd: &Path) -> Result<PathBuf> {
         File::open(&root).with_context(context)?;
     }
     Ok(root)
-}
-
-/// Walks through a folder without what `.gitignore` names, also when it is in no repository.
-pub fn walker(root: &Path) -> WalkBuilder {
-    // The path can leave a repository with .. or through a link.
-    let real = root.canonicalize().unwrap_or_else(|_| root.into());
-    let in_repository = real.ancestors().any(|folder| folder.join(".git").exists());
-    let mut builder = WalkBuilder::new(root);
-    builder.hidden(false).require_git(in_repository);
-    builder
 }
 
 fn composed_path(path: &Path) -> PathBuf {

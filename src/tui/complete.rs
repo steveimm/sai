@@ -1,12 +1,7 @@
-use std::cmp::Reverse;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::thread;
-use std::time::{Duration, Instant};
 
-use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher, Utf32Str};
+use nucleo_matcher::Config;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -14,14 +9,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Clear;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::find::{FileIndex, rank};
 use crate::text::{composed, resolve, single_line, without_period};
-use crate::tools::search::walker;
 use crate::tui::row;
 use crate::tui::theme::{accent, dim, theme};
 
-const MAX_FILES: usize = 50_000;
-const MAX_ITEMS: usize = 100;
-const MAX_AGE: Duration = Duration::from_secs(5);
 const POPUP_ROWS: u16 = 8;
 
 #[derive(Debug, Clone)]
@@ -44,39 +36,6 @@ pub struct Item {
     pub insert: String,
 }
 
-/// Runs slow file system work on its own thread.
-pub fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
-    let (sender, receiver) = channel();
-    thread::spawn(move || drop(sender.send(work())));
-    receiver
-}
-
-/// Positions and matched graphemes of the best candidates.
-/// Names that start with the query come first.
-fn rank<'a>(query: &str, config: Config, candidates: impl Iterator<Item = &'a str>) -> Vec<(usize, Vec<u32>)> {
-    let query = &*composed(query);
-    let mut matcher = Matcher::new(config);
-    let pattern = Pattern::new(query, CaseMatching::Ignore, Normalization::Smart, AtomKind::Fuzzy);
-    let mut buffer = Vec::new();
-    let mut found = Vec::new();
-    for (index, candidate) in candidates.map(composed).enumerate() {
-        let Some(score) = pattern.score(Utf32Str::new(&candidate, &mut buffer), &mut matcher) else { continue };
-        let name = candidate.trim_end_matches('/').rsplit('/').next().unwrap_or(&candidate);
-        let prefix = name.get(..query.len()).is_some_and(|start| start.eq_ignore_ascii_case(query));
-        let length = if query.is_empty() { 0 } else { candidate.len() };
-        found.push((Reverse(prefix), Reverse(score), length, index, candidate));
-    }
-    found.sort_unstable();
-    found.truncate(MAX_ITEMS);
-
-    let mut matched = |candidate: &str| {
-        let mut indices = Vec::new();
-        pattern.indices(Utf32Str::new(candidate, &mut buffer), &mut matcher, &mut indices);
-        indices
-    };
-    found.into_iter().map(|(.., index, candidate)| (index, matched(&candidate))).collect()
-}
-
 pub fn match_commands<'a>(commands: impl Iterator<Item = &'a Command>, query: &str) -> Vec<Item> {
     let commands: Vec<&Command> = commands.collect();
     let ranked = rank(query, Config::DEFAULT, commands.iter().map(|command| command.name.as_str()));
@@ -93,76 +52,9 @@ pub fn match_commands<'a>(commands: impl Iterator<Item = &'a Command>, query: &s
     ranked.into_iter().map(item).collect()
 }
 
-/// Files and folders of the working directory, listed on a background thread.
-pub struct FileIndex {
-    cwd: PathBuf,
-    paths: Vec<String>,
-    built: Option<Instant>,
-    pending: Option<Receiver<Vec<String>>>,
-}
-
-impl FileIndex {
-    pub fn new(cwd: PathBuf) -> Self {
-        Self { cwd, paths: Vec::new(), built: None, pending: None }
-    }
-
-    pub fn cwd(&self) -> &Path {
-        &self.cwd
-    }
-
-    pub fn scanning(&self) -> bool {
-        self.pending.is_some()
-    }
-
-    /// Starts a scan when the list is missing or old.
-    pub fn refresh(&mut self) {
-        if self.pending.is_none() && self.built.is_none_or(|built| built.elapsed() > MAX_AGE) {
-            let cwd = self.cwd.clone();
-            self.pending = Some(background(move || list_files(&cwd)));
-        }
-    }
-
-    /// Takes the result of a finished scan, true when there was one.
-    pub fn poll(&mut self) -> bool {
-        let Some(pending) = &self.pending else { return false };
-        match pending.try_recv() {
-            Ok(paths) => self.paths = paths,
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => {}
-        }
-        self.pending = None;
-        self.built = Some(Instant::now());
-        true
-    }
-
-    /// Finds paths by a part of them. The path of a folder finds what is in it.
-    pub fn search(&self, query: &str) -> Vec<Item> {
-        let typed = composed(query);
-        let is_folder = typed.ends_with('/') && self.paths.iter().any(|path| composed(path) == typed);
-        let (folder, query) = if is_folder { (&*typed, "") } else { ("", query) };
-        let is_inside = |path: &&str| composed(path).strip_prefix(folder).is_some_and(|rest| !rest.is_empty());
-        let paths: Vec<&str> = self.paths.iter().map(String::as_str).filter(is_inside).collect();
-
-        let ranked = rank(query, Config::DEFAULT.match_paths(), paths.iter().copied());
-        let item = |(index, matched): (usize, Vec<u32>)| {
-            let path = paths[index];
-            Item { label: path.into(), matched, description: String::new(), insert: quote(path) }
-        };
-        ranked.into_iter().map(item).collect()
-    }
-}
-
-fn list_files(cwd: &Path) -> Vec<String> {
-    let entries = walker(cwd).filter_entry(|entry| entry.file_name() != ".git").build().flatten();
-    let path = |entry: ignore::DirEntry| {
-        let path = entry.path().strip_prefix(cwd).ok()?.to_str()?;
-        let folder = entry.file_type().is_some_and(|kind| kind.is_dir());
-        let usable = !path.is_empty() && !path.contains(char::is_control);
-        usable.then(|| if folder { format!("{path}/") } else { path.to_string() })
-    };
-    let mut paths: Vec<String> = entries.filter_map(path).take(MAX_FILES).collect();
-    paths.sort_by_cached_key(|path| (path.trim_end_matches('/').matches('/').count(), path.to_lowercase()));
-    paths
+pub fn match_files(files: &FileIndex, query: &str) -> Vec<Item> {
+    let item = |(path, matched): (&str, Vec<u32>)| Item { label: path.into(), matched, description: String::new(), insert: quote(path) };
+    files.search(query).into_iter().map(item).collect()
 }
 
 /// Puts a path with spaces in quotes.
