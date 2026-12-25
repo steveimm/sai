@@ -6,7 +6,7 @@ const TIMEOUT = 500
 const SCAN_LIMIT = 500
 /** Two characters of UTF-16 are one, and the algorithm never cuts between them. So those that begin or end such a pair stand for no line. */
 const PAIRS = { from: 0xd800, count: 0x800 }
-const MAX_IDS = 0x10000 - PAIRS.count
+const MAX_IDS = 0x10000 - PAIRS.count - 2
 
 interface Lines {
     /** With their line ends. */
@@ -24,24 +24,30 @@ function read(text: string): Lines {
 
 /** The numbers of the lines that are the same on both sides, in order. */
 function pairs(a: string[], b: string[]): [number, number][] {
-    // A line of only one side can have no partner. Without these, also a text that has changed everywhere takes no time.
     const known = new Set(a)
-    const ids = new Map([...new Set(b)].filter((line) => known.has(line)).map((line, index) => [line, index % MAX_IDS]))
-    const indexes = [a, b].map((lines) => [...lines.keys()].filter((index) => ids.has(lines[index])))
-    const [idsA, idsB] = [a, b].map((lines, side) => {
-        const letter = (index: number) => {
-            const id = ids.get(lines[index]) ?? 0
-            return String.fromCharCode(id < PAIRS.from ? id : id + PAIRS.count)
+    const ids = new Map([...new Set(b)].filter((line) => known.has(line)).map((line, index) => [line, 2 + (index % MAX_IDS)]))
+    // Lines without a partner are one character for all that follow each other. So a text that has changed everywhere takes no time.
+    const [first, second] = [a, b].map((lines, none) => {
+        const indexes: number[] = []
+        let text = ""
+        let last = -1
+        for (const [index, line] of lines.entries()) {
+            const id = ids.get(line) ?? none
+            if (id !== none || last !== none) {
+                indexes.push(index)
+                text += String.fromCharCode(id < PAIRS.from ? id : id + PAIRS.count)
+            }
+            last = id
         }
-        return indexes[side].map(letter).join("")
+        return { indexes, text }
     })
 
     const found: [number, number][] = []
     let [nextA, nextB] = [0, 0]
-    const end = new Change(idsA.length, idsA.length, idsB.length, idsB.length)
-    for (const { fromA, toA, toB } of [...diff(idsA, idsB, { timeout: TIMEOUT }), end]) {
+    const end = new Change(first.text.length, first.text.length, second.text.length, second.text.length)
+    for (const { fromA, toA, toB } of [...diff(first.text, second.text, { timeout: TIMEOUT }), end]) {
         for (; nextA < fromA; nextA++, nextB++) {
-            const [lineA, lineB] = [indexes[0][nextA], indexes[1][nextB]]
+            const [lineA, lineB] = [first.indexes[nextA], second.indexes[nextB]]
             // With very many lines, different ones have the same character.
             if (a[lineA] === b[lineB]) found.push([lineA, lineB])
         }

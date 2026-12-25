@@ -38,12 +38,49 @@ It has a token, which is a new one after each start, and whoever has it can run 
 | **ctrl+b** | Show or hide the pane on the left. |
 | **ctrl+alt+b** | Show or hide sai. |
 | **alt+w** | Close the selected tab of the middle. |
+| **ctrl+enter** | In the message of the changes: commit. |
+| **f7**, **shift+f7** | Go to the next or the previous change of the selected file. |
 
 While sai has the focus, it gets every key, except **ctrl+alt+b** and those with **ctrl+shift**.
 
 Firefox uses **ctrl+w**, **ctrl+t** and **ctrl+n** itself.
 To use them in sai, and **ctrl+w** to close a tab of the middle, open `about:keyboard` and clear them there.
 This counts for all pages.
+
+## Changes
+
+The changes show what git says about this folder.
+
+- A click on a file shows it before and after its change.
+  Below 900 pixels, both are in one column, so hide sai to see them side by side.
+- The buttons of a file, and those of a whole list, are there when the pointer is on its row.
+  **Stage** takes the file into the next commit, and **Unstage** takes it out again.
+  When a staged file changes again, it is in both lists, and "Changes" has only what is new.
+- **Discard** brings a file back to its staged version, or to that of the last commit, and deletes an untracked one.
+  There is no question before and no way back.
+- **Undo** at the latest commit removes the commit and keeps its changes staged.
+- `○` marks a commit that is not pushed.
+  **Push** shows how many there are, and creates the branch in the remote repository when it is not there yet.
+- A conflict has a `!`.
+  Solve it in the file or let sai do it, then stage the file.
+
+| Letter | Meaning |
+| --- | --- |
+| `M` | Modified |
+| `A` | Added |
+| `U` | Untracked |
+| `D` | Deleted |
+| `R` | Renamed |
+| `C` | Copied |
+| `T` | Another type of file, such as a link |
+| `!` | Conflict |
+
+A commit runs the hooks of the repository, and a push uses your credentials.
+Neither can ask for a password, so set up a credential helper or an SSH agent.
+Both are stopped after 10 minutes.
+
+When this folder is only a part of a repository, changes outside of it are not shown.
+A commit takes them too when they are staged.
 
 ## From another computer
 

@@ -36,12 +36,18 @@ test("a change is as small as possible", () => {
     assert.deepEqual(changed("", "a\n"), [["", "a\n"]])
     assert.deepEqual(changed("a\n", ""), [["a\n", ""]])
     assert.deepEqual(changed("a\n", "a\n"), [])
+    // A changed line stays at its place between lines that are all the same.
+    assert.deepEqual(changed("}\n}\n}\n}\n", "}\nx = 1\n}\n}\n"), [["}", "x = 1"]])
+    assert.deepEqual(changed("a\n\nb\n\nc\n\nd\n", "a\n\nx\n\ny\n\nd\n"), [
+        ["b", "x"],
+        ["c", "y"],
+    ])
 })
 
 test("more lines than there are characters", () => {
     const before = lines(150_000, (index) => `${index}`)
     // The new line has the same character as the old one in its place.
-    const swapped = 0x10000 - 0x800 + 7
+    const swapped = 0x10000 - 0x800 - 2 + 7
     const after = before.replace("\n7\n", `\n${swapped}\n`).replace("\n100000\n", "\nnew\n100000\n")
     assert.deepEqual(changed(before, after).at(-1), ["", "new\n"])
     changed(
