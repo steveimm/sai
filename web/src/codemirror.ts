@@ -41,7 +41,7 @@ const theme = EditorView.theme({
     ".cm-button:hover": { background: "var(--hover)" },
     ".cm-panel.cm-search": {
         padding: "4px 28px 4px 12px",
-        "& label": { fontSize: "inherit" },
+        "& label": { display: "inline-block", fontSize: "inherit" },
         "& input[type=checkbox]": { verticalAlign: "-2px" },
         "& [name=close]": { top: "4px", right: "12px", color: "var(--dim)", fontSize: "18px", lineHeight: 1 },
     },
@@ -51,6 +51,7 @@ const theme = EditorView.theme({
     "&.cm-merge-b .cm-changedText": { background: "var(--added-text)" },
     "&.cm-merge-a .cm-changedLineGutter, .cm-deletedLineGutter": { background: "var(--red)" },
     "&.cm-merge-b .cm-changedLineGutter": { background: "var(--green)" },
+    ".cm-deletedChunk button.action": { color: "var(--text)", background: "var(--background)", borderRadius: 0 },
     // The package counts on this height until it can measure it.
     ".cm-collapsedLines": {
         height: "27px",

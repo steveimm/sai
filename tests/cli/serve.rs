@@ -307,6 +307,29 @@ fn a_page_can_stage_and_commit() {
 }
 
 #[test]
+fn a_file_is_saved_only_over_the_version_that_was_read() {
+    let sandbox = Sandbox::new("serve-files", |_, _| text("Hello."));
+    sandbox.write("work/src/a b", "one\r\n");
+    let server = Server::start(&sandbox);
+    let (login, own) = (format!("Bearer {}", server.token), format!("http://{}", server.address));
+    let headers = [("authorization", &*login), ("origin", &own), ("content-type", "application/json")];
+    let send = |method: &str, path: &str, input: Value| {
+        let (status, reply) = server.request(method, path, &headers, &input.to_string());
+        (status, serde_json::from_str::<Value>(reply.split_once("\r\n\r\n").unwrap().1).unwrap())
+    };
+
+    assert_eq!(send("GET", "/api/files?path=src", json!({})).1, json!([{ "name": "a b", "isFolder": false, "isIgnored": false }]));
+    let (_, file) = send("GET", "/api/file?path=src%2Fa+b", json!({}));
+    assert_eq!(file["text"], "one\r\n");
+    let save = |text: &str| send("PUT", "/api/file", json!({ "path": "src/a b", "text": text, "hash": file["hash"] }));
+    assert_eq!(save("two").0, 200);
+    let error = json!({ "error": "src/a b has changed on disk." });
+    assert_eq!(save("three"), (409, error));
+    assert_eq!(send("POST", "/api/files/rename", json!({ "from": "src", "to": "code" })).0, 200);
+    assert_eq!(std::fs::read_to_string(sandbox.path("work/code/a b")).unwrap(), "two");
+}
+
+#[test]
 fn a_git_that_hangs_does_not_hold_up_the_files() {
     let sandbox = Sandbox::new("serve-hang", |_, _| text("Hello."));
     std::fs::create_dir(sandbox.path("bin")).unwrap();

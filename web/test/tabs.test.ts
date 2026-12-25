@@ -1,7 +1,20 @@
 import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
 import { oneOf, remembered } from "../src/remembered.ts"
-import { closeTab, openTab, restoreTabs, selectedTab, selectTab, type Tab, tabs, target } from "../src/tabs.ts"
+import {
+    closeTab,
+    isPreview,
+    keepTab,
+    openTab,
+    previewTab,
+    renameTab,
+    restoreTabs,
+    selectedTab,
+    selectTab,
+    type Tab,
+    tabs,
+    target,
+} from "../src/tabs.ts"
 
 const stored = new Map<string, string>()
 const file = (path: string): Tab => ({ kind: "file", path })
@@ -43,6 +56,32 @@ test("closing keeps the selection, or moves it to a neighbor", () => {
     assert.equal(selectedTab(), undefined)
 })
 
+test("clicks on files share one tab until it is kept", () => {
+    const state = () => tabs().map((tab) => tab.path + (isPreview(tab) ? " preview" : ""))
+    openTab(file("a"))
+    previewTab(file("b"))
+    openTab(file("c"))
+    previewTab({ kind: "diff", path: "d", staged: true })
+    assert.deepEqual([state(), selectedTab()?.path], [["a", "d preview", "c"], "d"])
+    // One that is open already takes nothing away.
+    previewTab(file("a"))
+    assert.deepEqual([state(), selectedTab()?.path], [["a", "d preview", "c"], "a"])
+
+    previewTab(file("e"))
+    renameTab(file("e"), "f")
+    assert.deepEqual(state(), ["a", "f preview", "c"])
+    restoreTabs("/work")
+    keepTab(file("f"))
+    previewTab(file("g"))
+    openTab(file("g"), 3)
+    assert.deepEqual(state(), ["a", "f", "g", "c"])
+
+    previewTab(file("h"))
+    closeTab(file("h"))
+    openTab(file("h"))
+    assert.deepEqual(state(), ["a", "f", "g", "c", "h"])
+})
+
 test("each project has its own tabs after a reload", () => {
     openTab(file("a"))
     restoreTabs("/other")
@@ -60,6 +99,7 @@ test("what another version has stored does not break the page", () => {
         '{"tabs":[null],"selected":0}',
         '{"tabs":[{"kind":"image","path":"a"}],"selected":0}',
         '{"tabs":[]}',
+        '{"tabs":[],"selected":0,"preview":7}',
     ]
     for (const text of broken) {
         stored.set("tabs /old", text)

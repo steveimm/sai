@@ -289,7 +289,7 @@ export default function FilesView() {
             <Show when={deleting()}>
                 {(row) => (
                     <Dialog
-                        question={row().isFolder ? `Delete "${row().name}" and all that is in it?` : `Delete "${row().name}"?`}
+                        question={`Delete "${row().name}"?`}
                         choices={[{ name: "Delete", run: () => remove(row()) }]}
                         cancel={() => setDeleting(undefined)}
                     />
