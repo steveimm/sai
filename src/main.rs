@@ -4,6 +4,7 @@ mod config;
 mod diff;
 mod docs;
 mod files;
+mod find;
 mod http;
 mod llm;
 mod mcp;

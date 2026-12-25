@@ -331,6 +331,35 @@ fn a_file_is_saved_only_over_the_version_that_was_read() {
 }
 
 #[test]
+fn a_search_streams_its_matches_and_replaces_them() {
+    let sandbox = Sandbox::new("serve-search", |_, _| text("Hello."));
+    sandbox.write("work/a.txt", "one two\r\n");
+    sandbox.write("work/b.txt", "one\n");
+    let server = Server::start(&sandbox);
+    let (login, own) = (format!("Bearer {}", server.token), format!("http://{}", server.address));
+    let headers = [("authorization", &*login), ("origin", &own), ("content-type", "application/json")];
+    let send = |method: &str, path: &str, input: Value| server.request(method, path, &headers, &input.to_string());
+
+    let query = |text: &str| json!({ "text": text, "isCaseSensitive": false, "isWholeWord": false, "isRegex": true });
+    let (status, reply) = send("POST", "/api/search", query("(ONE)"));
+    let found: Vec<Value> = reply.lines().filter_map(|line| serde_json::from_str(line).ok()).filter(Value::is_object).collect();
+    assert_eq!((status, &found[0]["path"], &found[1]["path"]), (200, &json!("a.txt"), &json!("b.txt")));
+    assert_eq!(found[2], json!({ "type": "end", "hasMore": false, "notSearched": [] }));
+    assert_eq!(send("POST", "/api/search", query("(one")).0, 400);
+
+    sandbox.write("work/b.txt", "one more\n");
+    let files = found[..2].iter().map(|file| json!({ "path": file["path"], "hash": file["hash"], "starts": [0] }));
+    let input = json!({ "query": query("(ONE)"), "replacement": "$1!", "files": files.collect::<Vec<_>>() });
+    let (status, reply) = send("POST", "/api/replace", input);
+    assert!(status == 200 && reply.contains(r#""problems":["b.txt has changed on disk."]"#), "{reply}");
+    let read = |path: &str| std::fs::read_to_string(sandbox.path(path)).unwrap();
+    assert_eq!((read("work/a.txt"), read("work/b.txt")), ("one! two\r\n".into(), "one more\n".into()));
+
+    assert!(send("GET", "/api/names?query=btx", json!({})).1.ends_with(r#"{"paths":["b.txt"],"hasMore":false}"#));
+    assert!(send("POST", "/api/links", json!({ "texts": ["a.txt", "gone"] })).1.ends_with(r#"["a.txt",null]"#));
+}
+
+#[test]
 fn a_git_that_hangs_does_not_hold_up_the_files() {
     let sandbox = Sandbox::new("serve-hang", |_, _| text("Hello."));
     std::fs::create_dir(sandbox.path("bin")).unwrap();

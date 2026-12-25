@@ -15,7 +15,7 @@ test("a shortcut works with every layout", () => {
 })
 
 test("sai gets the keys that a program in a terminal can use", () => {
-    for (const name of ["ctrl+b", "ctrl+w", "alt+w"]) {
+    for (const name of ["ctrl+b", "ctrl+l", "ctrl+p", "ctrl+w", "alt+w"]) {
         assert.equal(actionFor(name, true), undefined)
         assert.ok(actionFor(name, false))
     }

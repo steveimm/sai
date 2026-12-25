@@ -1,14 +1,14 @@
 import Minus from "lucide-solid/icons/minus"
 import Plus from "lucide-solid/icons/plus"
 import Undo2 from "lucide-solid/icons/undo-2"
-import X from "lucide-solid/icons/x"
-import { type Component, createEffect, createMemo, createResource, createSignal, Index, Show, untrack } from "solid-js"
-import { Dynamic } from "solid-js/web"
+import { type Component, createEffect, createMemo, createResource, createSignal, Index, Show } from "solid-js"
 import { nameOf } from "./keys.ts"
 import { setWanted, showsView, wanted } from "./panes.ts"
+import { Problem } from "./problem.tsx"
 import { remembered } from "./remembered.ts"
 import { Rows } from "./rows.tsx"
 import { git, project, RequestError, request } from "./server.ts"
+import { ignoreRepeated, Small } from "./small.tsx"
 import { isSame, openTab, previewTab, selectedTab, type Tab } from "./tabs.ts"
 import type { Change } from "./types/Change.ts"
 import type { Changes } from "./types/Changes.ts"
@@ -50,70 +50,8 @@ function rowsOf(staged: boolean, files: Change[] = []): Row[] {
     return files.length > 0 ? [{ staged, files }, ...files.map((file) => ({ staged, file }))] : []
 }
 
-/** How long a button waits after it got other files, in milliseconds. A press before that was meant for those that were there. */
-const NEW_FILES = 500
-
-interface Item {
-    id: string
-}
-
-const isSameList = (one: Item[], other: Item[]) => one.length === other.length && one.every(({ id }, index) => id === other[index].id)
-
-interface SmallProps<Kind extends Item> {
-    name: string
-    icon: Component<{ size: number }>
-    /** The files or the commit on which it acts. */
-    on: Kind[]
-    /** When the list has arrived that is on screen. */
-    since?: number
-    isOff: boolean
-    press: (on: Kind[]) => void
-}
-
-/** Acts on what it stood for when it was pressed. The list can move until it is released. */
-function Small<Kind extends Item>(props: SmallProps<Kind>) {
-    const on = createMemo(() => props.on, undefined, { equals: isSameList })
-    let since = 0
-    createEffect(() => {
-        on()
-        since = untrack(() => props.since) ?? 0
-    })
-    const take = () => ({ on: performance.now() - since < NEW_FILES ? undefined : on() })
-    let pressed: ReturnType<typeof take> | undefined
-    const click = (event: MouseEvent) => {
-        // A click without a press comes from a tool, such as a screen reader.
-        const { on } = pressed ?? take()
-        pressed = undefined
-        // The second click of a double click is no action of its own.
-        if (on && event.detail < 2) props.press(on)
-    }
-    return (
-        <button
-            type="button"
-            aria-label={props.name}
-            title={props.name}
-            disabled={props.isOff}
-            onPointerDown={() => {
-                pressed = take()
-            }}
-            onKeyDown={() => {
-                pressed = take()
-            }}
-            onClick={click}
-        >
-            <Dynamic component={props.icon} size={14} />
-        </button>
-    )
-}
-
-/** One press of a key is one action, also when it is held. */
-function ignoreRepeated(event: KeyboardEvent) {
-    if (event.repeat && event.key === "Enter" && event.target instanceof HTMLButtonElement) event.preventDefault()
-}
-
 export default function ChangesView() {
     let field!: HTMLTextAreaElement
-    let problemText!: HTMLSpanElement
     const [loaded] = createResource(() => showsView("changes") && git() !== undefined && { git: git() }, load)
     const changes = () => loaded.latest?.changes
     const rows = createMemo(() => [...rowsOf(true, changes()?.staged), ...rowsOf(false, changes()?.changed)])
@@ -126,9 +64,11 @@ export default function ChangesView() {
         setWanted(undefined)
         field.focus()
     })
-    // A hook can say a lot before it names the reason at the end.
-    createEffect(() => problem() && problemText.scrollTo(0, problemText.scrollHeight))
 
+    const closeProblem = () => {
+        setProblem(undefined)
+        field.focus()
+    }
     /** Undefined when it has failed. */
     const act = async <Output,>(name: string, input = {}): Promise<Output | undefined> => {
         setProblem(undefined)
@@ -263,16 +203,8 @@ export default function ChangesView() {
                             </Show>
                         </div>
                         <Show when={problem()}>
-                            <div class="problem">
-                                <span ref={problemText} class="text">
-                                    ✗ {problem()}
-                                </span>
-                                <div>
-                                    <button type="button" aria-label="Close" title="Close" onClick={() => setProblem(undefined)}>
-                                        <X size={14} />
-                                    </button>
-                                </div>
-                            </div>
+                            {/* A hook can say a lot before it names the reason. */}
+                            {(problem) => <Problem text={problem()} showsEnd close={closeProblem} />}
                         </Show>
                         <Rows rows={rows()}>
                             {(row) => {

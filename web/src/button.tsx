@@ -1,0 +1,32 @@
+import { type Component, Show } from "solid-js"
+import { Dynamic } from "solid-js/web"
+
+interface Props {
+    name: string
+    shortcut?: string
+    icon: Component<{ size: number }>
+    size: number
+    isPressed?: boolean
+    isOff?: boolean
+    mark?: string
+    press: () => void
+}
+
+/** A button that is only an icon. */
+export function Button(props: Props) {
+    return (
+        <button
+            type="button"
+            aria-label={props.name}
+            aria-pressed={props.isPressed}
+            title={[props.name, props.shortcut].filter(Boolean).join(" · ")}
+            disabled={props.isOff}
+            onClick={() => props.press()}
+        >
+            <Dynamic component={props.icon} size={props.size} />
+            <Show when={props.mark}>
+                <span class="mark">{props.mark}</span>
+            </Show>
+        </button>
+    )
+}

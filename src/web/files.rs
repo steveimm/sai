@@ -8,9 +8,9 @@ use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::files::{overwrite, regular_file};
+use crate::find::walker;
 use crate::text::NO_HASH;
 use crate::tools::read::HEAD_BYTES;
-use crate::tools::search::walker;
 use crate::web::api::Failure;
 use crate::web::project::Project;
 
@@ -20,7 +20,7 @@ pub const MAX_BYTES: u64 = 5_000_000;
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Location {
-    path: String,
+    pub path: String,
 }
 
 /// What is in a folder.
@@ -38,17 +38,17 @@ pub struct Entry {
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct TextFile {
-    text: String,
-    hash: String,
+    pub text: String,
+    pub hash: String,
 }
 
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Save {
-    path: String,
-    text: String,
+    pub path: String,
+    pub text: String,
     /// That of the file from which the text comes.
-    hash: String,
+    pub hash: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -72,7 +72,7 @@ pub struct Rename {
     to: String,
 }
 
-fn hash(bytes: &[u8]) -> String {
+pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", crate::text::hash(NO_HASH, bytes))
 }
 
@@ -111,13 +111,17 @@ pub fn read(file: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub fn is_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(HEAD_BYTES as usize).any(|byte| *byte == 0)
+}
+
 /// The text of a file with this name. What the page would damage by saving it again is refused.
 pub fn text(name: &str, bytes: Vec<u8>) -> Result<String, Failure> {
     let refuse = |what: &str| Failure::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, format!("{name} is {what}."));
     if bytes.len() as u64 > MAX_BYTES {
         return Err(too_large(name));
     }
-    if bytes.iter().take(HEAD_BYTES as usize).any(|byte| *byte == 0) {
+    if is_binary(&bytes) {
         return Err(refuse("a binary file"));
     }
     String::from_utf8(bytes).map_err(|_| refuse("not UTF-8"))
@@ -132,23 +136,32 @@ pub fn open(project: &Project, Location { path }: Location) -> Result<TextFile, 
     Ok(TextFile { hash: hash(&bytes), text: text(&path, bytes)? })
 }
 
+pub fn has_changed(path: &str) -> Failure {
+    Failure::new(StatusCode::CONFLICT, format!("{path} has changed on disk."))
+}
+
 /// Creates a file that has been deleted since again, because nothing is lost by that.
-pub fn save(project: &Project, Save { path, text, hash: known }: Save) -> Result<Saved, Failure> {
+pub fn save(project: &Project, input: Save) -> Result<Saved, Failure> {
+    write(project, &input, true)
+}
+
+/// Writes a text over the version with this hash. Only with `creates`, the file can also be gone.
+pub fn write(project: &Project, Save { path, text, hash: known }: &Save, creates: bool) -> Result<Saved, Failure> {
     if text.len() as u64 > MAX_BYTES {
-        return Err(too_large(&path));
+        return Err(too_large(path));
     }
     let _lock = project.changes.lock().expect("a panic ends sai");
-    let file = project.resolve(&path)?;
+    let file = project.resolve(path)?;
     let old = match read(&file) {
         Ok(old) => Some(old),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(error) => return Err(failed("read", &path, &error)),
+        Err(error) if creates && error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(failed("read", path, &error)),
     };
-    if old.as_ref().is_some_and(|old| hash(old) != known) {
-        return Err(Failure::new(StatusCode::CONFLICT, format!("{path} has changed on disk.")));
+    if old.as_ref().is_some_and(|old| hash(old) != *known) {
+        return Err(has_changed(path));
     }
 
-    let written = overwrite(&file, &path, old.as_deref(), text.as_bytes());
+    let written = overwrite(&file, path, old.as_deref(), text.as_bytes());
     written.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")))?;
     Ok(Saved { hash: hash(text.as_bytes()) })
 }

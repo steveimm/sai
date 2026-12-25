@@ -11,7 +11,7 @@ import {
     syntaxHighlighting,
 } from "@codemirror/language"
 import { languages } from "@codemirror/language-data"
-import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search"
+import { highlightSelectionMatches, searchKeymap } from "@codemirror/search"
 import { EditorState, type Extension, type Text } from "@codemirror/state"
 import { drawSelection, EditorView, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view"
 import { tags } from "@lezer/highlight"
@@ -39,12 +39,6 @@ const theme = EditorView.theme({
     ".cm-textfield:focus": { borderColor: "var(--accent)", outline: "none" },
     ".cm-button": { padding: "2px 8px", border: "1px solid var(--line)", borderRadius: 0, background: "none", fontSize: "var(--size)" },
     ".cm-button:hover": { background: "var(--hover)" },
-    ".cm-panel.cm-search": {
-        padding: "4px 28px 4px 12px",
-        "& label": { display: "inline-block", fontSize: "inherit" },
-        "& input[type=checkbox]": { verticalAlign: "-2px" },
-        "& [name=close]": { top: "4px", right: "12px", color: "var(--dim)", fontSize: "18px", lineHeight: 1 },
-    },
     "&.cm-merge-a .cm-changedLine, .cm-deletedChunk": { backgroundColor: "var(--removed)" },
     "&.cm-merge-b .cm-changedLine": { backgroundColor: "var(--added)" },
     "&.cm-merge-a .cm-changedText, .cm-deletedChunk .cm-deletedText": { background: "var(--removed-text)" },
@@ -67,19 +61,8 @@ const theme = EditorView.theme({
 /** Always the same one, so that a view can tell that nothing has changed. */
 export const none: Extension = []
 
-/** The words of the page for the search in a file. */
-const phrases = {
-    next: "Next",
-    previous: "Previous",
-    all: "All",
-    "match case": "Match case",
-    regexp: "Regular expression",
-    "by word": "Whole word",
-    replace: "Replace",
-    "replace all": "Replace all",
-    close: "Close",
-    go: "Go",
-}
+/** The words of the page for the line that the editor asks for. */
+const phrases = { close: "Close", go: "Go" }
 
 const highlighting = HighlightStyle.define([
     { tag: [tags.keyword, tags.modifier, tags.heading], color: "var(--code-keyword)" },
@@ -106,7 +89,6 @@ export const common: Extension = [
     indentOnInput(),
     bracketMatching(),
     closeBrackets(),
-    search({ top: true }),
     EditorState.phrases.of(phrases),
     keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
     theme,

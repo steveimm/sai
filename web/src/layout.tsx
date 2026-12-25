@@ -4,61 +4,65 @@ import GitBranch from "lucide-solid/icons/git-branch"
 import MessageSquare from "lucide-solid/icons/message-square"
 import PanelRight from "lucide-solid/icons/panel-right"
 import Search from "lucide-solid/icons/search"
-import { type Component, lazy, Show } from "solid-js"
-import { Dynamic } from "solid-js/web"
+import { lazy, Show } from "solid-js"
+import { Button } from "./button.tsx"
 import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
 import { Middle } from "./middle.tsx"
-import { hasRung, isCode, type Pane, setWidth, showsLeft, showsSai, showsView, switchMode, switchSai, switchView, widths } from "./panes.ts"
+import {
+    hasRung,
+    isCode,
+    type Pane,
+    setWidth,
+    showsLeft,
+    showsNames,
+    showsSai,
+    showsView,
+    switchMode,
+    switchSai,
+    switchView,
+    widths,
+} from "./panes.ts"
 import { Sai } from "./sai.tsx"
 import { git } from "./server.ts"
 
 const FilesView = lazy(() => import("./files.tsx"))
 const SearchView = lazy(() => import("./search.tsx"))
 const ChangesView = lazy(() => import("./changes.tsx"))
+const Names = lazy(() => import("./names.tsx"))
 
 /** How far an arrow key moves a border, in pixels. */
 const STEP = 16
 
-interface ButtonProps {
-    name: string
-    shortcut?: string
-    icon: Component<{ size: number }>
-    isPressed?: boolean
-    mark?: string
-    press: () => void
-}
-
-function Button(props: ButtonProps) {
-    return (
-        <button
-            type="button"
-            aria-label={props.name}
-            aria-pressed={props.isPressed}
-            title={[props.name, props.shortcut].filter(Boolean).join(" · ")}
-            onClick={() => props.press()}
-        >
-            <Dynamic component={props.icon} size={20} />
-            <Show when={props.mark}>
-                <span class="mark">{props.mark}</span>
-            </Show>
-        </button>
-    )
-}
-
 function Strip() {
     const [files, search, changes] = [actions.files, actions.search, actions.changes].map((action) => action.keys[0])
+    const changed = () => git()?.files ?? 0
     return (
         <nav class="strip">
             <Show when={isCode()}>
-                <Button name="Files" shortcut={files} icon={Files} isPressed={showsView("files")} press={() => switchView("files")} />
-                <Button name="Search" shortcut={search} icon={Search} isPressed={showsView("search")} press={() => switchView("search")} />
+                <Button
+                    name="Files"
+                    shortcut={files}
+                    icon={Files}
+                    size={20}
+                    isPressed={showsView("files")}
+                    press={() => switchView("files")}
+                />
+                <Button
+                    name="Search"
+                    shortcut={search}
+                    icon={Search}
+                    size={20}
+                    isPressed={showsView("search")}
+                    press={() => switchView("search")}
+                />
                 <Button
                     name="Changes"
                     shortcut={changes}
                     icon={GitBranch}
+                    size={20}
                     isPressed={showsView("changes")}
-                    mark={git()?.files ? String(git()?.files) : undefined}
+                    mark={changed() > 99 ? "99+" : changed() ? String(changed()) : undefined}
                     press={() => switchView("changes")}
                 />
             </Show>
@@ -68,12 +72,13 @@ function Strip() {
                     name="sai"
                     shortcut={actions.sai.keys[0]}
                     icon={PanelRight}
+                    size={20}
                     isPressed={showsSai()}
                     mark={hasRung() ? "●" : undefined}
                     press={switchSai}
                 />
             </Show>
-            <Button name={isCode() ? "Chat" : "Code"} icon={isCode() ? MessageSquare : Code} press={switchMode} />
+            <Button name={isCode() ? "Chat" : "Code"} icon={isCode() ? MessageSquare : Code} size={20} press={switchMode} />
         </nav>
     )
 }
@@ -135,6 +140,9 @@ export function Layout() {
             <Middle />
             <Border pane="sai" isShown={isCode() && showsSai()} />
             <Sai />
+            <Show when={showsNames()}>
+                <Names />
+            </Show>
         </main>
     )
 }

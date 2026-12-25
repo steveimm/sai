@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::service::service_fn;
@@ -93,7 +93,7 @@ impl Server {
         if request.method() == Method::GET
             && let Some(file) = page::find(request.uri().path())
         {
-            return Ok(file);
+            return Ok(file.map(BodyExt::boxed_unsync));
         }
         if request.uri().path() == "/socket" {
             check_origin(headers)?;
@@ -114,7 +114,7 @@ impl Server {
 
     /// The token comes as the first message, because a page cannot add a header here.
     fn open_socket(self: Arc<Self>, mut request: Request<Incoming>) -> Result<Reply, Failure> {
-        let reply = create_response_with_body(&request, Full::default);
+        let reply = create_response_with_body(&request, || Full::default().boxed_unsync());
         let reply = reply.map_err(|error| Failure::new(StatusCode::BAD_REQUEST, format!("This is not a WebSocket: {error}")))?;
         tokio::spawn(async move {
             if let Ok(stream) = hyper::upgrade::on(&mut request).await {

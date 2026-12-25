@@ -48,7 +48,7 @@ Object.assign(globalThis, {
     },
 })
 
-const { checkBeforeReload, connection, git, RequestError, request, start, watch } = await import("../src/server.ts")
+const { checkBeforeReload, connection, git, RequestError, request, requestLines, start, watch } = await import("../src/server.ts")
 const settle = () => new Promise((done) => setImmediate(done))
 const terminal: ToPage = { type: "terminal", size: { columns: 80, rows: 24 }, isDark: true, progress: "running" }
 
@@ -134,4 +134,18 @@ test("the page connects again and says anew what it shows", async (context) => {
     context.mock.timers.tick(2000)
     await settle()
     assert.deepEqual([isReloaded, sockets.length], [true, 3])
+})
+
+test("values that arrive in parts are read as a whole", async (context) => {
+    const bytes = new TextEncoder().encode('{"a":"é"}\n{"a":2}\n{"a":3}\n')
+    const body = new ReadableStream({
+        start(controller) {
+            for (const part of [bytes.slice(0, 7), bytes.slice(7, 16), bytes.slice(16)]) controller.enqueue(part)
+            controller.close()
+        },
+    })
+    context.mock.method(globalThis, "fetch", async () => new Response(body))
+    const found: unknown[] = []
+    for await (const values of requestLines("/api/search", {}, new AbortController().signal)) found.push(values)
+    assert.deepEqual(found, [[{ a: "é" }], [{ a: 2 }, { a: 3 }]])
 })

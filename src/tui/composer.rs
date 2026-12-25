@@ -11,9 +11,10 @@ use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 use crate::agent::Delivery;
 use crate::agent::prompt::SKILL_COMMAND;
+use crate::find::{FileIndex, background};
 use crate::text::composed;
 use crate::tui::commands::{is_alias, is_builtin};
-use crate::tui::complete::{self, Command, FileIndex, Folders, Popup, Source};
+use crate::tui::complete::{self, Command, Folders, Popup, Source};
 use crate::tui::draft::{Draft, Image, Prompt, TAB, TextRow, clean_paste, pasted_image};
 use crate::tui::row;
 use crate::tui::theme::{accent, bold, dim, theme};
@@ -569,7 +570,7 @@ impl Composer {
         let Some(popup) = self.popup.as_mut().filter(|popup| matches!(popup.source, Source::Files)) else { return };
         let typed = &self.draft.text[popup.range.start + 1..self.cursor];
         let query = typed.strip_prefix('"').unwrap_or(typed);
-        popup.replace_items(self.files.search(query));
+        popup.replace_items(complete::match_files(&self.files, query));
     }
 
     fn poll_folders(&mut self) {
@@ -691,7 +692,7 @@ impl Composer {
         if let Some(range) = self.folder_argument() {
             let argument = self.draft.text[range.start..self.cursor].to_string();
             let cwd = self.files.cwd().to_path_buf();
-            self.folders = Some(complete::background(move || {
+            self.folders = Some(background(move || {
                 let folders = Folders::list(&argument, &cwd);
                 (argument, folders)
             }));

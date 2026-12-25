@@ -1,5 +1,7 @@
+use std::convert::Infallible;
 use std::sync::Arc;
 
+use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{self, HeaderValue};
@@ -7,14 +9,13 @@ use hyper::{Method, Request, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::web::changes;
-use crate::web::files;
 use crate::web::project::{self, Project};
+use crate::web::{changes, files, names, search};
 
 /// More than the text of any file that the page can edit.
 const MAX_BODY: usize = 20 << 20;
 
-pub type Reply = Response<Full<Bytes>>;
+pub type Reply = Response<UnsyncBoxBody<Bytes, Infallible>>;
 
 /// Why a request has failed, as a sentence for the user.
 #[derive(Debug, Serialize)]
@@ -57,6 +58,10 @@ pub async fn answer(project: Arc<Project>, request: Request<Incoming>) -> Result
         (&Method::POST, "/api/files/delete") => run(project, request, files::delete).await,
         (&Method::GET, "/api/file") => run(project, request, files::open).await,
         (&Method::PUT, "/api/file") => run(project, request, files::save).await,
+        (&Method::GET, "/api/names") => run(project, request, names::list).await,
+        (&Method::POST, "/api/links") => run(project, request, names::follow).await,
+        (&Method::POST, "/api/search") => search::search(project, &read(request).await?),
+        (&Method::POST, "/api/replace") => run(project, request, search::replace).await,
         _ => Err(Failure::new(StatusCode::NOT_FOUND, "There is nothing at this address.")),
     }
 }
@@ -103,7 +108,7 @@ async fn read<Input: DeserializeOwned>(request: Request<Incoming>) -> Result<Inp
 
 fn json(status: StatusCode, value: &impl Serialize) -> Reply {
     let text = serde_json::to_vec(value).expect("these types have only text as keys");
-    let mut reply = Response::new(Full::from(text));
+    let mut reply = Response::new(Full::from(text).boxed_unsync());
     *reply.status_mut() = status;
     reply.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
     reply.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

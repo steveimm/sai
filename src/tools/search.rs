@@ -7,7 +7,6 @@ use anyhow::{Context as _, Result, bail};
 use grep_matcher::LineTerminator;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch};
-use ignore::WalkBuilder;
 use ignore::overrides::OverrideBuilder;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -15,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::read::HEAD_BYTES;
 use super::{MAX_BYTES, Output, given, tool};
+use crate::find::{denied, walker};
 use crate::text::{clip, composed, expand_home, first_names, resolve};
 
 const MAX_MATCHES: usize = 100;
@@ -130,16 +130,6 @@ fn search_root(path: Option<&str>, cwd: &Path) -> Result<PathBuf> {
     Ok(root)
 }
 
-/// Walks through a folder without what `.gitignore` names, also when it is in no repository.
-pub fn walker(root: &Path) -> WalkBuilder {
-    // The path can leave a repository with .. or through a link.
-    let real = root.canonicalize().unwrap_or_else(|_| root.into());
-    let in_repository = real.ancestors().any(|folder| folder.join(".git").exists());
-    let mut builder = WalkBuilder::new(root);
-    builder.hidden(false).require_git(in_repository);
-    builder
-}
-
 fn composed_path(path: &Path) -> PathBuf {
     path.to_str().map_or_else(|| path.into(), |path| composed(path).into_owned().into())
 }
@@ -173,21 +163,12 @@ fn walk(root: &Path, glob: Option<&str>, limit: &Limit) -> Result<impl Iterator<
     Ok(builder.build().filter_map(|entry| match entry {
         Ok(entry) => entry.file_type().is_some_and(|kind| !kind.is_dir()).then(|| Ok(entry.into_path())),
         // Everything else, such as a file that is gone by now, has nothing to find.
-        Err(error) if error.io_error().is_some_and(is_denied) => path_of(error).map(Err),
-        Err(_) => None,
+        Err(error) => denied(error).map(Err),
     }))
 }
 
 fn is_denied(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::PermissionDenied
-}
-
-fn path_of(error: ignore::Error) -> Option<PathBuf> {
-    match error {
-        ignore::Error::WithDepth { err, .. } => path_of(*err),
-        ignore::Error::WithPath { path, .. } => Some(path),
-        _ => None,
-    }
 }
 
 /// Says what a search has left out, so that nobody takes it for searched.

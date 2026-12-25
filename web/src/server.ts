@@ -41,28 +41,54 @@ export class RequestError extends Error {
     }
 }
 
+interface Options {
+    token?: string
+    signal?: AbortSignal
+}
+
+const fail = () => {
+    throw new RequestError(0, "There is no connection to sai serve.")
+}
+
 /** The input of a GET request goes into the address, so it can only have text, numbers and booleans. */
 export async function request<Output>(
     method: string,
     path: string,
     input: Record<string, unknown> = {},
-    { token = ownToken, signal }: { token?: string; signal?: AbortSignal } = {},
+    options: Options = {},
 ): Promise<Output> {
+    return (await send(method, path, input, options)).json().catch(fail)
+}
+
+/** Yields the values of an answer that has each one in a line of its own, together with all others that have arrived by then. */
+export async function* requestLines<Output>(path: string, input: Record<string, unknown>, signal: AbortSignal): AsyncGenerator<Output[]> {
+    const { body } = await send("POST", path, input, { signal })
+    if (!body) return
+    let rest = ""
+    for await (const part of body.pipeThrough(new TextDecoderStream())) {
+        const lines = (rest + part).split("\n")
+        rest = lines.pop() ?? ""
+        if (lines.length > 0) yield lines.map((line) => JSON.parse(line))
+    }
+}
+
+async function send(
+    method: string,
+    path: string,
+    input: Record<string, unknown>,
+    { token = ownToken, signal }: Options,
+): Promise<Response> {
     const isGet = method === "GET"
     const query = isGet ? `?${new URLSearchParams(Object.entries(input).map(([name, value]) => [name, String(value)]))}` : ""
     const headers: Record<string, string> = { authorization: `Bearer ${token}` }
     if (!isGet) headers["content-type"] = "application/json"
-    const fail = () => {
-        throw new RequestError(0, "There is no connection to sai serve.")
-    }
     const body = isGet ? null : JSON.stringify(input)
     const either = AbortSignal.any([alive.signal, ...(signal ? [signal] : [])])
     const reply = await fetch(path + query, { method, headers, body, signal: either }).catch(fail)
     // Another server has this address now, and only `connect` may talk to it.
     if (reply.status === 401 && path !== PROJECT) fail()
-    const answer = await reply.json().catch(fail)
-    if (!reply.ok) throw new RequestError(reply.status, (answer as Failure).error)
-    return answer
+    if (!reply.ok) throw new RequestError(reply.status, ((await reply.json().catch(fail)) as Failure).error)
+    return reply
 }
 
 /** Ends when the connection is dead, because a request would wait for its answer forever. */

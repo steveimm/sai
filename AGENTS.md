@@ -45,6 +45,7 @@ src/variables.rs       what /env does: changes one variable in the text of confi
 src/session.rs         session files
 src/docs.rs            puts the guides of docs/ into ~/.sai/docs and the skills of skills/ into ~/.sai/skills
 src/files.rs           private folders and files, and safe ways to read and replace a file
+src/find.rs            lists the files of a folder without the ignored ones, and finds them by name
 src/http.rs            HTTP client and event streams, for models, MCP servers and web pages
 src/diff.rs            compares two texts by line
 src/text.rs            small text helpers, always look here first
@@ -102,6 +103,8 @@ src/web/watch.rs       tells a tab what has changed on disk
 src/web/git.rs         runs git, and its state for all tabs
 src/web/changes.rs     lists, compares, stages, commits and pushes changes
 src/web/files.rs       lists, reads, saves, creates, renames and deletes files
+src/web/search.rs      searches in all files, and replaces what the page has shown
+src/web/names.rs       finds a file by a part of its name, or by a path in the output of sai
 src/web/types.rs       writes the types of the page
 
 web/src/main.tsx       starts the page
@@ -112,12 +115,19 @@ web/src/tabs.ts        the open tabs, one of which can be the preview
 web/src/documents.ts   the open files: their text, saving and conflicts
 web/src/unsaved.ts     which files have unsaved text, and its copy in the browser
 web/src/sai.tsx        the pane of sai, with paste.ts for what is pasted there
+web/src/links.ts       the paths in the output of sai that open a file
+web/src/mention.ts     names the selected lines in the input of sai
 web/src/server.ts      token, requests, the WebSocket and what has changed on disk
 web/src/keys.ts        every shortcut of the page
 web/src/codemirror.ts  colors, languages and extensions of every view with code
 web/src/paths.ts       the parts of a path
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
 web/src/files.tsx, search.tsx, changes.tsx  the views on the left
+web/src/names.tsx      opens a file by its name
+web/src/fields.tsx     the fields and switches of a search, for the project and for find.tsx, which searches in one file
+web/src/button.tsx     a button that is only an icon
+web/src/small.tsx      such a button in a list that moves, which acts only on what the user has seen
+web/src/problem.tsx    says why something was not done
 web/src/rows.tsx       a long list of which only the rows on screen exist
 web/src/menu.tsx, dialog.tsx                the menu of a right click, and a question
 web/src/editor.tsx, diff.tsx                the views in the middle
@@ -445,7 +455,8 @@ web/src/compare.ts     finds what differs between two texts
   Every xterm.js answers the questions of a program, so sai would get each answer several times.
   So the page sends `use` in front of what the user does, and otherwise only from a window with the focus.
   The first press in a tab of another size only turns to it, because its place would be another row after the change of size.
-- xterm.js does not clean pasted text, so `takePaste` removes the escape characters.
+- A text that nobody has typed goes to sai only through `pasteText`, also the name of a file, which can come from a cloned repository.
+  It removes control characters, which xterm.js does not.
   With the end of a paste in it, the rest would count as typed keys and could run a command.
 - Any page can open the address with a wrong token, so the page stores one only after the server has accepted it.
 - A page cannot see a ping, so the server also sends `alive`, and the page connects again when it hears nothing.
@@ -510,6 +521,28 @@ web/src/compare.ts     finds what differs between two texts
 - `Project::resolve` follows a link, and `Project::place` does not.
   Reading and saving need the first one, and renaming and deleting the second, or they would act on what the link leads to.
 - `documents.ts` needs the text of CodeMirror, so what the page loads at the start may import it only with `import()`.
+- The answer to a search is a stream with a line of JSON for each file, and it ends when the page closes the connection.
+  So a new search only has to abort the request of the last one.
+- A replacement names each match by its first byte and the hash of the file, and the server searches the file again for them.
+  It writes with `files::write`, as saving does, which refuses another hash.
+  The version from which the new text comes is compared too, because each read can bring another one or half of one.
+  The lock is held only for the write, because an expression can take many seconds.
+  So it needs the query of the list, and not that of the fields, which can be newer.
+- The buttons to replace are off until the list is complete and fits the fields.
+  Otherwise another match could be below the pointer by the time of the click.
+  After a replacement, the list moves, so those of the rows are `Small`, as in the changes.
+  Nothing above the list changes its height then, or a match that the user has skipped gets below the pointer.
+  For the same reason, `Rows` keeps its place at the end, see `length`.
+- A file with unsaved text is not replaced, or its text would be in conflict with the disk.
+  Only the page knows about it, so it leaves the file out itself.
+- A match never has a line end in it, and `Matches` looks at each line without its end.
+  Otherwise `\s+$` or `^` would change the line ends of Windows.
+  A byte order mark is not in the first line either.
+- Columns and lengths for the page count as JavaScript does, and `start` counts bytes.
+- xterm.js gives a click to its links and to the program.
+  So `links.ts` only takes the link below the pointer from it, and handles the press before xterm.js does.
+- `insert` in `sai.tsx` says `use` before it pastes, like all input.
+  The space at its end keeps the list of files of sai closed.
 - The page connects again for as long as it is open.
   So a test that calls `start` needs mocked timers, or it never ends.
 - What is stored in the browser can come from another version, so `remembered` needs a check for it.
@@ -788,6 +821,9 @@ Ask before you change one.
 - git runs as a program, so hooks, credentials and the config of the user count.
 - Deleting a file asks first, because no git brings an untracked one back, and the key for it is easy to hit.
 - Comparing with the version on disk uses the editor and no view of its own, so the user can edit and save there.
+- Replacing everything asks first, because it can change hundreds of files, some of which no git brings back.
+  Replacing in one file or one match does not ask.
+- After a replacement, the server sends the new matches of only these files, so the list keeps its place.
 - A discard asks no question, and a commit without a staged file is not offered instead of staging everything.
 - xterm.js has no way to give its styles a nonce, so the CSP allows `unsafe-inline` for styles, and only for them.
 - `sai serve` sets `TERM_PROGRAM`, and sai copies through the browser then.

@@ -3,9 +3,11 @@ mod changes;
 mod files;
 mod git;
 mod modes;
+mod names;
 mod page;
 mod pane;
 mod project;
+mod search;
 mod server;
 mod tab;
 #[cfg(test)]

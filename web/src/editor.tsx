@@ -6,6 +6,7 @@ import { createEffect, createMemo, type JSX, Match, onMount, Show, Switch, untra
 import { common, indentationOf, languageOf, none } from "./codemirror.ts"
 import { changesTo, compare } from "./compare.ts"
 import { type Document, documentAt } from "./documents.ts"
+import { find } from "./find.tsx"
 import { focusTab, selectedTab, target } from "./tabs.ts"
 
 /** What the editor has to restore when the user comes back to a file. */
@@ -112,7 +113,7 @@ export default function Editor() {
         const show = (document: Document, text: Text) => {
             if (shown) places.set(shown, { state: view.state, scroll })
             shown = document
-            const extensions = [common, indentationOf(text), language.of(none), comparison.of(none), listener]
+            const extensions = [common, find, indentationOf(text), language.of(none), comparison.of(none), listener]
             const place: Place = places.get(document) ?? { state: EditorState.create({ doc: text, extensions }), scroll: atTop }
             view.setState(place.state)
             scroll = place.scroll
@@ -155,12 +156,14 @@ export default function Editor() {
             const [goal, document] = [target(), current()]
             if (!goal || goal === reached || goal.tab.kind !== "file" || goal.tab.path !== document?.path() || !document.text()) return
             reached = goal
-            if (goal.line !== undefined) {
-                const { from } = view.state.doc.line(Math.max(1, Math.min(goal.line, view.state.doc.lines)))
-                scroll = EditorView.scrollIntoView(from, { y: "center" })
-                view.dispatch({ selection: { anchor: from }, effects: scroll })
+            if (goal.place) {
+                const { line, column = 1, length = 0 } = goal.place
+                const { from, to } = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)))
+                const anchor = Math.min(from + Math.max(0, column - 1), to)
+                scroll = EditorView.scrollIntoView(anchor, { y: "center" })
+                view.dispatch({ selection: { anchor, head: Math.min(anchor + length, to) }, effects: scroll })
             }
-            view.focus()
+            if (goal.takesFocus) view.focus()
         })
     })
 
