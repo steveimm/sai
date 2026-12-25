@@ -96,6 +96,23 @@ impl Sandbox {
         String::from_utf8(output.stdout).unwrap().trim().into()
     }
 
+    /// Writes what the user has chosen in the interface.
+    pub fn choose(&self, state: &Value) {
+        self.write("home/state.json", &state.to_string());
+    }
+
+    /// The choices that are saved.
+    pub fn state(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.path("home/state.json")).unwrap()).unwrap()
+    }
+
+    /// What a command that fails writes to standard error.
+    pub fn error(&self, args: &[&str]) -> String {
+        let output = self.sai(args);
+        assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stdout));
+        String::from_utf8(output.stderr).unwrap().trim().into()
+    }
+
     pub fn requests(&self) -> Vec<Value> {
         self.requests.lock().unwrap().clone()
     }

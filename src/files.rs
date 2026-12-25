@@ -1,7 +1,8 @@
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File, Metadata, Permissions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::text::new_id;
 
@@ -17,8 +18,20 @@ pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
 
 /// Writes a file as a whole, so that a crash or a full disk leaves the old one.
 pub fn replace_file(path: &Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    replace_file_with_mode(path, data, None)
+}
+
+/// The same, and `mode` says who can use the new file.
+pub fn replace_file_with_mode(path: &Path, data: impl AsRef<[u8]>, mode: Option<u32>) -> std::io::Result<()> {
     let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-    let replaced = fs::write(&temporary, data).and_then(|()| fs::rename(&temporary, path));
+    let write = || {
+        let mut file = File::options().write(true).create(true).truncate(true).mode(mode.unwrap_or(0o666)).open(&temporary)?;
+        if let Some(mode) = mode {
+            file.set_permissions(Permissions::from_mode(mode))?;
+        }
+        file.write_all(data.as_ref())
+    };
+    let replaced = write().and_then(|()| fs::rename(&temporary, path));
     if replaced.is_err() {
         let _ = fs::remove_file(&temporary);
     }
@@ -45,6 +58,33 @@ impl TemporaryFile {
 impl Drop for TemporaryFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// A new folder that only the user can open. It is deleted with its content when this is dropped.
+pub struct TemporaryFolder(PathBuf);
+
+impl TemporaryFolder {
+    pub fn new(parent: &Path) -> std::io::Result<Self> {
+        let path = parent.join(format!("sai-{}", new_id()));
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TemporaryFolder {
+    fn drop(&mut self) {
+        // A program that was just killed can still add a file in the meantime.
+        for _ in 0..5 {
+            if fs::remove_dir_all(&self.0).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 

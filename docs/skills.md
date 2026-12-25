@@ -53,6 +53,37 @@ sai looks for skills in this order, and the first one with a name is used:
 Skills can be in subfolders of these, up to three folders deep.
 A shared folder with the sticky bit, such as `/tmp`, is skipped.
 
+## Install skills
+
+```bash
+sai skill install anthropics/skills pdf docx # two skills of a repository on GitHub
+sai skill install --all ./skills             # all skills of a folder
+```
+
+A skill tells the agent what to do and can have scripts that it runs, so look at one that you do not trust before you install it.
+
+| Command | Meaning |
+| --- | --- |
+| `sai skill install <source> [name]...` | Copy skills to `~/.sai/skills`. Without a name, sai installs the only one, or lists the names when there are several. `--all` installs all. |
+| `sai skill update [name]...` | Get these skills from their source again, or all that were installed like this. |
+| `sai skill remove <name>...` | Delete the folder of a skill. When it is a link, only the link is deleted. |
+| `sai skill list` | Show the skills for this folder, where they come from, which are off, and why one is not loaded. |
+
+The source is one of these:
+
+- A folder, which starts with `/`, `.` or `~`.
+- An address for git, such as `https://example.com/skills.git` or `git@example.com:skills.git`.
+  sai uses your git with its keys, and git cannot ask for a password.
+- `owner/repo` on GitHub.
+
+With `--project`, `install`, `update` and `remove` use `.sai/skills` in the working directory.
+To share these skills, commit them with their `.sai-source.json`, which `sai skill update` needs.
+
+sai does not copy links, and names those that it left out.
+It never replaces a skill that is already there.
+An update leaves a skill that you have changed as it is.
+To get the latest version of it, remove it and install it again.
+
 ## The skills of sai
 
 sai comes with two skills in `~/.sai/skills`:
@@ -89,3 +120,6 @@ It is not told of a skill with `disable-model-invocation`, which it does not kno
 The choice also counts in later sessions and in `sai -p`.
 It is for this one `SKILL.md`, so turning off a skill of a project changes nothing in other projects, and nothing in its files.
 A skill that is off still replaces those with the same name that come after it in the order above.
+
+`sai skill update` keeps the choice, and `sai skill remove` and `sai skill install` forget it.
+A sai that is already open keeps the old choice until you change it there or start sai again.

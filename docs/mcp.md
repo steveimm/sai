@@ -4,6 +4,31 @@ How to add an MCP server, choose its tools, and find out why it does not work.
 
 ## Add a server
 
+```bash
+sai mcp install files npx -y @modelcontextprotocol/server-filesystem .
+sai mcp install --header 'Authorization: Bearer ${GITHUB_TOKEN}' github https://api.githubcopilot.com/mcp/
+```
+
+Then run `/reload` in a sai that is open.
+The agent cannot run it, so it asks you to after it has added a server.
+
+| Command | Meaning |
+| --- | --- |
+| `sai mcp install <name> <url>` | Add a server with an address. |
+| `sai mcp install <name> <command> [args]...` | Add a server that sai starts. |
+| `sai mcp update <name> ...` | Change what you give, with the same arguments and options. Everything else in the entry stays. |
+| `sai mcp remove <name>` | Remove a server. |
+| `sai mcp list` | Show the servers for this folder and their files, without the values of `env` and `headers`. It starts none. |
+
+`--project` changes the file of the project in this folder instead of your own.
+`--env NAME=VALUE`, `--header "Name: value"` and `--description <text>` set the fields that are described below.
+Repeat `--env` and `--header` for more than one.
+
+Put the options in front of the name, because everything after the command belongs to the command.
+Put a value with `${NAME}` in single quotes, or the shell replaces it and the key itself is in the file.
+
+## mcp.json
+
 MCP servers are in `mcp.json` files:
 
 | File | Servers for |
@@ -11,7 +36,8 @@ MCP servers are in `mcp.json` files:
 | `~/.sai/mcp.json` | You, in every folder. |
 | `.sai/mcp.json` in the folder of a project | Everyone who works in this project or its subfolders with sai. |
 
-Create the file when there is none, and add to `mcpServers` when there is one:
+`sai mcp` changes these files, and you can write them yourself.
+The fields `cwd`, `exposure`, `tools` and `disabled` can only be set there.
 
 ```json
 {
@@ -28,9 +54,6 @@ Create the file when there is none, and add to `mcpServers` when there is one:
   }
 }
 ```
-
-Then run `/reload`.
-The agent cannot run it, so it asks you to after it has added a server.
 
 Opening a folder with an `mcp.json` starts its programs without a question, so look at the file of a project that you do not trust first.
 
@@ -76,9 +99,12 @@ A server that works can be turned off only while no agent works.
 
 The choice counts instead of `disabled` in the entry, also in later sessions and in `sai -p`.
 It is for this entry in this file, so turning off a server of a project changes nothing in other projects.
-sai does not change `mcp.json`.
-In the list, `off` is your choice and `disabled` is that of the file.
+The file itself stays as it is.
+In `/mcp` and `sai mcp list`, `off` is your choice and `disabled` is that of the file.
 An entry without `command` and `url` that is disabled cannot be turned on.
+
+`sai mcp update` keeps the choice, and `sai mcp remove` and `sai mcp install` forget it.
+A sai that is already open keeps the old choice until you change it there or start sai again.
 
 ## Tools
 

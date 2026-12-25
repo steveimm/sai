@@ -36,7 +36,7 @@ const SKILL_DEPTH: usize = 4;
 pub const SKILL_COMMAND: &str = "skill:";
 /// How the text of a skill starts in a prompt.
 const SKILL_START: &str = "Follow this skill. Its paths are relative to ";
-const SKILL_FILE: &str = "SKILL.md";
+pub const SKILL_FILE: &str = "SKILL.md";
 /// How YAML files say yes.
 const YES: [&str; 3] = ["true", "yes", "on"];
 
@@ -50,7 +50,7 @@ pub struct Skill {
     /// The user has turned it off, so nobody can use it.
     pub is_off: bool,
     /// Comes with sai and was not changed. Any other skill with this name is used instead.
-    is_shipped: bool,
+    pub is_shipped: bool,
 }
 
 /// The system prompt for a folder.
@@ -194,7 +194,7 @@ pub fn skills(config: &Config, state: &State, cwd: &Path) -> (Vec<Skill>, Vec<(P
     (skills, skipped)
 }
 
-fn read_skill(path: &Path) -> Result<Skill> {
+pub fn read_skill(path: &Path) -> Result<Skill> {
     let text = read_text(path).map_err(|error| anyhow!("It cannot be read: {error}."))?;
     let (header, _) = split_header(&text);
     let folder = path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
