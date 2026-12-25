@@ -154,7 +154,7 @@ Use `reasoning = "never"` for a server that rejects the reasoning field.
 - **shift+tab** changes nothing or the model gets no image: describe the model with `effort` or `images`.
 - The server refuses an image, for example a damaged one: sai sends the request again without the images that are new, and the model gets a note.
 - The model forgets the task or its answers are cut: `context_window` is larger than the window of the server, or `max_tokens` is too small.
-- `The environment variable NAME is not set.`: export it in the shell that starts sai.
+- `The environment variable NAME is not set.`: export it in the shell that starts sai, or set it in `[env]` of `config.toml` and start sai again.
 - The server is slow to read a long prompt: sai waits up to 30 minutes for the first word of an answer.
 - A server cannot be reached behind a proxy: sai uses the proxy in `http_proxy`, `https_proxy` or `all_proxy`, which can be a SOCKS proxy.
   `no_proxy` names the servers that are asked directly.

@@ -56,6 +56,8 @@ pub struct Config {
     pub providers: BTreeMap<String, Provider>,
     /// Extra folders to search for skills.
     pub skills: Vec<String>,
+    /// Environment variables for sai and everything that it starts. One that is already set stays.
+    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -301,7 +303,22 @@ impl Config {
         Ok(config)
     }
 
+    /// Sets the variables of `env`. Not safe once there are other threads, which could read one at the same time.
+    pub unsafe fn set_env(&self) {
+        for (name, value) in self.env.iter().filter(|(name, _)| std::env::var_os(name).is_none()) {
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
+
     fn validate(&self) -> Result<()> {
+        for (name, value) in &self.env {
+            if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
+                bail!("{name:?} in [env] cannot be an environment variable.");
+            }
+            if ["HOME", "SAI_HOME"].contains(&name.as_str()) {
+                bail!("{name} cannot be in [env], because it says where this file is.");
+            }
+        }
         let known = |level: &str| LEVELS.contains(&level);
         for (name, provider) in &self.providers {
             // Claude Code ignores a level that it does not have.
@@ -496,6 +513,20 @@ mod tests {
         config.validate().unwrap();
         let name = config.model.clone().unwrap();
         assert!(config.models().iter().any(|model| model.name() == name));
+    }
+
+    #[test]
+    fn only_real_variables_can_be_set() {
+        let error = |line: &str| {
+            let config: Config = toml::from_str(&format!("[env]\n{line}")).unwrap();
+            config.validate().err().map(|error| error.to_string())
+        };
+        assert_eq!(error("EXA_API_KEY = \"a=b\""), None);
+        // The standard library panics on these.
+        for line in ["\"\" = \"a\"", "\"A=B\" = \"a\"", "A = \"a\\u0000\""] {
+            assert!(error(line).unwrap().ends_with("in [env] cannot be an environment variable."), "{line}");
+        }
+        assert!(error("SAI_HOME = \"/a\"").unwrap().contains("says where this file is"));
     }
 
     #[test]

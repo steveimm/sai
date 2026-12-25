@@ -125,7 +125,13 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<ExitCode> {
-    let options = match parse_args()? {
+    let command = parse_args()?;
+    // What needs a valid config reads it again and shows the error.
+    if let Ok(config) = Config::load() {
+        // SAFETY: sai has started no thread yet.
+        unsafe { config.set_env() };
+    }
+    let options = match command {
         Command::Run(options) => options,
         Command::Help => {
             let help = format!("{HELP}\n\nConfig: {}", display_path(&Config::path()));

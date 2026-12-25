@@ -124,6 +124,22 @@ fn a_path_that_cannot_be_read_is_an_error() {
 }
 
 #[test]
+fn commands_have_the_variables_of_the_config_and_the_shell_comes_first() {
+    let sandbox = Sandbox::new("variables", |number, _| match number {
+        0 => calls(&[("bash", json!({ "command": "echo \"$SAI_TEST_A, $SAI_TEST_B, ${SAI_TEST_C-unset}.\"" }))]),
+        _ => text("Done."),
+    });
+    let config = std::fs::read_to_string(sandbox.path("home/config.toml")).unwrap();
+    let variables = "SAI_TEST_A = \"config a\"\nSAI_TEST_B = \"config b\"\nSAI_TEST_C = \"config c\"\n";
+    // The key of the server is one of them.
+    let config = config.replace("models =", "api_key_env = \"SAI_TEST_A\"\nmodels =");
+    sandbox.write("home/config.toml", &format!("{config}[env]\n{variables}"));
+    let output = sandbox.command(&["-p", "Go"]).env("SAI_TEST_B", "shell b").env("SAI_TEST_C", "").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(last(&sandbox.requests()[1]), "config a, shell b, .");
+}
+
+#[test]
 fn commands_of_one_response_run_together() {
     // Each command waits for the other, so they only end when both run.
     let wait = |own: &str, other: &str| {

@@ -532,6 +532,9 @@ Ask before you change one.
   Each of these tries counts for the limit of the day.
 - `/provider` only adds text to the end of `config.toml`, so the rest stays as the user wrote it, with its comments.
   It does not edit or remove models, and has no list of known services, because such a list goes out of date.
+- `[env]` of `config.toml` sets real environment variables at the start, so libraries, commands and MCP servers have them too.
+  Once there are threads, none can be set safely, so `/reload` only says that they need a restart.
+  The shell comes first, so a variable can still be set for one run.
 - sai opens without a provider and names `/provider`.
   Print mode stops with an error.
 - Claude Code is used only through its own program.
