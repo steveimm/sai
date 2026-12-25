@@ -7,7 +7,7 @@ use futures_util::stream::FuturesOrdered;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::permissions::{self, Decision};
+use crate::agent::permissions::{self, Check, Decision};
 use crate::agent::{Agent, Event, Outcome, Role};
 use crate::llm::message::{Assistant, Message, Part, Stop, ToolCall, ToolResult, ToolStatus};
 use crate::session::Entry;
@@ -20,6 +20,7 @@ const MAX_EQUAL_CALLS: u32 = 12;
 const MAX_CUT_RESPONSES: u32 = 3;
 const NOT_RUN: &str = "Not run: the work was interrupted.";
 const ONLY_READS: &str = "Not run: the side chat can only use read, grep, find, web_search, web_fetch and loaded MCP tools that only read.";
+const AFTER_BLOCKED: &str = "Not run: an earlier call of this response was rejected. Send this one again if it still makes sense.";
 
 /// What happens to one tool call.
 enum Plan {
@@ -99,9 +100,17 @@ impl Agent {
         let checks = join_all(checks).await;
 
         let mut rejected = false;
+        let mut is_blocked = false;
         for ((call, plan), check) in calls.iter().zip(plans.iter_mut()).zip(checks) {
             let (Plan::Run(arguments, _), Some(check)) = (&*plan, check) else { continue };
             if rejected {
+                continue;
+            }
+            // Without a user, the others are refused with a reason of their own.
+            let is_question = self.shared.interactive && matches!(check, Check::Ask(..) | Check::Flagged(_));
+            if is_blocked && (is_question || matches!(check, Check::Judged)) {
+                let note = "not run, an earlier call was rejected";
+                *plan = Plan::Refuse(ToolStatus::NotRun, AFTER_BLOCKED.into(), Some(note.into()));
                 continue;
             }
             let decision = permissions::decide(self, call, arguments, check, cancel).await;
@@ -114,7 +123,10 @@ impl Agent {
                     rejected = true;
                     Plan::Refuse(ToolStatus::Rejected, message, Some(note))
                 }
-                Decision::Blocked { status, note, message } => Plan::Refuse(status, message, Some(note)),
+                Decision::Blocked { status, note, message } => {
+                    is_blocked = true;
+                    Plan::Refuse(status, message, Some(note))
+                }
                 Decision::Cancelled => Plan::Refuse(ToolStatus::NotRun, NOT_RUN.into(), None),
             };
         }

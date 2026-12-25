@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::memory::Memory;
-use crate::agent::{Agent, Approval, Caller, Event, Role};
+use crate::agent::{Agent, Answer, Approval, Caller, Event, Role};
 use crate::config::{Mode, Model};
 use crate::llm::message::{Message, ToolCall, ToolStatus, text_of};
 use crate::llm::{Failure, Request, Status};
@@ -19,6 +19,8 @@ use crate::tools;
 
 const CLASSIFIER: &str = include_str!("prompts/classifier.md");
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the question about a flagged call waits for the user.
+const ANSWER_TIME: Duration = Duration::from_secs(30);
 const MAX_PENDING: usize = 20_000;
 const MAX_USER_MESSAGE: usize = 8_000;
 const MAX_USER_TOTAL: usize = 60_000;
@@ -35,7 +37,7 @@ pub enum Decision {
         note: String,
         message: String,
     },
-    /// Nobody could be asked. The run continues.
+    /// Nobody could be asked, or nobody has answered in time. The run continues.
     Blocked {
         status: ToolStatus,
         note: String,
@@ -47,6 +49,8 @@ pub enum Decision {
 /// The result of the checks that need no user.
 pub enum Check {
     Approved(Option<&'static str>),
+    /// The classifier has approved it, as if all calls before it had run.
+    Judged,
     /// The user has to decide. Holds a label for the tool row and a sentence for the dialog.
     Ask(&'static str, Option<String>),
     /// The same after the classifier has judged the call, with its reason.
@@ -72,6 +76,12 @@ fn changes_note(agent: &Agent, call: &ToolCall, arguments: &Map<String, Value>) 
     path.zip(agent.memory()).is_some_and(|(path, memory)| memory.is_note(&resolve(path, &agent.cwd())))
 }
 
+/// Tests of the whole program cannot wait that long, so a debug build takes the seconds from a variable.
+fn answer_time() -> Duration {
+    let seconds = if cfg!(debug_assertions) { std::env::var("SAI_TEST_ANSWER_SECONDS").ok() } else { None };
+    seconds.and_then(|seconds| seconds.parse().ok()).map_or(ANSWER_TIME, Duration::from_secs)
+}
+
 pub async fn decide(
     agent: &Arc<Agent>,
     call: &ToolCall,
@@ -81,11 +91,12 @@ pub async fn decide(
 ) -> Decision {
     // The classifier keeps the agent from reaching the goal of a rejected call in another way.
     // So a call that nobody has judged does not count as one.
-    let (label, reason, status) = match check {
+    let (label, reason, status, limit) = match check {
         Check::Approved(note) => return Decision::Approved(note.map(String::from)),
+        Check::Judged => return Decision::Approved(Some("approved by classifier".into())),
         Check::Cancelled => return Decision::Cancelled,
-        Check::Ask(label, reason) => (label, reason, ToolStatus::NotRun),
-        Check::Flagged(reason) => ("flagged by classifier, ", Some(reason), ToolStatus::Rejected),
+        Check::Ask(label, reason) => (label, reason, ToolStatus::NotRun, None),
+        Check::Flagged(reason) => ("flagged by classifier, ", Some(reason), ToolStatus::Rejected, Some(answer_time())),
     };
     if !agent.shared.interactive {
         return Decision::Blocked {
@@ -110,17 +121,33 @@ pub async fn decide(
         arguments: arguments.clone(),
         real_path,
         preview,
-        reason,
+        reason: reason.clone(),
+        limit,
         reply,
     })));
-    let approved = tokio::select! {
-        answer = answer => answer.ok(),
+    let answer = tokio::select! {
+        // An interrupted call stays one when its time ends in the same moment.
+        biased;
         _ = cancel.cancelled() => None,
+        answer = answer => answer.ok(),
     };
-    match approved {
-        Some(true) => Decision::Approved(Some(format!("{label}approved by user"))),
-        Some(false) => {
+    match answer {
+        Some(Answer::Allow) => Decision::Approved(Some(format!("{label}approved by user"))),
+        Some(Answer::Reject) => {
             Decision::Rejected { note: format!("{label}rejected by user"), message: "Not run: the user rejected this call.".into() }
+        }
+        Some(Answer::Missing) => {
+            let seconds = limit.unwrap_or_default().as_secs();
+            Decision::Blocked {
+                status,
+                note: format!("{label}rejected, no answer in {seconds}s"),
+                message: format!(
+                    "Not run: this call needs approval, and the user did not answer within {seconds} seconds. {}\n\
+                     Do not try to reach the same goal in another way. \
+                     Go on without this call, and say at the end what is missing because of it.",
+                    reason.unwrap_or_default()
+                ),
+            }
         }
         None => Decision::Cancelled,
     }
@@ -174,7 +201,7 @@ async fn classify(agent: &Arc<Agent>, call: &ToolCall, arguments: &Map<String, V
     let verdict: Option<Value> =
         text.find('{').zip(text.rfind('}')).and_then(|(start, end)| serde_json::from_str(text.get(start..=end)?).ok());
     match verdict.as_ref().and_then(|verdict| verdict["allow"].as_bool()) {
-        Some(true) => Check::Approved(Some("approved by classifier")),
+        Some(true) => Check::Judged,
         Some(false) => {
             let reason = short_reason(verdict.as_ref().and_then(|verdict| verdict["reason"].as_str()).unwrap_or_default());
             let reason = if reason.is_empty() { "it may be unsafe.".into() } else { reason };
@@ -351,6 +378,39 @@ mod tests {
         let expected = [entry("user", "Review it."), entry("main_agent_task", "Push it."), entry("user", "Do not push.")];
         assert_eq!(transcript(&subagent, &call), expected);
         assert_eq!(transcript(&main, &call), expected[..1]);
+    }
+
+    #[tokio::test]
+    async fn only_the_question_about_a_flagged_call_has_a_time_limit() {
+        let agent = Agent::new(Shared::in_memory(), Session::of([]), System::default(), None, Role::Main);
+        let call = ToolCall { id: "a".into(), name: "bash".into(), arguments: "{}".into(), extra_content: None, refusal: None };
+        let flagged = || Check::Flagged("Auto mode flagged this call: It deletes the backups".into());
+        let cancel = CancellationToken::new();
+        // Answers a question like the interface, which can be interrupted in the same moment.
+        let ask = async |check: Check, answer: Answer, is_cancelled: bool| {
+            let arguments = Map::new();
+            let answered = async {
+                let (_, Event::Approval(approval)) = agent.shared.events.recv().await else { panic!("it asks") };
+                let limit = approval.limit;
+                approval.reply.send(answer).unwrap();
+                if is_cancelled {
+                    cancel.cancel();
+                }
+                limit
+            };
+            tokio::join!(biased; decide(&agent, &call, &arguments, check, &cancel), answered)
+        };
+
+        for check in [Check::Ask("", None), Check::Ask("not classified, ", Some("The classifier is down.".into()))] {
+            let (decision, limit) = ask(check, Answer::Allow, false).await;
+            assert!(matches!(decision, Decision::Approved(_)) && limit.is_none());
+        }
+        let (decision, limit) = ask(flagged(), Answer::Reject, false).await;
+        assert!(matches!(decision, Decision::Rejected { .. }) && limit == Some(ANSWER_TIME));
+        let Decision::Blocked { status, note, message } = ask(flagged(), Answer::Missing, false).await.0 else { panic!("the run goes on") };
+        assert_eq!((status, note.as_str()), (ToolStatus::Rejected, "flagged by classifier, rejected, no answer in 30s"));
+        assert!(message.contains("within 30 seconds. Auto mode flagged this call: It deletes the backups\nDo not try"), "{message}");
+        assert!(matches!(ask(flagged(), Answer::Missing, true).await.0, Decision::Cancelled));
     }
 
     #[tokio::test]

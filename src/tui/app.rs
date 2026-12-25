@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Result, anyhow, bail};
 use crossterm::event::{
@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::prompt;
 use crate::agent::subagent::{self, Status, Subagent};
-use crate::agent::{Agent, Delivery, Event, Outcome, Retry, Shared, Waiting};
+use crate::agent::{Agent, Answer, Delivery, Event, Outcome, Retry, Shared, Waiting};
 use crate::config::{Config, Mode};
 use crate::llm::claude::{self, Limit};
 use crate::llm::message::Part;
@@ -32,7 +32,7 @@ use crate::tui::cell::{Cell, FROM_MAIN};
 use crate::tui::clipboard::{self, Copied, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
-use crate::tui::dialog::{Answer, Item, LEAST_ROWS, Pager, Question, Reply, item_line};
+use crate::tui::dialog::{Item, LEAST_ROWS, Pager, Question, Reply, SETTLE, item_line};
 use crate::tui::draft::{Prompt, paste_line};
 use crate::tui::editor;
 use crate::tui::highlight;
@@ -51,6 +51,8 @@ const ANIMATION: Duration = Duration::from_millis(100);
 /// For how many steps of the animation the icon of what runs is shown, and then left out.
 const BLINK: usize = 5;
 const NOTICE: Duration = Duration::from_secs(4);
+/// With more time between two ticks of a run, sai was stopped or the computer has slept.
+const PAUSE: Duration = Duration::from_secs(2);
 /// The wait for the rest of a key. crossterm gives out nothing without a wait, not even what it has already read.
 const REST_OF_KEY: Duration = Duration::from_millis(1);
 /// How long the second press of a key counts.
@@ -200,11 +202,15 @@ pub struct App {
     /// The form of /provider when it was closed before the model was added.
     pub setup: Option<Box<Setup>>,
     pub questions: VecDeque<Question>,
+    /// When the time to answer the last question has ended, or a later key that was still meant for it. None when the user has answered.
+    expired: Option<Instant>,
     pub focus: Focus,
     pub shells: Vec<Shell>,
 
     /// The step of the animation. Only `tick` changes it, so a frame between two ticks shows no step too early.
     step: usize,
+    /// The time of the last tick on the wall clock, because an `Instant` does not count the sleep of the computer.
+    ticked: SystemTime,
     notice: Option<(String, Instant)>,
     /// A key that does something when it is pressed again.
     pressed: Option<(Twice, Instant)>,
@@ -301,6 +307,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
             // What is typed after ctrl+v comes after what it pastes.
             event = input.next(), if app.pasting.is_none() => match event {
                 Some(Ok(Input::Mouse(mouse))) if mouse.kind == MouseEventKind::Moved => {
+                    app.restart_question();
                     // No button is down. tmux does not report that it was released in another pane.
                     let was_held = app.release();
                     // Most of the screen looks the same under the pointer, so nothing is drawn.
@@ -386,9 +393,11 @@ impl App {
             dialog: None,
             setup: None,
             questions: VecDeque::new(),
+            expired: None,
             focus: Focus::Input,
             shells: Vec::new(),
             step: 0,
+            ticked: SystemTime::now(),
             notice: None,
             pressed: None,
             terminal_focused: None,
@@ -583,6 +592,7 @@ impl App {
         self.load_transcript();
         self.viewing = self.agent.id.clone();
         self.questions.clear();
+        self.expired = None;
         self.focus = Focus::Input;
         self.list_problem.clear();
 
@@ -708,6 +718,13 @@ impl App {
         if let Some((x, y)) = self.dragging {
             self.pane(None).drag(x, y);
         }
+        let ticked = std::mem::replace(&mut self.ticked, SystemTime::now());
+        if ticked.elapsed().is_ok_and(|elapsed| elapsed > PAUSE) {
+            self.restart_question();
+        }
+        if self.question().is_some_and(|question| question.time_left() == Some(Duration::ZERO)) {
+            self.answer(Answer::Missing);
+        }
     }
 
     fn work_done(&mut self, done: Done) {
@@ -809,7 +826,11 @@ impl App {
                 }
             }
             Event::Approval(approval) => {
-                self.questions.push_back(Question::new(*approval));
+                let mut question = Question::new(*approval);
+                if self.expired.is_some() {
+                    question.deselect();
+                }
+                self.questions.push_back(question);
                 self.alert("Approval needed");
             }
             Event::Warning(text) => view.transcript.push(Cell::Problem { text, severe: false }),
@@ -871,6 +892,7 @@ impl App {
     fn input(&mut self, event: Input) {
         if matches!(event, Input::Key(_) | Input::Paste(_) | Input::Mouse(_)) {
             self.last_input = Instant::now();
+            self.restart_question();
         }
         match event {
             Input::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
@@ -937,6 +959,13 @@ impl App {
         if self.dialog.is_some() { None } else { self.questions.front_mut() }
     }
 
+    /// Gives the user the whole time again to answer the question on screen.
+    fn restart_question(&mut self) {
+        if let Some(question) = self.questions.front_mut() {
+            question.waiting_since = None;
+        }
+    }
+
     /// Whether keys go to a dialog or a question.
     pub fn is_covered(&self) -> bool {
         self.dialog.is_some() || !self.questions.is_empty()
@@ -944,13 +973,25 @@ impl App {
 
     fn answer(&mut self, answer: Answer) {
         if let Some(question) = self.questions.pop_front() {
-            let _ = question.approval.reply.send(answer == Answer::Allow);
+            let _ = question.approval.reply.send(answer);
+        }
+        self.expired = None;
+        // The next question takes the same place by itself, so a late enter must not allow it.
+        if answer == Answer::Missing {
+            self.expired = Some(Instant::now());
+            self.questions.iter_mut().for_each(Question::deselect);
         }
     }
 
     fn key(&mut self, pressed: KeyEvent) {
         let key = plain_key(pressed);
         let ctrl = |c| key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c);
+        // Keys that were meant for the question that has just gone. More of them can follow.
+        let is_answer = key.modifiers.is_empty() && matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Esc);
+        if (is_answer || ctrl('c')) && self.expired.is_some_and(|expired| expired.elapsed() < SETTLE) {
+            self.expired = Some(Instant::now());
+            return;
+        }
         let last = self.pressed.take();
         if key.code == KeyCode::Tab && last.as_ref().is_some_and(|(twice, sent)| *twice == Twice::Sent && sent.elapsed() < DOUBLE_TAB) {
             return;
@@ -1916,9 +1957,38 @@ pub fn take_back(messages: VecDeque<Vec<Part>>, composer: &mut Composer) -> bool
 
 #[cfg(test)]
 mod tests {
+    use tokio::sync::oneshot::{Receiver, channel, error::TryRecvError};
+
     use super::*;
-    use crate::agent::Role;
     use crate::agent::prompt::System;
+    use crate::agent::{Approval, Role};
+
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    fn app(name: &str) -> App {
+        let session = Session::child(&std::env::temp_dir(), &std::env::temp_dir().join(format!("sai-test-{name}")), "Test");
+        App::new(Shared::in_memory(), session, unbounded_channel().0)
+    }
+
+    /// Asks about a call and returns where the answer arrives.
+    fn ask(app: &mut App, limit: Option<Duration>) -> Receiver<Answer> {
+        let (reply, answer) = channel();
+        let (caller, folder, arguments, real_path, preview, reason) = Default::default();
+        let approval = Approval { caller, folder, tool: "bash".into(), arguments, real_path, preview, reason, limit, reply };
+        app.agent_event(&app.agent.id.clone(), Event::Approval(Box::new(approval)));
+        answer
+    }
+
+    fn draw(app: &mut App) -> String {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap().buffer.content.iter().map(|cell| cell.symbol()).collect()
+    }
+
+    /// Lets the question on screen wait this long, and then the interface look at the time.
+    fn wait(app: &mut App, time: Duration) {
+        app.questions[0].waiting_since = Instant::now().checked_sub(time);
+        app.tick();
+    }
 
     #[test]
     fn an_esc_in_front_of_an_arrow_key_is_alt() {
@@ -1937,14 +2007,151 @@ mod tests {
 
     #[tokio::test]
     async fn a_frame_between_two_ticks_shows_the_same_step() {
-        let session = Session::child(&std::env::temp_dir(), &std::env::temp_dir().join("sai-test-step"), "Test");
-        let mut app = App::new(Shared::in_memory(), session, unbounded_channel().0);
+        let mut app = app("step");
         let line = |app: &App| app.progress_line("Working".into(), None, None, 40).to_string();
         let before = line(&app);
         std::thread::sleep(ANIMATION);
         assert_eq!(line(&app), before);
         app.tick();
         assert_ne!(line(&app), before);
+    }
+
+    #[tokio::test]
+    async fn each_input_gives_the_whole_time_again_to_answer() {
+        let mut app = app("input");
+        let mut answer = ask(&mut app, Some(LIMIT));
+        let mouse = |kind| Input::Mouse(MouseEvent { kind, column: 5, row: 5, modifiers: KeyModifiers::NONE });
+        let inputs = [
+            Input::Key(KeyCode::Down.into()),
+            Input::Key(KeyCode::Char('a').into()),
+            Input::Paste("text".into()),
+            mouse(MouseEventKind::Down(MouseButton::Left)),
+            mouse(MouseEventKind::ScrollUp),
+        ];
+        for input in inputs {
+            draw(&mut app);
+            wait(&mut app, LIMIT - Duration::from_secs(5));
+            assert!(app.questions[0].time_left().unwrap() <= Duration::from_secs(5));
+            app.input(input);
+            draw(&mut app);
+            assert!(app.questions[0].time_left().unwrap() > LIMIT - Duration::from_secs(5));
+            assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+        }
+
+        wait(&mut app, LIMIT);
+        assert_eq!((answer.try_recv(), app.questions.len()), (Ok(Answer::Missing), 0));
+
+        let mut answer = ask(&mut app, None);
+        draw(&mut app);
+        wait(&mut app, LIMIT * 9);
+        assert_eq!((answer.try_recv(), app.questions.len()), (Err(TryRecvError::Empty), 1));
+    }
+
+    /// Presses a key when the last one was long enough ago.
+    fn press_later(app: &mut App, code: KeyCode) {
+        let earlier = Instant::now().checked_sub(SETTLE);
+        app.expired = app.expired.and(earlier);
+        app.questions.iter_mut().for_each(|question| question.quiet_since = earlier);
+        app.input(Input::Key(code.into()));
+    }
+
+    #[tokio::test]
+    async fn keys_for_an_expired_question_do_not_allow_the_next_one() {
+        let mut app = app("next");
+        let mut first = ask(&mut app, Some(LIMIT));
+        let mut waiting = ask(&mut app, Some(LIMIT));
+        draw(&mut app);
+        wait(&mut app, LIMIT);
+        assert_eq!(first.try_recv(), Ok(Answer::Missing));
+        let shown = draw(&mut app);
+        assert!(shown.contains("↑/↓ select · esc reject  ") && !shown.contains("› Allow"), "{shown}");
+        press_later(&mut app, KeyCode::Enter);
+        assert_eq!(waiting.try_recv(), Err(TryRecvError::Empty));
+        wait(&mut app, LIMIT);
+        assert_eq!(waiting.try_recv(), Ok(Answer::Missing));
+
+        // The same for one that comes later, until the user has answered.
+        let mut later = ask(&mut app, None);
+        draw(&mut app);
+        press_later(&mut app, KeyCode::Enter);
+        assert_eq!(later.try_recv(), Err(TryRecvError::Empty));
+        press_later(&mut app, KeyCode::Down);
+        press_later(&mut app, KeyCode::Enter);
+        assert_eq!(later.try_recv(), Ok(Answer::Reject));
+        let mut last = ask(&mut app, None);
+        draw(&mut app);
+        press_later(&mut app, KeyCode::Enter);
+        assert_eq!(last.try_recv(), Ok(Answer::Allow));
+    }
+
+    #[tokio::test]
+    async fn keys_that_come_too_late_for_a_question_do_nothing() {
+        let mut app = app("late");
+        app.composer.set(Prompt { text: "draft".into(), images: Vec::new() });
+        let _answer = ask(&mut app, Some(LIMIT));
+        draw(&mut app);
+        wait(&mut app, LIMIT);
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        for key in [KeyCode::Up.into(), KeyCode::Down.into(), KeyCode::Enter.into(), KeyCode::Esc.into(), ctrl_c] {
+            // Each one comes shortly before the end of the time that the one before has started.
+            app.expired = Instant::now().checked_sub(SETTLE - Duration::from_millis(200));
+            app.input(Input::Key(key));
+            assert!(app.expired.unwrap().elapsed() < Duration::from_millis(200));
+            assert!(app.pressed.is_none() && app.composer.input().text == "draft", "{key:?}");
+        }
+        app.input(Input::Key(KeyCode::Char('s').into()));
+        assert_eq!(app.composer.input().text, "drafts");
+        app.expired = Instant::now().checked_sub(SETTLE);
+        app.input(Input::Key(ctrl_c));
+        assert!(app.composer.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_time_to_answer_starts_again_after_sai_was_stopped() {
+        let mut app = app("stopped");
+        let mut answer = ask(&mut app, Some(LIMIT));
+        // While the computer sleeps, only the wall clock goes on. While sai is stopped, both do.
+        for waited in [LIMIT / 2, LIMIT * 2] {
+            draw(&mut app);
+            app.ticked = SystemTime::now() - LIMIT * 2;
+            wait(&mut app, waited);
+            assert!(app.questions[0].time_left() == Some(LIMIT) && answer.try_recv() == Err(TryRecvError::Empty));
+        }
+        // A clock that was set back changes nothing.
+        draw(&mut app);
+        app.ticked = SystemTime::now() + LIMIT;
+        wait(&mut app, LIMIT);
+        assert_eq!(answer.try_recv(), Ok(Answer::Missing));
+    }
+
+    #[tokio::test]
+    async fn the_time_to_answer_counts_only_on_screen() {
+        let mut app = app("covered");
+        let mut first = ask(&mut app, Some(LIMIT));
+        let mut second = ask(&mut app, Some(LIMIT));
+        app.open_models();
+        draw(&mut app);
+        assert!(app.questions[0].waiting_since.is_none());
+        wait(&mut app, LIMIT);
+        assert_eq!(first.try_recv(), Err(TryRecvError::Empty));
+
+        // The key that closes the dialog starts the time of the first one.
+        app.input(Input::Key(KeyCode::Esc.into()));
+        assert!(app.dialog.is_none());
+        draw(&mut app);
+        assert!(app.questions[0].time_left().unwrap() > LIMIT / 2 && app.questions[1].waiting_since.is_none());
+        wait(&mut app, LIMIT);
+        assert_eq!((first.try_recv(), second.try_recv()), (Ok(Answer::Missing), Err(TryRecvError::Empty)));
+        draw(&mut app);
+        app.tick();
+        assert!(app.questions[0].time_left().unwrap() > LIMIT / 2);
+        wait(&mut app, LIMIT);
+        assert_eq!(second.try_recv(), Ok(Answer::Missing));
+
+        // One that was interrupted is gone without an answer.
+        drop(ask(&mut app, Some(LIMIT)));
+        app.tick();
+        assert!(app.questions.is_empty());
     }
 
     #[test]

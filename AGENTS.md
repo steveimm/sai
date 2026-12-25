@@ -478,6 +478,7 @@ It comes from the skills in no-slop-101.
   `tests/cli` runs the real program against a mock server and a mock `claude`, and needs no model.
   It has a file for each topic, and they are one program, because each file directly in `tests` is built and linked on its own.
 - Check changes of the interface in a real terminal, for example with tmux, at a normal and a narrow size, on a dark and a light background.
+- `SAI_TEST_ANSWER_SECONDS` shortens the time to answer the question about a flagged call, only in debug builds.
 - Tests must not touch `~/.sai`, so set `SAI_HOME`.
   Unset `DISPLAY` and `WAYLAND_DISPLAY`, or a test replaces the user's clipboard.
 
@@ -610,6 +611,15 @@ Ask before you change one.
   When a request does not fit, the error names what takes most of the window and what helps, see `Agent::too_long`.
 - A rejected call stops the run, because the user usually wants to say something.
   In print mode it does not.
+  Neither does a call that the classifier has flagged and that is rejected after 30 seconds without input,
+  because nobody is there to say something, and the agent can do other work meanwhile.
+  Only flagged calls have this limit.
+  Otherwise, all calls would be rejected one by one while the classifier is down.
+  There is no setting for it.
+- When the run goes on after a rejected call, the later calls of the same response that need approval do not run.
+  The classifier has judged them as if the rejected one had run before, such as `rm -r data` after `cp -r data backup`.
+  The model can send them again, and then they are judged anew.
+  Print mode still gives those that would need the user their own reason, because sending them again would not help.
 - Subagents cannot start subagents, and up to four run at once unless the user chooses another number.
   A paused one takes no place, and nothing waits for it.
   Leaving a session pauses those that work, and they can be resumed when it is opened again, also after a crash.

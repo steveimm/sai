@@ -77,6 +77,39 @@ fn a_call_that_nobody_has_judged_does_not_count_as_rejected() {
     assert!(sandbox.path("work/codes").exists() && !sandbox.path("work/risky").exists());
 }
 
+/// Makes four calls at once. The first and the last one are flagged, the second one is approved, and the third one needs no approval.
+pub fn four_calls(request: &serde_json::Value) -> Reply {
+    let bash = |command: &str| ("bash", json!({ "command": command }));
+    match last(request) {
+        content if content.ends_with("Decide about pending_call.") => {
+            let is_safe = !content.rsplit("pending_call\"").next().unwrap().contains("risky");
+            text(&json!({ "allow": is_safe, "reason": "It is outside." }).to_string())
+        }
+        "Go" => calls(&[bash("touch risky"), bash("touch after"), ("find", json!({ "pattern": "*" })), bash("touch risky2")]),
+        _ => text("Finished."),
+    }
+}
+
+/// The results of these calls, as the model gets them.
+pub fn four_results(sandbox: &Sandbox) -> Vec<String> {
+    assert!(!["risky", "after", "risky2"].iter().any(|file| sandbox.path("work").join(file).exists()));
+    let requests = sandbox.requests();
+    let results = messages(requests.last().unwrap()).iter().filter(|message| message["role"] == "tool");
+    results.map(|message| message["content"].as_str().unwrap().to_string()).collect()
+}
+
+pub const AFTER_REJECTED: &str = "Not run: an earlier call of this response was rejected. Send this one again if it still makes sense.";
+
+#[test]
+fn a_call_that_was_judged_after_a_rejected_one_does_not_run() {
+    let sandbox = Sandbox::new("after-rejected", |_, request| four_calls(request));
+    assert_eq!(sandbox.answer(&["-p", "Go", "--permissions", "auto"]), "Finished.");
+    let results = four_results(&sandbox);
+    let refused = "Not run: this call needs approval and no one is available to give it.";
+    assert_eq!([&results[0], &results[1], &results[3]], [refused, AFTER_REJECTED, refused]);
+    assert!(!results[2].starts_with("Not run"), "{results:?}");
+}
+
 #[test]
 fn the_classifier_learns_where_a_link_leads() {
     let write = ("write", json!({ "path": "notes.md", "content": "a" }));

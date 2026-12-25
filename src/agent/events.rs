@@ -88,7 +88,17 @@ pub struct Approval {
     /// What a file change would do.
     pub preview: Vec<DiffLine>,
     pub reason: Option<String>,
-    pub reply: oneshot::Sender<bool>,
+    /// How long it waits on screen without any input of the user.
+    pub limit: Option<Duration>,
+    pub reply: oneshot::Sender<Answer>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Answer {
+    Allow,
+    Reject,
+    /// The user has done nothing until `Approval::limit`.
+    Missing,
 }
 
 /// Events that were not read yet, each with the ID of its agent. All clones share them.
