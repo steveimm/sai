@@ -215,7 +215,7 @@ pub struct Joining {
 impl Kind {
     /// The highest folder in the project with one of the files that mark a root. When several are equally high, it is the project itself.
     fn root(&self, project: &Path) -> PathBuf {
-        let found = walker(project).max_depth(Some(MAX_ROOT_DEPTH)).build().flatten();
+        let found = walker(project, |_| true).0.max_depth(Some(MAX_ROOT_DEPTH)).build().flatten();
         let marked = found.filter(|entry| self.roots.iter().any(|name| entry.file_name() == *name));
         let folders: BTreeSet<_> = marked.filter_map(|entry| Some((entry.depth(), entry.path().parent()?.to_path_buf()))).collect();
         let mut folders = folders.into_iter();

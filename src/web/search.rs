@@ -255,7 +255,8 @@ pub fn search(project: Arc<Project>, query: &Query) -> Result<Reply, Failure> {
 fn search_folder(folder: &Path, matcher: &RegexMatcher, mut output: Output) {
     let (mut room, mut has_more, mut not_searched) = (MAX_MATCHES, false, Vec::new());
     let name = |path: &Path| path.strip_prefix(folder).unwrap_or(path).to_string_lossy().into_owned();
-    for entry in walker(folder).sort_by_file_name(|one, other| one.cmp(other)).build() {
+    let (mut walker, left_out) = walker(folder, |_| true);
+    for entry in walker.sort_by_file_name(|one, other| one.cmp(other)).build() {
         if has_more || (output.sent.elapsed() > SEND_AFTER && !output.send()) {
             break;
         }
@@ -286,6 +287,7 @@ fn search_folder(folder: &Path, matcher: &RegexMatcher, mut output: Output) {
             output.add(&Found::File(FoundFile { path, hash: files::hash(&bytes), matches }));
         }
     }
+    not_searched.extend(left_out.lock().expect("a panic ends sai").iter().map(|path| name(path)));
     output.add(&Found::End { has_more, not_searched });
     output.send();
 }
@@ -468,10 +470,12 @@ mod tests {
             ("large", &large),
             ("src/a", b"one"),
             (".hidden", b"one"),
+            ("rules/.gitignore", &b"name\n".repeat(100_000)),
+            ("rules/a", b"one"),
         ]);
         std::os::unix::fs::symlink("src/a", root.path().join("link")).unwrap();
         assert_eq!(shown(&project, "one", ""), [".hidden:1:1 [one]", "src/a:1:1 [one]"]);
-        assert_eq!(found(&project, &query("one", "")).1, json!({ "type": "end", "hasMore": false, "notSearched": ["large"] }));
+        assert_eq!(found(&project, &query("one", "")).1, json!({ "type": "end", "hasMore": false, "notSearched": ["large", "rules"] }));
     }
 
     #[test]
