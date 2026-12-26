@@ -98,8 +98,8 @@ export default function ChangesView() {
         await act(name, input)
         setRunning(undefined)
     }
-    /** All others can change what is staged. */
-    const isBusy = () => running() !== undefined && running() !== "push"
+    /** All others change at once what is staged. The network can hang. */
+    const isBusy = () => running() !== undefined && running() !== "push" && running() !== "pull"
     const undo = async (id: string) => {
         const undone = await act<Undone>("undo", { id })
         if (!undone) return
@@ -108,11 +108,16 @@ export default function ChangesView() {
     }
 
     const Actions = (own: { staged: boolean; files: Change[]; all?: string }) => {
-        const button = (name: string, icon: Component<{ size: number }>) => (
+        /** Before the first commit, a new file has no earlier state, and the server does not delete it. */
+        const discarded = () => {
+            const isEmpty = changes()?.commits.length === 0 && !changes()?.hidden
+            return isEmpty ? own.files.filter(({ letter }) => !"UARC".includes(letter)) : own.files
+        }
+        const button = (name: string, icon: Component<{ size: number }>, on: () => Change[] = () => own.files) => (
             <Small
                 name={name + (own.all ?? "")}
                 icon={icon}
-                on={own.files}
+                on={on()}
                 since={loaded.latest?.since}
                 isOff={isBusy()}
                 press={(files) => act(name.toLowerCase(), { files })}
@@ -124,7 +129,7 @@ export default function ChangesView() {
                     when={own.staged}
                     fallback={
                         <>
-                            {button("Discard", Undo2)}
+                            <Show when={discarded().length > 0}>{button("Discard", Undo2, discarded)}</Show>
                             <Show when={changes()?.hidden} fallback={button("Stage", Plus)}>
                                 {/* That of all files is above the list. */}
                                 {!own.all && button("Accept", Check)}
@@ -258,6 +263,9 @@ export default function ChangesView() {
                     <>
                         <Show when={changes().hidden} fallback={<Own changes={changes()} />}>
                             {(hidden) => <Without hidden={hidden()} files={changes().changed} />}
+                        </Show>
+                        <Show when={changes().isIgnored}>
+                            <p class="note">The repository above ignores this folder, so new files are not shown.</p>
                         </Show>
                         <Show when={problem()}>
                             {/* A hook can say a lot before it names the reason. */}

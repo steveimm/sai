@@ -12,6 +12,7 @@ use crate::session;
 use crate::start;
 use crate::text::{display_path, expand_home};
 use crate::web::api::{Failure, Nothing};
+use crate::web::git;
 use crate::web::language::{self, Kind, LanguageServer};
 use crate::web::project::Project;
 
@@ -135,7 +136,7 @@ impl Projects {
         }
     }
 
-    /// Ends what runs in the terminals of all projects, and waits until nothing of it is left.
+    /// Ends what runs in the terminals of all projects and what git does for them, and waits until nothing of it is left.
     pub async fn end(&self) {
         let running: Vec<TaskTracker> = {
             let mut state = self.state();
@@ -143,10 +144,11 @@ impl Projects {
             state.open.iter().for_each(|project| project.close_terminals());
             state.open.iter().map(|project| project.running.clone()).chain(state.closed.values().cloned()).collect()
         };
-        for running in running {
+        let programs = join_all(running.iter().map(|running| {
             running.close();
-            running.wait().await;
-        }
+            running.wait()
+        }));
+        tokio::join!(programs, git::end());
     }
 
     fn is_known(&self, folder: &Path) -> bool {

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::web::api::{Failure, Nothing};
 use crate::web::files::{self, MAX_BYTES};
-use crate::web::git::{ChangedFile, Place, failure, read, read_file, shown, state_now};
+use crate::web::git::{ChangedFile, Place, failure, ignored_before, read, read_file, shown, state_now};
 use crate::web::hidden::Hidden;
 use crate::web::project::Project;
 
@@ -44,6 +44,8 @@ pub struct Changes {
     commits: Vec<Commit>,
     /// Only in a folder without a repository. Then the changes are those since the state that the user has accepted.
     hidden: Option<Hidden>,
+    /// Whether this folder is one that its repository ignores. Then git does not name new files.
+    is_ignored: bool,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -147,6 +149,7 @@ pub async fn list(project: Arc<Project>, _: Nothing) -> Result<Changes, Failure>
         is_merging: state.unfinished == Some("merging"),
         commits,
         hidden: state.hidden,
+        is_ignored: !is_hidden && read(folder, ["check-ignore", "--quiet", "."]).await.is_ok(),
     })
 }
 
@@ -219,10 +222,19 @@ pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<
         file.new_mode(staged).map(|(old, new)| format!("The mode has changed from {old} to {new}.")).into_iter().collect();
     let (old_ends, new_ends) = (line_ends(&before), line_ends(&after));
     if old_ends != new_ends && old_ends.contains(&true) && new_ends.contains(&true) {
-        // When git writes other line ends than it stores, it ignores those of the file.
-        let version = version_of("", &file.path);
-        let is_converted = !staged && read(&place, [OsStr::new("cat-file"), OsStr::new("blob"), &version]).await? != before;
-        notes.extend((!is_converted).then(|| "The line ends have changed.".into()));
+        // With settings such as `core.autocrlf`, git does not see it, and then CRLF makes no difference in the number of lines.
+        let count = async |ends: Option<&str>| {
+            let args = [LITERAL, "diff", "--no-ext-diff", "--no-textconv", "--numstat"].into_iter().chain(ends).chain(["--"]);
+            read(&place, args.map(OsStr::new).chain([file.path.as_os_str()])).await
+        };
+        let is_ignored = async || {
+            let all = count(None).await?;
+            // Without any other change, only the note says why the file is in the list.
+            Ok(!all.is_empty() && all == count(Some("--ignore-cr-at-eol")).await?)
+        };
+        if staged || old_ends[0] == new_ends[0] || !is_ignored().await? {
+            notes.push("The line ends have changed.".into());
+        }
     }
     // The page leaves it out, because it is no character of the text.
     if before.starts_with('\u{feff}') != after.starts_with('\u{feff}') && !before.is_empty() && !after.is_empty() {
@@ -269,6 +281,7 @@ pub struct Chosen {
     /// The repository to which the action belongs.
     pub place: Place,
     pub hidden: Option<Hidden>,
+    has_commit: bool,
     /// Those whose change is still the one that the page has shown.
     pub files: Vec<ChangedFile>,
     /// All others in the state.
@@ -281,14 +294,14 @@ pub async fn chosen(project: &Project, Files { files }: Files, staged: bool) -> 
     let mut wanted: HashMap<String, String> = files.into_iter().map(|file| (file.id, file.path)).collect();
     let is_wanted = |file: &ChangedFile| file.letter(staged).is_some() && wanted.remove(&file.id(staged)).is_some();
     let state = state_now(project.folder()).await?;
-    let (place, hidden) = (state.place(project.folder()), state.hidden);
+    let (place, hidden, has_commit) = (state.place(project.folder()), state.hidden, state.commit.is_some());
     let (files, others) = state.files.into_iter().partition(is_wanted);
     let problem = wanted.into_values().min().map(|path| {
         // The page has shown something old.
         project.repository.look();
         format!("{path} has changed in the meantime, so nothing was done to it.")
     });
-    Ok(Chosen { place, hidden, files, others, problem })
+    Ok(Chosen { place, hidden, has_commit, files, others, problem })
 }
 
 /// Runs a git that changes these paths.
@@ -297,7 +310,7 @@ async fn change<'a>(project: &Project, place: &Place, args: &[&str], paths: impl
     if paths.is_empty() {
         return Ok(());
     }
-    project.repository.change(place, args, paths.join(&0)).await
+    project.repository.change(place, args, paths.join(&0)).await.map(drop)
 }
 
 /// Takes exactly these paths out of the index. For `git add` and `git reset`, a path is also a folder with all that is in it.
@@ -316,8 +329,10 @@ fn refuse_hidden(place: &Place) -> Result<(), Failure> {
 
 pub async fn stage(project: Arc<Project>, files: Files) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    let Chosen { place, files, mut problem, .. } = chosen(&project, files, false).await?;
+    let Chosen { place, has_commit, files, mut problem, .. } = chosen(&project, files, false).await?;
     refuse_hidden(&place)?;
+    let new: Vec<_> = files.iter().filter(|file| file.changed == Some('U')).map(|file| &*file.path).collect();
+    let ignored = ignored_before(&place, has_commit, &new).await?;
     // They go first, because a link or a file can be in place of their folder.
     forget(&project, &place, files.iter().filter_map(|file| file.gone_path(false))).await?;
     let there = files.iter().filter(|file| file.changed != Some('D')).map(|file| &*file.path);
@@ -326,7 +341,9 @@ pub async fn stage(project: Arc<Project>, files: Files) -> Result<(), Failure> {
     if let Some(file) = files.iter().find(|file| file.changed == Some('M') && file.is_submodule && !file.has_new_commit) {
         problem = Some(format!("{} is a repository of its own, so its changes have to be committed there.", file.name()));
     }
-    result(problem)
+    // A secret must not get into a commit only because sai has changed the `.gitignore`.
+    let ignored = ignored.iter().min().map(|path| format!("{} is staged, but git has ignored it so far.", shown(path)));
+    result(problem.or(ignored))
 }
 
 /// `git restore --staged` would do the same as `git reset`, but not before the first commit.
@@ -354,14 +371,19 @@ pub async fn unstage(project: Arc<Project>, files: Files) -> Result<(), Failure>
 }
 
 /// Goes on without the files that cannot be discarded, and names one of them at the end.
+/// A file that was ignored is no work of sai, and nothing would bring it back.
 pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    let Chosen { place, files, mut problem, .. } = chosen(&project, files, false).await?;
+    let Chosen { place, has_commit, files, mut problem, .. } = chosen(&project, files, false).await?;
     let (mut new, mut back) = (Vec::new(), Vec::new());
     for file in files {
         match file.changed {
             Some('!') => problem = Some(format!("{} has a conflict, so there is no single version to go back to.", file.name())),
             _ if file.is_submodule => problem = Some(format!("{} is a repository of its own, so git does not change it.", file.name())),
+            // There is no earlier state to go back to, and after `git init`, these are all files of the folder.
+            Some('A' | 'R' | 'C' | 'U') if !has_commit && !place.is_hidden() => {
+                problem = Some(format!("{} was not deleted, because there is no commit yet.", file.name()));
+            }
             // After `git add --intent-to-add`, git knows only the name, and restoring would empty the file.
             Some('A' | 'R' | 'C' | 'U') => {
                 back.extend(file.gone_path(false).map(Path::to_path_buf));
@@ -371,7 +393,10 @@ pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure>
         }
     }
 
+    let paths: Vec<_> = new.iter().map(|file| &*file.path).collect();
+    let ignored = ignored_before(&place, has_commit, &paths).await?;
     forget(&project, &place, new.iter().filter(|file| file.changed != Some('U')).map(|file| &*file.path)).await?;
+    new.retain(|file| !ignored.contains(&file.path));
     for files in new.chunks(MAX_CLEAN) {
         let args = [LITERAL, "clean", "--force", "--quiet", "--"].map(OsStr::new);
         let args = args.into_iter().chain(files.iter().map(|file| file.path.as_os_str()));
@@ -388,7 +413,8 @@ pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure>
     };
     let (back, other_problem) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
     change(&project, &place, &[&[LITERAL, "restore"], &PATHS[..]].concat(), back.iter().map(PathBuf::as_path)).await?;
-    result(problem.or(other_problem))
+    let ignored = ignored.iter().min().map(|path| format!("git ignored {} before, so it was not deleted.", shown(path)));
+    result(problem.or(other_problem).or(ignored))
 }
 
 /// Whether git would have to delete something else to bring this file back: files in a folder with its name, or a file in place of its folder.
@@ -408,7 +434,7 @@ fn is_taken(project: &Path, path: &Path) -> bool {
 
 pub async fn commit(project: Arc<Project>, Message { message }: Message) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    project.repository.change(project.folder(), ["commit", "--quiet", "--file=-"], &message).await
+    project.repository.change(project.folder(), ["commit", "--quiet", "--file=-"], &message).await.map(drop)
 }
 
 /// Removes the latest commit and keeps its changes staged.
@@ -442,19 +468,25 @@ pub async fn undo(project: Arc<Project>, Latest { id }: Latest) -> Result<Undone
     };
     match undone {
         Err(_) if newer().await? => Err(refuse("There is a newer commit.")),
-        undone => undone.map(|()| Undone { message: message.trim_end().into() }),
+        undone => undone.map(|_| Undone { message: message.trim_end().into() }),
     }
 }
 
 /// The first push of a branch sets its upstream.
 pub async fn push(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
-    project.repository.change(project.folder(), ["-c", "push.autoSetupRemote=true", "push"], "").await
+    project.repository.change(project.folder(), ["-c", "push.autoSetupRemote=true", "push"], "").await.map(drop)
 }
 
 /// Does what the config says about a pull. A conflict is left to the user, as an error and in the list of changes.
 pub async fn pull(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
-    let _index = project.repository.index.lock().await;
-    project.repository.change(project.folder(), ["pull"], "").await
+    let (folder, repository) = (project.folder(), &project.repository);
+    // The remote repository can take long to answer, and all other actions would wait for that.
+    repository.change(folder, ["fetch"], "").await?;
+    let _index = repository.index.lock().await;
+    let output = repository.change(folder, ["pull"], "").await?;
+    // It can still have a conflict with changes that it has stashed before, and only its output says where they are.
+    let has_conflict = state_now(folder).await?.files.iter().any(|file| file.changed == Some('!'));
+    result(has_conflict.then_some(output))
 }
 
 #[cfg(test)]
@@ -475,7 +507,13 @@ pub mod tests {
     fn init(folder: &Path) {
         fs::create_dir_all(folder).unwrap();
         git_in(folder, &["init", "-q", "-b", "main"]);
-        for (name, value) in [("user.name", "Ann"), ("user.email", "a@a"), ("commit.gpgsign", "false"), ("core.hooksPath", ".git/hooks")] {
+        for (name, value) in [
+            ("user.name", "Ann"),
+            ("user.email", "a@a"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", ".git/hooks"),
+            ("core.autocrlf", "false"),
+        ] {
             git_in(folder, &["config", name, value]);
         }
     }
@@ -691,6 +729,87 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn before_the_first_commit_nothing_is_deleted() {
+        let trial = Trial::new("work");
+        ["a", "named", "staged"].iter().for_each(|path| trial.write(path, "one\n"));
+        trial.git(&["add", "staged"]);
+        trial.git(&["add", "--intent-to-add", "named"]);
+        trial.write("staged", "two\n");
+        assert_eq!(trial.shown().await, "A staged | U a, A named, M staged");
+        for path in ["a", "named"] {
+            assert_eq!(trial.discard(&[path]).await.unwrap_err(), format!("{path} was not deleted, because there is no commit yet."));
+        }
+        // What is staged is a state to go back to.
+        trial.discard(&["a", "staged"]).await.unwrap_err();
+        assert_eq!(trial.shown().await, "A staged | U a, A named");
+        trial.git(&["commit", "-qm", "Start", "staged"]);
+        trial.discard(&["a", "named"]).await.unwrap();
+        assert_eq!(trial.shown().await, " | ");
+    }
+
+    #[tokio::test]
+    async fn what_git_has_ignored_is_not_deleted() {
+        let kept = |path: &str| Err(format!("git ignored {path} before, so it was not deleted."));
+        // The project can be a part of the repository, and the `.gitignore` above it counts too.
+        for (project, above) in [("work", ""), ("work/part", "../")] {
+            let trial = Trial::new(project);
+            let ignore = format!("{above}.gitignore");
+            trial.write(&ignore, ".env\n*.db\n!shared.db\ndata/\n");
+            trial.write("sub/.gitignore", "/:(top)q\n");
+            trial.write("a", "one\n");
+            trial.commit_all("Start");
+            // A sparse checkout leaves files out, and their rules still count.
+            trial.write("away/.gitignore", "left\n");
+            trial.commit_all("Away");
+            trial.git(&["update-index", "--skip-worktree", "away/.gitignore"]);
+            fs::remove_dir_all(trial.project.folder().join("away")).unwrap();
+            let secrets = [".env", "data/big", "sub/:(top)q", "sub/x.db"];
+            let write = || {
+                secrets.iter().for_each(|path| trial.write(path, "mine\n"));
+                ["new", "shared.db"].iter().for_each(|path| trial.write(path, "by sai\n"));
+                trial.write("a", "two\n");
+            };
+            let there =
+                || secrets.iter().all(|path| fs::read_to_string(trial.project.folder().join(path)).is_ok_and(|text| text == "mine\n"));
+            let all = [".env", "a", "data/big", "new", "shared.db", "sub/:(top)q", "sub/x.db"];
+
+            // Changed, deleted, and both staged too, when only the last commit has the old version.
+            for (is_deleted, is_staged) in [(false, false), (true, false), (false, true), (true, true)] {
+                write();
+                for path in [&*ignore, "sub/.gitignore"] {
+                    if is_deleted {
+                        fs::remove_file(trial.project.folder().join(path)).unwrap()
+                    } else {
+                        trial.write(path, "# by sai\n")
+                    }
+                    if is_staged {
+                        trial.git(&["add", "--all", path]);
+                    }
+                }
+                assert_eq!(trial.discard(&[".env"]).await, kept(".env"), "{project}");
+                let ignores: &[&str] = if project == "work" { &[".gitignore", "sub/.gitignore"] } else { &["sub/.gitignore"] };
+                let ignores = if is_staged { &[] } else { ignores };
+                assert_eq!(trial.discard(&[&all, ignores].concat()).await, kept(".env"), "{project} {is_deleted} {is_staged}");
+                assert!(there());
+                assert!(!trial.project.folder().join("new").exists() && !trial.project.folder().join("shared.db").exists());
+                trial.git(&["reset", "-q", "--hard"]);
+                assert_eq!(trial.shown().await, " | ");
+            }
+
+            // Staged by mistake, they would be in the next commit.
+            trial.write(&ignore, "");
+            write();
+            let files = trial.files(&[".env", "new"], false).await;
+            let error = stage(trial.project.clone(), files).await.unwrap_err().error;
+            assert_eq!(error, ".env is staged, but git has ignored it so far.");
+            trial.unstage(&[".env", "new"]).await;
+            trial.git(&["add", "--intent-to-add", ".env"]);
+            assert_eq!(trial.discard(&[".env", "new"]).await, kept(".env"));
+            assert!(there());
+        }
+    }
+
+    #[tokio::test]
     async fn the_source_of_a_copy_keeps_its_changes() {
         let trial = Trial::new("work");
         trial.git(&["config", "diff.renames", "copies"]);
@@ -860,6 +979,7 @@ pub mod tests {
     async fn a_name_that_is_not_utf_8_is_a_name_like_any_other() {
         use std::os::unix::ffi::OsStrExt;
         let trial = Trial::new("work");
+        trial.git(&["commit", "-q", "--allow-empty", "-m", "Start"]);
         let names: [&[u8]; 2] = [b"caf\xe9", b"caf\xe8"];
         let place = |name: &[u8]| trial.project.folder().join(OsStr::from_bytes(name));
         // Some file systems refuse such a name.
@@ -1004,6 +1124,36 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn a_note_names_only_line_ends_that_git_sees() {
+        let trial = Trial::new("work");
+        trial.write("lf", "one\ntwo\n");
+        trial.write("crlf", "one\r\ntwo\r\n");
+        trial.commit_all("Start");
+        let has_note = async |path: &str, text: &str| {
+            trial.write(path, text);
+            file(trial.project.clone(), Side { path: path.into(), staged: false }).await.unwrap().note.is_some()
+        };
+        for (setting, is_seen) in [("false", true), ("input", false), ("true", false)] {
+            trial.git(&["config", "core.autocrlf", setting]);
+            assert_eq!(has_note("lf", "one\r\nnew\r\n").await, is_seen, "{setting}");
+            // git keeps the line ends of a file that it has with CRLF.
+            assert!(has_note("crlf", "one\nnew\n").await, "{setting}");
+            assert!(!has_note("crlf", "one\r\nnew\r\n").await, "{setting}");
+        }
+        trial.git(&["config", "core.autocrlf", "input"]);
+        assert!(has_note("lf", "one\r\ntwo\r\n").await);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_its_repository_ignores_is_named() {
+        let trial = Trial::new("work/data");
+        trial.write("a", "one\n");
+        assert!(!trial.list().await.is_ignored);
+        trial.write("../.gitignore", "/data/\n");
+        assert!(trial.list().await.is_ignored);
+    }
+
+    #[tokio::test]
     async fn only_a_file_on_disk_can_be_edited() {
         let trial = Trial::new("work");
         let place = |path: &str| trial.project.folder().join(path);
@@ -1135,6 +1285,36 @@ pub mod tests {
         trial.stage(&["a"]).await;
         trial.commit("Merge").await.unwrap();
         assert_eq!((trial.list().await.behind, trial.list().await.is_merging), (0, false));
+
+        // git ends without an error, but the changes that it has put aside do not fit any more.
+        trial.push().await.unwrap();
+        git_in(&other, &["pull", "-q"]);
+        theirs("four");
+        trial.write("a", "mine again\n");
+        trial.git(&["config", "merge.autoStash", "true"]);
+        let error = pull().await.unwrap_err();
+        assert!(error.contains("stash"), "{error}");
+        assert_eq!(trial.shown().await, " | ! a");
+    }
+
+    #[tokio::test]
+    async fn a_remote_repository_that_does_not_answer_holds_up_nothing() {
+        let trial = Trial::new("work");
+        trial.write("a", "one\n");
+        trial.commit_all("One");
+        git_in(trial.root.path(), &["init", "-q", "--bare", "-b", "main", "remote"]);
+        trial.git(&["remote", "add", "origin", &trial.root.path().join("remote").display().to_string()]);
+        trial.push().await.unwrap();
+        let asked = trial.root.path().join("asked");
+        trial.git(&["config", "remote.origin.uploadpack", &format!("touch '{}'; sleep 300; false", asked.display())]);
+        let pulling = tokio::spawn(pull(trial.project.clone(), Nothing {}));
+        while !asked.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        trial.write("a", "two\n");
+        tokio::time::timeout(std::time::Duration::from_secs(20), trial.stage(&["a"])).await.unwrap();
+        assert!(!pulling.is_finished());
+        pulling.abort();
     }
 
     #[tokio::test]

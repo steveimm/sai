@@ -5,7 +5,7 @@ use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::web::api::{Failure, Nothing};
-use crate::web::git::read;
+use crate::web::git::{read, state_now};
 use crate::web::project::Project;
 
 /// How many of the last switches tell which branches were used last.
@@ -107,12 +107,21 @@ pub async fn switch(project: Arc<Project>, Target { name, remote }: Target) -> R
         return Err(Failure::new(StatusCode::NOT_FOUND, format!("There is no branch \"{name}\" any more.")));
     }
 
+    // git itself only warns, and the page has no list in which this commit would still be.
+    let state = state_now(folder).await?;
+    if state.branch.is_none() && state.unfinished.is_none() {
+        let lost = ["rev-list", "-n", "1", "HEAD", "--not", "--branches", "--tags", "--remotes"];
+        if !read(folder, lost).await?.is_empty() {
+            return Err(Failure::new(StatusCode::CONFLICT, "The latest commit is on no branch. Create one for it first."));
+        }
+    }
+
     let args = match remote {
         Some(_) => vec!["--track", "-c", &name, &full],
         None => vec!["--no-guess", "--", &name],
     };
     // Without this option, git overwrites ignored files that the other branch has, such as `.env`, and says nothing.
-    project.repository.change(folder, [&["switch", "--no-overwrite-ignore"], &args[..]].concat(), "").await
+    project.repository.change(folder, [&["switch", "--no-overwrite-ignore"], &args[..]].concat(), "").await.map(drop)
 }
 
 /// Makes a branch from the current commit and goes to it.
@@ -123,12 +132,12 @@ pub async fn create(project: Arc<Project>, New { name }: New) -> Result<(), Fail
     if read(folder, ["check-ref-format", &format!("refs/heads/{name}")]).await.is_err() {
         return Err(Failure::new(StatusCode::BAD_REQUEST, format!("\"{name}\" cannot be the name of a branch.")));
     }
-    project.repository.change(folder, ["switch", "-c", &name], "").await
+    project.repository.change(folder, ["switch", "-c", &name], "").await.map(drop)
 }
 
 /// Reads what is new in the remote repository, and changes no branch.
 pub async fn fetch(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
-    project.repository.change(project.folder(), ["fetch"], "").await
+    project.repository.change(project.folder(), ["fetch"], "").await.map(drop)
 }
 
 #[cfg(test)]
@@ -212,6 +221,25 @@ mod tests {
         trial.write("mine", "mine\n");
         go(&trial, "other", None).await.unwrap();
         assert_eq!((text("a").as_str(), text("mine").as_str()), ("two\n", "mine\n"));
+    }
+
+    #[tokio::test]
+    async fn a_commit_without_a_branch_is_not_left_behind() {
+        let trial = Trial::new("work");
+        trial.write("a", "one\n");
+        trial.commit_all("One");
+        trial.git(&["checkout", "-q", "--detach"]);
+        go(&trial, "main", None).await.unwrap();
+
+        trial.git(&["checkout", "-q", "--detach"]);
+        trial.write("a", "two\n");
+        trial.commit_all("Two");
+        let error = go(&trial, "main", None).await.unwrap_err();
+        assert_eq!(error, "The latest commit is on no branch. Create one for it first.");
+        assert_eq!(trial.git(&["log", "-1", "--format=%s"]), "Two");
+        make(&trial, "kept").await.unwrap();
+        go(&trial, "main", None).await.unwrap();
+        assert_eq!(shown(&trial).await, "*main, kept");
     }
 
     #[tokio::test]

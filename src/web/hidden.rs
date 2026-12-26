@@ -11,12 +11,13 @@ use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::config::sai_dir;
 use crate::files::{TemporaryFolder, create_private_dir, folder_name};
 use crate::web::api::{Failure, Nothing};
 use crate::web::changes::{Files, chosen, forget, result};
-use crate::web::git::{Look, Place, failure, is_missing, output_of, read, run};
+use crate::web::git::{Look, Place, failure, is_missing, output_of, run};
 use crate::web::project::Project;
 
 /// The largest file whose changes are shown, and how it is named. The next one counts when all files together are too large.
@@ -31,6 +32,8 @@ const BATCH: usize = 5000;
 const MAX_UNREADABLE: usize = 50;
 /// From this many files on, git writes them into one file and not each into its own.
 const MANY: usize = 100;
+/// How long the first state waits after an error, such as a full disk.
+const PAUSE: Duration = Duration::from_secs(60);
 /// A folder can be on a drive that is not there at the moment.
 const MAX_AGE: Duration = Duration::from_secs(60 * 86_400);
 /// What programs make again by themselves. A `.gitignore` adds to it.
@@ -141,27 +144,36 @@ fn without_left_out(status: &[u8], folder: &Path, max: u64) -> Vec<u8> {
 /// Takes the first state of a folder, once and in the background.
 #[derive(Default)]
 pub struct FirstState {
-    running: Option<JoinHandle<Result<(), Failure>>>,
-    /// Why it has failed, and when the `.gitignore` had changed then. Another one can make it work.
-    failed: Option<(Option<SystemTime>, String)>,
+    running: Option<JoinHandle<Result<bool, Failure>>>,
+    /// When the `.gitignore` had changed at the start.
     ignored: Option<SystemTime>,
+    failed: Option<Failed>,
+}
+
+struct Failed {
+    problem: String,
+    /// Another one can make it work.
+    ignored: Option<SystemTime>,
+    /// When it is tried again. Never when there are too many files, because finding that out takes long.
+    next: Option<Instant>,
 }
 
 impl FirstState {
     /// Starts when there is nothing yet, or says why there is nothing.
     pub async fn take(&mut self, folder: &Path, hidden: &mut Hidden) {
-        if *hidden != Hidden::Preparing || self.running.is_some() {
+        if *hidden != Hidden::Preparing {
             return;
         }
         let ignored = tokio::fs::metadata(folder.join(".gitignore")).await.and_then(|metadata| metadata.modified()).ok();
-        if let Some((before, problem)) = &self.failed
-            && *before == ignored
-        {
-            *hidden = Hidden::Failed { problem: problem.clone() };
-            return;
+        self.failed.take_if(|failed| failed.ignored != ignored);
+        if let Some(failed) = &self.failed {
+            *hidden = Hidden::Failed { problem: failed.problem.clone() };
         }
-        self.ignored = ignored;
-        self.running = Some(tokio::spawn(create(folder.to_path_buf())));
+        let is_wanted = self.failed.as_ref().is_none_or(|failed| failed.next.is_some_and(|next| next <= Instant::now()));
+        if is_wanted && self.running.is_none() {
+            self.ignored = ignored;
+            self.running = Some(tokio::spawn(create(folder.to_path_buf())));
+        }
     }
 
     /// Waits for its end. Without one that runs, this never ends.
@@ -169,12 +181,20 @@ impl FirstState {
         let Some(running) = &mut self.running else { return std::future::pending().await };
         let result = running.await.expect("a panic ends sai");
         self.running = None;
-        self.failed = result.err().map(|failure| (self.ignored, failure.error));
+        let (problem, next) = match result {
+            Ok(true) => {
+                self.failed = None;
+                return;
+            }
+            Ok(false) => ("This folder has too many files to show its changes. Name some of them in a .gitignore.".into(), None),
+            Err(failure) => (failure.error, Some(Instant::now() + PAUSE)),
+        };
+        self.failed = Some(Failed { problem, ignored: self.ignored, next });
     }
 }
 
-/// Makes the hidden repository beside its place and moves it there when it is complete.
-async fn create(folder: PathBuf) -> Result<(), Failure> {
+/// Makes the hidden repository beside its place and moves it there when it is complete. Returns false when there are too many files.
+async fn create(folder: PathBuf) -> Result<bool, Failure> {
     let cannot = |error: std::io::Error| failure(format!("Cannot keep the state of this folder: {error}"));
     create_private_dir(&all()).map_err(cannot)?;
     let temporary = TemporaryFolder::new(&all()).map_err(cannot)?;
@@ -200,24 +220,24 @@ async fn create(folder: PathBuf) -> Result<(), Failure> {
     };
     write().map_err(cannot)?;
 
-    let too_many = || failure("This folder has too many files to show its changes. Name some of them in a .gitignore.".into());
     let list = output_of(&place, ["ls-files", "--others", "--exclude-standard", "-z"], MAX_NAMES);
-    let names = tokio::time::timeout(MAX_SEARCH, list).await.map_err(|_| too_many())??;
+    let Ok(names) = tokio::time::timeout(MAX_SEARCH, list).await else { return Ok(false) };
+    let names = names?;
     if names.len() as u64 == MAX_NAMES {
-        return Err(too_many());
+        return Ok(false);
     }
-    let choice = move || choose(&names, &folder);
-    let (paths, limit) = tokio::task::spawn_blocking(choice).await.expect("a panic ends sai").ok_or_else(too_many)?;
+    let choice = tokio::task::spawn_blocking(move || choose(&names, &folder)).await.expect("a panic ends sai");
+    let Some((paths, limit)) = choice else { return Ok(false) };
     add(&place, &paths).await?;
-    save(&place).await?;
+    save(&place, true).await?;
 
     let write = || {
         fs::write(repository.join("limit"), limit.to_string())?;
         fs::write(repository.join("folder"), place.folder().as_os_str().as_bytes())?;
-        fs::rename(&repository, repository_of(place.folder()))
+        fs::rename(&repository, repository_of(place.folder())).map(|()| true)
     };
     // Another `sai serve` can have been faster.
-    write().or_else(|error| if repository_of(place.folder()).join("folder").exists() { Ok(()) } else { Err(cannot(error)) })
+    write().or_else(|error| if repository_of(place.folder()).join("folder").exists() { Ok(true) } else { Err(cannot(error)) })
 }
 
 /// The files of the first state, and which limit they have. None when there are too many.
@@ -275,13 +295,13 @@ fn drop_priority() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Makes a commit of the index, without which git would name each file of it all the time. There is always only one.
-async fn save(place: &Place) -> Result<(), Failure> {
-    let tree = read(place, ["write-tree"]).await?;
-    let commit = read(place, ["commit-tree", "-m", "accepted", tree.trim_end()]).await?;
+/// Makes a commit of the index, without which git would name each file of it all the time. A later one takes the place of the first.
+async fn save(place: &Place, is_first: bool) -> Result<(), Failure> {
     let mut command = place.command();
-    command.args(["update-ref", "HEAD", commit.trim_end()]);
-    run(command, "").await
+    // git would clean up before it answers.
+    command.args(["-c", "maintenance.auto=false", "commit", "--quiet", "--allow-empty", "--message=accepted"]);
+    command.args((!is_first).then_some("--amend"));
+    run(command, "").await.map(drop)
 }
 
 /// Makes the present state of these files the one from which changes count.
@@ -303,7 +323,7 @@ pub async fn accept(project: Arc<Project>, files: Files) -> Result<(), Failure> 
 
     forget(&project, &chosen.place, gone.iter().map(PathBuf::as_path)).await?;
     let unreadable = add(&chosen.place, &present).await?;
-    save(&chosen.place).await?;
+    save(&chosen.place, false).await?;
     project.repository.look();
     // What was accepted before is of no use any more.
     let mut clean_up = chosen.place.command();
@@ -315,25 +335,25 @@ pub async fn accept(project: Arc<Project>, files: Files) -> Result<(), Failure> 
 /// Makes a real repository, as `git init` in the terminal does.
 pub async fn create_repository(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    if !is_missing(project.folder()).await {
+    if !is_missing(project.folder()).await? {
         return Err(failure("This folder has a git repository now.".into()));
     }
-    project.repository.change(project.folder(), ["init", "--quiet"], "").await
+    project.repository.change(project.folder(), ["init", "--quiet"], "").await.map(drop)
 }
 
-/// Removes the hidden repositories of folders that are gone or have one of their own now.
+/// Removes the hidden repositories of folders that have one of their own now, or are gone for long.
 pub fn remove_unused() {
     let age = |path: &Path| path.metadata().and_then(|metadata| metadata.modified()).ok().and_then(|time| time.elapsed().ok());
     for entry in fs::read_dir(all()).into_iter().flatten().flatten() {
         let path = entry.path();
-        let is_used = match fs::read(path.join("folder")) {
-            Ok(folder) => {
-                let folder = Path::new(OsStr::from_bytes(&folder));
-                let is_there = folder.exists() && !folder.join(".git").exists();
-                // When nothing is in the folder above it, it can be on a drive that comes back.
-                let is_gone = folder.parent().is_some_and(|above| fs::read_dir(above).is_ok_and(|mut entries| entries.next().is_some()));
-                is_there || (!is_gone && age(&path.join("index")).is_some_and(|age| age < MAX_AGE))
+        let known = path.join("folder");
+        let is_used = match fs::read(&known) {
+            Ok(folder) if Path::new(OsStr::from_bytes(&folder)).exists() => {
+                // The age of this file says since when the folder is gone.
+                let _ = File::options().write(true).open(&known).and_then(|file| file.set_modified(SystemTime::now()));
+                !Path::new(OsStr::from_bytes(&folder)).join(".git").exists()
             }
+            Ok(_) => age(&known).is_none_or(|age| age < MAX_AGE),
             // One that is being made by another `sai serve`, or was left by one that was killed.
             Err(_) => age(&path).is_none_or(|age| age < Duration::from_secs(86_400)),
         };
@@ -391,6 +411,17 @@ mod tests {
             ),
             "1"
         );
+    }
+
+    #[tokio::test]
+    async fn what_was_ignored_is_not_deleted() {
+        let trial = plain(&[(".gitignore", ".env\n"), (".env", "secret\n"), ("a", "one\n")]).await;
+        trial.write(".gitignore", "# by sai\n");
+        trial.write("a", "two\n");
+        let all = [".env", ".gitignore", "a"];
+        assert_eq!(trial.discard(&all).await.unwrap_err(), "git ignored .env before, so it was not deleted.");
+        assert_eq!(fs::read_to_string(trial.project.folder().join(".env")).unwrap(), "secret\n");
+        assert_eq!(trial.shown().await, " | ");
     }
 
     #[tokio::test]
@@ -470,7 +501,9 @@ mod tests {
 
         // In the middle of `git init`, git finds nothing yet.
         fs::create_dir(trial.project.folder().join(".git")).unwrap();
-        assert!(state_now(trial.project.folder()).await.is_err());
+        let error = state_now(trial.project.folder()).await.err().unwrap().error;
+        assert_eq!(error, format!("git cannot read the repository in {}.", trial.project.folder().display()));
+        assert!(create_repository(trial.project.clone(), Nothing {}).await.is_err());
         fs::remove_dir(trial.project.folder().join(".git")).unwrap();
 
         create_repository(trial.project.clone(), Nothing {}).await.unwrap();
@@ -486,7 +519,10 @@ mod tests {
         // A folder below a repository belongs to it.
         let sub = trial.project.folder().join("sub");
         fs::create_dir(&sub).unwrap();
-        assert!(!is_missing(&sub).await);
+        assert!(!is_missing(&sub).await.unwrap());
+        // Also when it is damaged.
+        fs::write(trial.project.folder().join(".git/HEAD"), "").unwrap();
+        assert!(is_missing(&sub).await.is_err());
     }
 
     #[tokio::test]
@@ -511,19 +547,45 @@ mod tests {
 
     #[tokio::test]
     async fn only_unused_repositories_are_removed() {
-        let (used, gone, own) = (plain(&[]).await, plain(&[]).await, plain(&[]).await);
+        let (used, away, gone, own) = (plain(&[]).await, plain(&[]).await, plain(&[]).await, plain(&[]).await);
+        let place = |trial: &Trial| repository_of(trial.project.folder());
+        let long_ago = SystemTime::now() - MAX_AGE - Duration::from_secs(60);
+        for trial in [&used, &gone] {
+            File::options().write(true).open(place(trial).join("folder")).unwrap().set_modified(long_ago).unwrap();
+        }
         fs::create_dir(own.project.folder().join(".git")).unwrap();
-        fs::rename(gone.project.folder(), gone.project.folder().with_file_name("moved")).unwrap();
-        // The one of a drive that is not there.
-        let away = all().join("away");
-        let mounted = TemporaryFolder::new(&std::env::temp_dir()).unwrap();
-        fs::create_dir_all(&away).unwrap();
-        fs::write(away.join("folder"), mounted.path().join("project").as_os_str().as_bytes()).unwrap();
-        fs::write(away.join("index"), "").unwrap();
+        // Other folders are still beside them, as with a drive that is not connected.
+        for trial in [&away, &gone] {
+            fs::rename(trial.project.folder(), trial.project.folder().with_file_name("moved")).unwrap();
+        }
         remove_unused();
-        let is_there = |trial: &Trial| repository_of(trial.project.folder()).exists();
-        assert_eq!((is_there(&used), is_there(&gone), is_there(&own), away.exists()), (true, false, false, true));
-        fs::remove_dir_all(away).unwrap();
+        assert_eq!([&used, &away, &gone, &own].map(|trial| place(trial).exists()), [true, true, false, false]);
+        fs::remove_dir_all(used.project.folder()).unwrap();
+        remove_unused();
+        assert!(place(&used).exists());
+    }
+
+    #[tokio::test]
+    async fn a_first_state_that_has_failed_is_tried_again() {
+        let trial = Trial::without_git();
+        let (folder, moved) = (trial.project.folder(), trial.root.path().join("moved"));
+        let mut first = FirstState::default();
+        let take = async |first: &mut FirstState| {
+            let mut hidden = Hidden::Preparing;
+            first.take(folder, &mut hidden).await;
+            hidden
+        };
+        fs::rename(folder, &moved).unwrap();
+        assert_eq!(take(&mut first).await, Hidden::Preparing);
+        first.taken().await;
+        fs::rename(&moved, folder).unwrap();
+        assert!(matches!(take(&mut first).await, Hidden::Failed { .. }) && first.running.is_none());
+
+        first.failed.as_mut().unwrap().next = Some(Instant::now());
+        // The reason stays in view until it has worked.
+        assert!(matches!(take(&mut first).await, Hidden::Failed { .. }));
+        first.taken().await;
+        assert!(first.failed.is_none() && repository_of(folder).exists());
     }
 
     #[test]
