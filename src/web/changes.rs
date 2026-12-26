@@ -298,7 +298,7 @@ async fn change<'a>(project: &Project, place: &Place, args: &[&str], paths: impl
     if paths.is_empty() {
         return Ok(());
     }
-    project.repository.change(place, args, paths.join(&0)).await
+    project.repository.change(place, args, paths.join(&0)).await.map(drop)
 }
 
 /// Takes exactly these paths out of the index. For `git add` and `git reset`, a path is also a folder with all that is in it.
@@ -418,7 +418,7 @@ fn is_taken(project: &Path, path: &Path) -> bool {
 
 pub async fn commit(project: Arc<Project>, Message { message }: Message) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    project.repository.change(project.folder(), ["commit", "--quiet", "--file=-"], &message).await
+    project.repository.change(project.folder(), ["commit", "--quiet", "--file=-"], &message).await.map(drop)
 }
 
 /// Removes the latest commit and keeps its changes staged.
@@ -452,19 +452,25 @@ pub async fn undo(project: Arc<Project>, Latest { id }: Latest) -> Result<Undone
     };
     match undone {
         Err(_) if newer().await? => Err(refuse("There is a newer commit.")),
-        undone => undone.map(|()| Undone { message: message.trim_end().into() }),
+        undone => undone.map(|_| Undone { message: message.trim_end().into() }),
     }
 }
 
 /// The first push of a branch sets its upstream.
 pub async fn push(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
-    project.repository.change(project.folder(), ["-c", "push.autoSetupRemote=true", "push"], "").await
+    project.repository.change(project.folder(), ["-c", "push.autoSetupRemote=true", "push"], "").await.map(drop)
 }
 
 /// Does what the config says about a pull. A conflict is left to the user, as an error and in the list of changes.
 pub async fn pull(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
-    let _index = project.repository.index.lock().await;
-    project.repository.change(project.folder(), ["pull"], "").await
+    let (folder, repository) = (project.folder(), &project.repository);
+    // The remote repository can take long to answer, and all other actions would wait for that.
+    repository.change(folder, ["fetch"], "").await?;
+    let _index = repository.index.lock().await;
+    let output = repository.change(folder, ["pull"], "").await?;
+    // It can still have a conflict with changes that it has stashed before, and only its output says where they are.
+    let has_conflict = state_now(folder).await?.files.iter().any(|file| file.changed == Some('!'));
+    result(has_conflict.then_some(output))
 }
 
 #[cfg(test)]
@@ -1202,6 +1208,36 @@ pub mod tests {
         trial.stage(&["a"]).await;
         trial.commit("Merge").await.unwrap();
         assert_eq!((trial.list().await.behind, trial.list().await.is_merging), (0, false));
+
+        // git ends without an error, but the changes that it has put aside do not fit any more.
+        trial.push().await.unwrap();
+        git_in(&other, &["pull", "-q"]);
+        theirs("four");
+        trial.write("a", "mine again\n");
+        trial.git(&["config", "merge.autoStash", "true"]);
+        let error = pull().await.unwrap_err();
+        assert!(error.contains("stash"), "{error}");
+        assert_eq!(trial.shown().await, " | ! a");
+    }
+
+    #[tokio::test]
+    async fn a_remote_repository_that_does_not_answer_holds_up_nothing() {
+        let trial = Trial::new("work");
+        trial.write("a", "one\n");
+        trial.commit_all("One");
+        git_in(trial.root.path(), &["init", "-q", "--bare", "-b", "main", "remote"]);
+        trial.git(&["remote", "add", "origin", &trial.root.path().join("remote").display().to_string()]);
+        trial.push().await.unwrap();
+        let asked = trial.root.path().join("asked");
+        trial.git(&["config", "remote.origin.uploadpack", &format!("touch '{}'; sleep 300; false", asked.display())]);
+        let pulling = tokio::spawn(pull(trial.project.clone(), Nothing {}));
+        while !asked.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        trial.write("a", "two\n");
+        tokio::time::timeout(std::time::Duration::from_secs(20), trial.stage(&["a"])).await.unwrap();
+        assert!(!pulling.is_finished());
+        pulling.abort();
     }
 
     #[tokio::test]

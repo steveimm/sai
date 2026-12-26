@@ -703,6 +703,40 @@ fn each_folder_has_its_own_sai_until_it_is_closed() {
 }
 
 #[test]
+fn the_end_of_the_server_leaves_no_lock_behind() {
+    let sandbox = Sandbox::new("serve-lock", |_, _| text("Hello."));
+    let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(sandbox.path("work")).status().unwrap().success());
+    git(&["init", "-q", "-b", "main"]);
+    for (name, value) in [("user.name", "a"), ("user.email", "a@a"), ("commit.gpgsign", "false"), ("filter.slow.clean", "cat")] {
+        git(&["config", name, value]);
+    }
+    sandbox.write("work/.gitattributes", "a filter=slow");
+    sandbox.write("work/a", "one");
+    git(&["add", "."]);
+    git(&["commit", "-qm", "One"]);
+    git(&["switch", "-qc", "other"]);
+    sandbox.write("work/a", "two");
+    git(&["commit", "-qam", "Two"]);
+    git(&["switch", "-q", "main"]);
+    git(&["config", "filter.slow.smudge", "sleep 60; cat"]);
+
+    let server = Server::start(&sandbox);
+    let lock = sandbox.path("work/.git/index.lock");
+    let mut stream = TcpStream::connect(&server.address).unwrap();
+    let body = r#"{"name":"other","remote":null}"#;
+    let login = format!("authorization: Bearer {}\r\norigin: http://{}", server.token, server.address);
+    let head = format!("POST {}/api/branches/switch HTTP/1.1\r\nhost: {}\r\n{login}", server.project, server.address);
+    write!(stream, "{head}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let started = Instant::now();
+    while !lock.exists() {
+        assert!(started.elapsed() < PATIENCE);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(server.stop().code(), Some(143));
+    assert!(!lock.exists());
+}
+
+#[test]
 fn a_folder_is_one_project_by_every_way_to_it() {
     let (sandbox, server, other) = two_folders("serve-ways");
     let open = |folder: &str, is_wanted: bool| {

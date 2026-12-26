@@ -4,6 +4,7 @@ use std::fs::File;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use hyper::StatusCode;
@@ -11,7 +12,7 @@ use hyper::body::Bytes;
 use serde::Serialize;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use tokio::sync::{Mutex, Notify, watch};
+use tokio::sync::{Mutex, Notify, RwLock, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -179,7 +180,7 @@ impl Repository {
         place: impl Into<Place>,
         args: impl IntoIterator<Item: AsRef<OsStr>>,
         input: impl AsRef<[u8]>,
-    ) -> Result<(), Failure> {
+    ) -> Result<String, Failure> {
         let mut command = place.into().command();
         command.args(args);
         let result = run(command, input).await;
@@ -188,8 +189,23 @@ impl Repository {
     }
 }
 
-/// Runs a git to its end, without a terminal and not longer than the limit.
-pub async fn run(mut command: Command, input: impl AsRef<[u8]>) -> Result<(), Failure> {
+/// Cancelled when the server ends. A git that is killed would leave its lock behind, and every later one would fail because of it.
+static ENDING: LazyLock<CancellationToken> = LazyLock::new(CancellationToken::new);
+/// Every action of git holds it for reading.
+static RUNNING: RwLock<()> = RwLock::const_new(());
+
+/// Asks all actions to end, and waits until they have.
+pub async fn end() {
+    ENDING.cancel();
+    drop(RUNNING.write().await);
+}
+
+/// Runs a git to its end, without a terminal and not longer than the limit. Returns what it has printed.
+pub async fn run(mut command: Command, input: impl AsRef<[u8]>) -> Result<String, Failure> {
+    let _running = RUNNING.read().await;
+    if ENDING.is_cancelled() {
+        return Err(failure("sai serve has ended.".into()));
+    }
     command.envs(NO_QUESTIONS).stdin(input_of(input)?);
 
     let mut output = Vec::new();
@@ -198,15 +214,16 @@ pub async fn run(mut command: Command, input: impl AsRef<[u8]>) -> Result<(), Fa
         output.drain(..output.len().saturating_sub(MAX_OUTPUT));
     };
     let limit = Duration::from_secs(MAX_ACTION_MINUTES * 60);
-    let end = exec::run_program(command, Some(limit), &CancellationToken::new(), || false, on_data).await;
+    let end = exec::run_program(command, Some(limit), &ENDING, || false, on_data).await;
 
     let cannot_start = |error: std::io::Error| failure(format!("Cannot start git: {error}"));
     let output = clean(&String::from_utf8_lossy(&output));
     Err(failure(match end.map_err(cannot_start)?.outcome {
-        Outcome::Exited { code: 0, .. } => return Ok(()),
+        Outcome::Exited { code: 0, .. } => return Ok(output),
         Outcome::Exited { code, .. } if output.trim().is_empty() => format!("git has ended with exit code {code}."),
         Outcome::Exited { .. } => output,
-        Outcome::TimedOut | Outcome::Cancelled => format!("{output}\ngit was stopped after {MAX_ACTION_MINUTES} minutes."),
+        Outcome::Cancelled => format!("{output}\ngit was stopped, because sai serve has ended."),
+        Outcome::TimedOut => format!("{output}\ngit was stopped after {MAX_ACTION_MINUTES} minutes."),
     }))
 }
 

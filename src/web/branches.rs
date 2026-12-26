@@ -112,7 +112,7 @@ pub async fn switch(project: Arc<Project>, Target { name, remote }: Target) -> R
         None => vec!["--no-guess", "--", &name],
     };
     // Without this option, git overwrites ignored files that the other branch has, such as `.env`, and says nothing.
-    project.repository.change(folder, [&["switch", "--no-overwrite-ignore"], &args[..]].concat(), "").await
+    project.repository.change(folder, [&["switch", "--no-overwrite-ignore"], &args[..]].concat(), "").await.map(drop)
 }
 
 /// Makes a branch from the current commit and goes to it.
@@ -123,12 +123,12 @@ pub async fn create(project: Arc<Project>, New { name }: New) -> Result<(), Fail
     if read(folder, ["check-ref-format", &format!("refs/heads/{name}")]).await.is_err() {
         return Err(Failure::new(StatusCode::BAD_REQUEST, format!("\"{name}\" cannot be the name of a branch.")));
     }
-    project.repository.change(folder, ["switch", "-c", &name], "").await
+    project.repository.change(folder, ["switch", "-c", &name], "").await.map(drop)
 }
 
 /// Reads what is new in the remote repository, and changes no branch.
 pub async fn fetch(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
-    project.repository.change(project.folder(), ["fetch"], "").await
+    project.repository.change(project.folder(), ["fetch"], "").await.map(drop)
 }
 
 #[cfg(test)]

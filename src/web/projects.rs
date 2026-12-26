@@ -12,6 +12,7 @@ use crate::session;
 use crate::start;
 use crate::text::{display_path, expand_home};
 use crate::web::api::{Failure, Nothing};
+use crate::web::git;
 use crate::web::language::{self, Kind, LanguageServer};
 use crate::web::project::Project;
 
@@ -122,10 +123,10 @@ impl Projects {
         }
     }
 
-    /// Ends what runs in the terminals of all projects.
+    /// Ends what runs in the terminals of all projects, and what git does for them.
     pub async fn end(&self) {
         let open = self.state().open.clone();
-        join_all(open.iter().map(|project| project.terminals.end())).await;
+        tokio::join!(join_all(open.iter().map(|project| project.terminals.end())), git::end());
     }
 
     fn is_known(&self, folder: &Path) -> bool {

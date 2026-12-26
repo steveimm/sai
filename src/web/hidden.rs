@@ -16,7 +16,7 @@ use crate::config::sai_dir;
 use crate::files::{TemporaryFolder, create_private_dir, folder_name};
 use crate::web::api::{Failure, Nothing};
 use crate::web::changes::{Files, chosen, forget, result};
-use crate::web::git::{Look, Place, failure, is_missing, output_of, read, run};
+use crate::web::git::{Look, Place, failure, is_missing, output_of, run};
 use crate::web::project::Project;
 
 /// The largest file whose changes are shown, and how it is named. The next one counts when all files together are too large.
@@ -209,7 +209,7 @@ async fn create(folder: PathBuf) -> Result<(), Failure> {
     let choice = move || choose(&names, &folder);
     let (paths, limit) = tokio::task::spawn_blocking(choice).await.expect("a panic ends sai").ok_or_else(too_many)?;
     add(&place, &paths).await?;
-    save(&place).await?;
+    save(&place, true).await?;
 
     let write = || {
         fs::write(repository.join("limit"), limit.to_string())?;
@@ -275,13 +275,13 @@ fn drop_priority() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Makes a commit of the index, without which git would name each file of it all the time. There is always only one.
-async fn save(place: &Place) -> Result<(), Failure> {
-    let tree = read(place, ["write-tree"]).await?;
-    let commit = read(place, ["commit-tree", "-m", "accepted", tree.trim_end()]).await?;
+/// Makes a commit of the index, without which git would name each file of it all the time. A later one takes the place of the first.
+async fn save(place: &Place, is_first: bool) -> Result<(), Failure> {
     let mut command = place.command();
-    command.args(["update-ref", "HEAD", commit.trim_end()]);
-    run(command, "").await
+    // git would clean up before it answers.
+    command.args(["-c", "maintenance.auto=false", "commit", "--quiet", "--allow-empty", "--message=accepted"]);
+    command.args((!is_first).then_some("--amend"));
+    run(command, "").await.map(drop)
 }
 
 /// Makes the present state of these files the one from which changes count.
@@ -303,7 +303,7 @@ pub async fn accept(project: Arc<Project>, files: Files) -> Result<(), Failure> 
 
     forget(&project, &chosen.place, gone.iter().map(PathBuf::as_path)).await?;
     let unreadable = add(&chosen.place, &present).await?;
-    save(&chosen.place).await?;
+    save(&chosen.place, false).await?;
     project.repository.look();
     // What was accepted before is of no use any more.
     let mut clean_up = chosen.place.command();
@@ -318,7 +318,7 @@ pub async fn create_repository(project: Arc<Project>, _: Nothing) -> Result<(), 
     if !is_missing(project.folder()).await {
         return Err(failure("This folder has a git repository now.".into()));
     }
-    project.repository.change(project.folder(), ["init", "--quiet"], "").await
+    project.repository.change(project.folder(), ["init", "--quiet"], "").await.map(drop)
 }
 
 /// Removes the hidden repositories of folders that are gone or have one of their own now.
