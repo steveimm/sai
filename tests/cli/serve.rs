@@ -317,7 +317,21 @@ fn a_visible_page_hears_what_has_changed_on_disk() {
     tab.wait("the file", |tab| last(tab, "changed")["paths"] == json!(["a"]));
     tab.wait("the new state of git", |tab| last(tab, "git")["state"]["files"] == 2);
     std::fs::remove_dir_all(sandbox.path("work/.git")).unwrap();
-    tab.wait("no repository", |tab| last(tab, "git")["state"].is_null());
+    // Without a repository, the changes count from this moment on.
+    tab.wait("the hidden repository", |tab| last(tab, "git")["state"]["isHidden"] == true);
+    let ask = |method: &str, path: &str, input: Value| server.ask(method, path, input);
+    let changes = || ask("GET", "/api/changes", json!(null)).1;
+    let started = Instant::now();
+    while changes()["hidden"]["type"] != "ready" {
+        assert!(started.elapsed() < PATIENCE, "{}", changes());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    sandbox.write("work/a", "changed again");
+    tab.wait("a change without a repository", |tab| last(tab, "git")["state"]["files"] == 1);
+    assert_eq!(ask("POST", "/api/changes/accept", json!({ "files": changes()["changed"] })).0, 200);
+    tab.wait("no more changes", |tab| last(tab, "git")["state"]["files"] == 0);
+    assert_eq!(ask("POST", "/api/changes/init", json!({})).0, 200);
+    tab.wait("the new repository", |tab| last(tab, "git")["state"]["isHidden"] == false);
 }
 
 #[test]

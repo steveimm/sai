@@ -162,7 +162,7 @@ impl Repository {
         status
     }
 
-    /// What the last look has found. None without a repository.
+    /// What the last look has found. None when git has failed.
     pub fn last(&self) -> Option<State> {
         self.status.borrow().as_ref()?.as_ref().map(Look::state)
     }

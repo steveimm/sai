@@ -185,8 +185,11 @@ async fn create(folder: PathBuf) -> Result<(), Failure> {
     init.args(["init", "--quiet", "--template=", "--initial-branch=accepted"]);
     run(init, "").await?;
     let mut left_out = LEFT_OUT.to_string();
-    if let Ok(own) = sai_dir().strip_prefix(&folder) {
-        left_out += &format!("/{}/\n", own.display());
+    // sai writes there all the time. In `~/.sai` itself, only the copies are left out.
+    for own in [sai_dir(), all()].iter().filter_map(|own| own.canonicalize().ok()) {
+        if let Some(own) = own.strip_prefix(&folder).ok().filter(|own| !own.as_os_str().is_empty()) {
+            left_out += &format!("/{}/\n", own.display());
+        }
     }
     let write = || {
         fs::create_dir_all(repository.join("info"))?;
@@ -197,8 +200,7 @@ async fn create(folder: PathBuf) -> Result<(), Failure> {
     };
     write().map_err(cannot)?;
 
-    let too_many =
-        || failure(format!("This folder has more than {MAX_FILES} files. Name some of them in a .gitignore to see changes here."));
+    let too_many = || failure("This folder has too many files to show its changes. Name some of them in a .gitignore.".into());
     let list = output_of(&place, ["ls-files", "--others", "--exclude-standard", "-z"], MAX_NAMES);
     let names = tokio::time::timeout(MAX_SEARCH, list).await.map_err(|_| too_many())??;
     if names.len() as u64 == MAX_NAMES {
@@ -328,8 +330,9 @@ pub fn remove_unused() {
             Ok(folder) => {
                 let folder = Path::new(OsStr::from_bytes(&folder));
                 let is_there = folder.exists() && !folder.join(".git").exists();
-                // Without the folder above it too, it can be on a drive that comes back.
-                is_there || (!folder.parent().is_some_and(Path::exists) && age(&path.join("index")).is_some_and(|age| age < MAX_AGE))
+                // When nothing is in the folder above it, it can be on a drive that comes back.
+                let is_gone = folder.parent().is_some_and(|above| fs::read_dir(above).is_ok_and(|mut entries| entries.next().is_some()));
+                is_there || (!is_gone && age(&path.join("index")).is_some_and(|age| age < MAX_AGE))
             }
             // One that is being made by another `sai serve`, or was left by one that was killed.
             Err(_) => age(&path).is_none_or(|age| age < Duration::from_secs(86_400)),
@@ -510,11 +513,12 @@ mod tests {
     async fn only_unused_repositories_are_removed() {
         let (used, gone, own) = (plain(&[]).await, plain(&[]).await, plain(&[]).await);
         fs::create_dir(own.project.folder().join(".git")).unwrap();
-        fs::remove_dir_all(gone.project.folder()).unwrap();
+        fs::rename(gone.project.folder(), gone.project.folder().with_file_name("moved")).unwrap();
         // The one of a drive that is not there.
         let away = all().join("away");
+        let mounted = TemporaryFolder::new(&std::env::temp_dir()).unwrap();
         fs::create_dir_all(&away).unwrap();
-        fs::write(away.join("folder"), "/no such drive/project").unwrap();
+        fs::write(away.join("folder"), mounted.path().join("project").as_os_str().as_bytes()).unwrap();
         fs::write(away.join("index"), "").unwrap();
         remove_unused();
         let is_there = |trial: &Trial| repository_of(trial.project.folder()).exists();

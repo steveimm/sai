@@ -380,6 +380,11 @@ dialog .choices {
     flex-direction: column;
 }
 
+/* It has the focus only so that tab goes on from here. */
+.changes:focus {
+    outline: none;
+}
+
 .changes .commit {
     flex: none;
     padding: 8px 12px;
