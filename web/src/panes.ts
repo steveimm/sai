@@ -1,44 +1,82 @@
 import { createSignal } from "solid-js"
 import { oneOf, remembered } from "./remembered.ts"
 
-export type View = "files" | "search" | "changes"
-export type Pane = "left" | "sai"
+export type View = "files" | "search" | "changes" | "languages"
+export type Pane = "left" | "bottom" | "sai"
 
 const [mode, setMode] = remembered<"code" | "chat">("mode", "code", oneOf("code", "chat"))
-const [view, setView] = remembered<View>("view", "files", oneOf("files", "search", "changes"))
+const [view, setView] = remembered<View>("view", "files", oneOf("files", "search", "changes", "languages"))
 const [isLeftOpen, setLeftOpen] = remembered("left", true, oneOf(true, false))
 const [isSaiOpen, setSaiOpen] = remembered("sai", true, oneOf(true, false))
-/** In pixels. */
-const [widths, setWidths] = remembered(
-    "widths",
-    { left: 240, sai: Math.round(globalThis.innerWidth / 3) },
-    (stored) => Number.isFinite(stored?.left) && Number.isFinite(stored?.sai),
+const [isBottomOpen, setBottomOpen] = remembered("bottom", false, oneOf(true, false))
+/** The width of the left pane and the height of the one at the bottom, in pixels. */
+const [lengths, setLengths] = remembered<Record<"left" | "bottom", number>>("sizes", { left: 240, bottom: 200 }, (stored) =>
+    [stored?.left, stored?.bottom].every(Number.isFinite),
 )
-/** The view that the user has asked for, until it has taken the focus. */
+/** The width of sai in percent of the window, so that both the text and sai get narrower with it. */
+const [share, setShare] = remembered<number>("share", 33, (stored) => typeof stored === "number" && stored > 0 && stored <= 100)
+/** The view that the user has asked for, until it has taken the focus or the user has gone elsewhere. */
 const [wanted, setWanted] = createSignal<View>()
+/** The file that the tree has to show, or the folder that the user wants to see there, until its row is there. */
+const [sought, setSought] = createSignal<{ path: string; isFolder: boolean }>()
 /** Whether the user is opening a file by its name. */
 const [showsNames, setShowsNames] = createSignal(false)
+const [showsBranches, setShowsBranches] = createSignal(false)
+const [showsFolders, setShowsFolders] = createSignal(false)
 /** Whether sai has rung the bell and nobody has looked at it since. */
 const [hasRung, setHasRung] = createSignal(false)
 
-export { hasRung, mode, setHasRung, setShowsNames, setWanted, showsNames, view, wanted, widths }
+export {
+    hasRung,
+    mode,
+    setBottomOpen,
+    setHasRung,
+    setMode,
+    setShowsBranches,
+    setShowsFolders,
+    setShowsNames,
+    setSought,
+    setWanted,
+    showsBranches,
+    showsFolders,
+    showsNames,
+    sought,
+    view,
+    wanted,
+}
 
 export const isCode = () => mode() === "code"
 export const showsLeft = () => isCode() && isLeftOpen()
+export const showsBottom = () => isCode() && isBottomOpen()
 export const showsSai = () => !isCode() || isSaiOpen()
 export const showsView = (name: View) => showsLeft() && view() === name
 
-export function showView(name: View) {
+function openView(name: View) {
     setMode("code")
     setView(name)
     setLeftOpen(true)
+}
+
+/** The text that was selected in an editor when the user asked for the search, when it is a part of one line. */
+export let searched = ""
+
+/** The key for the search takes the selected text, and its icon keeps what was searched before. */
+export function showView(name: View, isByKey = true) {
+    const text = isByKey && document.activeElement?.closest(".cm-content") ? String(getSelection()) : ""
+    searched = text.includes("\n") ? "" : text
+    openView(name)
     setWanted(name)
+}
+
+export function showFolder(path: string) {
+    showView("files")
+    setSought({ path, isFolder: true })
 }
 
 /** What a click on its icon does. The icon of the view on screen closes the pane. */
 export function switchView(name: View) {
     if (showsView(name)) setLeftOpen(false)
-    else showView(name)
+    else showView(name, false)
 }
 
 export function switchLeft() {
@@ -52,10 +90,14 @@ export function switchSai() {
     if (isCode()) setSaiOpen(!isSaiOpen())
 }
 
-export function switchMode() {
-    setMode(isCode() ? "chat" : "code")
+export function switchBottom() {
+    if (isCode()) setBottomOpen(!isBottomOpen())
 }
 
-export function setWidth(pane: Pane, width: number) {
-    setWidths({ ...widths(), [pane]: Math.round(width) })
+export const sizes = (): Record<Pane, number> => ({ ...lengths(), sai: share() })
+
+/** Takes a size in pixels. */
+export function setSize(pane: Pane, size: number) {
+    if (pane === "sai") setShare(Math.round((size / innerWidth) * 10_000) / 100)
+    else setLengths({ ...lengths(), [pane]: Math.round(size) })
 }

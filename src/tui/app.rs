@@ -159,6 +159,8 @@ pub enum Request {
     Title(String),
     Edit,
     Suspend,
+    /// The terminal has other colors now.
+    Recolor,
 }
 
 #[derive(PartialEq)]
@@ -243,6 +245,8 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let session = start::open_session(&options.open, &cwd)?;
     let (done, mut finished) = unbounded_channel();
 
+    // Before sai asks for the colors, so that no change after that is missed.
+    let mut recolored = start::is_in_browser().then(|| signal(SignalKind::user_defined1())).transpose()?;
     let (mut terminal, typed) = Terminal::new()?;
     // Uses the colors that the terminal has just reported.
     highlight::warm();
@@ -258,14 +262,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     } else {
         app.submit(Delivery::Steer);
     }
-    for key in typed {
-        // A tab can be part of a pasted text. It completes, but sends nothing, like enter.
-        if key.code == KeyCode::Tab && app.dialog.is_none() {
-            app.composer.key(key);
-        } else {
-            app.key(key);
-        }
-    }
+    app.typed(typed);
 
     let mut input = EventStream::new();
     let mut hangup = signal(SignalKind::hangup())?;
@@ -327,6 +324,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
             Some(done) = finished.recv() => app.work_done(done),
             _ = hangup.recv() => app.exit = Some(LOST),
             _ = terminate.recv() => app.exit = Some(143),
+            Some(()) = async { recolored.as_mut()?.recv().await } => app.requests.push(Request::Recolor),
             () = start::panicked() => app.exit = Some(CRASHED),
             _ = tokio::time::sleep(wait) => continue,
         }
@@ -436,11 +434,38 @@ impl App {
                 input = EventStream::new();
                 stopped
             }
+            Request::Recolor => {
+                drop(input);
+                let typed = terminal.recolor();
+                input = EventStream::new();
+                self.recolor();
+                self.typed(typed);
+                Ok(())
+            }
         };
         if served.is_err() {
             self.exit = Some(LOST);
         }
         input
+    }
+
+    /// Makes anew what keeps its colors between two frames.
+    fn recolor(&mut self) {
+        self.views.values_mut().for_each(|view| view.transcript.recolor());
+        self.panel.pin.iter_mut().for_each(|(_, transcript)| transcript.recolor());
+        self.questions.iter_mut().for_each(Question::recolor);
+    }
+
+    /// Takes keys that sai has read while it asked for the colors.
+    fn typed(&mut self, keys: Vec<KeyEvent>) {
+        for key in keys {
+            // A tab can be part of a pasted text. It completes, but sends nothing, like enter.
+            if key.code == KeyCode::Tab && self.dialog.is_none() {
+                self.composer.key(key);
+            } else {
+                self.key(key);
+            }
+        }
     }
 
     fn edit_draft(&mut self) -> Result<()> {

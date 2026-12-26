@@ -1,4 +1,3 @@
-import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete"
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands"
 import {
     bracketMatching,
@@ -7,17 +6,17 @@ import {
     HighlightStyle,
     indentOnInput,
     indentUnit,
-    LanguageDescription,
     syntaxHighlighting,
 } from "@codemirror/language"
-import { languages } from "@codemirror/language-data"
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search"
 import { EditorState, type Extension, type Text } from "@codemirror/state"
 import { drawSelection, EditorView, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view"
 import { tags } from "@lezer/highlight"
-import { nameIn } from "./paths.ts"
+import type { Document } from "./documents.ts"
+import { askPart, serverOf } from "./languages.ts"
+import type { Place } from "./tabs.ts"
 
-/** The colors come from style.css, so they follow the system without a change here. */
+/** The colors come from style.css, so they change between light and dark without a change here. */
 const theme = EditorView.theme({
     "&": { height: "100%", color: "var(--text)", backgroundColor: "var(--background)", fontSize: "var(--size)" },
     "&.cm-focused": { outline: "none" },
@@ -35,10 +34,13 @@ const theme = EditorView.theme({
     ".cm-searchMatch-selected": { backgroundColor: "var(--selected)" },
     ".cm-panels": { color: "var(--text)", backgroundColor: "var(--background)", fontFamily: "var(--font)" },
     ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--line)" },
+    ".cm-panels.cm-panels-bottom": { borderTop: "1px solid var(--line)" },
     ".cm-textfield": { border: "1px solid var(--line)", backgroundColor: "var(--background)", fontSize: "var(--size)" },
     ".cm-textfield:focus": { borderColor: "var(--accent)", outline: "none" },
     ".cm-button": { padding: "2px 8px", border: "1px solid var(--line)", borderRadius: 0, background: "none", fontSize: "var(--size)" },
     ".cm-button:hover": { background: "var(--hover)" },
+    ".cm-dialog": { padding: "4px 28px 4px 12px", "& label": { fontSize: "inherit" } },
+    ".cm-dialog-close": { top: "4px", right: "12px", color: "var(--dim)", fontSize: "18px", lineHeight: 1 },
     "&.cm-merge-a .cm-changedLine, .cm-deletedChunk": { backgroundColor: "var(--removed)" },
     "&.cm-merge-b .cm-changedLine": { backgroundColor: "var(--added)" },
     "&.cm-merge-a .cm-changedText, .cm-deletedChunk .cm-deletedText": { background: "var(--removed-text)" },
@@ -71,14 +73,20 @@ export const none: Extension = []
 /** The words of the page for the line that the editor asks for. */
 const phrases = { close: "Close", go: "Go" }
 
+/** What stands for the same as in name-colors.ts has the same color. */
 const highlighting = HighlightStyle.define([
-    { tag: [tags.keyword, tags.modifier, tags.heading], color: "var(--code-keyword)" },
+    { tag: [tags.keyword, tags.modifier, tags.processingInstruction, tags.self, tags.heading], color: "var(--code-keyword)" },
     { tag: [tags.string, tags.regexp], color: "var(--code-string)" },
-    { tag: [tags.number, tags.bool, tags.atom, tags.escape], color: "var(--code-number)" },
-    { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.link], color: "var(--code-function)" },
+    { tag: [tags.number, tags.bool, tags.atom, tags.escape], color: "var(--code-constant)" },
+    { tag: [tags.variableName, tags.propertyName], color: "var(--code-variable)" },
+    {
+        tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.tagName, tags.link],
+        color: "var(--code-function)",
+    },
     { tag: [tags.typeName, tags.className, tags.namespace, tags.attributeName], color: "var(--code-type)" },
-    { tag: [tags.operator, tags.tagName], color: "var(--code-operator)" },
-    { tag: [tags.comment, tags.meta], color: "var(--code-comment)" },
+    { tag: [tags.macroName, tags.meta, tags.labelName, tags.special(tags.variableName)], color: "var(--code-macro)" },
+    { tag: tags.operator, color: "var(--code-operator)" },
+    { tag: tags.comment, color: "var(--code-comment)" },
     { tag: tags.strong, fontWeight: "bold" },
     { tag: tags.emphasis, fontStyle: "italic" },
 ])
@@ -92,19 +100,36 @@ export const common: Extension = [
     highlightSelectionMatches(),
     drawSelection(),
     EditorState.allowMultipleSelections.of(true),
+    // As in VS Code, where a click with ctrl goes to the definition.
+    EditorView.clickAddsSelectionRange.of((event) => event.altKey),
     history(),
     indentOnInput(),
     bracketMatching(),
-    closeBrackets(),
     EditorState.phrases.of(phrases),
-    keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
+    keymap.of([...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
     theme,
     syntaxHighlighting(highlighting),
 ]
 
-/** The language of a file by its name. Each one is loaded when it is needed first. */
-export async function languageOf(path: string): Promise<Extension> {
-    return (await LanguageDescription.matchFilename(languages, nameIn(path))?.load()) ?? none
+/** Goes to a place. Returns the effect that brings it into view. */
+export function goToPlace(view: EditorView, { line, column = 1, length = 0 }: Place) {
+    const { from, to } = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)))
+    const anchor = Math.min(from + Math.max(0, column - 1), to)
+    const effects = EditorView.scrollIntoView(anchor, { y: "center" })
+    view.dispatch({ selection: { anchor, head: Math.min(anchor + length, to) }, effects })
+    return effects
+}
+
+/** What a file needs because of its name, such as its language. It comes later, because it is large. */
+export async function syntaxOf(path: string): Promise<Extension> {
+    return (await import("./syntaxes.ts")).syntaxOf(path)
+}
+
+/** What a language server does for a file. */
+export async function featuresOf(document: Document): Promise<Extension> {
+    if (!serverOf(document.path())) return none
+    const [{ featuresOf }] = await Promise.all([import("./features.ts"), askPart(document.path())])
+    return featuresOf(document)
 }
 
 /** How many lines tell how a file is indented. */

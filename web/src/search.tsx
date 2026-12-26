@@ -4,18 +4,19 @@ import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "sol
 import { Button } from "./button.tsx"
 import { Dialog } from "./dialog.tsx"
 import { Fields } from "./fields.tsx"
-import { setWanted, wanted } from "./panes.ts"
-import { folderOf, nameIn } from "./paths.ts"
+import { FileName, MatchText } from "./found.tsx"
+import { searched, setWanted, wanted } from "./panes.ts"
 import { Problem } from "./problem.tsx"
-import { Rows } from "./rows.tsx"
+import { Rows, type ShowRow } from "./rows.tsx"
 import { RequestError, request, requestLines } from "./server.ts"
 import { ignoreRepeated, Small } from "./small.tsx"
-import { focusTab, openTab, previewTab, type Tab } from "./tabs.ts"
+import { goTo, previewTab, type Tab } from "./tabs.ts"
 import type { Chosen } from "./types/Chosen.ts"
 import type { Found } from "./types/Found.ts"
 import type { FoundFile } from "./types/FoundFile.ts"
 import type { Match } from "./types/Match.ts"
 import type { Query } from "./types/Query.ts"
+import type { Replace as Replacement } from "./types/Replace.ts"
 import type { Replaced } from "./types/Replaced.ts"
 import { unsaved } from "./unsaved.ts"
 
@@ -40,18 +41,12 @@ interface Row {
     match?: Match
 }
 
-/** The selected text of an editor, when it is a part of one line. */
-function selectedText(): string {
-    const text = document.activeElement?.closest(".cm-content") ? String(getSelection()) : ""
-    return text.includes("\n") ? "" : text
-}
-
 const count = (number: number, one: string, many: string) => `${number.toLocaleString()} ${number === 1 ? one : many}`
 
 /** Searches in all files of the project and replaces what the list shows. */
 export default function SearchView() {
     let field!: HTMLInputElement
-    let show!: (index: number, takesFocus: boolean) => void
+    let show!: ShowRow
     const [query, setQuery] = createSignal<Query>({ text: "", isCaseSensitive: false, isWholeWord: false, isRegex: false })
     const [replacement, setReplacement] = createSignal("")
     const [list, setList] = createSignal<List>()
@@ -137,9 +132,8 @@ export default function SearchView() {
     onCleanup(stop)
     createEffect(() => {
         if (wanted() !== "search") return
-        const text = selectedText()
         setWanted(undefined)
-        if (text) setQuery({ ...query(), text, isRegex: false })
+        if (searched) setQuery({ ...query(), text: searched, isRegex: false })
         field.focus()
         field.select()
     })
@@ -158,7 +152,8 @@ export default function SearchView() {
         setReplacing(true)
         clearNotes()
         try {
-            const done = await request<Replaced>("POST", "/api/replace", { query: now.query, replacement: replacement(), files })
+            const input = { query: now.query, replacement: replacement(), files } satisfies Replacement
+            const done = await request<Replaced>("POST", "/api/replace", input)
             const changed = new Map(done.files.map((file) => [file.path, file]))
             const left = now.files.map((file) => changed.get(file.path) ?? file).filter((file) => file.matches.length > 0)
             setReplaced(done.count)
@@ -178,9 +173,8 @@ export default function SearchView() {
     const open = ({ file, match = file.matches[0] }: Row, isPreview: boolean) => {
         const tab: Tab = { kind: "file", path: file.path }
         setOpened(match)
-        if (isPreview) return previewTab(tab, match)
-        openTab(tab)
-        focusTab(tab, match)
+        if (isPreview) previewTab(tab, match)
+        else goTo(tab, match)
     }
     const Entry = (own: { row: Row }) => (
         <>
@@ -194,21 +188,8 @@ export default function SearchView() {
                 onClick={(event) => open(own.row, event.detail > 0)}
                 onDblClick={() => open(own.row, false)}
             >
-                <Show
-                    when={own.row.match}
-                    fallback={
-                        <>
-                            {nameIn(own.row.file.path)} <span class="folder">{folderOf(own.row.file.path)}</span>
-                        </>
-                    }
-                >
-                    {(match) => (
-                        <>
-                            {match().before}
-                            <mark>{match().text}</mark>
-                            {match().after}
-                        </>
-                    )}
+                <Show when={own.row.match} fallback={<FileName path={own.row.file.path} />}>
+                    {(match) => <MatchText match={match()} />}
                 </Show>
             </button>
             <span class="actions">
@@ -241,7 +222,7 @@ export default function SearchView() {
                 onReady={(ready) => (field = ready)}
                 press={(event, isReplacement) => event.key === "Enter" && event.target === field && !isReplacement && searchAgain()}
             />
-            <Show when={error()}>{(error) => <Problem text={error()} close={closeNotes} />}</Show>
+            <Problem text={error()} close={closeNotes} />
             <Show when={summary()}>
                 <div class="note summary" title={summary()}>
                     <span class="one-line">{summary()}</span>

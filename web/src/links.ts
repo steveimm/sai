@@ -1,6 +1,7 @@
 import type { ILink, Terminal } from "@xterm/xterm"
 import { request } from "./server.ts"
-import { focusTab, openTab, type Place } from "./tabs.ts"
+import { goTo, type Place } from "./tabs.ts"
+import type { Links } from "./types/Links.ts"
 
 /** The text of a row, and the column of each of its characters. */
 export interface Row {
@@ -57,8 +58,8 @@ function rowOf(xterm: Terminal, y: number): Row | undefined {
     return row
 }
 
-/** Opens the files that sai names, with ctrl and a click. sai uses all other clicks itself. */
-export function followLinks(xterm: Terminal, container: HTMLElement) {
+/** Opens the files that a program names, with ctrl and a click. The program can use all other clicks itself. */
+export function followLinks(xterm: Terminal, container: HTMLElement, signal: AbortSignal) {
     let hovered: (ILink & { open: () => void }) | undefined
     let isHeld = false
     const mark = () => {
@@ -68,17 +69,14 @@ export function followLinks(xterm: Terminal, container: HTMLElement) {
         isHeld = event.ctrlKey || event.metaKey
         mark()
     }
-    for (const name of ["keydown", "keyup", "mousemove"] as const) addEventListener(name, look, { capture: true })
+    for (const name of ["keydown", "keyup", "mousemove"] as const) addEventListener(name, look, { capture: true, signal })
 
     const linkOf = (path: string, { place, start, end }: Word) => {
         const link: typeof hovered = {
             text: path,
             range: { start, end },
             decorations: { underline: false, pointerCursor: false },
-            open: () => {
-                openTab({ kind: "file", path })
-                focusTab({ kind: "file", path }, place)
-            },
+            open: () => goTo({ kind: "file", path }, place),
             activate: () => {},
             hover: () => {
                 hovered = link
@@ -96,7 +94,7 @@ export function followLinks(xterm: Terminal, container: HTMLElement) {
             const words = wordsIn((y) => rowOf(xterm, y), y, xterm.cols)
             if (words.length === 0) return callback(undefined)
             const texts = words.map((word) => word.path)
-            const paths = await request<(string | null)[]>("POST", "/api/links", { texts }).catch(() => [])
+            const paths = await request<(string | null)[]>("POST", "/api/links", { texts } satisfies Links).catch(() => [])
             callback(paths.flatMap((path, index) => (path ? [linkOf(path, words[index])] : [])))
         },
     })

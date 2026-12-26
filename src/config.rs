@@ -468,6 +468,8 @@ pub struct State {
     pub memory_off: bool,
     /// Whether a server of an `mcp.json` file is on, by its name, where the user wanted something else than the file said.
     pub servers: BTreeMap<PathBuf, BTreeMap<String, bool>>,
+    /// The Python environment that the user has chosen for a folder in the browser. Commands do not use it.
+    pub environments: BTreeMap<PathBuf, PathBuf>,
 }
 
 impl State {

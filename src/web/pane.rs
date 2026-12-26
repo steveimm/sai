@@ -1,38 +1,45 @@
-use std::fs::File;
+use std::collections::VecDeque;
+use std::env::var_os;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::ptr::null_mut;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use hyper::body::Bytes;
-use serde::{Deserialize, Serialize};
-use tokio::io::unix::AsyncFd;
+use serde::Serialize;
 use tokio::process::{Child, Command};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
+use crate::process::exec::{Group, hang_up_or_kill, name_of_group};
 use crate::start::{self, BROWSER};
-use crate::web::modes::Modes;
+use crate::web::modes::Past;
+use crate::web::pty::{self, Side, Size, set_size};
 use crate::web::tab::ToPage;
+use crate::web::work;
 
-/// How many messages can wait for a tab before it loses its connection.
+/// How many pieces of output can wait for a tab before it has missed some.
 const MAX_WAITING: usize = 256;
+/// The same for a shell, whose programs often write only a line at a time.
+const MAX_LINES_WAITING: usize = 4096;
 /// How long the program can take to notice that its terminal is one row smaller.
 const REDRAW_TIME: Duration = Duration::from_secs(1);
+/// How long after some output the program in front is looked at. A shell writes a line before it starts one.
+const LOOK_TIME: Duration = Duration::from_millis(200);
+/// How long the answer to `Order::Name` can take.
+const NAME_TIME: Duration = Duration::from_secs(1);
+/// How much of the output of a shell stays, in bytes. sai draws everything again for a tab that joins.
+const MAX_PAST: usize = 256 << 10;
+/// How often the output is read after the end of the program. The system keeps less than that.
+const MAX_LAST_READS: usize = 64;
+/// How long sai can take to end its commands and to store its session. One that hangs is killed after that.
+const END_TIME: Duration = Duration::from_secs(5);
 /// Clears a terminal and turns off its modes.
 const RESET: &[u8] = b"\x1bc";
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct Size {
-    columns: u16,
-    rows: u16,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,23 +56,35 @@ pub enum Progress {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Terminal {
     size: Size,
-    /// The colors for which sai was started. It asks for them only once.
+    /// The colors of the tab that was used last.
     is_dark: bool,
     progress: Progress,
 }
 
-/// sai in a pseudo-terminal, which all tabs share.
+/// What runs in a pane.
+pub enum Program {
+    /// The file is found at the start, because an update replaces it, and Linux then names one that is gone.
+    Sai(PathBuf),
+    /// The shell of the user. This hears the name of the program in front when it changes, and None when nothing is left.
+    Shell(Box<dyn Fn(Option<String>) + Send + Sync>),
+}
+
+/// A program in a pseudo-terminal, which all tabs share.
 pub struct Pane {
-    /// Found at the start, because an update replaces the file, and Linux then names one that is gone.
-    program: PathBuf,
+    program: Program,
     folder: PathBuf,
+    /// The end of the server waits for what is in here.
+    running: TaskTracker,
     output: broadcast::Sender<Message>,
+    /// Never held while something waits for a drive.
     state: Mutex<State>,
+    /// The program ends, as if the window of its terminal were closed, and no other one starts.
+    closed: CancellationToken,
 }
 
 struct State {
     terminal: Terminal,
-    modes: Modes,
+    past: Past,
     orders: Option<mpsc::UnboundedSender<Order>>,
     /// The tab that was used last. Only its input counts, or each tab would answer the questions of the program.
     user: usize,
@@ -76,17 +95,27 @@ enum Order {
     Write(Bytes),
     Resize(Size),
     Redraw,
+    /// Makes sai ask for the background again.
+    /// Terminals have a report for this, `CSI ? 997 n`, but crossterm 0.29 takes all later keys for a part of it.
+    Recolor,
+    /// Asks which program runs besides the shell.
+    Name(oneshot::Sender<String>),
 }
 
 impl Pane {
-    pub fn new(folder: &Path) -> Result<Self> {
+    pub fn sai(folder: &Path, running: TaskTracker) -> Result<Self> {
+        Ok(Self::new(folder, Program::Sai(std::env::current_exe().context("Cannot find the program of sai")?), running))
+    }
+
+    pub fn new(folder: &Path, program: Program, running: TaskTracker) -> Self {
         let terminal = Terminal { size: Size { columns: 80, rows: 24 }, is_dark: true, progress: Progress::Waiting };
-        Ok(Self {
-            program: std::env::current_exe().context("Cannot find the program of sai")?,
-            folder: folder.into(),
-            output: broadcast::channel(MAX_WAITING).0,
-            state: Mutex::new(State { terminal, modes: Modes::default(), orders: None, user: 0, tabs: 0 }),
-        })
+        let (max_waiting, max_past) = match program {
+            Program::Sai(_) => (MAX_WAITING, 0),
+            Program::Shell(_) => (MAX_LINES_WAITING, MAX_PAST),
+        };
+        let past = Past::new(max_past);
+        let state = Mutex::new(State { terminal, past, orders: None, user: 0, tabs: 0 });
+        Self { program, folder: folder.into(), running, output: broadcast::channel(max_waiting).0, state, closed: CancellationToken::new() }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -97,19 +126,49 @@ impl Pane {
     pub fn join(&self) -> (usize, [Message; 2], broadcast::Receiver<Message>) {
         let mut state = self.state();
         state.tabs += 1;
-        state.order(Order::Redraw);
-        let first = [ToPage::Terminal(state.terminal).message(), Message::binary(state.modes.sequences())];
-        (state.tabs, first, self.output.subscribe())
+        let (first, output) = self.picture(&state);
+        (state.tabs, first, output)
     }
 
-    /// Makes this tab the one whose input and size count.
-    pub fn give_to(&self, tab: usize, size: Size) {
+    /// The same for a tab that has missed something.
+    pub fn catch_up(&self) -> ([Message; 2], broadcast::Receiver<Message>) {
+        self.picture(&self.state())
+    }
+
+    fn picture(&self, state: &State) -> ([Message; 2], broadcast::Receiver<Message>) {
+        // A shell does not draw its lines again, but a program that fills the screen does.
+        if matches!(self.program, Program::Sai(_)) || state.past.fills_screen() {
+            state.order(Order::Redraw);
+        }
+        ([ToPage::Terminal(state.terminal).message(), Message::binary(state.past.output())], self.output.subscribe())
+    }
+
+    /// Makes this tab the one whose input, size and colors count.
+    pub fn give_to(&self, tab: usize, size: Size, is_dark: bool) {
         let mut state = self.state();
         state.user = tab;
         if state.terminal.size != size {
             state.terminal.size = size;
             state.order(Order::Resize(size));
             self.announce(&state);
+        }
+        self.set_colors(&mut state, is_dark);
+    }
+
+    /// Follows the colors of a tab, if it is the one that was used last.
+    pub fn recolor(&self, tab: usize, is_dark: bool) {
+        let mut state = self.state();
+        if state.user == tab {
+            self.set_colors(&mut state, is_dark);
+        }
+    }
+
+    fn set_colors(&self, state: &mut State, is_dark: bool) {
+        if state.terminal.is_dark != is_dark {
+            state.terminal.is_dark = is_dark;
+            // The tab has to know them before sai asks.
+            self.announce(state);
+            state.order(Order::Recolor);
         }
     }
 
@@ -120,10 +179,25 @@ impl Pane {
         }
     }
 
-    /// Starts sai, unless it runs already. This tab then answers what sai asks at its start.
+    /// Ends the program for good. Returns whether one was running.
+    pub fn close(&self) -> bool {
+        let state = self.state();
+        self.closed.cancel();
+        state.orders.is_some()
+    }
+
+    /// The name of a program that runs besides the shell, if there is one.
+    pub async fn name(&self) -> Option<String> {
+        let (name, answer) = oneshot::channel();
+        self.state().order(Order::Name(name));
+        // Until the program has started, which can wait for a drive, nobody answers.
+        tokio::time::timeout(NAME_TIME, answer).await.ok()?.ok()
+    }
+
+    /// Starts the program, unless it runs already. This tab then answers what it asks at its start.
     pub fn start(self: &Arc<Self>, tab: usize, is_dark: bool) {
         let mut state = self.state();
-        if state.terminal.progress == Progress::Running {
+        if self.closed.is_cancelled() || state.terminal.progress == Progress::Running {
             return;
         }
         state.user = tab;
@@ -131,53 +205,81 @@ impl Pane {
         self.announce(&state);
         self.show(&mut state, RESET);
 
-        let size = state.terminal.size;
-        match self.spawn(size) {
-            Ok((child, side)) => {
-                let (orders, waiting) = mpsc::unbounded_channel();
-                state.orders = Some(orders);
-                tokio::spawn(self.clone().attend(child, side, waiting, size));
-            }
-            Err(error) => {
-                self.show(&mut state, format!("sai: {error:#}\r\n").as_bytes());
-                self.end(&mut state);
-            }
+        let (orders, waiting) = mpsc::unbounded_channel();
+        state.orders = Some(orders);
+        self.running.spawn(self.clone().run(waiting, state.terminal.size));
+    }
+
+    /// Runs the program to its end. The drive of its folder can hang, so its start has a thread of its own.
+    async fn run(self: Arc<Self>, orders: mpsc::UnboundedReceiver<Order>, size: Size) {
+        let pane = self.clone();
+        tokio::select! {
+            started = work::on_disk(move || pane.spawn(size)) => match started {
+                Ok((child, side)) => return self.attend(child, side, orders, size).await,
+                Err(error) => drop(self.show(&mut self.state(), format!("sai: {error:#}\r\n").as_bytes())),
+            },
+            // When it starts later, it finds its terminal closed.
+            () = self.closed.cancelled() => {}
+        }
+        self.end(&mut self.state());
+        if let Program::Shell(report) = &self.program
+            && self.closed.is_cancelled()
+        {
+            report(None);
         }
     }
 
-    fn spawn(&self, size: Size) -> Result<(Child, AsyncFd<OwnedFd>)> {
+    fn spawn(&self, size: Size) -> Result<(Child, Side)> {
         // Without it, the error would look as if the program did not exist.
         start::find_folder(&self.folder)?;
-        let (side, its) = open_terminal(size).context("Cannot open a terminal")?;
-        // SAFETY: The descriptor belongs to `side` and stays open as long as it.
-        let side = unsafe { AsyncFd::register(side) }?;
-        let mut command = Command::new(&self.program);
-        command.current_dir(&self.folder).stdin(its.try_clone()?).stdout(its.try_clone()?).stderr(Stdio::from(its));
-        command.envs([("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", BROWSER)]);
-        // The terminal of the server can be in tmux, but this one is not.
-        command.env_remove("TMUX").env_remove("TMUX_PANE");
-        let own_terminal = || match unsafe { (libc::setsid(), libc::ioctl(0, libc::TIOCSCTTY as _, 0)) } {
-            (-1, _) | (_, -1) => Err(io::Error::last_os_error()),
-            _ => Ok(()),
+        let mut command = match &self.program {
+            Program::Sai(program) => {
+                let mut command = Command::new(program);
+                command.env("TERM_PROGRAM", BROWSER);
+                // Until sai listens to this signal, `Order::Recolor` must not end it.
+                let ignore = || match unsafe { libc::signal(libc::SIGUSR1, libc::SIG_IGN) } {
+                    libc::SIG_ERR => Err(io::Error::last_os_error()),
+                    _ => Ok(()),
+                };
+                unsafe { command.pre_exec(ignore) };
+                command
+            }
+            Program::Shell(_) => {
+                let mut command = Command::new(shell());
+                // These name the terminal of the server.
+                command.env_remove("TERM_PROGRAM").env_remove("TERM_PROGRAM_VERSION");
+                command
+            }
         };
-        let child = unsafe { command.pre_exec(own_terminal) }.spawn();
-        Ok((child.with_context(|| format!("Cannot start {}", self.program.display()))?, side))
+        command.current_dir(&self.folder);
+        pty::spawn(command, size)
     }
 
-    /// Stands between sai and the tabs until sai ends. When this is dropped, sai hears that its terminal was closed.
-    async fn attend(self: Arc<Self>, mut child: Child, side: AsyncFd<OwnedFd>, mut orders: mpsc::UnboundedReceiver<Order>, mut size: Size) {
+    /// Stands between the program and the tabs until the program ends.
+    async fn attend(self: Arc<Self>, mut child: Child, side: Side, mut orders: mpsc::UnboundedReceiver<Order>, mut size: Size) {
+        // sai ends what it has started itself, unless it hangs.
+        let shell = match &self.program {
+            Program::Shell(report) => Some((Group::of(&child), report)),
+            Program::Sai(_) => None,
+        };
+        let own_id = child.id().map(|id| id as i32);
+        let mut front = own_id;
+        let mut look_at: Option<Instant> = None;
         let mut buffer = vec![0; 16 * 1024];
-        let mut unwritten: Vec<u8> = Vec::new();
+        let mut unwritten: VecDeque<u8> = VecDeque::new();
         let mut is_open = true;
         // sai draws everything again only when the size changes, so the terminal is one row smaller for a moment.
         let mut smaller_until: Option<Instant> = None;
         loop {
             tokio::select! {
-                Ok(mut ready) = side.readable(), if is_open => match ready.try_io(|side| read(side, &mut buffer)) {
+                Ok(mut ready) = side.readable(), if is_open => match ready.try_io(|side| pty::read(side, &mut buffer)) {
                     Ok(Ok(count @ 1..)) => {
                         let is_cleared = self.show(&mut self.state(), &buffer[..count]);
                         if is_cleared && smaller_until.take().is_some() {
                             set_size(&side, size);
+                        }
+                        if shell.is_some() {
+                            look_at.get_or_insert_with(|| Instant::now() + LOOK_TIME);
                         }
                     }
                     // Nobody has the other side any more.
@@ -185,12 +287,13 @@ impl Pane {
                     Err(_) => {}
                 },
                 Ok(mut ready) = side.writable(), if is_open && !unwritten.is_empty() => {
-                    if let Ok(Ok(count)) = ready.try_io(|side| write(side, &unwritten)) {
+                    if let Ok(Ok(count)) = ready.try_io(|side| pty::write(side, unwritten.as_slices().0)) {
                         unwritten.drain(..count);
                     }
                 }
+                () = self.closed.cancelled() => break,
                 Some(order) = orders.recv() => match order {
-                    Order::Write(keys) => unwritten.extend_from_slice(&keys),
+                    Order::Write(keys) => unwritten.extend(&keys),
                     Order::Resize(new) => {
                         size = new;
                         if smaller_until.is_none() {
@@ -201,26 +304,58 @@ impl Pane {
                         set_size(&side, Size { rows: size.rows.saturating_sub(1), ..size });
                         smaller_until = Some(Instant::now() + REDRAW_TIME);
                     }
+                    Order::Recolor => {
+                        if let Some(id) = child.id() {
+                            unsafe { libc::kill(id as i32, libc::SIGUSR1) };
+                        }
+                    }
+                    Order::Name(answer) => {
+                        // One that was stopped with ctrl+z, or started with `&`, has the shell in front of it.
+                        let front = pty::front(&side).filter(|group| Some(*group) != own_id);
+                        if let Some(program) = front.or_else(|| shell.as_ref()?.0.other()) {
+                            let _ = answer.send(name_of_group(program).unwrap_or_else(|| "A program".into()));
+                        }
+                    }
                 },
                 () = tokio::time::sleep_until(smaller_until.unwrap_or_else(Instant::now)), if smaller_until.is_some() => {
                     smaller_until = None;
                     set_size(&side, size);
                 }
+                () = tokio::time::sleep_until(look_at.unwrap_or_else(Instant::now)), if look_at.is_some() => {
+                    look_at = None;
+                    let now = pty::front(&side);
+                    if now != front && let Some((_, report)) = &shell && let Some(name) = now.and_then(name_of_group) {
+                        front = now;
+                        report(Some(name));
+                    }
+                }
                 _ = child.wait() => break,
             }
         }
 
-        let mut state = self.state();
-        while let Ok(count @ 1..) = read(&side, &mut buffer) {
-            self.show(&mut state, &buffer[..count]);
+        {
+            let mut state = self.state();
+            // What a shell has left in the background can write forever.
+            for _ in 0..MAX_LAST_READS {
+                let Ok(count @ 1..) = pty::read(&side, &mut buffer) else { break };
+                self.show(&mut state, &buffer[..count]);
+            }
+            self.end(&mut state);
         }
-        self.end(&mut state);
+        drop(side);
+        match shell {
+            Some((group, report)) => {
+                group.hang_up(&mut child).await;
+                report(None);
+            }
+            None => hang_up_or_kill(&mut child, END_TIME).await,
+        }
     }
 
     /// Sends output to all tabs. Returns whether it clears the screen.
     fn show(&self, state: &mut State, output: &[u8]) -> bool {
         let _ = self.output.send(Message::binary(Bytes::copy_from_slice(output)));
-        state.modes.follow(output)
+        state.past.follow(output)
     }
 
     fn end(&self, state: &mut State) {
@@ -242,36 +377,7 @@ impl State {
     }
 }
 
-/// Opens a pseudo-terminal. Returns our side and that of the program.
-fn open_terminal(size: Size) -> io::Result<(OwnedFd, File)> {
-    let (mut ours, mut its) = (0, 0);
-    if unsafe { libc::openpty(&mut ours, &mut its, null_mut(), null_mut(), null_mut()) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    let (ours, its) = unsafe { (OwnedFd::from_raw_fd(ours), File::from_raw_fd(its)) };
-    unsafe {
-        // A program that inherits our side would keep the terminal open.
-        libc::fcntl(ours.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::fcntl(its.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::fcntl(ours.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
-    }
-    set_size(&ours, size);
-    Ok((ours, its))
-}
-
-fn set_size(side: &impl AsRawFd, size: Size) {
-    let size = libc::winsize { ws_row: size.rows.max(1), ws_col: size.columns.max(1), ws_xpixel: 0, ws_ypixel: 0 };
-    unsafe { libc::ioctl(side.as_raw_fd(), libc::TIOCSWINSZ as _, &size) };
-}
-
-fn read(side: &AsyncFd<OwnedFd>, buffer: &mut [u8]) -> io::Result<usize> {
-    count(unsafe { libc::read(side.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) })
-}
-
-fn write(side: &AsyncFd<OwnedFd>, bytes: &[u8]) -> io::Result<usize> {
-    count(unsafe { libc::write(side.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) })
-}
-
-fn count(result: isize) -> io::Result<usize> {
-    usize::try_from(result).map_err(|_| io::Error::last_os_error())
+/// The shell of the user.
+pub fn shell() -> PathBuf {
+    var_os("SHELL").filter(|shell| !shell.is_empty()).map_or_else(|| "bash".into(), PathBuf::from)
 }

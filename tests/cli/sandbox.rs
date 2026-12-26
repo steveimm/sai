@@ -81,7 +81,12 @@ impl Sandbox {
 
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sai"));
-        command.args(args).current_dir(self.path("work")).env("SAI_HOME", self.path("home")).env("HOME", self.path("home"));
+        command
+            .args(args)
+            .current_dir(self.path("work"))
+            .env("SAI_HOME", self.path("home"))
+            .env("HOME", self.path("home"))
+            .env_remove("XDG_DATA_HOME");
         // Without a display, no test can replace the clipboard of the user.
         command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").stdin(Stdio::null());
         command

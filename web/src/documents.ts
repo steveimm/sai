@@ -7,7 +7,7 @@ import type { Location } from "./types/Location.ts"
 import type { Save } from "./types/Save.ts"
 import type { Saved } from "./types/Saved.ts"
 import type { TextFile } from "./types/TextFile.ts"
-import { draftOf, forgetDraft, isEditable, markUnsaved, storeDraft, unsaved } from "./unsaved.ts"
+import { draftOf, forgetDraft, hasUnsavedText, isEditable, markUnsaved, storeDraft, unsaved } from "./unsaved.ts"
 
 /** How long it can take until the browser keeps a change. */
 const STORE_AFTER = 500
@@ -24,7 +24,7 @@ interface Content {
 }
 
 /** A file as it is or was on disk. */
-interface Version {
+export interface Version {
     hash: string
     content: Content
 }
@@ -34,14 +34,14 @@ function separatorOf(text: string): string {
     return text.includes("\r\n") && !/(?<!\r)\n|\r(?!\n)/.test(text) ? "\r\n" : "\n"
 }
 
-function contentOf(text: string, separator = separatorOf(text)): Content {
+export function contentOf(text: string, separator = separatorOf(text)): Content {
     const mark = text.startsWith("\ufeff") ? "\ufeff" : ""
     // A text of one line shows no line end, so it can take those of another version as they are.
     const keepsReturns = separator === "\n" && (text.includes("\r\n") || !text.includes("\n"))
     return { text: Text.of(text.slice(mark.length).split(separator)), separator, mark, keepsReturns }
 }
 
-const stringOf = ({ text, separator, mark }: Content) => mark + text.sliceString(0, undefined, separator)
+export const stringOf = ({ text, separator, mark }: Content) => mark + text.sliceString(0, undefined, separator)
 
 const isEqual = (one: Content, other: Content) => one.separator === other.separator && one.mark === other.mark && one.text.eq(other.text)
 
@@ -251,10 +251,15 @@ const limit = () => ({ signal: AbortSignal.timeout(MAX_WAIT) })
 
 const [documents, setDocuments] = createSignal<Document[]>([])
 
+export { documents }
+
+/** The document at a path, when it is open. */
+export const documentOf = (path: string) => documents().find((document) => document.path() === path)
+
 /** The document at a path, which has to belong to a tab. It is read when nothing has shown it yet. */
 export function documentAt(path: string): Document {
     return untrack(() => {
-        const open = documents().find((document) => document.path() === path)
+        const open = documentOf(path)
         if (open) return open
         const document = createDocument(path)
         setDocuments([...documents(), document])
@@ -267,7 +272,7 @@ export function documentAt(path: string): Document {
 export function saveSelected() {
     const tab = selectedTab()
     // A diff shows no text of a file that is gone, so saving must not bring that back.
-    if (tab?.kind === "file" || (tab && isEditable(tab) && unsaved().has(tab.path))) documentAt(tab.path).save()
+    if (tab && (tab.kind === "file" || hasUnsavedText(tab))) documentAt(tab.path).save()
 }
 
 /** Follows a file or a folder to its new name. What has a tab there already stays behind, because both can have unsaved text. */
@@ -280,9 +285,7 @@ export function moveDocuments(from: string, to: string) {
             if (isTaken(target)) continue
             // A draft that nobody has looked at since the page was loaded is opened for this.
             if (unsaved().has(path)) documentAt(path)
-            documents()
-                .find((document) => document.path() === path)
-                ?.rename(target)
+            documentOf(path)?.rename(target)
             // The file and its diff can both have a tab.
             for (const tab of moved.filter((tab) => tab.path === path)) renameTab(tab, target)
         }
@@ -299,7 +302,7 @@ createRoot(() => {
     // The next click on a file would close the tab of the preview.
     createEffect(() => {
         tabs()
-            .filter((tab) => isPreview(tab) && isEditable(tab) && unsaved().has(tab.path))
+            .filter((tab) => isPreview(tab) && hasUnsavedText(tab))
             .forEach(keepTab)
     })
     // A document stays open for as long as it has a tab.

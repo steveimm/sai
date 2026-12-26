@@ -1,8 +1,10 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use hyper::StatusCode;
@@ -10,7 +12,7 @@ use hyper::body::Bytes;
 use serde::Serialize;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use tokio::sync::{Mutex, Notify, watch};
+use tokio::sync::{Mutex, Notify, RwLock, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -18,6 +20,7 @@ use crate::files::TemporaryFile;
 use crate::process::exec::{self, Group, NO_QUESTIONS, Outcome};
 use crate::text::{NO_HASH, clean, hash};
 use crate::web::api::Failure;
+use crate::web::hidden::{self, FirstState, Hidden};
 use crate::web::watch::pause_after;
 
 /// A git that takes longer is stopped, such as one that waits for a drive that is gone.
@@ -27,19 +30,86 @@ const MAX_ACTION_MINUTES: u64 = 10;
 /// The most that an error shows of what git and its hooks have printed. The reason is usually at the end.
 const MAX_OUTPUT: usize = 32 << 10;
 
+/// Those that lead git to another repository than that of the folder. They come from a terminal or a hook in which `sai serve` was started.
+const ELSEWHERE: [&str; 9] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_IMPLICIT_WORK_TREE",
+];
+
+/// Where a git works: in a folder with the repository that it finds there, or with the hidden one that sai has for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    folder: PathBuf,
+    hidden: Option<PathBuf>,
+}
+
+impl Place {
+    pub fn hidden(folder: &Path, repository: PathBuf) -> Self {
+        Self { folder: folder.into(), hidden: Some(repository) }
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.hidden.is_some()
+    }
+
+    pub fn command(&self) -> Command {
+        let mut command = Command::new("git");
+        // git goes there itself, because a program does not start before it is in its folder, and the drive can hang.
+        command.arg("-C").arg(&self.folder);
+        let Some(repository) = &self.hidden else {
+            for name in ELSEWHERE {
+                command.env_remove(name);
+            }
+            return command;
+        };
+        // Nothing that the user has set for git counts here, or a filter or a hook could run and a file come back with other bytes.
+        for (name, _) in std::env::vars_os().filter(|(name, _)| name.as_bytes().starts_with(b"GIT_")) {
+            command.env_remove(name);
+        }
+        command.envs([("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_ATTR_NOSYSTEM", "1")]);
+        command.arg("--git-dir").arg(repository).arg("--work-tree").arg(&self.folder);
+        command
+    }
+}
+
+impl From<&Path> for Place {
+    fn from(folder: &Path) -> Self {
+        Self { folder: folder.into(), hidden: None }
+    }
+}
+
+impl From<&Place> for Place {
+    fn from(place: &Place) -> Self {
+        place.clone()
+    }
+}
+
 /// What a look at the repository has found. Anything new in it is news for the page.
 #[derive(Clone, PartialEq)]
 pub struct Look {
     status: Bytes,
-    /// The way from the top of the repository to the project, two paths in `.git`, and the commits of all remote branches.
+    /// The way from the top of the repository to the project, some paths in `.git`, and the commits of all remote branches.
     places: Bytes,
-    is_merging: bool,
+    unfinished: Option<&'static str>,
     /// When the config has changed, which names the remote repositories.
     config: Option<SystemTime>,
+    /// Only in a folder without a repository.
+    pub hidden: Option<Hidden>,
 }
 
-/// None without a repository, or without git.
-type Status = Option<Look>;
+/// Without git, and when it cannot read the repository, the reason.
+type Status = Result<Look, String>;
 
 /// Looks at the repository of the project, once for all tabs.
 #[derive(Default)]
@@ -47,6 +117,8 @@ pub struct Repository {
     /// None until git has answered for the first time. Each visible tab is a receiver.
     status: watch::Sender<Option<Status>>,
     wanted: Notify,
+    /// Told after each look, also when it has found nothing new.
+    pub looked: Notify,
     /// Held by an action that needs the index, because git refuses a second one.
     pub index: Mutex<()>,
 }
@@ -54,23 +126,29 @@ pub struct Repository {
 impl Repository {
     /// Looks again and again while there is a visible tab.
     pub async fn watch(&self, folder: &Path) {
+        let mut first = FirstState::default();
         loop {
             while self.status.receiver_count() == 0 {
                 self.wanted.notified().await;
             }
             let started = Instant::now();
+            let mut status = in_time(look_at(folder)).await.map_err(|failure| failure.error);
             // After a time limit, the last answer stays.
-            if let Ok(status) = tokio::time::timeout(MAX_TIME, look_at(folder)).await {
-                let status = status.ok();
+            if status.is_ok() || started.elapsed() < MAX_TIME || self.status.borrow().is_none() {
+                if let Ok(Look { hidden: Some(hidden), .. }) = &mut status {
+                    first.take(folder, hidden).await;
+                }
                 self.status.send_if_modified(|last| {
                     let is_new = last.as_ref() != Some(&status);
                     *last = Some(status);
                     is_new
                 });
+                self.looked.notify_one();
             }
             tokio::select! {
                 () = tokio::time::sleep(pause_after(started.elapsed())) => {}
                 () = self.wanted.notified() => {}
+                () = first.taken() => {}
             }
         }
     }
@@ -87,36 +165,69 @@ impl Repository {
         status
     }
 
+    /// What the last look has found. None when git has failed.
+    pub fn last(&self) -> Option<State> {
+        self.status.borrow().as_ref()?.as_ref().ok().map(Look::state)
+    }
+
     /// The state that the tabs have heard of last.
     pub async fn state(&self, folder: &Path) -> Result<State, Failure> {
-        let last = self.status.borrow().clone().flatten();
-        if let Some(look) = last { Ok(look.state()) } else { state_now(folder).await }
+        let last = self.status.borrow().as_ref().map(|status| status.as_ref().map(Look::state).map_err(|error| failure(error.clone())));
+        if let Some(last) = last { last } else { state_now(folder).await }
     }
 
     /// Runs a git that changes something, with the hooks and the credentials of the user. What it needs from a user makes it fail.
-    pub async fn change(&self, folder: &Path, args: impl IntoIterator<Item: AsRef<OsStr>>, input: impl AsRef<[u8]>) -> Result<(), Failure> {
-        let cannot_start = |error: std::io::Error| failure(format!("Cannot start git: {error}"));
-        let input = TemporaryFile::new(input).map_err(cannot_start)?;
-        let mut command = Command::new("git");
-        command.args(args).current_dir(folder).envs(NO_QUESTIONS).stdin(File::open(input.path()).map_err(cannot_start)?);
-
-        let mut output = Vec::new();
-        let on_data = |data: &[u8]| {
-            output.extend_from_slice(data);
-            output.drain(..output.len().saturating_sub(MAX_OUTPUT));
-        };
-        let limit = Duration::from_secs(MAX_ACTION_MINUTES * 60);
-        let end = exec::run_program(command, Some(limit), &CancellationToken::new(), || false, on_data).await;
+    pub async fn change(
+        &self,
+        place: impl Into<Place>,
+        args: impl IntoIterator<Item: AsRef<OsStr>>,
+        input: impl AsRef<[u8]>,
+    ) -> Result<String, Failure> {
+        let mut command = place.into().command();
+        command.args(args);
+        let result = run(command, input).await;
         self.look();
-
-        let output = clean(&String::from_utf8_lossy(&output));
-        Err(failure(match end.map_err(cannot_start)?.outcome {
-            Outcome::Exited { code: 0, .. } => return Ok(()),
-            Outcome::Exited { code, .. } if output.trim().is_empty() => format!("git has ended with exit code {code}."),
-            Outcome::Exited { .. } => output,
-            Outcome::TimedOut | Outcome::Cancelled => format!("{output}\ngit was stopped after {MAX_ACTION_MINUTES} minutes."),
-        }))
+        result
     }
+}
+
+/// Cancelled when the server ends. A git that is killed would leave its lock behind, and every later one would fail because of it.
+static ENDING: LazyLock<CancellationToken> = LazyLock::new(CancellationToken::new);
+/// Every action of git holds it for reading.
+static RUNNING: RwLock<()> = RwLock::const_new(());
+
+/// Asks all actions to end, and waits until they have.
+pub async fn end() {
+    ENDING.cancel();
+    drop(RUNNING.write().await);
+}
+
+/// Runs a git to its end, without a terminal and not longer than the limit. Returns what it has printed.
+pub async fn run(mut command: Command, input: impl AsRef<[u8]>) -> Result<String, Failure> {
+    let _running = RUNNING.read().await;
+    if ENDING.is_cancelled() {
+        return Err(failure("sai serve has ended.".into()));
+    }
+    let cannot_start = |error: std::io::Error| failure(format!("Cannot start git: {error}"));
+    let input = TemporaryFile::new(input).map_err(cannot_start)?;
+    command.envs(NO_QUESTIONS).stdin(File::open(input.path()).map_err(cannot_start)?);
+
+    let mut output = Vec::new();
+    let on_data = |data: &[u8]| {
+        output.extend_from_slice(data);
+        output.drain(..output.len().saturating_sub(MAX_OUTPUT));
+    };
+    let limit = Duration::from_secs(MAX_ACTION_MINUTES * 60);
+    let end = exec::run_program(command, Some(limit), &ENDING, || false, on_data).await;
+
+    let output = clean(&String::from_utf8_lossy(&output));
+    Err(failure(match end.map_err(cannot_start)?.outcome {
+        Outcome::Exited { code: 0, .. } => return Ok(output),
+        Outcome::Exited { code, .. } if output.trim().is_empty() => format!("git has ended with exit code {code}."),
+        Outcome::Exited { .. } => output,
+        Outcome::Cancelled => format!("{output}\ngit was stopped, because sai serve has ended."),
+        Outcome::TimedOut => format!("{output}\ngit was stopped after {MAX_ACTION_MINUTES} minutes."),
+    }))
 }
 
 pub fn failure(error: String) -> Failure {
@@ -129,78 +240,121 @@ pub fn failure(error: String) -> Failure {
 pub struct Git {
     /// How many files have changed.
     files: usize,
+    /// Null when no branch is checked out.
+    branch: Option<String>,
+    /// The start of the ID of the current commit. Null before the first one.
+    commit: Option<String>,
+    /// What git has not finished, such as "merging".
+    unfinished: Option<&'static str>,
+    /// Whether the folder has no repository of its own.
+    #[serde(rename = "isHidden")]
+    is_hidden: bool,
 }
 
 impl Look {
+    /// That of a hidden repository. It has no branch and no commit that the user knows.
+    pub fn of_hidden(status: Vec<u8>, hidden: Hidden) -> Self {
+        Self { status: status.into(), places: Bytes::new(), unfinished: None, config: None, hidden: Some(hidden) }
+    }
+
     fn state(&self) -> State {
         let prefix = self.places.split(|byte| *byte == b'\n').next().unwrap_or_default();
-        State { is_merging: self.is_merging, ..State::new(&self.status, prefix) }
+        State { unfinished: self.unfinished, hidden: self.hidden.clone(), ..State::new(&self.status, prefix) }
     }
 }
 
 /// The state at this moment. What the tabs show can be some seconds old.
 pub async fn state_now(folder: &Path) -> Result<State, Failure> {
-    match in_time(look_at(folder)).await {
-        Err(_) if is_missing(folder).await => Err(failure("This folder has no git repository.".into())),
-        look => look.map(|look| look.state()),
-    }
+    in_time(look_at(folder)).await.map(|look| look.state())
 }
 
 /// Asks git about the branch, its commit and the changed files in this folder. It can start a filter that the config names.
 async fn look_at(folder: &Path) -> Result<Look, Failure> {
     let status = ["status", "--porcelain=v2", "-z", "--branch", "--ahead-behind", "--untracked-files=all", "--", "."];
-    let places = ["rev-parse", "--show-prefix", "--git-path", "MERGE_HEAD", "--git-path", "config", "--remotes"];
-    let places = output_of(folder, places, u64::MAX).await?;
+    let paths = ["config"].into_iter().chain(UNFINISHED.map(|(name, _)| name)).flat_map(|name| ["--git-path", name]);
+    let places = ["rev-parse", "--show-prefix"].into_iter().chain(paths).chain(["--remotes"]);
+    let places = match output_of(folder, places, u64::MAX).await {
+        Ok(places) => places,
+        Err(_) if is_missing(folder).await? => return hidden::look(folder).await,
+        Err(failure) => return Err(failure),
+    };
     let status = output_of(folder, status, u64::MAX).await?;
 
     let mut paths = places.split(|byte| *byte == b'\n').skip(1).map(|path| folder.join(OsStr::from_bytes(path)));
-    let (merge, config) = (paths.next().unwrap_or_default(), paths.next().unwrap_or_default());
-    let is_merging = tokio::fs::metadata(merge).await.is_ok();
-    let config = tokio::fs::metadata(config).await.and_then(|metadata| metadata.modified()).ok();
-    Ok(Look { status: status.into(), places: places.into(), is_merging, config })
-}
-
-/// Whether git has found no repository. All other reasons, such as one of another user, are in the error of git.
-async fn is_missing(folder: &Path) -> bool {
-    let answer = Command::new("git").arg("rev-parse").current_dir(folder).env("LC_ALL", "C").stdin(Stdio::null()).output().await;
-    answer.is_ok_and(|answer| String::from_utf8_lossy(&answer.stderr).contains("not a git repository"))
-}
-
-/// What git leaves in its folder while a merge, a rebase, or a series of picked or reverted commits is not finished.
-const UNFINISHED: [&str; 6] = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"];
-
-pub async fn is_unfinished(folder: &Path) -> Result<bool, Failure> {
-    let args = UNFINISHED.iter().flat_map(|name| ["--git-path", name]);
-    let places = read(folder, ["rev-parse"].into_iter().chain(args)).await?;
-    for place in places.lines() {
-        if tokio::fs::symlink_metadata(folder.join(place)).await.is_ok() {
-            return Ok(true);
+    let config = tokio::fs::metadata(paths.next().unwrap_or_default()).await.and_then(|metadata| metadata.modified()).ok();
+    let mut unfinished = None;
+    for (path, (_, doing)) in paths.zip(UNFINISHED) {
+        if unfinished.is_none() && tokio::fs::symlink_metadata(path).await.is_ok() {
+            unfinished = Some(doing);
         }
     }
-    Ok(false)
+    Ok(Look { status: status.into(), places: places.into(), unfinished, config, hidden: None })
 }
 
-async fn in_time<Output>(answer: impl Future<Output = Result<Output, Failure>>) -> Result<Output, Failure> {
+/// Whether the folder certainly has no repository. Otherwise git says why it cannot use the one that is there, such as that of another user.
+pub async fn is_missing(folder: &Path) -> Result<bool, Failure> {
+    let mut command = Place::from(folder).command();
+    command.arg("rev-parse").env("LC_ALL", "C").stdin(Stdio::null());
+    match in_time(output(command, u64::MAX)).await {
+        Ok(_) => return Ok(false),
+        Err(failure) if failure.error.contains("not a git repository (or any") => {}
+        Err(failure) => return Err(failure),
+    }
+
+    // git says the same when one is damaged, cannot be read or is only being made. It does not look on another drive.
+    let drive = async |folder: &Path| tokio::fs::metadata(folder).await.map(|metadata| metadata.dev()).ok();
+    let own = drive(folder).await;
+    for above in folder.ancestors() {
+        if drive(above).await != own {
+            break;
+        }
+        if tokio::fs::symlink_metadata(above.join(".git")).await.is_ok() {
+            return Err(failure(format!("git cannot read the repository in {}.", above.display())));
+        }
+    }
+    Ok(true)
+}
+
+/// What git leaves in its folder until a merge, a rebase, or a series of picked or reverted commits is finished.
+const UNFINISHED: [(&str, &str); 6] = [
+    ("MERGE_HEAD", "merging"),
+    ("rebase-merge", "rebasing"),
+    ("rebase-apply", "rebasing"),
+    ("CHERRY_PICK_HEAD", "cherry-picking"),
+    ("REVERT_HEAD", "reverting"),
+    ("sequencer", "cherry-picking"),
+];
+
+pub async fn in_time<Output>(answer: impl Future<Output = Result<Output, Failure>>) -> Result<Output, Failure> {
     let result = tokio::time::timeout(MAX_TIME, answer).await;
     result.unwrap_or_else(|_| Err(failure(format!("git has not answered in {} seconds.", MAX_TIME.as_secs()))))
 }
 
 /// What a git prints that changes nothing.
-pub async fn read(folder: &Path, args: impl IntoIterator<Item: AsRef<OsStr>>) -> Result<String, Failure> {
-    let output = in_time(output_of(folder, args, u64::MAX)).await?;
-    Ok(String::from_utf8_lossy(&output).into_owned())
+pub async fn read(place: impl Into<Place>, args: impl IntoIterator<Item: AsRef<OsStr>>) -> Result<String, Failure> {
+    read_bytes(place, args).await.map(|output| String::from_utf8_lossy(&output).into_owned())
+}
+
+/// The same for paths, which do not have to be UTF-8.
+pub async fn read_bytes(place: impl Into<Place>, args: impl IntoIterator<Item: AsRef<OsStr>>) -> Result<Vec<u8>, Failure> {
+    in_time(output_of(place, args, u64::MAX)).await
 }
 
 /// The same for the content of a file. One byte more than `max` says that it is larger.
-pub async fn read_file(folder: &Path, version: &OsStr, max: u64) -> Result<Vec<u8>, Failure> {
-    in_time(output_of(folder, [OsStr::new("cat-file"), OsStr::new("--filters"), version], max + 1)).await
+pub async fn read_file(place: impl Into<Place>, version: &OsStr, max: u64) -> Result<Vec<u8>, Failure> {
+    in_time(output_of(place, [OsStr::new("cat-file"), OsStr::new("--filters"), version], max + 1)).await
 }
 
 /// It takes no locks, because it runs all the time.
-async fn output_of(folder: &Path, args: impl IntoIterator<Item: AsRef<OsStr>>, max: u64) -> Result<Vec<u8>, Failure> {
-    let mut command = Command::new("git");
-    command.args(["--no-optional-locks", "-c", "core.fsmonitor=false"]).args(args).current_dir(folder);
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+pub async fn output_of(place: impl Into<Place>, args: impl IntoIterator<Item: AsRef<OsStr>>, max: u64) -> Result<Vec<u8>, Failure> {
+    let mut command = place.into().command();
+    command.args(["--no-optional-locks", "-c", "core.fsmonitor=false"]).args(args).stdin(Stdio::null());
+    output(command, max).await
+}
+
+async fn output(mut command: Command, max: u64) -> Result<Vec<u8>, Failure> {
+    // A filter can want credentials too.
+    command.envs(NO_QUESTIONS).stdout(Stdio::piped()).stderr(Stdio::piped());
     // The group ends what git has started, also when the time is over.
     let (mut child, _group) = Group::spawn(&mut command).map_err(|error| failure(format!("Cannot start git: {error}")))?;
 
@@ -227,11 +381,14 @@ async fn output_of(folder: &Path, args: impl IntoIterator<Item: AsRef<OsStr>>, m
 pub struct State {
     /// None when no branch is checked out.
     pub branch: Option<String>,
-    pub has_commits: bool,
+    /// None before the first one.
+    pub commit: Option<String>,
     pub upstream: Option<String>,
     /// How many commits only the branch and only its upstream has. None when the upstream is missing or not there yet.
     pub ahead_behind: Option<(usize, usize)>,
-    pub is_merging: bool,
+    /// What git has not finished, such as "merging".
+    pub unfinished: Option<&'static str>,
+    pub hidden: Option<Hidden>,
     pub files: Vec<ChangedFile>,
 }
 
@@ -300,6 +457,11 @@ pub fn shown(path: &Path) -> String {
 }
 
 impl State {
+    /// Where the git works that has said this.
+    pub fn place(&self, folder: &Path) -> Place {
+        if self.hidden.is_some() { Place::hidden(folder, hidden::repository_of(folder)) } else { folder.into() }
+    }
+
     /// Reads the output of `git status`. Its paths start at the top of the repository, and `prefix` leads from there to the project.
     pub fn new(status: &[u8], prefix: &[u8]) -> Self {
         let mut state = Self::default();
@@ -360,7 +522,7 @@ impl State {
     fn read_header(&mut self, header: &str) {
         let (name, value) = header.split_once(' ').unwrap_or_default();
         match name {
-            "branch.oid" => self.has_commits = value != "(initial)",
+            "branch.oid" => self.commit = (value != "(initial)").then(|| value.into()),
             "branch.head" => self.branch = (value != "(detached)").then(|| value.into()),
             "branch.upstream" => self.upstream = Some(value.into()),
             "branch.ab" => {
@@ -376,7 +538,8 @@ impl State {
 
 impl Git {
     pub fn new(look: &Look) -> Self {
-        Self { files: State::new(&look.status, b"").files.len() }
+        let State { files, branch, commit, unfinished, hidden, .. } = look.state();
+        Self { files: files.len(), branch, commit: commit.map(|id| id.chars().take(7).collect()), unfinished, is_hidden: hidden.is_some() }
     }
 }
 

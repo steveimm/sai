@@ -1,21 +1,24 @@
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::files::{overwrite, regular_file};
 use crate::find::walker;
-use crate::text::NO_HASH;
+use crate::text::{NO_HASH, clip};
 use crate::tools::read::HEAD_BYTES;
 use crate::web::api::Failure;
 use crate::web::project::Project;
 
 /// The browser keeps unsaved text in a storage that has room for five million characters.
 pub const MAX_BYTES: u64 = 5_000_000;
+/// How much of a line a list needs, in bytes.
+const MAX_LINE: usize = 10_000;
 
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -28,11 +31,26 @@ pub struct Location {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Entry {
+    /// With the folders in it, as long as each one has only the next one, such as `src/main`.
     name: String,
     /// Also for a link to one.
     is_folder: bool,
     /// What is in an ignored folder is not marked itself.
     is_ignored: bool,
+}
+
+/// Places whose lines the page shows in a list.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Wanted {
+    files: Vec<WantedLines>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WantedLines {
+    path: String,
+    lines: Vec<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -49,6 +67,12 @@ pub struct Save {
     pub text: String,
     /// That of the file from which the text comes.
     pub hash: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Together {
+    files: Vec<Save>,
 }
 
 #[derive(Debug, Serialize)]
@@ -89,8 +113,7 @@ pub fn list(project: &Project, Location { path }: Location) -> Result<Vec<Entry>
     let names: Vec<_> = fs::read_dir(&folder)
         .and_then(|entries| entries.map(|entry| Ok(entry?.file_name())).collect::<io::Result<_>>())
         .map_err(|error| failed("read", &path, &error))?;
-    let found = walker(&folder).max_depth(Some(1)).build().flatten().filter(|entry| entry.depth() == 1);
-    let not_ignored: HashSet<_> = found.map(|entry| entry.file_name().to_owned()).collect();
+    let not_ignored = not_ignored(&folder);
 
     let names = names.into_iter().filter(|name| name != ".git");
     let mut entries: Vec<Entry> = names
@@ -100,7 +123,36 @@ pub fn list(project: &Project, Location { path }: Location) -> Result<Vec<Entry>
         })
         .collect();
     entries.sort_by_cached_key(|entry| (!entry.is_folder, entry.name.to_lowercase(), entry.name.clone()));
+    entries.iter_mut().for_each(|entry| add_inner(entry, folder.join(&entry.name)));
     Ok(entries)
+}
+
+/// The names in a folder that git does not ignore.
+fn not_ignored(folder: &Path) -> HashSet<OsString> {
+    let (mut walker, left_out) = walker(folder, |_| true);
+    let found = walker.max_depth(Some(1)).build().flatten().filter(|entry| entry.depth() == 1);
+    let mut names: HashSet<_> = found.map(|entry| entry.file_name().to_owned()).collect();
+    names.extend(left_out.lock().expect("a panic ends sai").iter().filter_map(|path| Some(path.file_name()?.to_owned())));
+    names
+}
+
+/// Adds the folders in this one to its name, as long as each one has nothing else. A link can lead anywhere, so it ends them.
+fn add_inner(entry: &mut Entry, mut place: PathBuf) {
+    if place.is_symlink() {
+        return;
+    }
+    while let Some(name) = only_folder_in(&place) {
+        entry.is_ignored = entry.is_ignored || !not_ignored(&place).contains(OsStr::new(&name));
+        entry.name = format!("{}/{name}", entry.name);
+        place.push(name);
+    }
+}
+
+fn only_folder_in(place: &Path) -> Option<String> {
+    let mut entries = fs::read_dir(place).ok()?.filter(|entry| entry.as_ref().map_or(true, |entry| entry.file_name() != ".git"));
+    let first = entries.next()?.ok()?;
+    let is_only = entries.next().is_none() && first.file_type().ok()?.is_dir();
+    is_only.then(|| first.file_name().into_string().ok())?
 }
 
 /// One byte more than the page can edit is enough for `text` to refuse it.
@@ -131,9 +183,22 @@ fn too_large(name: &str) -> Failure {
     Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("{name} is larger than 5 MB."))
 }
 
+/// A definition can be outside of the project, such as in the standard library. The page names such a file by its whole path.
+/// It can only be read, because everything else goes through `Project::resolve`.
 pub fn open(project: &Project, Location { path }: Location) -> Result<TextFile, Failure> {
-    let bytes = read(&project.resolve(&path)?).map_err(|error| failed("read", &path, &error))?;
+    let file = if Path::new(&path).is_absolute() { path.clone().into() } else { project.resolve(&path)? };
+    let bytes = read(&file).map_err(|error| failed("read", &path, &error))?;
     Ok(TextFile { hash: hash(&bytes), text: text(&path, bytes)? })
+}
+
+/// The lines of these files, which count from 0. One that is not there is empty.
+pub fn lines(project: &Project, Wanted { files }: Wanted) -> Result<Vec<Vec<String>>, Failure> {
+    let read = |WantedLines { path, lines }: WantedLines| {
+        let text = open(project, Location { path }).map(|file| file.text).unwrap_or_default();
+        let all: Vec<&str> = text.lines().collect();
+        lines.iter().map(|line| clip(all.get(*line).unwrap_or(&""), MAX_LINE)).collect()
+    };
+    Ok(files.into_iter().map(read).collect())
 }
 
 pub fn has_changed(path: &str) -> Failure {
@@ -150,7 +215,7 @@ pub fn write(project: &Project, Save { path, text, hash: known }: &Save, creates
     if text.len() as u64 > MAX_BYTES {
         return Err(too_large(path));
     }
-    let _lock = project.changes.lock().expect("a panic ends sai");
+    let _lock = project.lock_files();
     let file = project.resolve(path)?;
     let old = match read(&file) {
         Ok(old) => Some(old),
@@ -163,7 +228,39 @@ pub fn write(project: &Project, Save { path, text, hash: known }: &Save, creates
 
     let written = overwrite(&file, path, old.as_deref(), text.as_bytes());
     written.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")))?;
+    project.languages.written.add(path);
     Ok(Saved { hash: hash(text.as_bytes()) })
+}
+
+/// Writes several files that belong together, such as after a rename. When one of them cannot be written, all stay as they were.
+pub fn save_all(project: &Project, Together { files }: Together) -> Result<(), Failure> {
+    let _lock = project.lock_files();
+    let mut places = Vec::new();
+    for Save { path, text, hash: known } in &files {
+        if text.len() as u64 > MAX_BYTES {
+            return Err(too_large(path));
+        }
+        let place = project.resolve(path)?;
+        let old = read(&place).map_err(|error| failed("read", path, &error))?;
+        if hash(&old) != *known {
+            return Err(has_changed(path));
+        }
+        places.push((place, old));
+    }
+
+    for (index, (file, (place, old))) in files.iter().zip(&places).enumerate() {
+        let Err(error) = overwrite(place, &file.path, Some(old), file.text.as_bytes()) else { continue };
+        // They could be written a moment ago, so this nearly always works.
+        let back = |(file, (place, old)): (&Save, &(PathBuf, Vec<u8>))| {
+            overwrite(place, &file.path, Some(file.text.as_bytes()), old).err().map(|_| format!(" {} stays changed.", file.path))
+        };
+        let changed: String = files.iter().zip(&places).take(index).filter_map(back).collect();
+        return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}.{changed}")));
+    }
+    for file in &files {
+        project.languages.written.add(&file.path);
+    }
+    Ok(())
 }
 
 fn already_there(path: &str) -> Failure {
@@ -172,17 +269,19 @@ fn already_there(path: &str) -> Failure {
 
 /// Creates the folders above it too.
 pub fn create(project: &Project, NewEntry { path, is_folder }: NewEntry) -> Result<(), Failure> {
-    let _lock = project.changes.lock().expect("a panic ends sai");
+    let _lock = project.lock_files();
     let place = project.place(&path)?;
     let create = || {
         fs::create_dir_all(place.parent().unwrap_or(&place))?;
         if is_folder { fs::create_dir(&place) } else { File::create_new(&place).map(drop) }
     };
-    create().map_err(|error| if place.symlink_metadata().is_ok() { already_there(&path) } else { failed("create", &path, &error) })
+    create().map_err(|error| if place.symlink_metadata().is_ok() { already_there(&path) } else { failed("create", &path, &error) })?;
+    project.languages.written.add(&path);
+    Ok(())
 }
 
 pub fn rename(project: &Project, Rename { from, to }: Rename) -> Result<(), Failure> {
-    let _lock = project.changes.lock().expect("a panic ends sai");
+    let _lock = project.lock_files();
     let (old, new) = (project.place(&from)?, project.place(&to)?);
     let there = old.symlink_metadata().map_err(|error| failed("rename", &from, &error))?;
     // On macOS, a name that differs only in case is already there, as the same file. Another hard link to it is not renamed.
@@ -191,15 +290,20 @@ pub fn rename(project: &Project, Rename { from, to }: Rename) -> Result<(), Fail
         return Err(already_there(&to));
     }
     let renamed = fs::rename(&old, &new);
-    renamed.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot rename {from} to {to}: {error}")))
+    renamed.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot rename {from} to {to}: {error}")))?;
+    project.languages.written.add(&from);
+    project.languages.written.add(&to);
+    Ok(())
 }
 
 /// Deletes a folder with its content, and of a link only the link.
 pub fn delete(project: &Project, Location { path }: Location) -> Result<(), Failure> {
-    let _lock = project.changes.lock().expect("a panic ends sai");
+    let _lock = project.lock_files();
     let place = project.place(&path)?;
     let delete = || if place.symlink_metadata()?.is_dir() { fs::remove_dir_all(&place) } else { fs::remove_file(&place) };
-    delete().map_err(|error| failed("delete", &path, &error))
+    delete().map_err(|error| failed("delete", &path, &error))?;
+    project.languages.written.add(&path);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -241,6 +345,51 @@ mod tests {
     }
 
     #[test]
+    fn files_that_belong_together_change_together_or_not_at_all() {
+        let (_root, project) = project(&[("a", "one"), ("b", "one"), ("locked/c", "one")]);
+        let texts = || ["a", "b", "locked/c"].map(|path| fs::read_to_string(project.folder().join(path)).unwrap());
+        let old = hash(b"one");
+        let save = |paths: &[(&str, &str)]| {
+            let file = |(path, hash): &(&str, &str)| Save { path: path.to_string(), text: "two".into(), hash: hash.to_string() };
+            save_all(&project, Together { files: paths.iter().map(file).collect() }).map_err(|failure| failure.error)
+        };
+        assert_eq!(save(&[("a", &old), ("b", "other")]).unwrap_err(), "b has changed on disk.");
+        assert_eq!(save(&[("a", &old), ("../b", &old)]).unwrap_err(), "../b is outside of this project.");
+        assert_eq!(save(&[("a", &old), ("gone", &old)]).unwrap_err(), "gone does not exist.");
+        assert_eq!(texts(), ["one"; 3]);
+
+        // The last one can be read and not replaced.
+        let locked = project.folder().join("locked");
+        fs::set_permissions(locked.join("c"), fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = save(&[("a", &old), ("b", &old), ("locked/c", &old)]);
+        let after = texts();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        // The superuser may write everything.
+        assert!(result.is_ok() || (after == ["one"; 3] && result.unwrap_err().contains("locked/c")), "{after:?}");
+
+        fs::set_permissions(locked.join("c"), fs::Permissions::from_mode(0o644)).unwrap();
+        save(&[("b", &hash(texts()[1].as_bytes())), ("locked/c", &hash(texts()[2].as_bytes()))]).unwrap();
+        assert_eq!(texts()[1..], ["two"; 2]);
+    }
+
+    #[test]
+    fn a_file_outside_of_the_project_can_only_be_read() {
+        let (root, project) = project(&[("a", "one\r\ntwo")]);
+        let outside = root.path().join("other/b").to_str().unwrap().to_string();
+        fs::write(&outside, "three").unwrap();
+        let file = open(&project, at(&outside)).unwrap();
+        assert_eq!(file.text, "three");
+        assert_eq!(change(&project, &outside, "four", &file.hash), Err(StatusCode::FORBIDDEN));
+        assert_eq!(move_to(&project, &outside, "b"), Err(StatusCode::FORBIDDEN));
+        assert_eq!(delete(&project, at(&outside)).unwrap_err().status, StatusCode::FORBIDDEN);
+
+        let files = [("a", vec![1, 0, 7]), (&*outside, vec![0]), ("gone", vec![0])];
+        let files = files.map(|(path, lines)| WantedLines { path: path.into(), lines }).into();
+        assert_eq!(lines(&project, Wanted { files }).unwrap(), [vec!["two", "one", ""], vec!["three"], vec![""]]);
+    }
+
+    #[test]
     fn a_folder_has_its_entries_in_order_and_marks_the_ignored_ones() {
         let files = [
             (".git/config", ""),
@@ -250,6 +399,8 @@ mod tests {
             ("a.log", ""),
             ("src/a.log", ""),
             ("out/a", ""),
+            // A search leaves this folder out, but git does not ignore it.
+            ("rules/.gitignore", &"name\n".repeat(100_000)),
         ];
         let (_root, project) = project(&files);
         symlink("src", project.folder().join("code")).unwrap();
@@ -260,10 +411,36 @@ mod tests {
             };
             list(&project, at(path)).unwrap().into_iter().map(mark).collect()
         };
-        assert_eq!(shown(""), ["code/", "out/ ignored", "src/", ".gitignore", "a.log ignored", "A.rs", "b.rs"]);
+        assert_eq!(shown(""), ["code/", "out/ ignored", "rules/", "src/", ".gitignore", "a.log ignored", "A.rs", "b.rs"]);
         // The rules of the folders above count too.
         assert_eq!(shown("src"), ["a.log ignored"]);
         assert_eq!(list(&project, at("gone")).unwrap_err().status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn a_folder_that_has_only_another_one_is_named_with_it() {
+        let files = [
+            (".gitignore", "/web/dist/\n"),
+            ("src/main/java/a", ""),
+            ("src/main/java/b/c", ""),
+            ("src-b/a", ""),
+            ("module/.git/config", ""),
+            ("module/lib/a", ""),
+            ("web/dist/js/a", ""),
+        ];
+        let (_root, project) = project(&files);
+        let folder = project.folder();
+        fs::create_dir(folder.join(".git")).unwrap();
+        fs::create_dir_all(folder.join("empty/inner")).unwrap();
+        fs::create_dir(folder.join("linked")).unwrap();
+        symlink("../src", folder.join("linked/src")).unwrap();
+        symlink("src", folder.join("code")).unwrap();
+
+        let entries = list(&project, at("")).unwrap().into_iter().filter(|entry| entry.is_folder);
+        let names: Vec<_> = entries.map(|entry| (entry.name, entry.is_ignored)).collect();
+        let shown = ["code", "empty/inner", "linked", "module/lib", "src/main/java", "src-b", "web/dist/js"];
+        assert_eq!(names, shown.map(|name| (name.to_string(), name.starts_with("web"))));
+        assert_eq!(list(&project, at("src/main/java")).unwrap()[0].name, "b");
     }
 
     #[test]

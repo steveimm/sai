@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 use std::fs::File;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::Path;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,9 +18,11 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 
 use crate::web::api::{self, Failure, Reply};
-use crate::web::pane::Pane;
-use crate::web::project::Project;
-use crate::web::{page, tab};
+use crate::web::language::{self, Joining, kind_of};
+use crate::web::page;
+use crate::web::projects::Projects;
+use crate::web::tab::{self, Stream};
+use crate::web::terminals::{self, Named};
 
 /// How long a connection may take to say what it wants.
 const REQUEST_TIME: Duration = Duration::from_secs(10);
@@ -33,17 +35,21 @@ const CONTENT_POLICY: &str = "default-src 'none'; script-src 'self'; style-src '
 /// Everything that lives as long as `sai serve`.
 pub struct Server {
     token: String,
-    pub project: Arc<Project>,
-    pub pane: Arc<Pane>,
+    projects: Arc<Projects>,
 }
 
 impl Server {
-    pub fn new(folder: PathBuf) -> Result<Self> {
+    /// Opens the first folder.
+    pub fn new(folder: &Path) -> Result<Self> {
         let mut random = [0; 32];
         File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut random)).context("Cannot make a token")?;
         let token = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        let project = Arc::new(Project::new(folder)?);
-        Ok(Self { token, pane: Arc::new(Pane::new(project.folder())?), project })
+        Ok(Self { token, projects: Arc::new(Projects::new(folder)?) })
+    }
+
+    /// Ends sai and all that runs in the terminals.
+    pub async fn end(&self) {
+        self.projects.end().await;
     }
 
     pub fn token(&self) -> &str {
@@ -95,9 +101,24 @@ impl Server {
         {
             return Ok(file.map(BodyExt::boxed_unsync));
         }
-        if request.uri().path() == "/socket" {
+        // A request about a project has its ID in front. There is no other way to one, and no default.
+        let path = request.uri().path().to_string();
+        let own = path.strip_prefix("/project/").and_then(|path| Some(path.split_at(path.find('/')?)));
+        if let Some((id, path @ ("/socket" | "/language" | "/terminal"))) = own {
             check_origin(headers)?;
-            return self.open_socket(request);
+            let project = self.projects.find(id)?;
+            return match path {
+                "/socket" => open_socket(request, |stream| tab::talk(self, project, stream)),
+                "/terminal" => {
+                    let Named { id } = api::query(&request)?;
+                    open_socket(request, |stream| terminals::talk(self, project, id, stream))
+                }
+                _ => {
+                    let joining: Joining = api::query(&request)?;
+                    let kind = kind_of(&joining.server)?;
+                    open_socket(request, |stream| language::talk(self, project, kind, joining, stream))
+                }
+            };
         }
 
         if !self.has_token(&request) {
@@ -109,21 +130,27 @@ impl Server {
                 return Err(Failure::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "The request is not JSON."));
             }
         }
-        api::answer(self.project.clone(), request).await
+        match own {
+            Some((id, path)) => api::answer(self.projects.find(id)?, path, request).await,
+            None => api::answer_all(self.projects.clone(), request).await,
+        }
     }
+}
 
-    /// The token comes as the first message, because a page cannot add a header here.
-    fn open_socket(self: Arc<Self>, mut request: Request<Incoming>) -> Result<Reply, Failure> {
-        let reply = create_response_with_body(&request, || Full::default().boxed_unsync());
-        let reply = reply.map_err(|error| Failure::new(StatusCode::BAD_REQUEST, format!("This is not a WebSocket: {error}")))?;
-        tokio::spawn(async move {
-            if let Ok(stream) = hyper::upgrade::on(&mut request).await {
-                // It ends with an error when the tab is gone, which nobody has to know.
-                let _ = tab::talk(self, TokioIo::new(stream)).await;
-            }
-        });
-        Ok(reply)
-    }
+/// The token comes as the first message, because a page cannot add a header here.
+fn open_socket<Talk>(mut request: Request<Incoming>, talk: impl FnOnce(Stream) -> Talk + Send + 'static) -> Result<Reply, Failure>
+where
+    Talk: Future<Output = Result<()>> + Send,
+{
+    let reply = create_response_with_body(&request, || Full::default().boxed_unsync());
+    let reply = reply.map_err(|error| Failure::new(StatusCode::BAD_REQUEST, format!("This is not a WebSocket: {error}")))?;
+    tokio::spawn(async move {
+        if let Ok(stream) = hyper::upgrade::on(&mut request).await {
+            // It ends with an error when the tab is gone, which nobody has to know.
+            let _ = talk(TokioIo::new(stream)).await;
+        }
+    });
+    Ok(reply)
 }
 
 /// Refuses other pages. A tunnel can change the port and a proxy the scheme, so both only have to agree with the address in the browser.

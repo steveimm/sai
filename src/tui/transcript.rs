@@ -213,6 +213,14 @@ impl Transcript {
         }
     }
 
+    /// Lays out everything again, for other colors. The heights stay, and with them the place on screen.
+    pub fn recolor(&mut self) {
+        for block in &mut self.blocks {
+            block.cell.recolor();
+            block.layout = None;
+        }
+    }
+
     fn call(&self, id: &str, name: &str, arguments: &str) -> Cell {
         let mut tool = Tool::new(id, name, arguments, &self.cwd);
         tool.skill = skill_of(&tool, &self.skills);

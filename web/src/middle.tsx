@@ -1,12 +1,20 @@
 import X from "lucide-solid/icons/x"
-import { createEffect, For, lazy, onMount, Show } from "solid-js"
+import { createEffect, createRenderEffect, For, lazy, onMount, Show } from "solid-js"
+import { Dynamic } from "solid-js/web"
+import { Bottom } from "./bottom.tsx"
 import { Dialog } from "./dialog.tsx"
+import { FileIcon } from "./file-icon.tsx"
+import { isFocusLost } from "./focus.ts"
 import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
+import { below } from "./languages.ts"
+import { Line } from "./line.tsx"
 import { isCode } from "./panes.ts"
+import { Path } from "./path.tsx"
 import { nameIn } from "./paths.ts"
-import { closeTab, focusTab, isPreview, isSame, keepTab, selectedTab, selectTab, type Tab, tabs } from "./tabs.ts"
-import { close, closing, forgetDraft, isEditable, setClosing, unsaved } from "./unsaved.ts"
+import { TabBar } from "./tab-bar.tsx"
+import { closeTab, focusTab, isPreview, isSame, keepTab, selectedTab, selectTab, type Tab, tabs, target } from "./tabs.ts"
+import { close, closing, forgetDraft, hasUnsavedText, setClosing } from "./unsaved.ts"
 
 const EditorView = lazy(() => import("./editor.tsx"))
 const DiffView = lazy(() => import("./diff.tsx"))
@@ -15,6 +23,7 @@ function TabName(props: { tab: Tab }) {
     const kind = () => props.tab.kind === "diff" && (props.tab.staged ? " staged" : " changed")
     return (
         <>
+            <FileIcon path={props.tab.path} />
             {nameIn(props.tab.path)}
             <Show when={kind()}>
                 <span class="kind">{kind()}</span>
@@ -53,8 +62,10 @@ function CloseDialog(props: { tab: Tab }) {
 /** The open files and changes, and below them the one that is selected. */
 export function Middle() {
     const shows = (kind: Tab["kind"]) => selectedTab()?.kind === kind
-    const isUnsaved = (tab: Tab) => isEditable(tab) && unsaved().has(tab.path)
     let middle!: HTMLElement
+    let views!: HTMLDivElement
+    // The keys after enter must not go to where the user was before. The editor takes the focus from here when it has the text.
+    createRenderEffect(() => target()?.takesFocus && (isFocusLost() || !views.contains(document.activeElement)) && views.focus())
     const reveal = () => middle.querySelector(".tab.selected")?.scrollIntoView({ block: "nearest", inline: "nearest" })
     createEffect(() => {
         selectedTab()
@@ -64,12 +75,12 @@ export function Middle() {
     return (
         <section class="middle" ref={middle} hidden={!isCode()}>
             <Show when={tabs().length > 0}>
-                <div class="tabs">
+                <TabBar>
                     <For each={tabs()}>
                         {(tab) => (
                             <div
                                 class="tab"
-                                classList={{ selected: isSame(tab, selectedTab()), preview: isPreview(tab), unsaved: isUnsaved(tab) }}
+                                classList={{ selected: isSame(tab, selectedTab()), preview: isPreview(tab), unsaved: hasUnsavedText(tab) }}
                             >
                                 <button
                                     type="button"
@@ -90,7 +101,7 @@ export function Middle() {
                                     onClick={() => close(tab)}
                                 >
                                     <X size={14} />
-                                    <Show when={isUnsaved(tab)}>
+                                    <Show when={hasUnsavedText(tab)}>
                                         <span role="img" aria-label="Unsaved">
                                             ●
                                         </span>
@@ -99,14 +110,20 @@ export function Middle() {
                             </div>
                         )}
                     </For>
-                </div>
+                </TabBar>
             </Show>
-            <Kept isShown={shows("file")}>
-                <EditorView />
-            </Kept>
-            <Kept isShown={shows("diff")}>
-                <DiffView />
-            </Kept>
+            <Show when={selectedTab()}>{(tab) => <Path path={tab().path} />}</Show>
+            <div class="views" ref={views} tabIndex={-1}>
+                <Kept isShown={shows("file")}>
+                    <EditorView />
+                </Kept>
+                <Kept isShown={shows("diff")}>
+                    <DiffView />
+                </Kept>
+            </div>
+            <Bottom />
+            <Dynamic component={below()?.Over} />
+            <Line />
             <Show when={closing()}>{(tab) => <CloseDialog tab={tab()} />}</Show>
         </section>
     )

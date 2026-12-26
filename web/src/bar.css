@@ -1,0 +1,143 @@
+/* The bar at the top. */
+.bar {
+    flex: none;
+    height: var(--row);
+    padding: 0 6px 0 12px;
+    display: flex;
+    align-items: center;
+    border-bottom: 1px solid var(--line);
+}
+
+.bar .folder {
+    flex: 0 1 auto;
+    min-width: 48px;
+    color: var(--text);
+}
+
+.bar .session {
+    flex: 0 4 auto;
+    margin-left: 12px;
+    color: var(--dim);
+}
+
+.bar .space {
+    min-width: 12px;
+}
+
+.bar button {
+    position: relative;
+    flex: none;
+    color: var(--dim);
+}
+
+.bar .folder:hover {
+    color: var(--accent);
+}
+
+.bar .panes {
+    flex: none;
+    height: 100%;
+    display: flex;
+}
+
+.bar .panes.unused {
+    visibility: hidden;
+}
+
+.bar .panes button {
+    width: 28px;
+    height: 100%;
+    display: grid;
+    place-items: center;
+}
+
+.bar button:hover,
+.bar button[aria-pressed="true"] {
+    color: var(--text);
+}
+
+.bar .switch {
+    flex: none;
+    height: 20px;
+    margin-right: 6px;
+    display: flex;
+    border: 1px solid var(--line);
+}
+
+.bar .switch button {
+    width: 48px;
+    line-height: 18px;
+}
+
+.bar .switch button[aria-pressed="true"] {
+    background: var(--selected);
+}
+
+/* The pane at the bottom. */
+.bottom {
+    flex: 0 1 var(--bottom);
+    min-height: var(--min-bottom);
+    display: flex;
+    flex-direction: column;
+}
+
+.bottom .title {
+    flex: none;
+    height: var(--list-row);
+    padding-right: 12px;
+    display: flex;
+    align-items: center;
+    border-bottom: 1px solid var(--line);
+    color: var(--dim);
+}
+
+.bottom .tabs {
+    flex: 0 1 auto;
+    height: 100%;
+    border: 0;
+}
+
+/* A tab without a cross. */
+.bottom .tab .name:last-child {
+    padding-right: 12px;
+}
+
+.bottom .title > button {
+    padding: 0 8px;
+    display: grid;
+    color: var(--dim);
+}
+
+.bottom .title > button:hover {
+    color: var(--text);
+}
+
+.bottom .view {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.bottom .rows {
+    flex: 1;
+    border: 0;
+}
+
+.bottom[hidden],
+.bottom .view[hidden] {
+    display: none;
+}
+
+.shell {
+    position: relative;
+    flex: 1;
+}
+
+.shell .screen {
+    left: 12px;
+}
+
+.bottom .error {
+    padding-left: 34px;
+}

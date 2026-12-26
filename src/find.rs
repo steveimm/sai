@@ -1,11 +1,14 @@
 use std::cmp::Reverse;
-use std::io::ErrorKind;
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ignore::WalkBuilder;
+use ignore::{DirEntry, WalkBuilder};
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
@@ -15,15 +18,82 @@ use crate::text::composed;
 pub const MAX_FILES: usize = 50_000;
 const MAX_ITEMS: usize = 100;
 const MAX_AGE: Duration = Duration::from_secs(5);
+/// How much the rules for a folder and all folders above it can cost, see `cost_of`. The library needs up to 3 KB of memory for each unit.
+/// All templates of gitignore.io together cost 17,000.
+const MAX_RULES: usize = 40_000;
+/// More than any file with rules has with its comments.
+const MAX_RULE_FILE: u64 = 10_000_000;
 
-/// Walks through a folder without `.git` and what `.gitignore` names, also when it is in no repository.
-pub fn walker(root: &Path) -> WalkBuilder {
+/// What a walk has left out, because its rules are too large or have no end, as a cloned repository can have them: folders,
+/// or the largest file with rules when those above the first folder are too large. Then no rules count.
+pub type LeftOut = Arc<Mutex<Vec<PathBuf>>>;
+
+/// Walks through a folder without `.git` and what `.gitignore` names, also when it is in no repository, and without what is not wanted.
+pub fn walker(root: &Path, is_wanted: impl Fn(&DirEntry) -> bool + Send + Sync + 'static) -> (WalkBuilder, LeftOut) {
     // The path can leave a repository with .. or through a link.
     let real = root.canonicalize().unwrap_or_else(|_| root.into());
     let in_repository = real.ancestors().any(|folder| folder.join(".git").exists());
+    let above: Vec<_> = real.ancestors().flat_map(rules_in).collect();
+    let cost = above.iter().fold(0, |sum: usize, (cost, _)| sum.saturating_add(*cost));
+    let has_rules = cost <= MAX_RULES;
+    let largest = above.into_iter().max_by_key(|(cost, _)| *cost).filter(|_| !has_rules);
+    // The caller knows the folder by its own path, which can lead through a link.
+    let largest = largest.map(|(_, path)| path.strip_prefix(&real).map(|own| root.join(own)).unwrap_or(path));
+    let left_out = LeftOut::new(Mutex::new(largest.into_iter().collect()));
+
+    // What the rules cost for each folder on the way to the present one.
+    let (costs, own) = (Mutex::new(vec![cost]), left_out.clone());
+    let filter = move |entry: &DirEntry| {
+        if entry.file_name() == ".git" || !is_wanted(entry) {
+            return false;
+        }
+        if !has_rules || !entry.file_type().is_some_and(|kind| kind.is_dir()) {
+            return true;
+        }
+        let mut costs = costs.lock().expect("a panic ends sai");
+        costs.truncate(entry.depth());
+        let cost = rules_in(entry.path()).fold(costs[entry.depth() - 1], |sum, (cost, _)| sum.saturating_add(cost));
+        costs.push(cost);
+        if cost > MAX_RULES {
+            own.lock().expect("a panic ends sai").push(entry.path().into());
+        }
+        cost <= MAX_RULES
+    };
     let mut builder = WalkBuilder::new(root);
-    builder.hidden(false).require_git(in_repository).filter_entry(|entry| entry.file_name() != ".git");
-    builder
+    builder.hidden(false).require_git(in_repository).ignore(has_rules).git_ignore(has_rules).filter_entry(filter);
+    (builder, left_out)
+}
+
+/// The files with rules in a folder, and what these cost.
+fn rules_in(folder: &Path) -> impl Iterator<Item = (usize, PathBuf)> {
+    [".gitignore", ".ignore"].into_iter().map(|name| folder.join(name)).map(|path| (cost_of_rules(&path), path))
+}
+
+/// What the rules in a file cost. What cannot be opened has none, and what has no end more than any limit.
+fn cost_of_rules(path: &Path) -> usize {
+    let Ok(found) = path.metadata() else { return 0 };
+    let is_null = || Path::new("/dev/null").metadata().is_ok_and(|null| null.rdev() == found.rdev());
+    if found.is_dir() || (found.file_type().is_char_device() && is_null()) {
+        return 0;
+    }
+    // Opening a pipe would wait.
+    if !found.is_file() {
+        return usize::MAX;
+    }
+    let Ok(file) = File::open(path) else { return 0 };
+    let mut text = Vec::new();
+    match file.take(MAX_RULE_FILE + 1).read_to_end(&mut text) {
+        Ok(size) if size as u64 <= MAX_RULE_FILE => text.split(|byte| *byte == b'\n').map(cost_of).sum(),
+        _ => usize::MAX,
+    }
+}
+
+/// Wildcards need the most memory, and names the least.
+fn cost_of(rule: &[u8]) -> usize {
+    if rule.is_empty() || rule.starts_with(b"#") {
+        return 0;
+    }
+    1 + rule.len() / 8 + rule.iter().filter(|byte| b"*?[]{},\\".contains(byte)).count()
 }
 
 /// The path that the user may not read, when this is the reason for an error of the walker.
@@ -144,7 +214,7 @@ impl FileIndex {
 }
 
 fn list_files(cwd: &Path) -> Vec<String> {
-    let entries = walker(cwd).build().flatten();
+    let entries = walker(cwd, |_| true).0.build().flatten();
     let path = |entry: ignore::DirEntry| {
         let path = entry.path().strip_prefix(cwd).ok()?.to_str()?;
         let folder = entry.file_type().is_some_and(|kind| kind.is_dir());
@@ -154,4 +224,80 @@ fn list_files(cwd: &Path) -> Vec<String> {
     let mut paths: Vec<String> = entries.filter_map(path).take(MAX_FILES).collect();
     paths.sort_by_cached_key(|path| (path.trim_end_matches('/').matches('/').count(), path.to_lowercase()));
     paths
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+    use crate::files::TemporaryFolder;
+
+    /// Files with rules that hold these bytes, and `a.txt`, `a.log`, `sub/b.txt`, `sub/b.log` and `sub/deep/c.txt` next to them.
+    fn walked(rules: &[(&str, &str)], links: &[(&str, &str)]) -> (String, Vec<String>) {
+        let root = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        fs::create_dir_all(root.path().join("sub/deep")).unwrap();
+        for file in ["a.txt", "a.log", "sub/b.txt", "sub/b.log", "sub/deep/c.txt"] {
+            fs::write(root.path().join(file), "").unwrap();
+        }
+        rules.iter().for_each(|(path, text)| fs::write(root.path().join(path), text).unwrap());
+        links.iter().for_each(|(path, target)| symlink(target, root.path().join(path)).unwrap());
+
+        let (walker, left_out) = walker(root.path(), |_| true);
+        let name = |path: &Path| path.strip_prefix(root.path()).unwrap().to_str().unwrap().to_string();
+        let files = walker.build().flatten().filter(|entry| entry.file_type().unwrap().is_file());
+        let mut names: Vec<_> = files.map(|entry| name(entry.path())).filter(|name| !name.ends_with("ignore")).collect();
+        names.sort();
+        let left_out = left_out.lock().unwrap().iter().map(|path| name(path)).collect();
+        (names.join(" "), left_out)
+    }
+
+    const ALL: &str = "a.log a.txt sub/b.log sub/b.txt sub/deep/c.txt";
+    const WITHOUT_LOGS: &str = "a.txt sub/b.txt sub/deep/c.txt";
+
+    #[test]
+    fn rules_that_are_empty_or_linked_leave_nothing_out() {
+        let logs = [(".gitignore", "*.log\n"), ("empty", ""), ("rules", "*.log\n")];
+        // Each link is at the top next to the rules, and then below.
+        for target in ["empty", "/dev/null", "gone", ".ignore"] {
+            assert_eq!(walked(&logs[1..2], &[(".ignore", target)]).1, [""; 0], "{target}");
+            let (names, left_out) = walked(&logs, &[(".ignore", target)]);
+            assert_eq!((names.replace(" empty", "").replace(" rules", ""), left_out), (WITHOUT_LOGS.into(), vec![]), "{target}");
+            let below = target.replace("empty", "../empty");
+            let (names, left_out) = walked(&logs, &[("sub/.gitignore", &below)]);
+            assert_eq!((names.replace(" empty", "").replace(" rules", ""), left_out), (WITHOUT_LOGS.into(), vec![]), "{target}");
+        }
+        assert_eq!(walked(&[("sub/.gitignore", "*.log")], &[(".ignore", "sub/.gitignore")]), (WITHOUT_LOGS.into(), vec![]));
+        assert_eq!(walked(&[(".gitignore", "# *.log")], &[]), (ALL.into(), vec![]));
+        let comments = "# a comment\n".repeat(200_000) + "*.log\n";
+        assert_eq!(walked(&[(".gitignore", &comments)], &[]), (WITHOUT_LOGS.into(), vec![]));
+    }
+
+    #[test]
+    fn rules_that_need_too_much_memory_are_left_out_with_their_folder() {
+        let rules = |cost: usize| "*.log\n".to_string() + &("name".repeat(1000) + "\n").repeat(cost / 501 + 1);
+        let (large, whole) = (rules(MAX_RULES * 2 / 3), rules(MAX_RULES));
+        assert_eq!(walked(&[(".gitignore", &large)], &[]), (WITHOUT_LOGS.into(), vec![]));
+        assert_eq!(walked(&[("sub/.gitignore", &whole)], &[]), ("a.log a.txt".into(), vec!["sub".into()]));
+        // A short text with many wildcards costs as much. Those of all folders on the way count together.
+        assert_eq!(walked(&[("sub/.gitignore", &"a*?b".repeat(MAX_RULES / 2))], &[]).1, ["sub"]);
+        let both = [(".gitignore", &*large), ("sub/.ignore", "*.log\n"), ("sub/deep/.gitignore", &large)];
+        assert_eq!(walked(&both, &[]), ("a.txt sub/b.txt".into(), vec!["sub/deep".into()]));
+        assert_eq!(walked(&[(".gitignore", &large), (".ignore", &whole)], &[]), (ALL.into(), vec![".ignore".into()]));
+
+        for target in ["/dev/zero", "/proc/self/pagemap"] {
+            if Path::new(target).exists() {
+                assert_eq!(walked(&[], &[("sub/.gitignore", target)]), ("a.log a.txt".into(), vec!["sub".into()]));
+                assert_eq!(walked(&[], &[(".gitignore", target)]), (ALL.into(), vec![".gitignore".into()]));
+            }
+        }
+    }
+
+    #[test]
+    fn a_pipe_in_place_of_rules_is_not_opened() {
+        let root = TemporaryFolder::new(&std::env::temp_dir()).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(root.path().join(".gitignore")).status().unwrap().success());
+        assert_eq!(list_files(root.path()), [".gitignore"]);
+    }
 }

@@ -11,7 +11,7 @@ const files = new Map<string, string>()
 const requests: string[] = []
 let gate = Promise.resolve()
 let isConnected = true
-let folder = "/work"
+let version = "1"
 let isReloaded = false
 const listeners = new Map<string, (event: { preventDefault: () => void }) => void>()
 let socket!: Socket
@@ -50,7 +50,7 @@ const hashOf = (text: string) => `hash of ${text}`
 
 async function answer(address: string, { method, body, signal }: RequestInit) {
     const { pathname, searchParams } = new URL(address, "http://a")
-    if (pathname === "/api/project") return Response.json({ folder, version: "1" })
+    if (!pathname.endsWith("/api/file")) return Response.json({ id: "1", folder: "/work", version })
     const input = method === "PUT" ? JSON.parse(String(body)) : { path: searchParams.get("path") }
     requests.push(`${method} ${input.path}`)
     const before = files.get(input.path)
@@ -77,7 +77,8 @@ Object.assign(globalThis, {
         getItem: () => null,
         setItem: (key: string) => assert(!key.startsWith("unsaved"), key),
     },
-    location: { hash: "", protocol: "http:", host: "a", reload: () => (isReloaded = true) },
+    history: { replaceState: () => {} },
+    location: { hash: "", search: "", protocol: "http:", host: "a", reload: () => (isReloaded = true) },
     fetch: answer,
 })
 
@@ -594,15 +595,15 @@ test("a file that cannot be shown says why", async () => {
     assert.deepEqual([document.text()?.toString(), document.error()], ["here", undefined])
 })
 
-test("the page does not turn into another project while it has unsaved text", async () => {
+test("the page does not load a new version of itself while it has unsaved text", async () => {
     const document = await open("a", "one")
     document.edit(Text.of(["mine"]))
     listeners.get("pagehide")?.({ preventDefault: () => {} })
-    folder = "/other"
+    version = "2"
     socket.onclose()
     mock.timers.tick(2000)
     await settle()
-    assert.deepEqual([connection(), isReloaded, document.text()?.toString()], ["replaced", false, "mine"])
+    assert.deepEqual([connection(), isReloaded, document.text()?.toString()], ["outdated", false, "mine"])
 
     document.edit(Text.of(["one"]))
     mock.timers.tick(2000)

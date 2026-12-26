@@ -67,6 +67,12 @@ impl Stream {
         &self.rows
     }
 
+    /// Renders everything again, for other colors.
+    pub fn recolor(&mut self) {
+        self.code.clear();
+        self.restart();
+    }
+
     fn restart(&mut self) {
         self.rows.clear();
         self.changed = true;

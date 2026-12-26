@@ -47,6 +47,13 @@ export const isPreview = (tab: Tab) => isSame(tab, open().preview)
  */
 export { step, target }
 
+let leave = () => {}
+
+/** Sets what happens before the user leaves a place by anything but a click on a tab. */
+export function beforeJump(run: () => void) {
+    leave = run
+}
+
 export const goToChange = (by: 1 | -1) => setStep({ by })
 
 export function isSame(one: Tab | undefined, other: Tab | undefined): boolean {
@@ -71,6 +78,7 @@ export function openTab(tab: Tab) {
 
 /** Shows a file until the next one is shown like this, for a click in a list. All of them take the same tab. */
 export function previewTab(tab: Tab, place?: Place) {
+    leave()
     if (place) setTarget({ tab, place, takesFocus: false })
     if (indexOf(tab) >= 0) return selectTab(tab)
     const { preview } = open()
@@ -95,6 +103,13 @@ export function focusTab(tab: Tab, place?: Place) {
     showMiddle()
     selectTab(tab)
     setTarget({ tab, place, takesFocus: true })
+}
+
+/** Opens a tab, as the preview or to stay, and goes to its view. */
+export function goTo(tab: Tab, place?: Place, open = openTab) {
+    leave()
+    open(tab)
+    focusTab(tab, place)
 }
 
 /** Does nothing when the new path has a tab already. */

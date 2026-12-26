@@ -2,29 +2,48 @@ import { type Accessor, createEffect, createSignal, onCleanup, untrack } from "s
 import type { Failure } from "./types/Failure.ts"
 import type { FromPage } from "./types/FromPage.ts"
 import type { Git } from "./types/Git.ts"
+import type { Open } from "./types/Open.ts"
+import type { Shell } from "./types/Shell.ts"
 import type { Terminal } from "./types/Terminal.ts"
 import type { ToPage } from "./types/ToPage.ts"
 import type { Welcome } from "./types/Welcome.ts"
 
-const RETRY = 2000
+export const RETRY = 2000
 /** The server says something every 10 seconds. After this time without a word, the connection is dead. */
 const SILENCE = 20_000
-const PROJECT = "/api/project"
+const PROJECTS = "/api/projects"
+/** Requests with these starts are about no single project. All others go to the one of this page. */
+const SHARED = [PROJECTS, "/api/programs"]
 
 /**
  * `refused` means that the token is not that of this server, which makes a new one at each start.
- * `replaced` means that another project has this address, and `outdated` that sai has another version. Unsaved text keeps the page open then.
+ * `outdated` means that sai has another version. Unsaved text keeps the page open then.
+ * `closed` means that the user has closed the folder, `missing` that it cannot be opened, and `asking` that he has to allow it first.
  */
-type Connection = "starting" | "open" | "lost" | "refused" | "replaced" | "outdated"
+type Connection = "starting" | "open" | "lost" | "refused" | "outdated" | "closed" | "missing" | "asking"
 
 const [connection, setConnection] = createSignal<Connection>("starting")
 const [project, setProject] = createSignal<Welcome>()
-/** Null without a repository, and undefined until the server has looked. */
+/** Null when git has failed, and undefined until the server has looked. */
 const [git, setGit] = createSignal<Git | null>()
+/** The terminals in the pane at the bottom. */
+const [terminals, setTerminals] = createSignal<Shell[]>([])
+/** Whether the folder is still on disk. */
+const [exists, setExists] = createSignal(true)
+/** The folder about which the page asks, or why it cannot be opened. */
+const [reason, setReason] = createSignal("")
 
 let mayReload = () => true
 
-export { connection, git, project }
+export { connection, exists, git, project, reason, terminals }
+
+/** The address of the page for a folder. */
+export const addressOf = (folder: string) => `/?folder=${encodeURIComponent(folder).replaceAll("%2F", "/")}`
+
+/** Names the project of this page for the server, which has a new one each time the folder is opened. */
+let projectId = ""
+
+const addressIn = (path: string) => (SHARED.some((start) => path.startsWith(start)) ? path : `/project/${projectId}${path}`)
 
 /** Sets what has to be true before the page loads itself again. */
 export function checkBeforeReload(check: () => boolean) {
@@ -40,6 +59,9 @@ export class RequestError extends Error {
         this.status = status
     }
 }
+
+/** Whether a request has got no answer. The page says so itself. */
+export const isOffline = (error: unknown) => error instanceof RequestError && error.status === 0
 
 interface Options {
     token?: string
@@ -72,21 +94,16 @@ export async function* requestLines<Output>(path: string, input: Record<string, 
     }
 }
 
-async function send(
-    method: string,
-    path: string,
-    input: Record<string, unknown>,
-    { token = ownToken, signal }: Options,
-): Promise<Response> {
+async function send(method: string, path: string, input: Record<string, unknown>, { token, signal }: Options): Promise<Response> {
     const isGet = method === "GET"
     const query = isGet ? `?${new URLSearchParams(Object.entries(input).map(([name, value]) => [name, String(value)]))}` : ""
-    const headers: Record<string, string> = { authorization: `Bearer ${token}` }
+    const headers: Record<string, string> = { authorization: `Bearer ${token ?? ownToken}` }
     if (!isGet) headers["content-type"] = "application/json"
     const body = isGet ? null : JSON.stringify(input)
     const either = AbortSignal.any([alive.signal, ...(signal ? [signal] : [])])
-    const reply = await fetch(path + query, { method, headers, body, signal: either }).catch(fail)
-    // Another server has this address now, and only `connect` may talk to it.
-    if (reply.status === 401 && path !== PROJECT) fail()
+    const reply = await fetch(addressIn(path) + query, { method, headers, body, signal: either }).catch(fail)
+    // Another server has this address now, or the folder was closed, and only `connect` may ask for it again.
+    if (token === undefined && [401, 410, 421].includes(reply.status)) fail()
     if (!reply.ok) throw new RequestError(reply.status, ((await reply.json().catch(fail)) as Failure).error)
     return reply
 }
@@ -103,7 +120,7 @@ function storedToken(): string {
     return localStorage.getItem("token") ?? ""
 }
 
-/** That of the server to which this page belongs. The stored one can already be that of another project. */
+/** That of the server to which this page belongs. The stored one can already be that of another server. */
 let ownToken = ""
 
 /** A token from the address. Any other page can open this one with a wrong one, so it is stored only when the server takes it. */
@@ -112,10 +129,13 @@ let givenToken: string | undefined
 /** The part of an address after `#` is never sent, so only this page knows the token. */
 function takeToken() {
     givenToken = /^#token=(\w+)$/.exec(location.hash)?.[1]
-    if (givenToken) history.replaceState(null, "", location.pathname)
+    if (givenToken) history.replaceState(null, "", location.pathname + location.search)
 }
 
-let socket: WebSocket | undefined
+type Data = string | ArrayBuffer
+
+/** The WebSocket of this page. */
+let socket: Socket | undefined
 
 /** Connects now, and again whenever the connection is lost. */
 export function start() {
@@ -132,16 +152,43 @@ export function start() {
     connect()
 }
 
-async function connect() {
+/** Asks for the project of this page, and opens its folder when this server does not have it. */
+async function greet(options: Options, isWanted: boolean): Promise<Welcome> {
+    const known = project()
+    const open = (folder: string | null, isWanted: boolean) =>
+        request<Welcome>("POST", `${PROJECTS}/open`, { folder, isWanted } satisfies Open, options)
+    if (!known) return open(new URLSearchParams(location.search).get("folder"), isWanted)
+    if (isWanted) return open(known.folder, true)
+    return request<Welcome>("GET", "/api/project", {}, options).catch((error) => {
+        // A server that has started again knows none of its earlier projects.
+        if (error instanceof RequestError && error.status === 421) return open(known.folder, true)
+        throw error
+    })
+}
+
+/** Opens the folder of this page, because the user wants it. */
+export const openAgain = () => connect(true)
+
+async function connect(isWanted = false) {
     // The address can change until the server has answered, and only this token was tried then.
     const given = givenToken
     givenToken = undefined
     const token = given ?? storedToken()
+    const accept = () => {
+        ownToken = token
+        if (given) localStorage.setItem("token", given)
+    }
     let welcome: Welcome
     try {
-        welcome = await request("GET", PROJECT, {}, { token, signal: AbortSignal.timeout(SILENCE) })
+        welcome = await greet({ token, signal: AbortSignal.timeout(SILENCE) }, isWanted)
     } catch (error) {
-        if (error instanceof RequestError && error.status === 401) {
+        const { status, message } = error instanceof RequestError ? error : { status: 0, message: "" }
+        const state = ({ 403: "missing", 404: "missing", 410: "closed", 422: "missing", 428: "asking" } as const)[status]
+        if (state) {
+            accept()
+            setReason(message)
+            setConnection(state)
+        } else if (status === 401) {
             if (given) connect()
             else setConnection("refused")
         } else {
@@ -151,37 +198,67 @@ async function connect() {
         }
         return
     }
-    if (given) localStorage.setItem("token", given)
+    accept()
+    projectId = welcome.id
 
     const known = project()
-    if (!known || known.folder === welcome.folder) ownToken = token
-    // Another version of the page or another project has this address now.
-    if (known && (known.folder !== welcome.folder || known.version !== welcome.version)) {
+    if (known && known.version !== welcome.version) {
         if (mayReload()) return location.reload()
-        setConnection(known.folder === welcome.folder ? "outdated" : "replaced")
-        // The user can get rid of the unsaved text, or start the right server again.
-        setTimeout(connect, RETRY)
+        setConnection("outdated")
+        // The user can get rid of the unsaved text.
+        setTimeout(() => connect(), RETRY)
         return
     }
-    if (!known) setProject(welcome)
+    if (!known) {
+        // A reload and a bookmark lead to this folder again.
+        history.replaceState(null, "", addressOf(welcome.folder))
+        setProject(welcome)
+    }
     open()
 }
 
 function retry() {
     setConnection("lost")
-    setTimeout(connect, RETRY)
+    setTimeout(() => connect(), RETRY)
+}
+
+export type Socket = ReturnType<typeof openSocket>
+
+/**
+ * Opens a WebSocket of the project of this page and logs in. `hear` gets the answer to the login first, and nothing is sent before it.
+ * After `close`, neither `hear` nor `lose` is called, because a dead connection takes long to close.
+ */
+export function openSocket(path: string, hear: (data: Data, isFirst: boolean) => void, lose: () => void) {
+    const socket = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}${addressIn(path)}`)
+    socket.binaryType = "arraybuffer"
+    let isOpen = false
+    socket.onopen = () => socket.send(JSON.stringify({ type: "login", token: ownToken } satisfies FromPage))
+    socket.onmessage = ({ data }: MessageEvent<Data>) => {
+        const isFirst = !isOpen
+        isOpen = true
+        hear(data, isFirst)
+    }
+    socket.onclose = lose
+    const sendData = (data: string | Uint8Array<ArrayBuffer>) => isOpen && socket.send(data)
+    return {
+        send: sendData,
+        say: (message: FromPage) => sendData(JSON.stringify(message)),
+        write: (keys: string) => sendData(new TextEncoder().encode(keys)),
+        close() {
+            socket.onmessage = socket.onclose = null
+            socket.close()
+        },
+    }
 }
 
 function open() {
-    const next = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/socket`)
-    next.binaryType = "arraybuffer"
-    const lose = () => {
+    const end = () => {
         clearTimeout(silence)
-        // A dead connection takes long to close, and nothing it still brings may count.
-        next.onmessage = null
-        next.onclose = null
-        next.close()
+        socket?.close()
         socket = undefined
+    }
+    const lose = () => {
+        end()
         retry()
     }
     const giveUp = () => {
@@ -189,26 +266,28 @@ function open() {
         lose()
     }
     let silence = setTimeout(giveUp, SILENCE)
-    next.onopen = () => next.send(JSON.stringify({ type: "login", token: ownToken } satisfies FromPage))
-    next.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
+    const hearAny = (data: Data, isFirst: boolean) => {
         clearTimeout(silence)
         silence = setTimeout(giveUp, SILENCE)
-
-        // The first message is the answer to the login.
-        const isFirst = socket !== next
         if (isFirst) {
-            socket = next
             setConnection("open")
+            setExists(true)
             sendShown()
         }
-        if (typeof data === "string") hear(JSON.parse(data), isFirst)
-        else listener?.output(new Uint8Array(data))
+        if (typeof data !== "string") return listener?.output(new Uint8Array(data))
+        const message: ToPage = JSON.parse(data)
+        if (message.type !== "closed") return hear(message, isFirst)
+        end()
+        endRequests()
+        setConnection("closed")
     }
-    next.onclose = lose
+    socket = openSocket("/socket", hearAny, lose)
 }
 
 function hear(message: ToPage, isFirst: boolean) {
     if (message.type === "git") setGit(message.state)
+    else if (message.type === "terminals") setTerminals(message.terminals)
+    else if (message.type === "folder") setExists(message.exists)
     else if (message.type === "terminal") listener?.terminal(message, isFirst)
     else if (message.type === "changed") {
         const changed = new Set(message.paths)
@@ -220,14 +299,10 @@ function hear(message: ToPage, isFirst: boolean) {
 }
 
 /** Without a connection, nothing is sent. */
-export function say(message: FromPage) {
-    socket?.send(JSON.stringify(message))
-}
+export const say = (message: FromPage) => socket?.say(message)
 
 /** Keys for sai. */
-export function write(keys: string) {
-    socket?.send(new TextEncoder().encode(keys))
-}
+export const write = (keys: string) => socket?.write(keys)
 
 /** The pane of sai. */
 interface Listener {

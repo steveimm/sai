@@ -6,12 +6,17 @@ use ts_rs::{Config, TS};
 
 use crate::files::TemporaryFolder;
 use crate::web::api::Failure;
+use crate::web::branches::{Branches, Target};
 use crate::web::changes::{Changes, Sides, Undone};
-use crate::web::files::{Entry, Location, NewEntry, Rename, Save, Saved, TextFile};
+use crate::web::files::{Entry, Location, NewEntry, Rename, Save, Saved, TextFile, Together, Wanted};
+use crate::web::language::environment::{Choice, Environments, Part};
+use crate::web::language::programs::Programs;
+use crate::web::language::{Ended, WantedServer};
 use crate::web::names::{Links, Name, Names};
-use crate::web::project::Welcome;
+use crate::web::projects::{Close, ClosedFolder, Folder, Open, Typed, Welcome};
 use crate::web::search::{Found, Replace, Replaced};
 use crate::web::tab::{FromPage, ToPage};
+use crate::web::terminals::{CloseTerminal, Closed};
 
 fn files(folder: &Path) -> BTreeMap<String, String> {
     let paths = fs::read_dir(folder).into_iter().flatten().map(|entry| entry.unwrap().path());
@@ -27,7 +32,14 @@ fn the_types_of_the_page_are_up_to_date() {
     FromPage::export_all(&config).unwrap();
     ToPage::export_all(&config).unwrap();
     Welcome::export_all(&config).unwrap();
+    Open::export_all(&config).unwrap();
+    Close::export_all(&config).unwrap();
+    ClosedFolder::export_all(&config).unwrap();
+    Typed::export_all(&config).unwrap();
+    Folder::export_all(&config).unwrap();
     Changes::export_all(&config).unwrap();
+    Branches::export_all(&config).unwrap();
+    Target::export_all(&config).unwrap();
     Sides::export_all(&config).unwrap();
     Undone::export_all(&config).unwrap();
     Location::export_all(&config).unwrap();
@@ -43,6 +55,16 @@ fn the_types_of_the_page_are_up_to_date() {
     Name::export_all(&config).unwrap();
     Names::export_all(&config).unwrap();
     Links::export_all(&config).unwrap();
+    Wanted::export_all(&config).unwrap();
+    Together::export_all(&config).unwrap();
+    Ended::export_all(&config).unwrap();
+    WantedServer::export_all(&config).unwrap();
+    Programs::export_all(&config).unwrap();
+    Part::export_all(&config).unwrap();
+    Environments::export_all(&config).unwrap();
+    Choice::export_all(&config).unwrap();
+    CloseTerminal::export_all(&config).unwrap();
+    Closed::export_all(&config).unwrap();
 
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/types");
     let types = files(folder.path());

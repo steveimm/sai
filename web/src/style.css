@@ -1,6 +1,5 @@
 /* The colors are those of src/tui/theme.rs and src/tui/highlight.rs. The first one of each pair is for light. */
 :root {
-    color-scheme: light dark;
     scrollbar-color: var(--line) transparent;
 
     --background: light-dark(#ffffff, #1c1c1c);
@@ -28,13 +27,17 @@
     --cyan: light-dark(#0f766e, #5ec8be);
     --white: light-dark(#dcdcdc, #d8d8d8);
 
+    /* Those of Catppuccin, as in sai. On white, most are darker than there, or nobody could read them well. */
     --code-keyword: light-dark(#8839ef, #cba6f7);
-    --code-string: light-dark(#40a02b, #a6e3a1);
-    --code-number: light-dark(#fe640b, #fab387);
+    --code-string: light-dark(#348123, #a6e3a1);
+    --code-constant: light-dark(#c54901, #fab387);
     --code-function: light-dark(#1e66f5, #89b4fa);
-    --code-type: light-dark(#df8e1d, #f9e2af);
-    --code-operator: light-dark(#04a5e5, #89dceb);
-    --code-comment: light-dark(#7c7f93, #9399b2);
+    --code-type: light-dark(#147e84, #f9e2af);
+    --code-variable: light-dark(#2b3a8c, #b4befe);
+    --code-parameter: light-dark(#a8324f, #eba0ac);
+    --code-macro: light-dark(#ce20a0, #f5c2e7);
+    --code-operator: light-dark(#5c5f77, #a6adc8);
+    --code-comment: light-dark(#6e7185, #9399b2);
 
     --font: system-ui, sans-serif;
     --code-font: ui-monospace, monospace;
@@ -47,6 +50,8 @@
     --min-left: 160px;
     --min-middle: 200px;
     --min-sai: 320px;
+    --min-views: 96px;
+    --min-bottom: 72px;
 }
 
 * {
@@ -110,6 +115,7 @@ dialog .choices {
     height: var(--list-row);
     padding: 0 12px;
     display: flex;
+    gap: 24px;
     justify-content: space-between;
     align-items: center;
 }
@@ -166,7 +172,7 @@ dialog .choices {
 }
 
 .fields input,
-.names input {
+.picker input {
     flex: 1;
     min-width: 0;
     padding: 0 12px;
@@ -229,11 +235,12 @@ dialog .choices {
     color: var(--line);
 }
 
-.strip .space {
+.space {
     flex: 1;
 }
 
-.strip .mark {
+.strip .mark,
+.bar .mark {
     position: absolute;
     bottom: 3px;
     right: 3px;
@@ -261,9 +268,16 @@ dialog .choices {
     flex-direction: column;
 }
 
-.middle > .view {
+.views {
     flex: 1;
-    min-height: 0;
+    min-height: var(--min-views);
+}
+
+/* They have the focus only until what is in them can take it. */
+.left:focus,
+.views:focus,
+.bottom:focus {
+    outline: none;
 }
 
 /* The line is one pixel wide, and the place to grab it is wider. */
@@ -281,6 +295,16 @@ dialog .choices {
     position: absolute;
     z-index: 1;
     inset: 0 -4px;
+}
+
+.border[aria-orientation="horizontal"] {
+    width: auto;
+    height: 1px;
+    cursor: row-resize;
+}
+
+.border[aria-orientation="horizontal"]::after {
+    inset: -4px 0;
 }
 
 .border:hover,
@@ -375,6 +399,11 @@ dialog .choices {
     flex-direction: column;
 }
 
+/* It has the focus only so that tab goes on from here. */
+.changes:focus {
+    outline: none;
+}
+
 .changes .commit {
     flex: none;
     padding: 8px 12px;
@@ -406,6 +435,11 @@ dialog .choices {
     border: 1px solid var(--line);
 }
 
+/* All three fit next to each other with their numbers. */
+.commit .action {
+    padding: 2px 8px;
+}
+
 .action:hover {
     background: var(--hover);
 }
@@ -429,11 +463,6 @@ dialog .choices {
 .problem .text {
     flex: 1;
     overflow: auto;
-}
-
-.problem.warning,
-.note.warning {
-    color: var(--yellow);
 }
 
 .search {
@@ -472,25 +501,83 @@ dialog .choices {
     white-space: nowrap;
 }
 
-.names {
+/* Only the end of a long path is shown, because that names the folder. The path itself is in a bdi. */
+.path {
+    overflow: hidden;
+    direction: rtl;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.picker .path {
+    flex: 1;
+    padding: 0 12px 0 4px;
+    text-align: left;
+}
+
+.picker .state {
+    padding-left: 12px;
+}
+
+.picker {
     width: 90vw;
     max-width: 560px;
     margin-top: 48px;
     padding: 0;
 }
 
-.names[open] {
+.picker[open] {
     max-height: calc(100vh - 96px);
     display: flex;
     flex-direction: column;
 }
 
-.names input {
+.picker .line {
     flex: none;
     height: var(--row);
+    padding-right: 12px;
+    display: flex;
+    align-items: center;
 }
 
-.names [role="listbox"] {
+.picker .line button {
+    display: grid;
+    color: var(--dim);
+}
+
+.status {
+    flex: none;
+    height: var(--list-row);
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border-top: 1px solid var(--line);
+    color: var(--dim);
+    white-space: pre;
+}
+
+/* The symbol at the start of each text stays in the narrowest pane. */
+.status > .one-line {
+    flex: 0 1 auto;
+    min-width: 18px;
+}
+
+.status button:hover {
+    color: var(--text);
+}
+
+.status .action,
+.servers .action {
+    padding: 0 8px;
+}
+
+.branch svg {
+    margin-right: 4px;
+    vertical-align: -2px;
+}
+
+.picker [role="listbox"] {
     overflow: auto;
     border-top: 1px solid var(--line);
 }
@@ -540,8 +627,30 @@ dialog .choices {
     color: var(--dim);
 }
 
+.found {
+    height: 100%;
+    display: flex;
+    align-items: center;
+}
+
+.found .folder {
+    flex: 1;
+    margin-left: 4px;
+    text-align: left;
+}
+
+.file-icon {
+    display: inline-block;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-right: 6px;
+    background: center / contain no-repeat;
+    vertical-align: -3px;
+}
+
 .row .match {
-    padding-left: 28px;
+    padding-left: 34px;
     font-family: var(--code-font);
     tab-size: 4;
 }
@@ -557,7 +666,14 @@ dialog .choices {
     display: none;
 }
 
+/* The keyboard has to reach the buttons, and nothing else in these rows has the focus. */
+.servers .actions {
+    display: flex;
+    opacity: 0;
+}
+
 .row:hover .actions,
+.row[aria-selected="true"] .actions,
 .row:focus-within .actions {
     display: flex;
 }
@@ -584,6 +700,58 @@ dialog .choices {
     text-align: right;
 }
 
+.servers {
+    height: 100%;
+    overflow: auto;
+}
+
+.servers .row:hover .actions,
+.servers .row:focus-within .actions {
+    opacity: 1;
+}
+
+.servers .part .name {
+    padding-left: 28px;
+}
+
+.servers .action {
+    flex: none;
+    margin-left: 4px;
+}
+
+.servers .letter {
+    flex: 0 1 auto;
+    max-width: 40%;
+    padding-left: 8px;
+}
+
+.servers .problem {
+    max-height: 200px;
+    border: 0;
+}
+
+.crumbs {
+    flex: none;
+    height: var(--list-row);
+    padding: 0 12px;
+    color: var(--dim);
+    line-height: var(--list-row);
+    text-align: left;
+}
+
+.crumbs button:enabled:hover {
+    color: var(--text);
+}
+
+.crumbs svg {
+    margin: 0 2px;
+    vertical-align: -2px;
+}
+
+.crumbs .file-icon {
+    margin-right: 4px;
+}
+
 .files .rows {
     flex: 1;
     border: 0;
@@ -608,6 +776,10 @@ dialog .choices {
 
 .entry .name.ignored {
     color: var(--dim);
+}
+
+.entry .part:hover {
+    text-decoration: underline;
 }
 
 .entry .chevron {
@@ -667,7 +839,7 @@ dialog .choices {
     color: var(--text);
 }
 
-/* The terminal can have other colors than the page, because sai keeps those of its start. */
+/* The terminal can have other colors than the page, because sai has those of the tab that was used last. */
 .sai {
     flex: 0 1 var(--sai);
     position: relative;
@@ -682,7 +854,7 @@ dialog .choices {
 }
 
 /* When another tab has a larger terminal, this one shows the end of it, where the input is. */
-.sai .screen {
+.screen {
     position: absolute;
     inset: 0 0 4px;
     display: flex;
@@ -692,7 +864,7 @@ dialog .choices {
 }
 
 /* An unused element of xterm.js, which is black and has a scroll bar. */
-.sai .xterm .xterm-viewport {
+.screen .xterm .xterm-viewport {
     display: none;
 }
 
@@ -710,11 +882,15 @@ dialog .choices {
     bottom: 0;
 }
 
+.red,
 .notice.error {
     color: var(--red);
 }
 
-.notice.warning {
+.yellow,
+.note.warning,
+.notice.warning,
+.problem.warning {
     color: var(--yellow);
 }
 

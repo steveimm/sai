@@ -1,21 +1,27 @@
 import { historyField } from "@codemirror/commands"
 import { getChunks, goToNextChunk, goToPreviousChunk } from "@codemirror/merge"
-import { type Extension, Text } from "@codemirror/state"
+import { Compartment, type Extension, Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"
-import { common, indentationOf, languageOf } from "./codemirror.ts"
+import { codeMenu } from "./code-menu.ts"
+import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf } from "./codemirror.ts"
 import { goTo, oneColumn, type Place, placeOf, readOnly, type Shown, type Start, type Texts, twoColumns } from "./columns.tsx"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
+import { mayTakeFocus } from "./focus.ts"
+// It has to know each place that the user leaves.
+import "./jumps.ts"
 import { Kept } from "./kept.tsx"
 import { Notices } from "./notices.tsx"
-import { git, RequestError, request, watch } from "./server.ts"
+import { git, isOffline, request, watch } from "./server.ts"
 import { isSame, selectedTab, step, type Tab, tabs, target } from "./tabs.ts"
 import type { Sides } from "./types/Sides.ts"
 import { unsaved } from "./unsaved.ts"
 
 /** Below this width in pixels, both sides are in one column, as in VS Code. */
 const MIN_TWO_COLUMNS = 900
+
+const features = new Compartment()
 
 type DiffTab = Extract<Tab, { kind: "diff" }>
 
@@ -43,11 +49,11 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
     const load = async (_: unknown, { value }: { value: Loaded | undefined }): Promise<Loaded> => {
         const { path, staged } = props.tab
         try {
-            const [sides, language] = await Promise.all([request<Sides>("GET", "/api/changes/file", { path, staged }), languageOf(path)])
+            const [sides, language] = await Promise.all([request<Sides>("GET", "/api/changes/file", { path, staged }), syntaxOf(path)])
             return { sides, language }
         } catch (error) {
             // Without a connection, the last text stays.
-            if (error instanceof RequestError && error.status === 0 && value) return value
+            if (isOffline(error) && value) return value
             return { ...value, problem: (error as Error).message }
         }
     }
@@ -106,9 +112,10 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
 
     /** Also when the view is made, because it can be asked for before that. */
     const takeFocus = (goal: ReturnType<typeof target>) => {
-        if (!shown || !goal?.takesFocus || goal === reached || !isSame(goal.tab, props.tab)) return
+        if (!shown || !goal || goal === reached || !isSame(goal.tab, props.tab)) return
         reached = goal
-        shown.main.focus()
+        if (goal.place) goToPlace(shown.main, goal.place)
+        if (goal.takesFocus && mayTakeFocus(".views")) shown.main.focus()
     }
     const follow = (shown: Shown, now: Texts) => {
         if (container.clientWidth > 0) place = placeOf(shown)
@@ -132,9 +139,9 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
             document?.edit(update.state.doc)
         })
         const start: Start = {
-            extensions: [common, find, loaded.latest?.language ?? []],
+            extensions: [common, find, codeMenu, loaded.latest?.language ?? []],
             main: [
-                document ? [indentationOf(now.after), listener] : readOnly,
+                document ? [indentationOf(now.after), listener, features.of(none)] : readOnly,
                 // The same text goes on with its undo history and its cursors.
                 state ? historyField.init(() => state.field(historyField)) : [],
             ],
@@ -148,6 +155,10 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         if (first) shown.main.dispatch({ selection: { anchor: first.fromB } })
         if (hadFocus) shown.main.focus()
         if (place) goTo(shown, place)
+        if (document) {
+            const { main } = shown
+            featuresOf(document).then((extension) => shown?.main === main && main.dispatch({ effects: features.reconfigure(extension) }))
+        }
         takeFocus(untrack(target))
     }
     createEffect(() => {

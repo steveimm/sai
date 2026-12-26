@@ -3,7 +3,11 @@
 /**
  * What is in a folder.
  */
-export type Entry = { name: string, 
+export type Entry = { 
+/**
+ * With the folders in it, as long as each one has only the next one, such as `src/main`.
+ */
+name: string, 
 /**
  * Also for a link to one.
  */

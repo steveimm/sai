@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -9,6 +10,7 @@ use tokio::time::Instant;
 use crate::web::git::Git;
 use crate::web::project::Project;
 use crate::web::tab::ToPage;
+use crate::web::work;
 
 /// The time between two looks at the disk. A look that takes long is followed by a pause of this many times its duration.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -28,7 +30,12 @@ pub struct Shown {
 }
 
 /// The time and the size of a file or a folder. None when there is none.
-type Stamp = Option<(SystemTime, u64)>;
+pub type Stamp = Option<(SystemTime, u64)>;
+
+pub fn stamp(path: &Path) -> Stamp {
+    let metadata = path.metadata().ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
+}
 
 /// Tells a tab what has changed on disk, for as long as it is there. While it is not visible, nothing runs.
 pub async fn run(project: Arc<Project>, shown: watch::Receiver<Shown>, news: mpsc::Sender<ToPage>) {
@@ -42,17 +49,21 @@ pub async fn run(project: Arc<Project>, shown: watch::Receiver<Shown>, news: mps
 
 /// A path that is new here counts as changed, because it can have changed since the page has read it.
 async fn follow_paths(project: &Arc<Project>, mut shown: watch::Receiver<Shown>, news: &mpsc::Sender<ToPage>) -> Result<()> {
-    let mut stamps: HashMap<String, Stamp> = HashMap::new();
+    let (mut stamps, mut exists): (HashMap<String, Stamp>, bool) = (HashMap::new(), true);
     loop {
         let paths = shown.wait_for(|shown| shown.is_visible).await?.paths.clone();
         let started = Instant::now();
         let project = project.clone();
-        let look = tokio::task::spawn_blocking(move || look(&project, paths)).await?;
+        let (look, is_there) = work::on_disk(move || (look(&project, paths), project.folder().is_dir())).await;
         let duration = started.elapsed();
 
         let changed: Vec<String> =
             look.iter().filter(|(path, stamp)| stamps.get(*path) != Some(stamp)).map(|(path, _)| path.clone()).collect();
         stamps = look;
+        if exists != is_there {
+            exists = is_there;
+            news.send(ToPage::Folder { exists }).await?;
+        }
         if !changed.is_empty() {
             news.send(ToPage::Changed { paths: changed }).await?;
         }
@@ -68,7 +79,7 @@ async fn follow_repository(project: &Project, mut shown: watch::Receiver<Shown>,
         loop {
             let status = following.borrow_and_update().clone();
             if let Some(status) = status.filter(|status| last.as_ref() != Some(status)) {
-                news.send(ToPage::Git { state: status.as_ref().map(Git::new) }).await?;
+                news.send(ToPage::Git { state: status.as_ref().ok().map(Git::new) }).await?;
                 last = Some(status);
             }
             tokio::select! {
@@ -83,9 +94,9 @@ async fn follow_repository(project: &Project, mut shown: watch::Receiver<Shown>,
 }
 
 fn look(project: &Project, paths: Vec<String>) -> HashMap<String, Stamp> {
-    let stamp = |path: &str| {
-        let metadata = project.resolve(path).ok()?.metadata().ok()?;
-        Some((metadata.modified().ok()?, metadata.len()))
+    let look = |path: String| {
+        let stamp = project.resolve(&path).ok().and_then(|path| stamp(&path));
+        (path, stamp)
     };
-    paths.into_iter().map(|path| (path.clone(), stamp(&path))).collect()
+    paths.into_iter().map(look).collect()
 }

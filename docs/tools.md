@@ -25,6 +25,7 @@ The main agent has to load such a tool first, unless its server has `"exposure":
 ## Search
 
 `grep` and `find` skip `.git` and files that `.gitignore` or `.ignore` names.
+They name what they could not read, and a folder that they left out because its rules are far too large.
 Other hidden files are searched.
 `grep` returns 100 matches unless the model asks for more, and `find` returns up to 1000 files.
 Each stops after 30 seconds and returns what it has found.

@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::read::HEAD_BYTES;
 use super::{MAX_BYTES, Output, given, tool};
-use crate::find::{denied, walker};
+use crate::find::{LeftOut, denied, walker};
 use crate::text::{clip, composed, expand_home, first_names, resolve};
 
 const MAX_MATCHES: usize = 100;
@@ -135,7 +135,7 @@ fn composed_path(path: &Path) -> PathBuf {
 }
 
 /// Files below a folder in sorted order, with an optional glob. A folder that the user may not read is an error with its path.
-fn walk(root: &Path, glob: Option<&str>, limit: &Limit) -> Result<impl Iterator<Item = Result<PathBuf, PathBuf>>> {
+fn walk(root: &Path, glob: Option<&str>, limit: &Limit) -> Result<(impl Iterator<Item = Result<PathBuf, PathBuf>>, LeftOut)> {
     let composed_root = composed_path(root);
     let mut globs = OverrideBuilder::new(&composed_root);
     if let Some(glob) = glob.map(composed) {
@@ -152,19 +152,19 @@ fn walk(root: &Path, glob: Option<&str>, limit: &Limit) -> Result<impl Iterator<
         globs.add(&format!("{not}{escape}{}", below.as_deref().unwrap_or(rest))).with_context(|| format!("Invalid glob: {glob}"))?;
     }
     let globs = globs.build()?;
-    let mut builder = walker(root);
-    builder.sort_by_file_name(|a, b| a.cmp(b));
     // As overrides of the walker, the globs would also bring back ignored files.
     let limit = limit.clone();
-    builder.filter_entry(move |entry| {
+    let (mut builder, left_out) = walker(root, move |entry| {
         let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
-        !limit.is_reached() && entry.file_name() != ".git" && !globs.matched(composed_path(entry.path()), is_folder).is_ignore()
+        !limit.is_reached() && !globs.matched(composed_path(entry.path()), is_folder).is_ignore()
     });
-    Ok(builder.build().filter_map(|entry| match entry {
+    builder.sort_by_file_name(|a, b| a.cmp(b));
+    let paths = builder.build().filter_map(|entry| match entry {
         Ok(entry) => entry.file_type().is_some_and(|kind| !kind.is_dir()).then(|| Ok(entry.into_path())),
         // Everything else, such as a file that is gone by now, has nothing to find.
         Err(error) => denied(error).map(Err),
-    }))
+    });
+    Ok((paths, left_out))
 }
 
 fn is_denied(error: &io::Error) -> bool {
@@ -172,9 +172,13 @@ fn is_denied(error: &io::Error) -> bool {
 }
 
 /// Says what a search has left out, so that nobody takes it for searched.
-fn add_denied(text: &mut String, denied: &[String]) {
+fn add_missing(text: &mut String, denied: &[String], left_out: &LeftOut, cwd: &Path) {
     if !denied.is_empty() {
         text.push_str(&format!("\n\n[No permission to read: {}]", first_names(denied)));
+    }
+    let left_out: Vec<_> = left_out.lock().expect("a panic ends sai").iter().map(|path| relative(path, cwd)).collect();
+    if !left_out.is_empty() {
+        text.push_str(&format!("\n\n[Left out, because the rules for ignored files are too large: {}]", first_names(&left_out)));
     }
 }
 
@@ -261,7 +265,8 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
     let mut matches = Matches { limit: max, ..Default::default() };
     let (mut partial, mut denied) = (Vec::new(), Vec::new());
 
-    for path in walk(&root, args.glob.as_deref(), limit)? {
+    let (paths, left_out) = walk(&root, args.glob.as_deref(), limit)?;
+    for path in paths {
         if limit.is_reached() || matches.more {
             break;
         }
@@ -299,7 +304,7 @@ pub fn grep(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
         let names = first_names(&partial);
         text.push_str(&format!("\n\n[Not searched completely, because of binary data, a very long line, or a read error: {names}]"));
     }
-    add_denied(&mut text, &denied);
+    add_missing(&mut text, &denied, &left_out, cwd);
     Ok(limit.finish(text))
 }
 
@@ -311,7 +316,8 @@ pub fn find(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
     }
 
     let (mut paths, mut denied) = (Vec::new(), Vec::new());
-    for path in walk(&root, Some(&args.pattern), limit)? {
+    let (found, left_out) = walk(&root, Some(&args.pattern), limit)?;
+    for path in found {
         match path {
             Err(folder) => denied.push(relative(&folder, cwd)),
             // The folder itself is listed when it is a link.
@@ -324,7 +330,7 @@ pub fn find(args: Value, cwd: &Path, limit: &Limit) -> Result<Output> {
         }
     }
     let mut text = if paths.is_empty() { "No files found.".into() } else { paths.join("\n") };
-    add_denied(&mut text, &denied);
+    add_missing(&mut text, &denied, &left_out, cwd);
     Ok(limit.finish(text))
 }
 
@@ -362,6 +368,30 @@ mod tests {
         if !is_root {
             assert_eq!(found, "open.txt:1:word\n\n[No permission to read: closed, listed/a.txt, secret.txt]");
             assert_eq!(listed, "No files found.\n\n[No permission to read: closed]");
+        }
+    }
+
+    #[test]
+    fn what_has_too_large_rules_is_named() {
+        let folder = crate::files::TemporaryFolder::new(&std::env::temp_dir()).unwrap();
+        std::fs::create_dir_all(folder.path().join("work/sub")).unwrap();
+        // The user can have opened it through a link.
+        let root = folder.path().join("link");
+        std::os::unix::fs::symlink("work", &root).unwrap();
+        for file in ["a.txt", "sub/b.txt"] {
+            std::fs::write(root.join(file), "word").unwrap();
+        }
+        let limit = Limit::new(CancellationToken::new());
+        let text = |output: Result<Output>| crate::llm::message::text_of(&output.unwrap().content);
+        for (place, all) in [("sub", ["a.txt"].as_slice()), (".gitignore", &["a.txt", "sub/b.txt"])] {
+            std::fs::write(root.join("sub/.gitignore"), "name\n".repeat(100_000)).unwrap();
+            if place != "sub" {
+                std::fs::rename(root.join("sub/.gitignore"), root.join(".gitignore")).unwrap();
+            }
+            let note = format!("\n\n[Left out, because the rules for ignored files are too large: {place}]");
+            assert_eq!(text(find(json!({ "pattern": "*.txt" }), &root, &limit)), all.join("\n") + &note);
+            let rows = all.iter().map(|file| format!("{file}:1:word")).collect::<Vec<_>>();
+            assert_eq!(text(grep(json!({ "pattern": "word" }), &root, &limit)), rows.join("\n") + &note);
         }
     }
 
