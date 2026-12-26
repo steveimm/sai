@@ -145,11 +145,16 @@ async fn read<Input: DeserializeOwned>(request: Request<Incoming>) -> Result<Inp
     if request.method() == Method::GET {
         return query(&request);
     }
-    let body = Limited::new(request.into_body(), MAX_BODY).collect().await.map_err(|error| {
-        let is_long = error.is::<LengthLimitError>();
-        if is_long { Failure::new(StatusCode::PAYLOAD_TOO_LARGE, "This is more than 20 MB at once.") } else { invalid(error) }
-    })?;
-    serde_json::from_slice(&body.to_bytes()).map_err(invalid)
+    let mut body = request.into_body();
+    match Limited::new(&mut body, MAX_BODY).collect().await {
+        Ok(input) => serde_json::from_slice(&input.to_bytes()).map_err(invalid),
+        Err(error) if error.is::<LengthLimitError>() => {
+            // With a part of it unread, the connection would end before the page has the answer.
+            while let Some(Ok(_)) = body.frame().await {}
+            Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE, "This is more than 20 MB at once."))
+        }
+        Err(error) => Err(invalid(error)),
+    }
 }
 
 fn json(status: StatusCode, value: &impl Serialize) -> Reply {

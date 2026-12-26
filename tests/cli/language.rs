@@ -239,9 +239,11 @@ fn typescript_loads_no_types_by_itself() {
 #[test]
 fn no_language_server_comes_from_the_project() {
     let sandbox = sandbox("language-project");
+    // macOS has a `clangd` of its own.
+    std::fs::rename(sandbox.path("bin/clangd"), sandbox.path("bin/ty")).unwrap();
     std::fs::rename(sandbox.path("bin"), sandbox.path("work/bin")).unwrap();
     std::os::unix::fs::symlink("work/bin", sandbox.path("bin")).unwrap();
-    let ended = wait_for_end(&mut connect(&serve(&sandbox), "clangd"));
+    let ended = wait_for_end(&mut connect(&serve(&sandbox), "ty"));
     assert_eq!((&ended["type"], heard(&sandbox)), (&json!("missing"), String::new()));
 }
 
@@ -275,7 +277,7 @@ fn each_part_of_a_project_uses_the_python_that_was_chosen_for_it() {
     assert!(used("work/.venv") && used("work/one/.venv") && !used("home/other"), "{}", heard(&sandbox));
 
     // The server of the other part goes on.
-    let choice = json!({ "folder": "one", "environment": sandbox.path("home/other") });
+    let choice = json!({ "folder": "one", "environment": sandbox.path("home/other").canonicalize().unwrap() });
     assert_eq!(server.ask("POST", "/api/languages/environment", choice).0, 200);
     assert_eq!(wait_for_end(&mut one), json!({ "type": "outdated" }));
     assert_eq!((&part("one/a.py")["isChosen"], &part("a.py")["isChosen"]), (&json!(true), &json!(false)));

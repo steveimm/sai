@@ -11,7 +11,8 @@ use tokio_tungstenite::tungstenite::{Error, Message, WebSocket, client};
 
 use crate::sandbox::{Sandbox, text};
 
-const PATIENCE: Duration = Duration::from_secs(10);
+/// Longer than the longest pause between two looks at the disk, which a slow computer can get to.
+const PATIENCE: Duration = Duration::from_secs(40);
 
 /// `sai serve` in the folder of a sandbox.
 pub struct Server {
@@ -491,7 +492,7 @@ fn nothing_of_a_terminal_is_left() {
     let begin = |name: &str| {
         let (_, mut tab) = server.terminal();
         // One in the background that ignores the end of its terminal, and one in front that has to clean up.
-        tab.keys(&format!("(trap '' HUP TERM; echo $BASHPID > {name}; while :; do sleep 0.1; done) &\n"));
+        tab.keys(&format!("(trap '' HUP TERM; exec bash -c 'echo $$ > {name}; while :; do sleep 0.1; done') &\n"));
         tab.keys(&format!("bash -c 'trap \"touch {name}-cleaned; exit\" HUP; echo $$ > {name}-front; while :; do sleep 0.1; done'\n"));
         let started = Instant::now();
         while !sandbox.path(&format!("work/{name}-front")).exists() || !is_running(&format!("work/{name}")) {
@@ -854,6 +855,8 @@ fn a_folder_is_one_project_by_every_way_to_it() {
     assert_eq!(list("INNER"), named(&[("inner", true)]));
     let folder = sandbox.path("wo").canonicalize().unwrap_or(sandbox.path("wo"));
     assert_eq!(list(folder.to_str().unwrap())[0], ("work".to_string(), true));
+    std::os::unix::fs::symlink(".", sandbox.path("way")).unwrap();
+    assert_eq!(list(sandbox.path("way/wo").to_str().unwrap())[0], ("work".to_string(), true));
 }
 
 #[test]
