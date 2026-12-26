@@ -435,7 +435,7 @@ fn kind_of(path: &Path) -> Option<fs::FileType> {
 }
 
 /// Whether something else is in place of one of its folders, so the path would lead elsewhere.
-fn has_other_parent(top: &Path, path: &Path) -> bool {
+pub fn has_other_parent(top: &Path, path: &Path) -> bool {
     path.ancestors().skip(1).any(|folder| kind_of(&top.join(folder)).is_some_and(|kind| !kind.is_dir()))
 }
 

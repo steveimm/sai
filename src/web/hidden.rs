@@ -16,7 +16,7 @@ use tokio::time::Instant;
 use crate::config::sai_dir;
 use crate::files::{TemporaryFolder, create_private_dir, folder_name};
 use crate::web::api::{Failure, Nothing};
-use crate::web::changes::{Files, chosen, forget, result};
+use crate::web::changes::{Files, chosen, forget, has_other_parent, result};
 use crate::web::git::{Look, Place, failure, is_missing, output_of, run};
 use crate::web::project::Project;
 
@@ -316,7 +316,8 @@ pub async fn accept(project: Arc<Project>, files: Files) -> Result<(), Failure> 
     let folder = project.folder().to_path_buf();
     let present = move || {
         // A file that has become too large is left out from now on, like one that is gone.
-        let is_kept = |path: &PathBuf| folder.join(path).symlink_metadata().is_ok_and(|metadata| metadata.len() <= max);
+        let is_small = |path: &Path| folder.join(path).symlink_metadata().is_ok_and(|metadata| metadata.len() <= max);
+        let is_kept = |path: &PathBuf| !has_other_parent(&folder, path) && is_small(path);
         chosen.files.into_iter().map(|file| file.path).partition::<Vec<_>, _>(is_kept)
     };
     let (present, gone) = tokio::task::spawn_blocking(present).await.expect("a panic ends sai");
@@ -411,6 +412,16 @@ mod tests {
             ),
             "1"
         );
+    }
+
+    #[tokio::test]
+    async fn a_link_can_take_the_place_of_a_folder() {
+        let trial = plain(&[("a/x", "one\n"), ("b/x", "one\n")]).await;
+        fs::remove_dir_all(trial.project.folder().join("a")).unwrap();
+        symlink("b", trial.project.folder().join("a")).unwrap();
+        assert_eq!(trial.shown().await, " | U a, D a/x");
+        take(&trial, &["a", "a/x"]).await.unwrap();
+        assert_eq!(trial.shown().await, " | ");
     }
 
     #[tokio::test]
