@@ -109,7 +109,7 @@ pub async fn follow(project: &Project) {
             && old != new
         {
             let args = ["diff", "--name-only", "--no-renames", "--relative", "-z", old, new];
-            let output = output_of(&folder, args, u64::MAX).await.unwrap_or_default();
+            let output = output_of(folder.as_path(), args, u64::MAX).await.unwrap_or_default();
             let changed = output.split(|byte| *byte == 0).filter(|path| !path.is_empty());
             paths.extend(changed.map(|path| (OsStr::from_bytes(path).into(), false)));
         }

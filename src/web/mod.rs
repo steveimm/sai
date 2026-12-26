@@ -3,6 +3,7 @@ mod branches;
 mod changes;
 mod files;
 mod git;
+mod hidden;
 mod language;
 mod modes;
 mod names;
@@ -84,6 +85,7 @@ pub async fn run(command: Command) -> Result<ExitCode> {
         warn("The connection is not encrypted. Whoever can read it can run commands on this computer.");
     }
 
+    tokio::task::spawn_blocking(hidden::remove_unused);
     let project = &server.project;
     tokio::select! {
         () = accept(&listener, &server) => Ok(ExitCode::SUCCESS),

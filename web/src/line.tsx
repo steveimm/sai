@@ -13,10 +13,11 @@ export function Line() {
         const tab = selectedTab()
         return tab && isEditable(tab) ? serverOf(tab.path) : undefined
     }
+    const repository = () => (git()?.isHidden ? undefined : git())
     return (
-        <Show when={git() || server()}>
+        <Show when={repository() || server()}>
             <div class="status">
-                <Show when={git()}>
+                <Show when={repository()}>
                     {(git) => (
                         <button type="button" class="branch one-line" title="Switch to a branch" onClick={() => setShowsBranches(true)}>
                             <GitBranch size={14} />

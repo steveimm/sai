@@ -1,22 +1,31 @@
 use std::fs::{self, File, Metadata, Permissions, TryLockError};
 use std::io::{Read, Write};
 use std::os::fd::IntoRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 
-use crate::text::new_id;
+use crate::text::{NO_HASH, composed, hash, head_str, new_id};
 
 /// More than any instructions, skill or mcp.json has.
 const MAX_TEXT_BYTES: u64 = 10_000_000;
+/// Bytes of the name of a project in that of its folder. Most drives allow 255 for the whole.
+const MAX_NAME: usize = 60;
 /// Links that `follow_links` follows, as many as Linux. More are a circle.
 const MAX_LINKS: usize = 40;
 
 /// Creates a folder that other users cannot read.
 pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+pub fn folder_name(project: &Path) -> String {
+    let name = project.file_name().unwrap_or_default().to_string_lossy();
+    let name = composed(&name).replace(|c: char| c.is_whitespace() || c.is_control(), "-");
+    format!("{}-{:08x}", head_str(&name, MAX_NAME), hash(NO_HASH, project.as_os_str().as_bytes()) as u32)
 }
 
 /// Makes other sai processes wait before they change files in this folder, until the result is dropped.

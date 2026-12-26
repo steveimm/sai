@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::web::project::{self, Project};
-use crate::web::{branches, changes, files, names, search};
+use crate::web::{branches, changes, files, hidden, names, search};
 
 /// More than the text of any file that the page can edit.
 const MAX_BODY: usize = 20 << 20;
@@ -53,6 +53,8 @@ pub async fn answer(project: Arc<Project>, request: Request<Incoming>) -> Result
         (&Method::POST, "/api/changes/undo") => run_git(project, request, changes::undo).await,
         (&Method::POST, "/api/changes/push") => run_git(project, request, changes::push).await,
         (&Method::POST, "/api/changes/pull") => run_git(project, request, changes::pull).await,
+        (&Method::POST, "/api/changes/accept") => run_git(project, request, hidden::accept).await,
+        (&Method::POST, "/api/changes/init") => run_git(project, request, hidden::create_repository).await,
         (&Method::GET, "/api/branches") => run_git(project, request, branches::list).await,
         (&Method::POST, "/api/branches/switch") => run_git(project, request, branches::switch).await,
         (&Method::POST, "/api/branches/create") => run_git(project, request, branches::create).await,

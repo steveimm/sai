@@ -1,6 +1,5 @@
 use std::cmp::Reverse;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -10,9 +9,9 @@ use serde_json::json;
 use crate::agent::Shared;
 use crate::agent::prompt::{field, split_header};
 use crate::config::{project_folders, sai_dir};
-use crate::files::{follow_links, read_text};
+use crate::files::{folder_name, follow_links, read_text};
 use crate::llm::message::ToolCall;
-use crate::text::{NO_HASH, clip, composed, display_path, hash, head_str, plural, single_line};
+use crate::text::{clip, display_path, plural, single_line};
 
 const SECTION: &str = include_str!("prompts/memory.md");
 const OFF: &str = "Memory is off now. This replaces all instructions about it: do not read or write notes any more. \
@@ -21,8 +20,6 @@ const FOLDER: &str = "memory";
 /// Bytes of the list that the model gets.
 const MAX_BYTES: usize = 25 * 1024;
 const MAX_DESCRIPTION: usize = 300;
-/// Bytes of the name of a project in that of its folder. Most drives allow 255 for the whole.
-const MAX_NAME: usize = 60;
 
 /// The notes of a project as the model gets them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,12 +144,6 @@ fn describe(text: &str) -> String {
 /// Where the notes of the project are to which a folder belongs. The hash tells projects with the same name apart.
 pub fn folder(cwd: &Path) -> PathBuf {
     sai_dir().join(FOLDER).join(folder_name(&project(cwd)))
-}
-
-fn folder_name(project: &Path) -> String {
-    let name = project.file_name().unwrap_or_default().to_string_lossy();
-    let name = composed(&name).replace(|c: char| c.is_whitespace() || c.is_control(), "-");
-    format!("{}-{:08x}", head_str(&name, MAX_NAME), hash(NO_HASH, project.as_os_str().as_bytes()) as u32)
 }
 
 /// The same folder for all subfolders and worktrees of a git repository, or the folder itself outside of one.

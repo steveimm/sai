@@ -19,4 +19,8 @@ commit: string | null,
 /**
  * What git has not finished, such as "merging".
  */
-unfinished: string | null, };
+unfinished: string | null, 
+/**
+ * Whether the folder has no repository of its own.
+ */
+isHidden: boolean, };
