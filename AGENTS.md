@@ -108,6 +108,7 @@ src/web/watch.rs       tells a tab what has changed on disk
 src/web/git.rs         runs git, and its state for all tabs
 src/web/hidden.rs      the repository below ~/.sai for a folder that has none
 src/web/changes.rs     lists, compares, stages, commits, pushes and pulls changes
+src/web/trash.rs       moves files to the trash of the system
 src/web/branches.rs    lists, switches and creates branches
 src/web/files.rs       lists, reads, saves, creates, renames and deletes files
 src/web/search.rs      searches in all files, and replaces what the page has shown
@@ -547,6 +548,7 @@ web/src/compare.ts     finds what differs between two texts
   So what sai has changed in the meantime stays.
 - An action must not lose what the user has not chosen, and git does not protect that.
   For it, a path is also a folder with this name, `switch` replaces ignored files, and a `.gitignore` that sai has changed counts at once.
+  So a discard moves what git does not have to the trash, see `trash::send`, and a pull looks first, see `changes::ignored_in_the_way`.
 - An action of git has no terminal, so it fails when it needs a password.
   It goes on when the tab or the project is closed, and stops when the server ends, see `git::end`.
   So a git that writes always runs through `git::run`, and `read` is for all others.
@@ -883,7 +885,7 @@ Ask before you change one.
   Other users can read the arguments of a program, and the address has the token.
 - The first state of a folder without a repository is taken when the page looks at it first, and nothing in the folder shows that.
   A folder that was moved starts anew, because nothing says for certain that it is the same one.
-- No axum, no git library, no file watcher and no crate for the pseudo-terminal.
+- No axum, no git library, no file watcher, and no crate for the pseudo-terminal or the trash.
   They would add more to the program than the own code that replaces them.
   git runs as a program, so hooks, credentials and the config of the user count.
 - The built page is not in git.
