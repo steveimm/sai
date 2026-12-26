@@ -74,7 +74,7 @@ export function listenForKeys() {
         // The same key again must not take what was typed.
         if (action === actions.names && showsNames()) return
         // This gives the focus back too, which the action can depend on.
-        document.querySelector(".picker")?.dispatchEvent(new Event("cancel"))
+        document.querySelector<HTMLDialogElement>(".picker")?.requestClose()
         action.run()
     }
     addEventListener("keydown", press, { capture: true })
