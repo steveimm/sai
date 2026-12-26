@@ -60,7 +60,7 @@ export default function FilesView() {
     const indexOf = (path: string) => rows().findIndex((row) => isIn(row, path))
     let show!: ShowRow
     /** Whether the user has gone to no other row and to no other part of the page while he had to wait. */
-    const isWaiting = () => mayTakeFocus(".left") && !document.activeElement?.closest("[data-index]")
+    const isWaiting = () => mayTakeFocus(".files") && !document.activeElement?.closest("[data-index]")
 
     const openFolders = (paths: string[]) => {
         const closed = paths.filter((path) => !open().includes(path))
@@ -70,14 +70,10 @@ export default function FilesView() {
     let asked = 0
     /** Which request the list of a folder is from. */
     const answered = new Map<string, number>()
-    const load = async (folder: string) => {
+    const read = async (folder: string) => {
         const number = ++asked
         try {
-            const list = await request<Entry[]>("GET", "/api/files", { path: folder } satisfies Location)
-            // An older answer can come last.
-            if (number < (answered.get(folder) ?? 0)) return
-            answered.set(folder, number)
-            setEntries(new Map(entries()).set(folder, list))
+            return { folder, number, list: await request<Entry[]>("GET", "/api/files", { path: folder } satisfies Location) }
         } catch (error) {
             if (!(error instanceof RequestError)) throw error
             // Without a connection, the page says so itself, and reads each folder again afterwards.
@@ -86,6 +82,18 @@ export default function FilesView() {
             // The list above it no longer has a folder that is gone.
             if (error.status !== 404) setProblem(error.message)
         }
+    }
+    /** Reads some folders, and shows them at once. When a row splits, the inner one would be gone until its own list is there. */
+    const load = async (folders: string[]) => {
+        const answers = await Promise.all(folders.map(read))
+        const next = new Map(entries())
+        for (const found of answers) {
+            // An older answer can come last.
+            if (!found || found.number < (answered.get(found.folder) ?? 0)) continue
+            answered.set(found.folder, found.number)
+            next.set(found.folder, found.list)
+        }
+        setEntries(next)
     }
     const shown = createMemo(
         () => [
@@ -100,12 +108,16 @@ export default function FilesView() {
     /** Reads folders again, and the lists with their rows, because what is in a folder decides whether it shares its row. */
     const refresh = (folders: string[]) => {
         const lists = folders.flatMap((folder) => [folder, rows()[indexOf(folder)]?.folder ?? folder])
-        return Promise.all([...new Set(lists)].map(load))
+        return load([...new Set(lists)])
     }
     const sharing = createMemo(() => rows().flatMap((row) => partsOf(row).slice(0, -1)), undefined, { equals: isSameList })
     watch(() => [...shown(), ...sharing()], refresh)
     // The report of a folder that is new here takes up to a second.
-    createEffect(on(shown, (now, before) => now.filter((folder) => !before?.includes(folder)).forEach(load)))
+    createEffect(
+        on(shown, (now, before) => {
+            for (const folder of now) if (!before?.includes(folder)) load([folder])
+        }),
+    )
 
     let opened: string | undefined
     createEffect(
@@ -123,14 +135,14 @@ export default function FilesView() {
         const folders = parentsOf(goal.path)
         openFolders(folders)
         // The lists can be older than the file.
-        if (indexOf(goal.path) < 0) await Promise.all(["", ...folders].map(load))
+        if (indexOf(goal.path) < 0) await load(["", ...folders])
         // The user has done something else in the meantime, or a hidden tree cannot scroll.
         if (sought() !== goal || !showsView("files")) return
         setSought(undefined)
         const index = indexOf(goal.path)
         if (index < 0) return
         if (goal.isFolder) openFolders(partsOf(rows()[index]))
-        show(index, goal.isFolder && mayTakeFocus(".left"))
+        show(index, goal.isFolder && mayTakeFocus(".files"))
     }
     createEffect(() => {
         const goal = sought()
@@ -149,7 +161,8 @@ export default function FilesView() {
     const openFile = (path: string) => goTo({ kind: "file", path })
     const startNaming = (next: Naming) => {
         setProblem(undefined)
-        if (!next.path && next.folder) openFolders([...parentsOf(next.folder), next.folder])
+        // In a closed row that is shared, it would have no row when this one splits.
+        if (next.folder) openFolders([...parentsOf(next.folder), next.folder])
         setNaming(next)
         show(
             rows().findIndex((row) => row.isNamed),
