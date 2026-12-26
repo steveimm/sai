@@ -189,9 +189,7 @@ export default function FilesView() {
         setNaming(undefined)
         if (isLeft) return
         const row = current()
-        if (row) show(rows().indexOf(row), true)
-        // Without a selected row, no other one may look like the selected one now.
-        else view.querySelector<HTMLElement>(".rows")?.focus()
+        show(row && rows().indexOf(row), true)
     }
 
     let isBusy = false
@@ -265,11 +263,15 @@ export default function FilesView() {
         }
         openMenu({ x: event.clientX, y: event.clientY }, items)
     }
+    /** The buttons above the tree take no focus, so they end a field themselves. As everywhere else, its name counts. */
+    const leaveField = () => view.querySelector("input")?.blur()
     const createHere = (isFolder: boolean) => {
+        leaveField()
         const row = current()
         startNaming({ folder: (row?.isFolder ? row.path : row?.folder) ?? "", isFolder })
     }
     const collapse = () => {
+        leaveField()
         setOpen([])
         show(0, false)
     }

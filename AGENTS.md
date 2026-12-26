@@ -159,7 +159,8 @@ web/src/environments.tsx  chooses the Python environment
 web/src/below.tsx      what a language server shows there, and its list in the pane at the bottom
 web/src/paths.ts       the parts of a path
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
-web/src/files.tsx, search.tsx, changes.tsx, servers.tsx  the views on the left, with tree.ts for the rows of the files
+web/src/files.tsx, search.tsx, changes.tsx, servers.tsx  the views on the left
+web/src/tree.ts        the rows of a tree, from what the server lists or from the paths of some files, with tree-row.tsx for their look
 web/src/programs.ts    which language servers are installed and run, for servers.tsx and below.tsx
 web/src/names.tsx      opens a file by its name
 web/src/branches.tsx   switches to a branch

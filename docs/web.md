@@ -97,6 +97,8 @@ It runs your shell, which is the program in `SHELL`.
 - A click on a file shows it in a tab with an italic name, which the next click on a file takes again.
   It becomes a normal tab when you edit the file, double-click the file or the tab, or open the file with **enter**.
 - The list opens the folders of a file and scrolls to it when you open the file in another way, such as with **ctrl+p**.
+- The icons above the list create a file or a folder and close all folders.
+  The new one goes into the selected folder, or next to the selected file.
 - Folders that each have only the next one share a row, such as `src/main`.
   A right click there is about the one below the pointer, and the keys are about the last one.
 - The path of the selected file is above its text, and a click on a folder in it shows this folder in the list.
