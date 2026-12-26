@@ -2,6 +2,7 @@ import "./style.css"
 import { lazy, Match, Show, Switch } from "solid-js"
 import { render } from "solid-js/web"
 import { Dialog } from "./dialog.tsx"
+import { listenForPresses } from "./focus.ts"
 import { listenForKeys } from "./keys.ts"
 import { Layout } from "./layout.tsx"
 import { setShowsFolders, showsFolders } from "./panes.ts"
@@ -69,5 +70,6 @@ function Page() {
 }
 
 listenForKeys()
+listenForPresses()
 render(() => <Page />, document.body)
 start()
