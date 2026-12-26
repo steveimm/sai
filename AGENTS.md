@@ -105,6 +105,7 @@ src/web/pane.rs        sai or a shell in a terminal that all tabs share, with mo
 src/web/pty.rs         opens a pseudo-terminal, and reads and writes it
 src/web/terminals.rs   the terminals of a project with a shell, and the connection of a tab to one
 src/web/watch.rs       tells a tab what has changed on disk
+src/web/work.rs        runs what waits for a drive outside of the threads of tokio
 src/web/git.rs         runs git, and its state for all tabs
 src/web/hidden.rs      the repository below ~/.sai for a folder that has none
 src/web/changes.rs     lists, compares, stages, commits, pushes and pulls changes
@@ -507,7 +508,10 @@ web/src/compare.ts     finds what differs between two texts
 - A page shows one folder until it is loaded again, so none of its state can belong to another one.
   The storage of the browser is for all of them, so what belongs to a folder has the folder in its key.
 - What goes on without a request belongs in `Project::run`, and a loop for a tab has to wait for `Project::closed` too.
-- One open folder can be inside of another one, so `Project::lock_files` is one lock for all.
+- The drive of a folder can hang, and one thread of tokio that waits for it stops all other folders.
+  So everything that touches the disk of a project goes through `work::on_disk`, and never holds a lock that another folder needs.
+  To start a program there counts too, because it starts only after it is in its folder. git goes there itself with `-C`.
+- One open folder can be inside of another one, so `Project::lock_files` counts for both, and for no other folder.
   The lock of the index is not, because a hook can hold it for minutes, so two folders in one repository can get the error of git.
 - A type that the page uses too has `ts_rs::TS` in tests and is listed in `types.rs`.
   That test writes `web/src/types` and fails when they were out of date, so run it twice.

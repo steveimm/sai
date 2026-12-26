@@ -23,6 +23,7 @@ use crate::text::tail_str;
 use crate::web::language::disk::Changes;
 use crate::web::language::programs::Program;
 use crate::web::language::{Ended, Kind, environment};
+use crate::web::work;
 
 /// How long a server stays without a page. A page that is loaded again needs it at once, and some take long to start.
 const MAX_IDLE: Duration = Duration::from_secs(600);
@@ -89,7 +90,8 @@ impl Start {
 /// Runs a language server until it ends, has nothing to do or is outdated.
 pub async fn run(start: Start, mut orders: mpsc::UnboundedReceiver<Order>, id: Id) {
     let kind = start.kind;
-    let ended = match Process::start(start) {
+    // The drive of its folder can hang.
+    let ended = match work::on_disk(move || Process::start(start)).await {
         Ok(None) => Ended::missing(kind, String::new()),
         Err(error) => Ended::missing(kind, format!("{error:#}")),
         Ok(Some(mut process)) => {

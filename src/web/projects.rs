@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use anyhow::{Result, ensure};
 use futures_util::future::join_all;
@@ -19,6 +20,9 @@ use crate::web::project::Project;
 
 /// The most folders that a list has.
 const MAX_LISTED: usize = 100;
+
+/// How long the end of an installation waits for the servers of all projects.
+const RENEW_TIME: Duration = Duration::from_secs(5);
 
 /// All projects that are open. A request names its own one by the ID in its address, and there is no other way to one.
 pub struct Projects {
@@ -118,23 +122,24 @@ impl Projects {
 
     /// Opens a folder, which has to be a real path. One that is open already stays as it is.
     fn add(&self, folder: PathBuf) -> Result<Arc<Project>> {
+        // Before the lock, which every request needs, because the drive of the folder can hang.
+        let project = Arc::new(Project::new(folder)?);
         let mut state = self.state();
-        if let Some(project) = state.open.iter().find(|project| project.folder() == folder) {
-            return Ok(project.clone());
+        if let Some(open) = state.open.iter().find(|open| open.folder() == project.folder()) {
+            return Ok(open.clone());
         }
         ensure!(!state.is_ending, "sai serve is ending");
-        let project = Arc::new(Project::new(folder)?);
         tokio::spawn(project.clone().run());
         state.open.push(project.clone());
         Ok(project)
     }
 
     /// Ends the servers of a kind in all projects, because another program has taken the place of theirs.
-    pub async fn renew(&self, kind: &Kind) {
+    pub async fn renew(&self, kind: &'static Kind) {
         let open = self.state().open.clone();
-        for project in open {
-            project.languages.renew(kind).await;
-        }
+        let renew = |project: Arc<Project>| tokio::spawn(async move { project.languages.renew(kind).await });
+        // One whose drive hangs does it later.
+        let _ = tokio::time::timeout(RENEW_TIME, join_all(open.into_iter().map(renew))).await;
     }
 
     /// Ends what runs in the terminals of all projects and what git does for them, and waits until nothing of it is left.

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::web::language::{environment, programs};
 use crate::web::project::Project;
 use crate::web::projects::{self, Projects};
+use crate::web::work;
 use crate::web::{branches, changes, files, hidden, language, names, search, terminals};
 
 /// More than the text of any file that the page can edit. Several files that are saved together, as after a rename, share it.
@@ -111,7 +112,7 @@ where
     Output: Serialize + Send + 'static,
 {
     let input = read(request).await?;
-    let output = tokio::task::spawn_blocking(move || handler(&place, input)).await.expect("a panic ends sai")?;
+    let output = work::on_disk(move || handler(&place, input)).await?;
     Ok(json(StatusCode::OK, &output))
 }
 
@@ -127,7 +128,7 @@ where
     Answer: Future<Output = Result<Output, Failure>> + Send + 'static,
 {
     let input = read(request).await?;
-    let output = tokio::spawn(handler(place, input)).await.expect("a panic ends sai")?;
+    let output = work::result_of(tokio::spawn(handler(place, input))).await?;
     Ok(json(StatusCode::OK, &output))
 }
 

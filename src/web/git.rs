@@ -66,7 +66,8 @@ impl Place {
 
     pub fn command(&self) -> Command {
         let mut command = Command::new("git");
-        command.current_dir(&self.folder);
+        // git goes there itself, because a program does not start before it is in its folder, and the drive can hang.
+        command.arg("-C").arg(&self.folder);
         let Some(repository) = &self.hidden else {
             for name in ELSEWHERE {
                 command.env_remove(name);
@@ -257,7 +258,7 @@ pub async fn ignored_before(place: &Place, has_commit: bool, paths: &[&Path]) ->
         let index = TemporaryFolder::new(&std::env::temp_dir()).map_err(cannot)?;
         let ask = async |args: &[&str], input: &[u8], is_real: bool| {
             let mut command = place.command();
-            command.current_dir(folder.path()).arg("--git-dir").arg(repository).arg("--work-tree").arg(folder.path());
+            command.arg("-C").arg(folder.path()).arg("--git-dir").arg(repository).arg("--work-tree").arg(folder.path());
             if !is_real {
                 command.env("GIT_INDEX_FILE", index.path().join("index"));
             }

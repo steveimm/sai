@@ -15,6 +15,7 @@ use crate::text::{home, resolve};
 use crate::web::api::Failure;
 use crate::web::files::Location;
 use crate::web::project::Project;
+use crate::web::work;
 
 /// How deep in the project an environment can be.
 const MAX_DEPTH: usize = 5;
@@ -198,21 +199,22 @@ pub fn list(project: &Project, Folder { folder }: Folder) -> Result<Environments
 
 /// Stores the environment for a part of the project. Its servers end, and start again with it.
 pub async fn choose(project: Arc<Project>, Choice { folder, environment }: Choice) -> Result<(), Failure> {
-    // Without a slash at the end.
-    let part: PathBuf = project.resolve(&folder)?.components().collect();
-    let environment = environment.map(|path| resolve(&path, project.folder()));
-    if let Some(path) = environment.as_ref().filter(|path| !is_environment(path)) {
-        let error = format!("There is no Python environment in {}.", path.display());
-        return Err(Failure::new(StatusCode::NOT_FOUND, error));
-    }
+    let (owner, own) = (project.clone(), folder.clone());
     let store = move || {
-        State::update(|state| match environment {
+        // Without a slash at the end.
+        let part: PathBuf = owner.resolve(&own)?.components().collect();
+        let environment = environment.map(|path| resolve(&path, owner.folder()));
+        if let Some(path) = environment.as_ref().filter(|path| !is_environment(path)) {
+            let error = format!("There is no Python environment in {}.", path.display());
+            return Err(Failure::new(StatusCode::NOT_FOUND, error));
+        }
+        let stored = State::update(|state| match environment {
             Some(environment) => drop(state.environments.insert(part, environment)),
             None => drop(state.environments.remove(&part)),
-        })
+        });
+        stored.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")))
     };
-    let stored = tokio::task::spawn_blocking(store).await.expect("a panic ends sai");
-    stored.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")))?;
+    work::on_disk(store).await?;
     project.languages.renew_part(&folder).await;
     Ok(())
 }

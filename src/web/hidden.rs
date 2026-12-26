@@ -19,6 +19,7 @@ use crate::web::api::{Failure, Nothing};
 use crate::web::changes::{Files, chosen, forget, result};
 use crate::web::git::{Look, Place, failure, is_missing, output_of, run};
 use crate::web::project::Project;
+use crate::web::work;
 
 /// The largest file whose changes are shown, and how it is named. The next one counts when all files together are too large.
 const LIMITS: [(u64, &str); 3] = [(5_000_000, "5 MB"), (1_000_000, "1 MB"), (100_000, "100 KB")];
@@ -113,7 +114,7 @@ pub async fn look(folder: &Path) -> Result<Look, Failure> {
     let args = ["status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all"];
     let status = output_of(Place::hidden(folder, repository), args, u64::MAX).await?;
     let folder = folder.to_path_buf();
-    let status = tokio::task::spawn_blocking(move || without_left_out(&status, &folder, size)).await.expect("a panic ends sai");
+    let status = work::on_disk(move || without_left_out(&status, &folder, size)).await;
     Ok(Look::of_hidden(status, Hidden::Ready { limit: (limit > 0).then(|| name.into()) }))
 }
 
@@ -179,7 +180,7 @@ impl FirstState {
     /// Waits for its end. Without one that runs, this never ends.
     pub async fn taken(&mut self) {
         let Some(running) = &mut self.running else { return std::future::pending().await };
-        let result = running.await.expect("a panic ends sai");
+        let result = work::result_of(running).await;
         self.running = None;
         let (problem, next) = match result {
             Ok(true) => {
@@ -226,7 +227,7 @@ async fn create(folder: PathBuf) -> Result<bool, Failure> {
     if names.len() as u64 == MAX_NAMES {
         return Ok(false);
     }
-    let choice = tokio::task::spawn_blocking(move || choose(&names, &folder)).await.expect("a panic ends sai");
+    let choice = work::on_disk(move || choose(&names, &folder)).await;
     let Some((paths, limit)) = choice else { return Ok(false) };
     add(&place, &paths).await?;
     save(&place, true).await?;
@@ -319,7 +320,7 @@ pub async fn accept(project: Arc<Project>, files: Files) -> Result<(), Failure> 
         let is_kept = |path: &PathBuf| folder.join(path).symlink_metadata().is_ok_and(|metadata| metadata.len() <= max);
         chosen.files.into_iter().map(|file| file.path).partition::<Vec<_>, _>(is_kept)
     };
-    let (present, gone) = tokio::task::spawn_blocking(present).await.expect("a panic ends sai");
+    let (present, gone) = work::on_disk(present).await;
 
     forget(&project, &chosen.place, gone.iter().map(PathBuf::as_path)).await?;
     let unreadable = add(&chosen.place, &present).await?;

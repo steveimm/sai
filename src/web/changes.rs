@@ -14,6 +14,7 @@ use crate::web::files::{self, MAX_BYTES};
 use crate::web::git::{ChangedFile, Place, failure, ignored_before, read, read_file, shown, state_now};
 use crate::web::hidden::Hidden;
 use crate::web::project::Project;
+use crate::web::work;
 
 /// How many of the latest commits the page shows.
 const MAX_COMMITS: &str = "20";
@@ -180,7 +181,8 @@ pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<
     let file = match files.into_iter().filter(|file| file.name() == path).max_by_key(|file| file.letter(staged).is_some()) {
         Some(file) => file,
         None => {
-            project.resolve(&path)?;
+            let (project, wanted) = (project.clone(), path.clone());
+            work::on_disk(move || project.resolve(wanted)).await?;
             ChangedFile { path: path.into(), ..ChangedFile::default() }
         }
     };
@@ -256,8 +258,14 @@ fn submodule(commit: &str) -> String {
 
 /// The file as git sees it, and whether the page can edit it: of a link the text is where it leads, and a folder is a repository of its own.
 async fn on_disk(project: &Arc<Project>, path: &Path) -> Result<(String, bool), Failure> {
-    let place = project.place(path)?;
-    if place.symlink_metadata().is_ok_and(|metadata| metadata.is_dir()) {
+    let (project, wanted) = (project.clone(), path.to_path_buf());
+    let find = move || {
+        let place = project.place(wanted)?;
+        let is_folder = place.symlink_metadata().is_ok_and(|metadata| metadata.is_dir());
+        Ok((place, is_folder))
+    };
+    let (place, is_folder) = work::on_disk(find).await?;
+    if is_folder {
         return read(place.as_path(), ["rev-parse", "HEAD"]).await.map(|commit| (submodule(&commit), false));
     }
 
@@ -270,7 +278,7 @@ async fn on_disk(project: &Arc<Project>, path: &Path) -> Result<(String, bool), 
         }
         Ok((files::read(&place)?, is_plain))
     };
-    match tokio::task::spawn_blocking(look).await.expect("a panic ends sai") {
+    match work::on_disk(look).await {
         Ok((bytes, can_edit)) => Ok((files::text(&shown(path), bytes)?, can_edit)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok((String::new(), false)),
         Err(error) => Err(failure(format!("Cannot read {}: {error}", shown(path)))),
@@ -411,7 +419,7 @@ pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure>
         let taken = taken.first().map(|path| format!("Something else is at the place of {} now, and git would delete it.", shown(path)));
         (back, kept.or(taken))
     };
-    let (back, other_problem) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
+    let (back, other_problem) = work::on_disk(look).await;
     change(&project, &place, &[&[LITERAL, "restore"], &PATHS[..]].concat(), back.iter().map(PathBuf::as_path)).await?;
     let ignored = ignored.iter().min().map(|path| format!("git ignored {} before, so it was not deleted.", shown(path)));
     result(problem.or(other_problem).or(ignored))

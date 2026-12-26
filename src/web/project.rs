@@ -1,5 +1,5 @@
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex};
 
 use anyhow::Result;
 use hyper::StatusCode;
@@ -15,6 +15,19 @@ use crate::web::git::Repository;
 use crate::web::language::{Languages, disk};
 use crate::web::pane::Pane;
 use crate::web::terminals::Terminals;
+
+/// The folders in which a request changes files.
+static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static FREED: Condvar = Condvar::new();
+
+pub struct FilesLock(PathBuf);
+
+impl Drop for FilesLock {
+    fn drop(&mut self) {
+        HELD.lock().expect("a panic ends sai").retain(|folder| *folder != self.0);
+        FREED.notify_all();
+    }
+}
 
 /// A folder that is open, with all that belongs to it. All paths of its pages are relative to it.
 pub struct Project {
@@ -73,10 +86,12 @@ impl Project {
     }
 
     /// Held by a request that changes files, so that no other one gets between its look at a file and its change.
-    /// It is the same one for all projects, because the folder of one can be inside of that of another.
-    pub fn lock_files(&self) -> MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        LOCK.lock().expect("a panic ends sai")
+    /// It counts for projects inside of this one too, and not for others, because the drive can hang.
+    pub fn lock_files(&self) -> FilesLock {
+        let is_held = |held: &mut Vec<PathBuf>| held.iter().any(|one| one.starts_with(&self.folder) || self.folder.starts_with(one));
+        let held = HELD.lock().expect("a panic ends sai");
+        FREED.wait_while(held, is_held).expect("a panic ends sai").push(self.folder.clone());
+        FilesLock(self.folder.clone())
     }
 
     pub fn folder(&self) -> &Path {
@@ -112,6 +127,27 @@ mod tests {
 
     use super::*;
     use crate::files::TemporaryFolder;
+
+    #[test]
+    fn a_change_of_files_holds_up_only_folders_with_the_same_files() {
+        let root = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        fs::create_dir_all(root.path().join("work/inner")).unwrap();
+        fs::create_dir_all(root.path().join("work-old")).unwrap();
+        let [work, inner, other] = ["work", "work/inner", "work-old"].map(|folder| Project::new(root.path().join(folder)).unwrap());
+
+        let held = work.lock_files();
+        drop(other.lock_files());
+        let (sender, got) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let _lock = inner.lock_files();
+                sender.send(()).unwrap();
+            });
+            assert!(got.recv_timeout(std::time::Duration::from_millis(50)).is_err());
+            drop(held);
+            got.recv().unwrap();
+        });
+    }
 
     #[test]
     fn no_path_leads_out_of_the_project() {

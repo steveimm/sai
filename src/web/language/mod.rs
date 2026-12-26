@@ -26,6 +26,7 @@ use crate::web::language::process::{Order, Page, Start};
 use crate::web::project::Project;
 use crate::web::server::Server;
 use crate::web::tab::{self, SIGN_OF_LIFE, Stream, ToPage};
+use crate::web::work;
 
 /// How many messages can wait for the other side. After that, the one that sends them has to wait too.
 const MAX_WAITING: usize = 16;
@@ -265,7 +266,7 @@ impl Languages {
     }
 
     /// Gives a server to a page. The one that had it before loses it.
-    async fn join(&self, kind: &'static Kind, project: &Project, joining: Joining, page: Page) -> Result<(), Failure> {
+    async fn join(&self, kind: &'static Kind, project: &Arc<Project>, joining: Joining, page: Page) -> Result<(), Failure> {
         let Joining { folder, is_returning, .. } = joining;
         if is_returning && self.stopped().contains(&(kind.name, folder.clone())) {
             let _ = page.end.send(Ended::Stopped);
@@ -279,7 +280,7 @@ impl Languages {
     }
 
     /// Starts a server without a page, which then waits for one.
-    pub async fn start(&self, kind: &'static Kind, project: &Project, folder: String) -> Result<(), Failure> {
+    pub async fn start(&self, kind: &'static Kind, project: &Arc<Project>, folder: String) -> Result<(), Failure> {
         self.send(kind, project, folder, None).await
     }
 
@@ -320,8 +321,7 @@ impl Languages {
     }
 
     /// Gives an order to a server, which is started for that when it does not run.
-    async fn send(&self, kind: &'static Kind, project: &Project, folder: String, mut order: Option<Order>) -> Result<(), Failure> {
-        let top = project.resolve(&folder)?;
+    async fn send(&self, kind: &'static Kind, project: &Arc<Project>, folder: String, mut order: Option<Order>) -> Result<(), Failure> {
         let mut running = self.running.lock().await;
         let key = (kind.name, folder);
         self.stopped().remove(&key);
@@ -333,16 +333,21 @@ impl Languages {
             }
         }
 
-        let project = project.folder().to_path_buf();
-        let part = Path::new(project.file_name().unwrap_or_default()).join(&key.1);
+        let part = Path::new(project.folder().file_name().unwrap_or_default()).join(&key.1);
+        let (owner, folder) = (project.clone(), key.1.clone());
         let look = move || {
+            let (top, project) = (owner.resolve(&folder)?, owner.folder().to_path_buf());
             // A part was chosen because it is a top itself.
             let root = if top == project { kind.root(&project) } else { top.clone() };
             let packages = disk::packages(kind, &top, &root, &project);
             let environment = packages.environment.clone();
-            (Start { kind, program: kind.program(&project), part, root, environment }, packages, top)
+            Ok((Start { kind, program: kind.program(&project), part, root, environment }, packages, top))
         };
-        let (start, packages, top) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
+        let (start, packages, top) = tokio::select! {
+            found = work::on_disk(look) => found?,
+            // The drive can hang, and the end of the project needs the lock.
+            () = project.closed() => return Err(Failure::new(StatusCode::GONE, "This folder was closed.")),
+        };
         let root = start.root.clone();
         let (orders, waiting) = mpsc::unbounded_channel();
         if let Some(order) = order {
@@ -449,7 +454,7 @@ mod tests {
     async fn each_part_of_a_project_has_its_own_server() {
         let folder = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
         fs::create_dir(folder.path().join("one")).unwrap();
-        let project = Project::new(folder.path().into()).unwrap();
+        let project = Arc::new(Project::new(folder.path().into()).unwrap());
         // Any program that waits for its input can stand for a server.
         static CAT: Kind = Kind {
             name: "cat",
