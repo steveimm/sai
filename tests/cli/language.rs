@@ -168,3 +168,45 @@ fn no_language_server_comes_from_the_project() {
     let ended = wait_for_end(&mut connect(&serve(&sandbox), "clangd"));
     assert_eq!((&ended["type"], heard(&sandbox)), (&json!("missing"), String::new()));
 }
+
+#[test]
+fn each_part_of_a_project_uses_the_python_that_was_chosen_for_it() {
+    let sandbox = sandbox("language-python");
+    std::fs::rename(sandbox.path("bin/clangd"), sandbox.path("bin/ty")).unwrap();
+    for folder in ["work/.venv", "work/one/.venv", "home/other/conda-meta"] {
+        std::fs::create_dir_all(sandbox.path(folder)).unwrap();
+    }
+    sandbox.write("work/.venv/pyvenv.cfg", "version = 3.13.1");
+    sandbox.write("work/one/.venv/pyvenv.cfg", "version = 3.12.1");
+    let mut command = sandbox.command(&["serve", "--port", "0"]);
+    command.env("PATH", format!("{}:/usr/bin:/bin", sandbox.path("bin").display())).env_remove("CONDA_PREFIX").env_remove("CONDA_EXE");
+    let server = Server::run(command);
+    let part = |path: &str| server.ask("GET", &format!("/api/languages/part?path={path}"), json!({})).1;
+    let begin = |folder: &str| {
+        let mut tab = connect(&server, &format!("ty&folder={folder}"));
+        ask(&mut tab, 1, "initialize");
+        wait_for_answer(&mut tab, 1);
+        tab
+    };
+    let used = |path: &str| {
+        let python = json!(sandbox.path(path).canonicalize().unwrap());
+        heard(&sandbox).contains(&format!("\"environment\":{{\"python\":{python}}}"))
+    };
+
+    assert_eq!((&part("one/a.py")["folder"], &part("two/a.py")["folder"]), (&json!("one"), &json!("")));
+    let _main = begin("");
+    let mut one = begin("one");
+    assert!(used("work/.venv") && used("work/one/.venv") && !used("home/other"), "{}", heard(&sandbox));
+
+    // The server of the other part goes on.
+    let choice = json!({ "folder": "one", "environment": sandbox.path("home/other") });
+    assert_eq!(server.ask("POST", "/api/languages/environment", choice).0, 200);
+    assert_eq!(wait_for_end(&mut one), json!({ "type": "outdated" }));
+    assert_eq!((&part("one/a.py")["isChosen"], &part("a.py")["isChosen"]), (&json!(true), &json!(false)));
+    let _one = begin("one");
+    assert!(used("home/other"));
+    assert_eq!(heard(&sandbox).matches("start\n").count(), 3);
+
+    let wrong = json!({ "folder": "one", "environment": sandbox.path("work") });
+    assert_eq!(server.ask("POST", "/api/languages/environment", wrong).0, 404);
+}

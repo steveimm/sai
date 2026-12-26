@@ -13,7 +13,7 @@ import { EditorState, type Extension, type Text } from "@codemirror/state"
 import { drawSelection, EditorView, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view"
 import { tags } from "@lezer/highlight"
 import type { Document } from "./documents.ts"
-import { serverOf } from "./languages.ts"
+import { askPart, serverOf } from "./languages.ts"
 import type { Place } from "./tabs.ts"
 
 /** The colors come from style.css, so they follow the system without a change here. */
@@ -125,7 +125,8 @@ export async function syntaxOf(path: string): Promise<Extension> {
 /** What a language server does for a file. */
 export async function featuresOf(document: Document): Promise<Extension> {
     if (!serverOf(document.path())) return none
-    return (await import("./features.ts")).featuresOf(document)
+    const [{ featuresOf }] = await Promise.all([import("./features.ts"), askPart(document.path())])
+    return featuresOf(document)
 }
 
 /** How many lines tell how a file is indented. */

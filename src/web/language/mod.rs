@@ -1,4 +1,5 @@
 pub mod disk;
+pub mod environment;
 mod process;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -20,7 +21,7 @@ use crate::files::follow_links;
 use crate::find::walker;
 use crate::web::api::{Failure, Nothing};
 use crate::web::language::disk::{Stamps, Written};
-use crate::web::language::process::{Order, Page};
+use crate::web::language::process::{Order, Page, Start};
 use crate::web::project::Project;
 use crate::web::server::Server;
 use crate::web::tab::{self, SEND_TIME, SIGN_OF_LIFE, Stream, ToPage};
@@ -44,6 +45,8 @@ pub struct Kind {
     options: fn() -> Value,
     /// What the packages of a project change below its top. The server does not look at these itself.
     packages: &'static [&'static str],
+    /// Whether each part of a project can have packages and a version of its own, as in Python.
+    has_environments: bool,
 }
 
 const KINDS: [Kind; 4] = [
@@ -56,6 +59,7 @@ const KINDS: [Kind; 4] = [
         // In the same folder, its cargo and that of sai would wait for each other.
         options: || json!({ "cargo": { "targetDir": true } }),
         packages: &[],
+        has_environments: false,
     },
     Kind {
         name: "ty",
@@ -65,7 +69,8 @@ const KINDS: [Kind; 4] = [
         install: "uv tool install ty",
         // With names from all packages, something fits to each new name, and enter would take it.
         options: || json!({ "completions": { "autoImport": false } }),
-        packages: &[".venv", ".venv/lib/*/site-packages", "uv.lock", "poetry.lock"],
+        packages: &[".venv", "uv.lock", "poetry.lock"],
+        has_environments: true,
     },
     Kind {
         name: "tsc",
@@ -85,6 +90,7 @@ const KINDS: [Kind; 4] = [
         // It says only later which import a name from another file needs, so the name would come without it.
         options: || json!({ "userPreferences": { "suggest": { "autoImports": false } } }),
         packages: &["node_modules", "node_modules/.package-lock.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"],
+        has_environments: false,
     },
     Kind {
         name: "clangd",
@@ -94,20 +100,29 @@ const KINDS: [Kind; 4] = [
         install: "uv tool install clangd",
         options: || Value::Null,
         packages: &[],
+        has_environments: false,
     },
 ];
 
 /// What the page has to know about a language server.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LanguageServer {
     name: &'static str,
+    /// Whether the page has to ask for the part of the project to which a file belongs.
+    has_environments: bool,
     /// The language of its files by their ending.
     files: BTreeMap<&'static str, &'static str>,
 }
 
 pub fn list() -> Vec<LanguageServer> {
-    KINDS.iter().map(|kind| LanguageServer { name: kind.name, files: kind.files.iter().copied().collect() }).collect()
+    let server = |kind: &Kind| LanguageServer {
+        name: kind.name,
+        has_environments: kind.has_environments,
+        files: kind.files.iter().copied().collect(),
+    };
+    KINDS.iter().map(server).collect()
 }
 
 /// Why a connection to a language server ends. The page gets it as the notification `sai/ended`, before the connection is closed.
@@ -170,6 +185,7 @@ type Key = (&'static str, String);
 struct Running {
     kind: &'static Kind,
     root: PathBuf,
+    environment: Option<PathBuf>,
     orders: mpsc::UnboundedSender<Order>,
     packages: Stamps,
     process: process::Id,
@@ -211,6 +227,15 @@ impl Languages {
         }
     }
 
+    /// Ends the servers of a part of the project that depend on its environment. The page starts them again with the new one.
+    async fn renew(&self, folder: &str) {
+        for ((_, part), server) in self.running.lock().await.iter() {
+            if part == folder && server.kind.has_environments {
+                let _ = server.orders.send(Order::End);
+            }
+        }
+    }
+
     pub async fn list(&self) -> Vec<RunningServer> {
         let running = self.running.lock().await;
         let servers = running
@@ -232,20 +257,24 @@ impl Languages {
             }
         }
 
-        let project = project.folder().to_path_buf();
+        let (part, project) = (key.1.clone(), project.folder().to_path_buf());
         let look = move || {
+            let environment = if kind.has_environments { environment::current(&top, &project) } else { None };
+            let environment = environment.map(|environment| PathBuf::from(environment.path));
             // A part was chosen because it is a top itself.
             let root = if top == project { kind.root(&project) } else { top };
-            (kind.program(&project), disk::packages(kind, &root), root)
+            let packages = disk::packages(kind, &root, environment.as_deref());
+            (Start { kind, program: kind.program(&project), part, root, environment }, packages)
         };
-        let (program, packages, root) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
+        let (start, packages) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
+        let (root, environment) = (start.root.clone(), start.environment.clone());
         let (orders, waiting) = mpsc::unbounded_channel();
         if let Some(order) = order {
             let _ = orders.send(order);
         }
         let process = process::Id::default();
-        tokio::spawn(process::run(kind, program, root.clone(), waiting, process.clone()));
-        running.insert(key, Running { kind, root, orders, packages: Stamps::new(packages), process });
+        tokio::spawn(process::run(start, waiting, process.clone()));
+        running.insert(key, Running { kind, root, environment, orders, packages: Stamps::new(packages), process });
         Ok(())
     }
 }
@@ -349,7 +378,16 @@ mod tests {
         fs::create_dir(folder.path().join("one")).unwrap();
         let project = Project::new(folder.path().into()).unwrap();
         // Any program that waits for its input can stand for a server.
-        const CAT: Kind = Kind { name: "cat", args: &[], files: &[], roots: &[], install: "", options: || Value::Null, packages: &[] };
+        const CAT: Kind = Kind {
+            name: "cat",
+            args: &[],
+            files: &[],
+            roots: &[],
+            install: "",
+            options: || Value::Null,
+            packages: &[],
+            has_environments: false,
+        };
         let languages = &project.languages;
         let running = async |count: usize| {
             for _ in 0..500 {

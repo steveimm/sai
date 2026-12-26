@@ -160,7 +160,17 @@ It also has the server:
 - `✗` means that it does not run, and the tooltip has the reason.
   **Start** tries it again.
 
-What to know about them:
+### Python environments
+
+The line at the bottom also has the Python environment of the selected file, such as `.venv 3.13`.
+It is the `.venv` in the nearest folder above the file, or else in the project, or else the one of the terminal in which `sai serve` was started.
+So the parts of a project can have different ones, and each one that is in use gets a `ty` of its own.
+
+A click opens a list to choose another one: those in the project, those of conda, or any path that you type.
+The choice counts for this part of the project, and is kept in `~/.sai/state.json`.
+Commands that sai runs do not use it.
+
+### What to know
 
 - A definition outside of this folder, such as in the standard library, opens in a file that can only be read.
 - A program in this folder is never used, such as one in `node_modules` or `.venv`.
@@ -171,10 +181,10 @@ What to know about them:
   It keeps its index in `.cache`, so add that to `.gitignore`.
 - What sai changes on disk reaches the servers after about a second while the page is visible, except for files that git ignores.
   Without a git repository, only what you change in the page does.
-- `ty` and `tsc` start again when the packages in `.venv` or `node_modules` change.
+- `ty` and `tsc` start again when the packages of the Python environment or of `node_modules` change.
 - A server ends 10 minutes after its last file was closed.
   `rust-analyzer` can need several GB of memory in a large project.
-- The log of each one is in `~/.sai/logs`, such as `language-ty.log`.
+- The log of each one is in `~/.sai/logs`, such as `language-ty.log`, or `language-ty-apps-one.log` for the part `apps/one`.
 
 ## Changes
 

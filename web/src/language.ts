@@ -7,7 +7,7 @@ import { changesTo } from "./compare.ts"
 import { clean, highlightLanguage } from "./documentation.ts"
 import { type Document, documents } from "./documents.ts"
 import { showErrors, withoutRepeated } from "./errors.ts"
-import { languageIn } from "./languages.ts"
+import { askParts, languageIn } from "./languages.ts"
 import { isOutside, join } from "./paths.ts"
 import { connection, openSocket, project, RETRY } from "./server.ts"
 import { read, setTokens } from "./tokens.ts"
@@ -139,7 +139,7 @@ type State = { type: "starting" | "ready" } | Ended
 
 export type Server = ReturnType<typeof createServer>
 
-function createServer(known: LanguageServer) {
+function createServer(known: LanguageServer, folder: string) {
     const [state, setState] = createSignal<State>({ type: "starting" })
     const [isWorking, setWorking] = createSignal(true)
     /** The errors of each file, also of those that are not open. It stays the same map. */
@@ -298,7 +298,7 @@ function createServer(known: LanguageServer) {
         if (socket || files.files.length === 0 || untrack(connection) !== "open") return
         setState({ type: "starting" })
         setMessage(undefined)
-        const next = openSocket(`/language?server=${known.name}`)
+        const next = openSocket(`/language?${new URLSearchParams({ server: known.name, folder })}`)
         socket = next
         const handlers = new Set<(message: string) => void>()
         const begin = () => {
@@ -343,11 +343,18 @@ function createServer(known: LanguageServer) {
         reason = undefined
         if (ended && ended.type !== "outdated") return setState(ended)
         setState({ type: "starting" })
-        if (ended) connect()
+        // It has ended for another environment, or because of one that is new.
+        if (ended) askParts().then(connect)
         else setTimeout(connect, RETRY)
     }
     // The user turns to this tab again.
     addEventListener("focus", () => untrack(state).type === "taken" && connect())
+
+    const close = (file: OpenFile) => {
+        files.files = files.files.filter((other) => other !== file)
+        if (files.isConnected) client.didClose(file.uri)
+        if (files.files.length === 0) disconnect()
+    }
 
     createRoot(() => {
         createEffect(() => {
@@ -357,10 +364,8 @@ function createServer(known: LanguageServer) {
         createEffect(() => {
             const open = documents()
             for (const file of files.files.filter((file) => !open.includes(file.document) || file.document.path() !== file.path)) {
-                files.files = files.files.filter((other) => other !== file)
-                if (files.isConnected) client.didClose(file.uri)
+                close(file)
             }
-            if (files.files.length === 0) disconnect()
         })
         // sai changes files too, also those that no view shows.
         createEffect(() => {
@@ -371,6 +376,7 @@ function createServer(known: LanguageServer) {
 
     return {
         known,
+        folder,
         client,
         state,
         isWorking,
@@ -385,8 +391,13 @@ function createServer(known: LanguageServer) {
         },
         /** Starts it again after it has ended. */
         connect,
+        /** Another server has the document now. */
+        close(document: Document) {
+            files.files.filter((file) => file.document === document).forEach(close)
+        },
         /** The file that the server has open for a document. */
         open(document: Document): OpenFile {
+            for (const other of servers.values()) if (other.client !== client) other.close(document)
             const open = files.files.find((file) => file.document === document && file.path === document.path())
             if (open) return open
             const file = new OpenFile(document, known)
@@ -402,11 +413,13 @@ function createServer(known: LanguageServer) {
 
 const servers = new Map<string, Server>()
 
-export function serverNamed(known: LanguageServer): Server {
-    let server = servers.get(known.name)
+/** The server for a part of the project. */
+export function serverFor(known: LanguageServer, folder: string): Server {
+    const key = `${known.name} ${folder}`
+    let server = servers.get(key)
     if (!server) {
-        server = createServer(known)
-        servers.set(known.name, server)
+        server = createServer(known, folder)
+        servers.set(key, server)
     }
     return server
 }

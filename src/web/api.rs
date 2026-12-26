@@ -10,6 +10,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::web::language::environment;
 use crate::web::project::{self, Project};
 use crate::web::{branches, changes, files, language, names, search};
 
@@ -65,6 +66,9 @@ pub async fn answer(project: Arc<Project>, request: Request<Incoming>) -> Result
         (&Method::GET, "/api/file") => run(project, request, files::open).await,
         (&Method::PUT, "/api/file") => run(project, request, files::save).await,
         (&Method::POST, "/api/lines") => run(project, request, files::lines).await,
+        (&Method::GET, "/api/languages/part") => run(project, request, environment::part).await,
+        (&Method::GET, "/api/languages/environments") => run(project, request, environment::list).await,
+        (&Method::POST, "/api/languages/environment") => run_git(project, request, environment::choose).await,
         (&Method::GET, "/api/languages") => run_git(project, request, language::running).await,
         (&Method::POST, "/api/languages/start") => run_git(project, request, language::start).await,
         (&Method::POST, "/api/languages/stop") => run_git(project, request, language::stop).await,

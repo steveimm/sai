@@ -100,7 +100,7 @@ function find(method: "definition" | "references", name: string): Command {
                 const ranges = found.get(path) ?? []
                 const isKnown = ranges.some(({ start }) => start.line === range.start.line && start.character === range.start.character)
                 if (!isKnown) found.set(path, [...ranges, range])
-                if (isOutside(path)) leadTo(path, server.known)
+                if (isOutside(path)) leadTo(path, server)
             }
             const all = [...found].flatMap(([path, ranges]) => ranges.map((range) => ({ path, range })))
             if (all.length === 0) {

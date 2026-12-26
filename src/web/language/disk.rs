@@ -62,15 +62,11 @@ impl Stamps {
     }
 }
 
-pub fn packages(kind: &Kind, root: &Path) -> Vec<Stamp> {
-    let paths = kind.packages.iter().flat_map(|path| match path.split_once("/*/") {
-        Some((folder, rest)) => {
-            let folders = fs::read_dir(root.join(folder)).into_iter().flatten().flatten();
-            folders.map(|entry| entry.path().join(rest)).collect()
-        }
-        None => vec![root.join(path)],
-    });
-    paths.map(|path| stamp(&path)).collect()
+/// Those in the environment change its folder with each package that comes or goes.
+pub fn packages(kind: &Kind, root: &Path, environment: Option<&Path>) -> Vec<Stamp> {
+    let versions = environment.and_then(|folder| fs::read_dir(folder.join("lib")).ok()).into_iter().flatten().flatten();
+    let own = kind.packages.iter().map(|path| root.join(path));
+    own.chain(versions.map(|version| version.path().join("site-packages"))).map(|path| stamp(&path)).collect()
 }
 
 /// What is on disk at some time.
@@ -96,7 +92,7 @@ pub async fn follow(project: &Project) {
         let tops: Vec<_> = {
             let mut running = languages.running.lock().await;
             running.retain(|_, server| !server.orders.is_closed());
-            running.iter().map(|(key, server)| (key.clone(), server.kind, server.root.clone())).collect()
+            running.iter().map(|(key, server)| (key.clone(), server.kind, server.root.clone(), server.environment.clone())).collect()
         };
         if tops.is_empty() {
             known = None;
@@ -115,7 +111,8 @@ pub async fn follow(project: &Project) {
         }
         let look = move || {
             let (changes, known) = compare(&folder, paths, state, known);
-            let packages: Vec<_> = tops.into_iter().map(|(key, kind, root)| (key, packages(kind, &root))).collect();
+            let packages: Vec<_> =
+                tops.into_iter().map(|(key, kind, root, environment)| (key, packages(kind, &root, environment.as_deref()))).collect();
             (changes, known, packages)
         };
         let (changes, packages);

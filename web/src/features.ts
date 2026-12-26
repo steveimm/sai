@@ -7,8 +7,8 @@ import { none } from "./codemirror.ts"
 import { completion } from "./completion.ts"
 import type { Document } from "./documents.ts"
 import { errorKeys } from "./errors.ts"
-import { type OpenFile, serverNamed } from "./language.ts"
-import { below, serverOf, setBelow } from "./languages.ts"
+import { type OpenFile, serverFor } from "./language.ts"
+import { below, ownerOf, setBelow } from "./languages.ts"
 import { notes } from "./note.ts"
 import { isOutside } from "./paths.ts"
 import { pointer, symbolKeys } from "./symbols.ts"
@@ -24,9 +24,9 @@ const extensions = new WeakMap<OpenFile, Extension>()
 
 /** Connects a file with its language server. The result is always the same one for a file. */
 export function featuresOf(document: Document): Extension {
-    const known = serverOf(document.path())
-    if (!known) return none
-    const server = serverNamed(known)
+    const owner = ownerOf(document.path())
+    if (!owner) return none
+    const server = serverFor(owner.known, owner.folder)
     // A file of a library belongs to the server that has led there, and starts none.
     if (isOutside(document.path()) && server.state().type !== "ready") return none
     if (!below()) setBelow({ Lists, State })
