@@ -63,6 +63,7 @@ This counts for all pages.
 
 - A click on a file shows it in a tab with an italic name, which the next click on a file takes again.
   It becomes a normal tab when you edit the file, double-click the file or the tab, or open the file with **enter**.
+- The list opens the folders of a file and scrolls to it when you open the file in another way, such as with **ctrl+p**.
 - A right click has **New file**, **New folder**, **Rename** and **Delete**.
   The name of a new one can have a `/`, which creates the folders too.
   A deleted file cannot be brought back here, and a folder is deleted with its content.

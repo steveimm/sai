@@ -573,6 +573,7 @@ web/src/compare.ts     finds what differs between two texts
   A byte order mark is not in the text, or the user could type in front of it.
 - The rows of the tree have keys, because files appear while the user types a name or goes through them.
   Those of the changes have none, so the focus stays at its place on the screen, see `Rows`.
+- The tree goes to a file only once, when its folders were read, and not at all after the user has done something there, see `sought`.
 - `Project::resolve` follows a link, and `Project::place` does not.
   Reading and saving need the first one, and renaming and deleting the second, or they would act on what the link leads to.
 - `documents.ts` needs the text of CodeMirror, so what the page loads at the start may import it only with `import()`.

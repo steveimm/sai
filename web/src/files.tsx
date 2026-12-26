@@ -5,8 +5,8 @@ import { Dynamic } from "solid-js/web"
 import { Dialog } from "./dialog.tsx"
 import { FileIcon } from "./file-icon.tsx"
 import { type Item, Menu, type Point } from "./menu.tsx"
-import { setWanted, wanted } from "./panes.ts"
-import { folderOf, isWithin, join, nameIn } from "./paths.ts"
+import { setWanted, showsView, wanted } from "./panes.ts"
+import { folderOf, isOutside, isWithin, join, nameIn } from "./paths.ts"
 import { remembered } from "./remembered.ts"
 import { Rows } from "./rows.tsx"
 import { project, RequestError, request, watch } from "./server.ts"
@@ -34,6 +34,12 @@ interface Row extends Entry {
 const isPaths = (stored: Partial<string[]> | null) => Array.isArray(stored) && stored.every((path) => typeof path === "string")
 
 const isSameList = (one: string[], other: string[]) => one.length === other.length && one.every((path, index) => path === other[index])
+
+/** All folders above a path in the project. */
+function parentsOf(path: string): string[] {
+    const folder = folderOf(path)
+    return folder ? [...parentsOf(folder), folder] : []
+}
 
 function NameField(props: { row: Row; finish: (name: string, isLeft: boolean) => void; cancel: () => void }) {
     let field!: HTMLInputElement
@@ -119,12 +125,30 @@ export default function FilesView() {
     // The report of a folder that is new here takes up to a second.
     createEffect(on(shown, (now, before) => now.filter((folder) => !before?.includes(folder)).forEach(load)))
 
+    /** The file to which the tree goes as soon as its folders are there. */
+    const [sought, setSought] = createSignal<string>()
+    let opened: string | undefined
     createEffect(
         on(
             () => selectedTab()?.path,
-            (path) => path && indexOf(path) >= 0 && show(indexOf(path), false),
+            (path) => {
+                // The user sees what he has opened here.
+                const isKnown = path === opened
+                opened = undefined
+                if (!path || isKnown || isOutside(path)) return setSought(undefined)
+                const closed = parentsOf(path).filter((folder) => !open().includes(folder))
+                if (closed.length > 0) setOpen([...open(), ...closed])
+                setSought(path)
+            },
         ),
     )
+    createEffect(() => {
+        const index = indexOf(sought() ?? "")
+        // A hidden tree cannot scroll.
+        if (index < 0 || !showsView("files")) return
+        setSought(undefined)
+        show(index, false)
+    })
     createEffect(() => {
         if (wanted() !== "files" || rows().length === 0) return
         setWanted(undefined)
@@ -175,7 +199,7 @@ export default function FilesView() {
         await Promise.all([now.folder, folderOf(path)].map(load))
         setNaming(undefined)
         if (!isDone || isLeft) return
-        for (let folder = folderOf(path); folder; folder = folderOf(folder)) setFolder(folder, true)
+        for (const folder of parentsOf(path)) setFolder(folder, true)
         if (now.path || now.isFolder) show(indexOf(path), true)
         else openFile(path)
     }
@@ -237,6 +261,7 @@ export default function FilesView() {
     }
     const click = (event: MouseEvent, row: Row) => {
         setProblem(undefined)
+        if (!row.isFolder) opened = row.path
         // The keyboard makes a click without a count.
         if (row.isFolder) setFolder(row.path, !row.isOpen)
         else if (event.detail === 0) openFile(row.path)
@@ -273,7 +298,14 @@ export default function FilesView() {
 
     return (
         // biome-ignore lint/a11y/noStaticElementInteractions: the buttons in the rows have the focus
-        <div class="files" onKeyDown={press} onContextMenu={openMenu}>
+        <div
+            class="files"
+            onKeyDown={press}
+            onContextMenu={openMenu}
+            // What the user does here counts more than a file that is still sought.
+            on:pointerdown={() => setSought(undefined)}
+            on:wheel={{ handleEvent: () => setSought(undefined), passive: true }}
+        >
             <Rows rows={rows()} keyOf={(row) => row.path} onReady={(ready) => (show = ready)}>
                 {(row) => (
                     <div class="entry" style={{ "--depth": row().depth }}>
