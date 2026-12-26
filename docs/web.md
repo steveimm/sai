@@ -210,6 +210,7 @@ A right click has most of them too.
 
 A completion with the name of a module or a file at the right also adds the import, and **ctrl+z** takes back both.
 These come after the names that are there already.
+When you have typed such a name in full, **enter** ends the line, and only **tab** adds the import.
 They are left out where you give something a new name and at the start of a line, unless you press **ctrl+space** there.
 
 A rename changes the open files in the editor and all others on disk, and so does a fix.

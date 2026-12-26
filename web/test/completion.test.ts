@@ -31,14 +31,17 @@ test("no name of another file is offered where the user gives a new name", () =>
         "def f(a, |lim",
         "from a import |na",
         "lambda |it",
+        "global |coun",
+        "    nonlocal a, |coun",
     ]) {
         assert.ok(isNew(python(), text), text)
     }
     for (const text of ["x = |Pat", "print(|jso", "f(a=|jso", "@|datac", "return |mat", "def f(a: |Pat", "for a in |cou"]) {
         assert.ok(!isNew(python(), text), text)
     }
-    for (const text of ["let |shap", "fn |ne", "let mut |ma", "struct |Orde", "use |std", "fn f(|siz"]) assert.ok(isNew(rust(), text), text)
-    for (const text of ["let a = |BTre", "let a: |BTre", "a as |Shap"]) assert.ok(!isNew(rust(), text), text)
+    for (const text of ["let |shap", "fn |ne", "let mut |ma", "struct |Orde", "use |std", "fn f(|siz", "if let Some(|val", "let (a, |va"])
+        assert.ok(isNew(rust(), text), text)
+    for (const text of ["let a = |BTre", "let a: |BTre", "a as |Shap", "let a = f(|siz"]) assert.ok(!isNew(rust(), text), text)
     for (const text of ["const |repor", "function f(|ite", "class |Car"]) assert.ok(isNew(javascript({ typescript: true }), text), text)
     for (const text of ["const a = |repor", "a as |Shap", "class A extends |Bas"])
         assert.ok(!isNew(javascript({ typescript: true }), text), text)
@@ -53,9 +56,10 @@ test("names that need an import come after those that fit, and before those that
         )
     }
     assert.deepEqual(shown("si"), ["isinstance others", "since", "sin", "single"])
-    // This name was typed in full.
-    assert.deepEqual(shown("sin"), ["isinstance others", "since", "sin first", "single"])
-    assert.deepEqual(shown("si", false), ["isinstance", "since"])
+    // Also one that was typed in full needs an import that nobody has asked for.
+    assert.deepEqual(shown("sin"), ["isinstance others", "since", "sin", "single"])
+    // For a new name, only what the user could mean.
+    assert.deepEqual(shown("si", false), ["since"])
     assert.deepEqual(shown(""), ["isinstance", "since"])
 
     for (const [name, typed] of [
