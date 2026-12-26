@@ -303,6 +303,8 @@ impl Process {
         params["rootUri"] = json!(root);
         params["workspaceFolders"] = json!([{ "uri": root, "name": self.root.file_name().unwrap_or_default().to_string_lossy() }]);
         params["initializationOptions"] = self.options.take();
+        // Then the server asks for its settings, which `answer` has.
+        params["capabilities"]["workspace"]["configuration"] = json!(!(self.kind.settings)().is_null());
         self.write(&json!({ "jsonrpc": "2.0", "id": INITIALIZE, "method": "initialize", "params": params }));
     }
 
@@ -329,7 +331,7 @@ impl Process {
         match (id, method) {
             (Some(id), Some(method)) => {
                 let is_news = method.ends_with("/refresh");
-                let answer = answer(id, method, &message["params"]);
+                let answer = answer(id, method, &message["params"], &(self.kind.settings)());
                 self.write(&answer);
                 if is_news && self.is_ready {
                     self.send(&json!({ "jsonrpc": "2.0", "method": message["method"], "params": null })).await;
@@ -381,12 +383,12 @@ impl Process {
 }
 
 /// The answer to a request of the server. The page can do nothing of what they ask for.
-fn answer(id: Value, method: &str, params: &Value) -> Value {
+fn answer(id: Value, method: &str, params: &Value, settings: &Value) -> Value {
     let result = match method {
         "client/registerCapability" | "client/unregisterCapability" | "window/workDoneProgress/create" => Value::Null,
         // The page hears of these without an ID.
         "workspace/diagnostic/refresh" | "workspace/semanticTokens/refresh" => Value::Null,
-        "workspace/configuration" => vec![Value::Null; params["items"].as_array().map_or(0, Vec::len)].into(),
+        "workspace/configuration" => vec![settings.clone(); params["items"].as_array().map_or(0, Vec::len)].into(),
         _ => return json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } }),
     };
     json!({ "jsonrpc": "2.0", "id": id, "result": result })

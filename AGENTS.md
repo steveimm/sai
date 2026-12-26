@@ -899,6 +899,7 @@ Ask before you change one.
   It never comes from the project, because a cloned repository can have any program.
   Even `--version` runs outside of it, because a `rust-toolchain.toml` could make rustup run one.
 - sai downloads a program only after a click and never updates one by itself.
+  `tsc` would run `npm` to load types for the packages of a project, so its settings turn that off.
   It takes the official releases and no package of `uv`, `npm` or `rustup`, because these programs can be missing.
 - `tar`, `zip` and `flate2` unpack them, because not every Linux has `unzip`.
   `aws-lc-rs` makes the checksums, which TLS needs anyway.

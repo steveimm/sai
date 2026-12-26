@@ -44,7 +44,9 @@ pub struct Kind {
     /// Files at the top of a project.
     roots: &'static [&'static str],
     download: Download,
+    /// What it gets at its start, and what it gets when it asks for its settings.
     options: fn() -> Value,
+    settings: fn() -> Value,
     /// What the packages of a project change below its top. The server does not look at these itself.
     packages: &'static [&'static str],
     /// Whether each part of a project can have packages and a version of its own, as in Python.
@@ -74,6 +76,7 @@ static KINDS: [Kind; 4] = [
         },
         // In the same folder, its cargo and that of sai would wait for each other.
         options: || json!({ "cargo": { "targetDir": true } }),
+        settings: || Value::Null,
         packages: &[],
         has_environments: false,
     },
@@ -85,6 +88,7 @@ static KINDS: [Kind; 4] = [
         roots: &["pyproject.toml", "ty.toml", "setup.py", "setup.cfg", "requirements.txt"],
         download: Download { source: Source::GitHub("astral-sh/ty"), file: "ty-{system}.tar.gz", systems: RUST_SYSTEMS, program: "ty" },
         options: || Value::Null,
+        settings: || Value::Null,
         packages: &[".venv", "uv.lock", "poetry.lock"],
         has_environments: true,
     },
@@ -115,6 +119,8 @@ static KINDS: [Kind; 4] = [
             program: "lib/tsc",
         },
         options: || Value::Null,
+        // It would run npm to load types from the network, for the packages that a package.json names.
+        settings: || json!({ "disableAutomaticTypeAcquisition": true, "tsserver": { "automaticTypeAcquisition": { "enabled": false } } }),
         packages: &["node_modules", "node_modules/.package-lock.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"],
         has_environments: false,
     },
@@ -132,6 +138,7 @@ static KINDS: [Kind; 4] = [
             program: "bin/clangd",
         },
         options: || Value::Null,
+        settings: || Value::Null,
         packages: &[],
         has_environments: false,
     },
@@ -428,6 +435,7 @@ mod tests {
             roots: &[],
             download: Download { source: Source::GitHub(""), file: "", systems: &[], program: "cat" },
             options: || Value::Null,
+            settings: || Value::Null,
             packages: &[],
             has_environments: false,
         };
