@@ -15,14 +15,16 @@ export function isName(name: string, old: string): boolean {
 }
 
 /** Asks for the new name in a field at the place of the old one. */
-function askForName(view: EditorView, from: number, name: string, rename: (name: string) => Promise<void>) {
+function askForName(view: EditorView, from: number, name: string, rename: (name: string, hasLeft: () => boolean) => Promise<void>) {
     const field = document.createElement("input")
     field.className = "cm-new-name"
     field.setAttribute("aria-label", "New name")
     field.spellcheck = false
     field.value = name
-    let isBusy = false
+    let [isBusy, hasLeft] = [false, false]
     const leave = () => {
+        if (hasLeft) return
+        hasLeft = true
         closeNote(view)
         view.focus()
     }
@@ -35,9 +37,10 @@ function askForName(view: EditorView, from: number, name: string, rename: (name:
         if (!isName(wanted, name)) return
         isBusy = field.readOnly = true
         try {
-            await rename(wanted)
+            await rename(wanted, () => hasLeft)
             leave()
         } catch (error) {
+            if (hasLeft) return
             view.focus()
             showNote(view, Math.min(from, view.state.doc.length), (error as Error).message, "error")
         }
@@ -70,12 +73,14 @@ export const renameSymbol: Command = (view) => {
         const range = "range" in found ? found.range : "start" in found ? found : undefined
         const [from, to] = range ? [offsetOf(state.doc, range.start), offsetOf(state.doc, range.end)] : [word.from, word.to]
         const name = "placeholder" in found ? found.placeholder : state.sliceDoc(from, to)
-        askForName(view, from, name, async (newName) => {
+        askForName(view, from, name, async (newName, hasLeft) => {
             const params = { ...place, newName }
             const ask = async () => {
                 // The place is one of this text.
                 if (view.state.doc !== state.doc) throw new Error("The text has changed in the meantime.")
-                return plugin.client.request<typeof params, lsp.WorkspaceEdit | null>("textDocument/rename", params)
+                const edit = await plugin.client.request<typeof params, lsp.WorkspaceEdit | null>("textDocument/rename", params)
+                if (hasLeft()) throw new Error("The user has given it up.")
+                return edit
             }
             await applyEdit(server, ask, "This cannot be renamed.")
         })

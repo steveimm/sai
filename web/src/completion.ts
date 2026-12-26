@@ -357,25 +357,34 @@ function finish() {
     const { view, timer, isTab, otherwise } = pressed
     pressed = undefined
     clearTimeout(timer)
-    if (isTyped(view.state, isTab) || !acceptCompletion(view)) otherwise(view)
+    if (hasNothing(view.state, isTab) || !acceptCompletion(view)) otherwise(view)
 }
 
-/** Whether the name is there already, so that enter has to end the line. Tab still takes the import of it. */
-function isTyped(state: EditorState, isTab: boolean): boolean {
+/** Whether enter can mean an entry of a list that has opened by itself: after a dot, and when a part of the entry is there. */
+export function isBegun(before: string, label: string): boolean {
+    const last = /\S*$/.exec(before)?.[0] ?? ""
+    return /[\p{L}\p{N}_$.]$/u.test(last) || (last !== "" && label.startsWith(last))
+}
+
+/** Whether there is nothing to take: enter has to end the line then, and tab to indent it. Tab still takes the import of a whole name. */
+function hasNothing(state: EditorState, isTab: boolean): boolean {
     const selected = selectedCompletion(state) as Option | null
     if (!selected) return false
     const { head } = state.selection.main
     const isThere = ({ typed }: Option) => typed !== undefined && state.sliceDoc(Math.max(0, head - typed.length), head) === typed
     if (isTab) return isThere(selected) && selected.of.source === undefined
-    // Nobody has chosen the first one, which can be a longer name.
-    return isThere(selected) || (selectedCompletionIndex(state) === 0 && (currentCompletions(state) as Option[]).some(isThere))
+    if (isThere(selected)) return true
+    // Nobody has chosen the first one, which can be a longer name or belong to nothing that was typed.
+    if (selectedCompletionIndex(state) !== 0) return false
+    const before = state.sliceDoc(state.doc.lineAt(head).from, head)
+    return (currentCompletions(state) as Option[]).some(isThere) || (asked !== state.doc && !isBegun(before, selected.label))
 }
 
 /** For a moment, CodeMirror takes nothing from a list that is still on screen. The key counts as soon as it does. */
 const acceptOr =
     ({ isTab, otherwise }: Key): Command =>
     (view) => {
-        if (isTyped(view.state, isTab)) return closeCompletion(view) && otherwise(view)
+        if (hasNothing(view.state, isTab)) return closeCompletion(view) && otherwise(view)
         if (acceptCompletion(view)) return true
         if (completionStatus(view.state) !== "pending" || !view.dom.querySelector(".cm-tooltip-autocomplete")) return false
         pressed ??= { view, timer: setTimeout(finish, MAX_WAIT), isTab, otherwise }
