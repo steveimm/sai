@@ -14,7 +14,7 @@ Object.assign(globalThis, {
     sessionStorage: storage,
     location: { protocol: "http:", host: "a" },
 })
-const { fitting, isMatch, isNewName, sourceOf } = await import("../src/completion.ts")
+const { fitting, isBegun, isMatch, isNewName, sourceOf } = await import("../src/completion.ts")
 
 test("no name of another file is offered where the user gives a new name", () => {
     // The word starts at the `|`.
@@ -95,4 +95,21 @@ test("each server says in its own way where a name comes from", () => {
     assert.equal(sourceOf({ label: "report", labelDetails: { description: "./main" } }), "./main")
     assert.equal(sourceOf({ label: " vector", detail: "class", additionalTextEdits: [edit] }), "#include <vector>")
     assert.equal(sourceOf({ label: "f64", detail: "f64", labelDetails: { description: "f64" } }), undefined)
+})
+
+test("enter ends the line when the list has opened by itself and nothing of the entry is there", () => {
+    for (const [before, label] of [
+        ["/**", "@abstract"],
+        ["const a = <", "globalThis"],
+        ["x: ", "int"],
+        ["", "int"],
+    ])
+        assert.ok(!isBegun(before, label), before)
+    for (const [before, label] of [
+        ["    /**", "/** */"],
+        ["order.", "total"],
+        ["y = arof", "area_of"],
+        ["x1", "x12"],
+    ])
+        assert.ok(isBegun(before, label), before)
 })

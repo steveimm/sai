@@ -252,6 +252,7 @@ Commands that sai runs do not use it.
 - `clangd` needs a `compile_commands.json` to find references in files that are not open.
   `cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` writes one.
   It keeps its index in `.cache`, so add that to `.gitignore`.
+  After closed files have changed, also by a rename, **f2** and **shift+f12** can miss places in them until you press **Stop** and **Start**.
 - What sai changes on disk reaches the servers after about a second while the page is visible, except for files that git ignores and those in submodules.
 - `tsc` loads no types from the network.
   When a package has none, install them, such as `npm install -D @types/lodash`.
