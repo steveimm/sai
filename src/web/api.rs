@@ -3,7 +3,7 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use http_body_util::combinators::UnsyncBoxBody;
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
@@ -15,7 +15,7 @@ use crate::web::project::Project;
 use crate::web::projects::{self, Projects};
 use crate::web::{branches, changes, files, hidden, language, names, search, terminals};
 
-/// More than the text of any file that the page can edit.
+/// More than the text of any file that the page can edit. Several files that are saved together, as after a rename, share it.
 const MAX_BODY: usize = 20 << 20;
 
 pub type Reply = Response<UnsyncBoxBody<Bytes, Infallible>>;
@@ -144,7 +144,10 @@ async fn read<Input: DeserializeOwned>(request: Request<Incoming>) -> Result<Inp
     if request.method() == Method::GET {
         return query(&request);
     }
-    let body = Limited::new(request.into_body(), MAX_BODY).collect().await.map_err(invalid)?;
+    let body = Limited::new(request.into_body(), MAX_BODY).collect().await.map_err(|error| {
+        let is_long = error.is::<LengthLimitError>();
+        if is_long { Failure::new(StatusCode::PAYLOAD_TOO_LARGE, "This is more than 20 MB at once.") } else { invalid(error) }
+    })?;
     serde_json::from_slice(&body.to_bytes()).map_err(invalid)
 }
 
