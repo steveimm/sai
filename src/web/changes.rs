@@ -227,8 +227,14 @@ pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<
             let args = [LITERAL, "diff", "--no-ext-diff", "--no-textconv", "--numstat"].into_iter().chain(ends).chain(["--"]);
             read(&place, args.map(OsStr::new).chain([file.path.as_os_str()])).await
         };
-        let is_seen = staged || old_ends[0] == new_ends[0] || count(None).await? != count(Some("--ignore-cr-at-eol")).await?;
-        notes.extend(is_seen.then(|| "The line ends have changed.".into()));
+        let is_ignored = async || {
+            let all = count(None).await?;
+            // Without any other change, only the note says why the file is in the list.
+            Ok(!all.is_empty() && all == count(Some("--ignore-cr-at-eol")).await?)
+        };
+        if staged || old_ends[0] == new_ends[0] || !is_ignored().await? {
+            notes.push("The line ends have changed.".into());
+        }
     }
     // The page leaves it out, because it is no character of the text.
     if before.starts_with('\u{feff}') != after.starts_with('\u{feff}') && !before.is_empty() && !after.is_empty() {
@@ -1105,6 +1111,8 @@ pub mod tests {
             assert!(has_note("crlf", "one\nnew\n").await, "{setting}");
             assert!(!has_note("crlf", "one\r\nnew\r\n").await, "{setting}");
         }
+        trial.git(&["config", "core.autocrlf", "input"]);
+        assert!(has_note("lf", "one\r\ntwo\r\n").await);
     }
 
     #[tokio::test]
