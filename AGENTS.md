@@ -603,8 +603,10 @@ web/src/compare.ts     finds what differs between two texts
 - Errors that a server sends and those that it gives when it is asked both count, for all open files, because one file can break another.
 - Completion must never take what the user does not want.
   To check a change of `completion.ts`, type whole functions without wanting any completion: the result has to be exactly that.
-- An edit of a server is about the text that it has, so `applyEdit` refuses when a document has changed since.
-  It checks everything first, writes the closed files with one request that changes all or none, and only then the documents.
+- An edit of a server is applied only to exactly the text for which it was made, or nothing at all is changed, see `applyEdit`.
+  Nobody knows what a server has read from the disk, when, and whether it counts a byte order mark.
+  So it gets the text of each closed file that it names and is asked again, and none may have changed until the answer is there.
+  Then the closed files are written with one request that changes all or none, and after that the documents.
 - The colors of names have two layers, `names.ts` from the grammar and `tokens.ts` from the server.
   The marks can lie in each other in any order, so CSS decides by its specificity.
 

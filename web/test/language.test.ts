@@ -1,111 +1,10 @@
 import assert from "node:assert/strict"
-import { beforeEach, mock, test } from "node:test"
+import { beforeEach, test } from "node:test"
 import { Text } from "@codemirror/state"
-import type * as lsp from "vscode-languageserver-protocol"
-import type { Ended } from "../src/types/Ended.ts"
-import type { LanguageServer } from "../src/types/LanguageServer.ts"
+import { answer, connections, latest, listeners, open, pass, reset, server, settle, text } from "./fake-server.ts"
 
-const ty: LanguageServer = { name: "ty", hasEnvironments: false, files: { py: "python" } }
-const files = new Map<string, string>()
-const listeners = new Map<string, () => void>()
-/** The connections to the language server, the latest one last. */
-const connections: Socket[] = []
-let main!: Socket
-
-interface Message {
-    id?: number
-    method?: string
-    // biome-ignore lint/suspicious/noExplicitAny: each method has other ones
-    params?: any
-}
-
-class Socket {
-    sent: Message[] = []
-    onopen = () => {}
-    onclose: (() => void) | null = () => {}
-    onmessage: ((_: { data: string }) => void) | null = null
-
-    constructor(address: string) {
-        if (address.endsWith("/socket")) main = this
-        else connections.push(this)
-    }
-
-    close() {}
-    send(text: string) {
-        this.sent.push(JSON.parse(text))
-    }
-    say(message: object) {
-        this.onmessage?.({ data: JSON.stringify(message) })
-    }
-    /** What the page has sent with this method. */
-    got(method: string) {
-        return this.sent.filter((message) => message.method === method).map((message) => message.params)
-    }
-    end(ended: Ended) {
-        this.say({ jsonrpc: "2.0", method: "sai/ended", params: ended })
-        this.onclose?.()
-    }
-}
-
-const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
-Object.assign(globalThis, {
-    WebSocket: Socket,
-    addEventListener: (name: string, listener: () => void) => listeners.set(name, listener),
-    // CodeMirror looks at the styles.
-    document: { visibilityState: "visible", addEventListener: () => {}, documentElement: { style: {} } },
-    localStorage: storage,
-    sessionStorage: storage,
-    history: { replaceState: () => {} },
-    location: { hash: "", search: "", protocol: "http:", host: "a" },
-    fetch: async (address: string) => {
-        const path = new URL(address, "http://a").searchParams.get("path") ?? ""
-        if (!address.includes("/api/file")) return Response.json({ id: "1", folder: "/work", version: "1", languageServers: [ty] })
-        return Response.json({ text: files.get(path), hash: `hash of ${files.get(path)}` })
-    },
-})
-
-const { documentAt } = await import("../src/documents.ts")
-const { pathOf, serverFor, uriOf } = await import("../src/language.ts")
-const { start } = await import("../src/server.ts")
-const { closeTab, openTab, tabs } = await import("../src/tabs.ts")
-
-const settle = async () => {
-    for (let index = 0; index < 5; index++) await new Promise((done) => setImmediate(done))
-}
-const pass = async (time: number) => {
-    mock.timers.tick(time)
-    // Without a sign of life, the page would give up all its connections.
-    main.say({ type: "alive" })
-    await settle()
-}
-mock.timers.enable({ apis: ["setTimeout"] })
-start()
-await settle()
-main.say({ type: "alive" })
-const server = serverFor(ty, "")
-const latest = () => connections[connections.length - 1]
-const text = (path: string) => documentAt(path).text() as Text
-
-async function open(path: string, content: string) {
-    files.set(path, content)
-    openTab({ kind: "file", path })
-    const document = documentAt(path)
-    await settle()
-    server.open(document)
-    return document
-}
-
-/** The language server accepts the page. */
-async function answer() {
-    latest().say({ type: "alive" })
-    const id = latest().sent.find((message) => message.method === "initialize")?.id
-    const capabilities: lsp.ServerCapabilities = {
-        textDocumentSync: 2,
-        diagnosticProvider: { interFileDependencies: true, workspaceDiagnostics: false },
-    }
-    latest().say({ jsonrpc: "2.0", id, result: { capabilities } })
-    await settle()
-}
+const { pathOf, uriOf } = await import("../src/language.ts")
+const { closeTab } = await import("../src/tabs.ts")
 
 const publish = (path: string, version: number | undefined, message: string) => {
     const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }
@@ -117,11 +16,7 @@ const errorsOf = (path: string) =>
         .get(path)
         ?.map(({ message }) => message)
 
-beforeEach(async () => {
-    tabs().forEach(closeTab)
-    await pass(3000)
-    connections.length = 0
-})
+beforeEach(reset)
 
 test("an address is a path of the project, also with characters that each server writes in its own way", () => {
     for (const path of ["src/a b.py", "src/ä+#%.py", "/usr/include/c++/15/vector"]) assert.equal(pathOf(uriOf(path)), path)

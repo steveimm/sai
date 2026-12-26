@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { javascript } from "@codemirror/lang-javascript"
 import { python } from "@codemirror/lang-python"
 import { rust } from "@codemirror/lang-rust"
-import { EditorState, type Extension, Text } from "@codemirror/state"
+import { EditorState, type Extension } from "@codemirror/state"
 import type * as lsp from "vscode-languageserver-protocol"
 
 const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
@@ -15,8 +15,6 @@ Object.assign(globalThis, {
     location: { protocol: "http:", host: "a" },
 })
 const { fitting, isMatch, isNewName, sourceOf } = await import("../src/completion.ts")
-const { changeFile, changesOf, editsOf } = await import("../src/edits.ts")
-const { isName } = await import("../src/rename.ts")
 
 test("no name of another file is offered where the user gives a new name", () => {
     // The word starts at the `|`.
@@ -93,48 +91,4 @@ test("each server says in its own way where a name comes from", () => {
     assert.equal(sourceOf({ label: "report", labelDetails: { description: "./main" } }), "./main")
     assert.equal(sourceOf({ label: " vector", detail: "class", additionalTextEdits: [edit] }), "#include <vector>")
     assert.equal(sourceOf({ label: "f64", detail: "f64", labelDetails: { description: "f64" } }), undefined)
-})
-
-const edit = (line: number, from: number, to: number, newText: string): lsp.TextEdit => {
-    return { range: { start: { line, character: from }, end: { line, character: to } }, newText }
-}
-
-test("the edits of a file are all about its old text and keep its line ends", () => {
-    const edits = [edit(0, 0, 0, "a\n"), edit(0, 0, 0, "b\n"), edit(1, 0, 3, "2"), edit(1, 4, 7, "3")]
-    assert.equal(
-        changesOf(Text.of(["one", "two two"]), edits)
-            .apply(Text.of(["one", "two two"]))
-            .toString(),
-        "a\nb\none\n2 3",
-    )
-    assert.equal(changeFile("\ufeffone\r\ntwo two\r\n", edits), "\ufeffa\r\nb\r\none\r\n2 3\r\n")
-    assert.equal(changeFile("one\ntwo two", [edit(1, 7, 7, "\r\nend\r\n")]), "one\ntwo two\nend\n")
-})
-
-test("an edit of the project is read in both forms, and one that needs more than texts is refused", () => {
-    const first = edit(0, 0, 1, "a")
-    const textDocument = { uri: "file:///a%20b", version: null }
-    assert.deepEqual([...editsOf({ changes: { "file:///a%20b": [first] } })], [["/a b", [first]]])
-    assert.deepEqual(
-        [
-            ...editsOf({
-                documentChanges: [
-                    { textDocument, edits: [first] },
-                    { textDocument, edits: [first] },
-                ],
-            }),
-        ],
-        [["/a b", [first, first]]],
-    )
-    assert.throws(
-        () => editsOf({ documentChanges: [{ kind: "rename", oldUri: "file:///a", newUri: "file:///b" }] }),
-        /creates, renames or deletes/,
-    )
-})
-
-test("a new name has to be a name", () => {
-    for (const name of ["size_of", "größe", "$a", "r#type", "_"]) assert.ok(isName(name, "area_of"), name)
-    for (const name of ["", "not a name", "1a", "a-b", "a.b"]) assert.ok(!isName(name, "area_of"), name)
-    // Such as a lifetime or an operator.
-    assert.ok(isName("'b", "'a"))
 })
