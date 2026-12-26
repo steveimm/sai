@@ -12,23 +12,12 @@ export type Kind = (typeof KINDS)[number]
 
 /** The names in the trees of the languages whose grammar does not say what they stand for. */
 const NAMES = new Set(
-    ["VariableName", "PropertyName", "VariableDefinition", "PropertyDefinition"].concat([
-        "Identifier",
-        "BoundIdentifier",
-        "FieldIdentifier",
-    ]),
+    "VariableName PropertyName VariableDefinition PropertyDefinition Identifier BoundIdentifier FieldIdentifier".split(" "),
 )
 /** Where a parameter is defined. */
 const PARAMETERS = new Set(["ParamList", "Parameter", "ParameterDeclaration", "OptionalParameterDeclaration"])
 /** What a type in Python can consist of, such as `dict[str, int] | None`. */
-const PARTS = new Set([
-    "MemberExpression",
-    "Subscript",
-    "BinaryExpression",
-    "ArrayExpression",
-    "TupleExpression",
-    "ParenthesizedExpression",
-])
+const PARTS = new Set("MemberExpression Subscript BinaryExpression ArrayExpression TupleExpression ParenthesizedExpression".split(" "))
 
 /** A constant is written in capitals in all of these languages. */
 export const isConstant = (name: string) => /^_*[A-Z][A-Z\d_]+$/.test(name)
@@ -55,10 +44,11 @@ export function kindOf({ node, name }: SyntaxNodeRef, text: string): Kind | unde
     if (place === "Decorator") return "macro"
     if (place === "MethodDeclaration" || place === "FunctionDeclarator") return text === "constructor" ? "keyword" : "function"
     if (isConstant(text)) return "constant"
-    // Classes start with a capital in all of these languages, and what is imported with `import` is a module.
+    // Classes start with a capital in all of these languages.
     if (/^_?[A-Z]\w*[a-z]/.test(text)) return "type"
     if (place === "ImportStatement" && isVariable) {
         for (let before = node.prevSibling; before; before = before.prevSibling) {
+            // What is imported from a module can be anything.
             if (before.name === "import" && before.prevSibling) return undefined
         }
         return "type"

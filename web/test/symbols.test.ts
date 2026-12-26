@@ -33,15 +33,15 @@ test("a place that is no longer in the text does not break the editor", () => {
 })
 
 test("an error that the compiler has found too is shown once", () => {
-    const error = (source: string, code: string | undefined, where: lsp.Range) => ({ source, code, range: where, message: "" })
-    const first = error("rustc", "E0308", range(1, 4, 9))
-    const errors = [
-        first,
-        error("rust-analyzer", "E0308", range(1, 4, 9)),
-        error("rustc", "E0308", range(1, 6, 7)),
-        error("rust-analyzer", "E0308", range(2, 4, 9)),
-    ]
-    assert.deepEqual(withoutRepeated(errors), [first, errors[2], errors[3]])
-    const unnamed = [error("a", undefined, range(1, 4, 9)), error("b", undefined, range(1, 4, 9))]
+    const error = (source: string, code: string | undefined, line: number, from: number) => {
+        return { source, code, range: range(line, from, from + 1), message: "" }
+    }
+    // Both find two errors in this line, at other places.
+    const own = [error("rust-analyzer", "E0061", 3, 9), error("rust-analyzer", "E0061", 3, 22)]
+    const compiled = [error("rustc", "E0061", 3, 4), error("rustc", "E0061", 3, 12)]
+    assert.deepEqual(withoutRepeated([...own, ...compiled]), own)
+    const others = [error("rustc", "E0061", 3, 30), error("rustc", "E0308", 3, 9), error("rustc", "E0061", 4, 9)]
+    assert.deepEqual(withoutRepeated([...own, ...compiled, ...others]), [...own, ...others])
+    const unnamed = [error("a", undefined, 1, 4), error("b", undefined, 1, 4)]
     assert.deepEqual(withoutRepeated(unnamed), unnamed)
 })

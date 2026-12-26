@@ -17,22 +17,21 @@ export function offsetOf(text: Text, { line, character }: lsp.Position): number 
     return Math.min(from + character, to)
 }
 
-const isBefore = (one: lsp.Position, other: lsp.Position) =>
-    one.line < other.line || (one.line === other.line && one.character <= other.character)
-
-/** Leaves out what another source has found at the same place, such as rust-analyzer and the compiler that it runs. The first one stays. */
+/**
+ * Leaves out what another source has reported too, such as rust-analyzer and the compiler that it runs. The first one stays.
+ * Both name the same code and line, but not always the same place. Each error stands for only one other, so two in a line stay two.
+ */
 export function withoutRepeated(errors: lsp.Diagnostic[]): lsp.Diagnostic[] {
     const kept: lsp.Diagnostic[] = []
+    const matched = new Set<lsp.Diagnostic>()
     for (const error of errors) {
         const { code, source, range } = error
-        const isRepeated = kept.some(
-            (other) =>
-                other.code === code &&
-                other.source !== source &&
-                isBefore(other.range.start, range.end) &&
-                isBefore(range.start, other.range.end),
-        )
-        if (code == null || !isRepeated) kept.push(error)
+        const same = kept.find((other) => {
+            const isSame = other.code === code && other.range.start.line === range.start.line
+            return code != null && isSame && other.source !== source && !matched.has(other)
+        })
+        if (same) matched.add(same)
+        else kept.push(error)
     }
     return kept
 }

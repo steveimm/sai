@@ -126,6 +126,7 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 ## Language servers
 
 With the language server of a language, the editor shows errors, documentation and completions, and finds definitions and references.
+It also colors names by what they stand for, such as a parameter wherever it is used.
 This works in the diff too.
 The server starts with the first file of its language, and has to be in `PATH` when you start `sai serve`:
 

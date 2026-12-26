@@ -184,6 +184,37 @@ test("a server that has crashed stays down until the user starts it, and nothing
     assert.equal(latest().got("textDocument/didOpen").length, 2)
 })
 
+test("a request that a busy server gives up is sent again, but not for another text", async () => {
+    const document = await open("busy.py", "busy")
+    await answer()
+    const params = { textDocument: { uri: uriOf("busy.py") }, position: { line: 0, character: 0 } }
+    const asked = () => latest().sent.filter((message) => message.method === "textDocument/references")
+    const refuse = async (code: number) => {
+        latest().say({ jsonrpc: "2.0", id: asked().at(-1)?.id, error: { code, message: "content modified" } })
+        await settle()
+        await pass(300)
+    }
+    const found = server.client.request("textDocument/references", params)
+    await settle()
+    await refuse(-32801)
+    await refuse(-32802)
+    assert.equal(asked().length, 3)
+    latest().say({ jsonrpc: "2.0", id: asked()[2].id, result: ["here"] })
+    assert.deepEqual(await found, ["here"])
+
+    const outdated = server.client.request("textDocument/references", params)
+    await settle()
+    document.edit(Text.of(["busier"]))
+    await pass(300)
+    await refuse(-32801)
+    assert.deepEqual([await outdated, asked().length], [null, 4])
+
+    const wrong = server.client.request("textDocument/references", params)
+    await settle()
+    latest().say({ jsonrpc: "2.0", id: asked()[4].id, error: { code: -32603, message: "broken" } })
+    await assert.rejects(wrong)
+})
+
 test("a tab whose server was taken gets it back when the user turns to it", async () => {
     await open("d.py", "d")
     await answer()

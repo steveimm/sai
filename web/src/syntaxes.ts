@@ -26,7 +26,7 @@ const FILES: [RegExp, string | LanguageDescription][] = [
     [/\.(cu|cuh|glsl|vert|frag|comp|geom|hlsl|metal)$/i, "C++"],
 ]
 
-function descriptionOf(path: string): LanguageDescription | null {
+export function descriptionOf(path: string): LanguageDescription | null {
     const name = nameIn(path)
     const known = FILES.find(([files]) => files.test(name))?.[1]
     if (known instanceof LanguageDescription) return known

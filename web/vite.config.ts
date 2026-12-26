@@ -4,7 +4,7 @@ import solid from "vite-plugin-solid"
 
 /** What the browser may load, in bytes after compression: at the start, and with each view that comes later. */
 const MAX_START = 110_000
-const MAX_VIEW = 141_000
+const MAX_VIEW = 138_000
 /** What comes after the editor, in addition to it: with the first file, and with the first one that has a language server. */
 const MAX_LATER: Record<string, number> = { syntaxes: 20_000, features: 67_000 }
 

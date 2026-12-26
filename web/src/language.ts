@@ -23,17 +23,12 @@ const MAX_WAIT = 60_000
 /** Codes of a server that has given up a request, because it has just read something new. */
 const IS_BUSY = [-32801, -32802]
 const ASK_AGAIN_AFTER = 300
+const KINDS =
+    "namespace type class enum interface struct typeParameter parameter variable property enumMember event function method macro decorator"
 /** The kinds are only a proposal. Each server answers with its own list. */
 const TOKENS: lsp.SemanticTokensClientCapabilities = {
     requests: { full: true },
-    tokenTypes: ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property"].concat([
-        "enumMember",
-        "event",
-        "function",
-        "method",
-        "macro",
-        "decorator",
-    ]),
+    tokenTypes: KINDS.split(" "),
     tokenModifiers: [],
     formats: ["relative"],
     augmentsSyntaxTokens: true,

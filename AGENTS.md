@@ -123,7 +123,9 @@ web/src/links.ts       the paths in the output of sai that open a file
 web/src/mention.ts     names the selected lines in the input of sai
 web/src/server.ts      token, requests, the WebSocket and what has changed on disk
 web/src/keys.ts        every shortcut of the page
-web/src/codemirror.ts  colors, languages and extensions of every view with code
+web/src/codemirror.ts  colors and extensions of every view with code
+web/src/syntaxes.ts    the language of a file by its name, with own-syntaxes.ts for those that CodeMirror does not have
+web/src/names.ts       colors names by the code around them, and has the kinds that tokens.ts takes from a language server
 web/src/jumps.ts       the places before each jump, to go back to them
 web/src/languages.ts   which language server knows a file
 web/src/features.ts    all that a language server adds to a view, which is loaded with its first file
@@ -574,7 +576,15 @@ web/src/compare.ts     finds what differs between two texts
   So `completion.ts` keeps the list and asks for a new one beside it.
 - Texts of a language server come from any library.
   They go through `clean`, which leaves only what Markdown makes.
-- An editor imports nothing of the language servers itself, and neither closing brackets, whose package has the completion.
+- An editor imports nothing of the language servers itself, and neither the languages and closing brackets, whose packages are large.
+- The colors of names have two layers, `names.ts` from the grammar and `tokens.ts` from the server.
+  The marks can lie in each other in any order, so CSS decides by its specificity, and the class `cm-known` of the server wins.
+- The server is asked for all tokens of what is on screen after each pause, because even 10,000 of them take little time.
+  Until then, the old ones move along with the text, and a word that grows keeps its color.
+- What a server says of a name is not always better than the grammar, so `tokens.ts` leaves some of it out.
+- Servers give up a request with `-32801` or `-32802` when they have read something new.
+  `request` in `language.ts` sends it again for as long as the text is the same.
+- `rust-analyzer` and `rustc` report the same error at different places of a line, see `withoutRepeated`.
 - The answer to a search is a stream with a line of JSON for each file, and it ends when the page closes the connection.
   So a new search only has to abort the request of the last one.
 - A replacement names each match by its first byte and the hash of the file, and the server searches the file again for them.
@@ -881,6 +891,10 @@ Ask before you change one.
   One for each tab would need the memory several times, and sharing it would need most of a second language server.
 - `ty` and `tsc` offer no names that need an import, because that is not ready: `tsc` would leave out the import,
   and with all packages something fits to each new name.
+- The code has the colors of Catppuccin, as in sai, but darker ones on white, and few kinds of names share them.
+  Types are teal on white, where the yellow of sai is too weak, and yellow on black, where teal is too close to the strings.
+- No package is added for a single kind of file.
+  Those that CodeMirror does not know get the language that is closest, or a few rules in `own-syntaxes.ts`.
 - A click with ctrl goes to the definition and one with alt adds a cursor, as in VS Code.
 - Comparing with the version on disk uses the editor and no view of its own, so the user can edit and save there.
   In a diff, that version takes the place of the one in git until the user has saved or loaded.
