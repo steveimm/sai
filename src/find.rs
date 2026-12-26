@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ignore::WalkBuilder;
+use ignore::{DirEntry, WalkBuilder};
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
@@ -15,15 +15,36 @@ use crate::text::composed;
 pub const MAX_FILES: usize = 50_000;
 const MAX_ITEMS: usize = 100;
 const MAX_AGE: Duration = Duration::from_secs(5);
+/// More than any `.gitignore` has.
+const MAX_RULES: u64 = 10_000_000;
 
 /// Walks through a folder without `.git` and what `.gitignore` names, also when it is in no repository.
 pub fn walker(root: &Path) -> WalkBuilder {
     // The path can leave a repository with .. or through a link.
     let real = root.canonicalize().unwrap_or_else(|_| root.into());
     let in_repository = real.ancestors().any(|folder| folder.join(".git").exists());
+    let can_read = !real.ancestors().any(has_endless_rules);
     let mut builder = WalkBuilder::new(root);
-    builder.hidden(false).require_git(in_repository).filter_entry(|entry| entry.file_name() != ".git");
+    builder.hidden(false).require_git(in_repository).ignore(can_read).git_ignore(can_read).filter_entry(is_walked);
     builder
+}
+
+/// What the walker looks at, for a filter that takes the place of its own.
+pub fn is_walked(entry: &DirEntry) -> bool {
+    entry.file_name() != ".git" && !(entry.file_type().is_some_and(|kind| kind.is_dir()) && has_endless_rules(entry.path()))
+}
+
+/// Whether a file with rules in this folder is none, such as a link to /dev/zero, which a cloned repository can have.
+/// The walker would read it into memory without an end.
+fn has_endless_rules(folder: &Path) -> bool {
+    [".gitignore", ".ignore"].iter().any(|name| {
+        let path = folder.join(name);
+        path.metadata().is_ok_and(|file| match file.len() {
+            // Files of /proc count as regular and empty.
+            0 if file.is_file() => path.is_symlink(),
+            size => !file.is_dir() && (!file.is_file() || size > MAX_RULES),
+        })
+    })
 }
 
 /// The path that the user may not read, when this is the reason for an error of the walker.
@@ -154,4 +175,33 @@ fn list_files(cwd: &Path) -> Vec<String> {
     let mut paths: Vec<String> = entries.filter_map(path).take(MAX_FILES).collect();
     paths.sort_by_cached_key(|path| (path.trim_end_matches('/').matches('/').count(), path.to_lowercase()));
     paths
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+    use crate::files::TemporaryFolder;
+
+    #[test]
+    fn rules_without_an_end_are_not_read() {
+        let root = TemporaryFolder::new(&std::env::temp_dir()).unwrap();
+        let place = |path: &str| root.path().join(path);
+        for path in ["a", "a.log", "good/b", "good/b.log", "endless/c", "endless/inner/d"] {
+            fs::create_dir_all(place(path).parent().unwrap()).unwrap();
+            fs::write(place(path), "").unwrap();
+        }
+        fs::write(place("rules"), "*.log\n").unwrap();
+        symlink("../rules", place("good/.gitignore")).unwrap();
+        fs::write(place(".ignore"), "").unwrap();
+        symlink("/dev/zero", place("endless/.gitignore")).unwrap();
+        assert_eq!(list_files(root.path()), [".ignore", "a", "a.log", "good/", "rules", "good/.gitignore", "good/b"]);
+        assert_eq!(list_files(&place("endless/inner")), ["d"]);
+
+        // Files of /proc are regular. Without them, as on macOS, the link leads nowhere.
+        symlink("/proc/self/pagemap", place(".gitignore")).unwrap();
+        assert!(list_files(root.path()).contains(&"a".to_string()));
+    }
 }

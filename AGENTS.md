@@ -498,6 +498,8 @@ web/src/compare.ts     finds what differs between two texts
 - Paths of the page go through `Project::resolve`, which follows links and refuses what is outside of the project.
   Renaming and deleting use `Project::place`, which does not follow them, or they would act on what the link leads to.
   Only `files::open` and `files::lines` also read outside, because a definition can be in a library.
+- A cloned repository can have a link to `/dev/zero` or to a file of `/proc` anywhere, which has no end.
+  So every file of the project is read with a limit, as in `files::read` and `read_text`, and `walker` looks at the files with rules first.
 - Each request and each WebSocket names its project by the ID in front of its path, and a handler gets only this project.
   A folder has a new ID each time it is opened, so a late request of an old page reaches nothing: 410 after closing, 421 on another server.
 - A page shows one folder until it is loaded again, so none of its state can belong to another one.
