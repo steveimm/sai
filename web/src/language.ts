@@ -37,7 +37,7 @@ const TOKENS: lsp.SemanticTokensClientCapabilities = {
 /** What the page can do with completions, fixes and new names. What a server resolves later comes only for the one that is chosen. */
 const EDITS: lsp.TextDocumentClientCapabilities = {
     completion: {
-        completionItem: { labelDetailsSupport: true, resolveSupport: { properties: ["additionalTextEdits", "documentation", "detail"] } },
+        completionItem: { labelDetailsSupport: true, resolveSupport: { properties: ["additionalTextEdits", "documentation"] } },
     },
     codeAction: {
         codeActionLiteralSupport: {
@@ -231,6 +231,14 @@ function createServer(known: LanguageServer, folder: string) {
         }
     })
 
+    /** A server lists the names of all packages when it is asked for the first time, which can take a second. */
+    const warmUp = () => {
+        const [file] = inOrder()
+        if (!file || !client.serverCapabilities?.completionProvider) return
+        const params = { textDocument: { uri: file.uri }, position: { line: file.doc.lines - 1, character: 0 } }
+        client.request("textDocument/completion", params).catch(() => {})
+    }
+
     const client: LSPClient = new LSPClient({
         workspace: (client) => {
             files = new Files(client)
@@ -348,6 +356,7 @@ function createServer(known: LanguageServer, folder: string) {
                 look()
                 ask()
                 color()
+                warmUp()
             }
             // It fails when the connection has ended before that, which `disconnect` handles.
             client.initializing.then(start, () => {})

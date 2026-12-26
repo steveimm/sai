@@ -18,8 +18,8 @@ export const tooltips = EditorView.theme({
     ".cm-foldGutter .cm-lamp": { color: "var(--yellow)", cursor: "pointer" },
     ".cm-foldGutter .cm-lamp:before": { content: "'◆'" },
     ".cm-foldGutter .cm-lamp > *": { display: "none" },
-    ".cm-new-name.wrong": { color: "var(--red)", borderColor: "var(--red)" },
-    ".cm-new-name": {
+    ".cm-tooltip.cm-new-name.wrong": { color: "var(--red)", borderColor: "var(--red)" },
+    ".cm-tooltip.cm-new-name": {
         margin: 0,
         padding: "2px 4px",
         width: "240px",

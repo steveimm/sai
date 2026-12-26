@@ -5,9 +5,11 @@ import {
     CompletionContext,
     type CompletionResult,
     type CompletionSource,
+    closeCompletion,
     completionStatus,
     currentCompletions,
     insertCompletionText,
+    selectedCompletion,
     snippet,
     startCompletion,
 } from "@codemirror/autocomplete"
@@ -43,7 +45,11 @@ interface Item {
     /** Where the name comes from, when taking it adds an import. */
     source?: string
 }
-type Option = Completion & { of: Item }
+type Option = Completion & {
+    of: Item
+    /** What it inserts, when that is all it does. */
+    plain?: string
+}
 
 /** After these words, the user gives something a new name. */
 const NEW_NAME = new RegExp(
@@ -57,12 +63,17 @@ export function isNewName(state: EditorState, from: number): boolean {
     const before = text.slice(0, from - start)
     // In other languages, a type follows `as`.
     const isPart = /^\s*(?:from|import|use|#include)\b/.test(before) || /^\s*(?:with|except|case)\b.*\bas\s+$/.test(before)
-    if (!before.trim() || NEW_NAME.test(before) || isPart) return true
+    // The tree has no parameters before the definition is complete.
+    const isParameter = /\b(?:def|fn|function|constructor)\b[^()]*\((?:[^()[\]<>]*,)?\s*(?:mut\s+|\*{1,2})?$/.test(before)
+    if (!before.trim() || NEW_NAME.test(before) || isPart || isParameter) return true
     const node = syntaxTree(state).resolveInner(from, 1)
     return kindOf({ node, name: node.name } as Parameters<typeof kindOf>[0], "") === "parameter" && node.parent?.name !== "ArgList"
 }
 
-/** Where a name comes from. Each server writes it differently, and some only in the import itself. */
+/**
+ * Where a name comes from. Each server writes it differently, and some only in the import itself.
+ * The description of `labelDetails` is a module only in `tsc`, and there no such name has a `detail`.
+ */
 export function sourceOf({ labelDetails, detail, additionalTextEdits }: lsp.CompletionItem): string | undefined {
     const named = /^\s*\((?:import|use) (.+)\)$/.exec(labelDetails?.detail ?? "")?.[1]
     return named ?? (detail === undefined ? labelDetails?.description : undefined) ?? additionalTextEdits?.[0]?.newText.trim()
@@ -87,8 +98,11 @@ let latest = new Map<string, Item>()
 
 function optionOf(plugin: LSPPlugin, text: Text, item: lsp.CompletionItem, defaults: lsp.CompletionList["itemDefaults"]): Option {
     const own: Item = { text, item, source: sourceOf(item) }
-    const inserted = item.textEdit?.newText || item.textEditText || item.insertText || item.label
-    const isSnippet = (item.insertTextFormat ?? defaults?.insertTextFormat) === SNIPPET
+    const given = item.textEdit?.newText || item.textEditText || item.insertText || item.label
+    const hasFormat = (item.insertTextFormat ?? defaults?.insertTextFormat) === SNIPPET
+    // The cursor goes to `$0`, where it is anyway when that is the end.
+    const inserted = hasFormat ? given.replace(/\$(?:0|\{0\})$/, "") : given
+    const isSnippet = hasFormat && /[$\\]/.test(inserted)
     const insert = isSnippet ? snippet(snippetOf(inserted)) : undefined
     const apply = (view: EditorView, completion: Completion, from: number, to: number) => {
         const { item, text } = latest.get(keyOf(own)) ?? own
@@ -116,6 +130,7 @@ function optionOf(plugin: LSPPlugin, text: Text, item: lsp.CompletionItem, defau
         commitCharacters: item.commitCharacters,
         section: own.source ? IMPORTS : undefined,
         apply,
+        plain: isSnippet || own.source ? undefined : inserted,
         info: about === undefined ? undefined : () => describe(plugin, latest.get(keyOf(own))?.item ?? item),
         of: own,
     }
@@ -194,7 +209,7 @@ function hasLetters(name: string, typed: string): boolean {
 
 /** Whether a name, one of its parts or its initials start with what was typed, such as `ar` or `ao` for `area_of`. */
 export function isMatch(name: string, typed: string): boolean {
-    const [start, parts] = [typed.toLowerCase(), name.match(/[\p{Lu}]?[\p{Ll}\p{N}]+|\p{Lu}+/gu) ?? []]
+    const [start, parts] = [typed.toLowerCase(), name.match(/\p{Lu}+(?!\p{Ll})|\p{Lu}?[\p{Ll}\p{N}]+/gu) ?? []]
     const isPart = parts.some((_, index) => parts.slice(index).join("").toLowerCase().startsWith(start.replaceAll("_", "")))
     const initials = parts.map((part) => part[0]).join("")
     return name.toLowerCase().startsWith(start) || isPart || initials.toLowerCase().startsWith(start)
@@ -215,7 +230,11 @@ export function fitting<One extends Completion & { of: { source?: string } }>(
         (option) => !isImport(option) || (canImport && word !== "" && option.label.toLowerCase().startsWith(start)),
     )
     if (!found.some(isImport)) return found
-    return found.map((option) => (isImport(option) || isMatch(option.label, word) ? option : { ...option, section: OTHERS }))
+    return found.map((option) => {
+        // The user has typed this very name, so no longer one is what he wants. A local one with it still comes first.
+        if (isImport(option)) return option.label === word ? { ...option, section: undefined, boost: -1 } : option
+        return isMatch(option.label, word) ? option : { ...option, section: OTHERS }
+    })
 }
 
 /** A newer list, for exactly this place in this text. */
@@ -290,13 +309,21 @@ function finish() {
     const { view, timer, otherwise } = pressed
     pressed = undefined
     clearTimeout(timer)
-    if (!acceptCompletion(view)) otherwise(view)
+    if (isTyped(view.state) || !acceptCompletion(view)) otherwise(view)
+}
+
+/** Whether the selected name is there already. Taking it would change nothing, and enter has to end the line then. */
+function isTyped(state: EditorState): boolean {
+    const plain = (selectedCompletion(state) as Option | null)?.plain
+    const { head } = state.selection.main
+    return plain !== undefined && state.sliceDoc(Math.max(0, head - plain.length), head) === plain
 }
 
 /** For a moment, CodeMirror takes nothing from a list that is still on screen. The key counts as soon as it does. */
 const acceptOr =
     (otherwise: Command): Command =>
     (view) => {
+        if (isTyped(view.state)) return closeCompletion(view) && otherwise(view)
         if (acceptCompletion(view)) return true
         if (completionStatus(view.state) !== "pending" || !view.dom.querySelector(".cm-tooltip-autocomplete")) return false
         pressed ??= { view, timer: setTimeout(finish, MAX_WAIT), otherwise }
@@ -309,6 +336,13 @@ const acceptLater = EditorView.updateListener.of(({ view }) => {
 })
 
 export const completion: Extension = [
+    // They stand before the keys of CodeMirror, which would take enter first.
+    Prec.highest(
+        keymap.of([
+            { key: "Tab", run: acceptOr(indentMore) },
+            { key: "Enter", run: acceptOr(insertNewlineAndIndent) },
+        ]),
+    ),
     autocompletion({
         override: [complete],
         activateOnTypingDelay: OPEN_AFTER,
@@ -316,11 +350,5 @@ export const completion: Extension = [
         optionClass: ({ type }) => `cm-kind-${type}`,
     }),
     acceptLater,
-    Prec.highest(
-        keymap.of([
-            { key: "Tab", run: acceptOr(indentMore) },
-            { key: "Enter", run: acceptOr(insertNewlineAndIndent) },
-        ]),
-    ),
     history({ joinToEvent: (transaction, isAdjacent) => isAdjacent || transaction.annotation(belongs) === true }),
 ]
