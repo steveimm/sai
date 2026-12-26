@@ -359,6 +359,9 @@ function createServer(known: LanguageServer, folder: string) {
                 color()
                 warmUp()
             }
+            // The first answer can take any time, such as while the server reads a large project.
+            // biome-ignore lint/complexity/useLiteralKeys: it is private
+            for (const { timeout } of client["requests"]) clearTimeout(timeout)
             // It fails when the connection has ended before that, which `disconnect` handles.
             client.initializing.then(start, () => {})
         }

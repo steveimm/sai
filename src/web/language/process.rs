@@ -224,6 +224,7 @@ impl Process {
         let rest = async { while self.output.recv().await.is_some() {} };
         let _ = tokio::time::timeout(EXIT_GRACE, rest).await;
         let text = self.printed.try_clone().map(log::end_of).unwrap_or_default();
+        let text = if text.is_empty() { "It has ended without a message.".into() } else { text };
         match self.answer {
             Some(_) => Ended::Crashed { text },
             None => Ended::missing(self.kind, text),
