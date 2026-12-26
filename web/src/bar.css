@@ -21,7 +21,6 @@
 }
 
 .bar .space {
-    flex: 1;
     min-width: 12px;
 }
 
@@ -103,4 +102,8 @@
 
 .bottom .rows {
     flex: 1;
+}
+
+.bottom .error {
+    padding-left: 34px;
 }

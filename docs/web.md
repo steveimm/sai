@@ -35,7 +35,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 
 ## Page
 
-- The bar at the top names the folder, see above, and the session of sai when it has a name, see `/rename`.
+- The bar at the top names the folder and the session of sai, when it has a name from `/rename`.
 - **Code** has a strip of icons, the pane on the left, the middle with a pane at its bottom, and sai on the right.
   **Chat** has only sai.
 - The three icons at the right of the bar show or hide the pane on the left, that at the bottom, and sai.
@@ -44,6 +44,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 - A click on the icon of the open view closes the pane on the left.
 - The icon at the bottom left changes the colors of the page and of sai: as the system, light or dark.
 - Drag the borders between the panes, or select one with **tab** and move it with the arrow keys.
+- After a list of matches or changes has moved, its buttons do nothing for half a second.
 
 | Key | Action |
 | --- | --- |
@@ -115,7 +116,6 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 - A file that has changed since the search is not replaced, and neither is one with unsaved text.
   The page names both.
   Save the file, search again and replace the rest.
-- After the list has moved, its buttons do nothing for half a second.
 - Without a regular expression, `\n` in the first field is a backslash and an n, and in the second field it always is.
 - With a regular expression, `$1` in the replacement stands for the first group, `$&` for the whole match and `$$` for a dollar sign.
 
@@ -143,7 +143,8 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 
 ## Language servers
 
-With the language server of a language, the editor shows errors, documentation and completions, and finds definitions and references.
+With the language server of a language, the editor shows errors, documentation and completions, finds definitions and references,
+renames, and fixes errors.
 It also colors names by what they stand for, such as a parameter wherever it is used.
 This works in the diff too.
 The server starts with the first file of its language.
@@ -190,24 +191,24 @@ A completion with the name of a module or a file at the right also adds the impo
 These come after the names that are there already.
 They are left out where you give something a new name and at the start of a line, unless you press **ctrl+space** there.
 
-A new name changes the open files in the editor and all others on disk.
+A rename changes the open files in the editor and all others on disk, and so does a fix.
 Files that were saved before are saved again, and one with other unsaved text stays unsaved.
 **ctrl+z** takes it back only in the file in which you press it.
 When one of the files cannot be changed, none is, and the page names it.
 
-The line below the editor counts the errors and warnings of the project, and a click lists them in the pane at the bottom.
+The line at the bottom counts the errors and warnings of the project, and a click lists them in the pane at the bottom.
 It also has the server:
 
 - `○` means that it starts or works on the project, or that another tab uses it.
   Click into this tab to get it back.
 - `●` means that it is ready.
 - `✗` means that it does not run, and the tooltip has the reason.
-  **Start** tries it again.
+  The button next to it installs or starts it.
 - `■` means that you have stopped it.
 
 ### Python environments
 
-The line at the bottom also has the Python environment of the selected file, such as `.venv 3.13`.
+The line at the bottom has the Python environment of the selected file, such as `.venv 3.13`.
 It is the `.venv` in the nearest folder above the file, or else in the project, or else the one of the terminal in which `sai serve` was started.
 So the parts of a project can have different ones, and each one that is in use gets a `ty` of its own.
 
@@ -218,7 +219,7 @@ Commands that sai runs do not use it.
 ### What to know
 
 - A definition outside of this folder, such as in the standard library, opens in a file that can only be read.
-- A program in this folder is never used, such as one in `node_modules` or `.venv`.
+- A language server in this folder is never used, such as one in `node_modules` or `.venv`.
 - `cargo` finds more errors than `rust-analyzer` itself, but only looks at saved files.
   It builds in a folder of its own below `target`, so it needs more space on the disk.
 - `clangd` needs a `compile_commands.json` to find references in files that are not open.
@@ -233,6 +234,7 @@ Commands that sai runs do not use it.
 ## Changes
 
 The changes show what git says about this folder.
+For a folder without a repository, see the end of this section.
 
 - A click on a file shows it before and after its change.
   Below 900 pixels, both are in one column, so hide sai to see them side by side.
@@ -247,8 +249,7 @@ The changes show what git says about this folder.
   There is no question before and no way back.
   A conflict, a submodule and another repository stay as they are,
   and so does a deleted file when something else is at its place now.
-- After the list has moved, its buttons do nothing for half a second.
-  A file that sai has changed in another way since the list was shown stays as it is, and the page says so.
+- A file that sai has changed in another way since the list was shown stays as it is, and the page says so.
 - **Undo** at the latest commit removes the commit, keeps its changes staged, and puts its message below your draft.
   A merge cannot be undone here, and nothing can while a merge or a rebase is not finished.
 - `○` marks a commit that is not pushed.

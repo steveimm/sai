@@ -236,7 +236,7 @@ dialog .choices {
     color: var(--line);
 }
 
-.strip .space {
+.space {
     flex: 1;
 }
 
@@ -459,11 +459,6 @@ dialog .choices {
     overflow: auto;
 }
 
-.problem.warning,
-.note.warning {
-    color: var(--yellow);
-}
-
 .search {
     position: relative;
 }
@@ -566,11 +561,8 @@ dialog .choices {
     color: var(--text);
 }
 
-.status .space {
-    flex: 1;
-}
-
-.status .action {
+.status .action,
+.servers .action {
     padding: 0 8px;
 }
 
@@ -712,7 +704,6 @@ dialog .choices {
 .servers .action {
     flex: none;
     margin-left: 4px;
-    padding: 0 8px;
 }
 
 .servers .letter {
@@ -809,7 +800,7 @@ dialog .choices {
     color: var(--text);
 }
 
-/* The terminal can have other colors than the page, because sai keeps those of its start. */
+/* The terminal can have other colors than the page, because sai has those of the tab that was used last. */
 .sai {
     flex: 0 1 var(--sai);
     position: relative;
@@ -852,11 +843,15 @@ dialog .choices {
     bottom: 0;
 }
 
+.red,
 .notice.error {
     color: var(--red);
 }
 
-.notice.warning {
+.yellow,
+.note.warning,
+.notice.warning,
+.problem.warning {
     color: var(--yellow);
 }
 

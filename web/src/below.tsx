@@ -1,4 +1,3 @@
-import "./language.css"
 import { createEffect, createMemo, createSignal, on, Show } from "solid-js"
 import type * as lsp from "vscode-languageserver-protocol"
 import { Environments, labelOf, setShowsEnvironments, showsEnvironments } from "./environments.tsx"
