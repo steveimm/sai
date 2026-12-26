@@ -4,6 +4,7 @@ import { Text } from "@codemirror/state"
 import { answer, connections, latest, listeners, open, pass, reset, server, settle, text } from "./fake-server.ts"
 
 const { pathOf, uriOf } = await import("../src/language.ts")
+const { moveDocuments } = await import("../src/documents.ts")
 const { closeTab } = await import("../src/tabs.ts")
 
 const publish = (path: string, version: number | undefined, message: string) => {
@@ -160,4 +161,33 @@ test("errors come from both ways in which a server gives them, and only for the 
     publish("closed.py", undefined, "in a closed file")
     publish("/usr/lib/python/a.py", undefined, "in a library")
     assert.deepEqual([...server.errors().keys()], ["e.py", "f.py", "closed.py"])
+})
+
+test("a file that is closed or gets another name takes its errors with it", async () => {
+    const document = await open("old.py", "wrong")
+    await open("other.py", "")
+    await answer()
+    const asked = () => latest().sent.filter((message) => message.method === "textDocument/diagnostic")
+    const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }
+    const report = async (messages: string[]) => {
+        const items = messages.map((message) => ({ range, message }))
+        latest().say({ jsonrpc: "2.0", id: asked().at(-1)?.id, result: { kind: "full", items } })
+        await settle()
+    }
+    await report(["wrong"])
+    await report([])
+    assert.deepEqual([...server.errors().keys()], ["old.py"])
+
+    moveDocuments("old.py", "new.py")
+    await settle()
+    assert.deepEqual(latest().got("textDocument/didClose"), [{ textDocument: { uri: uriOf("old.py") } }])
+    assert.deepEqual([...server.errors().keys()], [])
+    server.open(document)
+    await pass(300)
+    await report([])
+    await report(["wrong"])
+    assert.deepEqual([...server.errors().keys()], ["new.py"])
+    closeTab({ kind: "file", path: "new.py" })
+    await settle()
+    assert.deepEqual([...server.errors().keys()], [])
 })

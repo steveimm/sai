@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, on, Show } from "solid-js"
 import type * as lsp from "vscode-languageserver-protocol"
+import { documents } from "./documents.ts"
 import { Environments, labelOf, setShowsEnvironments, showsEnvironments } from "./environments.tsx"
 import { messageOf } from "./errors.ts"
 import { FileName, MatchText } from "./found.tsx"
@@ -8,7 +9,7 @@ import { ownerOf, partOf, places } from "./languages.ts"
 import { setBottomOpen, showsBottom } from "./panes.ts"
 import { describeLoading, install, problems, programNamed } from "./programs.ts"
 import { Rows } from "./rows.tsx"
-import { type Found, placeOf, tabFor } from "./symbols.ts"
+import { type Found, placeNow, placeOf, tabFor } from "./symbols.ts"
 import { goTo, type Place, previewTab, selectedTab } from "./tabs.ts"
 import { shownTab, showTab } from "./terminals.ts"
 import type { Environment } from "./types/Environment.ts"
@@ -49,7 +50,11 @@ export function List() {
         ])
     })
     const open = ({ path, place }: Row, isPreview: boolean) => {
-        const next = place ?? rows().find((row) => row.path === path && row.place)?.place
+        const row = rows().find((row) => row.path === path && row.place && (!place || row.place === place))
+        const text = documents()
+            .find((document) => document.path() === path)
+            ?.text()
+        const next = row?.match && text ? placeNow(text, row.match) : row?.place
         setOpened(place)
         if (isPreview) previewTab(tabFor(path), next)
         else goTo(tabFor(path), next)
@@ -104,7 +109,7 @@ function Status(props: { server: Server }) {
             if (problem) return { text: `${name()} was not installed. ${problem}`, title: problem }
             return { text: `${name()} ${state.text ? "does not start" : "is not installed"}.`, title: state.text }
         }
-        if (state.type === "stopped") return { text: `${name()} was stopped`, title: "" }
+        if (state.type === "stopped") return { text: `${name()} was stopped.`, title: "" }
         if (state.type === "crashed") return { text: `${name()} has ended.`, title: state.text }
     }
     const showErrors = () => {
@@ -141,7 +146,7 @@ function Status(props: { server: Server }) {
             <Show
                 when={!loading() && ended()}
                 fallback={
-                    <span title={props.server.state().type === "taken" ? "Another tab uses it" : undefined}>
+                    <span title={props.server.state().type === "taken" ? "Another tab uses it." : undefined}>
                         {loading() || !isBusy() ? "●" : "○"} {[name(), loading()].filter(Boolean).join(" · ")}
                     </span>
                 }

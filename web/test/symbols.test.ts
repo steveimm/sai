@@ -10,7 +10,7 @@ Object.assign(globalThis, {
     localStorage: storage,
     sessionStorage: storage,
 })
-const { matchIn } = await import("../src/symbols.ts")
+const { matchIn, placeNow } = await import("../src/symbols.ts")
 const { offsetOf, withoutRepeated } = await import("../src/errors.ts")
 
 const range = (line: number, from: number, to: number, end = line): lsp.Range => {
@@ -24,6 +24,20 @@ test("a place in a long line shows what is around it", () => {
     // It ends in another line, or the file has changed since.
     assert.equal(matchIn("name {", range(0, 0, 1, 5)).text, "name {")
     assert.equal(matchIn("", range(0, 4, 8)).text, "")
+})
+
+test("a place of the list is followed to the line in which it is now", () => {
+    const match = matchIn("    print(name, name)", range(1, 16, 20))
+    const placeIn = (...lines: string[]) => {
+        const { line, column } = placeNow(Text.of(lines), match)
+        return [line, column]
+    }
+    assert.deepEqual(placeIn("def f():", "    print(name, name)"), [2, 17])
+    assert.deepEqual(placeIn("import a", "", "def f():", "    if a:", "        print(name, name)"), [5, 21])
+    // The nearest of several. When its own line has changed, the old place is the best guess.
+    assert.deepEqual(placeIn("print(name, name)", "", "", "", "print(name, name)"), [1, 13])
+    assert.deepEqual(placeIn("def f():", "    print(name)"), [2, 17])
+    assert.deepEqual(placeNow(Text.of(["a", "b"]), matchIn("", range(1, 4, 8))).line, 2)
 })
 
 test("a place that is no longer in the text does not break the editor", () => {

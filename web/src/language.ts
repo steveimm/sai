@@ -403,6 +403,8 @@ function createServer(known: LanguageServer, folder: string) {
 
     const close = (file: OpenFile) => {
         files.files = files.files.filter((other) => other !== file)
+        // Nobody asks for them again.
+        take(answered, file.path, [])
         if (files.isConnected) client.didClose(file.uri)
         if (files.files.length === 0) disconnect()
     }
@@ -413,10 +415,8 @@ function createServer(known: LanguageServer, folder: string) {
             else if (untrack(state).type === "starting") connect()
         })
         createEffect(() => {
-            const open = documents()
-            for (const file of files.files.filter((file) => !open.includes(file.document) || file.document.path() !== file.path)) {
-                close(file)
-            }
+            const open = new Map(documents().map((document) => [document, document.path()]))
+            for (const file of files.files.filter(({ document, path }) => open.get(document) !== path)) close(file)
         })
         // Its program was just installed, or the user has started it in the view.
         createEffect(() => {
