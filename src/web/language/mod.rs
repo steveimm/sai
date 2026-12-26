@@ -67,8 +67,7 @@ const KINDS: [Kind; 4] = [
         files: &[("py", "python"), ("pyi", "python")],
         roots: &["pyproject.toml", "ty.toml", "setup.py", "setup.cfg", "requirements.txt"],
         install: "uv tool install ty",
-        // With names from all packages, something fits to each new name, and enter would take it.
-        options: || json!({ "completions": { "autoImport": false } }),
+        options: || Value::Null,
         packages: &[".venv", "uv.lock", "poetry.lock"],
         has_environments: true,
     },
@@ -87,8 +86,7 @@ const KINDS: [Kind; 4] = [
         ],
         roots: &["tsconfig.json", "jsconfig.json", "package.json"],
         install: "npm install -g typescript@latest",
-        // It says only later which import a name from another file needs, so the name would come without it.
-        options: || json!({ "userPreferences": { "suggest": { "autoImports": false } } }),
+        options: || Value::Null,
         packages: &["node_modules", "node_modules/.package-lock.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"],
         has_environments: false,
     },

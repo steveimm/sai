@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -65,6 +65,12 @@ pub struct Save {
     pub text: String,
     /// That of the file from which the text comes.
     pub hash: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Together {
+    files: Vec<Save>,
 }
 
 #[derive(Debug, Serialize)]
@@ -196,6 +202,37 @@ pub fn write(project: &Project, Save { path, text, hash: known }: &Save, creates
     Ok(Saved { hash: hash(text.as_bytes()) })
 }
 
+/// Writes several files that belong together, such as after a rename. When one of them cannot be written, all stay as they were.
+pub fn save_all(project: &Project, Together { files }: Together) -> Result<(), Failure> {
+    let _lock = project.changes.lock().expect("a panic ends sai");
+    let mut places = Vec::new();
+    for Save { path, text, hash: known } in &files {
+        if text.len() as u64 > MAX_BYTES {
+            return Err(too_large(path));
+        }
+        let place = project.resolve(path)?;
+        let old = read(&place).map_err(|error| failed("read", path, &error))?;
+        if hash(&old) != *known {
+            return Err(has_changed(path));
+        }
+        places.push((place, old));
+    }
+
+    for (index, (file, (place, old))) in files.iter().zip(&places).enumerate() {
+        let Err(error) = overwrite(place, &file.path, Some(old), file.text.as_bytes()) else { continue };
+        // They could be written a moment ago, so this nearly always works.
+        let back = |(file, (place, old)): (&Save, &(PathBuf, Vec<u8>))| {
+            overwrite(place, &file.path, Some(file.text.as_bytes()), old).err().map(|_| format!(" {} stays changed.", file.path))
+        };
+        let changed: String = files.iter().zip(&places).take(index).filter_map(back).collect();
+        return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}.{changed}")));
+    }
+    for file in &files {
+        project.languages.written.add(&file.path, false);
+    }
+    Ok(())
+}
+
 fn already_there(path: &str) -> Failure {
     Failure::new(StatusCode::CONFLICT, format!("{path} already exists."))
 }
@@ -275,6 +312,35 @@ mod tests {
 
     fn make(project: &Project, path: &str, is_folder: bool) -> Result<(), StatusCode> {
         create(project, NewEntry { path: path.into(), is_folder }).map_err(|failure| failure.status)
+    }
+
+    #[test]
+    fn files_that_belong_together_change_together_or_not_at_all() {
+        let (_root, project) = project(&[("a", "one"), ("b", "one"), ("locked/c", "one")]);
+        let texts = || ["a", "b", "locked/c"].map(|path| fs::read_to_string(project.folder().join(path)).unwrap());
+        let old = hash(b"one");
+        let save = |paths: &[(&str, &str)]| {
+            let file = |(path, hash): &(&str, &str)| Save { path: path.to_string(), text: "two".into(), hash: hash.to_string() };
+            save_all(&project, Together { files: paths.iter().map(file).collect() }).map_err(|failure| failure.error)
+        };
+        assert_eq!(save(&[("a", &old), ("b", "other")]).unwrap_err(), "b has changed on disk.");
+        assert_eq!(save(&[("a", &old), ("../b", &old)]).unwrap_err(), "../b is outside of this project.");
+        assert_eq!(save(&[("a", &old), ("gone", &old)]).unwrap_err(), "gone does not exist.");
+        assert_eq!(texts(), ["one"; 3]);
+
+        // The last one can be read and not replaced.
+        let locked = project.folder().join("locked");
+        fs::set_permissions(locked.join("c"), fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = save(&[("a", &old), ("b", &old), ("locked/c", &old)]);
+        let after = texts();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        // The superuser may write everything.
+        assert!(result.is_ok() || (after == ["one"; 3] && result.unwrap_err().contains("locked/c")), "{after:?}");
+
+        fs::set_permissions(locked.join("c"), fs::Permissions::from_mode(0o644)).unwrap();
+        save(&[("b", &hash(texts()[1].as_bytes())), ("locked/c", &hash(texts()[2].as_bytes()))]).unwrap();
+        assert_eq!(texts()[1..], ["two"; 2]);
     }
 
     #[test]

@@ -72,6 +72,7 @@ pub async fn answer(project: Arc<Project>, request: Request<Incoming>) -> Result
         (&Method::GET, "/api/languages") => run_git(project, request, language::running).await,
         (&Method::POST, "/api/languages/start") => run_git(project, request, language::start).await,
         (&Method::POST, "/api/languages/stop") => run_git(project, request, language::stop).await,
+        (&Method::POST, "/api/files/save") => run(project, request, files::save_all).await,
         (&Method::GET, "/api/names") => run(project, request, names::list).await,
         (&Method::POST, "/api/links") => run(project, request, names::follow).await,
         (&Method::POST, "/api/search") => search::search(project, &read(request).await?),
