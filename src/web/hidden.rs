@@ -419,7 +419,7 @@ mod tests {
         trial.write(".gitignore", "# by sai\n");
         trial.write("a", "two\n");
         let all = [".env", ".gitignore", "a"];
-        assert_eq!(trial.discard(&all).await.unwrap_err(), "git has ignored .env before, so it was not deleted.");
+        assert_eq!(trial.discard(&all).await.unwrap_err(), "git ignored .env before, so it was not deleted.");
         assert_eq!(fs::read_to_string(trial.project.folder().join(".env")).unwrap(), "secret\n");
         assert_eq!(trial.shown().await, " | ");
     }

@@ -409,7 +409,7 @@ pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure>
     };
     let (back, other_problem) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
     change(&project, &place, &[&[LITERAL, "restore"], &PATHS[..]].concat(), back.iter().map(PathBuf::as_path)).await?;
-    let ignored = ignored.iter().min().map(|path| format!("git has ignored {} before, so it was not deleted.", shown(path)));
+    let ignored = ignored.iter().min().map(|path| format!("git ignored {} before, so it was not deleted.", shown(path)));
     result(problem.or(other_problem).or(ignored))
 }
 
@@ -726,7 +726,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn what_git_has_ignored_is_not_deleted() {
-        let kept = |path: &str| Err(format!("git has ignored {path} before, so it was not deleted."));
+        let kept = |path: &str| Err(format!("git ignored {path} before, so it was not deleted."));
         // The project can be a part of the repository, and the `.gitignore` above it counts too.
         for (project, above) in [("work", ""), ("work/part", "../")] {
             let trial = Trial::new(project);
@@ -735,6 +735,11 @@ pub mod tests {
             trial.write("sub/.gitignore", "/:(top)q\n");
             trial.write("a", "one\n");
             trial.commit_all("Start");
+            // A sparse checkout leaves files out, and their rules still count.
+            trial.write("away/.gitignore", "left\n");
+            trial.commit_all("Away");
+            trial.git(&["update-index", "--skip-worktree", "away/.gitignore"]);
+            fs::remove_dir_all(trial.project.folder().join("away")).unwrap();
             let secrets = [".env", "data/big", "sub/:(top)q", "sub/x.db"];
             let write = || {
                 secrets.iter().for_each(|path| trial.write(path, "mine\n"));

@@ -134,7 +134,7 @@ impl Repository {
             let started = Instant::now();
             let mut status = in_time(look_at(folder)).await.map_err(|failure| failure.error);
             // After a time limit, the last answer stays.
-            if started.elapsed() < MAX_TIME || self.status.borrow().is_none() {
+            if status.is_ok() || started.elapsed() < MAX_TIME || self.status.borrow().is_none() {
                 if let Ok(Look { hidden: Some(hidden), .. }) = &mut status {
                     first.take(folder, hidden).await;
                 }
@@ -248,35 +248,34 @@ pub async fn ignored_before(place: &Place, has_commit: bool, paths: &[&Path]) ->
     // Without the dot, git would read a colon at the start of a name as a command.
     let names: Vec<_> = paths.iter().map(|path| Path::new(".").join(prefix).join(path).into_os_string().into_vec()).collect();
 
-    for is_index in [true, false] {
-        if !is_index && !has_commit {
-            break;
-        }
+    let staged = ["ls-files", "--stage", "-z"];
+    let committed = ["ls-tree", "-r", "-z", "HEAD"];
+    for list in [Some(&staged[..]), has_commit.then_some(&committed[..])].into_iter().flatten() {
         // Only the `.gitignore` files of this version are in the folder, and git looks at nothing else in it.
         let cannot = |error: std::io::Error| failure(format!("Cannot compare the .gitignore files: {error}"));
         let folder = TemporaryFolder::new(&std::env::temp_dir()).map_err(cannot)?;
         let index = TemporaryFolder::new(&std::env::temp_dir()).map_err(cannot)?;
-        let ask = async |args: &[&str], input: &[u8]| {
+        let ask = async |args: &[&str], input: &[u8], is_real: bool| {
             let mut command = place.command();
             command.current_dir(folder.path()).arg("--git-dir").arg(repository).arg("--work-tree").arg(folder.path());
-            if !is_index {
+            if !is_real {
                 command.env("GIT_INDEX_FILE", index.path().join("index"));
             }
             command.args(args).stdin(input_of(input)?);
             in_time(output(command, u64::MAX)).await
         };
-        if !is_index {
-            ask(&["read-tree", "HEAD"], b"").await?;
-        }
-        let files = ask(&["ls-files", "--stage", "-z", "--", ":(glob)**/.gitignore"], b"").await?;
-        // In a conflict, there is no single version. The last commit still has one.
-        let files = files.split(|byte| *byte == 0).filter_map(|file| {
-            let (about, name) = file.split_at(file.iter().position(|byte| *byte == b'\t')?);
-            about.ends_with(b" 0").then_some(&name[1..])
+        let all = ask(list, b"", true).await?;
+        let files = all.split(|byte| *byte == 0).filter(|file| {
+            let mut parts = file.splitn(2, |byte| *byte == b'\t');
+            let (about, name) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+            // In a conflict, there is no single version. The last commit still has one.
+            let is_single = list != staged || about.ends_with(b" 0");
+            is_single && Path::new(OsStr::from_bytes(name)).file_name() == Some(OsStr::new(".gitignore"))
         });
-        let files: Vec<&[u8]> = files.collect();
-        ask(&["checkout-index", "-z", "--stdin"], &files.join(&0)).await?;
-        let found = match ask(&["check-ignore", "--no-index", "-z", "--stdin"], &names.join(&0)).await {
+        let files: Vec<&[u8]> = files.flat_map(|file| [file, b"\0"]).collect();
+        ask(&["update-index", "-z", "--index-info"], &files.concat(), false).await?;
+        ask(&["checkout-index", "--all"], b"", false).await?;
+        let found = match ask(&["check-ignore", "--no-index", "-z", "--stdin"], &names.join(&0), false).await {
             // It fails without a word when it ignores none of them.
             Err(failure) if failure.error.is_empty() => Vec::new(),
             found => found?,
