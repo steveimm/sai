@@ -214,19 +214,22 @@ export default function SearchView() {
         if (patterns().isOpen) includeField.focus()
     }
     const PatternField = (own: { name: "include" | "exclude"; title: string; placeholder?: string; ref?: HTMLInputElement }) => (
-        <div>
-            <label>
-                <span class="caption">{own.title}</span>
-                <div class="field">
-                    <input
-                        ref={own.ref}
-                        placeholder={own.placeholder}
-                        spellcheck={false}
-                        value={patterns()[own.name]}
-                        onInput={(event) => setPatterns({ ...patterns(), [own.name]: event.currentTarget.value })}
-                    />
-                </div>
-            </label>
+        <div hidden={!patterns().isOpen && !invalid()?.[own.name]}>
+            <Show when={patterns().isOpen}>
+                <label>
+                    <span class="caption">{own.title}</span>
+                    <div class="field">
+                        <input
+                            ref={own.ref}
+                            placeholder={own.placeholder}
+                            spellcheck={false}
+                            value={patterns()[own.name]}
+                            onInput={(event) => setPatterns({ ...patterns(), [own.name]: event.currentTarget.value })}
+                        />
+                    </div>
+                </label>
+            </Show>
+            {/* It is also the reason for an empty list when the fields are hidden. */}
             <Show when={invalid()?.[own.name]}>
                 <span class="invalid">✗ {invalid()?.[own.name]}</span>
             </Show>
@@ -286,10 +289,10 @@ export default function SearchView() {
                     </>
                 }
                 more={
-                    <Show when={patterns().isOpen}>
+                    <>
                         <PatternField name="include" title="Files to include" placeholder="*.ts, src/**/include" ref={includeField} />
                         <PatternField name="exclude" title="Files to exclude" />
-                    </Show>
+                    </>
                 }
                 onReady={(ready) => (field = ready)}
                 press={(event, isReplacement) =>

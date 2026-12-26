@@ -41,19 +41,25 @@ impl Scope {
             (Ok(included), Ok(_)) => included,
             (included, excluded) => return Err(Invalid { include: included.err(), exclude: excluded.err() }),
         };
-        let too_long = |_| Invalid { include: Some("These are too many patterns.".into()), exclude: None };
+        let too_many = |_| Invalid { include: Some("These are too many patterns.".into()), exclude: None };
 
-        let mut folders = OverrideBuilder::new(project);
-        for glob in included.iter().flat_map(Pattern::folders) {
-            folders.add(&glob).map_err(too_long)?;
-        }
         let has_places = !included.is_empty() && included.iter().all(|pattern| pattern.has_place);
-        let folders = if has_places { Some(folders.build().map_err(too_long)?) } else { None };
-        Ok(Self { files: files.build().map_err(too_long)?, folders })
+        let folders = has_places.then(|| {
+            let mut folders = OverrideBuilder::new(project);
+            for glob in included.iter().flat_map(Pattern::folders) {
+                folders.add(&glob)?;
+            }
+            folders.build()
+        });
+        let folders = folders.transpose().map_err(too_many)?;
+        Ok(Self { files: files.build().map_err(too_many)?, folders })
     }
 
     /// Whether to search a file, or to look into a folder.
     pub fn has(&self, path: &Path, is_folder: bool) -> bool {
+        if self.files.is_empty() {
+            return true;
+        }
         let path = &composed_path(path);
         let is_left_out = |folders: &Override| is_folder && folders.matched(path, false).is_ignore();
         !self.files.matched(path, is_folder).is_ignore() && !self.folders.as_ref().is_some_and(is_left_out)
