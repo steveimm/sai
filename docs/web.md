@@ -22,13 +22,15 @@ It has a token, which is a new one after each start, and whoever has it can run 
 
 ## Page
 
-- **Code** has a strip of icons, the pane on the left, the middle, and sai on the right.
+- The bar at the top names the folder, and the session of sai when it has a name, see `/rename`.
+- **Code** has a strip of icons, the pane on the left, the middle with a pane at its bottom, and sai on the right.
   **Chat** has only sai.
-  The last icon switches between them.
-- The icon above that of sai changes the colors of the page and of sai: as the system, light or dark.
+- The three icons at the right of the bar show or hide the pane on the left, that at the bottom, and sai.
+  A filled part means that the pane is open.
+  The last one has a `●` when sai has finished or needs an answer while you do not see it.
 - A click on the icon of the open view closes the pane on the left.
-- Drag the borders between the panes, or select one with **tab** and move it with **←** and **→**.
-- The icon of sai has a `●` when sai has finished or needs an answer while you do not see it.
+- The icon at the bottom left changes the colors of the page and of sai: as the system, light or dark.
+- Drag the borders between the panes, or select one with **tab** and move it with the arrow keys.
 
 | Key | Action |
 | --- | --- |
@@ -38,6 +40,7 @@ It has a token, which is a new one after each start, and whoever has it can run 
 | **ctrl+p** | Open a file by its name, see below. |
 | **ctrl+l** | Put the selected file and lines into the input of sai, such as `@src/main.rs#10-20`. |
 | **ctrl+b** | Show or hide the pane on the left. |
+| **ctrl+j** | Show or hide the pane at the bottom, with the errors and warnings. |
 | **ctrl+alt+b** | Show or hide sai. |
 | **ctrl+s** | Save the selected file. |
 | **alt+w** | Close the selected tab of the middle. |
@@ -143,7 +146,7 @@ So open Rust files only in a project that you trust.
 | Key | Action |
 | --- | --- |
 | **f12**, **ctrl+click** | Go to the definition. |
-| **shift+f12** | List the references. **enter** or a double-click opens one, and **esc** closes the list. |
+| **shift+f12** | List the references. **enter** or a double-click opens one, and **esc** goes back to the errors, or closes the pane. |
 | **f8**, **shift+f8** | Go to the next or the previous error or warning in the file. |
 | **ctrl+space** | Show the completions. They also open while you type, and **enter** or **tab** takes one. |
 | **ctrl+shift+space** | Show the parameters of a call. |
@@ -151,7 +154,7 @@ So open Rust files only in a project that you trust.
 A right click has the definition and the references too.
 **shift** and a right click opens the menu of the browser.
 
-The line below the editor has the errors and warnings of the project, and a click lists them.
+The line below the editor counts the errors and warnings of the project, and a click lists them in the pane at the bottom.
 It also has the server:
 
 - `○` means that it starts or works on the project, or that another tab uses it.

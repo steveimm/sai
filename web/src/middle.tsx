@@ -1,6 +1,7 @@
 import X from "lucide-solid/icons/x"
 import { createEffect, For, lazy, onMount, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
+import { Bottom } from "./bottom.tsx"
 import { Dialog } from "./dialog.tsx"
 import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
@@ -104,13 +105,16 @@ export function Middle() {
                     </For>
                 </div>
             </Show>
-            <Kept isShown={shows("file")}>
-                <EditorView />
-            </Kept>
-            <Kept isShown={shows("diff")}>
-                <DiffView />
-            </Kept>
-            <Dynamic component={below()?.Lists} />
+            <div class="views">
+                <Kept isShown={shows("file")}>
+                    <EditorView />
+                </Kept>
+                <Kept isShown={shows("diff")}>
+                    <DiffView />
+                </Kept>
+            </div>
+            <Bottom />
+            <Dynamic component={below()?.RightClick} />
             <Line />
             <Show when={closing()}>{(tab) => <CloseDialog tab={tab()} />}</Show>
         </section>

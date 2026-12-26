@@ -6,7 +6,8 @@ import { createEffect, createSignal, onMount, Show } from "solid-js"
 import { followLinks } from "./links.ts"
 import { hasRung, setHasRung, showSai, showsSai } from "./panes.ts"
 import { pasteText, takePaste } from "./paste.ts"
-import { listen, say, write } from "./server.ts"
+import { nameIn } from "./paths.ts"
+import { listen, project, say, write } from "./server.ts"
 import { isDark } from "./theme.ts"
 import type { Size } from "./types/Size.ts"
 import type { Terminal } from "./types/Terminal.ts"
@@ -33,6 +34,9 @@ function themeOf(element: HTMLElement): ITheme {
     return theme
 }
 
+/** Empty when the session has none. */
+export const [sessionName, setSessionName] = createSignal("")
+
 let paste = (_: string) => {}
 
 /** Shows sai and puts a text into its input, as if the user had pasted it. */
@@ -46,7 +50,6 @@ export function Sai() {
     let pane!: HTMLElement
     let container!: HTMLDivElement
     const [terminal, setTerminal] = createSignal<Terminal>()
-    const [title, setTitle] = createSignal("sai")
 
     let focus = () => {}
     const start = () => say({ type: "start" })
@@ -126,7 +129,11 @@ export function Sai() {
         listen({ terminal: show, output: (bytes) => xterm.write(bytes) })
 
         xterm.onData(write)
-        xterm.onTitleChange(setTitle)
+        // A program that has the terminal for a while, such as an editor, has other titles.
+        xterm.onTitleChange((title) => {
+            const found = /^sai(?: · (.*))?$/.exec(title)
+            if (found) setSessionName(found[1] ?? "")
+        })
         xterm.onBell(() => setHasRung(!isSeen()))
         xterm.attachCustomKeyEventHandler((event) => {
             if (event.type !== "keydown") return true
@@ -156,7 +163,8 @@ export function Sai() {
     addEventListener("focus", look)
     createEffect(look)
     createEffect(() => {
-        document.title = hasRung() ? `● ${title()}` : title()
+        const title = [nameIn(project()?.folder ?? "") || "sai", sessionName()].filter(Boolean).join(" · ")
+        document.title = hasRung() ? `● ${title}` : title
     })
 
     return (

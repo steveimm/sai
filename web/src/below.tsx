@@ -1,16 +1,14 @@
 import "./language.css"
-import X from "lucide-solid/icons/x"
 import { createEffect, createMemo, createSignal, on, Show } from "solid-js"
 import type * as lsp from "vscode-languageserver-protocol"
-import { Button } from "./button.tsx"
 import { messageOf } from "./errors.ts"
 import { FileName, MatchText } from "./found.tsx"
-import { shownView } from "./jumps.ts"
 import { type Server, serverNamed } from "./language.ts"
-import { serverOf } from "./languages.ts"
+import { places, serverOf, setPlaces } from "./languages.ts"
 import { Menu } from "./menu.tsx"
+import { setBottomOpen, showsBottom } from "./panes.ts"
 import { Rows } from "./rows.tsx"
-import { type Found, list, menu, placeOf, setList, setMenu, tabFor } from "./symbols.ts"
+import { type Found, menu, placeOf, setMenu, tabFor } from "./symbols.ts"
 import { goTo, type Place, previewTab, selectedTab } from "./tabs.ts"
 import { isEditable } from "./unsaved.ts"
 
@@ -36,24 +34,18 @@ function rowsOfErrors(errors: ReadonlyMap<string, lsp.Diagnostic[]>): Row[] {
     })
 }
 
-function List(props: { server?: Server }) {
+/** The errors of the project, or the places that a server has found. */
+export function List() {
     const [opened, setOpened] = createSignal<unknown>()
-    const places = () => {
-        const shown = list()
-        return typeof shown === "object" ? shown : undefined
-    }
+    const selected = createMemo(server)
     const rows = createMemo((): Row[] => {
         const found = places()
-        if (!found) return rowsOfErrors(props.server?.errors() ?? new Map())
+        if (!found) return rowsOfErrors(selected()?.errors() ?? new Map())
         return found.files.flatMap(({ path, matches }) => [
             { path, count: matches.length },
             ...matches.map((match) => ({ path, match, place: match })),
         ])
     })
-    const close = () => {
-        setList(undefined)
-        shownView()?.focus()
-    }
     const open = ({ path, place }: Row, isPreview: boolean) => {
         const next = place ?? rows().find((row) => row.path === path && row.place)?.place
         setOpened(place)
@@ -89,17 +81,10 @@ function List(props: { server?: Server }) {
         </>
     )
     return (
-        // biome-ignore lint/a11y/noStaticElementInteractions: the buttons in the rows have the focus
-        <div class="found" onKeyDown={(event) => event.key === "Escape" && close()}>
-            <div class="title">
-                <span class="one-line">{places()?.title ?? "Errors and warnings"}</span>
-                <Button name="Close" shortcut="esc" icon={X} size={14} press={close} />
-            </div>
-            {/* The first place gets the focus as soon as its row is there, so that the arrow keys go on from it. */}
-            <Rows rows={rows()} onReady={(show) => createEffect(on(places, (places) => places && queueMicrotask(() => show(1, true))))}>
-                {(row) => <Entry row={row()} />}
-            </Rows>
-        </div>
+        // The first place gets the focus as soon as its row is there, so that the arrow keys go on from it.
+        <Rows rows={rows()} onReady={(show) => createEffect(on(places, (places) => places && queueMicrotask(() => show(1, true))))}>
+            {(row) => <Entry row={row()} />}
+        </Rows>
     )
 }
 
@@ -115,10 +100,14 @@ function Status(props: { server: Server }) {
         if (state.type === "missing") return { text: `${name()} does not start. Install it with: ${state.install}`, title: state.text }
         if (state.type === "crashed") return { text: `${name()} has ended.`, title: state.text }
     }
+    const showErrors = () => {
+        setBottomOpen(!showsBottom() || places() !== undefined)
+        setPlaces(undefined)
+    }
     const isBusy = () => !props.server.isReady() || props.server.isWorking()
     return (
         <>
-            <button type="button" title="Errors and warnings" onClick={() => setList(list() === "errors" ? undefined : "errors")}>
+            <button type="button" title="Errors and warnings" onClick={showErrors}>
                 <span classList={{ red: count(ERROR) > 0 }}>✗</span> {count(ERROR)}{" "}
                 <span classList={{ yellow: count(WARNING) > 0 }}>■</span> {count(WARNING)}
             </button>
@@ -160,17 +149,9 @@ function server(): Server | undefined {
     return known && serverNamed(known)
 }
 
-/** The places that a server has found, above the line at the bottom. */
-export function Lists() {
-    const selected = createMemo(server)
-    return (
-        <>
-            <Show when={list() && (selected() || list() !== "errors")}>
-                <List server={selected()} />
-            </Show>
-            <Show when={menu()}>{(menu) => <Menu {...menu()} close={() => setMenu(undefined)} />}</Show>
-        </>
-    )
+/** The menu of a right click in the code. */
+export function RightClick() {
+    return <Show when={menu()}>{(menu) => <Menu {...menu()} close={() => setMenu(undefined)} />}</Show>
 }
 
 /** What the server says in the line at the bottom. */

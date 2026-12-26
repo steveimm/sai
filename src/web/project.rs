@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::files::follow_links;
 use crate::find::FileIndex;
 use crate::start;
+use crate::text::display_path;
 use crate::web::api::{Failure, Nothing};
 use crate::web::git::Repository;
 use crate::web::language::{self, LanguageServer, Languages};
@@ -29,6 +30,8 @@ pub struct Project {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Welcome {
     folder: String,
+    /// The folder with `~` for that of the user.
+    name: String,
     version: &'static str,
     /// Those that sai knows, also when they are not installed.
     language_servers: Vec<LanguageServer>,
@@ -69,7 +72,7 @@ impl Project {
 
 pub fn welcome(project: &Project, _: Nothing) -> Result<Welcome, Failure> {
     let folder = project.folder.display().to_string();
-    Ok(Welcome { folder, version: env!("CARGO_PKG_VERSION"), language_servers: language::list() })
+    Ok(Welcome { folder, name: display_path(&project.folder), version: env!("CARGO_PKG_VERSION"), language_servers: language::list() })
 }
 
 #[cfg(test)]

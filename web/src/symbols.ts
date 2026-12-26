@@ -5,9 +5,10 @@ import { createSignal } from "solid-js"
 import type * as lsp from "vscode-languageserver-protocol"
 import { documents } from "./documents.ts"
 import { pathOf, serverOfView } from "./language.ts"
-import { leadTo } from "./languages.ts"
+import { leadTo, places, setPlaces } from "./languages.ts"
 import type { Item, Point } from "./menu.tsx"
 import { showNote } from "./note.ts"
+import { setBottomOpen, showsBottom } from "./panes.ts"
 import { isOutside } from "./paths.ts"
 import { request } from "./server.ts"
 import { goTo, previewTab, selectedTab, type Tab } from "./tabs.ts"
@@ -27,8 +28,23 @@ export interface Places {
     files: { path: string; matches: Found[] }[]
 }
 
-/** What the list below the editor shows: the errors of the project, or the places of a symbol. */
-export const [list, setList] = createSignal<"errors" | Places>()
+/** Whether the pane at the bottom was opened only for the places in it. */
+let isOpenedForPlaces = false
+
+function showPlaces(found: Places) {
+    isOpenedForPlaces = !showsBottom() || (isOpenedForPlaces && places() !== undefined)
+    setPlaces(found)
+    setBottomOpen(true)
+}
+
+/** Goes back to the errors, or closes the pane when it was not open before. */
+function hidePlaces(): boolean {
+    if (!showsBottom() || !places()) return false
+    setPlaces(undefined)
+    if (isOpenedForPlaces) setBottomOpen(false)
+    return true
+}
+
 /** The menu of a right click in the code. */
 export const [menu, setMenu] = createSignal<{ at: Point; items: Item[] }>()
 
@@ -111,7 +127,7 @@ function find(method: "definition" | "references", name: string): Command {
                 goTo(tabFor(all[0].path), placeOf(all[0].range), previewTab)
             } else {
                 const symbol = word ? doc.sliceString(word.from, word.to) : "this"
-                setList(await placesIn(`${count(all.length, name)} ${method === "references" ? "to" : "of"} ${symbol}`, found))
+                showPlaces(await placesIn(`${count(all.length, name)} ${method === "references" ? "to" : "of"} ${symbol}`, found))
             }
         }
         search().catch((error) => showNote(view, Math.min(head, view.state.doc.length), error.message ?? String(error)))
@@ -124,14 +140,7 @@ const findReferences = find("references", "reference")
 
 export const symbolKeys: KeyBinding[] = [
     { key: "F12", run: goToDefinition, shift: findReferences },
-    {
-        key: "Escape",
-        run: () => {
-            if (!list()) return false
-            setList(undefined)
-            return true
-        },
-    },
+    { key: "Escape", run: hidePlaces },
 ]
 
 /** The word at a point, and not the one next to it in an empty part of the line. */

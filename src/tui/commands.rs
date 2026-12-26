@@ -607,8 +607,11 @@ impl App {
     fn show_title(&mut self) {
         let cwd = self.agent.cwd();
         let folder = || cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
-        let name = self.agent.session().name().map_or_else(folder, String::from);
-        self.requests.push(Request::Title(format!("sai · {}", name.replace(char::is_control, " "))));
+        let name = self.agent.session().name().map(String::from);
+        // The page shows the folder itself, and could not tell the two apart.
+        let name = if start::is_in_browser() { name } else { name.or_else(|| Some(folder())) };
+        let title = name.map_or("sai".into(), |name| format!("sai · {}", name.replace(char::is_control, " ")));
+        self.requests.push(Request::Title(title));
     }
 
     /// Shows the header of the conversation as it is now, also in the views of its subagents, each for its own folder.

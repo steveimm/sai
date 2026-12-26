@@ -1,37 +1,5 @@
-.found {
-    flex: none;
-    height: 30%;
-    min-height: 120px;
-    display: flex;
-    flex-direction: column;
-    border-top: 1px solid var(--line);
-}
-
-.found .title {
-    flex: none;
-    height: var(--list-row);
-    padding: 0 12px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    color: var(--dim);
-}
-
-.found .title button {
-    display: grid;
-    color: var(--dim);
-}
-
-.found .rows {
-    flex: 1;
-}
-
-.found .error {
+.bottom .error {
     padding-left: 28px;
-}
-
-.found .title button:hover {
-    color: var(--text);
 }
 
 .red {

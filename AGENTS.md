@@ -115,7 +115,10 @@ src/web/types.rs       writes the types of the page
 
 web/src/main.tsx       starts the page
 web/src/layout.tsx     the strip and the panes, with kept.tsx for views that stay while they are hidden
-web/src/panes.ts       mode, view and widths
+web/src/bar.tsx        the bar at the top
+web/src/border.tsx     the line between two panes, which changes their size
+web/src/bottom.tsx     the pane at the bottom
+web/src/panes.ts       mode, view, and which panes are open and how large
 web/src/theme.ts       light, dark or as the system, with public/theme.js for the first moment
 web/src/middle.tsx     the tabs in the middle and the view of the selected one
 web/src/tabs.ts        the open tabs, one of which can be the preview
@@ -137,7 +140,7 @@ web/src/errors.ts, completion.ts, symbols.ts  what it finds, completes, and wher
 web/src/documentation.ts  cleans and colors its texts
 web/src/note.ts, tooltips.ts  a short text in the code, and the look of everything above it
 web/src/line.tsx       the line at the bottom, with the branch and the state of a language server
-web/src/below.tsx      what a language server shows there, and its list above it
+web/src/below.tsx      what a language server shows there, and its list in the pane at the bottom
 web/src/paths.ts       the parts of a path
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
 web/src/files.tsx, search.tsx, changes.tsx  the views on the left
@@ -491,6 +494,9 @@ web/src/compare.ts     finds what differs between two texts
   When they change, the server sends SIGUSR1, and sai asks for the background again, see `Order::Recolor` and `Request::Recolor`.
   The server has turned this signal off for sai, so it cannot end one that does not listen yet.
   What keeps colors between two frames has to be made anew in `App::recolor`.
+- The title of sai is only the name of its session in the browser, and `sai` without one.
+  The bar shows the folder itself, and could not tell a folder from a name.
+- In Chat, the icons of the panes keep their room, or the switch between Code and Chat would move below the pointer.
 - The page is drawn before its main script has run, so `public/theme.js` sets the chosen colors, or a dark page would start white.
 - `sai serve` does not set the variables of `[env]`.
   sai would take them for those of the shell, and a change in the config would have no effect.

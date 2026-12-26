@@ -1,4 +1,4 @@
-import { setShowsNames, showView, switchLeft, switchSai } from "./panes.ts"
+import { setShowsNames, showView, switchBottom, switchLeft, switchSai } from "./panes.ts"
 import { goToChange, selectedTab } from "./tabs.ts"
 import { close } from "./unsaved.ts"
 
@@ -25,6 +25,7 @@ export const actions = {
     changes: { keys: ["ctrl+shift+g"], run: () => showView("changes") },
     names: { keys: ["ctrl+p"], run: () => setShowsNames(true) },
     left: { keys: ["ctrl+b"], run: switchLeft },
+    bottom: { keys: ["ctrl+j"], run: switchBottom },
     sai: { keys: ["ctrl+alt+b"], run: switchSai },
     // The documents need the text of CodeMirror, which the page does not load at the start.
     save: { keys: ["ctrl+s"], run: () => import("./documents.ts").then(({ saveSelected }) => saveSelected()) },

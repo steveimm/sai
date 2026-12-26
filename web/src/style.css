@@ -51,6 +51,8 @@
     --min-left: 160px;
     --min-middle: 200px;
     --min-sai: 320px;
+    --min-views: 96px;
+    --min-bottom: 72px;
 }
 
 * {
@@ -238,7 +240,8 @@ dialog .choices {
     flex: 1;
 }
 
-.strip .mark {
+.strip .mark,
+.bar .mark {
     position: absolute;
     bottom: 3px;
     right: 3px;
@@ -266,9 +269,9 @@ dialog .choices {
     flex-direction: column;
 }
 
-.middle > .view {
+.views {
     flex: 1;
-    min-height: 0;
+    min-height: var(--min-views);
 }
 
 /* The line is one pixel wide, and the place to grab it is wider. */
@@ -286,6 +289,16 @@ dialog .choices {
     position: absolute;
     z-index: 1;
     inset: 0 -4px;
+}
+
+.border[aria-orientation="horizontal"] {
+    width: auto;
+    height: 1px;
+    cursor: row-resize;
+}
+
+.border[aria-orientation="horizontal"]::after {
+    inset: -4px 0;
 }
 
 .border:hover,
@@ -510,8 +523,6 @@ dialog .choices {
 
 .status {
     flex: none;
-    /* Also at the bottom when no tab is open. */
-    margin-top: auto;
     height: var(--list-row);
     padding: 0 12px;
     display: flex;
