@@ -347,14 +347,14 @@ async fn look_at(folder: &Path) -> Result<Look, Failure> {
     Ok(Look { status: status.into(), places: places.into(), unfinished, config, hidden: None })
 }
 
-/// Whether the folder certainly has no repository, or an error when there is one that git does not recognize.
-/// All other reasons, such as one of another user, are in the error of git.
+/// Whether the folder certainly has no repository. Otherwise git says why it cannot use the one that is there, such as that of another user.
 pub async fn is_missing(folder: &Path) -> Result<bool, Failure> {
     let mut command = Place::from(folder).command();
     command.arg("rev-parse").env("LC_ALL", "C").stdin(Stdio::null());
-    let answer = in_time(output(command, u64::MAX)).await;
-    if !answer.is_err_and(|failure| failure.error.contains("not a git repository (or any")) {
-        return Ok(false);
+    match in_time(output(command, u64::MAX)).await {
+        Ok(_) => return Ok(false),
+        Err(failure) if failure.error.contains("not a git repository (or any") => {}
+        Err(failure) => return Err(failure),
     }
 
     // git says the same when one is damaged, cannot be read or is only being made. It does not look on another drive.
