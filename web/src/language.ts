@@ -347,8 +347,11 @@ function createServer(known: LanguageServer) {
         if (ended) connect()
         else setTimeout(connect, RETRY)
     }
-    // The user turns to this tab again.
-    addEventListener("focus", () => untrack(state).type === "taken" && connect())
+    // The user turns to this tab again. Another folder can have installed the program in the meantime.
+    addEventListener("focus", () => {
+        const now = untrack(state)
+        if (now.type === "taken" || (now.type === "missing" && !now.text)) connect()
+    })
 
     createRoot(() => {
         createEffect(() => {
