@@ -177,7 +177,7 @@ async function connect(isWanted = false) {
         welcome = await greet({ token, signal: AbortSignal.timeout(SILENCE) }, isWanted)
     } catch (error) {
         const { status, message } = error instanceof RequestError ? error : { status: 0, message: "" }
-        const state = ({ 403: "asking", 404: "missing", 410: "closed", 422: "missing" } as const)[status]
+        const state = ({ 403: "missing", 404: "missing", 410: "closed", 422: "missing", 428: "asking" } as const)[status]
         if (state) {
             accept()
             setReason(message)

@@ -798,7 +798,7 @@ fn a_folder_is_one_project_by_every_way_to_it() {
 
     // Any page can lead to an address with a folder, and sai would start the servers of that folder.
     std::fs::create_dir_all(sandbox.path("new")).unwrap();
-    assert_eq!(open("new", false).0, 403);
+    assert_eq!(open("new", false).0, 428);
     assert_eq!(open("gone", true).0, 404);
     assert_eq!(open("work/a", true).0, 404);
     sandbox.answer(&["--print", "hello"]);

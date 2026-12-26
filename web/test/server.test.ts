@@ -5,7 +5,7 @@ import type { ToPage } from "../src/types/ToPage.ts"
 
 const stored = new Map([["token", "right"]])
 /** The server at the address: whether it answers, its token, the ID of each open folder, and those that were closed. */
-const status = { now: 200, token: "right", open: new Map([["/work", "1"]]), closed: new Set<string>() }
+const status = { now: 200, refusal: 0, token: "right", open: new Map([["/work", "1"]]), closed: new Set<string>() }
 const asked: string[] = []
 const sockets: Socket[] = []
 let isReloaded = false
@@ -63,14 +63,14 @@ Object.assign(globalThis, {
         if (id && ![...status.open.values()].includes(id)) return refuse(421)
         const { folder = "/work", isWanted } = JSON.parse(String(body ?? "{}"))
         if (!id && !status.open.has(folder)) {
-            if (!isWanted) return refuse(403)
+            if (status.refusal || !isWanted) return refuse(status.refusal || 428)
             status.open.set(folder, String(10 + status.closed.size))
         }
         return Response.json({ id: id ?? status.open.get(folder), folder, version: "1" })
     },
 })
 
-const { checkBeforeReload, connection, git, openAgain, RequestError, request, requestLines, start, watch } = await import(
+const { checkBeforeReload, connection, git, openAgain, reason, RequestError, request, requestLines, start, watch } = await import(
     "../src/server.ts"
 )
 const settle = () => new Promise((done) => setImmediate(done))
@@ -168,6 +168,18 @@ test("the page connects again and says anew what it shows", async (context) => {
     await openAgain()
     sockets[4].say(terminal)
     assert.deepEqual([connection(), sockets[4].address], ["open", "wss://a/project/11/socket"])
+
+    // A proxy that changes the address leads to an error, and only a folder that sai does not know to a question.
+    sockets[4].say({ type: "closed" })
+    status.open.delete("/work")
+    for (const [refusal, state] of [
+        [403, "missing"],
+        [428, "asking"],
+    ] as const) {
+        status.refusal = refusal
+        await openAgain()
+        assert.deepEqual([connection(), reason()], [state, "Refused."])
+    }
 })
 
 test("values that arrive in parts are read as a whole", async (context) => {

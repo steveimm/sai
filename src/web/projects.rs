@@ -176,7 +176,8 @@ pub fn open(projects: &Projects, Open { folder, is_wanted }: Open) -> Result<Wel
     let folder = folder.map_or_else(|| projects.first.clone(), PathBuf::from);
     let folder = start::find_folder(&folder).map_err(failure(StatusCode::NOT_FOUND))?;
     if !is_wanted && !projects.is_known(&folder) {
-        return Err(Failure::new(StatusCode::FORBIDDEN, display_path(&folder)));
+        // A status of its own, because the page asks the user then.
+        return Err(Failure::new(StatusCode::PRECONDITION_REQUIRED, display_path(&folder)));
     }
     let project = projects.add(folder).map_err(failure(StatusCode::UNPROCESSABLE_ENTITY))?;
     Ok(welcome(&project))
