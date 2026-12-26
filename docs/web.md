@@ -33,6 +33,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 - The `✕` of an open folder closes it and ends its sai and its terminals, after a question when a program runs in one of them.
   Its tabs stay with their unsaved text, and **Open again** goes on there.
 - The commands of sai and the terminals have the environment in which you have started `sai serve`, in all folders.
+  The variables of `[env]` in `config.toml` are only for sai and its commands.
 
 ## Page
 
@@ -84,7 +85,7 @@ It runs your shell, which is the program in `SHELL`.
 
 - `+` starts another one, and each tab has the name of the program that runs in it.
 - A terminal goes on when you close the pane or the page, and all tabs of the browser with this folder show it.
-  After a reload, you see the end of its output, at least the last 256 KB.
+  After a reload, you see the end of its output.
 - `exit` or the `✕` of a tab ends the terminal, and the `✕` asks first when a program runs in it.
   What the shell has started in the background and what you have stopped with **ctrl+z** count too, and end with it, also with `nohup`.
 - **ctrl+shift+c** copies the selected text, and **ctrl+shift+v** pastes.
@@ -199,7 +200,7 @@ So open Rust files only in a project that you trust.
 | Key | Action |
 | --- | --- |
 | **f12**, **ctrl+click** | Go to the definition. |
-| **shift+f12** | List the references. **enter** or a double-click opens one, and **esc** goes back to the errors, or closes the pane. |
+| **shift+f12** | List the references. **enter** or a double-click opens one. **esc** closes the pane, and in the text it brings back what the pane had before. |
 | **f8**, **shift+f8** | Go to the next or the previous error or warning in the file. |
 | **f2** | Rename, in all files of the project. **enter** takes the new name, and **esc** gives up. |
 | **ctrl+.** | Show the fixes for the place of the cursor. A `◆` next to the line marks that there are some for an error. |

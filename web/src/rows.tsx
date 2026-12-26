@@ -1,21 +1,33 @@
-import { type Accessor, createEffect, createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js"
+import { type Accessor, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show } from "solid-js"
 
 /** How many rows there are above and below the ones on screen, so that the keyboard can go on to them. */
 const MARGIN = 10
+
+/** Scrolls to a row and can give the focus to its name. Without an index, that is the first one on the screen. */
+export type ShowRow = (index: number | undefined, takesFocus: boolean) => void
 
 /** A list with rows of the same height. Only those on screen exist, so it can have many thousands. The arrow keys go from name to name. */
 export function Rows<Row>(props: {
     rows: Row[]
     children: (row: Accessor<NonNullable<Row>>) => JSX.Element
-    /** With it, a row keeps its element and its focus when it moves. Without it, they stay at their place on the screen. */
+    /**
+     * With it, a row keeps its element and its focus when it moves, and no other one gets the focus when it is gone.
+     * Without it, both stay at their place on the screen.
+     */
     keyOf?: (row: Row) => string
-    /** Gets a function that scrolls to a row and can give the focus to its name. */
-    onReady?: (show: (index: number, takesFocus: boolean) => void) => void
+    onReady?: (show: ShowRow) => void
 }) {
     let list!: HTMLDivElement
     const [height, setHeight] = createSignal(0)
     const [screen, setScreen] = createSignal({ top: 0, height: 0 })
-    const look = () => setScreen({ top: list.scrollTop, height: list.clientHeight })
+    /** The first row on the screen, and how much of it is above. */
+    let anchor: { key: string | number; above: number } | undefined
+    const look = () => {
+        const { scrollTop: top, clientHeight } = list
+        setScreen({ top, height: clientHeight })
+        const index = Math.floor(top / height())
+        anchor = props.rows[index] && { key: keyAt(index), above: top - index * height() }
+    }
     onMount(() => {
         setHeight(Number.parseInt(getComputedStyle(list).getPropertyValue("--list-row"), 10))
         const observer = new ResizeObserver(look)
@@ -44,16 +56,25 @@ export function Rows<Row>(props: {
     })
 
     const nameAt = (index: number) => list.querySelector<HTMLElement>(`[data-index="${index}"] :is(button.name, input)`)
+    const firstOnScreen = () => Math.min(Math.ceil(list.scrollTop / height()), props.rows.length - 1)
     props.onReady?.((index, takesFocus) => {
-        const top = index * height()
-        list.scrollTop = Math.max(top + height() - list.clientHeight, Math.min(top, list.scrollTop))
+        if (index !== undefined) {
+            const top = index * height()
+            list.scrollTop = Math.max(top + height() - list.clientHeight, Math.min(top, list.scrollTop))
+        }
         look()
-        if (takesFocus) nameAt(index)?.focus()
+        if (!takesFocus) return
+        const goal = index ?? firstOnScreen()
+        // In an effect, the list draws its rows only afterwards.
+        if (!nameAt(goal)) queueMicrotask(() => document.activeElement === list && nameAt(goal)?.focus())
+        ;(nameAt(goal) ?? list).focus()
     })
-    /** The row with the focus. */
+    /** The row with the focus. When it is gone and the list itself has the focus, the one at its place. */
     let focused: number | undefined
     const enter = (event: FocusEvent) => {
-        focused = Number((event.target as Element).closest<HTMLElement>("[data-index]")?.dataset.index)
+        const row = (event.target as Element).closest<HTMLElement>("[data-index]")
+        if (!row) return
+        focused = Number(row.dataset.index)
         if (props.keyOf) setHeld(props.keyOf(props.rows[focused]))
     }
     const leave = (event: FocusEvent) => {
@@ -68,14 +89,31 @@ export function Rows<Row>(props: {
             const name = nameAt(index)
             if (name) return name.focus()
         }
+        list.focus()
     }
     // The button with the focus can be gone, such as after it has moved its file to another place.
     createEffect(() => {
         const place = places().get(held() ?? -1)
-        if (focused === undefined) return
+        if (focused === undefined || document.activeElement === list) return
         focused = place ?? focused
-        if (!list.contains(document.activeElement)) focusFrom(focused)
+        if (list.contains(document.activeElement)) return
+        if (document.activeElement !== document.body) focused = undefined
+        // The next key would be meant for the row that is gone, so no other one gets it.
+        else if (props.keyOf && place === undefined) list.focus()
+        else focusFrom(focused)
     })
+    // Rows that come and go above do not move those on the screen.
+    createEffect(
+        on(
+            () => props.rows,
+            (rows) => {
+                const index = props.keyOf && anchor && list.scrollTop > 0 ? rows.findIndex((_, index) => keyAt(index) === anchor?.key) : -1
+                if (anchor && index >= 0) list.scrollTop = index * height() + anchor.above
+                look()
+            },
+            { defer: true },
+        ),
+    )
     // After an action, its button belongs to another file, and the next press of a key must not hit that.
     const leaveButton = (event: MouseEvent) => {
         if (focused !== undefined && (event.target as Element).closest("button:not(.name)")) focusFrom(focused)
@@ -83,14 +121,26 @@ export function Rows<Row>(props: {
 
     const move = (event: KeyboardEvent) => {
         const step = { ArrowUp: -1, ArrowDown: 1 }[event.key]
-        if (!step || focused === undefined) return
+        if (!step) return
         event.preventDefault()
+        const isBetween = event.target === list
+        const from = focused ?? firstOnScreen()
+        const next = isBetween && step > 0 ? from : from + step
         // A title between two files has no name to press.
-        ;(nameAt(focused + step) ?? nameAt(focused + 2 * step))?.focus()
+        ;(nameAt(next) ?? nameAt(next + step))?.focus()
     }
     return (
         // biome-ignore lint/a11y/noStaticElementInteractions: the buttons in the rows have the focus
-        <div class="rows" ref={list} onScroll={look} onFocusIn={enter} onFocusOut={leave} onKeyDown={move} onClick={leaveButton}>
+        <div
+            class="rows"
+            ref={list}
+            tabIndex={-1}
+            onScroll={look}
+            onFocusIn={enter}
+            onFocusOut={leave}
+            onKeyDown={move}
+            onClick={leaveButton}
+        >
             <div style={{ height: `${length()}px` }}>
                 <For each={[...places().keys()]}>
                     {(key) => {

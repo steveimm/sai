@@ -11,11 +11,11 @@ Where sai keeps its files, how `config.toml` works, and how to check a change.
 | `~/.sai/skills` | Your skills and those that come with sai, see [skills.md](skills.md). |
 | `~/.sai/mcp.json` | Your MCP servers, see [mcp.md](mcp.md). |
 | `~/.sai/memory` | The notes of the agent, one folder for each project, see [memory.md](memory.md). |
-| `~/.sai/state.json` | Choices made in the interface: model, effort of each model, permissions, classifier, number of subagents that run at once, width of the panel, whether thinking is shown, whether memory is off, skills and MCP servers that you turned off or on. |
+| `~/.sai/state.json` | Choices made in the interface: model, effort of each model, permissions, classifier, number of subagents that run at once, width of the panel, whether thinking is shown, whether memory is off, skills and MCP servers that you turned off or on, and the Python environments for `sai serve`. |
 | `~/.sai/history.jsonl` | What you typed, for **↑**. Delete it to forget. |
 | `~/.sai/sessions` | One folder for each session, see [sessions.md](sessions.md). |
 | `~/.sai/changes` | Copies of the files in folders without a git repository, from which `sai serve` shows the changes, see [web.md](web.md). |
-| `~/.sai/logs` | Standard error of MCP servers, one `mcp-<name>.log` each. |
+| `~/.sai/logs` | Standard error of MCP servers, one `mcp-<name>.log` each, and the logs of the language servers of `sai serve`. |
 | `~/.sai/servers` | The language servers that you have installed in the browser, see [web.md](web.md). |
 | `~/.sai/docs` | These files. sai writes them again when they differ from its version, so do not change them. |
 

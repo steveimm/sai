@@ -1,6 +1,6 @@
-import { createEffect, createMemo, createResource, createSignal, Show } from "solid-js"
+import { createMemo, createResource, createSignal, Show } from "solid-js"
 import { FileName } from "./found.tsx"
-import { setShowsNames, wanted } from "./panes.ts"
+import { setShowsNames } from "./panes.ts"
 import { Picker } from "./picker.tsx"
 import { request } from "./server.ts"
 import { goTo } from "./tabs.ts"
@@ -19,7 +19,6 @@ export default function Names() {
     const [found] = createResource<Found, Name>(() => ({ query: query() }), load)
 
     const close = () => setShowsNames(false)
-    createEffect(() => wanted() && close())
     const choose = (path: string) => {
         const [line, column] = [Number(parts()[2]), Number(parts()[3])]
         close()

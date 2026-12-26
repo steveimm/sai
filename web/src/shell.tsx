@@ -1,4 +1,5 @@
 import { createEffect, onCleanup, onMount } from "solid-js"
+import { mayTakeFocus } from "./focus.ts"
 import { nameOf } from "./keys.ts"
 import { showsBottom } from "./panes.ts"
 import { takePaste } from "./paste.ts"
@@ -45,9 +46,9 @@ export default function ShellView(props: { id: string }) {
             terminal.recolor()
         })
         createEffect(() => {
-            if (!isShown() || !wantsFocus()) return
-            setWantsFocus(false)
-            xterm.focus()
+            if (!isShown() || wantsFocus() !== props.id) return
+            setWantsFocus(undefined)
+            if (mayTakeFocus(".bottom")) xterm.focus()
         })
 
         const write = (keys: string) => !isOld && socket?.send(new TextEncoder().encode(keys))

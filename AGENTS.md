@@ -125,13 +125,14 @@ web/src/layout.tsx     the strip and the panes, with kept.tsx for views that sta
 web/src/bar.tsx        the bar at the top
 web/src/folders.tsx    the list of folders, to open and close them
 web/src/border.tsx     the line between two panes, which changes their size
+web/src/focus.ts       when a view may take the focus, and where a lost one goes
 web/src/bottom.tsx     the pane at the bottom and its tabs
 web/src/terminals.ts   which of these tabs is shown, and starts and closes terminals
 web/src/shell.tsx      a terminal with a shell
 web/src/terminal.ts    what this one and the pane of sai have in common
 web/src/panes.ts       mode, view, and which panes are open and how large
 web/src/theme.ts       light or dark, with public/theme.js for the first moment
-web/src/middle.tsx     the tabs in the middle and the view of the selected one
+web/src/middle.tsx     the tabs in the middle and the view of the selected one, with tab-bar.tsx for each row of tabs
 web/src/path.tsx       the path of the selected file, above its view
 web/src/tabs.ts        the open tabs, one of which can be the preview
 web/src/documents.ts   the open files: their text, saving and conflicts
@@ -158,7 +159,7 @@ web/src/environments.tsx  chooses the Python environment
 web/src/below.tsx      what a language server shows there, and its list in the pane at the bottom
 web/src/paths.ts       the parts of a path
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
-web/src/files.tsx, search.tsx, changes.tsx, servers.tsx  the views on the left
+web/src/files.tsx, search.tsx, changes.tsx, servers.tsx  the views on the left, with tree.ts for the rows of the files
 web/src/programs.ts    which language servers are installed and run, for servers.tsx and below.tsx
 web/src/names.tsx      opens a file by its name
 web/src/branches.tsx   switches to a branch
@@ -576,8 +577,9 @@ web/src/compare.ts     finds what differs between two texts
 - Unsaved text is in `sessionStorage`, because two tabs of the browser would replace each other's text in `localStorage`.
 - `@codemirror/merge` finds poor differences by itself, so `compare` compares the lines first.
   Two columns do not wrap their lines, or the package moves its spacers forever.
-- The rows of the tree have keys, because files appear while the user types a name or goes through them.
-  Those of the changes have none, so the focus stays at its place on the screen, see `Rows`.
+- Files come and go while the user is in the tree, and a key there is only ever for the file that was selected.
+  So its rows have keys, and when one is gone, also because it now shares its row, the list has the focus and no other file.
+  Those of the changes have no keys, so the focus stays at its place on the screen, see `Rows`.
 
 #### Search
 
@@ -625,6 +627,9 @@ web/src/compare.ts     finds what differs between two texts
 
 - The build fails above the sizes in `vite.config.ts`, so a view that is not needed at the start is loaded with `lazy`.
   What the page loads at the start may import `documents.ts` only with `import()`, and an editor nothing of the language servers.
+- What the user asks for gets the focus at once: the left pane, the middle or the pane at the bottom.
+  What is in it takes the focus when it is ready, and only from there, see `mayTakeFocus`.
+  Otherwise it would take it later, while the user types somewhere else.
 - Colors, sizes and fonts are variables in `style.css`.
   xterm.js and CodeMirror take theirs from there.
 - The page connects again for as long as it is open.

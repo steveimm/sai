@@ -13,7 +13,7 @@ export function Border(props: { pane: Pane; isShown: boolean }) {
         const [pane, other] = isFirst() ? neighbors : neighbors.reverse()
         const { minWidth, minHeight } = getComputedStyle(other)
         const room = sizeOf(other) - Number.parseFloat(isBelow() ? minHeight : minWidth)
-        setSize(props.pane, Math.min(change(pane), sizeOf(pane) + room))
+        setSize(props.pane, Math.max(0, Math.min(change(pane), sizeOf(pane) + room)))
         // The pane does not get smaller than style.css allows.
         setSize(props.pane, sizeOf(pane))
     }

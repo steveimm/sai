@@ -1,6 +1,6 @@
 import Plus from "lucide-solid/icons/plus"
 import X from "lucide-solid/icons/x"
-import { createEffect, For, type JSX, lazy, Show } from "solid-js"
+import { createEffect, createRenderEffect, For, type JSX, lazy, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { Border } from "./border.tsx"
 import { Button } from "./button.tsx"
@@ -11,6 +11,7 @@ import { below, places, setPlaces } from "./languages.ts"
 import { showsBottom } from "./panes.ts"
 import { Problem } from "./problem.tsx"
 import { terminals } from "./server.ts"
+import { TabBar } from "./tab-bar.tsx"
 import {
     asking,
     closeBottom,
@@ -22,6 +23,7 @@ import {
     showTab,
     showTerminal,
     startTerminal,
+    wantsFocus,
 } from "./terminals.ts"
 
 const ShellView = lazy(() => import("./shell.tsx"))
@@ -54,6 +56,9 @@ function Tab(props: { id: string; show: () => void; close?: () => void; children
 
 /** The pane below the editor: the errors and warnings of the project, the places of a name, and the terminals. */
 export function Bottom() {
+    let bottom!: HTMLDivElement
+    // The terminal takes the focus from here when it is there.
+    createRenderEffect(() => wantsFocus() && bottom.focus())
     const showsList = () => showsBottom() && ["errors", "places"].includes(shownTab())
     const nameOf = (id: string) => terminals().find((shell) => shell.id === id)?.name
     // The names change while a terminal stays.
@@ -61,9 +66,9 @@ export function Bottom() {
     return (
         <>
             <Border pane="bottom" isShown={showsBottom()} />
-            <div class="bottom" hidden={!showsBottom()}>
+            <div class="bottom" ref={bottom} tabIndex={-1} hidden={!showsBottom()}>
                 <div class="title">
-                    <div class="tabs">
+                    <TabBar>
                         <Tab id="errors" show={() => showTab("errors")}>
                             Errors
                         </Tab>
@@ -81,7 +86,7 @@ export function Bottom() {
                                 </Tab>
                             )}
                         </For>
-                    </div>
+                    </TabBar>
                     <Button name="New terminal" icon={Plus} size={14} press={startTerminal} />
                     <span class="space" />
                     <Button name="Close" shortcut={actions.bottom.keys[0]} icon={X} size={14} press={closeBottom} />

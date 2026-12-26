@@ -273,6 +273,13 @@ dialog .choices {
     min-height: var(--min-views);
 }
 
+/* They have the focus only until what is in them can take it. */
+.left:focus,
+.views:focus,
+.bottom:focus {
+    outline: none;
+}
+
 /* The line is one pixel wide, and the place to grab it is wider. */
 .border {
     position: relative;
@@ -565,14 +572,9 @@ dialog .choices {
     padding: 0 8px;
 }
 
-.status .branch {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-}
-
-.status svg {
-    flex: none;
+.branch svg {
+    margin-right: 4px;
+    vertical-align: -2px;
 }
 
 .picker [role="listbox"] {
@@ -623,6 +625,18 @@ dialog .choices {
 
 .row .folder {
     color: var(--dim);
+}
+
+.found {
+    height: 100%;
+    display: flex;
+    align-items: center;
+}
+
+.found .folder {
+    flex: 1;
+    margin-left: 4px;
+    text-align: left;
 }
 
 .file-icon {
@@ -716,18 +730,13 @@ dialog .choices {
     border: 0;
 }
 
-/* A long path loses its start, because the end names the file. */
 .crumbs {
     flex: none;
     height: var(--list-row);
     padding: 0 12px;
-    display: flex;
-    justify-content: flex-end;
-    align-items: center;
-    gap: 2px;
-    overflow: hidden;
     color: var(--dim);
-    white-space: pre;
+    line-height: var(--list-row);
+    text-align: left;
 }
 
 .crumbs button:enabled:hover {
@@ -735,15 +744,12 @@ dialog .choices {
 }
 
 .crumbs svg {
-    flex: none;
+    margin: 0 2px;
+    vertical-align: -2px;
 }
 
 .crumbs .file-icon {
-    margin: 0 4px 0 2px;
-}
-
-.crumbs .file {
-    margin-right: auto;
+    margin-right: 4px;
 }
 
 .files .rows {

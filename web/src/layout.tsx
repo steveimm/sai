@@ -5,16 +5,30 @@ import GitBranch from "lucide-solid/icons/git-branch"
 import Moon from "lucide-solid/icons/moon"
 import Search from "lucide-solid/icons/search"
 import Sun from "lucide-solid/icons/sun"
-import { lazy, Show } from "solid-js"
+import { createEffect, lazy, on, Show } from "solid-js"
 import { Bar } from "./bar.tsx"
 import { Border } from "./border.tsx"
 import { Button } from "./button.tsx"
+import { keepFocus } from "./focus.ts"
 import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
 import { Middle } from "./middle.tsx"
-import { isCode, showsBranches, showsLeft, showsNames, showsSai, showsView, sizes, switchView } from "./panes.ts"
+import {
+    isCode,
+    setWanted,
+    showsBottom,
+    showsBranches,
+    showsLeft,
+    showsNames,
+    showsSai,
+    showsView,
+    sizes,
+    switchView,
+    wanted,
+} from "./panes.ts"
 import { Sai } from "./sai.tsx"
 import { git } from "./server.ts"
+import { selectedTab } from "./tabs.ts"
 import { isDark, switchTheme } from "./theme.ts"
 
 const FilesView = lazy(() => import("./files.tsx"))
@@ -64,12 +78,19 @@ function Strip() {
 }
 
 export function Layout() {
+    let left!: HTMLElement
+    // A view that is not ready yet takes the focus later, but only from here. So it never takes it from where the user is by then.
+    createEffect(() => wanted() && queueMicrotask(() => wanted() && left.focus()))
+    const leave = (event: FocusEvent) => {
+        if (document.hasFocus() && !left.contains(event.relatedTarget as Node | null)) setWanted(undefined)
+    }
+    createEffect(on([isCode, showsLeft, showsBottom, showsSai, selectedTab], () => queueMicrotask(keepFocus)))
     return (
         <>
             <Bar />
-            <main class="layout" style={{ "--left": `${sizes().left}px`, "--sai": `${sizes().sai}px`, "--bottom": `${sizes().bottom}px` }}>
+            <main class="layout" style={{ "--left": `${sizes().left}px`, "--sai": `${sizes().sai}vw`, "--bottom": `${sizes().bottom}px` }}>
                 <Strip />
-                <section class="left" hidden={!showsLeft()}>
+                <section class="left" ref={left} tabIndex={-1} hidden={!showsLeft()} onFocusOut={leave}>
                     <Kept isShown={showsView("files")}>
                         <FilesView />
                     </Kept>

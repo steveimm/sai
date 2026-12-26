@@ -16,7 +16,7 @@ import type { Document } from "./documents.ts"
 import { askPart, serverOf } from "./languages.ts"
 import type { Place } from "./tabs.ts"
 
-/** The colors come from style.css, so they follow the system without a change here. */
+/** The colors come from style.css, so they change between light and dark without a change here. */
 const theme = EditorView.theme({
     "&": { height: "100%", color: "var(--text)", backgroundColor: "var(--background)", fontSize: "var(--size)" },
     "&.cm-focused": { outline: "none" },
@@ -34,10 +34,13 @@ const theme = EditorView.theme({
     ".cm-searchMatch-selected": { backgroundColor: "var(--selected)" },
     ".cm-panels": { color: "var(--text)", backgroundColor: "var(--background)", fontFamily: "var(--font)" },
     ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--line)" },
+    ".cm-panels.cm-panels-bottom": { borderTop: "1px solid var(--line)" },
     ".cm-textfield": { border: "1px solid var(--line)", backgroundColor: "var(--background)", fontSize: "var(--size)" },
     ".cm-textfield:focus": { borderColor: "var(--accent)", outline: "none" },
     ".cm-button": { padding: "2px 8px", border: "1px solid var(--line)", borderRadius: 0, background: "none", fontSize: "var(--size)" },
     ".cm-button:hover": { background: "var(--hover)" },
+    ".cm-dialog": { padding: "4px 28px 4px 12px", "& label": { fontSize: "inherit" } },
+    ".cm-dialog-close": { top: "4px", right: "12px", color: "var(--dim)", fontSize: "18px", lineHeight: 1 },
     "&.cm-merge-a .cm-changedLine, .cm-deletedChunk": { backgroundColor: "var(--removed)" },
     "&.cm-merge-b .cm-changedLine": { backgroundColor: "var(--added)" },
     "&.cm-merge-a .cm-changedText, .cm-deletedChunk .cm-deletedText": { background: "var(--removed-text)" },

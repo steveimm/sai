@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js"
+import { isFocusLost } from "./focus.ts"
 import { places } from "./languages.ts"
 import { setBottomOpen, showMiddle, showsBottom } from "./panes.ts"
 import { remembered } from "./remembered.ts"
@@ -9,8 +10,8 @@ import type { Shell } from "./types/Shell.ts"
 
 /** What the user has chosen in the pane at the bottom: `errors`, `places` or the ID of a terminal. */
 const [chosen, setChosen] = remembered<string>("bottom-tab", "errors", (stored) => typeof stored === "string")
-/** Whether the terminal on screen has to take the focus. */
-const [wantsFocus, setWantsFocus] = createSignal(false)
+/** The terminal that has to take the focus. A new one is not in the list yet. */
+const [wantsFocus, setWantsFocus] = createSignal<string>()
 /** The program for which a terminal was not closed yet. */
 const [asking, setAsking] = createSignal<{ id: string; running: string }>()
 const [problem, setProblem] = createSignal<string>()
@@ -36,20 +37,23 @@ export function showTab(tab: string) {
     setBottomOpen(true)
 }
 
-export function showTerminal(id: string) {
+export function showTerminal(id: string, takesFocus = true) {
     last = id
     setChosen(id)
     showMiddle()
     setBottomOpen(true)
-    setWantsFocus(true)
+    setWantsFocus(takesFocus ? id : undefined)
 }
 
 export async function startTerminal() {
     if (isStarting) return
     isStarting = true
     setProblem(undefined)
+    const from = document.activeElement
     try {
-        showTerminal((await request<Shell>("POST", "/api/terminals/start")).id)
+        const { id } = await request<Shell>("POST", "/api/terminals/start")
+        // The user can have gone elsewhere in the meantime.
+        showTerminal(id, document.activeElement === from || isFocusLost())
     } catch (error) {
         setProblem((error as Error).message)
         setBottomOpen(true)
@@ -73,7 +77,6 @@ export async function closeTerminal(id: string, isSure = false) {
 export function closeBottom() {
     setBottomOpen(false)
     if (before instanceof HTMLElement && before !== document.body && before.checkVisibility()) before.focus()
-    else import("./jumps.ts").then(({ shownView }) => shownView()?.focus())
     before = null
 }
 
