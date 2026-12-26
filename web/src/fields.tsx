@@ -16,6 +16,8 @@ interface Props {
     children?: JSX.Element
     /** Those next to the second one. */
     replaceButtons: JSX.Element
+    /** More fields below these. */
+    more?: JSX.Element
     onReady: (field: HTMLInputElement) => void
     /** Why nothing can be found. */
     problem?: string
@@ -64,6 +66,7 @@ export function Fields(props: Props) {
                     {props.replaceButtons}
                 </div>
             </Show>
+            {props.more}
             <Show when={props.problem}>
                 <span class="invalid">✗ {props.problem}</span>
             </Show>

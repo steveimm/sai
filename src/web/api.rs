@@ -81,7 +81,7 @@ pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming
         (&Method::POST, "/api/terminals/close") => run_async(project, request, terminals::close).await,
         (&Method::GET, "/api/names") => run(project, request, names::list).await,
         (&Method::POST, "/api/links") => run(project, request, names::follow).await,
-        (&Method::POST, "/api/search") => search::search(project, &read(request).await?),
+        (&Method::POST, "/api/search") => search::search(project, read(request).await?),
         (&Method::POST, "/api/replace") => run(project, request, search::replace).await,
         _ => Err(Failure::new(StatusCode::NOT_FOUND, "There is nothing at this address.")),
     }

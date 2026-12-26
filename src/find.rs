@@ -47,6 +47,11 @@ fn has_endless_rules(folder: &Path) -> bool {
     })
 }
 
+/// The form in which a path fits to a pattern, see `composed`.
+pub fn composed_path(path: &Path) -> PathBuf {
+    path.to_str().map_or_else(|| path.into(), |path| composed(path).into_owned().into())
+}
+
 /// The path that the user may not read, when this is the reason for an error of the walker.
 pub fn denied(error: ignore::Error) -> Option<PathBuf> {
     let is_denied = error.io_error().is_some_and(|error| error.kind() == ErrorKind::PermissionDenied);

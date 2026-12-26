@@ -610,6 +610,7 @@ fn a_search_streams_its_matches_and_replaces_them() {
     let sandbox = Sandbox::new("serve-search", |_, _| text("Hello."));
     sandbox.write("work/a.txt", "one two\r\n");
     sandbox.write("work/b.txt", "one\n");
+    sandbox.write("work/c.txt", "one\n");
     let server = Server::start(&sandbox);
     let (login, own) = (format!("Bearer {}", server.token), format!("http://{}", server.address));
     let headers = [("authorization", &*login), ("origin", &own), ("content-type", "application/json")];
@@ -617,11 +618,17 @@ fn a_search_streams_its_matches_and_replaces_them() {
         |method: &str, path: &str, input: Value| server.request(method, &format!("{}{path}", server.project), &headers, &input.to_string());
 
     let query = |text: &str| json!({ "text": text, "isCaseSensitive": false, "isWholeWord": false, "isRegex": true });
-    let (status, reply) = send("POST", "/api/search", query("(ONE)"));
-    let found: Vec<Value> = reply.lines().filter_map(|line| serde_json::from_str(line).ok()).filter(Value::is_object).collect();
+    let search = |text: &str, include: &str| {
+        let (status, reply) = send("POST", "/api/search", json!({ "query": query(text), "include": include, "exclude": "c*" }));
+        (status, reply.lines().filter_map(|line| serde_json::from_str(line).ok()).filter(Value::is_object).collect::<Vec<_>>())
+    };
+    let (status, found) = search("(ONE)", "");
     assert_eq!((status, &found[0]["path"], &found[1]["path"]), (200, &json!("a.txt"), &json!("b.txt")));
     assert_eq!(found[2], json!({ "type": "end", "hasMore": false, "notSearched": [] }));
-    assert_eq!(send("POST", "/api/search", query("(one")).0, 400);
+    assert_eq!(search("(one", "").0, 400);
+    assert_eq!(search("one", "./b*").1[0]["path"], "b.txt");
+    let reason = "Invalid pattern {b: unclosed alternate group";
+    assert_eq!(search("one", "{b").1, [json!({ "type": "invalid", "include": reason, "exclude": null })]);
 
     sandbox.write("work/b.txt", "one more\n");
     let files = found[..2].iter().map(|file| json!({ "path": file["path"], "hash": file["hash"], "starts": [0] }));

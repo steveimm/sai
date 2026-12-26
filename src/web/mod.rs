@@ -9,6 +9,7 @@ mod modes;
 mod names;
 mod page;
 mod pane;
+mod patterns;
 mod project;
 mod projects;
 mod pty;

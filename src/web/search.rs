@@ -15,10 +15,11 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::find::{denied, walker};
+use crate::find::{denied, is_walked, walker};
 use crate::text::{clip, tail_str};
 use crate::web::api::{Failure, Reply};
 use crate::web::files::{self, Location, MAX_BYTES, Save, TextFile};
+use crate::web::patterns::{Invalid, Scope};
 use crate::web::project::Project;
 
 /// The most matches that the page gets.
@@ -43,6 +44,15 @@ pub struct Query {
     is_case_sensitive: bool,
     is_whole_word: bool,
     is_regex: bool,
+}
+
+/// What to search for, and in which files. Both fields can have several patterns with commas between them.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Search {
+    query: Query,
+    include: String,
+    exclude: String,
 }
 
 /// A file with matches.
@@ -75,6 +85,8 @@ pub struct Match {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub enum Found {
     File(FoundFile),
+    /// Comes alone.
+    Invalid(Invalid),
     /// Comes last.
     End {
         /// Whether there are more matches than the page gets.
@@ -243,19 +255,30 @@ impl Output {
 }
 
 /// Answers with a line of JSON for each file while the search runs, which ends when the page closes the connection.
-pub fn search(project: Arc<Project>, query: &Query) -> Result<Reply, Failure> {
+pub fn search(project: Arc<Project>, Search { query, include, exclude }: Search) -> Result<Reply, Failure> {
     let matcher = query.matcher()?;
     let (page, mut found) = mpsc::channel(1);
-    let output = Output { page, waiting: Vec::new(), sent: Instant::now() };
-    tokio::task::spawn_blocking(move || search_folder(project.folder(), &matcher, output));
+    let mut output = Output { page, waiting: Vec::new(), sent: Instant::now() };
+    tokio::task::spawn_blocking(move || match Scope::new(project.folder(), &include, &exclude) {
+        Ok(scope) => search_folder(project.folder(), scope, &matcher, output),
+        Err(invalid) => {
+            output.add(&Found::Invalid(invalid));
+            output.send();
+        }
+    });
     let frames = poll_fn(move |context| found.poll_recv(context).map(|bytes| bytes.map(|bytes| Ok(Frame::data(bytes)))));
     Ok(Response::new(StreamBody::new(frames).boxed_unsync()))
 }
 
-fn search_folder(folder: &Path, matcher: &RegexMatcher, mut output: Output) {
+fn search_folder(folder: &Path, scope: Scope, matcher: &RegexMatcher, mut output: Output) {
     let (mut room, mut has_more, mut not_searched) = (MAX_MATCHES, false, Vec::new());
     let name = |path: &Path| path.strip_prefix(folder).unwrap_or(path).to_string_lossy().into_owned();
-    for entry in walker(folder).sort_by_file_name(|one, other| one.cmp(other)).build() {
+    let mut walker = walker(folder);
+    walker.sort_by_file_name(|one, other| one.cmp(other)).filter_entry(move |entry| {
+        let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
+        is_walked(entry) && (entry.depth() == 0 || scope.has(entry.path(), is_folder))
+    });
+    for entry in walker.build() {
         if has_more || (output.sent.elapsed() > SEND_AFTER && !output.send()) {
             break;
         }
@@ -390,7 +413,8 @@ mod tests {
     /// The files with matches and the end.
     fn found(project: &Project, query: &Query) -> (Vec<Value>, Value) {
         let (page, mut found) = mpsc::channel(1000);
-        search_folder(project.folder(), &query.matcher().unwrap(), Output { page, waiting: Vec::new(), sent: Instant::now() });
+        let scope = Scope::new(project.folder(), "", "").unwrap();
+        search_folder(project.folder(), scope, &query.matcher().unwrap(), Output { page, waiting: Vec::new(), sent: Instant::now() });
         let mut text = Vec::new();
         while let Ok(bytes) = found.try_recv() {
             text.extend_from_slice(&bytes);
