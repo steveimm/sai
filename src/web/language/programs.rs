@@ -129,7 +129,7 @@ impl Kind {
         release.save(&mut archive, tell).await?;
 
         archive.rewind()?;
-        tokio::task::block_in_place(|| self.download.unpack(archive, &new.folder))?;
+        tokio::task::block_in_place(|| self.download.unpack(archive, &new.folder)).context("Cannot unpack the download")?;
         if let Err(error) = version_of(&new.folder.join(self.download.program)).await {
             bail!("{} {} does not run on this system: {error:#}", self.name, release.version);
         }

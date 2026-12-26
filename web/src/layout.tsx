@@ -1,3 +1,4 @@
+import Blocks from "lucide-solid/icons/blocks"
 import Code from "lucide-solid/icons/code"
 import Files from "lucide-solid/icons/files"
 import GitBranch from "lucide-solid/icons/git-branch"
@@ -34,6 +35,7 @@ import { switchTheme, theme } from "./theme.ts"
 const FilesView = lazy(() => import("./files.tsx"))
 const SearchView = lazy(() => import("./search.tsx"))
 const ChangesView = lazy(() => import("./changes.tsx"))
+const ServersView = lazy(() => import("./servers.tsx"))
 const Names = lazy(() => import("./names.tsx"))
 const Branches = lazy(() => import("./branches.tsx"))
 
@@ -47,7 +49,9 @@ const THEMES = {
 }
 
 function Strip() {
-    const [files, search, changes] = [actions.files, actions.search, actions.changes].map((action) => action.keys[0])
+    const [files, search, changes, languages] = [actions.files, actions.search, actions.changes, actions.languages].map(
+        ({ keys }) => keys[0],
+    )
     const changed = () => git()?.files ?? 0
     return (
         <nav class="strip">
@@ -76,6 +80,14 @@ function Strip() {
                     isPressed={showsView("changes")}
                     mark={changed() > 99 ? "99+" : changed() ? String(changed()) : undefined}
                     press={() => switchView("changes")}
+                />
+                <Button
+                    name="Languages"
+                    shortcut={languages}
+                    icon={Blocks}
+                    size={20}
+                    isPressed={showsView("languages")}
+                    press={() => switchView("languages")}
                 />
             </Show>
             <div class="space" />
@@ -147,6 +159,9 @@ export function Layout() {
                 </Kept>
                 <Kept isShown={showsView("changes")}>
                     <ChangesView />
+                </Kept>
+                <Kept isShown={showsView("languages")}>
+                    <ServersView />
                 </Kept>
             </section>
             <Border pane="left" isShown={showsLeft()} />

@@ -23,6 +23,7 @@ export const actions = {
     files: { keys: ["ctrl+shift+e"], run: () => showView("files") },
     search: { keys: ["ctrl+shift+f"], run: () => showView("search") },
     changes: { keys: ["ctrl+shift+g"], run: () => showView("changes") },
+    languages: { keys: ["ctrl+shift+x"], run: () => showView("languages") },
     names: { keys: ["ctrl+p"], run: () => setShowsNames(true) },
     left: { keys: ["ctrl+b"], run: switchLeft },
     sai: { keys: ["ctrl+alt+b"], run: switchSai },

@@ -1,11 +1,11 @@
 import { createSignal } from "solid-js"
 import { oneOf, remembered } from "./remembered.ts"
 
-export type View = "files" | "search" | "changes"
+export type View = "files" | "search" | "changes" | "languages"
 export type Pane = "left" | "sai"
 
 const [mode, setMode] = remembered<"code" | "chat">("mode", "code", oneOf("code", "chat"))
-const [view, setView] = remembered<View>("view", "files", oneOf("files", "search", "changes"))
+const [view, setView] = remembered<View>("view", "files", oneOf("files", "search", "changes", "languages"))
 const [isLeftOpen, setLeftOpen] = remembered("left", true, oneOf(true, false))
 const [isSaiOpen, setSaiOpen] = remembered("sai", true, oneOf(true, false))
 /** In pixels. */

@@ -132,7 +132,8 @@ impl Download {
 }
 
 fn read_hex(text: &str) -> Option<Vec<u8>> {
-    text.as_bytes().chunks(2).map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect()
+    let is_hex = text.len().is_multiple_of(2) && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    text.as_bytes().chunks(2).filter(|_| is_hex).map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect()
 }
 
 fn unpack_zip(archive: File, folder: &Path) -> Result<()> {
@@ -185,13 +186,17 @@ fn write(folder: &Path, path: &Path, can_run: bool, content: &mut impl Read) -> 
     write().map(drop).with_context(|| format!("Cannot unpack {}", path.display()))
 }
 
+fn describe_break(error: reqwest::Error) -> anyhow::Error {
+    if error.is_timeout() { anyhow!(http::describe(&error)) } else { anyhow!("The download has ended too early.") }
+}
+
 impl Release {
     /// Downloads the archive. An error means that the file cannot be used. `tell` gets how much has arrived, and of how much.
     pub async fn save(&self, file: &mut File, tell: impl Fn(u64, Option<u64>)) -> Result<()> {
         let mut response = get(&self.address).await?;
         let size = response.content_length();
         let (mut digest, mut done) = (digest::Context::new(self.algorithm), 0);
-        while let Some(part) = response.chunk().await.map_err(|error| anyhow!(http::describe(&error)))? {
+        while let Some(part) = response.chunk().await.map_err(describe_break)? {
             done += part.len() as u64;
             ensure!(done <= MAX_SIZE, "The download is larger than 1 GB.");
             digest.update(&part);
@@ -200,5 +205,103 @@ impl Release {
         }
         ensure!(digest.finish().as_ref() == self.checksum, "The checksum of the download is wrong, so it was not installed.");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use flate2::{Compression, write::GzEncoder};
+    use serde_json::json;
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
+
+    use super::*;
+    use crate::files::TemporaryFolder;
+
+    const TAR: Download = Download { source: Source::GitHub("owner/name"), file: "{system}.tar.gz", systems: &[], program: "bin/name" };
+    const ZIP: Download = Download { file: "{system}-{version}.zip", ..TAR };
+    const NPM: Download = Download { source: Source::Npm("@owner/name-{system}"), file: "name-{system}-{version}.tgz", ..TAR };
+
+    /// The name goes into the archive as it is.
+    fn tar(name: &str, kind: EntryType) -> Vec<u8> {
+        let mut header = tar::Header::new_gnu();
+        header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+        header.set_entry_type(kind);
+        header.set_mode(0o755);
+        header.set_size(if kind == EntryType::Regular { 4 } else { 0 });
+        header.set_link_name("/etc").unwrap();
+        header.set_cksum();
+        let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        archive.append(&header, if kind == EntryType::Regular { &b"text"[..] } else { b"" }).unwrap();
+        archive.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn zip(name: &str, is_link: bool) -> Vec<u8> {
+        let mut archive = ZipWriter::new(io::Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().unix_permissions(0o755);
+        if is_link {
+            archive.add_symlink(name, "/etc", options).unwrap();
+        } else {
+            archive.start_file(name, options).unwrap();
+            archive.write_all(b"text").unwrap();
+        }
+        archive.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn nothing_in_an_archive_leads_out_of_its_folder() {
+        let root = TemporaryFolder::new(&std::env::temp_dir()).unwrap();
+        let folder = root.path().join("a/b");
+        let unpack = |download: &Download, archive: Vec<u8>| {
+            let _ = fs::remove_dir_all(root.path().join("a"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(root.path().join("archive"), archive).unwrap();
+            download.unpack(File::open(root.path().join("archive")).unwrap(), &folder)
+        };
+        for name in ["top/../../out", "../out", "/tmp/sai-out/out", "top/a/../../../out", "top", "top/.."] {
+            assert!(unpack(&TAR, tar(name, EntryType::Regular)).is_err(), "{name}");
+            assert!(unpack(&ZIP, zip(name, false)).is_err(), "{name}");
+            let entries = fs::read_dir(&folder).unwrap().count() + fs::read_dir(root.path().join("a")).unwrap().count();
+            assert_eq!(entries, 1, "{name}");
+        }
+        for kind in [EntryType::Symlink, EntryType::Link, EntryType::Fifo] {
+            assert!(unpack(&TAR, tar("top/bin", kind)).is_err());
+        }
+        assert!(unpack(&ZIP, zip("top/bin", true)).is_err());
+
+        for (download, archive) in [(TAR, tar("top/bin/name", EntryType::Regular)), (ZIP, zip("top/bin/name", false))] {
+            unpack(&download, archive).unwrap();
+            let program = folder.join("bin/name");
+            assert_eq!(fs::read(&program).unwrap(), b"text");
+            assert_eq!(program.metadata().unwrap().permissions().mode() & 0o111, 0o111);
+        }
+    }
+
+    #[test]
+    fn the_answer_decides_only_about_the_version_and_the_checksum() {
+        let github = |version: &str, digest: &str| {
+            let asset = json!({ "name": format!("linux-{version}.zip"), "digest": digest, "browser_download_url": "http://other" });
+            ZIP.read(&json!({ "tag_name": version, "assets": [{ "name": "other" }, asset] }), "linux")
+        };
+        let checksum = format!("sha256:{}", "0f".repeat(32));
+        let release = github("1.2.0", &checksum).unwrap();
+        assert_eq!(release.address, "https://github.com/owner/name/releases/download/1.2.0/linux-1.2.0.zip");
+        assert_eq!(release.checksum, [15; 32]);
+        for version in ["", ".", "..", "../1", "1/2", "1?a", "1_2", "-1", "1 2"] {
+            assert!(github(version, &checksum).is_err(), "{version}");
+        }
+        for checksum in ["", "sha256:", "sha256:0f", "md5:0f", &checksum[..70], &checksum.replace("0f", "xy")] {
+            assert!(github("1", checksum).is_err(), "{checksum}");
+        }
+
+        let npm = |integrity: String| {
+            NPM.read(&json!({ "version": "7.0.1", "dist": { "integrity": integrity, "tarball": "http://other" } }), "linux-x64")
+        };
+        let release = npm(format!("sha1-aa== sha512-{}", BASE64_STANDARD.encode([7; 64]))).unwrap();
+        assert_eq!(release.address, "https://registry.npmjs.org/@owner/name-linux-x64/-/name-linux-x64-7.0.1.tgz");
+        assert_eq!(release.checksum, [7; 64]);
+        assert!(npm("sha1-aa==".into()).is_err());
     }
 }
