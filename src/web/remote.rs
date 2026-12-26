@@ -43,6 +43,14 @@ pub async fn pull(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
     result(is_other.then(|| "The branch was switched during the pull. Look at the latest commits of both.".into()))
 }
 
+/// A pull and then a push. What the pull has not finished is not pushed.
+pub async fn sync(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
+    pull(project.clone(), Nothing {}).await?;
+    // Without anything to push, git would only ask for the credentials once more.
+    let is_done = state_now(project.folder()).await?.ahead_behind.is_some_and(|(ahead, _)| ahead == 0);
+    if is_done { Ok(()) } else { push(project, Nothing {}).await }
+}
+
 /// An ignored file that a pull would replace or delete. git has no option against it, as it has for a switch.
 async fn ignored_in_the_way(folder: &Path, state: &State) -> Result<Option<PathBuf>, Failure> {
     let (Some(branch), Some((_, 1..))) = (&state.branch, state.ahead_behind) else { return Ok(None) };
@@ -287,6 +295,31 @@ mod tests {
         fs::write(&go_on, "").unwrap();
         pulling.await.unwrap().unwrap();
         assert_eq!(trial.git(&["log", "--format=%s"]), "By sai\npart/b\nOne");
+    }
+
+    #[tokio::test]
+    async fn a_conflict_is_not_pushed() {
+        let (trial, other) = shared().await;
+        trial.git(&["config", "pull.rebase", "false"]);
+        let sync = async || sync(trial.project.clone(), Nothing {}).await.map_err(|failure| failure.error);
+        let pushed = || git_in(&other, &["ls-remote", "origin", "refs/heads/team/main"])[..40].to_string();
+        let head = || trial.git(&["rev-parse", "HEAD"]);
+        sync().await.unwrap();
+
+        theirs(&other, "part/b");
+        trial.write("own", "");
+        trial.commit_all("Own");
+        sync().await.unwrap();
+        assert_eq!(trial.git(&["log", "--format=%s"]).lines().count(), 4);
+        assert_eq!(pushed(), head());
+
+        git_in(&other, &["pull", "-q"]);
+        theirs(&other, "part/a");
+        let before = pushed();
+        trial.write("a", "mine\n");
+        trial.commit_all("Mine");
+        assert!(sync().await.unwrap_err().contains("CONFLICT"));
+        assert_eq!((pushed(), trial.shown().await), (before, " | ! a".into()));
     }
 
     #[tokio::test]

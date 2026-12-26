@@ -59,7 +59,7 @@ pub struct Change {
 
 #[derive(Deserialize)]
 pub struct Files {
-    files: Vec<Shown>,
+    pub files: Vec<Shown>,
 }
 
 /// A change as the page has shown it.
@@ -80,22 +80,19 @@ pub struct Side {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Sides {
-    before: String,
-    after: String,
+    pub before: String,
+    pub after: String,
     /// What has changed besides the text.
-    note: Option<String>,
+    pub note: Option<String>,
     /// Whether `after` is the text of a file on disk that the page can open with this path. That of a link is only where it leads.
-    can_edit: bool,
+    pub can_edit: bool,
 }
 
 pub async fn list(project: Arc<Project>, _: Nothing) -> Result<Changes, Failure> {
     let folder = project.folder();
     let state = project.repository.state(folder).await?;
     let is_hidden = state.hidden.is_some();
-    let has_remote = !is_hidden && !read(folder, ["remote"]).await?.is_empty();
-    // Without an upstream, a commit counts as pushed when any remote branch has it.
-    let published = if state.ahead_behind.is_some() { "@{upstream}" } else { "--remotes" };
-    let commits = if state.commit.is_some() { commits::latest(folder, has_remote.then_some(published)).await? } else { Vec::new() };
+    let commits = if state.commit.is_some() { commits::latest(folder, &state).await? } else { Vec::new() };
 
     let side = |staged: bool| {
         let change = |file: &ChangedFile| {
@@ -111,7 +108,7 @@ pub async fn list(project: Arc<Project>, _: Nothing) -> Result<Changes, Failure>
         upstream: state.upstream,
         ahead: state.ahead_behind.map(|(ahead, _)| ahead),
         behind: state.ahead_behind.map_or(0, |(_, behind)| behind),
-        has_remote,
+        has_remote: state.has_remote,
         is_merging: state.unfinished == Some("merging"),
         commits,
         hidden: state.hidden,
@@ -166,29 +163,38 @@ pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<
     let after = async { if letter == 'D' { Ok((String::new(), false)) } else { latest().await } };
     let (before, (after, can_edit)) = tokio::try_join!(before, after)?;
 
-    let mut notes: Vec<_> =
-        file.new_mode(staged).map(|(old, new)| format!("The mode has changed from {old} to {new}.")).into_iter().collect();
     let (old_ends, new_ends) = (line_ends(&before), line_ends(&after));
-    if old_ends != new_ends && old_ends.contains(&true) && new_ends.contains(&true) {
+    let mut are_ends_seen = true;
+    if have_other_ends(&before, &after) && !staged && old_ends[0] != new_ends[0] {
         // With settings such as `core.autocrlf`, git does not see it, and then CRLF makes no difference in the number of lines.
         let count = async |ends: Option<&str>| {
             let args = [LITERAL, "diff", "--no-ext-diff", "--no-textconv", "--numstat"].into_iter().chain(ends).chain(["--"]);
             read(&place, args.map(OsStr::new).chain([file.path.as_os_str()])).await
         };
-        let is_ignored = async || {
-            let all = count(None).await?;
-            // Without any other change, only the note says why the file is in the list.
-            Ok(!all.is_empty() && all == count(Some("--ignore-cr-at-eol")).await?)
-        };
-        if staged || old_ends[0] == new_ends[0] || !is_ignored().await? {
-            notes.push("The line ends have changed.".into());
-        }
+        let all = count(None).await?;
+        // Without any other change, only the note says why the file is in the list.
+        are_ends_seen = all.is_empty() || all != count(Some("--ignore-cr-at-eol")).await?;
+    }
+    let note = note(file.new_mode(staged), &before, &after, are_ends_seen);
+    Ok(Sides { before, after, note, can_edit })
+}
+
+/// What has changed besides the text.
+pub fn note(modes: Option<(&str, &str)>, before: &str, after: &str, are_ends_seen: bool) -> Option<String> {
+    let mut notes: Vec<_> = modes.map(|(old, new)| format!("The mode has changed from {old} to {new}.")).into_iter().collect();
+    if are_ends_seen && have_other_ends(before, after) {
+        notes.push("The line ends have changed.".into());
     }
     // The page leaves it out, because it is no character of the text.
     if before.starts_with('\u{feff}') != after.starts_with('\u{feff}') && !before.is_empty() && !after.is_empty() {
         notes.push("The byte order mark has changed.".into());
     }
-    Ok(Sides { before, after, note: (!notes.is_empty()).then(|| notes.join(" ")), can_edit })
+    (!notes.is_empty()).then(|| notes.join(" "))
+}
+
+fn have_other_ends(before: &str, after: &str) -> bool {
+    let (old, new) = (line_ends(before), line_ends(after));
+    old != new && old.contains(&true) && new.contains(&true)
 }
 
 /// Which kinds of line ends a text has: CRLF, LF and CR. The page shows all of them the same.
@@ -198,7 +204,7 @@ fn line_ends(text: &str) -> [bool; 3] {
 }
 
 /// As `git diff` shows it.
-fn submodule(commit: &str) -> String {
+pub fn submodule(commit: &str) -> String {
     format!("Subproject commit {commit}")
 }
 
@@ -277,17 +283,42 @@ fn refuse_hidden(place: &Place) -> Result<(), Failure> {
 
 pub async fn stage(project: Arc<Project>, files: Files) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    let Chosen { place, files, mut problem, .. } = chosen(&project, files, false).await?;
-    refuse_hidden(&place)?;
-    // They go first, because a link or a file can be in place of their folder.
-    forget(&project, &place, files.iter().filter_map(|file| file.gone_path(false))).await?;
-    let there = files.iter().filter(|file| file.changed != Some('D')).map(|file| &*file.path);
-    change(&project, &place, &[&[LITERAL, "add", "--all"], &PATHS[..]].concat(), there).await?;
+    let chosen = chosen(&project, files, false).await?;
+    refuse_hidden(&chosen.place)?;
+    add(&project, chosen).await
+}
 
-    if let Some(file) = files.iter().find(|file| file.changed == Some('M') && file.is_submodule && !file.has_new_commit) {
-        problem = Some(format!("{} is a repository of its own, so its changes have to be committed there.", file.name()));
+/// Stages all changes that the page has shown, and nothing when one of them is another one by now or cannot be staged.
+/// The caller holds the lock of the index.
+pub async fn stage_all(project: &Project, files: Files) -> Result<(), Failure> {
+    let chosen = chosen(project, files, false).await?;
+    refuse_hidden(&chosen.place)?;
+    result(chosen.problem.clone())?;
+    let mut all = chosen.files.iter().chain(&chosen.others);
+    // The page has shown that nothing is staged.
+    if let Some(file) = all.clone().find(|file| file.staged.is_some()) {
+        return Err(failure(format!("{} is staged by now, so nothing was committed.", file.name())));
     }
-    result(problem)
+    if let Some(file) = all.find(|file| file.changed == Some('!')) {
+        return Err(failure(format!("{} has a conflict. Solve and stage it first.", file.name())));
+    }
+    result(chosen.files.iter().find_map(only_inside))?;
+    add(project, chosen).await
+}
+
+/// What to say about a submodule with changes that git cannot stage here.
+fn only_inside(file: &ChangedFile) -> Option<String> {
+    let is_inside = file.changed == Some('M') && file.is_submodule && !file.has_new_commit;
+    is_inside.then(|| format!("{} is a repository of its own, so its changes have to be committed there.", file.name()))
+}
+
+async fn add(project: &Project, Chosen { place, files, problem, .. }: Chosen) -> Result<(), Failure> {
+    // They go first, because a link or a file can be in place of their folder.
+    forget(project, &place, files.iter().filter_map(|file| file.gone_path(false))).await?;
+    let there = files.iter().filter(|file| file.changed != Some('D')).map(|file| &*file.path);
+    change(project, &place, &[&[LITERAL, "add", "--all"], &PATHS[..]].concat(), there).await?;
+
+    result(files.iter().find_map(only_inside).or(problem))
 }
 
 /// `git restore --staged` would do the same as `git reset`, but not before the first commit.
@@ -406,7 +437,7 @@ pub mod tests {
 
     use super::*;
     use crate::files::TemporaryFolder;
-    use crate::web::commits::{Latest, Message, commit, undo};
+    use crate::web::commits::{CommitId, Message, commit, undo};
     use crate::web::remote::push;
 
     pub fn git_in(folder: &Path, args: &[&str]) -> String {
@@ -415,7 +446,7 @@ pub mod tests {
         String::from_utf8(output.stdout).unwrap().trim_end().into()
     }
 
-    fn init(folder: &Path) {
+    pub fn init(folder: &Path) {
         fs::create_dir_all(folder).unwrap();
         git_in(folder, &["init", "-q", "-b", "main"]);
         for (name, value) in [
@@ -518,11 +549,11 @@ pub mod tests {
         }
 
         pub async fn commit(&self, message: &str) -> Result<(), String> {
-            commit(self.project.clone(), Message { message: message.into() }).await.map_err(|failure| failure.error)
+            commit(self.project.clone(), Message { message: message.into(), files: None }).await.map_err(|failure| failure.error)
         }
 
         pub async fn undo(&self) -> Result<String, String> {
-            let latest = Latest { id: self.git(&["rev-parse", "HEAD"]) };
+            let latest = CommitId { id: self.git(&["rev-parse", "HEAD"]) };
             undo(self.project.clone(), latest).await.map(|undone| undone.message).map_err(|failure| failure.error)
         }
 

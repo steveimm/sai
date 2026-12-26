@@ -8,7 +8,7 @@ use crate::files::TemporaryFolder;
 use crate::web::api::Failure;
 use crate::web::branches::{Branches, Target};
 use crate::web::changes::{Changes, Sides};
-use crate::web::commits::Undone;
+use crate::web::commits::{CommitFile, More, OfCommit, Undone};
 use crate::web::files::{Entry, Location, NewEntry, Rename, Save, Saved, TextFile, Together, Wanted};
 use crate::web::language::environment::{Choice, Environments, Part};
 use crate::web::language::programs::Programs;
@@ -43,6 +43,9 @@ fn the_types_of_the_page_are_up_to_date() {
     Target::export_all(&config).unwrap();
     Sides::export_all(&config).unwrap();
     Undone::export_all(&config).unwrap();
+    More::export_all(&config).unwrap();
+    CommitFile::export_all(&config).unwrap();
+    OfCommit::export_all(&config).unwrap();
     Location::export_all(&config).unwrap();
     Entry::export_all(&config).unwrap();
     TextFile::export_all(&config).unwrap();
