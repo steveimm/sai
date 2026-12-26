@@ -17,6 +17,21 @@ export function offsetOf(text: Text, { line, character }: lsp.Position): number 
     return Math.min(from + character, to)
 }
 
+const isBefore = (one: lsp.Position, other: lsp.Position) =>
+    one.line < other.line || (one.line === other.line && one.character <= other.character)
+
+/** Leaves out what another source has found at the same place, such as rust-analyzer and the compiler that it runs. The first one stays. */
+export function withoutRepeated(errors: lsp.Diagnostic[]): lsp.Diagnostic[] {
+    return errors.filter(({ code, source, range }, index) => {
+        const isSame = (other: lsp.Diagnostic) =>
+            other.code === code &&
+            other.source !== source &&
+            isBefore(other.range.start, range.end) &&
+            isBefore(range.start, other.range.end)
+        return code == null || !errors.slice(0, index).some(isSame)
+    })
+}
+
 /** Marks the errors of a file in one of its views. One that has another text gets them when the server has the same. */
 export function showErrors(view: EditorView, file: OpenFile, errors: lsp.Diagnostic[] = []) {
     const plugin = LSPPlugin.get(view)

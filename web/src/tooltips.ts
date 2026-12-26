@@ -24,7 +24,7 @@ export const tooltips = EditorView.theme({
         backgroundColor: "var(--background)",
         fontFamily: "var(--font)",
     },
-    ".cm-tooltip.cm-tooltip-hover, .cm-tooltip.cm-note, .cm-tooltip.cm-lsp-signature-tooltip, .cm-tooltip.cm-completionInfo": {
+    ".cm-tooltip.cm-tooltip-hover, .cm-tooltip.cm-note, .cm-lsp-signature-tooltip, .cm-tooltip.cm-completionInfo": {
         maxWidth: "min(560px, 90vw)",
         maxHeight: "300px",
         overflow: "auto",
@@ -59,7 +59,8 @@ export const tooltips = EditorView.theme({
     ".cm-kind-constant .cm-completionLabel": { color: "var(--code-number)" },
     ".cm-tooltip.cm-completionInfo": { padding: 0, whiteSpace: "normal" },
 
-    ".cm-lsp-signature-tooltip": { padding: "4px 8px" },
+    // It is there while the user writes, so it must not cover much.
+    ".cm-tooltip.cm-lsp-signature-tooltip": { maxHeight: "120px", padding: "4px 8px" },
     ".cm-lsp-signature-tooltip .cm-lsp-signature": { fontFamily: "var(--code-font)" },
     ".cm-lsp-signature-tooltip .cm-lsp-active-parameter": { color: "var(--accent)" },
     ".cm-lsp-signature-tooltip .cm-lsp-signature-num": {

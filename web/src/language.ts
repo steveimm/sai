@@ -6,7 +6,7 @@ import type * as lsp from "vscode-languageserver-protocol"
 import { changesTo } from "./compare.ts"
 import { clean, highlightLanguage } from "./documentation.ts"
 import { type Document, documents } from "./documents.ts"
-import { showErrors } from "./errors.ts"
+import { showErrors, withoutRepeated } from "./errors.ts"
 import { isOutside, join } from "./paths.ts"
 import { connection, openSocket, project, RETRY } from "./server.ts"
 import type { Ended } from "./types/Ended.ts"
@@ -129,9 +129,10 @@ function createServer(known: LanguageServer) {
         else quiet = setTimeout(() => setWorking(false), QUIET_AFTER)
     }
 
-    const take = (path: string, found: lsp.Diagnostic[]) => {
+    const take = (path: string, sent: lsp.Diagnostic[]) => {
         // Nobody can correct a file of a library, and some have errors when they are looked at alone.
         if (isOutside(path)) return
+        const found = withoutRepeated(sent)
         if (found.length > 0) errors().set(path, found)
         else if (!errors().delete(path)) return
         setErrors(errors())
@@ -189,6 +190,11 @@ function createServer(known: LanguageServer) {
                 if (type <= 2) setMessage(message)
                 return true
             },
+            // rust-analyzer says with it that it cannot read the project, and when it can again.
+            "experimental/serverStatus": (_, { health, message }: { health: string; message?: string | null }) => {
+                setMessage((health !== "ok" && message) || undefined)
+                return true
+            },
             // The log of the server has it.
             "window/logMessage": () => true,
         },
@@ -198,6 +204,7 @@ function createServer(known: LanguageServer) {
                     window: { workDoneProgress: true },
                     workspace: { diagnostics: { refreshSupport: true } },
                     textDocument: { publishDiagnostics: { versionSupport: true } },
+                    experimental: { serverStatusNotification: true },
                 },
             },
         ],

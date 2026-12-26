@@ -92,7 +92,8 @@ struct Process {
     is_ready: bool,
     /// The documents that the page has open.
     documents: BTreeSet<String>,
-    /// The last errors of each file and the beginning of all work that goes on, because the server does not repeat them for the next page.
+    /// The last errors of each file, the beginning of all work that goes on, and what is wrong with the project.
+    /// The server does not repeat them for the next page.
     told: HashMap<String, Value>,
     /// Since when no page has it.
     left: Instant,
@@ -307,6 +308,7 @@ impl Process {
         let params = &message["params"];
         let (key, is_over) = match message["method"].as_str() {
             Some("textDocument/publishDiagnostics") => (&params["uri"], params["diagnostics"].as_array().is_none_or(Vec::is_empty)),
+            Some("experimental/serverStatus") => (&message["method"], params["health"] == "ok"),
             Some("$/progress") if params["value"]["kind"] != "report" => (&params["token"], params["value"]["kind"] == "end"),
             _ => return,
         };

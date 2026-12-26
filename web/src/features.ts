@@ -1,3 +1,4 @@
+import { linter } from "@codemirror/lint"
 import { hoverTooltips, signatureHelp } from "@codemirror/lsp-client"
 import { type Extension, Prec } from "@codemirror/state"
 import { keymap } from "@codemirror/view"
@@ -15,7 +16,8 @@ import { tooltips } from "./tooltips.ts"
 
 // Otherwise esc would only end the selection of the place that was opened from the list.
 const keys = Prec.high(keymap.of([...errorKeys, ...symbolKeys]))
-const common = [completion, hoverTooltips(), signatureHelp(), notes, pointer, keys, tooltips]
+// The errors stand above the documentation, because their tooltip comes first.
+const common = [linter(null), completion, hoverTooltips(), signatureHelp(), notes, pointer, keys, tooltips]
 
 const extensions = new WeakMap<OpenFile, Extension>()
 
