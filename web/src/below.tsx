@@ -123,7 +123,8 @@ function Status(props: { server: Server }) {
         return state.type === "missing" && state.canInstall
     }
     const isBusy = () => !props.server.isReady() || props.server.isWorking()
-    const part = () => partOf(selectedTab()?.path ?? "")
+    /** What its environment is. Without the program, nothing uses it. */
+    const part = () => (props.server.state().type === "missing" ? undefined : partOf(selectedTab()?.path ?? ""))
     return (
         <>
             <button type="button" title="Errors and warnings" onClick={showErrors}>
@@ -166,7 +167,12 @@ function Status(props: { server: Server }) {
             </Show>
             <Show when={part()}>
                 {(part) => (
-                    <button type="button" title={part().environment?.path ?? "Choose a Python"} onClick={() => setShowsEnvironments(true)}>
+                    <button
+                        type="button"
+                        class="one-line"
+                        title={part().environment?.path ?? "Choose a Python"}
+                        onClick={() => setShowsEnvironments(true)}
+                    >
                         {part().environment ? labelOf(part().environment as Environment) : "No Python"}
                     </button>
                 )}

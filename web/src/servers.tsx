@@ -71,7 +71,13 @@ export default function ServersView() {
                             <Text name="Install" server={own.server} />
                         </Show>
                     </Show>
-                    <Show when={own.server.version}>{(version) => <span class="letter">{version()}</span>}</Show>
+                    <Show when={own.server.version}>
+                        {(version) => (
+                            <span class="letter one-line" title={version()}>
+                                {version()}
+                            </span>
+                        )}
+                    </Show>
                 </div>
                 <Show when={own.server.path}>
                     {(path) => (

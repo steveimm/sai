@@ -165,6 +165,7 @@ The view "Languages" lists them, with the parts of this project for which each o
 - **Start** and **Stop** count for this project.
   A server that you have stopped stays off until you start it or load the page again.
 - **Remove** deletes an installed one.
+  Like **Install** and **Update**, it counts for all folders.
 - One that is in `PATH` when you start `sai serve` works too, and the list shows where it is.
   An installed one is used before it.
   `tsc` has to be that of TypeScript 7 or later.
@@ -216,7 +217,7 @@ Commands that sai runs do not use it.
 - `ty` and `tsc` start again when the packages of the Python environment or of `node_modules` change.
 - A server ends 10 minutes after its last file was closed.
   `rust-analyzer` can need several GB of memory in a large project.
-- The log of each one is in `~/.sai/logs`, such as `language-ty.log`, or `language-ty-apps-one.log` for the part `apps/one`.
+- The log of each one is in `~/.sai/logs`, such as `language-ty-sai.log` for the folder `sai`, or `language-ty-sai-apps-one.log` for its part `apps/one`.
 
 ## Changes
 

@@ -550,10 +550,16 @@ dialog .choices {
     padding: 0 12px;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     border-top: 1px solid var(--line);
     color: var(--dim);
     white-space: pre;
+}
+
+/* The symbol at the start of each text stays in the narrowest pane. */
+.status > .one-line {
+    flex: 0 1 auto;
+    min-width: 18px;
 }
 
 .status button:hover {
@@ -572,6 +578,10 @@ dialog .choices {
     display: flex;
     align-items: center;
     gap: 4px;
+}
+
+.status svg {
+    flex: none;
 }
 
 .picker [role="listbox"] {
@@ -706,6 +716,8 @@ dialog .choices {
 }
 
 .servers .letter {
+    flex: 0 1 auto;
+    max-width: 40%;
     padding-left: 8px;
 }
 

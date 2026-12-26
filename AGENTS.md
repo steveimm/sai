@@ -612,7 +612,9 @@ web/src/compare.ts     finds what differs between two texts
   `clangd` and `tsc` read files next to them while they run, so an update cannot replace the folder.
 - Whoever uses or unpacks a version holds a shared lock on its folder, see `Version`.
   `clean` deletes only what is not installed and not locked, because another `sai serve` can still run it.
-- After an update or a removal, the servers of this project end as outdated, and their pages connect again and get the new program.
+- The programs belong to all projects, so the paths below `/api/programs` name none, and what runs belongs to one.
+  After an update or a removal, the servers of all open projects end as outdated, see `Projects::renew`.
+  Their pages connect again and get the new program.
 - `--version` of a program in `PATH` runs outside of the project, where a `rust-toolchain.toml` could make rustup run any program.
 - The page asks for the state of the programs again and again, but only while the view is on screen or something is being installed.
   So an installation needs no page, and each page can show it.

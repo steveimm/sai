@@ -303,7 +303,8 @@ impl Languages {
             }
         }
 
-        let (part, project) = (key.1.clone(), project.folder().to_path_buf());
+        let project = project.folder().to_path_buf();
+        let part = Path::new(project.file_name().unwrap_or_default()).join(&key.1);
         let look = move || {
             let environment = if kind.has_environments { environment::current(&top, &project) } else { None };
             let environment = environment.map(|environment| PathBuf::from(environment.path));

@@ -64,8 +64,8 @@ pub struct Start {
     pub kind: &'static Kind,
     /// None when it is not installed.
     pub program: Option<Program>,
-    /// The part of the project that it is for.
-    pub part: String,
+    /// The name of the project and the part that it is for, because several projects can have the same server.
+    pub part: PathBuf,
     pub root: PathBuf,
     pub environment: Option<PathBuf>,
 }
@@ -148,7 +148,7 @@ impl Process {
     fn start(start: Start) -> Result<Option<Self>> {
         let options = start.options();
         let Start { kind, program: Some(program), part, root, .. } = start else { return Ok(None) };
-        let name = [kind.name, &part].join(" ").trim().replace([' ', '/'], "-");
+        let name = format!("{}-{}", kind.name, part.display()).trim_end_matches('/').replace([' ', '/'], "-");
         let path = sai_dir().join("logs").join(format!("language-{name}.log"));
         let (errors, printed) = log::create(&path).context("Cannot write its log")?;
         let mut command = Command::new(&program.path);
