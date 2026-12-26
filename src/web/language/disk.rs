@@ -5,6 +5,7 @@ use std::mem::take;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -80,6 +81,8 @@ struct Known {
     commit: Option<String>,
     /// All files that differ from the commit.
     files: HashMap<PathBuf, Stamp>,
+    /// When the folders were created that the servers have heard of.
+    folders: HashMap<PathBuf, SystemTime>,
 }
 
 /// Tells the language servers what sai and other programs change on disk.
@@ -153,15 +156,26 @@ impl Known {
         }
 
         let before = if is_look { take(&mut self.files) } else { self.files.clone() };
-        let mut changes = Changes::new();
+        let (mut changes, mut seen) = (Changes::new(), HashSet::new());
+        let mut tell = |path: &Path, kind: u8| changes.extend(uri_of(&folder.join(path)).map(|uri| json!({ "uri": uri, "type": kind })));
         for path in paths {
-            let place = folder.join(&path);
-            let (old, found) = (before.get(&path).copied(), stamp(&place));
+            let (old, found) = (before.get(&path).copied(), stamp(&folder.join(&path)));
+            if old != Some(found) {
+                // Without a new folder, `ty` never finds the modules in it. Where the system has no time of creation, each one counts as new.
+                let above = path.ancestors().skip(1).filter(|above| *above != Path::new(""));
+                for above in above.take_while(|above| seen.insert(above.to_path_buf())) {
+                    match folder.join(above).metadata().map(|found| found.created().ok()) {
+                        Ok(created) if created.is_none_or(|time| self.folders.insert(above.into(), time) != Some(time)) => {
+                            tell(above, CREATED);
+                        }
+                        Ok(_) => {}
+                        Err(_) => drop(self.folders.remove(above)),
+                    }
+                }
+                tell(&path, if found.is_some() { CREATED } else { DELETED });
+            }
             if !is_look || named.contains(&path) {
                 self.files.insert(path, found);
-            }
-            if let Some(uri) = uri_of(&place).filter(|_| old != Some(found)) {
-                changes.push(json!({ "uri": uri, "type": if found.is_some() { CREATED } else { DELETED } }));
             }
         }
         changes
@@ -203,5 +217,22 @@ mod tests {
         assert_eq!(look(&["a", "b", "c"], state("# branch.oid 2")), ["c 1"]);
         fs::remove_file(folder.path().join("b")).unwrap();
         assert_eq!(look(&[], state("# branch.oid 2|1 .D N... 100644 100644 000000 1 1 b")), ["b 3"]);
+
+        // A new folder is told with its first file, and again when it is another one or was gone.
+        let make = |path: &str| fs::create_dir_all(folder.path().join(path)).unwrap();
+        make("new/deep");
+        write("new/deep/d", "d");
+        write("new/e", "e");
+        assert_eq!(look(&[], state("# branch.oid 2|? new/deep/d|? new/e")), ["deep 1", "new 1", "d 1", "e 1"]);
+        write("new/deep/d", "changed");
+        assert_eq!(look(&[], state("# branch.oid 2|? new/deep/d|? new/e")), ["d 1"]);
+        fs::remove_dir_all(folder.path().join("new/deep")).unwrap();
+        make("new/deep");
+        write("new/deep/d", "again again");
+        assert_eq!(look(&[], state("# branch.oid 2|? new/deep/d|? new/e")), ["deep 1", "d 1"]);
+        fs::rename(folder.path().join("new"), folder.path().join("old")).unwrap();
+        assert_eq!(look(&[], state("# branch.oid 2")), ["d 3", "e 3"]);
+        fs::rename(folder.path().join("old"), folder.path().join("new")).unwrap();
+        assert_eq!(look(&[], state("# branch.oid 2|? new/e")), ["new 1", "e 1"]);
     }
 }
