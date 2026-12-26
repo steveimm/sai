@@ -17,6 +17,8 @@ const [sizes, setSizes] = remembered<Record<Pane, number>>(
 )
 /** The view that the user has asked for, until it has taken the focus. */
 const [wanted, setWanted] = createSignal<View>()
+/** The file that the tree has to show, or the folder that the user wants to see there, until its row is there. */
+const [sought, setSought] = createSignal<{ path: string; isFolder: boolean }>()
 /** Whether the user is opening a file by its name. */
 const [showsNames, setShowsNames] = createSignal(false)
 const [showsBranches, setShowsBranches] = createSignal(false)
@@ -33,11 +35,13 @@ export {
     setShowsBranches,
     setShowsFolders,
     setShowsNames,
+    setSought,
     setWanted,
     showsBranches,
     showsFolders,
     showsNames,
     sizes,
+    sought,
     view,
     wanted,
 }
@@ -48,11 +52,20 @@ export const showsBottom = () => isCode() && isBottomOpen()
 export const showsSai = () => !isCode() || isSaiOpen()
 export const showsView = (name: View) => showsLeft() && view() === name
 
-export function showView(name: View) {
+function openView(name: View) {
     setMode("code")
     setView(name)
     setLeftOpen(true)
+}
+
+export function showView(name: View) {
+    openView(name)
     setWanted(name)
+}
+
+export function showFolder(path: string) {
+    openView("files")
+    setSought({ path, isFolder: true })
 }
 
 /** What a click on its icon does. The icon of the view on screen closes the pane. */

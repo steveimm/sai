@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
@@ -30,6 +31,7 @@ pub struct Location {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Entry {
+    /// With the folders in it, as long as each one has only the next one, such as `src/main`.
     name: String,
     /// Also for a link to one.
     is_folder: bool,
@@ -111,8 +113,7 @@ pub fn list(project: &Project, Location { path }: Location) -> Result<Vec<Entry>
     let names: Vec<_> = fs::read_dir(&folder)
         .and_then(|entries| entries.map(|entry| Ok(entry?.file_name())).collect::<io::Result<_>>())
         .map_err(|error| failed("read", &path, &error))?;
-    let found = walker(&folder).max_depth(Some(1)).build().flatten().filter(|entry| entry.depth() == 1);
-    let not_ignored: HashSet<_> = found.map(|entry| entry.file_name().to_owned()).collect();
+    let not_ignored = not_ignored(&folder);
 
     let names = names.into_iter().filter(|name| name != ".git");
     let mut entries: Vec<Entry> = names
@@ -122,7 +123,33 @@ pub fn list(project: &Project, Location { path }: Location) -> Result<Vec<Entry>
         })
         .collect();
     entries.sort_by_cached_key(|entry| (!entry.is_folder, entry.name.to_lowercase(), entry.name.clone()));
+    entries.iter_mut().for_each(|entry| add_inner(entry, folder.join(&entry.name)));
     Ok(entries)
+}
+
+/// The names in a folder that git does not ignore.
+fn not_ignored(folder: &Path) -> HashSet<OsString> {
+    let found = walker(folder).max_depth(Some(1)).build().flatten().filter(|entry| entry.depth() == 1);
+    found.map(|entry| entry.file_name().to_owned()).collect()
+}
+
+/// Adds the folders in this one to its name, as long as each one has nothing else. A link can lead anywhere, so it ends them.
+fn add_inner(entry: &mut Entry, mut place: PathBuf) {
+    if place.is_symlink() {
+        return;
+    }
+    while let Some(name) = only_folder_in(&place) {
+        entry.is_ignored = entry.is_ignored || !not_ignored(&place).contains(OsStr::new(&name));
+        entry.name = format!("{}/{name}", entry.name);
+        place.push(name);
+    }
+}
+
+fn only_folder_in(place: &Path) -> Option<String> {
+    let mut entries = fs::read_dir(place).ok()?.filter(|entry| entry.as_ref().map_or(true, |entry| entry.file_name() != ".git"));
+    let first = entries.next()?.ok()?;
+    let is_only = entries.next().is_none() && first.file_type().ok()?.is_dir();
+    is_only.then(|| first.file_name().into_string().ok())?
 }
 
 /// One byte more than the page can edit is enough for `text` to refuse it.
@@ -383,6 +410,32 @@ mod tests {
         // The rules of the folders above count too.
         assert_eq!(shown("src"), ["a.log ignored"]);
         assert_eq!(list(&project, at("gone")).unwrap_err().status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn a_folder_that_has_only_another_one_is_named_with_it() {
+        let files = [
+            (".gitignore", "/web/dist/\n"),
+            ("src/main/java/a", ""),
+            ("src/main/java/b/c", ""),
+            ("src-b/a", ""),
+            ("module/.git/config", ""),
+            ("module/lib/a", ""),
+            ("web/dist/js/a", ""),
+        ];
+        let (_root, project) = project(&files);
+        let folder = project.folder();
+        fs::create_dir(folder.join(".git")).unwrap();
+        fs::create_dir_all(folder.join("empty/inner")).unwrap();
+        fs::create_dir(folder.join("linked")).unwrap();
+        symlink("../src", folder.join("linked/src")).unwrap();
+        symlink("src", folder.join("code")).unwrap();
+
+        let entries = list(&project, at("")).unwrap().into_iter().filter(|entry| entry.is_folder);
+        let names: Vec<_> = entries.map(|entry| (entry.name, entry.is_ignored)).collect();
+        let shown = ["code", "empty/inner", "linked", "module/lib", "src/main/java", "src-b", "web/dist/js"];
+        assert_eq!(names, shown.map(|name| (name.to_string(), name.starts_with("web"))));
+        assert_eq!(list(&project, at("src/main/java")).unwrap()[0].name, "b");
     }
 
     #[test]

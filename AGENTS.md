@@ -132,6 +132,7 @@ web/src/terminal.ts    what this one and the pane of sai have in common
 web/src/panes.ts       mode, view, and which panes are open and how large
 web/src/theme.ts       light or dark, with public/theme.js for the first moment
 web/src/middle.tsx     the tabs in the middle and the view of the selected one
+web/src/path.tsx       the path of the selected file, above its view
 web/src/tabs.ts        the open tabs, one of which can be the preview
 web/src/documents.ts   the open files: their text, saving and conflicts
 web/src/unsaved.ts     which files have unsaved text, and its copy in the browser

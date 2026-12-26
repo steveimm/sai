@@ -9,6 +9,7 @@ import { actions } from "./keys.ts"
 import { below } from "./languages.ts"
 import { Line } from "./line.tsx"
 import { isCode } from "./panes.ts"
+import { Path } from "./path.tsx"
 import { nameIn } from "./paths.ts"
 import { closeTab, focusTab, isPreview, isSame, keepTab, selectedTab, selectTab, type Tab, tabs } from "./tabs.ts"
 import { close, closing, forgetDraft, isEditable, setClosing, unsaved } from "./unsaved.ts"
@@ -107,6 +108,7 @@ export function Middle() {
                     </For>
                 </div>
             </Show>
+            <Show when={selectedTab()}>{(tab) => <Path path={tab().path} />}</Show>
             <div class="views">
                 <Kept isShown={shows("file")}>
                     <EditorView />

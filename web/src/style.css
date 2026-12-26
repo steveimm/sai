@@ -716,6 +716,36 @@ dialog .choices {
     border: 0;
 }
 
+/* A long path loses its start, because the end names the file. */
+.crumbs {
+    flex: none;
+    height: var(--list-row);
+    padding: 0 12px;
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 2px;
+    overflow: hidden;
+    color: var(--dim);
+    white-space: pre;
+}
+
+.crumbs button:enabled:hover {
+    color: var(--text);
+}
+
+.crumbs svg {
+    flex: none;
+}
+
+.crumbs .file-icon {
+    margin: 0 4px 0 2px;
+}
+
+.crumbs .file {
+    margin-right: auto;
+}
+
 .files .rows {
     flex: 1;
     border: 0;
@@ -740,6 +770,10 @@ dialog .choices {
 
 .entry .name.ignored {
     color: var(--dim);
+}
+
+.entry .part:hover {
+    text-decoration: underline;
 }
 
 .entry .chevron {
