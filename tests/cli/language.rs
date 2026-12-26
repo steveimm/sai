@@ -1,11 +1,12 @@
 use std::fs::{Permissions, read_to_string, set_permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::sandbox::{Sandbox, text};
-use crate::serve::{Server, Tab};
+use crate::serve::{PATIENCE, Server, Tab};
 
 /// Talks like a language server and writes down what it gets.
 pub const LANGUAGE_SERVER: &str = r#"#!/bin/sh
@@ -195,6 +196,10 @@ fn show(server: &Server) -> Tab {
 #[test]
 fn a_language_server_hears_of_all_that_changes_after_its_start() {
     let sandbox = sandbox("language-disk");
+    // macOS can have two, and the old one does not read all that the new one writes.
+    let path = std::env::var_os("PATH").unwrap();
+    let own_git = std::env::split_paths(&path).map(|folder| folder.join("git")).find(|git| git.exists()).unwrap();
+    std::os::unix::fs::symlink(own_git, sandbox.path("bin/git")).unwrap();
     let git = |args: &[&str]| {
         let own = ["-c", "user.name=a", "-c", "user.email=a@a"];
         assert!(Command::new("git").args(own).args(args).current_dir(sandbox.path("work")).status().unwrap().success());
@@ -207,20 +212,24 @@ fn a_language_server_hears_of_all_that_changes_after_its_start() {
     git(&["commit", "-qm", "b"]);
     git(&["switch", "-q", "without"]);
     let server = serve(&sandbox);
-    let _page = show(&server);
+    let page = show(&server);
 
     // Before the next look, which is the first one with a server.
     let mut tab = connect(&server, "clangd");
     ask(&mut tab, 1, "initialize");
     wait_for_answer(&mut tab, 1);
     git(&["switch", "-q", "with"]);
-    let hear = |tab: &mut Tab, kind: u8| {
+    let hear = |kind: u8| {
         let count = |text: &str| heard(&sandbox).matches(text).count();
-        tab.wait("the header", |_| count(&format!("new.h\",\"type\":{kind}")) == 1 && count("didSave") == if kind == 1 { 1 } else { 2 });
+        let started = Instant::now();
+        while count(&format!("new.h\",\"type\":{kind}")) != 1 || count("didSave") != if kind == 1 { 1 } else { 2 } {
+            assert!(started.elapsed() < PATIENCE, "{:?}\n{}", page.heard, heard(&sandbox));
+            std::thread::sleep(Duration::from_millis(50));
+        }
     };
-    hear(&mut tab, 1);
+    hear(1);
     git(&["switch", "-q", "without"]);
-    hear(&mut tab, 3);
+    hear(3);
 }
 
 #[test]
@@ -239,9 +248,11 @@ fn typescript_loads_no_types_by_itself() {
 #[test]
 fn no_language_server_comes_from_the_project() {
     let sandbox = sandbox("language-project");
+    // macOS has a `clangd` of its own.
+    std::fs::rename(sandbox.path("bin/clangd"), sandbox.path("bin/ty")).unwrap();
     std::fs::rename(sandbox.path("bin"), sandbox.path("work/bin")).unwrap();
     std::os::unix::fs::symlink("work/bin", sandbox.path("bin")).unwrap();
-    let ended = wait_for_end(&mut connect(&serve(&sandbox), "clangd"));
+    let ended = wait_for_end(&mut connect(&serve(&sandbox), "ty"));
     assert_eq!((&ended["type"], heard(&sandbox)), (&json!("missing"), String::new()));
 }
 
@@ -275,7 +286,7 @@ fn each_part_of_a_project_uses_the_python_that_was_chosen_for_it() {
     assert!(used("work/.venv") && used("work/one/.venv") && !used("home/other"), "{}", heard(&sandbox));
 
     // The server of the other part goes on.
-    let choice = json!({ "folder": "one", "environment": sandbox.path("home/other") });
+    let choice = json!({ "folder": "one", "environment": sandbox.path("home/other").canonicalize().unwrap() });
     assert_eq!(server.ask("POST", "/api/languages/environment", choice).0, 200);
     assert_eq!(wait_for_end(&mut one), json!({ "type": "outdated" }));
     assert_eq!((&part("one/a.py")["isChosen"], &part("a.py")["isChosen"]), (&json!(true), &json!(false)));

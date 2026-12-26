@@ -220,7 +220,11 @@ pub fn list(projects: &Projects, Typed { text }: Typed) -> Result<Vec<Folder>, F
     let (text, folders) = (text.trim(), projects.folders());
     let is_path = text.starts_with('/') || text.starts_with('~');
     let below = if is_path { below(&expand_home(text)) } else { Vec::new() };
-    let id_of = |folder: &Path| folders.iter().find(|open| Path::new(&open.folder) == folder).and_then(|open| open.id.clone());
+    // The path can lead through a link, and an open folder is known by its real one.
+    let id_of = |folder: &Path| {
+        let real = folder.canonicalize().ok()?;
+        folders.iter().find(|open| Path::new(&open.folder) == real).and_then(|open| open.id.clone())
+    };
     let mut found: Vec<Folder> = below.iter().filter_map(|folder| Folder::new(folder, id_of(folder))).collect();
 
     let wanted = text.to_lowercase();
