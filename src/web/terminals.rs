@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, ensure};
+use futures_util::future::join_all;
 use futures_util::{SinkExt, StreamExt};
 use hyper::StatusCode;
 use hyper::body::Bytes;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_util::task::TaskTracker;
 
 use crate::text::new_id;
 use crate::web::api::{Failure, Nothing};
@@ -31,45 +33,55 @@ pub struct Shell {
     pane: Arc<Pane>,
 }
 
-/// The terminals of a project. They go on without a page, and each one is here until nothing of it runs any more.
+/// The terminals of a project. They go on without a page.
+#[derive(Default)]
 pub struct Terminals {
-    open: Arc<watch::Sender<Vec<Shell>>>,
+    open: Arc<watch::Sender<Open>>,
+    running: TaskTracker,
 }
 
-impl Default for Terminals {
-    fn default() -> Self {
-        Self { open: Arc::new(watch::Sender::default()) }
-    }
+#[derive(Default)]
+pub struct Open {
+    /// Each one is here until nothing of it runs any more.
+    pub shells: Vec<Shell>,
+    /// Then no other one can be added.
+    is_closed: bool,
 }
 
 impl Terminals {
-    pub fn watch(&self) -> watch::Receiver<Vec<Shell>> {
+    pub fn new(running: TaskTracker) -> Self {
+        Self { running, ..Self::default() }
+    }
+
+    pub fn watch(&self) -> watch::Receiver<Open> {
         self.open.subscribe()
     }
 
     fn find(&self, id: &str) -> Result<Arc<Pane>, Failure> {
-        let shell = self.open.borrow().iter().find(|shell| shell.id == id).map(|shell| shell.pane.clone());
+        let shell = self.open.borrow().shells.iter().find(|shell| shell.id == id).map(|shell| shell.pane.clone());
         shell.ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "This terminal has ended."))
     }
 
     /// Closes a terminal, which leaves the list when its programs have ended.
     fn close(&self, id: &str, pane: &Pane) {
         if !pane.close() {
-            self.open.send_modify(|open| open.retain(|shell| shell.id != id));
+            self.open.send_modify(|open| open.shells.retain(|shell| shell.id != id));
         }
     }
 
+    /// The programs that run in them.
+    pub async fn programs(&self) -> Vec<String> {
+        let shells = self.open.borrow().shells.clone();
+        join_all(shells.iter().map(|shell| shell.pane.name())).await.into_iter().flatten().collect()
+    }
+
+    /// Closes all of them for good.
     pub fn close_all(&self) {
-        let open = self.open.borrow().clone();
-        for shell in open {
+        self.open.send_modify(|open| open.is_closed = true);
+        let shells = self.open.borrow().shells.clone();
+        for shell in shells {
             self.close(&shell.id, &shell.pane);
         }
-    }
-
-    /// Closes all of them and waits until nothing is left.
-    pub async fn end(&self) {
-        self.close_all();
-        let _ = self.watch().wait_for(Vec::is_empty).await;
     }
 }
 
@@ -79,14 +91,20 @@ pub async fn start(project: Arc<Project>, _: Nothing) -> Result<Shell, Failure> 
     let (open, own_id) = (project.terminals.open.clone(), id.clone());
     let report = move |name: Option<String>| {
         open.send_modify(|open| match name {
-            Some(name) => open.iter_mut().filter(|shell| shell.id == own_id).for_each(|shell| shell.name.clone_from(&name)),
-            None => open.retain(|shell| shell.id != own_id),
+            Some(name) => open.shells.iter_mut().filter(|shell| shell.id == own_id).for_each(|shell| shell.name.clone_from(&name)),
+            None => open.shells.retain(|shell| shell.id != own_id),
         });
     };
     let name = shell().file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let shell = Shell { id, name, pane: Arc::new(Pane::new(project.folder(), Program::Shell(Box::new(report)))) };
-    project.terminals.open.send_modify(|open| open.push(shell.clone()));
-    Ok(shell)
+    let Terminals { open, running } = &project.terminals;
+    let shell = Shell { id, name, pane: Arc::new(Pane::new(project.folder(), Program::Shell(Box::new(report)), running.clone())) };
+    let is_added = open.send_if_modified(|open| {
+        if !open.is_closed {
+            open.shells.push(shell.clone());
+        }
+        !open.is_closed
+    });
+    if is_added { Ok(shell) } else { Err(Failure::new(StatusCode::GONE, "This folder was closed.")) }
 }
 
 #[derive(Deserialize)]

@@ -13,7 +13,7 @@ use crate::web::language::Ended;
 use crate::web::language::environment::{Choice, Environments, Part};
 use crate::web::language::programs::Programs;
 use crate::web::names::{Links, Name, Names};
-use crate::web::projects::{Close, Folder, Open, Typed, Welcome};
+use crate::web::projects::{Close, ClosedFolder, Folder, Open, Typed, Welcome};
 use crate::web::search::{Found, Replace, Replaced};
 use crate::web::tab::{FromPage, ToPage};
 use crate::web::terminals::{CloseTerminal, Closed};
@@ -34,6 +34,7 @@ fn the_types_of_the_page_are_up_to_date() {
     Welcome::export_all(&config).unwrap();
     Open::export_all(&config).unwrap();
     Close::export_all(&config).unwrap();
+    ClosedFolder::export_all(&config).unwrap();
     Typed::export_all(&config).unwrap();
     Folder::export_all(&config).unwrap();
     Changes::export_all(&config).unwrap();

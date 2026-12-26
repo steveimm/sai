@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -379,7 +380,20 @@ fn a_terminal_goes_on_without_a_page() {
     page.wait("the end of the shell", |page| terminals(page).is_empty());
     assert_eq!(close(true).0, 404);
 
-    // Without a program in front, nobody has to be asked.
+    // One that was stopped would end without a chance to store anything, also when its folder is closed.
+    let (id, mut third) = server.terminal();
+    third.keys("sleep 1000\n");
+    page.wait("the program in front", |page| terminals(page) == ["sleep"]);
+    third.keys("\x1a");
+    page.wait("the shell in front", |page| terminals(page) == ["bash"]);
+    let close = |is_sure: bool| server.ask("POST", "/api/terminals/close", json!({ "id": id, "isSure": is_sure }));
+    assert_eq!(close(false), (200, json!({ "running": "sleep" })));
+    let folder = json!({ "id": server.project.trim_start_matches("/project/"), "isSure": false });
+    assert_eq!(server.ask_all("POST", "/api/projects/close", folder), (200, json!({ "running": ["sleep"] })));
+    assert_eq!(close(true), (200, json!({ "running": null })));
+    page.wait("the closed terminal", |page| terminals(page).is_empty());
+
+    // Without a program, nobody has to be asked.
     let (id, mut third) = server.terminal();
     third.wait_for("$ ");
     let input = json!({ "id": id, "isSure": false });
@@ -408,6 +422,63 @@ fn a_slow_page_gets_the_end_of_a_long_output() {
     assert!(length < 1_200_000, "{length}");
     tab.say(json!({ "type": "read", "bytes": length }));
     tab.wait_for("399999\r\n400000\r\n");
+}
+
+#[test]
+fn ctrl_c_works_in_a_terminal_when_a_script_has_started_the_server() {
+    let sandbox = Sandbox::new("serve-signals", |_, _| text("Hello."));
+    let mut command = sandbox.command(&["serve", "--port", "0"]);
+    command.env("SHELL", "bash").env("PS1", "$ ");
+    // As `nohup sai serve &` does in a script.
+    let ignore = || {
+        for kind in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP] {
+            unsafe { libc::signal(kind, libc::SIG_IGN) };
+        }
+        Ok(())
+    };
+    unsafe { command.pre_exec(ignore) };
+    let server = Server::run(command);
+    let mut page = server.tab();
+    let (_, mut tab) = server.terminal();
+    tab.keys("sleep 1000\n");
+    page.wait("the program in front", |page| terminals(page) == ["sleep"]);
+    tab.keys("\x03");
+    page.wait("the end of the program", |page| terminals(page) == ["bash"]);
+    tab.keys("bash -c 'kill -HUP $$; echo still here'\n");
+    tab.wait_for("Hangup");
+    server.stop();
+}
+
+#[test]
+fn a_terminal_that_starts_while_the_server_ends_does_not_hold_it_up() {
+    let (_sandbox, mut server) = with_shell("serve-ending");
+    let (_, mut tab) = server.terminal();
+    // The end takes half a second because of this one.
+    tab.keys("(trap '' HUP; echo ready; while :; do sleep 0.1; done) &\n");
+    tab.wait_for("ready\r\n");
+
+    // A page has its connections already.
+    let mut stream = TcpStream::connect(&server.address).unwrap();
+    let mut ask = |path: &str| {
+        let head =
+            format!("POST {path} HTTP/1.1\r\nhost: {0}\r\norigin: http://{0}\r\nauthorization: Bearer {1}", server.address, server.token);
+        write!(stream, "{head}\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{{}}").unwrap();
+        let mut reply = [0; 4096];
+        let count = stream.read(&mut reply).unwrap();
+        String::from_utf8_lossy(&reply[..count]).into_owned()
+    };
+    let start = format!("{}/api/terminals/start", server.project);
+    assert!(ask(&start).starts_with("HTTP/1.1 200"));
+    assert!(Command::new("kill").arg(server.process.id().to_string()).status().unwrap().success());
+    std::thread::sleep(Duration::from_millis(100));
+    let reply = ask(&start);
+    assert!(reply.starts_with("HTTP/1.1 410"), "{reply}");
+
+    let started = Instant::now();
+    while server.process.try_wait().unwrap().is_none() {
+        assert!(started.elapsed() < PATIENCE, "The server still runs.");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -667,7 +738,7 @@ fn each_folder_has_its_own_sai_until_it_is_closed() {
     assert!(!first.heard.iter().any(|message| message["type"] == "changed"));
 
     let id = other.trim_start_matches("/project/");
-    assert_eq!(server.ask_all("POST", "/api/projects/close", json!({ "id": id })).0, 200);
+    assert_eq!(server.ask_all("POST", "/api/projects/close", json!({ "id": id, "isSure": false })).0, 200);
     second.wait("that it was closed", |tab| tab.heard.last().is_some_and(|message| message["type"] == "closed"));
     let started = Instant::now();
     while server.children("sai") != [sai.clone()] {
@@ -682,7 +753,7 @@ fn each_folder_has_its_own_sai_until_it_is_closed() {
         assert_eq!(server.ask_all("GET", &format!("{other}{path}"), json!({})).0, 410);
     }
     assert!(server.socket(&format!("{other}/socket"), &format!("http://{}", server.address)).is_none());
-    assert_eq!(server.ask_all("POST", "/api/projects/close", json!({ "id": id })).0, 410);
+    assert_eq!(server.ask_all("POST", "/api/projects/close", json!({ "id": id, "isSure": false })).0, 410);
 
     // It is another project when it is opened again.
     let again = server.open(json!({ "folder": sandbox.path("other"), "isWanted": true }));

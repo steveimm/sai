@@ -47,7 +47,7 @@ impl Server {
         Ok(Self { token, projects: Arc::new(Projects::new(folder)?) })
     }
 
-    /// Ends what runs in the terminals. sai ends by itself when its own one is gone.
+    /// Ends sai and all that runs in the terminals.
     pub async fn end(&self) {
         self.projects.end().await;
     }

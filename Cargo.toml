@@ -40,7 +40,7 @@ syntect = { version = "5.3.0", default-features = false, features = ["parsing", 
 tar = { version = "0.4.47", default-features = false }
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "process", "time", "sync", "io-util", "signal", "net"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
-tokio-util = "0.7.20"
+tokio-util = { version = "0.7.20", features = ["rt"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse", "display"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 unicode-segmentation = "1.14.0"

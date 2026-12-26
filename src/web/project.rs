@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::Result;
 use hyper::StatusCode;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::files::follow_links;
 use crate::find::FileIndex;
@@ -23,6 +24,8 @@ pub struct Project {
     /// sai itself.
     pub pane: Arc<Pane>,
     pub terminals: Terminals,
+    /// What runs in the pane and in the terminals. It can go on for a moment after the project was closed.
+    pub running: TaskTracker,
     pub repository: Repository,
     closed: CancellationToken,
     pub names: Mutex<FileIndex>,
@@ -33,9 +36,10 @@ impl Project {
     pub fn new(folder: PathBuf) -> Result<Self> {
         let folder = start::find_folder(&folder)?;
         let names = Mutex::new(FileIndex::new(folder.clone()));
-        let pane = Arc::new(Pane::sai(&folder)?);
+        let running = TaskTracker::new();
+        let pane = Arc::new(Pane::sai(&folder, running.clone())?);
         let (repository, languages, closed) = (Repository::default(), Languages::default(), CancellationToken::new());
-        Ok(Self { id: new_id(), folder, pane, terminals: Terminals::default(), repository, closed, names, languages })
+        Ok(Self { id: new_id(), folder, pane, terminals: Terminals::new(running.clone()), running, repository, closed, names, languages })
     }
 
     /// Runs what goes on without a request, until the project is closed.
@@ -49,9 +53,14 @@ impl Project {
     }
 
     pub fn close(&self) {
+        self.close_terminals();
+        self.closed.cancel();
+    }
+
+    /// Ends sai and all other terminals for good. The pages do not hear that the folder was closed.
+    pub fn close_terminals(&self) {
         self.pane.close();
         self.terminals.close_all();
-        self.closed.cancel();
     }
 
     /// Waits until the project is closed.

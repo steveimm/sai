@@ -125,7 +125,7 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) ->
                 return Ok(sink.close().await?);
             }
             Some(news) = news.recv() => news.message(),
-            Ok(()) = terminals.changed() => ToPage::Terminals { terminals: terminals.borrow_and_update().clone() }.message(),
+            Ok(()) = terminals.changed() => ToPage::Terminals { terminals: terminals.borrow_and_update().shells.clone() }.message(),
             message = source.next() => {
                 match message.context("The tab is gone")?? {
                     Message::Binary(keys) => project.pane.write(tab, keys),

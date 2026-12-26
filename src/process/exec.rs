@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::os::fd::OwnedFd;
@@ -116,6 +116,11 @@ impl Group {
         self.end();
     }
 
+    /// The first group besides that of the session itself.
+    pub fn other(&self) -> Option<i32> {
+        self.running_groups().into_iter().find(|group| Some(*group) != self.id)
+    }
+
     /// Kills what is left after the first process was collected. Then the system can give its ID to another program.
     pub fn end(&mut self) {
         self.signal(libc::SIGKILL);
@@ -143,6 +148,24 @@ fn all_processes() -> Vec<i32> {
 fn all_processes() -> Vec<i32> {
     let processes = fs::read_dir("/proc").into_iter().flatten().flatten();
     processes.filter_map(|process| process.file_name().to_str()?.parse().ok()).collect()
+}
+
+/// Ends a program as a terminal does that is closed. When it is still there after some time, it is killed with all that it has started.
+pub async fn hang_up_or_kill(child: &mut Child, patience: Duration) {
+    let Some(id) = child.id().map(|id| id as i32) else { return };
+    unsafe { libc::kill(id, libc::SIGHUP) };
+    if tokio::time::timeout(patience, child.wait()).await.is_ok() {
+        return;
+    }
+
+    let parents: HashMap<i32, i32> = all_processes().into_iter().filter_map(|process| Some((process, parent_of(process)?))).collect();
+    let is_below = |process: &i32| std::iter::successors(Some(*process), |process| parents.get(process).copied()).any(|above| above == id);
+    let sessions: BTreeSet<i32> =
+        parents.keys().filter(|process| is_below(process)).map(|process| unsafe { libc::getsid(*process) }).collect();
+    for session in sessions.into_iter().filter(|session| *session > 0) {
+        drop(Group { id: Some(session) });
+    }
+    let _ = child.wait().await;
 }
 
 /// How much memory the processes in a session have, in bytes.
@@ -183,15 +206,33 @@ fn name_of(process: i32) -> Option<String> {
     Some(fs::read_to_string(format!("/proc/{process}/comm")).ok()?.trim_end().into())
 }
 
+#[cfg(target_os = "macos")]
+fn parent_of(process: i32) -> Option<i32> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = size_of_val(&info) as i32;
+    let read = unsafe { libc::proc_pidinfo(process, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    (read == size).then_some(info.pbi_ppid as i32)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn parent_of(process: i32) -> Option<i32> {
+    state_of(process)?.get(1)?.parse().ok()
+}
+
+/// The state of a process and the numbers that follow it. None on macOS, which has no /proc.
+fn state_of(process: i32) -> Option<Vec<String>> {
+    let stat = fs::read(format!("/proc/{process}/stat")).ok()?;
+    let stat = String::from_utf8_lossy(&stat);
+    // The name of the program is in parentheses and can contain anything.
+    Some(stat.rsplit(')').next()?.split_whitespace().map(String::from).collect())
+}
+
 /// In some containers nothing collects ended processes, so they stay in their session.
 fn has_ended(process: i32) -> bool {
-    // macOS has no /proc, and there an ended process has no session.
-    let Ok(stat) = fs::read(format!("/proc/{process}/stat")) else { return cfg!(not(target_os = "macos")) };
-    let stat = String::from_utf8_lossy(&stat);
-    // The name of the program is in parentheses and can contain anything. The state and the numbers follow it.
-    let fields: Vec<&str> = stat.rsplit(')').next().unwrap_or_default().split_whitespace().collect();
+    // On macOS, an ended process has no session.
+    let Some(fields) = state_of(process) else { return cfg!(not(target_os = "macos")) };
     // A program whose first thread has ended has the same state, but it still has other threads.
-    fields.first() == Some(&"Z") && fields.get(17) == Some(&"1")
+    fields.first().is_some_and(|state| state == "Z") && fields.get(17).is_some_and(|threads| threads == "1")
 }
 
 /// Runs a shell command without input, see `run_program`.
@@ -295,6 +336,33 @@ pub async fn run_program(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_program_that_does_not_end_is_killed_with_all_that_it_has_started() {
+        let folder = crate::files::TemporaryFolder::new(&std::env::temp_dir()).unwrap();
+        let ids = folder.path().join("ids");
+        // The second one is in a session of its own, as each command of sai.
+        let command = "trap '' HUP TERM; echo $$ >> ids; setsid bash -c 'echo $$ >> ids; sleep 300 & echo $! >> ids; wait' & sleep 300";
+        let mut bash = Command::new("bash");
+        bash.args(["-c", command]).current_dir(folder.path());
+        let (mut child, mut group) = Group::spawn(&mut bash).unwrap();
+        group.id = None;
+        let read = || fs::read_to_string(&ids).unwrap_or_default().lines().map(|id| id.parse().unwrap()).collect::<Vec<i32>>();
+        while read().len() < 3 {
+            tokio::time::sleep(END_POLL).await;
+        }
+
+        let started = Instant::now();
+        hang_up_or_kill(&mut child, Duration::from_millis(200)).await;
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        tokio::time::timeout(KILL_GRACE, async {
+            while read().into_iter().any(|id| !has_ended(id)) {
+                tokio::time::sleep(END_POLL).await;
+            }
+        })
+        .await
+        .expect("a program still runs");
+    }
 
     #[tokio::test]
     async fn what_a_stopped_command_prints_at_its_end_counts() {

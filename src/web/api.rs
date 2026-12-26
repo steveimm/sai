@@ -48,21 +48,21 @@ pub struct Nothing {}
 pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming>) -> Result<Reply, Failure> {
     match (request.method(), path) {
         (&Method::GET, "/api/project") => run(project, request, projects::again).await,
-        (&Method::GET, "/api/changes") => run_git(project, request, changes::list).await,
-        (&Method::GET, "/api/changes/file") => run_git(project, request, changes::file).await,
-        (&Method::POST, "/api/changes/stage") => run_git(project, request, changes::stage).await,
-        (&Method::POST, "/api/changes/unstage") => run_git(project, request, changes::unstage).await,
-        (&Method::POST, "/api/changes/discard") => run_git(project, request, changes::discard).await,
-        (&Method::POST, "/api/changes/commit") => run_git(project, request, changes::commit).await,
-        (&Method::POST, "/api/changes/undo") => run_git(project, request, changes::undo).await,
-        (&Method::POST, "/api/changes/push") => run_git(project, request, changes::push).await,
-        (&Method::POST, "/api/changes/pull") => run_git(project, request, changes::pull).await,
-        (&Method::POST, "/api/changes/accept") => run_git(project, request, hidden::accept).await,
-        (&Method::POST, "/api/changes/init") => run_git(project, request, hidden::create_repository).await,
-        (&Method::GET, "/api/branches") => run_git(project, request, branches::list).await,
-        (&Method::POST, "/api/branches/switch") => run_git(project, request, branches::switch).await,
-        (&Method::POST, "/api/branches/create") => run_git(project, request, branches::create).await,
-        (&Method::POST, "/api/branches/fetch") => run_git(project, request, branches::fetch).await,
+        (&Method::GET, "/api/changes") => run_async(project, request, changes::list).await,
+        (&Method::GET, "/api/changes/file") => run_async(project, request, changes::file).await,
+        (&Method::POST, "/api/changes/stage") => run_async(project, request, changes::stage).await,
+        (&Method::POST, "/api/changes/unstage") => run_async(project, request, changes::unstage).await,
+        (&Method::POST, "/api/changes/discard") => run_async(project, request, changes::discard).await,
+        (&Method::POST, "/api/changes/commit") => run_async(project, request, changes::commit).await,
+        (&Method::POST, "/api/changes/undo") => run_async(project, request, changes::undo).await,
+        (&Method::POST, "/api/changes/push") => run_async(project, request, changes::push).await,
+        (&Method::POST, "/api/changes/pull") => run_async(project, request, changes::pull).await,
+        (&Method::POST, "/api/changes/accept") => run_async(project, request, hidden::accept).await,
+        (&Method::POST, "/api/changes/init") => run_async(project, request, hidden::create_repository).await,
+        (&Method::GET, "/api/branches") => run_async(project, request, branches::list).await,
+        (&Method::POST, "/api/branches/switch") => run_async(project, request, branches::switch).await,
+        (&Method::POST, "/api/branches/create") => run_async(project, request, branches::create).await,
+        (&Method::POST, "/api/branches/fetch") => run_async(project, request, branches::fetch).await,
         (&Method::GET, "/api/files") => run(project, request, files::list).await,
         (&Method::POST, "/api/files/create") => run(project, request, files::create).await,
         (&Method::POST, "/api/files/rename") => run(project, request, files::rename).await,
@@ -72,13 +72,13 @@ pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming
         (&Method::POST, "/api/lines") => run(project, request, files::lines).await,
         (&Method::GET, "/api/languages/part") => run(project, request, environment::part).await,
         (&Method::GET, "/api/languages/environments") => run(project, request, environment::list).await,
-        (&Method::POST, "/api/languages/environment") => run_git(project, request, environment::choose).await,
-        (&Method::GET, "/api/languages") => run_git(project, request, programs::list).await,
-        (&Method::POST, "/api/languages/start") => run_git(project, request, language::start).await,
-        (&Method::POST, "/api/languages/stop") => run_git(project, request, language::stop).await,
+        (&Method::POST, "/api/languages/environment") => run_async(project, request, environment::choose).await,
+        (&Method::GET, "/api/languages") => run_async(project, request, programs::list).await,
+        (&Method::POST, "/api/languages/start") => run_async(project, request, language::start).await,
+        (&Method::POST, "/api/languages/stop") => run_async(project, request, language::stop).await,
         (&Method::POST, "/api/files/save") => run(project, request, files::save_all).await,
-        (&Method::POST, "/api/terminals/start") => run_git(project, request, terminals::start).await,
-        (&Method::POST, "/api/terminals/close") => run_git(project, request, terminals::close).await,
+        (&Method::POST, "/api/terminals/start") => run_async(project, request, terminals::start).await,
+        (&Method::POST, "/api/terminals/close") => run_async(project, request, terminals::close).await,
         (&Method::GET, "/api/names") => run(project, request, names::list).await,
         (&Method::POST, "/api/links") => run(project, request, names::follow).await,
         (&Method::POST, "/api/search") => search::search(project, &read(request).await?),
@@ -92,9 +92,9 @@ pub async fn answer_all(projects: Arc<Projects>, request: Request<Incoming>) -> 
     match (request.method(), request.uri().path()) {
         (&Method::GET, "/api/projects") => run(projects, request, projects::list).await,
         (&Method::POST, "/api/projects/open") => run(projects, request, projects::open).await,
-        (&Method::POST, "/api/projects/close") => run(projects, request, projects::close).await,
-        (&Method::POST, "/api/programs/install") => run_git(projects, request, programs::install).await,
-        (&Method::POST, "/api/programs/remove") => run_git(projects, request, programs::remove).await,
+        (&Method::POST, "/api/projects/close") => run_async(projects, request, projects::close).await,
+        (&Method::POST, "/api/programs/install") => run_async(projects, request, programs::install).await,
+        (&Method::POST, "/api/programs/remove") => run_async(projects, request, programs::remove).await,
         _ => Err(Failure::new(StatusCode::NOT_FOUND, "There is nothing at this address.")),
     }
 }
@@ -115,8 +115,8 @@ where
     Ok(json(StatusCode::OK, &output))
 }
 
-/// For a handler that waits for a program, such as git. It goes on when the tab is gone, and ends with the server.
-async fn run_git<Place, Input, Output, Answer>(
+/// For an async handler, such as one that waits for git. It goes on when the tab is gone, and ends with the server.
+async fn run_async<Place, Input, Output, Answer>(
     place: Arc<Place>,
     request: Request<Incoming>,
     handler: impl FnOnce(Arc<Place>, Input) -> Answer,

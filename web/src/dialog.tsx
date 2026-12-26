@@ -7,6 +7,18 @@ interface Props {
     cancel: () => void
 }
 
+/** Asks before programs end together with the terminal or the folder in which they run. */
+export function EndDialog(props: { running: string[]; place: "terminal" | "folder"; end: () => void; cancel: () => void }) {
+    const names = () => [...new Set(props.running)].map((name) => `"${name}"`).join(", ")
+    return (
+        <Dialog
+            question={`Still running in this ${props.place}: ${names()}. End ${props.running.length === 1 ? "it" : "them"}?`}
+            choices={[{ name: "End", run: props.end }]}
+            cancel={props.cancel}
+        />
+    )
+}
+
 /** A question that has to be answered before anything else. */
 export function Dialog(props: Props) {
     let dialog!: HTMLDialogElement

@@ -1,12 +1,12 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use anyhow::Result;
-use futures_util::future::join_all;
+use anyhow::{Result, ensure};
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
+use tokio_util::task::TaskTracker;
 
 use crate::session;
 use crate::start;
@@ -28,8 +28,10 @@ pub struct Projects {
 #[derive(Default)]
 struct State {
     open: Vec<Arc<Project>>,
-    /// The IDs of those that the user has closed.
-    closed: BTreeSet<String>,
+    /// The IDs of those that the user has closed, with what may still run in their terminals.
+    closed: BTreeMap<String, TaskTracker>,
+    /// The server ends, so nothing new may start.
+    is_ending: bool,
 }
 
 #[derive(Deserialize)]
@@ -73,9 +75,19 @@ pub struct Folder {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Close {
     id: String,
+    /// Whether to close it also when programs run in its terminals.
+    is_sure: bool,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ClosedFolder {
+    /// The programs in its terminals for which it was not closed.
+    running: Vec<String>,
 }
 
 impl Projects {
@@ -93,7 +105,7 @@ impl Projects {
     pub fn find(&self, id: &str) -> Result<Arc<Project>, Failure> {
         let state = self.state();
         state.open.iter().find(|project| project.id() == id).cloned().ok_or_else(|| {
-            if state.closed.contains(id) {
+            if state.closed.contains_key(id) {
                 Failure::new(StatusCode::GONE, "This folder was closed.")
             } else {
                 // The page belongs to another server, which had this address before.
@@ -108,6 +120,7 @@ impl Projects {
         if let Some(project) = state.open.iter().find(|project| project.folder() == folder) {
             return Ok(project.clone());
         }
+        ensure!(!state.is_ending, "sai serve is ending");
         let project = Arc::new(Project::new(folder)?);
         tokio::spawn(project.clone().run());
         state.open.push(project.clone());
@@ -122,10 +135,18 @@ impl Projects {
         }
     }
 
-    /// Ends what runs in the terminals of all projects.
+    /// Ends what runs in the terminals of all projects, and waits until nothing of it is left.
     pub async fn end(&self) {
-        let open = self.state().open.clone();
-        join_all(open.iter().map(|project| project.terminals.end())).await;
+        let running: Vec<TaskTracker> = {
+            let mut state = self.state();
+            state.is_ending = true;
+            state.open.iter().for_each(|project| project.close_terminals());
+            state.open.iter().map(|project| project.running.clone()).chain(state.closed.values().cloned()).collect()
+        };
+        for running in running {
+            running.close();
+            running.wait().await;
+        }
     }
 
     fn is_known(&self, folder: &Path) -> bool {
@@ -172,13 +193,17 @@ pub fn welcome(project: &Project) -> Welcome {
 }
 
 /// Closes a project, as the window of a terminal is closed. Its tabs hear of it.
-pub fn close(projects: &Projects, Close { id }: Close) -> Result<(), Failure> {
+pub async fn close(projects: Arc<Projects>, Close { id, is_sure }: Close) -> Result<ClosedFolder, Failure> {
     let project = projects.find(&id)?;
+    let running = if is_sure { Vec::new() } else { project.terminals.programs().await };
+    if !running.is_empty() {
+        return Ok(ClosedFolder { running });
+    }
     let mut state = projects.state();
     state.open.retain(|open| open.id() != id);
-    state.closed.insert(id);
+    state.closed.insert(id, project.running.clone());
     project.close();
-    Ok(())
+    Ok(ClosedFolder { running })
 }
 
 /// The folders that fit to what was typed: after a path the ones that go on like it, then the open ones and those with a session of sai.

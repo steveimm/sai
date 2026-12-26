@@ -4,7 +4,7 @@ import { createEffect, For, type JSX, lazy, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { Border } from "./border.tsx"
 import { Button } from "./button.tsx"
-import { Dialog } from "./dialog.tsx"
+import { EndDialog } from "./dialog.tsx"
 import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
 import { below, places, setPlaces } from "./languages.ts"
@@ -103,9 +103,10 @@ export function Bottom() {
             </div>
             <Show when={asking()}>
                 {(asking) => (
-                    <Dialog
-                        question={`"${asking().running}" runs in this terminal. End it?`}
-                        choices={[{ name: "End", run: () => closeTerminal(asking().id, true) }]}
+                    <EndDialog
+                        running={[asking().running]}
+                        place="terminal"
+                        end={() => closeTerminal(asking().id, true)}
                         cancel={() => setAsking(undefined)}
                     />
                 )}

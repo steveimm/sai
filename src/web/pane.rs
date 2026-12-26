@@ -11,8 +11,9 @@ use tokio::process::{Child, Command};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_util::task::TaskTracker;
 
-use crate::process::exec::{Group, name_of_group};
+use crate::process::exec::{Group, hang_up_or_kill, name_of_group};
 use crate::start::{self, BROWSER};
 use crate::web::modes::Past;
 use crate::web::pty::{self, Side, Size, set_size};
@@ -30,6 +31,8 @@ const LOOK_TIME: Duration = Duration::from_millis(200);
 const MAX_PAST: usize = 256 << 10;
 /// How often the output is read after the end of the program. The system keeps less than that.
 const MAX_LAST_READS: usize = 64;
+/// How long sai can take to end its commands and to store its session. One that hangs is killed after that.
+const END_TIME: Duration = Duration::from_secs(5);
 /// Clears a terminal and turns off its modes.
 const RESET: &[u8] = b"\x1bc";
 
@@ -65,6 +68,8 @@ pub enum Program {
 pub struct Pane {
     program: Program,
     folder: PathBuf,
+    /// The end of the server waits for what is in here.
+    running: TaskTracker,
     output: broadcast::Sender<Message>,
     state: Mutex<State>,
 }
@@ -88,16 +93,16 @@ enum Order {
     /// Makes sai ask for the background again.
     /// Terminals have a report for this, `CSI ? 997 n`, but crossterm 0.29 takes all later keys for a part of it.
     Recolor,
-    /// Asks which program runs in front of the shell.
+    /// Asks which program runs besides the shell.
     Name(oneshot::Sender<String>),
 }
 
 impl Pane {
-    pub fn sai(folder: &Path) -> Result<Self> {
-        Ok(Self::new(folder, Program::Sai(std::env::current_exe().context("Cannot find the program of sai")?)))
+    pub fn sai(folder: &Path, running: TaskTracker) -> Result<Self> {
+        Ok(Self::new(folder, Program::Sai(std::env::current_exe().context("Cannot find the program of sai")?), running))
     }
 
-    pub fn new(folder: &Path, program: Program) -> Self {
+    pub fn new(folder: &Path, program: Program, running: TaskTracker) -> Self {
         let terminal = Terminal { size: Size { columns: 80, rows: 24 }, is_dark: true, progress: Progress::Waiting };
         let (max_waiting, max_past) = match program {
             Program::Sai(_) => (MAX_WAITING, 0),
@@ -105,7 +110,7 @@ impl Pane {
         };
         let past = Past::new(max_past);
         let state = Mutex::new(State { terminal, past, orders: None, user: 0, tabs: 0, is_closed: false });
-        Self { program, folder: folder.into(), output: broadcast::channel(max_waiting).0, state }
+        Self { program, folder: folder.into(), running, output: broadcast::channel(max_waiting).0, state }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -177,7 +182,7 @@ impl Pane {
         state.orders.is_some()
     }
 
-    /// The name of the program that runs in front of the shell, if there is one.
+    /// The name of a program that runs besides the shell, if there is one.
     pub async fn name(&self) -> Option<String> {
         let (name, answer) = oneshot::channel();
         self.state().order(Order::Name(name));
@@ -200,7 +205,7 @@ impl Pane {
             Ok((child, side)) => {
                 let (orders, waiting) = mpsc::unbounded_channel();
                 state.orders = Some(orders);
-                tokio::spawn(self.clone().attend(child, side, waiting, size));
+                self.running.spawn(self.clone().attend(child, side, waiting, size));
             }
             Err(error) => {
                 self.show(&mut state, format!("sai: {error:#}\r\n").as_bytes());
@@ -237,7 +242,7 @@ impl Pane {
 
     /// Stands between the program and the tabs until the program ends.
     async fn attend(self: Arc<Self>, mut child: Child, side: Side, mut orders: mpsc::UnboundedReceiver<Order>, mut size: Size) {
-        // sai ends what it has started itself.
+        // sai ends what it has started itself, unless it hangs.
         let shell = match &self.program {
             Program::Shell(report) => Some((Group::of(&child), report)),
             Program::Sai(_) => None,
@@ -290,8 +295,10 @@ impl Pane {
                         }
                     }
                     Order::Name(answer) => {
-                        if let Some(process) = pty::front(&side).filter(|process| Some(*process) != own_id) {
-                            let _ = answer.send(name_of_group(process).unwrap_or_else(|| "A program".into()));
+                        // One that was stopped with ctrl+z, or started with `&`, has the shell in front of it.
+                        let front = pty::front(&side).filter(|group| Some(*group) != own_id);
+                        if let Some(program) = front.or_else(|| shell.as_ref()?.0.other()) {
+                            let _ = answer.send(name_of_group(program).unwrap_or_else(|| "A program".into()));
                         }
                     }
                 },
@@ -321,9 +328,12 @@ impl Pane {
             self.end(&mut state);
         }
         drop(side);
-        if let Some((group, report)) = shell {
-            group.hang_up(&mut child).await;
-            report(None);
+        match shell {
+            Some((group, report)) => {
+                group.hang_up(&mut child).await;
+                report(None);
+            }
+            None => hang_up_or_kill(&mut child, END_TIME).await,
         }
     }
 
