@@ -1,14 +1,18 @@
 const ESCAPE: u8 = 0x1b;
 const BELL: u8 = 0x07;
-/// A longer sequence is none, or its end was lost.
-const MAX_SEQUENCE: usize = 1 << 20;
-const ALTERNATE_SCREEN: &str = "1049";
+/// A longer sequence is none, or its end was lost. One with text can have what sai copies.
+const MAX_SEQUENCE: usize = 256;
+const MAX_TEXT: usize = 1 << 20;
+const MAX_TITLE: usize = 4096;
+/// More than any program turns on. A file can have any number of them, and each output has to cost little.
+const MAX_MODES: usize = 64;
+const ALTERNATE_SCREEN: u16 = 1049;
 
 /// What a terminal that joins later has to hear before it can show what comes next.
 #[derive(Default)]
 pub struct Modes {
     /// The private modes that were turned on or off, such as the alternate screen, with the last change at the end.
-    changed: Vec<(String, bool)>,
+    changed: Vec<(u16, bool)>,
     /// The sequence that has set the title.
     title: Vec<u8>,
     /// The start of a sequence whose end has not come yet.
@@ -29,7 +33,8 @@ impl Modes {
                 continue;
             }
             self.unfinished.push(byte);
-            if is_finished(&self.unfinished) || self.unfinished.len() > MAX_SEQUENCE {
+            let max = if is_text(&self.unfinished) { MAX_TEXT } else { MAX_SEQUENCE };
+            if is_finished(&self.unfinished) || self.unfinished.len() > max {
                 let sequence = std::mem::take(&mut self.unfinished);
                 is_cleared |= self.finish(sequence);
             }
@@ -40,12 +45,13 @@ impl Modes {
     fn finish(&mut self, sequence: Vec<u8>) -> bool {
         match sequence.as_slice() {
             [ESCAPE, b'c'] => *self = Self::default(),
-            [ESCAPE, b']', b'0' | b'2', b';', ..] => self.title = sequence,
+            [ESCAPE, b']', b'0' | b'2', b';', ..] if sequence.len() <= MAX_TITLE => self.title = sequence,
             [ESCAPE, b'[', b'?', numbers @ .., end @ (b'h' | b'l')] => {
-                for number in String::from_utf8_lossy(numbers).split(';') {
-                    self.changed.retain(|(changed, _)| changed != number);
-                    self.changed.push((number.into(), *end == b'h'));
+                for number in String::from_utf8_lossy(numbers).split(';').filter_map(|number| number.parse().ok()) {
+                    self.changed.retain(|(changed, _)| *changed != number);
+                    self.changed.push((number, *end == b'h'));
                 }
+                self.changed.drain(..self.changed.len().saturating_sub(MAX_MODES));
             }
             [ESCAPE, b'[', b'2', b'J'] => return true,
             _ => {}
@@ -93,7 +99,7 @@ impl Past {
 
     /// Whether a program such as an editor has the whole screen. It draws everything again when the size changes.
     pub fn fills_screen(&self) -> bool {
-        self.now.changed.iter().any(|(number, is_on)| *is_on && number == ALTERNATE_SCREEN)
+        self.now.changed.iter().any(|(number, is_on)| *is_on && *number == ALTERNATE_SCREEN)
     }
 }
 
@@ -154,6 +160,41 @@ mod tests {
         let mut past = Past::new(0);
         past.follow(b"\x1b[?1049htext");
         assert_eq!(past.output(), b"\x1b[?1049h");
+    }
+
+    #[test]
+    fn no_output_costs_much_time_or_space() {
+        let mut random = 1u64;
+        let mut next = move || {
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            random >> 33
+        };
+        let one: Vec<String> = (0..300_000).map(|number| number.to_string()).collect();
+        let many: String = (0..200_000).map(|number| format!("\x1b[?{}h", number % 70_000)).collect();
+        let symbols = b"\x1b[]?;0129hlPX^_c\\\x07J\n";
+        let hostile = [
+            format!("\x1b[?{}h", one.join(";")).into_bytes(),
+            many.into_bytes(),
+            format!("\x1b]0;{}", "a".repeat(3 << 20)).into_bytes(),
+            format!("\x1b]2;{}\x07", "a".repeat(900_000)).into_bytes(),
+            (0..3 << 20).map(|_| next() as u8).collect(),
+            (0..3 << 20).map(|_| symbols[next() as usize % symbols.len()]).collect(),
+            b"\x1b[?1049h\x1b]".repeat(300_000),
+        ];
+        for output in hostile {
+            let (started, start) = (std::time::Instant::now(), String::from_utf8_lossy(&output[..12]).into_owned());
+            let mut past = Past::new(256 << 10);
+            output.chunks(4096).for_each(|part| {
+                past.follow(part);
+            });
+            assert!(past.output().len() < 2 << 20, "{start:?}");
+            // In a debug build, a computer that has much to do needs less than a second.
+            assert!(started.elapsed().as_secs() < 10, "{start:?} took {:?}", started.elapsed());
+
+            // What comes after it counts as always.
+            past.follow(b"\x1b\\\x1b[?1049h\x1b[?2004h\x1b[?1049l");
+            assert!(String::from_utf8_lossy(&past.now.sequences()).ends_with("\x1b[?2004h\x1b[?1049l"), "{start:?}");
+        }
     }
 
     #[test]
