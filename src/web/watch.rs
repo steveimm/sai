@@ -78,7 +78,7 @@ async fn follow_repository(project: &Project, mut shown: watch::Receiver<Shown>,
         loop {
             let status = following.borrow_and_update().clone();
             if let Some(status) = status.filter(|status| last.as_ref() != Some(status)) {
-                news.send(ToPage::Git { state: status.as_ref().map(Git::new) }).await?;
+                news.send(ToPage::Git { state: status.as_ref().ok().map(Git::new) }).await?;
                 last = Some(status);
             }
             tokio::select! {

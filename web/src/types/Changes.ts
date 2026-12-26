@@ -27,4 +27,8 @@ commits: Array<Commit>,
 /**
  * Only in a folder without a repository. Then the changes are those since the state that the user has accepted.
  */
-hidden: Hidden | null, };
+hidden: Hidden | null, 
+/**
+ * Whether this folder is one that its repository ignores. Then git does not name new files.
+ */
+isIgnored: boolean, };

@@ -44,6 +44,8 @@ pub struct Changes {
     commits: Vec<Commit>,
     /// Only in a folder without a repository. Then the changes are those since the state that the user has accepted.
     hidden: Option<Hidden>,
+    /// Whether this folder is one that its repository ignores. Then git does not name new files.
+    is_ignored: bool,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -147,6 +149,7 @@ pub async fn list(project: Arc<Project>, _: Nothing) -> Result<Changes, Failure>
         is_merging: state.unfinished == Some("merging"),
         commits,
         hidden: state.hidden,
+        is_ignored: !is_hidden && read(folder, ["check-ignore", "--quiet", "."]).await.is_ok(),
     })
 }
 
@@ -219,10 +222,13 @@ pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<
         file.new_mode(staged).map(|(old, new)| format!("The mode has changed from {old} to {new}.")).into_iter().collect();
     let (old_ends, new_ends) = (line_ends(&before), line_ends(&after));
     if old_ends != new_ends && old_ends.contains(&true) && new_ends.contains(&true) {
-        // When git writes other line ends than it stores, it ignores those of the file.
-        let version = version_of("", &file.path);
-        let is_converted = !staged && read(&place, [OsStr::new("cat-file"), OsStr::new("blob"), &version]).await? != before;
-        notes.extend((!is_converted).then(|| "The line ends have changed.".into()));
+        // With settings such as `core.autocrlf`, git does not see it, and then CRLF makes no difference in the number of lines.
+        let count = async |ends: Option<&str>| {
+            let args = [LITERAL, "diff", "--no-ext-diff", "--no-textconv", "--numstat"].into_iter().chain(ends).chain(["--"]);
+            read(&place, args.map(OsStr::new).chain([file.path.as_os_str()])).await
+        };
+        let is_seen = staged || old_ends[0] == new_ends[0] || count(None).await? != count(Some("--ignore-cr-at-eol")).await?;
+        notes.extend(is_seen.then(|| "The line ends have changed.".into()));
     }
     // The page leaves it out, because it is no character of the text.
     if before.starts_with('\u{feff}') != after.starts_with('\u{feff}') && !before.is_empty() && !after.is_empty() {
@@ -491,7 +497,13 @@ pub mod tests {
     fn init(folder: &Path) {
         fs::create_dir_all(folder).unwrap();
         git_in(folder, &["init", "-q", "-b", "main"]);
-        for (name, value) in [("user.name", "Ann"), ("user.email", "a@a"), ("commit.gpgsign", "false"), ("core.hooksPath", ".git/hooks")] {
+        for (name, value) in [
+            ("user.name", "Ann"),
+            ("user.email", "a@a"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", ".git/hooks"),
+            ("core.autocrlf", "false"),
+        ] {
             git_in(folder, &["config", name, value]);
         }
     }
@@ -1074,6 +1086,34 @@ pub mod tests {
         assert_eq!(trial.sides("windows", false).await, sides("one\r\n", "two\r\n"));
         trial.write("windows", "two\n");
         assert_eq!(note().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_note_names_only_line_ends_that_git_sees() {
+        let trial = Trial::new("work");
+        trial.write("lf", "one\ntwo\n");
+        trial.write("crlf", "one\r\ntwo\r\n");
+        trial.commit_all("Start");
+        let has_note = async |path: &str, text: &str| {
+            trial.write(path, text);
+            file(trial.project.clone(), Side { path: path.into(), staged: false }).await.unwrap().note.is_some()
+        };
+        for (setting, is_seen) in [("false", true), ("input", false), ("true", false)] {
+            trial.git(&["config", "core.autocrlf", setting]);
+            assert_eq!(has_note("lf", "one\r\nnew\r\n").await, is_seen, "{setting}");
+            // git keeps the line ends of a file that it has with CRLF.
+            assert!(has_note("crlf", "one\nnew\n").await, "{setting}");
+            assert!(!has_note("crlf", "one\r\nnew\r\n").await, "{setting}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_its_repository_ignores_is_named() {
+        let trial = Trial::new("work/data");
+        trial.write("a", "one\n");
+        assert!(!trial.list().await.is_ignored);
+        trial.write("../.gitignore", "/data/\n");
+        assert!(trial.list().await.is_ignored);
     }
 
     #[tokio::test]

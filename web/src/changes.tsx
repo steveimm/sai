@@ -98,8 +98,8 @@ export default function ChangesView() {
         await act(name, input)
         setRunning(undefined)
     }
-    /** All others can change what is staged. */
-    const isBusy = () => running() !== undefined && running() !== "push"
+    /** All others change at once what is staged. The network can hang. */
+    const isBusy = () => running() !== undefined && running() !== "push" && running() !== "pull"
     const undo = async (id: string) => {
         const undone = await act<Undone>("undo", { id })
         if (!undone) return
@@ -258,6 +258,9 @@ export default function ChangesView() {
                     <>
                         <Show when={changes().hidden} fallback={<Own changes={changes()} />}>
                             {(hidden) => <Without hidden={hidden()} files={changes().changed} />}
+                        </Show>
+                        <Show when={changes().isIgnored}>
+                            <p class="note">The repository above ignores this folder, so new files are not shown.</p>
                         </Show>
                         <Show when={problem()}>
                             {/* A hook can say a lot before it names the reason. */}

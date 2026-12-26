@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::LazyLock;
@@ -107,8 +108,8 @@ pub struct Look {
     pub hidden: Option<Hidden>,
 }
 
-/// None without git, and when it cannot read the repository.
-type Status = Option<Look>;
+/// Without git, and when it cannot read the repository, the reason.
+type Status = Result<Look, String>;
 
 /// Looks at the repository of the project, once for all tabs.
 #[derive(Default)]
@@ -131,10 +132,10 @@ impl Repository {
                 self.wanted.notified().await;
             }
             let started = Instant::now();
+            let mut status = in_time(look_at(folder)).await.map_err(|failure| failure.error);
             // After a time limit, the last answer stays.
-            if let Ok(status) = tokio::time::timeout(MAX_TIME, look_at(folder)).await {
-                let mut status = status.ok();
-                if let Some(hidden) = status.as_mut().and_then(|look| look.hidden.as_mut()) {
+            if started.elapsed() < MAX_TIME || self.status.borrow().is_none() {
+                if let Ok(Look { hidden: Some(hidden), .. }) = &mut status {
                     first.take(folder, hidden).await;
                 }
                 self.status.send_if_modified(|last| {
@@ -166,12 +167,13 @@ impl Repository {
 
     /// What the last look has found. None when git has failed.
     pub fn last(&self) -> Option<State> {
-        self.status.borrow().as_ref()?.as_ref().map(Look::state)
+        self.status.borrow().as_ref()?.as_ref().ok().map(Look::state)
     }
 
     /// The state that the tabs have heard of last.
     pub async fn state(&self, folder: &Path) -> Result<State, Failure> {
-        if let Some(state) = self.last() { Ok(state) } else { state_now(folder).await }
+        let last = self.status.borrow().as_ref().map(|status| status.as_ref().map(Look::state).map_err(|error| failure(error.clone())));
+        if let Some(last) = last { last } else { state_now(folder).await }
     }
 
     /// Runs a git that changes something, with the hooks and the credentials of the user. What it needs from a user makes it fail.
@@ -330,7 +332,7 @@ async fn look_at(folder: &Path) -> Result<Look, Failure> {
     let places = ["rev-parse", "--show-prefix"].into_iter().chain(paths).chain(["--remotes"]);
     let places = match output_of(folder, places, u64::MAX).await {
         Ok(places) => places,
-        Err(_) if is_missing(folder).await => return hidden::look(folder).await,
+        Err(_) if is_missing(folder).await? => return hidden::look(folder).await,
         Err(failure) => return Err(failure),
     };
     let status = output_of(folder, status, u64::MAX).await?;
@@ -346,15 +348,28 @@ async fn look_at(folder: &Path) -> Result<Look, Failure> {
     Ok(Look { status: status.into(), places: places.into(), unfinished, config, hidden: None })
 }
 
-/// Whether the folder certainly has no repository. All other reasons, such as one of another user, are in the error of git.
-pub async fn is_missing(folder: &Path) -> bool {
-    // git also says so when it cannot read what is there, such as in the middle of `git init`.
-    if tokio::fs::symlink_metadata(folder.join(".git")).await.is_ok() {
-        return false;
-    }
+/// Whether the folder certainly has no repository, or an error when there is one that git does not recognize.
+/// All other reasons, such as one of another user, are in the error of git.
+pub async fn is_missing(folder: &Path) -> Result<bool, Failure> {
     let mut command = Place::from(folder).command();
-    let answer = command.arg("rev-parse").env("LC_ALL", "C").stdin(Stdio::null()).output().await;
-    answer.is_ok_and(|answer| String::from_utf8_lossy(&answer.stderr).contains("not a git repository (or any"))
+    command.arg("rev-parse").env("LC_ALL", "C").stdin(Stdio::null());
+    let answer = in_time(output(command, u64::MAX)).await;
+    if !answer.is_err_and(|failure| failure.error.contains("not a git repository (or any")) {
+        return Ok(false);
+    }
+
+    // git says the same when one is damaged, cannot be read or is only being made. It does not look on another drive.
+    let drive = async |folder: &Path| tokio::fs::metadata(folder).await.map(|metadata| metadata.dev()).ok();
+    let own = drive(folder).await;
+    for above in folder.ancestors() {
+        if drive(above).await != own {
+            break;
+        }
+        if tokio::fs::symlink_metadata(above.join(".git")).await.is_ok() {
+            return Err(failure(format!("git cannot read the repository in {}.", above.display())));
+        }
+    }
+    Ok(true)
 }
 
 /// What git leaves in its folder until a merge, a rebase, or a series of picked or reverted commits is finished.
@@ -391,7 +406,8 @@ pub async fn output_of(place: impl Into<Place>, args: impl IntoIterator<Item: As
 }
 
 async fn output(mut command: Command, max: u64) -> Result<Vec<u8>, Failure> {
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // A filter can want credentials too.
+    command.envs(NO_QUESTIONS).stdout(Stdio::piped()).stderr(Stdio::piped());
     // The group ends what git has started, also when the time is over.
     let (mut child, _group) = Group::spawn(&mut command).map_err(|error| failure(format!("Cannot start git: {error}")))?;
 
