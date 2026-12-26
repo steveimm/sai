@@ -503,6 +503,8 @@ web/src/compare.ts     finds what differs between two texts
   Only `files::open` and `files::lines` also read outside, because a definition can be in a library.
 - A cloned repository can have a link to `/dev/zero` or to a file of `/proc` anywhere, which has no end.
   So every file of the project is read with a limit, as in `files::read` and `read_text`, and `walker` looks at the files with rules first.
+  A short rule can need 1,000 times its size in memory, so `cost_of` counts wildcards, from the top down to each folder.
+  Whoever uses `walker` for a search has to name what is in its `LeftOut`, or the agent takes a folder for searched.
 - Each request and each WebSocket names its project by the ID in front of its path, and a handler gets only this project.
   A folder has a new ID each time it is opened, so a late request of an old page reaches nothing: 410 after closing, 421 on another server.
   428 asks the user about a folder that sai does not know, and 403 is always an error.
@@ -601,6 +603,7 @@ web/src/compare.ts     finds what differs between two texts
 - What writes a file for the page adds it to `Languages::written`, so the servers hear of it at once and only one time.
   All other changes come from the looks at git, see `disk::follow`.
 - The servers hear only of created and deleted files, see `CREATED`, and of one saved file, also when it is gone.
+  They hear of a new folder too, or `ty` never finds the package in it, but not of a known one, which costs `tsc` a second each time.
   To check a change of this, switch between two branches with the real servers, because each one understands the events in its own way.
 - `@codemirror/lsp-client` has gaps: errors of closed files, errors that have to be asked for, references in closed files,
   requests without a connection, and what a completion brings besides its name.

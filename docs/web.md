@@ -124,6 +124,7 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 - The search looks in all files of this folder.
   It leaves out what git ignores, `.git`, links and binary files.
   It names files that are larger than 5 MB or that it cannot read, and folders that it cannot open.
+  It also names a folder whose `.gitignore` is far too large and leaves it out, or the file itself when it is at the top: then no rules count.
   It looks at what is on disk, so not at unsaved text.
 - The three switches are for upper and lower case, whole words and [regular expressions](https://docs.rs/regex/latest/regex/#syntax).
   A match is always in one line.
