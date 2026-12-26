@@ -268,6 +268,7 @@ For a folder without a repository, see the end of this section.
   When a staged file changes again, it is in both lists, and "Changes" has only what is new.
 - **Discard** brings a file back to its staged version, or to that of the last commit, and deletes an untracked one.
   There is no question before and no way back.
+  Before the first commit, it deletes nothing.
   A conflict, a submodule and another repository stay as they are,
   and so does a deleted file when something else is at its place now.
   A file such as `.env` stays too when sai has taken it out of a `.gitignore`, as long as the staged version or the last commit ignores it.

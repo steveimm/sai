@@ -108,11 +108,16 @@ export default function ChangesView() {
     }
 
     const Actions = (own: { staged: boolean; files: Change[]; all?: string }) => {
-        const button = (name: string, icon: Component<{ size: number }>) => (
+        /** Before the first commit, a new file has no earlier state, and the server does not delete it. */
+        const discarded = () => {
+            const isEmpty = changes()?.commits.length === 0 && !changes()?.hidden
+            return isEmpty ? own.files.filter(({ letter }) => !"UARC".includes(letter)) : own.files
+        }
+        const button = (name: string, icon: Component<{ size: number }>, on: () => Change[] = () => own.files) => (
             <Small
                 name={name + (own.all ?? "")}
                 icon={icon}
-                on={own.files}
+                on={on()}
                 since={loaded.latest?.since}
                 isOff={isBusy()}
                 press={(files) => act(name.toLowerCase(), { files })}
@@ -124,7 +129,7 @@ export default function ChangesView() {
                     when={own.staged}
                     fallback={
                         <>
-                            {button("Discard", Undo2)}
+                            <Show when={discarded().length > 0}>{button("Discard", Undo2, discarded)}</Show>
                             <Show when={changes()?.hidden} fallback={button("Stage", Plus)}>
                                 {/* That of all files is above the list. */}
                                 {!own.all && button("Accept", Check)}

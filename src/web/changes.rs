@@ -380,6 +380,10 @@ pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure>
         match file.changed {
             Some('!') => problem = Some(format!("{} has a conflict, so there is no single version to go back to.", file.name())),
             _ if file.is_submodule => problem = Some(format!("{} is a repository of its own, so git does not change it.", file.name())),
+            // There is no earlier state to go back to, and after `git init`, these are all files of the folder.
+            Some('A' | 'R' | 'C' | 'U') if !has_commit && !place.is_hidden() => {
+                problem = Some(format!("{} was not deleted, because there is no commit yet.", file.name()));
+            }
             // After `git add --intent-to-add`, git knows only the name, and restoring would empty the file.
             Some('A' | 'R' | 'C' | 'U') => {
                 back.extend(file.gone_path(false).map(Path::to_path_buf));
@@ -725,6 +729,25 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn before_the_first_commit_nothing_is_deleted() {
+        let trial = Trial::new("work");
+        ["a", "named", "staged"].iter().for_each(|path| trial.write(path, "one\n"));
+        trial.git(&["add", "staged"]);
+        trial.git(&["add", "--intent-to-add", "named"]);
+        trial.write("staged", "two\n");
+        assert_eq!(trial.shown().await, "A staged | U a, A named, M staged");
+        for path in ["a", "named"] {
+            assert_eq!(trial.discard(&[path]).await.unwrap_err(), format!("{path} was not deleted, because there is no commit yet."));
+        }
+        // What is staged is a state to go back to.
+        trial.discard(&["a", "staged"]).await.unwrap_err();
+        assert_eq!(trial.shown().await, "A staged | U a, A named");
+        trial.git(&["commit", "-qm", "Start", "staged"]);
+        trial.discard(&["a", "named"]).await.unwrap();
+        assert_eq!(trial.shown().await, " | ");
+    }
+
+    #[tokio::test]
     async fn what_git_has_ignored_is_not_deleted() {
         let kept = |path: &str| Err(format!("git ignored {path} before, so it was not deleted."));
         // The project can be a part of the repository, and the `.gitignore` above it counts too.
@@ -956,6 +979,7 @@ pub mod tests {
     async fn a_name_that_is_not_utf_8_is_a_name_like_any_other() {
         use std::os::unix::ffi::OsStrExt;
         let trial = Trial::new("work");
+        trial.git(&["commit", "-q", "--allow-empty", "-m", "Start"]);
         let names: [&[u8]; 2] = [b"caf\xe9", b"caf\xe8"];
         let place = |name: &[u8]| trial.project.folder().join(OsStr::from_bytes(name));
         // Some file systems refuse such a name.
