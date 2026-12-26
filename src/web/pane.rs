@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::env::var_os;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -121,10 +122,6 @@ impl Pane {
     pub fn join(&self) -> (usize, [Message; 2], broadcast::Receiver<Message>) {
         let mut state = self.state();
         state.tabs += 1;
-        // A shell does not draw its lines again, but a program that fills the screen does.
-        if matches!(self.program, Program::Sai(_)) || state.past.fills_screen() {
-            state.order(Order::Redraw);
-        }
         let (first, output) = self.picture(&state);
         (state.tabs, first, output)
     }
@@ -135,6 +132,10 @@ impl Pane {
     }
 
     fn picture(&self, state: &State) -> ([Message; 2], broadcast::Receiver<Message>) {
+        // A shell does not draw its lines again, but a program that fills the screen does.
+        if matches!(self.program, Program::Sai(_)) || state.past.fills_screen() {
+            state.order(Order::Redraw);
+        }
         ([ToPage::Terminal(state.terminal).message(), Message::binary(state.past.output())], self.output.subscribe())
     }
 
@@ -251,7 +252,7 @@ impl Pane {
         let mut front = own_id;
         let mut look_at: Option<Instant> = None;
         let mut buffer = vec![0; 16 * 1024];
-        let mut unwritten: Vec<u8> = Vec::new();
+        let mut unwritten: VecDeque<u8> = VecDeque::new();
         let mut is_open = true;
         // sai draws everything again only when the size changes, so the terminal is one row smaller for a moment.
         let mut smaller_until: Option<Instant> = None;
@@ -272,13 +273,13 @@ impl Pane {
                     Err(_) => {}
                 },
                 Ok(mut ready) = side.writable(), if is_open && !unwritten.is_empty() => {
-                    if let Ok(Ok(count)) = ready.try_io(|side| pty::write(side, &unwritten)) {
+                    if let Ok(Ok(count)) = ready.try_io(|side| pty::write(side, unwritten.as_slices().0)) {
                         unwritten.drain(..count);
                     }
                 }
                 Some(order) = orders.recv() => match order {
                     Order::Close => break,
-                    Order::Write(keys) => unwritten.extend_from_slice(&keys),
+                    Order::Write(keys) => unwritten.extend(&keys),
                     Order::Resize(new) => {
                         size = new;
                         if smaller_until.is_none() {
