@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::web::api::{Failure, Nothing};
 use crate::web::files::{self, MAX_BYTES};
-use crate::web::git::{ChangedFile, failure, read, read_file, shown, state_now};
+use crate::web::git::{ChangedFile, Place, failure, read, read_file, shown, state_now};
+use crate::web::hidden::Hidden;
 use crate::web::project::Project;
 
 /// How many of the latest commits the page shows.
@@ -41,6 +42,8 @@ pub struct Changes {
     changed: Vec<Change>,
     /// The latest one comes first.
     commits: Vec<Commit>,
+    /// Only in a folder without a repository. Then the changes are those since the state that the user has accepted.
+    hidden: Option<Hidden>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -120,7 +123,8 @@ pub struct Sides {
 pub async fn list(project: Arc<Project>, _: Nothing) -> Result<Changes, Failure> {
     let folder = project.folder();
     let state = project.repository.state(folder).await?;
-    let has_remote = !read(folder, ["remote"]).await?.is_empty();
+    let is_hidden = state.hidden.is_some();
+    let has_remote = !is_hidden && !read(folder, ["remote"]).await?.is_empty();
     // Without an upstream, a commit counts as pushed when any remote branch has it.
     let published = if state.ahead_behind.is_some() { "@{upstream}" } else { "--remotes" };
     let commits = if state.commit.is_some() { commits(folder, has_remote.then_some(published)).await? } else { Vec::new() };
@@ -133,7 +137,7 @@ pub async fn list(project: Arc<Project>, _: Nothing) -> Result<Changes, Failure>
         state.files.iter().filter_map(change).collect()
     };
     Ok(Changes {
-        staged: side(true),
+        staged: if is_hidden { Vec::new() } else { side(true) },
         changed: side(false),
         branch: state.branch,
         upstream: state.upstream,
@@ -142,6 +146,7 @@ pub async fn list(project: Arc<Project>, _: Nothing) -> Result<Changes, Failure>
         has_remote,
         is_merging: state.unfinished == Some("merging"),
         commits,
+        hidden: state.hidden,
     })
 }
 
@@ -165,8 +170,9 @@ async fn commits(folder: &Path, published: Option<&str>) -> Result<Vec<Commit>, 
 
 /// What the page shows of a file. After its last change is gone, both sides are the same.
 pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<Sides, Failure> {
-    let folder = project.folder();
-    let files = project.repository.state(folder).await?.files;
+    let state = project.repository.state(project.folder()).await?;
+    let place = state.place(project.folder());
+    let files = state.files;
     // After `git rm --cached`, a file is in the state twice, with one letter each.
     let file = match files.into_iter().filter(|file| file.name() == path).max_by_key(|file| file.letter(staged).is_some()) {
         Some(file) => file,
@@ -184,9 +190,9 @@ pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<
     let version = async |name: &str, path: &Path| {
         let version = version_of(name, path);
         if file.is_submodule {
-            return read(folder, [OsStr::new("rev-parse"), &version]).await.map(|commit| submodule(&commit));
+            return read(&place, [OsStr::new("rev-parse"), &version]).await.map(|commit| submodule(&commit));
         }
-        files::text(&shown(path), read_file(folder, &version, MAX_BYTES).await?)
+        files::text(&shown(path), read_file(&place, &version, MAX_BYTES).await?)
     };
     let latest = async || {
         if staged { Ok((version("", &file.path).await?, false)) } else { on_disk(&project, &file.path).await }
@@ -215,7 +221,7 @@ pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<
     if old_ends != new_ends && old_ends.contains(&true) && new_ends.contains(&true) {
         // When git writes other line ends than it stores, it ignores those of the file.
         let version = version_of("", &file.path);
-        let is_converted = !staged && read(folder, [OsStr::new("cat-file"), OsStr::new("blob"), &version]).await? != before;
+        let is_converted = !staged && read(&place, [OsStr::new("cat-file"), OsStr::new("blob"), &version]).await? != before;
         notes.extend((!is_converted).then(|| "The line ends have changed.".into()));
     }
     // The page leaves it out, because it is no character of the text.
@@ -240,7 +246,7 @@ fn submodule(commit: &str) -> String {
 async fn on_disk(project: &Arc<Project>, path: &Path) -> Result<(String, bool), Failure> {
     let place = project.place(path)?;
     if place.symlink_metadata().is_ok_and(|metadata| metadata.is_dir()) {
-        return read(&place, ["rev-parse", "HEAD"]).await.map(|commit| (submodule(&commit), false));
+        return read(place.as_path(), ["rev-parse", "HEAD"]).await.map(|commit| (submodule(&commit), false));
     }
 
     // Another file can have the name that the page has for one that is not UTF-8.
@@ -259,52 +265,63 @@ async fn on_disk(project: &Arc<Project>, path: &Path) -> Result<(String, bool), 
     }
 }
 
-struct Chosen {
+pub struct Chosen {
+    /// The repository to which the action belongs.
+    pub place: Place,
+    pub hidden: Option<Hidden>,
     /// Those whose change is still the one that the page has shown.
-    files: Vec<ChangedFile>,
+    pub files: Vec<ChangedFile>,
     /// All others in the state.
     others: Vec<ChangedFile>,
     /// What to say about the first one that has another change by now.
-    problem: Option<String>,
+    pub problem: Option<String>,
 }
 
-async fn chosen(project: &Project, Files { files }: Files, staged: bool) -> Result<Chosen, Failure> {
+pub async fn chosen(project: &Project, Files { files }: Files, staged: bool) -> Result<Chosen, Failure> {
     let mut wanted: HashMap<String, String> = files.into_iter().map(|file| (file.id, file.path)).collect();
     let is_wanted = |file: &ChangedFile| file.letter(staged).is_some() && wanted.remove(&file.id(staged)).is_some();
-    let (files, others) = state_now(project.folder()).await?.files.into_iter().partition(is_wanted);
+    let state = state_now(project.folder()).await?;
+    let (place, hidden) = (state.place(project.folder()), state.hidden);
+    let (files, others) = state.files.into_iter().partition(is_wanted);
     let problem = wanted.into_values().min().map(|path| {
         // The page has shown something old.
         project.repository.look();
         format!("{path} has changed in the meantime, so nothing was done to it.")
     });
-    Ok(Chosen { files, others, problem })
+    Ok(Chosen { place, hidden, files, others, problem })
 }
 
 /// Runs a git that changes these paths.
-async fn change<'a>(project: &Project, args: &[&str], paths: impl IntoIterator<Item = &'a Path>) -> Result<(), Failure> {
+async fn change<'a>(project: &Project, place: &Place, args: &[&str], paths: impl IntoIterator<Item = &'a Path>) -> Result<(), Failure> {
     let paths: Vec<&[u8]> = paths.into_iter().map(|path| path.as_os_str().as_bytes()).collect();
     if paths.is_empty() {
         return Ok(());
     }
-    project.repository.change(project.folder(), args, paths.join(&0)).await
+    project.repository.change(place, args, paths.join(&0)).await
 }
 
 /// Takes exactly these paths out of the index. For `git add` and `git reset`, a path is also a folder with all that is in it.
-async fn forget<'a>(project: &Project, paths: impl IntoIterator<Item = &'a Path>) -> Result<(), Failure> {
-    change(project, &["update-index", "--force-remove", "-z", "--stdin"], paths).await
+pub async fn forget<'a>(project: &Project, place: &Place, paths: impl IntoIterator<Item = &'a Path>) -> Result<(), Failure> {
+    change(project, place, &["update-index", "--force-remove", "-z", "--stdin"], paths).await
 }
 
-fn result(problem: Option<String>) -> Result<(), Failure> {
+pub fn result(problem: Option<String>) -> Result<(), Failure> {
     problem.map_or(Ok(()), |problem| Err(failure(problem)))
+}
+
+/// The index of a hidden repository is what the user has accepted, so staging there would do something else.
+fn refuse_hidden(place: &Place) -> Result<(), Failure> {
+    result(place.is_hidden().then(|| "This folder has no git repository.".into()))
 }
 
 pub async fn stage(project: Arc<Project>, files: Files) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    let Chosen { files, mut problem, .. } = chosen(&project, files, false).await?;
+    let Chosen { place, files, mut problem, .. } = chosen(&project, files, false).await?;
+    refuse_hidden(&place)?;
     // They go first, because a link or a file can be in place of their folder.
-    forget(&project, files.iter().filter_map(|file| file.gone_path(false))).await?;
+    forget(&project, &place, files.iter().filter_map(|file| file.gone_path(false))).await?;
     let there = files.iter().filter(|file| file.changed != Some('D')).map(|file| &*file.path);
-    change(&project, &[&[LITERAL, "add", "--all"], &PATHS[..]].concat(), there).await?;
+    change(&project, &place, &[&[LITERAL, "add", "--all"], &PATHS[..]].concat(), there).await?;
 
     if let Some(file) = files.iter().find(|file| file.changed == Some('M') && file.is_submodule && !file.has_new_commit) {
         problem = Some(format!("{} is a repository of its own, so its changes have to be committed there.", file.name()));
@@ -315,7 +332,8 @@ pub async fn stage(project: Arc<Project>, files: Files) -> Result<(), Failure> {
 /// `git restore --staged` would do the same as `git reset`, but not before the first commit.
 pub async fn unstage(project: Arc<Project>, files: Files) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    let Chosen { mut files, others, mut problem } = chosen(&project, files, true).await?;
+    let Chosen { place, mut files, others, mut problem, .. } = chosen(&project, files, true).await?;
+    refuse_hidden(&place)?;
     let is_new = |file: &ChangedFile| matches!(file.staged, Some('A' | 'R' | 'C'));
 
     // A file cannot be in the index together with a folder of the same name, so git would drop what is staged there.
@@ -329,16 +347,16 @@ pub async fn unstage(project: Arc<Project>, files: Files) -> Result<(), Failure>
         taken.is_none()
     });
 
-    forget(&project, files.iter().filter(|file| is_new(file)).map(|file| &*file.path)).await?;
+    forget(&project, &place, files.iter().filter(|file| is_new(file)).map(|file| &*file.path)).await?;
     let back = files.iter().filter_map(|file| if is_new(file) { file.gone_path(true) } else { Some(&file.path) });
-    change(&project, &[&[LITERAL, "reset", "--quiet"], &PATHS[..]].concat(), back).await?;
+    change(&project, &place, &[&[LITERAL, "reset", "--quiet"], &PATHS[..]].concat(), back).await?;
     result(problem)
 }
 
 /// Goes on without the files that cannot be discarded, and names one of them at the end.
 pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    let Chosen { files, mut problem, .. } = chosen(&project, files, false).await?;
+    let Chosen { place, files, mut problem, .. } = chosen(&project, files, false).await?;
     let (mut new, mut back) = (Vec::new(), Vec::new());
     for file in files {
         match file.changed {
@@ -353,11 +371,11 @@ pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure>
         }
     }
 
-    forget(&project, new.iter().filter(|file| file.changed != Some('U')).map(|file| &*file.path)).await?;
+    forget(&project, &place, new.iter().filter(|file| file.changed != Some('U')).map(|file| &*file.path)).await?;
     for files in new.chunks(MAX_CLEAN) {
         let args = [LITERAL, "clean", "--force", "--quiet", "--"].map(OsStr::new);
         let args = args.into_iter().chain(files.iter().map(|file| file.path.as_os_str()));
-        project.repository.change(project.folder(), args, "").await?;
+        project.repository.change(&place, args, "").await?;
     }
 
     let folder = project.folder().to_path_buf();
@@ -369,7 +387,7 @@ pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure>
         (back, kept.or(taken))
     };
     let (back, other_problem) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
-    change(&project, &[&[LITERAL, "restore"], &PATHS[..]].concat(), back.iter().map(PathBuf::as_path)).await?;
+    change(&project, &place, &[&[LITERAL, "restore"], &PATHS[..]].concat(), back.iter().map(PathBuf::as_path)).await?;
     result(problem.or(other_problem))
 }
 
@@ -477,6 +495,14 @@ pub mod tests {
             Self { root, project }
         }
 
+        /// A folder without a repository.
+        pub fn without_git() -> Self {
+            let root = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+            fs::create_dir(root.path().join("work")).unwrap();
+            let project = Arc::new(Project::new(root.path().join("work")).unwrap());
+            Self { root, project }
+        }
+
         pub fn git(&self, args: &[&str]) -> String {
             git_in(self.project.folder(), args)
         }
@@ -509,7 +535,7 @@ pub mod tests {
         }
 
         /// The staged files and the changed ones, such as `M a, R b < c | U d`.
-        async fn shown(&self) -> String {
+        pub async fn shown(&self) -> String {
             let changes = self.list().await;
             let name = |change: &Change| {
                 let old = change.old_path.iter().map(|old| format!(" < {old}")).collect::<String>();
@@ -519,7 +545,7 @@ pub mod tests {
         }
 
         /// These files as the page shows them now. One that is in no list has no ID.
-        async fn files(&self, paths: &[&str], staged: bool) -> Files {
+        pub async fn files(&self, paths: &[&str], staged: bool) -> Files {
             let changes = self.list().await;
             let list = if staged { changes.staged } else { changes.changed };
             let id = |path: &str| list.iter().find(|change| change.path == path).map(|change| change.id.clone()).unwrap_or_default();
@@ -534,7 +560,7 @@ pub mod tests {
             unstage(self.project.clone(), self.files(paths, true).await).await.unwrap();
         }
 
-        async fn discard(&self, paths: &[&str]) -> Result<(), String> {
+        pub async fn discard(&self, paths: &[&str]) -> Result<(), String> {
             self.discard_shown(self.files(paths, false).await).await
         }
 
@@ -556,7 +582,7 @@ pub mod tests {
         }
 
         /// The text before and after a change, or why there is none.
-        async fn sides(&self, path: &str, staged: bool) -> (String, String) {
+        pub async fn sides(&self, path: &str, staged: bool) -> (String, String) {
             match file(self.project.clone(), Side { path: path.into(), staged }).await {
                 Ok(sides) => (sides.before, sides.after),
                 Err(failure) => ("error".into(), failure.error),
@@ -1025,10 +1051,6 @@ pub mod tests {
         trial.commit("Start").await.unwrap();
         assert!(started.elapsed().as_secs() < 30);
         assert!(trial.push().await.unwrap_err().contains("No configured push destination"));
-
-        fs::remove_dir_all(trial.project.folder().join(".git")).unwrap();
-        let failure = list(trial.project.clone(), Nothing {}).await.err().unwrap();
-        assert_eq!(failure.error, "This folder has no git repository.");
     }
 
     #[tokio::test]

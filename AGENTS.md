@@ -104,6 +104,7 @@ src/web/tab.rs         the WebSocket of one tab and its messages
 src/web/pane.rs        sai in a pseudo-terminal, with modes.rs for what a later tab has to hear
 src/web/watch.rs       tells a tab what has changed on disk
 src/web/git.rs         runs git, and its state for all tabs
+src/web/hidden.rs      the repository below ~/.sai for a folder that has none
 src/web/changes.rs     lists, compares, stages, commits, pushes and pulls changes
 src/web/branches.rs    lists, switches and creates branches
 src/web/files.rs       lists, reads, saves, creates, renames and deletes files
@@ -506,6 +507,15 @@ web/src/compare.ts     finds what differs between two texts
 - The page is drawn before its main script has run, so `public/theme.js` sets the chosen colors, or a dark page would start white.
 - `sai serve` does not set the variables of `[env]`.
   sai would take them for those of the shell, and a change in the config would have no effect.
+- A folder without a repository has a hidden one, and each look and each action finds out anew which one counts.
+  The hidden one counts only when git finds no repository and there is no `.git`, see `git::is_missing`.
+  Any other error of git is shown, because a real repository can be the reason.
+- Every git of the page starts with `Place::command`, which removes variables such as `GIT_DIR`.
+  They would lead it to another repository.
+  For the hidden one, it also leaves out all settings of the user, because a filter or a hook would run and change the bytes of a file.
+- The index of the hidden repository is the accepted state.
+  Its only commit is made again after each change, see `hidden::save`, and nobody sees it.
+  So staging, committing and branches refuse a hidden place, and accepting refuses a real one.
 - Each tab looks at its own paths, and one loop looks at git for all of them, so a slow git holds up no file.
   Nothing runs while no page is visible.
   A slow look is followed by a pause of 20 times its duration, but of at most 30 seconds, or the page would be out of date for minutes.
@@ -916,6 +926,8 @@ Ask before you change one.
   Their commands share the environment of the server, and its end or a crash ends all of them.
 - `sai serve` never takes another port by itself and opens no browser.
   Other users can read the arguments of a program, and the address has the token.
+- The first state of a folder without a repository is taken when the page looks at it first, and nothing in the folder shows that.
+  A folder that was moved starts anew, because nothing says for certain that it is the same one.
 - No axum, no git library, no file watcher and no crate for the pseudo-terminal.
   They would add more to the program than the own code that replaces them.
 - The built page is not in git.

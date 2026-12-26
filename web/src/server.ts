@@ -22,7 +22,7 @@ type Connection = "starting" | "open" | "lost" | "refused" | "outdated" | "close
 
 const [connection, setConnection] = createSignal<Connection>("starting")
 const [project, setProject] = createSignal<Welcome>()
-/** Null without a repository, and undefined until the server has looked. */
+/** Null when git has failed, and undefined until the server has looked. */
 const [git, setGit] = createSignal<Git | null>()
 /** Whether the folder is still on disk. */
 const [exists, setExists] = createSignal(true)
