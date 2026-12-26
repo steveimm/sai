@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::web::api::{Failure, Nothing};
 use crate::web::files::{self, MAX_BYTES};
-use crate::web::git::{ChangedFile, failure, is_unfinished, read, read_file, shown, state_now};
+use crate::web::git::{ChangedFile, failure, read, read_file, shown, state_now};
 use crate::web::project::Project;
 
 /// How many of the latest commits the page shows.
@@ -140,7 +140,7 @@ pub async fn list(project: Arc<Project>, _: Nothing) -> Result<Changes, Failure>
         ahead: state.ahead_behind.map(|(ahead, _)| ahead),
         behind: state.ahead_behind.map_or(0, |(_, behind)| behind),
         has_remote,
-        is_merging: state.is_merging,
+        is_merging: state.unfinished == Some("merging"),
         commits,
     })
 }
@@ -403,8 +403,8 @@ pub async fn undo(project: Arc<Project>, Latest { id }: Latest) -> Result<Undone
         return Err(refuse("There is a newer commit."));
     }
     // The latest commit can belong to another branch in a rebase, and git itself refuses this only while there is a conflict.
-    let has_conflict = state_now(folder).await?.files.iter().any(|file| file.changed == Some('!'));
-    if has_conflict || is_unfinished(folder).await? {
+    let state = state_now(folder).await?;
+    if state.unfinished.is_some() || state.files.iter().any(|file| file.changed == Some('!')) {
         return Err(refuse("git is in the middle of something, such as a merge or a rebase. Finish it first."));
     }
 
@@ -433,8 +433,14 @@ pub async fn push(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
     project.repository.change(project.folder(), ["-c", "push.autoSetupRemote=true", "push"], "").await
 }
 
+/// Does what the config says about a pull. A conflict is left to the user, as an error and in the list of changes.
+pub async fn pull(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
+    let _index = project.repository.index.lock().await;
+    project.repository.change(project.folder(), ["pull"], "").await
+}
+
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::process::Command;
@@ -442,7 +448,7 @@ mod tests {
     use super::*;
     use crate::files::TemporaryFolder;
 
-    fn git_in(folder: &Path, args: &[&str]) -> String {
+    pub fn git_in(folder: &Path, args: &[&str]) -> String {
         let output = Command::new("git").args(args).current_dir(folder).output().unwrap();
         assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).unwrap().trim_end().into()
@@ -457,13 +463,13 @@ mod tests {
     }
 
     /// A repository in the folder `work`, with a project in it.
-    struct Trial {
-        root: TemporaryFolder,
-        project: Arc<Project>,
+    pub struct Trial {
+        pub root: TemporaryFolder,
+        pub project: Arc<Project>,
     }
 
     impl Trial {
-        fn new(project: &str) -> Self {
+        pub fn new(project: &str) -> Self {
             let root = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
             init(&root.path().join("work"));
             fs::create_dir_all(root.path().join(project)).unwrap();
@@ -471,19 +477,24 @@ mod tests {
             Self { root, project }
         }
 
-        fn git(&self, args: &[&str]) -> String {
+        pub fn git(&self, args: &[&str]) -> String {
             git_in(self.project.folder(), args)
         }
 
-        fn write(&self, path: &str, text: impl AsRef<[u8]>) {
+        pub fn write(&self, path: &str, text: impl AsRef<[u8]>) {
             let path = self.project.folder().join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
 
-        fn commit_all(&self, message: &str) {
+        pub fn commit_all(&self, message: &str) {
             self.git(&["add", "--all"]);
             self.git(&["commit", "-qm", message]);
+        }
+
+        /// For a git that has to stop, such as at a conflict.
+        pub fn fails(&self, args: &[&str]) -> bool {
+            !Command::new("git").args(args).current_dir(self.project.folder()).output().unwrap().status.success()
         }
 
         fn hook(&self, name: &str, script: &str) {
@@ -1059,6 +1070,49 @@ mod tests {
         trial.git(&["checkout", "-q", "--detach"]);
         assert_eq!(trial.list().await.branch, None);
         assert!(trial.push().await.unwrap_err().contains("not currently on a branch"));
+    }
+
+    #[tokio::test]
+    async fn a_pull_does_what_the_config_says() {
+        let trial = Trial::new("work");
+        let pull = async || pull(trial.project.clone(), Nothing {}).await.map_err(|failure| failure.error);
+        trial.write("a", "one\n");
+        trial.commit_all("One");
+        assert!(pull().await.is_err());
+        git_in(trial.root.path(), &["init", "-q", "--bare", "-b", "main", "remote"]);
+        trial.git(&["remote", "add", "origin", &trial.root.path().join("remote").display().to_string()]);
+        trial.push().await.unwrap();
+        git_in(trial.root.path(), &["clone", "-q", "remote", "other"]);
+        let other = trial.root.path().join("other");
+        let theirs = |text: &str| {
+            fs::write(other.join("a"), text).unwrap();
+            git_in(&other, &["-c", "user.name=b", "-c", "user.email=b@b", "commit", "-qam", text]);
+            git_in(&other, &["push", "-q"]);
+        };
+        let text = || fs::read_to_string(trial.project.folder().join("a")).unwrap();
+
+        theirs("two");
+        pull().await.unwrap();
+        assert_eq!(text(), "two");
+        // A file with changes of its own is in the way.
+        theirs("three");
+        trial.write("a", "mine\n");
+        assert!(pull().await.unwrap_err().contains("would be overwritten"));
+        assert_eq!(text(), "mine\n");
+
+        // Both sides have a commit, and without a setting, git does not decide.
+        trial.commit_all("Mine");
+        trial.git(&["config", "pull.rebase", "false"]);
+        trial.git(&["config", "pull.ff", "only"]);
+        assert!(pull().await.is_err());
+        trial.git(&["config", "--unset", "pull.ff"]);
+        let error = pull().await.unwrap_err();
+        assert!(error.contains("CONFLICT"), "{error}");
+        assert_eq!((trial.shown().await.as_str(), trial.list().await.is_merging), (" | ! a", true));
+        trial.write("a", "both\n");
+        trial.stage(&["a"]).await;
+        trial.commit("Merge").await.unwrap();
+        assert_eq!((trial.list().await.behind, trial.list().await.is_merging), (0, false));
     }
 
     #[tokio::test]

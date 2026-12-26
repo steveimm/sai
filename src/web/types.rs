@@ -6,6 +6,7 @@ use ts_rs::{Config, TS};
 
 use crate::files::TemporaryFolder;
 use crate::web::api::Failure;
+use crate::web::branches::{Branches, Target};
 use crate::web::changes::{Changes, Sides, Undone};
 use crate::web::files::{Entry, Location, NewEntry, Rename, Save, Saved, TextFile, Wanted};
 use crate::web::language::Ended;
@@ -29,6 +30,8 @@ fn the_types_of_the_page_are_up_to_date() {
     ToPage::export_all(&config).unwrap();
     Welcome::export_all(&config).unwrap();
     Changes::export_all(&config).unwrap();
+    Branches::export_all(&config).unwrap();
+    Target::export_all(&config).unwrap();
     Sides::export_all(&config).unwrap();
     Undone::export_all(&config).unwrap();
     Location::export_all(&config).unwrap();

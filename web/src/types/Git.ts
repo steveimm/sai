@@ -7,4 +7,16 @@ export type Git = {
 /**
  * How many files have changed.
  */
-files: number, };
+files: number, 
+/**
+ * Null when no branch is checked out.
+ */
+branch: string | null, 
+/**
+ * The start of the ID of the current commit. Null before the first one.
+ */
+commit: string | null, 
+/**
+ * What git has not finished, such as "merging".
+ */
+unfinished: string | null, };

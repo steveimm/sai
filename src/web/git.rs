@@ -31,9 +31,9 @@ const MAX_OUTPUT: usize = 32 << 10;
 #[derive(Clone, PartialEq)]
 pub struct Look {
     status: Bytes,
-    /// The way from the top of the repository to the project, two paths in `.git`, and the commits of all remote branches.
+    /// The way from the top of the repository to the project, some paths in `.git`, and the commits of all remote branches.
     places: Bytes,
-    is_merging: bool,
+    unfinished: Option<&'static str>,
     /// When the config has changed, which names the remote repositories.
     config: Option<SystemTime>,
 }
@@ -136,12 +136,18 @@ pub fn failure(error: String) -> Failure {
 pub struct Git {
     /// How many files have changed.
     files: usize,
+    /// Null when no branch is checked out.
+    branch: Option<String>,
+    /// The start of the ID of the current commit. Null before the first one.
+    commit: Option<String>,
+    /// What git has not finished, such as "merging".
+    unfinished: Option<&'static str>,
 }
 
 impl Look {
     fn state(&self) -> State {
         let prefix = self.places.split(|byte| *byte == b'\n').next().unwrap_or_default();
-        State { is_merging: self.is_merging, ..State::new(&self.status, prefix) }
+        State { unfinished: self.unfinished, ..State::new(&self.status, prefix) }
     }
 }
 
@@ -156,15 +162,20 @@ pub async fn state_now(folder: &Path) -> Result<State, Failure> {
 /// Asks git about the branch, its commit and the changed files in this folder. It can start a filter that the config names.
 async fn look_at(folder: &Path) -> Result<Look, Failure> {
     let status = ["status", "--porcelain=v2", "-z", "--branch", "--ahead-behind", "--untracked-files=all", "--", "."];
-    let places = ["rev-parse", "--show-prefix", "--git-path", "MERGE_HEAD", "--git-path", "config", "--remotes"];
+    let paths = ["config"].into_iter().chain(UNFINISHED.map(|(name, _)| name)).flat_map(|name| ["--git-path", name]);
+    let places = ["rev-parse", "--show-prefix"].into_iter().chain(paths).chain(["--remotes"]);
     let places = output_of(folder, places, u64::MAX).await?;
     let status = output_of(folder, status, u64::MAX).await?;
 
     let mut paths = places.split(|byte| *byte == b'\n').skip(1).map(|path| folder.join(OsStr::from_bytes(path)));
-    let (merge, config) = (paths.next().unwrap_or_default(), paths.next().unwrap_or_default());
-    let is_merging = tokio::fs::metadata(merge).await.is_ok();
-    let config = tokio::fs::metadata(config).await.and_then(|metadata| metadata.modified()).ok();
-    Ok(Look { status: status.into(), places: places.into(), is_merging, config })
+    let config = tokio::fs::metadata(paths.next().unwrap_or_default()).await.and_then(|metadata| metadata.modified()).ok();
+    let mut unfinished = None;
+    for (path, (_, doing)) in paths.zip(UNFINISHED) {
+        if unfinished.is_none() && tokio::fs::symlink_metadata(path).await.is_ok() {
+            unfinished = Some(doing);
+        }
+    }
+    Ok(Look { status: status.into(), places: places.into(), unfinished, config })
 }
 
 /// Whether git has found no repository. All other reasons, such as one of another user, are in the error of git.
@@ -173,19 +184,15 @@ async fn is_missing(folder: &Path) -> bool {
     answer.is_ok_and(|answer| String::from_utf8_lossy(&answer.stderr).contains("not a git repository"))
 }
 
-/// What git leaves in its folder while a merge, a rebase, or a series of picked or reverted commits is not finished.
-const UNFINISHED: [&str; 6] = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"];
-
-pub async fn is_unfinished(folder: &Path) -> Result<bool, Failure> {
-    let args = UNFINISHED.iter().flat_map(|name| ["--git-path", name]);
-    let places = read(folder, ["rev-parse"].into_iter().chain(args)).await?;
-    for place in places.lines() {
-        if tokio::fs::symlink_metadata(folder.join(place)).await.is_ok() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
+/// What git leaves in its folder until a merge, a rebase, or a series of picked or reverted commits is finished.
+const UNFINISHED: [(&str, &str); 6] = [
+    ("MERGE_HEAD", "merging"),
+    ("rebase-merge", "rebasing"),
+    ("rebase-apply", "rebasing"),
+    ("CHERRY_PICK_HEAD", "cherry-picking"),
+    ("REVERT_HEAD", "reverting"),
+    ("sequencer", "cherry-picking"),
+];
 
 async fn in_time<Output>(answer: impl Future<Output = Result<Output, Failure>>) -> Result<Output, Failure> {
     let result = tokio::time::timeout(MAX_TIME, answer).await;
@@ -239,7 +246,8 @@ pub struct State {
     pub upstream: Option<String>,
     /// How many commits only the branch and only its upstream has. None when the upstream is missing or not there yet.
     pub ahead_behind: Option<(usize, usize)>,
-    pub is_merging: bool,
+    /// What git has not finished, such as "merging".
+    pub unfinished: Option<&'static str>,
     pub files: Vec<ChangedFile>,
 }
 
@@ -384,7 +392,8 @@ impl State {
 
 impl Git {
     pub fn new(look: &Look) -> Self {
-        Self { files: State::new(&look.status, b"").files.len() }
+        let State { files, branch, commit, unfinished, .. } = look.state();
+        Self { files: files.len(), branch, commit: commit.map(|id| id.chars().take(7).collect()), unfinished }
     }
 }
 
