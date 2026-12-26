@@ -334,11 +334,11 @@ function createServer(known: LanguageServer, folder: string) {
 
     let socket: WebSocket | undefined
     let reason: Ended | undefined
-    const connect = () => {
+    const connect = (isReturning = false) => {
         if (socket || files.files.length === 0 || untrack(connection) !== "open") return
         setState({ type: "starting" })
         setMessage(undefined)
-        const next = openSocket(`/language?${new URLSearchParams({ server: known.name, folder })}`)
+        const next = openSocket(`/language?${new URLSearchParams({ server: known.name, folder, isReturning: String(isReturning) })}`)
         socket = next
         const handlers = new Set<(message: string) => void>()
         const begin = () => {
@@ -389,13 +389,13 @@ function createServer(known: LanguageServer, folder: string) {
         if (ended && ended.type !== "outdated") return setState(ended)
         setState({ type: "starting" })
         // It has ended for another environment, or because of one that is new.
-        if (ended) askParts().then(connect)
+        if (ended) askParts().then(() => connect())
         else setTimeout(connect, RETRY)
     }
     // The user turns to this tab again. Another folder can have installed the program in the meantime.
     addEventListener("focus", () => {
         const now = untrack(state)
-        if (now.type === "taken" || (now.type === "missing" && !now.text)) connect()
+        if (now.type === "taken" || (now.type === "missing" && !now.text)) connect(true)
     })
 
     const close = (file: OpenFile) => {
@@ -415,9 +415,9 @@ function createServer(known: LanguageServer, folder: string) {
                 close(file)
             }
         })
-        // Its program was just installed, or the user has started it in the view.
+        // Its program was just installed, or the user has started it in the view. An installation does not start one that was stopped.
         createEffect(() => {
-            if (wantedServer()?.name === known.name && untrack(state).type !== "ready") connect()
+            if (wantedServer()?.name === known.name && untrack(state).type !== "ready") connect(true)
         })
         // sai changes files too, also those that no view shows.
         createEffect(() => {
@@ -442,7 +442,7 @@ function createServer(known: LanguageServer, folder: string) {
             if (file.tokens?.text !== file.doc) color()
         },
         /** Starts it again after it has ended. */
-        connect,
+        connect: () => connect(),
         isOpen: (path: string) => files.files.some((file) => file.path === path),
         /** Whether the server has the text that the document has now. */
         knows: (document: Document) => files.files.some((file) => file.document === document && file.doc === document.text()),

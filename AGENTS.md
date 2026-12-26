@@ -507,7 +507,7 @@ web/src/compare.ts     finds what differs between two texts
 - What goes on without a request belongs in `Project::run`, and a loop for a tab has to wait for `Project::closed` too.
 - One open folder can be inside of another one, so `Project::lock_files` is one lock for all.
   The lock of the index is not, because a hook can hold it for minutes, so two folders in one repository can get the error of git.
-- The type of what a handler gets or returns has `ts_rs::TS` in tests and is listed in `types.rs`.
+- The type of what a handler returns, or gets with more than one field, has `ts_rs::TS` in tests and is listed in `types.rs`.
   That test writes `web/src/types` and fails when they were out of date, so run it twice.
 - What a tab sends behind its token is lost, so it waits for an answer first, also at `/language`.
 - `sai serve` does not set the variables of `[env]`.
@@ -595,6 +595,7 @@ web/src/compare.ts     finds what differs between two texts
   After an update or a removal, the servers of all open projects end as outdated, see `Projects::renew`.
 - A server that has ended starts only with a new connection.
   The page makes one by itself when the server was outdated or the network was gone, and never after a crash.
+  A tab that only gets the focus says so, because it must not start what the user has stopped in another one, see `Joining`.
 - A Python file belongs to the part of the project with the nearest `.venv`, which only the server knows.
   So the page asks for it each time it shows such a file, and moves the document to another server when it has changed.
 - `disk::follow` has no look of its own at git, so it runs only with a visible page.

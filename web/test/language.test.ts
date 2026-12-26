@@ -6,7 +6,10 @@ import type { Ended } from "../src/types/Ended.ts"
 import type { LanguageServer } from "../src/types/LanguageServer.ts"
 
 const ty: LanguageServer = { name: "ty", hasEnvironments: false, files: { py: "python" } }
+/** One that each part of the project has for itself. */
+const parted: LanguageServer = { name: "parted", hasEnvironments: true, files: { part: "part" } }
 const files = new Map<string, string>()
+const posted: string[] = []
 const listeners = new Map<string, () => void>()
 /** The connections to the language server, the latest one last. */
 const connections: Socket[] = []
@@ -20,12 +23,14 @@ interface Message {
 }
 
 class Socket {
+    address: string
     sent: Message[] = []
     onopen = () => {}
     onclose: (() => void) | null = () => {}
     onmessage: ((_: { data: string }) => void) | null = null
 
     constructor(address: string) {
+        this.address = address
         if (address.endsWith("/socket")) main = this
         else connections.push(this)
     }
@@ -57,9 +62,14 @@ Object.assign(globalThis, {
     sessionStorage: storage,
     history: { replaceState: () => {} },
     location: { hash: "", search: "", protocol: "http:", host: "a" },
-    fetch: async (address: string) => {
+    fetch: async (address: string, init: RequestInit) => {
         const path = new URL(address, "http://a").searchParams.get("path") ?? ""
-        if (!address.includes("/api/file")) return Response.json({ id: "1", folder: "/work", version: "1", languageServers: [ty] })
+        if (address.includes("/api/languages/")) {
+            if (init.method === "POST") posted.push(`${address.split("/").at(-1)} ${init.body}`)
+            return Response.json(address.includes("/part?") ? { folder: path.split("/")[0], environment: null, isChosen: false } : null)
+        }
+        if (address.includes("/api/languages?")) return Response.json({ servers: [], warning: null })
+        if (!address.includes("/api/file")) return Response.json({ id: "1", folder: "/work", version: "1", languageServers: [ty, parted] })
         return Response.json({ text: files.get(path), hash: `hash of ${files.get(path)}` })
     },
 })
@@ -68,6 +78,7 @@ const { documentAt } = await import("../src/documents.ts")
 const { pathOf, serverFor, uriOf } = await import("../src/language.ts")
 const { start } = await import("../src/server.ts")
 const { closeTab, openTab, tabs } = await import("../src/tabs.ts")
+const programs = await import("../src/programs.ts")
 
 const settle = async () => {
     for (let index = 0; index < 5; index++) await new Promise((done) => setImmediate(done))
@@ -230,6 +241,41 @@ test("a tab whose server was taken gets it back when the user turns to it", asyn
     latest().end({ type: "outdated" })
     await settle()
     assert.equal(connections.length, 3)
+})
+
+test("only the focus says that the user has just come back", async () => {
+    const isReturning = () => new URL(latest().address, "http://a").searchParams.get("isReturning")
+    await open("h.py", "h")
+    await answer()
+    assert.equal(isReturning(), "false")
+    latest().end({ type: "taken" })
+    listeners.get("focus")?.()
+    assert.equal(isReturning(), "true")
+    await answer()
+    latest().end({ type: "stopped" })
+    listeners.get("focus")?.()
+    assert.equal(connections.length, 2)
+    server.connect()
+    assert.equal(isReturning(), "false")
+})
+
+test("a server can take any time for its start", async () => {
+    await open("i.py", "i")
+    latest().say({ type: "alive" })
+    for (let time = 0; time < 70_000; time += 10_000) await pass(10_000)
+    await answer()
+    assert.deepEqual([connections.length, server.state().type], [1, "ready"])
+})
+
+test("a start counts for each part with an open file, also when nothing has shown it yet", async () => {
+    await programs.start("parted")
+    for (const path of ["one/a.part", "one/b.part", "two/c.part"]) openTab({ kind: "file", path })
+    await programs.start("parted")
+    const folders = ["", "one", "two"]
+    assert.deepEqual(
+        posted,
+        folders.map((folder) => `start ${JSON.stringify({ server: "parted", folder })}`),
+    )
 })
 
 test("errors come from both ways in which a server gives them, and only for the text that it knows", async () => {

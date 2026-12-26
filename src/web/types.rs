@@ -9,9 +9,9 @@ use crate::web::api::Failure;
 use crate::web::branches::{Branches, Target};
 use crate::web::changes::{Changes, Sides, Undone};
 use crate::web::files::{Entry, Location, NewEntry, Rename, Save, Saved, TextFile, Together, Wanted};
-use crate::web::language::Ended;
 use crate::web::language::environment::{Choice, Environments, Part};
 use crate::web::language::programs::Programs;
+use crate::web::language::{Ended, WantedServer};
 use crate::web::names::{Links, Name, Names};
 use crate::web::projects::{Close, Folder, Open, Typed, Welcome};
 use crate::web::search::{Found, Replace, Replaced};
@@ -57,6 +57,7 @@ fn the_types_of_the_page_are_up_to_date() {
     Wanted::export_all(&config).unwrap();
     Together::export_all(&config).unwrap();
     Ended::export_all(&config).unwrap();
+    WantedServer::export_all(&config).unwrap();
     Programs::export_all(&config).unwrap();
     Part::export_all(&config).unwrap();
     Environments::export_all(&config).unwrap();

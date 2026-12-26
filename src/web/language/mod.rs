@@ -6,8 +6,8 @@ pub mod programs;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{self, Arc, MutexGuard};
 
 use anyhow::{Result, anyhow, ensure};
 use futures_util::{SinkExt, StreamExt};
@@ -195,11 +195,21 @@ impl Ended {
 /// Names a server, as what follows `/language?` in the address and in requests.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub struct Wanted {
-    pub server: String,
+pub struct WantedServer {
+    server: String,
     /// The part of the project that it is for, relative to the project. Empty for all of it.
     #[serde(default)]
+    folder: String,
+}
+
+/// What follows `/language?` in the address.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Joining {
+    pub server: String,
     pub folder: String,
+    /// Whether the user has only turned to the tab again. That starts no server that he has stopped.
+    pub is_returning: bool,
 }
 
 impl Kind {
@@ -233,6 +243,8 @@ struct Running {
 #[derive(Default)]
 pub struct Languages {
     running: Mutex<HashMap<Key, Running>>,
+    /// Those that the user has stopped, until he starts them or a page is loaded.
+    stopped: sync::Mutex<BTreeSet<Key>>,
     pub written: Written,
 }
 
@@ -252,8 +264,17 @@ impl Languages {
     }
 
     /// Gives a server to a page. The one that had it before loses it.
-    async fn join(&self, kind: &'static Kind, project: &Project, folder: String, page: Page) -> Result<(), Failure> {
+    async fn join(&self, kind: &'static Kind, project: &Project, joining: Joining, page: Page) -> Result<(), Failure> {
+        let Joining { folder, is_returning, .. } = joining;
+        if is_returning && self.stopped().contains(&(kind.name, folder.clone())) {
+            let _ = page.end.send(Ended::Stopped);
+            return Ok(());
+        }
         self.send(kind, project, folder, Some(Order::Join(page))).await
+    }
+
+    fn stopped(&self) -> MutexGuard<'_, BTreeSet<Key>> {
+        self.stopped.lock().expect("a panic ends sai")
     }
 
     /// Starts a server without a page, which then waits for one.
@@ -263,7 +284,9 @@ impl Languages {
 
     /// Ends a server until the user starts it again.
     pub async fn stop(&self, kind: &'static Kind, folder: String) {
-        if let Some(server) = self.running.lock().await.get(&(kind.name, folder)) {
+        let key = (kind.name, folder);
+        if let Some(server) = self.running.lock().await.get(&key) {
+            self.stopped().insert(key);
             // It has ended already when nobody hears this.
             let _ = server.orders.send(Order::Stop);
         }
@@ -300,6 +323,7 @@ impl Languages {
         let top = project.resolve(&folder)?;
         let mut running = self.running.lock().await;
         let key = (kind.name, folder);
+        self.stopped().remove(&key);
         if let Some(server) = running.get(&key).filter(|server| !server.orders.is_closed()) {
             let Some(own) = order.take() else { return Ok(()) };
             match server.orders.send(own) {
@@ -331,11 +355,11 @@ impl Languages {
     }
 }
 
-pub async fn start(project: Arc<Project>, Wanted { server, folder }: Wanted) -> Result<(), Failure> {
+pub async fn start(project: Arc<Project>, WantedServer { server, folder }: WantedServer) -> Result<(), Failure> {
     project.languages.start(kind_of(&server)?, &project, folder).await
 }
 
-pub async fn stop(project: Arc<Project>, Wanted { server, folder }: Wanted) -> Result<(), Failure> {
+pub async fn stop(project: Arc<Project>, WantedServer { server, folder }: WantedServer) -> Result<(), Failure> {
     project.languages.stop(kind_of(&server)?, folder).await;
     Ok(())
 }
@@ -346,14 +370,14 @@ pub fn kind_of(name: &str) -> Result<&'static Kind, Failure> {
 }
 
 /// Connects a tab to a language server until one of them is gone. After the answer to the login, each message is one of the protocol.
-pub async fn talk(server: Arc<Server>, project: Arc<Project>, kind: &'static Kind, folder: String, stream: Stream) -> Result<()> {
+pub async fn talk(server: Arc<Server>, project: Arc<Project>, kind: &'static Kind, joining: Joining, stream: Stream) -> Result<()> {
     let (mut sink, mut source) = tab::login(&server, stream).await?.split();
     sink.send(ToPage::Alive.message()).await?;
     let (input, from_page) = mpsc::channel(MAX_WAITING);
     let (to_page, mut output) = mpsc::channel(MAX_WAITING);
     let (end, ended) = oneshot::channel();
     let page = Page { input: from_page, output: to_page, end };
-    project.languages.join(kind, &project, folder, page).await.map_err(|failure| anyhow!(failure.error))?;
+    project.languages.join(kind, &project, joining, page).await.map_err(|failure| anyhow!(failure.error))?;
 
     let is_alive = AtomicBool::new(true);
     let read = async {

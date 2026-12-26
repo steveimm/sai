@@ -1,9 +1,10 @@
 import { batch, createSignal, untrack } from "solid-js"
-import { serverOf } from "./languages.ts"
+import { askPart, ownerOf, serverOf } from "./languages.ts"
 import { request } from "./server.ts"
 import { tabs } from "./tabs.ts"
 import type { Loading } from "./types/Loading.ts"
 import type { Programs } from "./types/Programs.ts"
+import type { WantedServer } from "./types/WantedServer.ts"
 import { isEditable } from "./unsaved.ts"
 
 /** The time between two questions, in milliseconds. A download changes faster than the memory. */
@@ -73,10 +74,11 @@ export function follow(isShown: boolean) {
     ask()
 }
 
-async function act(path: string, server: string, folder = "") {
+async function act(path: string, wanted: { server: string } | WantedServer) {
+    const { server } = wanted
     setProblem(server)
     try {
-        await request("POST", path, { server, folder })
+        await request("POST", path, { ...wanted })
         if (path === INSTALL) loading.add(server)
     } catch (error) {
         setProblem(server, (error as Error).message)
@@ -84,15 +86,15 @@ async function act(path: string, server: string, folder = "") {
     await ask()
 }
 
-export const install = (name: string) => act(INSTALL, name)
-export const remove = (name: string) => act("/api/programs/remove", name)
-export const stop = (name: string, folder: string) => act("/api/languages/stop", name, folder)
+export const install = (server: string) => act(INSTALL, { server })
+export const remove = (server: string) => act("/api/programs/remove", { server })
+export const stop = (server: string, folder: string) => act("/api/languages/stop", { server, folder })
 
-/** The page starts the servers of its open files itself. Without such a file, a server only waits for one. */
-export async function start(name: string) {
-    const isOpen = untrack(tabs).some((tab) => isEditable(tab) && serverOf(tab.path)?.name === name)
-    if (!isOpen) return act("/api/languages/start", name)
-    setProblem(name)
-    setWantedServer({ name })
-    await ask()
+/** Starts a server for each part of the project with an open file, also when its tab was not shown yet. Without one, it waits for a file. */
+export async function start(server: string) {
+    const files = untrack(tabs).filter((tab) => isEditable(tab) && serverOf(tab.path)?.name === server)
+    await Promise.all(files.map(({ path }) => askPart(path)))
+    const folders = new Set(files.map(({ path }) => ownerOf(path)?.folder ?? ""))
+    await Promise.all([...(folders.size > 0 ? folders : [""])].map((folder) => act("/api/languages/start", { server, folder })))
+    setWantedServer({ name: server })
 }
