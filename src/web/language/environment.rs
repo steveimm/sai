@@ -1,13 +1,16 @@
 use std::collections::BTreeSet;
 use std::env::var_os;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use anyhow::{Result as Checked, bail};
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::config::State;
+use crate::files::read_text;
 use crate::text::{home, resolve};
 use crate::web::api::Failure;
 use crate::web::files::Location;
@@ -65,8 +68,22 @@ pub struct Choice {
     environment: Option<String>,
 }
 
+/// What the file of an environment says. A cloned repository can have a link to /proc in its place, which has no end and does not count.
+fn config_of(folder: &Path) -> Option<String> {
+    read_text(&folder.join("pyvenv.cfg")).ok()
+}
+
 fn is_environment(folder: &Path) -> bool {
-    folder.join("pyvenv.cfg").is_file() || folder.join("conda-meta").is_dir()
+    folder.join("conda-meta").is_dir() || config_of(folder).is_some()
+}
+
+/// Refuses a folder in which the server would read such a file itself.
+pub fn check(root: &Path) -> Checked<()> {
+    let path = root.join(".venv/pyvenv.cfg");
+    match read_text(&path) {
+        Err(error) if error.kind() != ErrorKind::PermissionDenied && path.exists() => bail!("Cannot read {}: {error}.", path.display()),
+        _ => Ok(()),
+    }
 }
 
 /// The first two numbers of a version.
@@ -78,21 +95,17 @@ impl Environment {
     /// None when there is no environment in this folder.
     fn at(folder: &Path, project: &Path) -> Option<Self> {
         let is_conda = folder.join("conda-meta").is_dir();
-        if !is_environment(folder) {
-            return None;
-        }
         let version = if is_conda {
             let packages = fs::read_dir(folder.join("conda-meta")).into_iter().flatten().flatten();
             let name = packages.filter_map(|package| package.file_name().into_string().ok());
             name.filter_map(|name| name.strip_prefix("python-")?.split_once('-').map(|(version, _)| version.to_string()))
                 .find(|version| is_version(version))
         } else {
-            let config = fs::read_to_string(folder.join("pyvenv.cfg")).unwrap_or_default();
             let value = |line: &str| {
                 let (name, value) = line.split_once('=')?;
                 ["version", "version_info"].contains(&name.trim()).then(|| value.trim().to_string())
             };
-            config.lines().find_map(value)
+            config_of(folder)?.lines().find_map(value)
         };
         let name = match folder.strip_prefix(project) {
             Ok(path) => path,
@@ -112,7 +125,7 @@ fn is_version(text: &str) -> bool {
 /// The nearest folder above a file that has an environment of its own.
 fn part_of(file: &Path, project: &Path) -> PathBuf {
     let above = file.ancestors().skip(1).take_while(|folder| folder.starts_with(project));
-    above.into_iter().find(|folder| folder.join(".venv/pyvenv.cfg").is_file()).unwrap_or(project).into()
+    above.into_iter().find(|folder| config_of(&folder.join(".venv")).is_some()).unwrap_or(project).into()
 }
 
 /// The environment of a part without a choice: its own one, or else the one of the terminal.
@@ -177,7 +190,8 @@ pub fn list(project: &Project, Folder { folder }: Folder) -> Result<Environments
     let mut folders = Vec::new();
     inside(project, MAX_DEPTH, &mut folders);
     folders.sort();
-    folders.extend(conda());
+    let others: Vec<_> = conda().into_iter().filter(|folder| !folders.contains(folder)).collect();
+    folders.extend(others);
     let found = folders.iter().filter_map(|folder| Environment::at(folder, project)).collect();
     Ok(Environments { automatic: automatic(&part, project), found })
 }
@@ -232,6 +246,15 @@ mod tests {
         };
         assert_eq!(at("apps/one/src/main.py"), ("apps/one".into(), "apps/one/.venv".into(), "3.12".into(), false));
         assert_eq!(at("apps/two/main.py"), (String::new(), ".venv".into(), "3.13".into(), false));
+
+        // Files of /proc are regular and have no end either.
+        for part in ["apps/three", "tools"] {
+            add(&format!("{part}/.venv/pyvenv.cfg"), "version = 3.14\n");
+            assert!(check(&folder.path().join(part)).is_ok());
+            fs::File::options().write(true).open(folder.path().join(part).join(".venv/pyvenv.cfg")).unwrap().set_len(1 << 30).unwrap();
+            assert!(check(&folder.path().join(part)).is_err());
+        }
+        assert_eq!(at("apps/three/main.py").0, "");
 
         let mut found = Vec::new();
         inside(folder.path(), MAX_DEPTH, &mut found);

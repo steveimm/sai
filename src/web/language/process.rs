@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use reqwest::Url;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -19,9 +19,10 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::config::sai_dir;
 use crate::process::exec::Group;
 use crate::process::log;
+use crate::text::tail_str;
 use crate::web::language::disk::Changes;
 use crate::web::language::programs::Program;
-use crate::web::language::{Ended, Kind};
+use crate::web::language::{Ended, Kind, environment};
 
 /// How long a server stays without a page. A page that is loaded again needs it at once, and some take long to start.
 const MAX_IDLE: Duration = Duration::from_secs(600);
@@ -29,6 +30,10 @@ const MAX_IDLE: Duration = Duration::from_secs(600);
 const MAX_UNWRITTEN: usize = 1 << 20;
 /// How long the last words of a server that has ended can take.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
+/// More than any message of a server has.
+const MAX_MESSAGE: usize = 1 << 30;
+/// How much of the name of a part is in the name of its log. The system allows 255 bytes for all of it.
+const MAX_NAME: usize = 150;
 /// The ID of the only `initialize` that a server gets.
 const INITIALIZE: &str = "initialize";
 
@@ -43,7 +48,7 @@ pub enum Order {
     Join(Page),
     /// Files have changed on disk.
     Change(Arc<Changes>),
-    /// The packages of the project have changed.
+    /// It has to start again, such as for other packages, another environment or another version of its program.
     End,
     /// The user does not want it any more.
     Stop,
@@ -148,8 +153,11 @@ impl Process {
     fn start(start: Start) -> Result<Option<Self>> {
         let options = start.options();
         let Start { kind, program: Some(program), part, root, .. } = start else { return Ok(None) };
-        let name = format!("{}-{}", kind.name, part.display()).trim_end_matches('/').replace([' ', '/'], "-");
-        let path = sai_dir().join("logs").join(format!("language-{name}.log"));
+        if kind.has_environments {
+            environment::check(&root)?;
+        }
+        let part = part.to_string_lossy().trim_end_matches('/').replace([' ', '/'], "-");
+        let path = sai_dir().join("logs").join(format!("language-{}-{}.log", kind.name, tail_str(&part, MAX_NAME)));
         let (errors, printed) = log::create(&path).context("Cannot write its log")?;
         let mut command = Command::new(&program.path);
         command.args(kind.args).current_dir(&root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(errors.try_clone()?);
@@ -216,6 +224,7 @@ impl Process {
         let rest = async { while self.output.recv().await.is_some() {} };
         let _ = tokio::time::timeout(EXIT_GRACE, rest).await;
         let text = self.printed.try_clone().map(log::end_of).unwrap_or_default();
+        let text = if text.is_empty() { "It has ended without a message.".into() } else { text };
         match self.answer {
             Some(_) => Ended::Crashed { text },
             None => Ended::missing(self.kind, text),
@@ -249,10 +258,10 @@ impl Process {
     }
 
     fn tell_changes(&mut self, changes: &Changes) {
-        self.say("workspace/didChangeWatchedFiles", json!({ "changes": changes.events }));
-        // rust-analyzer runs cargo only after a file was saved, and clangd reads headers again only then. One file is enough.
-        let is_own = |path: &&PathBuf| path.extension().is_some_and(|ending| self.kind.files.iter().any(|(own, _)| ending == *own));
-        if let Some(uri) = changes.written.iter().rfind(is_own).and_then(|path| uri_of(path)) {
+        self.say("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
+        // rust-analyzer runs cargo only after a file was saved, and clangd reads headers again only then, also for one that is gone.
+        let is_own = |uri: &&str| uri.rsplit_once('.').is_some_and(|(_, ending)| self.kind.files.iter().any(|(own, _)| ending == *own));
+        if let Some(uri) = changes.iter().filter_map(|change| change["uri"].as_str()).rfind(is_own) {
             self.say("textDocument/didSave", json!({ "textDocument": { "uri": uri } }));
         }
     }
@@ -295,6 +304,8 @@ impl Process {
         params["rootUri"] = json!(root);
         params["workspaceFolders"] = json!([{ "uri": root, "name": self.root.file_name().unwrap_or_default().to_string_lossy() }]);
         params["initializationOptions"] = self.options.take();
+        // Then the server asks for its settings, which `answer` has.
+        params["capabilities"]["workspace"]["configuration"] = json!(!(self.kind.settings)().is_null());
         self.write(&json!({ "jsonrpc": "2.0", "id": INITIALIZE, "method": "initialize", "params": params }));
     }
 
@@ -321,7 +332,7 @@ impl Process {
         match (id, method) {
             (Some(id), Some(method)) => {
                 let is_news = method.ends_with("/refresh");
-                let answer = answer(id, method, &message["params"]);
+                let answer = answer(id, method, &message["params"], &(self.kind.settings)());
                 self.write(&answer);
                 if is_news && self.is_ready {
                     self.send(&json!({ "jsonrpc": "2.0", "method": message["method"], "params": null })).await;
@@ -373,12 +384,12 @@ impl Process {
 }
 
 /// The answer to a request of the server. The page can do nothing of what they ask for.
-fn answer(id: Value, method: &str, params: &Value) -> Value {
+fn answer(id: Value, method: &str, params: &Value, settings: &Value) -> Value {
     let result = match method {
         "client/registerCapability" | "client/unregisterCapability" | "window/workDoneProgress/create" => Value::Null,
         // The page hears of these without an ID.
         "workspace/diagnostic/refresh" | "workspace/semanticTokens/refresh" => Value::Null,
-        "workspace/configuration" => vec![Value::Null; params["items"].as_array().map_or(0, Vec::len)].into(),
+        "workspace/configuration" => vec![settings.clone(); params["items"].as_array().map_or(0, Vec::len)].into(),
         _ => return json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } }),
     };
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
@@ -406,7 +417,9 @@ async fn read(stdout: ChildStdout, mut log: File, messages: mpsc::Sender<Value>)
                 _ => log.write_all(line.as_bytes())?,
             }
         }
-        let mut body = vec![0; length.unwrap_or_default()];
+        let length = length.unwrap_or_default();
+        ensure!(length <= MAX_MESSAGE, "A message is too large");
+        let mut body = vec![0; length];
         stdout.read_exact(&mut body).await?;
         messages.send(serde_json::from_slice(&body)?).await?;
     }

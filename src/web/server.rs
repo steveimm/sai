@@ -18,7 +18,7 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 
 use crate::web::api::{self, Failure, Reply};
-use crate::web::language::{self, Wanted, kind_of};
+use crate::web::language::{self, Joining, kind_of};
 use crate::web::page;
 use crate::web::projects::Projects;
 use crate::web::tab::{self, Stream};
@@ -114,9 +114,9 @@ impl Server {
                     open_socket(request, |stream| terminals::talk(self, project, id, stream))
                 }
                 _ => {
-                    let wanted: Wanted = api::query(&request)?;
-                    let kind = kind_of(&wanted.server)?;
-                    open_socket(request, |stream| language::talk(self, project, kind, wanted.folder, stream))
+                    let joining: Joining = api::query(&request)?;
+                    let kind = kind_of(&joining.server)?;
+                    open_socket(request, |stream| language::talk(self, project, kind, joining, stream))
                 }
             };
         }

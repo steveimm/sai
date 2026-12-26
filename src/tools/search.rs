@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::read::HEAD_BYTES;
 use super::{MAX_BYTES, Output, given, tool};
-use crate::find::{denied, walker};
+use crate::find::{denied, is_walked, walker};
 use crate::text::{clip, composed, expand_home, first_names, resolve};
 
 const MAX_MATCHES: usize = 100;
@@ -158,7 +158,7 @@ fn walk(root: &Path, glob: Option<&str>, limit: &Limit) -> Result<impl Iterator<
     let limit = limit.clone();
     builder.filter_entry(move |entry| {
         let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
-        !limit.is_reached() && entry.file_name() != ".git" && !globs.matched(composed_path(entry.path()), is_folder).is_ignore()
+        !limit.is_reached() && is_walked(entry) && !globs.matched(composed_path(entry.path()), is_folder).is_ignore()
     });
     Ok(builder.build().filter_map(|entry| match entry {
         Ok(entry) => entry.file_type().is_some_and(|kind| !kind.is_dir()).then(|| Ok(entry.into_path())),

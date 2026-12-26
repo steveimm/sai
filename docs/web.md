@@ -246,7 +246,9 @@ Commands that sai runs do not use it.
 - `clangd` needs a `compile_commands.json` to find references in files that are not open.
   `cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` writes one.
   It keeps its index in `.cache`, so add that to `.gitignore`.
-- What sai changes on disk reaches the servers after about a second while the page is visible, except for files that git ignores.
+- What sai changes on disk reaches the servers after about a second while the page is visible, except for files that git ignores and those in submodules.
+- `tsc` loads no types from the network.
+  When a package has none, install them, such as `npm install -D @types/lodash`.
 - `ty` and `tsc` start again when the packages of the Python environment or of `node_modules` change.
 - A server ends 10 minutes after its last file was closed.
   `rust-analyzer` can need several GB of memory in a large project.

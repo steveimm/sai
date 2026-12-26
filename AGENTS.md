@@ -498,6 +498,8 @@ web/src/compare.ts     finds what differs between two texts
 - Paths of the page go through `Project::resolve`, which follows links and refuses what is outside of the project.
   Renaming and deleting use `Project::place`, which does not follow them, or they would act on what the link leads to.
   Only `files::open` and `files::lines` also read outside, because a definition can be in a library.
+- A cloned repository can have a link to `/dev/zero` or to a file of `/proc` anywhere, which has no end.
+  So every file of the project is read with a limit, as in `files::read` and `read_text`, and `walker` looks at the files with rules first.
 - Each request and each WebSocket names its project by the ID in front of its path, and a handler gets only this project.
   A folder has a new ID each time it is opened, so a late request of an old page reaches nothing: 410 after closing, 421 on another server.
   428 asks the user about a folder that sai does not know, and 403 is always an error.
@@ -506,7 +508,7 @@ web/src/compare.ts     finds what differs between two texts
 - What goes on without a request belongs in `Project::run`, and a loop for a tab has to wait for `Project::closed` too.
 - One open folder can be inside of another one, so `Project::lock_files` is one lock for all.
   The lock of the index is not, because a hook can hold it for minutes, so two folders in one repository can get the error of git.
-- The type of what a handler gets or returns has `ts_rs::TS` in tests and is listed in `types.rs`.
+- The type of what a handler returns, or gets with more than one field, has `ts_rs::TS` in tests and is listed in `types.rs`.
   That test writes `web/src/types` and fails when they were out of date, so run it twice.
 - What a tab sends behind its token is lost, so it waits for an answer first, also at `/language`.
 - `sai serve` does not set the variables of `[env]`.
@@ -600,10 +602,14 @@ web/src/compare.ts     finds what differs between two texts
   After an update or a removal, the servers of all open projects end as outdated, see `Projects::renew`.
 - A server that has ended starts only with a new connection.
   The page makes one by itself when the server was outdated or the network was gone, and never after a crash.
+  A tab that only gets the focus says so, because it must not start what the user has stopped in another one, see `Joining`.
 - A Python file belongs to the part of the project with the nearest `.venv`, which only the server knows.
   So the page asks for it each time it shows such a file, and moves the document to another server when it has changed.
 - `disk::follow` has no look of its own at git, so it runs only with a visible page.
   What writes a file for the page adds it to `Languages::written`, so the servers hear of it at once and only one time.
+  It keeps what it knows also without a server, and tells all that it does not know, so nothing is lost right after a start.
+- The servers hear only of created and deleted files, see `CREATED`, and of one saved file, also when it is gone.
+  To check a change of this, switch between two branches with the real servers, because each one understands the events in its own way.
 - `@codemirror/lsp-client` has gaps: errors of closed files, errors that have to be asked for, references in closed files,
   requests without a connection, and what a completion brings besides its name.
   So of its features only the documentation and the parameters are used, and `request` is replaced in `language.ts`.
@@ -904,6 +910,7 @@ Ask before you change one.
   It never comes from the project, because a cloned repository can have any program.
   Even `--version` runs outside of it, because a `rust-toolchain.toml` could make rustup run one.
 - sai downloads a program only after a click and never updates one by itself.
+  `tsc` would run `npm` to load types for the packages of a project, so its settings turn that off.
   It takes the official releases and no package of `uv`, `npm` or `rustup`, because these programs can be missing.
 - `tar`, `zip` and `flate2` unpack them, because not every Linux has `unzip`.
   `aws-lc-rs` makes the checksums, which TLS needs anyway.

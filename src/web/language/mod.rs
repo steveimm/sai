@@ -6,8 +6,8 @@ pub mod programs;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{self, Arc, MutexGuard};
 
 use anyhow::{Result, anyhow, ensure};
 use futures_util::{SinkExt, StreamExt};
@@ -44,7 +44,9 @@ pub struct Kind {
     /// Files at the top of a project.
     roots: &'static [&'static str],
     download: Download,
+    /// What it gets at its start, and what it gets when it asks for its settings.
     options: fn() -> Value,
+    settings: fn() -> Value,
     /// What the packages of a project change below its top. The server does not look at these itself.
     packages: &'static [&'static str],
     /// Whether each part of a project can have packages and a version of its own, as in Python.
@@ -74,6 +76,7 @@ static KINDS: [Kind; 4] = [
         },
         // In the same folder, its cargo and that of sai would wait for each other.
         options: || json!({ "cargo": { "targetDir": true } }),
+        settings: || Value::Null,
         packages: &[],
         has_environments: false,
     },
@@ -85,6 +88,7 @@ static KINDS: [Kind; 4] = [
         roots: &["pyproject.toml", "ty.toml", "setup.py", "setup.cfg", "requirements.txt"],
         download: Download { source: Source::GitHub("astral-sh/ty"), file: "ty-{system}.tar.gz", systems: RUST_SYSTEMS, program: "ty" },
         options: || Value::Null,
+        settings: || Value::Null,
         packages: &[".venv", "uv.lock", "poetry.lock"],
         has_environments: true,
     },
@@ -115,6 +119,8 @@ static KINDS: [Kind; 4] = [
             program: "lib/tsc",
         },
         options: || Value::Null,
+        // It would run npm to load types from the network, for the packages that a package.json names.
+        settings: || json!({ "disableAutomaticTypeAcquisition": true, "tsserver": { "automaticTypeAcquisition": { "enabled": false } } }),
         packages: &["node_modules", "node_modules/.package-lock.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"],
         has_environments: false,
     },
@@ -132,6 +138,7 @@ static KINDS: [Kind; 4] = [
             program: "bin/clangd",
         },
         options: || Value::Null,
+        settings: || Value::Null,
         packages: &[],
         has_environments: false,
     },
@@ -185,14 +192,24 @@ impl Ended {
     }
 }
 
-/// Names a server, as what follows `/language?` in the address and in requests.
+/// Names a server that the user starts or stops.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub struct Wanted {
-    pub server: String,
+pub struct WantedServer {
+    server: String,
     /// The part of the project that it is for, relative to the project. Empty for all of it.
     #[serde(default)]
+    folder: String,
+}
+
+/// What follows `/language?` in the address.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Joining {
+    pub server: String,
     pub folder: String,
+    /// Whether the user has only turned to the tab again. That starts no server that he has stopped.
+    pub is_returning: bool,
 }
 
 impl Kind {
@@ -215,8 +232,9 @@ type Key = (&'static str, String);
 
 struct Running {
     kind: &'static Kind,
+    /// The part of the project, and where the server works. Without parts, that can be a folder below.
+    top: PathBuf,
     root: PathBuf,
-    environment: Option<PathBuf>,
     orders: mpsc::UnboundedSender<Order>,
     packages: Stamps,
     process: process::Id,
@@ -226,6 +244,8 @@ struct Running {
 #[derive(Default)]
 pub struct Languages {
     running: Mutex<HashMap<Key, Running>>,
+    /// Those that the user has stopped, until he starts them or a page is loaded.
+    stopped: sync::Mutex<BTreeSet<Key>>,
     pub written: Written,
 }
 
@@ -245,8 +265,17 @@ impl Languages {
     }
 
     /// Gives a server to a page. The one that had it before loses it.
-    async fn join(&self, kind: &'static Kind, project: &Project, folder: String, page: Page) -> Result<(), Failure> {
+    async fn join(&self, kind: &'static Kind, project: &Project, joining: Joining, page: Page) -> Result<(), Failure> {
+        let Joining { folder, is_returning, .. } = joining;
+        if is_returning && self.stopped().contains(&(kind.name, folder.clone())) {
+            let _ = page.end.send(Ended::Stopped);
+            return Ok(());
+        }
         self.send(kind, project, folder, Some(Order::Join(page))).await
+    }
+
+    fn stopped(&self) -> MutexGuard<'_, BTreeSet<Key>> {
+        self.stopped.lock().expect("a panic ends sai")
     }
 
     /// Starts a server without a page, which then waits for one.
@@ -256,7 +285,9 @@ impl Languages {
 
     /// Ends a server until the user starts it again.
     pub async fn stop(&self, kind: &'static Kind, folder: String) {
-        if let Some(server) = self.running.lock().await.get(&(kind.name, folder)) {
+        let key = (kind.name, folder);
+        if let Some(server) = self.running.lock().await.get(&key) {
+            self.stopped().insert(key);
             // It has ended already when nobody hears this.
             let _ = server.orders.send(Order::Stop);
         }
@@ -293,6 +324,7 @@ impl Languages {
         let top = project.resolve(&folder)?;
         let mut running = self.running.lock().await;
         let key = (kind.name, folder);
+        self.stopped().remove(&key);
         if let Some(server) = running.get(&key).filter(|server| !server.orders.is_closed()) {
             let Some(own) = order.take() else { return Ok(()) };
             match server.orders.send(own) {
@@ -304,31 +336,30 @@ impl Languages {
         let project = project.folder().to_path_buf();
         let part = Path::new(project.file_name().unwrap_or_default()).join(&key.1);
         let look = move || {
-            let environment = if kind.has_environments { environment::current(&top, &project) } else { None };
-            let environment = environment.map(|environment| PathBuf::from(environment.path));
             // A part was chosen because it is a top itself.
-            let root = if top == project { kind.root(&project) } else { top };
-            let packages = disk::packages(kind, &root, environment.as_deref());
-            (Start { kind, program: kind.program(&project), part, root, environment }, packages)
+            let root = if top == project { kind.root(&project) } else { top.clone() };
+            let packages = disk::packages(kind, &top, &root, &project);
+            let environment = packages.environment.clone();
+            (Start { kind, program: kind.program(&project), part, root, environment }, packages, top)
         };
-        let (start, packages) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
-        let (root, environment) = (start.root.clone(), start.environment.clone());
+        let (start, packages, top) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
+        let root = start.root.clone();
         let (orders, waiting) = mpsc::unbounded_channel();
         if let Some(order) = order {
             let _ = orders.send(order);
         }
         let process = process::Id::default();
         tokio::spawn(process::run(start, waiting, process.clone()));
-        running.insert(key, Running { kind, root, environment, orders, packages: Stamps::new(packages), process });
+        running.insert(key, Running { kind, top, root, orders, packages: Stamps::new(packages), process });
         Ok(())
     }
 }
 
-pub async fn start(project: Arc<Project>, Wanted { server, folder }: Wanted) -> Result<(), Failure> {
+pub async fn start(project: Arc<Project>, WantedServer { server, folder }: WantedServer) -> Result<(), Failure> {
     project.languages.start(kind_of(&server)?, &project, folder).await
 }
 
-pub async fn stop(project: Arc<Project>, Wanted { server, folder }: Wanted) -> Result<(), Failure> {
+pub async fn stop(project: Arc<Project>, WantedServer { server, folder }: WantedServer) -> Result<(), Failure> {
     project.languages.stop(kind_of(&server)?, folder).await;
     Ok(())
 }
@@ -339,14 +370,14 @@ pub fn kind_of(name: &str) -> Result<&'static Kind, Failure> {
 }
 
 /// Connects a tab to a language server until one of them is gone. After the answer to the login, each message is one of the protocol.
-pub async fn talk(server: Arc<Server>, project: Arc<Project>, kind: &'static Kind, folder: String, stream: Stream) -> Result<()> {
+pub async fn talk(server: Arc<Server>, project: Arc<Project>, kind: &'static Kind, joining: Joining, stream: Stream) -> Result<()> {
     let (mut sink, mut source) = tab::login(&server, stream).await?.split();
     tab::send(&mut sink, ToPage::Alive.message()).await?;
     let (input, from_page) = mpsc::channel(MAX_WAITING);
     let (to_page, mut output) = mpsc::channel(MAX_WAITING);
     let (end, ended) = oneshot::channel();
     let page = Page { input: from_page, output: to_page, end };
-    project.languages.join(kind, &project, folder, page).await.map_err(|failure| anyhow!(failure.error))?;
+    project.languages.join(kind, &project, joining, page).await.map_err(|failure| anyhow!(failure.error))?;
 
     let is_alive = AtomicBool::new(true);
     let read = async {
@@ -428,6 +459,7 @@ mod tests {
             roots: &[],
             download: Download { source: Source::GitHub(""), file: "", systems: &[], program: "cat" },
             options: || Value::Null,
+            settings: || Value::Null,
             packages: &[],
             has_environments: false,
         };

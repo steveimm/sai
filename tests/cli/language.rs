@@ -1,5 +1,6 @@
 use std::fs::{Permissions, read_to_string, set_permissions};
 use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
 
 use serde_json::{Value, json};
 
@@ -10,7 +11,7 @@ use crate::serve::{Server, Tab};
 pub const LANGUAGE_SERVER: &str = r#"#!/bin/sh
 [ "$1" = --version ] && { echo "server 0.5.0 (test)"; exit; }
 echo start >> "$HOME/heard"
-[ -e "$HOME/broken" ] && { echo "a part is missing" >&2; exit 1; }
+[ -e "$HOME/broken" ] && { cat "$HOME/broken" >&2; exit 1; }
 say() { printf 'Content-Length: %s\r\n\r\n%s' ${#1} "$1"; }
 while read -r header; do
   length=${header#*: }
@@ -19,6 +20,7 @@ while read -r header; do
   printf '%s\n' "$body" >> "$HOME/heard"
   id=${body#*'"id":'}; id=${id%%,*}
   case "$body" in
+    *'"method":"huge"'*) printf 'Content-Length: 18000000000000000000\r\n\r\n' ;;
     *'"method":"initialize"'*)
       say '{"jsonrpc":"2.0","id":7,"method":"workspace/configuration","params":{"items":[{},{}]}}'
       say '{"jsonrpc":"2.0","id":'"$id"',"result":{"capabilities":{"hoverProvider":true}}}' ;;
@@ -120,7 +122,7 @@ fn a_language_server_stays_when_the_page_is_loaded_again() {
     assert!(heard.find("didOpen").unwrap() < closed && closed < heard.find("textDocument/hover").unwrap(), "{heard}");
     let folder = sandbox.path("work").canonicalize().unwrap();
     assert!(heard.contains(&format!("\"rootUri\":\"file://{}\"", folder.display())), "{heard}");
-    assert!(heard.contains("a.cpp\",\"type\":2"), "{heard}");
+    assert!(heard.contains("a.cpp\",\"type\":1"), "{heard}");
 
     let is_running = || !server.children("clangd").is_empty() || !server.children("sh").is_empty();
     assert!(is_running());
@@ -138,8 +140,11 @@ fn a_page_hears_why_there_is_no_language_server() {
     assert_eq!(ended("ty"), json!({ "type": "missing", "canInstall": true, "text": "" }));
 
     // One from the project does not count.
-    sandbox.write("home/broken", "");
+    sandbox.write("home/broken", "a part is missing");
     assert_eq!(ended("clangd")["text"], "a part is missing");
+    // Without a text, it would count as one that is not installed.
+    sandbox.write("home/broken", "");
+    assert_eq!(ended("clangd")["text"], "It has ended without a message.");
     std::fs::remove_file(sandbox.path("home/broken")).unwrap();
 
     let mut tab = connect(&server, "clangd");
@@ -150,11 +155,16 @@ fn a_page_hears_why_there_is_no_language_server() {
 
     // Nothing starts it again but a new connection.
     let starts = || heard(&sandbox).matches("start\n").count();
-    assert_eq!(starts(), 2);
+    assert_eq!(starts(), 3);
     let mut tab = connect(&server, "clangd");
     ask(&mut tab, 1, "initialize");
     wait_for_answer(&mut tab, 1);
-    assert_eq!(starts(), 3);
+    assert_eq!(starts(), 4);
+    ask(&mut tab, 2, "huge");
+    assert_eq!(wait_for_end(&mut tab)["type"], "crashed");
+    let mut tab = connect(&server, "clangd");
+    ask(&mut tab, 1, "initialize");
+    wait_for_answer(&mut tab, 1);
 
     let parts = || server.ask("GET", "/api/languages", json!({})).1["servers"][3]["parts"].clone();
     assert_eq!(parts()[0]["folder"], "");
@@ -162,6 +172,68 @@ fn a_page_hears_why_there_is_no_language_server() {
     assert_eq!(server.ask("POST", "/api/languages/stop", json!({ "server": "clangd" })).0, 200);
     assert_eq!(wait_for_end(&mut tab), json!({ "type": "stopped" }));
     assert_eq!(parts(), json!([]));
+
+    // Another tab that gets the focus does not start it again. The user does, and so does a page that is loaded.
+    let returning = || connect(&server, "clangd&isReturning=true");
+    assert_eq!(wait_for_end(&mut returning()), json!({ "type": "stopped" }));
+    assert_eq!(starts(), 5);
+    assert_eq!(server.ask("POST", "/api/languages/start", json!({ "server": "clangd" })).0, 200);
+    let mut tab = returning();
+    ask(&mut tab, 1, "initialize");
+    wait_for_answer(&mut tab, 1);
+    assert_eq!(starts(), 6);
+}
+
+/// Shows the page of a project, without which nobody looks at the disk.
+fn show(server: &Server) -> Tab {
+    let mut tab = server.tab();
+    tab.say(json!({ "type": "show", "paths": [], "isVisible": true }));
+    tab.wait("the first look", |tab| tab.heard.iter().any(|message| message["type"] == "git"));
+    tab
+}
+
+#[test]
+fn a_language_server_hears_of_all_that_changes_after_its_start() {
+    let sandbox = sandbox("language-disk");
+    let git = |args: &[&str]| {
+        let own = ["-c", "user.name=a", "-c", "user.email=a@a"];
+        assert!(Command::new("git").args(own).args(args).current_dir(sandbox.path("work")).status().unwrap().success());
+    };
+    git(&["init", "-qb", "without"]);
+    git(&["commit", "-qm", "a", "--allow-empty"]);
+    git(&["switch", "-qc", "with"]);
+    sandbox.write("work/new.h", "int a;");
+    git(&["add", "."]);
+    git(&["commit", "-qm", "b"]);
+    git(&["switch", "-q", "without"]);
+    let server = serve(&sandbox);
+    let _page = show(&server);
+
+    // Before the next look, which is the first one with a server.
+    let mut tab = connect(&server, "clangd");
+    ask(&mut tab, 1, "initialize");
+    wait_for_answer(&mut tab, 1);
+    git(&["switch", "-q", "with"]);
+    let hear = |tab: &mut Tab, kind: u8| {
+        let count = |text: &str| heard(&sandbox).matches(text).count();
+        tab.wait("the header", |_| count(&format!("new.h\",\"type\":{kind}")) == 1 && count("didSave") == if kind == 1 { 1 } else { 2 });
+    };
+    hear(&mut tab, 1);
+    git(&["switch", "-q", "without"]);
+    hear(&mut tab, 3);
+}
+
+#[test]
+fn typescript_loads_no_types_by_itself() {
+    let sandbox = sandbox("language-types");
+    std::fs::rename(sandbox.path("bin/clangd"), sandbox.path("bin/tsc")).unwrap();
+    let server = serve(&sandbox);
+    let mut tab = connect(&server, "tsc");
+    ask(&mut tab, 1, "initialize");
+    wait_for_answer(&mut tab, 1);
+    tab.wait("the settings", |_| heard(&sandbox).contains(r#""id":7,"result":[{"disableAutomaticTypeAcquisition":true"#));
+    // Without this, it does not ask.
+    assert!(heard(&sandbox).contains(r#""workspace":{"configuration":true}"#), "{}", heard(&sandbox));
 }
 
 #[test]
@@ -198,7 +270,7 @@ fn each_part_of_a_project_uses_the_python_that_was_chosen_for_it() {
     };
 
     assert_eq!((&part("one/a.py")["folder"], &part("two/a.py")["folder"]), (&json!("one"), &json!("")));
-    let _main = begin("");
+    let mut main = begin("");
     let mut one = begin("one");
     assert!(used("work/.venv") && used("work/one/.venv") && !used("home/other"), "{}", heard(&sandbox));
 
@@ -207,10 +279,24 @@ fn each_part_of_a_project_uses_the_python_that_was_chosen_for_it() {
     assert_eq!(server.ask("POST", "/api/languages/environment", choice).0, 200);
     assert_eq!(wait_for_end(&mut one), json!({ "type": "outdated" }));
     assert_eq!((&part("one/a.py")["isChosen"], &part("a.py")["isChosen"]), (&json!(true), &json!(false)));
-    let _one = begin("one");
+    let mut one = begin("one");
     assert!(used("home/other"));
     assert_eq!(heard(&sandbox).matches("start\n").count(), 3);
 
     let wrong = json!({ "folder": "one", "environment": sandbox.path("work") });
     assert_eq!(server.ask("POST", "/api/languages/environment", wrong).0, 404);
+
+    // conda names an environment of the project too.
+    std::fs::create_dir_all(sandbox.path("home/.conda")).unwrap();
+    std::fs::create_dir_all(sandbox.path("work/env/conda-meta")).unwrap();
+    sandbox.write("home/.conda/environments.txt", sandbox.path("work/env").canonicalize().unwrap().to_str().unwrap());
+    let found = server.ask("GET", "/api/languages/environments?folder=", json!({})).1["found"].clone();
+    assert_eq!(found.as_array().unwrap().iter().filter(|one| one["name"] == "env").count(), 1, "{found}");
+
+    // Another project can have the same part and choose for it, and packages come and go.
+    let _page = show(&server);
+    std::fs::remove_file(sandbox.path("home/state.json")).unwrap();
+    assert_eq!(wait_for_end(&mut one), json!({ "type": "outdated" }));
+    std::fs::create_dir_all(sandbox.path("work/.venv/lib/python3.13/site-packages/new")).unwrap();
+    assert_eq!(wait_for_end(&mut main), json!({ "type": "outdated" }));
 }
