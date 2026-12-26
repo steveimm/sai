@@ -344,22 +344,26 @@ mod tests {
     async fn a_program_that_does_not_end_is_killed_with_all_that_it_has_started() {
         let folder = crate::files::TemporaryFolder::new(&std::env::temp_dir()).unwrap();
         let ids = folder.path().join("ids");
-        // The second one is in a session of its own, as each command of sai.
-        let command = "trap '' HUP TERM; echo $$ >> ids; setsid bash -c 'echo $$ >> ids; sleep 300 & echo $! >> ids; wait' & sleep 300";
+        // The second one is in a session of its own, as each command of sai. macOS has no command `setsid`.
+        let own_session = "perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' bash -c 'echo $$ >> ids; sleep 300 & echo $! >> ids; wait'";
+        let command = format!("trap '' HUP TERM; echo $$ >> ids; {own_session} & sleep 300");
         let mut bash = Command::new("bash");
-        bash.args(["-c", command]).current_dir(folder.path());
+        bash.args(["-c", &command]).current_dir(folder.path());
         let (mut child, mut group) = Group::spawn(&mut bash).unwrap();
         group.id = None;
         let read = || fs::read_to_string(&ids).unwrap_or_default().lines().map(|id| id.parse().unwrap()).collect::<Vec<i32>>();
-        while read().len() < 3 {
-            tokio::time::sleep(END_POLL).await;
-        }
+        let all_started = async {
+            while read().len() < 3 {
+                tokio::time::sleep(END_POLL).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), all_started).await.expect("a program did not start");
 
         let started = Instant::now();
         hang_up_or_kill(&mut child, Duration::from_millis(200)).await;
         assert!(started.elapsed() >= Duration::from_millis(200));
         tokio::time::timeout(KILL_GRACE, async {
-            while read().into_iter().any(|id| !has_ended(id)) {
+            while read().into_iter().any(|id| unsafe { libc::kill(id, 0) } == 0 && !has_ended(id)) {
                 tokio::time::sleep(END_POLL).await;
             }
         })

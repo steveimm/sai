@@ -373,22 +373,25 @@ mod tests {
 
     #[test]
     fn what_has_too_large_rules_is_named() {
-        let root = crate::files::TemporaryFolder::new(&std::env::temp_dir()).unwrap();
-        std::fs::create_dir(root.path().join("sub")).unwrap();
+        let folder = crate::files::TemporaryFolder::new(&std::env::temp_dir()).unwrap();
+        std::fs::create_dir_all(folder.path().join("work/sub")).unwrap();
+        // The user can have opened it through a link.
+        let root = folder.path().join("link");
+        std::os::unix::fs::symlink("work", &root).unwrap();
         for file in ["a.txt", "sub/b.txt"] {
-            std::fs::write(root.path().join(file), "word").unwrap();
+            std::fs::write(root.join(file), "word").unwrap();
         }
         let limit = Limit::new(CancellationToken::new());
         let text = |output: Result<Output>| crate::llm::message::text_of(&output.unwrap().content);
         for (place, all) in [("sub", ["a.txt"].as_slice()), (".gitignore", &["a.txt", "sub/b.txt"])] {
-            std::fs::write(root.path().join("sub/.gitignore"), "name\n".repeat(100_000)).unwrap();
+            std::fs::write(root.join("sub/.gitignore"), "name\n".repeat(100_000)).unwrap();
             if place != "sub" {
-                std::fs::rename(root.path().join("sub/.gitignore"), root.path().join(".gitignore")).unwrap();
+                std::fs::rename(root.join("sub/.gitignore"), root.join(".gitignore")).unwrap();
             }
             let note = format!("\n\n[Left out, because the rules for ignored files are too large: {place}]");
-            assert_eq!(text(find(json!({ "pattern": "*.txt" }), root.path(), &limit)), all.join("\n") + &note);
+            assert_eq!(text(find(json!({ "pattern": "*.txt" }), &root, &limit)), all.join("\n") + &note);
             let rows = all.iter().map(|file| format!("{file}:1:word")).collect::<Vec<_>>();
-            assert_eq!(text(grep(json!({ "pattern": "word" }), root.path(), &limit)), rows.join("\n") + &note);
+            assert_eq!(text(grep(json!({ "pattern": "word" }), &root, &limit)), rows.join("\n") + &note);
         }
     }
 
