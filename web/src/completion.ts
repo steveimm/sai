@@ -21,9 +21,9 @@ import { Annotation, type EditorState, type Extension, Prec, type Text, type Tra
 import { type Command, EditorView, keymap } from "@codemirror/view"
 import type * as lsp from "vscode-languageserver-protocol"
 import { changesTo } from "./compare.ts"
-import { documents } from "./documents.ts"
+import { documentOf } from "./documents.ts"
 import { changesOf } from "./edits.ts"
-import { uriOf } from "./language.ts"
+import { pathOf } from "./language.ts"
 import { kindOf } from "./name-colors.ts"
 import { showNote } from "./note.ts"
 
@@ -133,7 +133,7 @@ function optionOf(
         const finish = ({ additionalTextEdits = [] }: lsp.CompletionItem) => {
             // The view can show another file by now.
             const isShown = LSPPlugin.get(view)?.uri === plugin.uri
-            const document = documents().find((document) => uriOf(document.path()) === plugin.uri)
+            const document = documentOf(pathOf(plugin.uri) ?? "")
             const now = isShown ? view.state.doc : document?.text()
             if (!now) return
             const changes = changesOf(before, additionalTextEdits).map(changesTo(before, now))

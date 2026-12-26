@@ -253,10 +253,13 @@ const [documents, setDocuments] = createSignal<Document[]>([])
 
 export { documents }
 
+/** The document at a path, when it is open. */
+export const documentOf = (path: string) => documents().find((document) => document.path() === path)
+
 /** The document at a path, which has to belong to a tab. It is read when nothing has shown it yet. */
 export function documentAt(path: string): Document {
     return untrack(() => {
-        const open = documents().find((document) => document.path() === path)
+        const open = documentOf(path)
         if (open) return open
         const document = createDocument(path)
         setDocuments([...documents(), document])
@@ -282,9 +285,7 @@ export function moveDocuments(from: string, to: string) {
             if (isTaken(target)) continue
             // A draft that nobody has looked at since the page was loaded is opened for this.
             if (unsaved().has(path)) documentAt(path)
-            documents()
-                .find((document) => document.path() === path)
-                ?.rename(target)
+            documentOf(path)?.rename(target)
             // The file and its diff can both have a tab.
             for (const tab of moved.filter((tab) => tab.path === path)) renameTab(tab, target)
         }

@@ -16,6 +16,7 @@ import type { Found } from "./types/Found.ts"
 import type { FoundFile } from "./types/FoundFile.ts"
 import type { Match } from "./types/Match.ts"
 import type { Query } from "./types/Query.ts"
+import type { Replace as Replacement } from "./types/Replace.ts"
 import type { Replaced } from "./types/Replaced.ts"
 import { unsaved } from "./unsaved.ts"
 
@@ -151,7 +152,8 @@ export default function SearchView() {
         setReplacing(true)
         clearNotes()
         try {
-            const done = await request<Replaced>("POST", "/api/replace", { query: now.query, replacement: replacement(), files })
+            const input = { query: now.query, replacement: replacement(), files } satisfies Replacement
+            const done = await request<Replaced>("POST", "/api/replace", input)
             const changed = new Map(done.files.map((file) => [file.path, file]))
             const left = now.files.map((file) => changed.get(file.path) ?? file).filter((file) => file.matches.length > 0)
             setReplaced(done.count)

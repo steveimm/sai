@@ -2,7 +2,7 @@ import { isolateHistory } from "@codemirror/commands"
 import { ChangeSet, Text } from "@codemirror/state"
 import type * as lsp from "vscode-languageserver-protocol"
 import { changesTo } from "./compare.ts"
-import { contentOf, type Document, documentAt, documents, stringOf, type Version } from "./documents.ts"
+import { contentOf, type Document, documentAt, documentOf, stringOf, type Version } from "./documents.ts"
 import { offsetOf } from "./errors.ts"
 import { type Known, pathOf, type Server } from "./language.ts"
 import { askPart, ownerOf } from "./languages.ts"
@@ -49,8 +49,6 @@ export function editsOf({ changes = {}, documentChanges }: lsp.WorkspaceEdit, kn
 }
 
 const hasChanged = (path: string) => new Error(`${path} has changed in the meantime.`)
-
-const documentOf = (path: string) => documents().find((document) => document.path() === path)
 
 /** A file with unsaved text that nothing has shown since the page was loaded is not known to the server yet. */
 export async function openUnsaved(server: Server) {

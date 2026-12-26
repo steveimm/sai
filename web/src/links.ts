@@ -1,6 +1,7 @@
 import type { ILink, Terminal } from "@xterm/xterm"
 import { request } from "./server.ts"
 import { goTo, type Place } from "./tabs.ts"
+import type { Links } from "./types/Links.ts"
 
 /** The text of a row, and the column of each of its characters. */
 export interface Row {
@@ -93,7 +94,7 @@ export function followLinks(xterm: Terminal, container: HTMLElement, signal: Abo
             const words = wordsIn((y) => rowOf(xterm, y), y, xterm.cols)
             if (words.length === 0) return callback(undefined)
             const texts = words.map((word) => word.path)
-            const paths = await request<(string | null)[]>("POST", "/api/links", { texts }).catch(() => [])
+            const paths = await request<(string | null)[]>("POST", "/api/links", { texts } satisfies Links).catch(() => [])
             callback(paths.flatMap((path, index) => (path ? [linkOf(path, words[index])] : [])))
         },
     })

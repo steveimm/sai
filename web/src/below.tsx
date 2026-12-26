@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, on, Show } from "solid-js"
 import type * as lsp from "vscode-languageserver-protocol"
-import { documents } from "./documents.ts"
+import { documentOf } from "./documents.ts"
 import { Environments, labelOf, setShowsEnvironments, showsEnvironments } from "./environments.tsx"
 import { messageOf } from "./errors.ts"
 import { FileName, MatchText } from "./found.tsx"
@@ -51,9 +51,7 @@ export function List() {
     })
     const open = ({ path, place }: Row, isPreview: boolean) => {
         const row = rows().find((row) => row.path === path && row.place && (!place || row.place === place))
-        const text = documents()
-            .find((document) => document.path() === path)
-            ?.text()
+        const text = documentOf(path)?.text()
         const next = row?.match && text ? placeNow(text, row.match) : row?.place
         setOpened(place)
         if (isPreview) previewTab(tabFor(path), next)
