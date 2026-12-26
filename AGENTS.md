@@ -500,6 +500,7 @@ web/src/compare.ts     finds what differs between two texts
   Only `files::open` and `files::lines` also read outside, because a definition can be in a library.
 - Each request and each WebSocket names its project by the ID in front of its path, and a handler gets only this project.
   A folder has a new ID each time it is opened, so a late request of an old page reaches nothing: 410 after closing, 421 on another server.
+  428 asks the user about a folder that sai does not know, and 403 is always an error.
 - A page shows one folder until it is loaded again, so none of its state can belong to another one.
   The storage of the browser is for all of them, so what belongs to a folder has the folder in its key.
 - What goes on without a request belongs in `Project::run`, and a loop for a tab has to wait for `Project::closed` too.
@@ -521,7 +522,10 @@ web/src/compare.ts     finds what differs between two texts
   In this old output, xterm.js must not answer the questions of programs and not copy, or the shell gets the answers as keys.
 - No program waits for a slow page.
   The page says how much it has read, and when too much is on its way, it misses some and gets the end of the output again.
-- A terminal is in the list until nothing of it runs any more, so the end of the server can wait for an empty list.
+- What runs in a pane is in `Project::running`, and the end of the server waits for that, also for a folder that was closed.
+  sai ends its own commands, so it gets some time, and only one that hangs is killed with all that is below it.
+- The output of a program can be anything, such as a file from a cloned repository.
+  So the work and the memory for it in `modes.rs` have a limit for each byte.
 - xterm.js gives its own element the class `terminal`, so no other element may have it.
 - When the colors change, the server sends SIGUSR1, and sai asks for the background again.
   What keeps colors between two frames has to be made anew in `App::recolor`.

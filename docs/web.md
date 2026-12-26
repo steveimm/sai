@@ -11,6 +11,7 @@ sai serve --host 10.0.0.5  # listen on another address than 127.0.0.1, see below
 Open the address that it prints.
 It has a token, which is a new one after each start, and whoever has it can run commands on this computer.
 **ctrl+c** ends the server, and with it sai and the terminals of all folders.
+When a script has started it with `&`, use `kill`, because the shell turns **ctrl+c** off for it.
 
 - The page shows the same interface as sai in a terminal, with its [keys and commands](interface.md).
 - sai goes on when you close the page.
@@ -29,7 +30,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
   Type a part of the name, or a path such as `~/projects/`, which also lists the folders below it.
 - **enter** opens a folder in this tab, and **ctrl+enter** or the middle button in a new one.
   The sai of the folder before goes on.
-- The `✕` of an open folder closes it and ends its sai and its terminals.
+- The `✕` of an open folder closes it and ends its sai and its terminals, after a question when a program runs in one of them.
   Its tabs stay with their unsaved text, and **Open again** goes on there.
 - The commands of sai and the terminals have the environment in which you have started `sai serve`, in all folders.
 
@@ -84,9 +85,8 @@ It runs your shell, which is the program in `SHELL`.
 - `+` starts another one, and each tab has the name of the program that runs in it.
 - A terminal goes on when you close the pane or the page, and all tabs of the browser with this folder show it.
   After a reload, you see the end of its output, at least the last 256 KB.
-- The `✕` of a tab ends the terminal, after a question when a program runs in it.
-  `exit` does so too.
-  What the shell has started in the background ends with it, also with `nohup`.
+- `exit` or the `✕` of a tab ends the terminal, and the `✕` asks first when a program runs in it.
+  What the shell has started in the background and what you have stopped with **ctrl+z** count too, and end with it, also with `nohup`.
 - **ctrl+shift+c** copies the selected text, and **ctrl+shift+v** pastes.
   A right click has both in the menu of the browser.
 - After an output that is faster than the page can show, only its end is there.
