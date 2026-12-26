@@ -16,7 +16,7 @@ use tokio::time::Instant;
 use crate::config::sai_dir;
 use crate::files::{TemporaryFolder, create_private_dir, folder_name};
 use crate::web::api::{Failure, Nothing};
-use crate::web::changes::{Files, chosen, forget, result};
+use crate::web::changes::{Files, chosen, forget, has_other_parent, result};
 use crate::web::git::{Look, Place, failure, is_missing, output_of, run};
 use crate::web::project::Project;
 use crate::web::work;
@@ -317,7 +317,8 @@ pub async fn accept(project: Arc<Project>, files: Files) -> Result<(), Failure> 
     let folder = project.folder().to_path_buf();
     let present = move || {
         // A file that has become too large is left out from now on, like one that is gone.
-        let is_kept = |path: &PathBuf| folder.join(path).symlink_metadata().is_ok_and(|metadata| metadata.len() <= max);
+        let is_small = |path: &Path| folder.join(path).symlink_metadata().is_ok_and(|metadata| metadata.len() <= max);
+        let is_kept = |path: &PathBuf| !has_other_parent(&folder, path) && is_small(path);
         chosen.files.into_iter().map(|file| file.path).partition::<Vec<_>, _>(is_kept)
     };
     let (present, gone) = work::on_disk(present).await;
@@ -415,12 +416,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_link_can_take_the_place_of_a_folder() {
+        let trial = plain(&[("a/x", "one\n"), ("b/x", "one\n")]).await;
+        fs::remove_dir_all(trial.project.folder().join("a")).unwrap();
+        symlink("b", trial.project.folder().join("a")).unwrap();
+        assert_eq!(trial.shown().await, " | U a, D a/x");
+        take(&trial, &["a", "a/x"]).await.unwrap();
+        assert_eq!(trial.shown().await, " | ");
+    }
+
+    #[tokio::test]
     async fn what_was_ignored_is_not_deleted() {
         let trial = plain(&[(".gitignore", ".env\n"), (".env", "secret\n"), ("a", "one\n")]).await;
         trial.write(".gitignore", "# by sai\n");
         trial.write("a", "two\n");
-        let all = [".env", ".gitignore", "a"];
-        assert_eq!(trial.discard(&all).await.unwrap_err(), "git ignored .env before, so it was not deleted.");
+        trial.discard(&[".env", ".gitignore", "a"]).await.unwrap();
         assert_eq!(fs::read_to_string(trial.project.folder().join(".env")).unwrap(), "secret\n");
         assert_eq!(trial.shown().await, " | ");
     }

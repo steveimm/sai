@@ -16,6 +16,7 @@ mod search;
 mod server;
 mod tab;
 mod terminals;
+mod trash;
 #[cfg(test)]
 mod types;
 mod watch;

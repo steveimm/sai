@@ -273,13 +273,13 @@ For a folder without a repository, see the end of this section.
 - The buttons of a file, and those of a whole list, are there when the pointer is on its row.
   **Stage** takes the file into the next commit, and **Unstage** takes it out again.
   When a staged file changes again, it is in both lists, and "Changes" has only what is new.
-- **Discard** brings a file back to its staged version, or to that of the last commit, and deletes an untracked one.
-  There is no question before and no way back.
+- **Discard** brings a file back to its staged version, or to that of the last commit, and moves an untracked one to the trash.
+  There is no question before, and what was changed in a file that git has is gone.
+  The trash is on the computer with `sai serve`: `~/.local/share/Trash/files` on Linux, or `.Trash-<user ID>/files` at the top of another drive.
   Before the first commit, it deletes nothing.
   A conflict, a submodule and another repository stay as they are,
   and so does a deleted file when something else is at its place now.
-  A file such as `.env` stays too when sai has taken it out of a `.gitignore`, as long as the staged version or the last commit ignores it.
-  When you stage such a file, the page says so.
+  A file such as `.env` stays too when a `.gitignore` that comes back ignores it again.
 - A file that sai has changed in another way since the list was shown stays as it is, and the page says so.
 - **Undo** at the latest commit removes the commit, keeps its changes staged, and puts its message below your draft.
   A merge cannot be undone here, and nothing can while a merge or a rebase is not finished.
@@ -287,6 +287,7 @@ For a folder without a repository, see the end of this section.
   **Push** shows how many there are, and creates the branch in the remote repository when it is not there yet.
 - **Pull** runs `git pull` with your settings, and shows how many commits are missing as far as git knows.
   Without a setting such as `git config pull.rebase false`, git refuses it when both sides have new commits.
+  It does not start when it would replace a file that git ignores, such as `.env`.
 - A conflict has a `!`.
   Solve it in the file or let sai do it, then stage the file.
 

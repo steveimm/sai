@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -17,7 +16,7 @@ use tokio::sync::{Mutex, Notify, RwLock, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::files::{TemporaryFile, TemporaryFolder};
+use crate::files::TemporaryFile;
 use crate::process::exec::{self, Group, NO_QUESTIONS, Outcome};
 use crate::text::{NO_HASH, clean, hash};
 use crate::web::api::Failure;
@@ -209,7 +208,9 @@ pub async fn run(mut command: Command, input: impl AsRef<[u8]>) -> Result<String
     if ENDING.is_cancelled() {
         return Err(failure("sai serve has ended.".into()));
     }
-    command.envs(NO_QUESTIONS).stdin(input_of(input)?);
+    let cannot_start = |error: std::io::Error| failure(format!("Cannot start git: {error}"));
+    let input = TemporaryFile::new(input).map_err(cannot_start)?;
+    command.envs(NO_QUESTIONS).stdin(File::open(input.path()).map_err(cannot_start)?);
 
     let mut output = Vec::new();
     let on_data = |data: &[u8]| {
@@ -219,7 +220,6 @@ pub async fn run(mut command: Command, input: impl AsRef<[u8]>) -> Result<String
     let limit = Duration::from_secs(MAX_ACTION_MINUTES * 60);
     let end = exec::run_program(command, Some(limit), &ENDING, || false, on_data).await;
 
-    let cannot_start = |error: std::io::Error| failure(format!("Cannot start git: {error}"));
     let output = clean(&String::from_utf8_lossy(&output));
     Err(failure(match end.map_err(cannot_start)?.outcome {
         Outcome::Exited { code: 0, .. } => return Ok(output),
@@ -228,63 +228,6 @@ pub async fn run(mut command: Command, input: impl AsRef<[u8]>) -> Result<String
         Outcome::Cancelled => format!("{output}\ngit was stopped, because sai serve has ended."),
         Outcome::TimedOut => format!("{output}\ngit was stopped after {MAX_ACTION_MINUTES} minutes."),
     }))
-}
-
-fn input_of(input: impl AsRef<[u8]>) -> Result<Stdio, Failure> {
-    // The file is there for as long as it is open.
-    let file = TemporaryFile::new(input).and_then(|input| File::open(input.path()));
-    file.map(Stdio::from).map_err(|error| failure(format!("Cannot write the input for git: {error}")))
-}
-
-/// Which of these files git ignores when all `.gitignore` files are as in the index, or as in the last commit.
-/// Those on disk can have changed since then, and with them what counts as untracked.
-pub async fn ignored_before(place: &Place, has_commit: bool, paths: &[&Path]) -> Result<HashSet<PathBuf>, Failure> {
-    let mut ignored = HashSet::new();
-    if paths.is_empty() {
-        return Ok(ignored);
-    }
-    let known = in_time(output_of(place, ["rev-parse", "--show-prefix", "--absolute-git-dir"], u64::MAX)).await?;
-    let mut known = known.strip_suffix(b"\n").unwrap_or(&known).splitn(2, |byte| *byte == b'\n').map(OsStr::from_bytes);
-    let (prefix, repository) = (Path::new(known.next().unwrap_or_default()), known.next().unwrap_or_default());
-    // Without the dot, git would read a colon at the start of a name as a command.
-    let names: Vec<_> = paths.iter().map(|path| Path::new(".").join(prefix).join(path).into_os_string().into_vec()).collect();
-
-    let staged = ["ls-files", "--stage", "-z"];
-    let committed = ["ls-tree", "-r", "-z", "HEAD"];
-    for list in [Some(&staged[..]), has_commit.then_some(&committed[..])].into_iter().flatten() {
-        // Only the `.gitignore` files of this version are in the folder, and git looks at nothing else in it.
-        let cannot = |error: std::io::Error| failure(format!("Cannot compare the .gitignore files: {error}"));
-        let folder = TemporaryFolder::new(&std::env::temp_dir()).map_err(cannot)?;
-        let index = TemporaryFolder::new(&std::env::temp_dir()).map_err(cannot)?;
-        let ask = async |args: &[&str], input: &[u8], is_real: bool| {
-            let mut command = place.command();
-            command.arg("-C").arg(folder.path()).arg("--git-dir").arg(repository).arg("--work-tree").arg(folder.path());
-            if !is_real {
-                command.env("GIT_INDEX_FILE", index.path().join("index"));
-            }
-            command.args(args).stdin(input_of(input)?);
-            in_time(output(command, u64::MAX)).await
-        };
-        let all = ask(list, b"", true).await?;
-        let files = all.split(|byte| *byte == 0).filter(|file| {
-            let mut parts = file.splitn(2, |byte| *byte == b'\t');
-            let (about, name) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
-            // In a conflict, there is no single version. The last commit still has one.
-            let is_single = list != staged || about.ends_with(b" 0");
-            is_single && Path::new(OsStr::from_bytes(name)).file_name() == Some(OsStr::new(".gitignore"))
-        });
-        let files: Vec<&[u8]> = files.flat_map(|file| [file, b"\0"]).collect();
-        ask(&["update-index", "-z", "--index-info"], &files.concat(), false).await?;
-        ask(&["checkout-index", "--all"], b"", false).await?;
-        let found = match ask(&["check-ignore", "--no-index", "-z", "--stdin"], &names.join(&0), false).await {
-            // It fails without a word when it ignores none of them.
-            Err(failure) if failure.error.is_empty() => Vec::new(),
-            found => found?,
-        };
-        let found: HashSet<&[u8]> = found.split(|byte| *byte == 0).collect();
-        ignored.extend(paths.iter().zip(&names).filter(|(_, name)| found.contains(&***name)).map(|(path, _)| path.to_path_buf()));
-    }
-    Ok(ignored)
 }
 
 pub fn failure(error: String) -> Failure {
@@ -389,8 +332,12 @@ pub async fn in_time<Output>(answer: impl Future<Output = Result<Output, Failure
 
 /// What a git prints that changes nothing.
 pub async fn read(place: impl Into<Place>, args: impl IntoIterator<Item: AsRef<OsStr>>) -> Result<String, Failure> {
-    let output = in_time(output_of(place, args, u64::MAX)).await?;
-    Ok(String::from_utf8_lossy(&output).into_owned())
+    read_bytes(place, args).await.map(|output| String::from_utf8_lossy(&output).into_owned())
+}
+
+/// The same for paths, which do not have to be UTF-8.
+pub async fn read_bytes(place: impl Into<Place>, args: impl IntoIterator<Item: AsRef<OsStr>>) -> Result<Vec<u8>, Failure> {
+    in_time(output_of(place, args, u64::MAX)).await
 }
 
 /// The same for the content of a file. One byte more than `max` says that it is larger.
