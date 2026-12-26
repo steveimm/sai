@@ -10,6 +10,7 @@ Read it before you change anything.
 - **Few features, each finished.**
   Add only what the user of this repository asks for.
   No plugins, themes, telemetry or settings for taste.
+  The one exception is the choice between light, dark and the system in the browser.
 - **Any OpenAI-compatible endpoint.**
   Never require a feature that only one server has.
   What a server may lack has a fallback.
@@ -115,6 +116,7 @@ src/web/types.rs       writes the types of the page
 web/src/main.tsx       starts the page
 web/src/layout.tsx     the strip and the panes, with kept.tsx for views that stay while they are hidden
 web/src/panes.ts       mode, view and widths
+web/src/theme.ts       light, dark or as the system, with public/theme.js for the first moment
 web/src/middle.tsx     the tabs in the middle and the view of the selected one
 web/src/tabs.ts        the open tabs, one of which can be the preview
 web/src/documents.ts   the open files: their text, saving and conflicts
@@ -485,7 +487,11 @@ web/src/compare.ts     finds what differs between two texts
 - A page cannot see a ping, so the server also sends `alive`, and the page connects again when it hears nothing.
 - A tab that joins gets the modes that are on.
   Then the terminal is one row smaller until sai has cleared the screen, because sai draws everything again only after a change of size.
-- sai asks for the background color once, so the pane keeps the colors with which sai was started, see `Terminal::is_dark`.
+- The colors of sai are those of the tab that was used last, as its size is, see `Terminal::is_dark`.
+  When they change, the server sends SIGUSR1, and sai asks for the background again, see `Order::Recolor` and `Request::Recolor`.
+  The server has turned this signal off for sai, so it cannot end one that does not listen yet.
+  What keeps colors between two frames has to be made anew in `App::recolor`.
+- The page is drawn before its main script has run, so `public/theme.js` sets the chosen colors, or a dark page would start white.
 - `sai serve` does not set the variables of `[env]`.
   sai would take them for those of the shell, and a change in the config would have no effect.
 - Each tab looks at its own paths, and one loop looks at git for all of them, so a slow git holds up no file.
@@ -914,5 +920,8 @@ Ask before you change one.
   The page asks nothing, stashes nothing, and cannot delete, rename or merge a branch.
 - A discard asks no question, and a commit without a staged file is not offered instead of staging everything.
 - xterm.js has no way to give its styles a nonce, so the CSP allows `unsafe-inline` for styles, and only for them.
+- In other terminals, sai asks for the background only at its start.
+  They could report a change with mode 2031, but crossterm 0.29 takes all keys after such a report for a part of it.
+  Its main branch drops the report, so it still has no event for it.
 - `sai serve` sets `TERM_PROGRAM`, and sai copies through the browser then.
   Its own tools would use the clipboard of the computer with the server.

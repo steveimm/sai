@@ -20,8 +20,8 @@ pub fn find(path: &str) -> Option<Response<Full<Bytes>>> {
     let headers = reply.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(file.kind));
     headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-    // All others have a hash in their name.
-    let keep = if path == "/" { "no-cache" } else { "public, max-age=31536000, immutable" };
+    // These have a hash in their name.
+    let keep = if path.starts_with("/assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(keep));
     Some(reply)
 }

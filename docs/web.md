@@ -14,10 +14,9 @@ It has a token, which is a new one after each start, and whoever has it can run 
 
 - The page shows the same interface as sai in a terminal, with its [keys and commands](interface.md).
 - sai goes on when you close the page.
-  All tabs with this address show the same sai, in the size of the tab that you have used last.
+  All tabs with this address show the same sai, in the size and the colors of the tab that you have used last.
   In a tab of another size, the first click only turns to it.
 - After `/quit`, **enter** starts sai again, with a new session.
-- sai keeps the light or dark colors that the browser had at its start.
 - `serve` is a command only when nothing but options follow.
   Everything else is a prompt, such as `sai serve the page`.
 
@@ -26,6 +25,7 @@ It has a token, which is a new one after each start, and whoever has it can run 
 - **Code** has a strip of icons, the pane on the left, the middle, and sai on the right.
   **Chat** has only sai.
   The last icon switches between them.
+- The icon above that of sai changes the colors of the page and of sai: as the system, light or dark.
 - A click on the icon of the open view closes the pane on the left.
 - Drag the borders between the panes, or select one with **tab** and move it with **←** and **→**.
 - The icon of sai has a `●` when sai has finished or needs an answer while you do not see it.
