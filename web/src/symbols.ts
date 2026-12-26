@@ -1,12 +1,11 @@
 import { LSPPlugin } from "@codemirror/lsp-client"
 import type { SelectionRange, Text } from "@codemirror/state"
 import { type Command, Decoration, type DecorationSet, type EditorView, type KeyBinding, ViewPlugin } from "@codemirror/view"
-import { createSignal } from "solid-js"
 import type * as lsp from "vscode-languageserver-protocol"
 import { documents } from "./documents.ts"
 import { pathOf, serverOfView } from "./language.ts"
 import { leadTo, setPlaces } from "./languages.ts"
-import type { Item, Point } from "./menu.tsx"
+import type { Point } from "./menu.tsx"
 import { showNote } from "./note.ts"
 import { setBottomOpen, showsBottom } from "./panes.ts"
 import { isOutside } from "./paths.ts"
@@ -48,9 +47,6 @@ function hidePlaces(): boolean {
     else showTab(tabBefore)
     return true
 }
-
-/** The menu of a right click in the code. */
-export const [menu, setMenu] = createSignal<{ at: Point; items: Item[] }>()
 
 /** The tab for a place. A diff stays when it is about the same file. */
 export function tabFor(path: string): Tab {

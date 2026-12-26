@@ -3,7 +3,7 @@ import { hoverTooltips, signatureHelp } from "@codemirror/lsp-client"
 import { type Extension, Prec } from "@codemirror/state"
 import { keymap } from "@codemirror/view"
 import { List, Over, State } from "./below.tsx"
-import { codeMenu } from "./code-menu.ts"
+import { menuItems } from "./code-menu.ts"
 import { none } from "./codemirror.ts"
 import { completion } from "./completion.ts"
 import type { Document } from "./documents.ts"
@@ -14,7 +14,7 @@ import { below, ownerOf, setBelow } from "./languages.ts"
 import { notes } from "./note.ts"
 import { isOutside } from "./paths.ts"
 import { renameSymbol } from "./rename.ts"
-import { pointer, symbolKeys } from "./symbols.ts"
+import { findReferences, goToDefinition, pointer, symbolKeys, wordAt } from "./symbols.ts"
 import { tokens } from "./tokens.ts"
 import { tooltips } from "./tooltips.ts"
 
@@ -24,8 +24,20 @@ const changeKeys = [
     { key: "Mod-.", run: showFixes },
 ]
 const keys = Prec.high(keymap.of([...errorKeys, ...symbolKeys, ...changeKeys]))
+const items = menuItems.of((view, at) => {
+    if (!wordAt(view, at)) return []
+    const symbol = [
+        { name: "Go to definition", shortcut: "f12", run: () => goToDefinition(view) },
+        { name: "Find references", shortcut: "shift+f12", run: () => findReferences(view) },
+    ]
+    const change = [
+        { name: "Rename", shortcut: "f2", run: () => renameSymbol(view) },
+        { name: "Fix", shortcut: "ctrl+.", run: () => showFixes(view) },
+    ]
+    return view.state.readOnly ? symbol : [...symbol, ...change]
+})
 // The errors stand above the documentation, because their tooltip comes first.
-const common = [linter(null), completion, hoverTooltips(), signatureHelp(), notes, pointer, fixes, codeMenu, keys, tokens, tooltips]
+const common = [linter(null), completion, hoverTooltips(), signatureHelp(), notes, pointer, fixes, items, keys, tokens, tooltips]
 
 const extensions = new WeakMap<OpenFile, Extension>()
 

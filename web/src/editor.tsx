@@ -3,6 +3,7 @@ import { goToNextChunk, unifiedMergeView } from "@codemirror/merge"
 import { Compartment, EditorState, type Extension, type StateEffect, type Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { createEffect, createMemo, onMount, Show, untrack } from "solid-js"
+import { codeMenu } from "./code-menu.ts"
 import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf } from "./codemirror.ts"
 import { readOnly, revertWith } from "./columns.tsx"
 import { changesTo, compare } from "./compare.ts"
@@ -61,7 +62,7 @@ export default function Editor() {
             if (shown) places.set(shown, { state: view.state, scroll })
             shown = document
             const parts = [language, comparison, features].map((part) => part.of(none))
-            const extensions = [common, find, indentationOf(text), parts, listener, isOutside(document.path()) ? readOnly : []]
+            const extensions = [common, find, codeMenu, indentationOf(text), parts, listener, isOutside(document.path()) ? readOnly : []]
             const place: Place = places.get(document) ?? { state: EditorState.create({ doc: text, extensions }), scroll: atTop }
             view.setState(place.state)
             scroll = place.scroll

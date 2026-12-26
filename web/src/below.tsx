@@ -5,11 +5,10 @@ import { messageOf } from "./errors.ts"
 import { FileName, MatchText } from "./found.tsx"
 import { type Server, serverFor } from "./language.ts"
 import { ownerOf, partOf, places } from "./languages.ts"
-import { Menu } from "./menu.tsx"
 import { setBottomOpen, showsBottom } from "./panes.ts"
 import { describeLoading, install, problems, programNamed } from "./programs.ts"
 import { Rows } from "./rows.tsx"
-import { type Found, menu, placeOf, setMenu, tabFor } from "./symbols.ts"
+import { type Found, placeOf, tabFor } from "./symbols.ts"
 import { goTo, type Place, previewTab, selectedTab } from "./tabs.ts"
 import { shownTab, showTab } from "./terminals.ts"
 import type { Environment } from "./types/Environment.ts"
@@ -188,14 +187,9 @@ function server(): Server | undefined {
     return owner && serverFor(owner.known, owner.folder)
 }
 
-/** What opens over the page: the menu of a right click in the code, and the choice of an environment. */
+/** What opens over the page: the choice of an environment. */
 export function Over() {
-    return (
-        <>
-            <Show when={showsEnvironments() && partOf(selectedTab()?.path ?? "")}>{(part) => <Environments part={part()} />}</Show>
-            <Show when={menu()}>{(menu) => <Menu {...menu()} close={() => setMenu(undefined)} />}</Show>
-        </>
-    )
+    return <Show when={showsEnvironments() && partOf(selectedTab()?.path ?? "")}>{(part) => <Environments part={part()} />}</Show>
 }
 
 /** What the server says in the line at the bottom. */

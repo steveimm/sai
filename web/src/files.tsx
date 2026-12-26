@@ -4,7 +4,7 @@ import { createEffect, createMemo, createSignal, on, onMount, Show } from "solid
 import { Dynamic } from "solid-js/web"
 import { Dialog } from "./dialog.tsx"
 import { FileIcon } from "./file-icon.tsx"
-import { type Item, Menu, type Point } from "./menu.tsx"
+import { type Item, openMenu } from "./menu.tsx"
 import { setWanted, showsView, wanted } from "./panes.ts"
 import { folderOf, isOutside, isWithin, join, nameIn } from "./paths.ts"
 import { remembered } from "./remembered.ts"
@@ -65,7 +65,6 @@ export default function FilesView() {
     const [open, setOpen] = remembered<string[]>(`folders ${project()?.folder}`, [], isPaths)
     const [entries, setEntries] = createSignal<ReadonlyMap<string, Entry[]>>(new Map())
     const [naming, setNaming] = createSignal<Naming>()
-    const [menu, setMenu] = createSignal<{ at: Point; items: Item[] }>()
     const [deleting, setDeleting] = createSignal<Row>()
     const [problem, setProblem] = createSignal<string>()
 
@@ -217,7 +216,7 @@ export default function FilesView() {
         const element = (event.target as Element).closest<HTMLElement>("[data-index]")
         return element ? rows()[Number(element.dataset.index)] : undefined
     }
-    const openMenu = (event: MouseEvent) => {
+    const showMenu = (event: MouseEvent) => {
         if (event.target instanceof HTMLInputElement) return
         event.preventDefault()
         const row = rowOf(event)
@@ -233,7 +232,7 @@ export default function FilesView() {
                 { name: "Delete", shortcut: "delete", run: () => setDeleting(row) },
             )
         }
-        setMenu({ at: { x: event.clientX, y: event.clientY }, items })
+        openMenu({ x: event.clientX, y: event.clientY }, items)
     }
     const rename = ({ path, isFolder }: Row) => startNaming({ folder: folderOf(path), isFolder, path })
 
@@ -301,7 +300,7 @@ export default function FilesView() {
         <div
             class="files"
             onKeyDown={press}
-            onContextMenu={openMenu}
+            onContextMenu={showMenu}
             // What the user does here counts more than a file that is still sought.
             on:pointerdown={() => setSought(undefined)}
             on:wheel={{ handleEvent: () => setSought(undefined), passive: true }}
@@ -319,7 +318,6 @@ export default function FilesView() {
             <Show when={problem()}>
                 <div class="notice error">✗ {problem()}</div>
             </Show>
-            <Show when={menu()}>{(menu) => <Menu {...menu()} close={() => setMenu(undefined)} />}</Show>
             <Show when={deleting()}>
                 {(row) => (
                     <Dialog

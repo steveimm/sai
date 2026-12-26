@@ -49,7 +49,7 @@ export function serverOf(path: string): LanguageServer | undefined {
 export const languageIn = ({ files }: LanguageServer, path: string): string => files[endingOf(path)] ?? Object.values(files).at(-1)
 
 /**
- * What a language server shows: a list in the pane at the bottom, its state in the line below that, and the menu of a right click.
+ * What a language server shows: a list in the pane at the bottom, its state in the line below that, and the choice of an environment.
  * It comes with the code for the first one.
  */
 export const [below, setBelow] = createSignal<{ List: Component; State: Component; Over: Component }>()

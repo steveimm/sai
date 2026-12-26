@@ -1,4 +1,5 @@
 import { For, onMount, Show } from "solid-js"
+import { render } from "solid-js/web"
 
 export interface Item {
     name: string
@@ -18,8 +19,7 @@ interface Props {
     close: () => void
 }
 
-/** The menu of a right click. */
-export function Menu(props: Props) {
+function Menu(props: Props) {
     let menu!: HTMLDivElement
     const before = document.activeElement
     onMount(() => {
@@ -70,4 +70,14 @@ export function Menu(props: Props) {
             </For>
         </div>
     )
+}
+
+/** Opens a menu, such as that of a right click. */
+export function openMenu(at: Point, items: Item[]) {
+    const place = document.body.appendChild(document.createElement("div"))
+    const remove = render(() => <Menu at={at} items={items} close={close} />, place)
+    function close() {
+        remove()
+        place.remove()
+    }
 }

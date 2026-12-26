@@ -1,12 +1,15 @@
+import { Facet } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
-import { showFixes } from "./fixes.ts"
-import type { Item } from "./menu.tsx"
-import { renameSymbol } from "./rename.ts"
-import { findReferences, goToDefinition, setMenu, wordAt } from "./symbols.ts"
+import { mention } from "./mention.ts"
+import { type Item, openMenu, type Point } from "./menu.tsx"
+
+/** What the menu has in addition at a place in the text, such as from a language server. */
+export const menuItems = Facet.define<(view: EditorView, at: Point) => Item[]>()
 
 /** The browser does not let a page read what was copied elsewhere when the connection is not encrypted. */
-function itemsFor(view: EditorView, isOnWord: boolean): Item[] {
-    const isSelected = !view.state.selection.main.empty
+function itemsFor(view: EditorView, at: Point): Item[] {
+    const { readOnly, selection } = view.state
+    const isSelected = !selection.main.empty
     const edit = (name: "cut" | "copy") => () => {
         view.focus()
         document.execCommand(name)
@@ -15,19 +18,11 @@ function itemsFor(view: EditorView, isOnWord: boolean): Item[] {
         const text = await navigator.clipboard.readText().catch(() => "")
         if (text) view.dispatch(view.state.replaceSelection(text), { userEvent: "input.paste", scrollIntoView: true })
     }
-    const symbol: Item[] = [
-        { name: "Go to definition", shortcut: "f12", run: () => goToDefinition(view) },
-        { name: "Find references", shortcut: "shift+f12", run: () => findReferences(view) },
-    ]
-    const change: Item[] = [
-        { name: "Rename", shortcut: "f2", run: () => renameSymbol(view) },
-        { name: "Fix", shortcut: "ctrl+.", run: () => showFixes(view) },
-    ]
-    const canPaste = !view.state.readOnly && navigator.clipboard?.readText
+    const canPaste = !readOnly && navigator.clipboard?.readText
     return [
-        ...(isOnWord ? symbol : []),
-        ...(isOnWord && !view.state.readOnly ? change : []),
-        ...(isSelected && !view.state.readOnly ? [{ name: "Cut", shortcut: "ctrl+x", run: edit("cut") }] : []),
+        ...(isSelected ? [{ name: "Add to sai", shortcut: "ctrl+l", run: () => mention(view) }] : []),
+        ...view.state.facet(menuItems).flatMap((itemsAt) => itemsAt(view, at)),
+        ...(isSelected && !readOnly ? [{ name: "Cut", shortcut: "ctrl+x", run: edit("cut") }] : []),
         ...(isSelected ? [{ name: "Copy", shortcut: "ctrl+c", run: edit("copy") }] : []),
         ...(canPaste ? [{ name: "Paste", shortcut: "ctrl+v", run: paste }] : []),
     ]
@@ -43,7 +38,8 @@ export const codeMenu = EditorView.domEventHandlers({
         event.preventDefault()
         const { from, to } = view.state.selection.main
         if (pos < from || pos > to) view.dispatch({ selection: { anchor: pos } })
-        setMenu({ at, items: itemsFor(view, wordAt(view, at) !== null) })
+        const items = itemsFor(view, at)
+        if (items.length > 0) openMenu(at, items)
         return true
     },
 })

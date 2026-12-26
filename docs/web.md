@@ -145,6 +145,8 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 - When it changes one with unsaved text, a line says so, and the file cannot be saved at first.
   **Compare** shows both versions, and **Save** overwrites the one on disk after that.
   **Load** takes the version on disk, for the whole file or for one place.
+- A right click on selected text has **Add to sai**, which does the same as **ctrl+l**.
+  **shift** and a right click opens the menu of the browser.
 - Files that are not UTF-8, binary or larger than 5 MB cannot be opened.
 
 | Key | Action |
@@ -202,7 +204,6 @@ So open Rust files only in a project that you trust.
 | **ctrl+shift+space** | Show the parameters of a call. |
 
 A right click has most of them too.
-**shift** and a right click opens the menu of the browser.
 
 A completion with the name of a module or a file at the right also adds the import, and **ctrl+z** takes back both.
 These come after the names that are there already.

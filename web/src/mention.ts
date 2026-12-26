@@ -2,11 +2,14 @@ import { EditorView } from "@codemirror/view"
 import { insert } from "./sai.tsx"
 import { selectedTab } from "./tabs.ts"
 
-/** The selected lines of the view with the focus, such as `#10-20`. Those of the text before a change have other numbers now. */
-function selectedLines(): string {
-    const editor = document.activeElement?.closest<HTMLElement>(".cm-editor:not(.cm-merge-a)")
-    const state = editor && EditorView.findFromDOM(editor)?.state
-    if (!state || state.selection.main.empty) return ""
+function focusedView(): EditorView | null {
+    const editor = document.activeElement?.closest<HTMLElement>(".cm-editor")
+    return editor ? EditorView.findFromDOM(editor) : null
+}
+
+/** The selected lines, such as `#10-20`. Those of the text before a change have other numbers now. */
+function selectedLines({ dom, state }: EditorView): string {
+    if (state.selection.main.empty || dom.matches(".cm-merge-a")) return ""
     const { from, to } = state.selection.main
     const first = state.doc.lineAt(from).number
     // A selection of whole lines ends at the start of the next one.
@@ -15,7 +18,7 @@ function selectedLines(): string {
 }
 
 /** Names the selected file and its selected lines in the input of sai. */
-export function mention() {
+export function mention(view = focusedView()) {
     const path = selectedTab()?.path
-    if (path) insert(`@${/\s/.test(path) ? `"${path}"` : path}${selectedLines()} `)
+    if (path) insert(`@${/\s/.test(path) ? `"${path}"` : path}${view ? selectedLines(view) : ""} `)
 }

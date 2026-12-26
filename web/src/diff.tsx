@@ -3,6 +3,7 @@ import { getChunks, goToNextChunk, goToPreviousChunk } from "@codemirror/merge"
 import { Compartment, type Extension, Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"
+import { codeMenu } from "./code-menu.ts"
 import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf } from "./codemirror.ts"
 import { goTo, oneColumn, type Place, placeOf, readOnly, type Shown, type Start, type Texts, twoColumns } from "./columns.tsx"
 import { type Document, documentAt } from "./documents.ts"
@@ -135,7 +136,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
             document?.edit(update.state.doc)
         })
         const start: Start = {
-            extensions: [common, find, loaded.latest?.language ?? []],
+            extensions: [common, find, codeMenu, loaded.latest?.language ?? []],
             main: [
                 document ? [indentationOf(now.after), listener, features.of(none)] : readOnly,
                 // The same text goes on with its undo history and its cursors.

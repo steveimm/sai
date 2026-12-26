@@ -6,9 +6,8 @@ import type * as lsp from "vscode-languageserver-protocol"
 import { applyEdit } from "./edits.ts"
 import { offsetOf } from "./errors.ts"
 import { serverOfView } from "./language.ts"
-import type { Item } from "./menu.tsx"
+import { type Item, openMenu } from "./menu.tsx"
 import { showNote } from "./note.ts"
-import { setMenu } from "./symbols.ts"
 
 /** How long the cursor has to stay in a line with an error before it is asked for fixes, in milliseconds. */
 const LOOK_AFTER = 400
@@ -74,7 +73,7 @@ export const showFixes: Command = (view) => {
             return { name: action.title, run: () => run(action).catch((error) => refuse(error.message, "error")) }
         })
         const at = view.coordsAtPos(head)
-        setMenu({ at: { x: at?.left ?? 0, y: at?.bottom ?? 0 }, items })
+        openMenu({ x: at?.left ?? 0, y: at?.bottom ?? 0 }, items)
     }
     show().catch((error) => refuse(error.message, "error"))
     return true
