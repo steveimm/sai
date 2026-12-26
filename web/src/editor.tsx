@@ -3,12 +3,13 @@ import { goToNextChunk, unifiedMergeView } from "@codemirror/merge"
 import { Compartment, EditorState, type Extension, type StateEffect, type Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { createEffect, createMemo, onMount, Show, untrack } from "solid-js"
-import { common, indentationOf, languageOf, none } from "./codemirror.ts"
-import { revertWith } from "./columns.tsx"
+import { common, featuresOf, goToPlace, indentationOf, languageOf, none } from "./codemirror.ts"
+import { readOnly, revertWith } from "./columns.tsx"
 import { changesTo, compare } from "./compare.ts"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
 import { Notices } from "./notices.tsx"
+import { isOutside } from "./paths.ts"
 import { selectedTab, target } from "./tabs.ts"
 
 /** What the editor has to restore when the user comes back to a file. */
@@ -21,6 +22,7 @@ const atTop = EditorView.scrollIntoView(0, { y: "start" })
 
 const language = new Compartment()
 const comparison = new Compartment()
+const features = new Compartment()
 
 /** Shows what is on disk above each place where the text differs. */
 const compareWith = (original: Text) => unifiedMergeView({ original, mergeControls: revertWith("Load"), diffConfig: { override: compare } })
@@ -58,7 +60,8 @@ export default function Editor() {
         const show = (document: Document, text: Text) => {
             if (shown) places.set(shown, { state: view.state, scroll })
             shown = document
-            const extensions = [common, find, indentationOf(text), language.of(none), comparison.of(none), listener]
+            const parts = [language, comparison, features].map((part) => part.of(none))
+            const extensions = [common, find, indentationOf(text), parts, listener, isOutside(document.path()) ? readOnly : []]
             const place: Place = places.get(document) ?? { state: EditorState.create({ doc: text, extensions }), scroll: atTop }
             view.setState(place.state)
             scroll = place.scroll
@@ -79,14 +82,20 @@ export default function Editor() {
             // This is a step of its own, so the user can undo it.
             view.dispatch({ changes: changesTo(view.state.doc, text), annotations: isolateHistory.of("full") })
         })
-        createEffect(() => {
-            const document = current()
-            if (!document?.text()) return
-            const path = document.path()
-            languageOf(path).then((extension) => {
-                if (shown === document && untrack(document.path) === path) configure(language, extension)
+        const isRead = createMemo(() => current()?.text() !== undefined)
+        /** What a part loads for the file arrives when its text is on screen already. */
+        const load = (part: Compartment, extensionFor: (document: Document) => Promise<Extension>) => {
+            createEffect(() => {
+                const document = current()
+                if (!document || !isRead()) return
+                const path = document.path()
+                extensionFor(document).then((extension) => {
+                    if (shown === document && untrack(document.path) === path) configure(part, extension)
+                })
             })
-        })
+        }
+        load(language, (document) => languageOf(document.path()))
+        load(features, featuresOf)
         createEffect(() => {
             const [document, original] = [current(), current()?.compared()]
             // Until a file is read, the view has the one before it.
@@ -103,13 +112,7 @@ export default function Editor() {
             const [goal, document] = [target(), current()]
             if (!goal || goal === reached || goal.tab.kind !== "file" || goal.tab.path !== document?.path() || !document.text()) return
             reached = goal
-            if (goal.place) {
-                const { line, column = 1, length = 0 } = goal.place
-                const { from, to } = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)))
-                const anchor = Math.min(from + Math.max(0, column - 1), to)
-                scroll = EditorView.scrollIntoView(anchor, { y: "center" })
-                view.dispatch({ selection: { anchor, head: Math.min(anchor + length, to) }, effects: scroll })
-            }
+            if (goal.place) scroll = goToPlace(view, goal.place)
             if (goal.takesFocus) view.focus()
         })
     })

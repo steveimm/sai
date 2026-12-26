@@ -9,7 +9,7 @@ import { folderOf, isWithin, join, nameIn } from "./paths.ts"
 import { remembered } from "./remembered.ts"
 import { Rows } from "./rows.tsx"
 import { project, RequestError, request, watch } from "./server.ts"
-import { closeTab, focusTab, openTab, previewTab, selectedTab, type Tab, tabs } from "./tabs.ts"
+import { closeTab, goTo, previewTab, selectedTab, type Tab, tabs } from "./tabs.ts"
 import type { Entry } from "./types/Entry.ts"
 import type { Location } from "./types/Location.ts"
 import type { NewEntry } from "./types/NewEntry.ts"
@@ -141,11 +141,7 @@ export default function FilesView() {
             return false
         }
     }
-    const openFile = (path: string) => {
-        const tab: Tab = { kind: "file", path }
-        openTab(tab)
-        focusTab(tab)
-    }
+    const openFile = (path: string) => goTo({ kind: "file", path })
     const startNaming = (next: Naming) => {
         setProblem(undefined)
         if (!next.path) setFolder(next.folder, true)

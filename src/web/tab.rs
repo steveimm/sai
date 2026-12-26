@@ -72,7 +72,7 @@ async fn open(stream: Stream, max_size: usize) -> WebSocketStream<Stream> {
     WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await
 }
 
-/// Waits for the token, which comes as the first message.
+/// Waits for the token, which comes as the first message. What the tab sends behind it is lost, so it has to wait for an answer.
 pub async fn login(server: &Server, stream: Stream) -> Result<WebSocketStream<Stream>> {
     let mut socket = open(stream, MAX_LOGIN).await;
     let first = tokio::time::timeout(LOGIN_TIME, socket.next()).await?.context("The tab is gone")??;

@@ -9,13 +9,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::files::{overwrite, regular_file};
 use crate::find::walker;
-use crate::text::NO_HASH;
+use crate::text::{NO_HASH, clip};
 use crate::tools::read::HEAD_BYTES;
 use crate::web::api::Failure;
 use crate::web::project::Project;
 
 /// The browser keeps unsaved text in a storage that has room for five million characters.
 pub const MAX_BYTES: u64 = 5_000_000;
+/// How much of a line a list needs, in bytes.
+const MAX_LINE: usize = 10_000;
 
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -33,6 +35,20 @@ pub struct Entry {
     is_folder: bool,
     /// What is in an ignored folder is not marked itself.
     is_ignored: bool,
+}
+
+/// Places whose lines the page shows in a list.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Wanted {
+    files: Vec<WantedLines>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WantedLines {
+    path: String,
+    lines: Vec<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -131,9 +147,22 @@ fn too_large(name: &str) -> Failure {
     Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("{name} is larger than 5 MB."))
 }
 
+/// A definition can be outside of the project, such as in the standard library. The page names such a file by its whole path.
+/// It can only be read, because everything else goes through `Project::resolve`.
 pub fn open(project: &Project, Location { path }: Location) -> Result<TextFile, Failure> {
-    let bytes = read(&project.resolve(&path)?).map_err(|error| failed("read", &path, &error))?;
+    let file = if Path::new(&path).is_absolute() { path.clone().into() } else { project.resolve(&path)? };
+    let bytes = read(&file).map_err(|error| failed("read", &path, &error))?;
     Ok(TextFile { hash: hash(&bytes), text: text(&path, bytes)? })
+}
+
+/// The lines of these files, which count from 0. One that is not there is empty.
+pub fn lines(project: &Project, Wanted { files }: Wanted) -> Result<Vec<Vec<String>>, Failure> {
+    let read = |WantedLines { path, lines }: WantedLines| {
+        let text = open(project, Location { path }).map(|file| file.text).unwrap_or_default();
+        let all: Vec<&str> = text.lines().collect();
+        lines.iter().map(|line| clip(all.get(*line).unwrap_or(&""), MAX_LINE)).collect()
+    };
+    Ok(files.into_iter().map(read).collect())
 }
 
 pub fn has_changed(path: &str) -> Failure {
@@ -246,6 +275,22 @@ mod tests {
 
     fn make(project: &Project, path: &str, is_folder: bool) -> Result<(), StatusCode> {
         create(project, NewEntry { path: path.into(), is_folder }).map_err(|failure| failure.status)
+    }
+
+    #[test]
+    fn a_file_outside_of_the_project_can_only_be_read() {
+        let (root, project) = project(&[("a", "one\r\ntwo")]);
+        let outside = root.path().join("other/b").to_str().unwrap().to_string();
+        fs::write(&outside, "three").unwrap();
+        let file = open(&project, at(&outside)).unwrap();
+        assert_eq!(file.text, "three");
+        assert_eq!(change(&project, &outside, "four", &file.hash), Err(StatusCode::FORBIDDEN));
+        assert_eq!(move_to(&project, &outside, "b"), Err(StatusCode::FORBIDDEN));
+        assert_eq!(delete(&project, at(&outside)).unwrap_err().status, StatusCode::FORBIDDEN);
+
+        let files = [("a", vec![1, 0, 7]), (&*outside, vec![0]), ("gone", vec![0])];
+        let files = files.map(|(path, lines)| WantedLines { path: path.into(), lines }).into();
+        assert_eq!(lines(&project, Wanted { files }).unwrap(), [vec!["two", "one", ""], vec!["three"], vec![""]]);
     }
 
     #[test]

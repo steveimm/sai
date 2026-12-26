@@ -13,6 +13,11 @@ function closeSelected() {
     if (tab) close(tab)
 }
 
+const goBy = (by: 1 | -1) => import("./jumps.ts").then(({ go }) => go(by))
+
+/** There, alt and an arrow go to the next word. */
+const isMac = navigator.platform.startsWith("Mac")
+
 /** Every shortcut of the page. */
 export const actions = {
     files: { keys: ["ctrl+shift+e"], run: () => showView("files") },
@@ -29,6 +34,8 @@ export const actions = {
     // VS Code has alt+f5, which many Linux desktops keep for themselves.
     nextChange: { keys: ["f7"], run: () => goToChange(1) },
     previousChange: { keys: ["shift+f7"], run: () => goToChange(-1) },
+    back: { keys: isMac ? ["ctrl+-"] : ["alt+arrowleft"], run: () => goBy(-1) },
+    forward: { keys: isMac ? ["ctrl+shift+_"] : ["alt+arrowright"], run: () => goBy(1) },
 } satisfies Record<string, Action>
 
 /** The name of a pressed key, such as `ctrl+shift+e`. */

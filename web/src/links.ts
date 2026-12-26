@@ -1,6 +1,6 @@
 import type { ILink, Terminal } from "@xterm/xterm"
 import { request } from "./server.ts"
-import { focusTab, openTab, type Place } from "./tabs.ts"
+import { goTo, type Place } from "./tabs.ts"
 
 /** The text of a row, and the column of each of its characters. */
 export interface Row {
@@ -75,10 +75,7 @@ export function followLinks(xterm: Terminal, container: HTMLElement) {
             text: path,
             range: { start, end },
             decorations: { underline: false, pointerCursor: false },
-            open: () => {
-                openTab({ kind: "file", path })
-                focusTab({ kind: "file", path }, place)
-            },
+            open: () => goTo({ kind: "file", path }, place),
             activate: () => {},
             hover: () => {
                 hovered = link

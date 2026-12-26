@@ -20,7 +20,7 @@ use crate::find::walker;
 use crate::web::language::disk::{Stamps, Written};
 use crate::web::language::process::{Order, Page};
 use crate::web::server::Server;
-use crate::web::tab::{self, SEND_TIME, SIGN_OF_LIFE, Stream};
+use crate::web::tab::{self, SEND_TIME, SIGN_OF_LIFE, Stream, ToPage};
 
 /// How many messages can wait for the other side. After that, the one that sends them has to wait too.
 const MAX_WAITING: usize = 16;
@@ -197,9 +197,10 @@ impl Languages {
     }
 }
 
-/// Connects a tab to a language server until one of them is gone. Each message is one of the protocol, without a header.
+/// Connects a tab to a language server until one of them is gone. After the answer to the login, each message is one of the protocol.
 pub async fn talk(server: Arc<Server>, kind: &'static Kind, stream: Stream) -> Result<()> {
     let (mut sink, mut source) = tab::login(&server, stream).await?.split();
+    sink.send(ToPage::Alive.message()).await?;
     let (input, from_page) = mpsc::channel(MAX_WAITING);
     let (to_page, mut output) = mpsc::channel(MAX_WAITING);
     let (end, ended) = oneshot::channel();

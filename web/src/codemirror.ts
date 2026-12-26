@@ -1,4 +1,3 @@
-import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete"
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands"
 import {
     bracketMatching,
@@ -12,10 +11,13 @@ import {
 } from "@codemirror/language"
 import { languages } from "@codemirror/language-data"
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search"
-import { EditorState, type Extension, type Text } from "@codemirror/state"
+import { EditorState, type Extension, Prec, type Text } from "@codemirror/state"
 import { drawSelection, EditorView, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view"
 import { tags } from "@lezer/highlight"
+import type { Document } from "./documents.ts"
+import { serverOf } from "./languages.ts"
 import { nameIn } from "./paths.ts"
+import type { Place } from "./tabs.ts"
 
 /** The colors come from style.css, so they follow the system without a change here. */
 const theme = EditorView.theme({
@@ -92,19 +94,52 @@ export const common: Extension = [
     highlightSelectionMatches(),
     drawSelection(),
     EditorState.allowMultipleSelections.of(true),
+    // As in VS Code, where a click with ctrl goes to the definition.
+    EditorView.clickAddsSelectionRange.of((event) => event.altKey),
     history(),
     indentOnInput(),
     bracketMatching(),
-    closeBrackets(),
     EditorState.phrases.of(phrases),
-    keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
+    keymap.of([...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
     theme,
     syntaxHighlighting(highlighting),
 ]
 
-/** The language of a file by its name. Each one is loaded when it is needed first. */
-export async function languageOf(path: string): Promise<Extension> {
-    return (await LanguageDescription.matchFilename(languages, nameIn(path))?.load()) ?? none
+/** Goes to a place. Returns the effect that brings it into view. */
+export function goToPlace(view: EditorView, { line, column = 1, length = 0 }: Place) {
+    const { from, to } = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)))
+    const anchor = Math.min(from + Math.max(0, column - 1), to)
+    const effects = EditorView.scrollIntoView(anchor, { y: "center" })
+    view.dispatch({ selection: { anchor, head: Math.min(anchor + length, to) }, effects })
+    return effects
+}
+
+/** Closes brackets while the user types. It comes later, because its package also has the completion, which is large. */
+async function loadBrackets(): Promise<Extension> {
+    const { closeBrackets, closeBracketsKeymap } = await import("@codemirror/autocomplete")
+    return [closeBrackets(), Prec.high(keymap.of(closeBracketsKeymap))]
+}
+
+/** What was loaded for each language, and for files without one. */
+const loaded = new Map<LanguageDescription | null, Promise<Extension>>()
+
+/** The language of a file by its name. Each one is loaded when it is needed first, and is the same for all its files. */
+export function languageOf(path: string): Promise<Extension> {
+    const language = LanguageDescription.matchFilename(languages, nameIn(path))
+    let extension = loaded.get(language)
+    if (!extension) {
+        extension = Promise.all([language?.load() ?? none, loadBrackets()])
+        loaded.set(language, extension)
+        // The next file tries it again, such as after the connection was lost.
+        extension.catch(() => loaded.delete(language))
+    }
+    return extension
+}
+
+/** What a language server does for a file. */
+export async function featuresOf(document: Document): Promise<Extension> {
+    if (!serverOf(document.path())) return none
+    return (await import("./features.ts")).featuresOf(document)
 }
 
 /** How many lines tell how a file is indented. */

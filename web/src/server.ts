@@ -6,7 +6,7 @@ import type { Terminal } from "./types/Terminal.ts"
 import type { ToPage } from "./types/ToPage.ts"
 import type { Welcome } from "./types/Welcome.ts"
 
-const RETRY = 2000
+export const RETRY = 2000
 /** The server says something every 10 seconds. After this time without a word, the connection is dead. */
 const SILENCE = 20_000
 const PROJECT = "/api/project"
@@ -172,8 +172,15 @@ function retry() {
     setTimeout(connect, RETRY)
 }
 
+/** Opens a WebSocket of this page and logs in. */
+export function openSocket(path: string): WebSocket {
+    const next = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}${path}`)
+    next.onopen = () => next.send(JSON.stringify({ type: "login", token: ownToken } satisfies FromPage))
+    return next
+}
+
 function open() {
-    const next = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}/socket`)
+    const next = openSocket("/socket")
     next.binaryType = "arraybuffer"
     const lose = () => {
         clearTimeout(silence)
@@ -189,7 +196,6 @@ function open() {
         lose()
     }
     let silence = setTimeout(giveUp, SILENCE)
-    next.onopen = () => next.send(JSON.stringify({ type: "login", token: ownToken } satisfies FromPage))
     next.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
         clearTimeout(silence)
         silence = setTimeout(giveUp, SILENCE)

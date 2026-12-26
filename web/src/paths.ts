@@ -6,5 +6,8 @@ export const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastInd
 
 export const join = (folder: string, name: string) => (folder ? `${folder}/${name}` : name)
 
+/** Whether a file is outside of the project, such as one of a library. It has its whole path and can only be read. */
+export const isOutside = (path: string) => path.startsWith("/")
+
 /** Whether a path is this file or folder, or something in it. */
 export const isWithin = (path: string, parent: string) => path === parent || path.startsWith(`${parent}/`)

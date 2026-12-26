@@ -58,6 +58,7 @@ pub async fn answer(project: Arc<Project>, request: Request<Incoming>) -> Result
         (&Method::POST, "/api/files/delete") => run(project, request, files::delete).await,
         (&Method::GET, "/api/file") => run(project, request, files::open).await,
         (&Method::PUT, "/api/file") => run(project, request, files::save).await,
+        (&Method::POST, "/api/lines") => run(project, request, files::lines).await,
         (&Method::GET, "/api/names") => run(project, request, names::list).await,
         (&Method::POST, "/api/links") => run(project, request, names::follow).await,
         (&Method::POST, "/api/search") => search::search(project, &read(request).await?),

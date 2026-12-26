@@ -2,7 +2,7 @@ import { createEffect, createMemo, createResource, createSignal, For, on, onClea
 import { setShowsNames, wanted } from "./panes.ts"
 import { folderOf, nameIn } from "./paths.ts"
 import { request } from "./server.ts"
-import { focusTab, openTab } from "./tabs.ts"
+import { goTo } from "./tabs.ts"
 import type { Name } from "./types/Name.ts"
 import type { Names as Found } from "./types/Names.ts"
 
@@ -35,8 +35,7 @@ export default function Names() {
         if (!path) return
         const [line, column] = [Number(parts()[2]), Number(parts()[3])]
         close()
-        openTab({ kind: "file", path })
-        focusTab({ kind: "file", path }, line ? { line, column: column || 1 } : undefined)
+        goTo({ kind: "file", path }, line ? { line, column: column || 1 } : undefined)
     })
 
     const press = (event: KeyboardEvent) => {

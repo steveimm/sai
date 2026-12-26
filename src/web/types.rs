@@ -7,7 +7,7 @@ use ts_rs::{Config, TS};
 use crate::files::TemporaryFolder;
 use crate::web::api::Failure;
 use crate::web::changes::{Changes, Sides, Undone};
-use crate::web::files::{Entry, Location, NewEntry, Rename, Save, Saved, TextFile};
+use crate::web::files::{Entry, Location, NewEntry, Rename, Save, Saved, TextFile, Wanted};
 use crate::web::language::Ended;
 use crate::web::names::{Links, Name, Names};
 use crate::web::project::Welcome;
@@ -44,6 +44,7 @@ fn the_types_of_the_page_are_up_to_date() {
     Name::export_all(&config).unwrap();
     Names::export_all(&config).unwrap();
     Links::export_all(&config).unwrap();
+    Wanted::export_all(&config).unwrap();
     Ended::export_all(&config).unwrap();
 
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/types");

@@ -1,8 +1,10 @@
 import X from "lucide-solid/icons/x"
 import { createEffect, For, lazy, onMount, Show } from "solid-js"
+import { Dynamic } from "solid-js/web"
 import { Dialog } from "./dialog.tsx"
 import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
+import { below } from "./languages.ts"
 import { isCode } from "./panes.ts"
 import { nameIn } from "./paths.ts"
 import { closeTab, focusTab, isPreview, isSame, keepTab, selectedTab, selectTab, type Tab, tabs } from "./tabs.ts"
@@ -107,6 +109,7 @@ export function Middle() {
             <Kept isShown={shows("diff")}>
                 <DiffView />
             </Kept>
+            <Dynamic component={below()} />
             <Show when={closing()}>{(tab) => <CloseDialog tab={tab()} />}</Show>
         </section>
     )

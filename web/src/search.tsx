@@ -4,13 +4,13 @@ import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "sol
 import { Button } from "./button.tsx"
 import { Dialog } from "./dialog.tsx"
 import { Fields } from "./fields.tsx"
+import { FileName, MatchText } from "./found.tsx"
 import { setWanted, wanted } from "./panes.ts"
-import { folderOf, nameIn } from "./paths.ts"
 import { Problem } from "./problem.tsx"
 import { Rows } from "./rows.tsx"
 import { RequestError, request, requestLines } from "./server.ts"
 import { ignoreRepeated, Small } from "./small.tsx"
-import { focusTab, openTab, previewTab, type Tab } from "./tabs.ts"
+import { goTo, previewTab, type Tab } from "./tabs.ts"
 import type { Chosen } from "./types/Chosen.ts"
 import type { Found } from "./types/Found.ts"
 import type { FoundFile } from "./types/FoundFile.ts"
@@ -178,9 +178,8 @@ export default function SearchView() {
     const open = ({ file, match = file.matches[0] }: Row, isPreview: boolean) => {
         const tab: Tab = { kind: "file", path: file.path }
         setOpened(match)
-        if (isPreview) return previewTab(tab, match)
-        openTab(tab)
-        focusTab(tab, match)
+        if (isPreview) previewTab(tab, match)
+        else goTo(tab, match)
     }
     const Entry = (own: { row: Row }) => (
         <>
@@ -194,21 +193,8 @@ export default function SearchView() {
                 onClick={(event) => open(own.row, event.detail > 0)}
                 onDblClick={() => open(own.row, false)}
             >
-                <Show
-                    when={own.row.match}
-                    fallback={
-                        <>
-                            {nameIn(own.row.file.path)} <span class="folder">{folderOf(own.row.file.path)}</span>
-                        </>
-                    }
-                >
-                    {(match) => (
-                        <>
-                            {match().before}
-                            <mark>{match().text}</mark>
-                            {match().after}
-                        </>
-                    )}
+                <Show when={own.row.match} fallback={<FileName path={own.row.file.path} />}>
+                    {(match) => <MatchText match={match()} />}
                 </Show>
             </button>
             <span class="actions">

@@ -1,9 +1,9 @@
 import { historyField } from "@codemirror/commands"
 import { getChunks, goToNextChunk, goToPreviousChunk } from "@codemirror/merge"
-import { type Extension, Text } from "@codemirror/state"
+import { Compartment, type Extension, Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"
-import { common, indentationOf, languageOf } from "./codemirror.ts"
+import { common, featuresOf, goToPlace, indentationOf, languageOf, none } from "./codemirror.ts"
 import { goTo, oneColumn, type Place, placeOf, readOnly, type Shown, type Start, type Texts, twoColumns } from "./columns.tsx"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
@@ -16,6 +16,8 @@ import { unsaved } from "./unsaved.ts"
 
 /** Below this width in pixels, both sides are in one column, as in VS Code. */
 const MIN_TWO_COLUMNS = 900
+
+const features = new Compartment()
 
 type DiffTab = Extract<Tab, { kind: "diff" }>
 
@@ -106,9 +108,10 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
 
     /** Also when the view is made, because it can be asked for before that. */
     const takeFocus = (goal: ReturnType<typeof target>) => {
-        if (!shown || !goal?.takesFocus || goal === reached || !isSame(goal.tab, props.tab)) return
+        if (!shown || !goal || goal === reached || !isSame(goal.tab, props.tab)) return
         reached = goal
-        shown.main.focus()
+        if (goal.place) goToPlace(shown.main, goal.place)
+        if (goal.takesFocus) shown.main.focus()
     }
     const follow = (shown: Shown, now: Texts) => {
         if (container.clientWidth > 0) place = placeOf(shown)
@@ -134,7 +137,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         const start: Start = {
             extensions: [common, find, loaded.latest?.language ?? []],
             main: [
-                document ? [indentationOf(now.after), listener] : readOnly,
+                document ? [indentationOf(now.after), listener, features.of(none)] : readOnly,
                 // The same text goes on with its undo history and its cursors.
                 state ? historyField.init(() => state.field(historyField)) : [],
             ],
@@ -148,6 +151,10 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         if (first) shown.main.dispatch({ selection: { anchor: first.fromB } })
         if (hadFocus) shown.main.focus()
         if (place) goTo(shown, place)
+        if (document) {
+            const { main } = shown
+            featuresOf(document).then((extension) => shown?.main === main && main.dispatch({ effects: features.reconfigure(extension) }))
+        }
         takeFocus(untrack(target))
     }
     createEffect(() => {

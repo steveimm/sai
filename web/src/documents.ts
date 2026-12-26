@@ -251,6 +251,8 @@ const limit = () => ({ signal: AbortSignal.timeout(MAX_WAIT) })
 
 const [documents, setDocuments] = createSignal<Document[]>([])
 
+export { documents }
+
 /** The document at a path, which has to belong to a tab. It is read when nothing has shown it yet. */
 export function documentAt(path: string): Document {
     return untrack(() => {

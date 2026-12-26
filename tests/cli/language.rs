@@ -6,8 +6,6 @@ use serde_json::{Value, json};
 use crate::sandbox::{Sandbox, text};
 use crate::serve::{Server, Tab};
 
-const CLANGD: &str = "/language?server=clangd";
-
 /// Talks like a language server and writes down what it gets.
 const LANGUAGE_SERVER: &str = r#"#!/bin/sh
 echo start >> "$HOME/heard"
@@ -54,6 +52,14 @@ fn heard(sandbox: &Sandbox) -> String {
     read_to_string(sandbox.path("home/heard")).unwrap_or_default()
 }
 
+/// Connects a page, which has an answer to its login then.
+fn connect(server: &Server, name: &str) -> Tab {
+    let mut tab = server.connect(&format!("/language?server={name}"));
+    tab.wait("the login", |tab| !tab.heard.is_empty());
+    assert_eq!(tab.heard.remove(0), json!({ "type": "alive" }));
+    tab
+}
+
 fn ask(tab: &mut Tab, id: usize, method: &str) {
     tab.say(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": { "capabilities": {} } }));
 }
@@ -76,7 +82,7 @@ fn a_language_server_stays_when_the_page_is_loaded_again() {
         tab.say(json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": uri } } }));
     };
 
-    let mut first = server.connect(CLANGD);
+    let mut first = connect(&server, "clangd");
     ask(&mut first, 1, "initialize");
     assert_eq!(wait_for_answer(&mut first, 1)["result"]["capabilities"]["hoverProvider"], true);
     first.say(json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
@@ -85,7 +91,7 @@ fn a_language_server_stays_when_the_page_is_loaded_again() {
     ask(&mut first, 2, "late");
 
     // The second page has the same number for its request, and only gets its own answer and what the first one was told.
-    let mut second = server.connect(CLANGD);
+    let mut second = connect(&server, "clangd");
     assert_eq!(wait_for_end(&mut first), json!({ "type": "taken" }));
     ask(&mut second, 1, "initialize");
     assert_eq!(wait_for_answer(&mut second, 1)["result"]["capabilities"]["hoverProvider"], true);
@@ -123,7 +129,7 @@ fn a_language_server_stays_when_the_page_is_loaded_again() {
 fn a_page_hears_why_there_is_no_language_server() {
     let sandbox = sandbox("language-missing");
     let server = serve(&sandbox);
-    let ended = |kind: &str| wait_for_end(&mut server.connect(&format!("/language?server={kind}")));
+    let ended = |kind: &str| wait_for_end(&mut connect(&server, kind));
     let missing = json!({ "type": "missing", "install": "uv tool install ty", "text": "ty is not in PATH." });
     assert_eq!(ended("ty"), missing);
 
@@ -133,7 +139,7 @@ fn a_page_hears_why_there_is_no_language_server() {
     assert_eq!(ended("clangd"), broken);
     std::fs::remove_file(sandbox.path("home/broken")).unwrap();
 
-    let mut tab = server.connect(CLANGD);
+    let mut tab = connect(&server, "clangd");
     ask(&mut tab, 1, "initialize");
     wait_for_answer(&mut tab, 1);
     ask(&mut tab, 2, "crash");
@@ -142,7 +148,7 @@ fn a_page_hears_why_there_is_no_language_server() {
     // Nothing starts it again but a new connection.
     let starts = || heard(&sandbox).matches("start\n").count();
     assert_eq!(starts(), 2);
-    let mut tab = server.connect(CLANGD);
+    let mut tab = connect(&server, "clangd");
     ask(&mut tab, 1, "initialize");
     wait_for_answer(&mut tab, 1);
     assert_eq!(starts(), 3);
@@ -153,6 +159,6 @@ fn no_language_server_comes_from_the_project() {
     let sandbox = sandbox("language-project");
     std::fs::rename(sandbox.path("bin"), sandbox.path("work/bin")).unwrap();
     std::os::unix::fs::symlink("work/bin", sandbox.path("bin")).unwrap();
-    let ended = wait_for_end(&mut serve(&sandbox).connect(CLANGD));
+    let ended = wait_for_end(&mut connect(&serve(&sandbox), "clangd"));
     assert_eq!((&ended["type"], heard(&sandbox)), (&json!("missing"), String::new()));
 }
