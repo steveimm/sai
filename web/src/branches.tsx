@@ -1,5 +1,6 @@
 import RefreshCw from "lucide-solid/icons/refresh-cw"
 import { createMemo, createResource, createSignal, onCleanup, Show } from "solid-js"
+import { createAttempt } from "./attempt.ts"
 import { Button } from "./button.tsx"
 import { setShowsBranches } from "./panes.ts"
 import { Picker } from "./picker.tsx"
@@ -16,22 +17,15 @@ type Choice = Branch | { isNew: true; name: string }
 
 /** What git does at the moment. A hook can take long, and the list can be closed meanwhile. */
 const [running, setRunning] = createSignal<string>()
-const [problem, setProblem] = createSignal<string>()
+const { attempt, problem, setProblem } = createAttempt()
 
 async function act(text: string, path: string, input = {}) {
-    setProblem(undefined)
     setRunning(text)
-    try {
-        await request("POST", `/api/branches/${path}`, input)
-        return true
-    } catch (error) {
-        setProblem((error as Error).message)
-        // It opens again when it was closed, or nobody would hear why.
-        setShowsBranches(true)
-        return false
-    } finally {
-        setRunning(undefined)
-    }
+    const isDone = (await attempt(() => request("POST", `/api/branches/${path}`, input))) !== undefined
+    setRunning(undefined)
+    // It opens again when it was closed, or nobody would hear why.
+    if (!isDone) setShowsBranches(true)
+    return isDone
 }
 
 const load = async (_: unknown, { value }: { value: Found | undefined }) => {
@@ -90,7 +84,7 @@ export default function Branches() {
             above={
                 <>
                     <Show when={running()}>{(text) => <p class="note one-line">● {text()}</p>}</Show>
-                    <Show when={problem()}>{(text) => <Problem text={text()} close={() => setProblem(undefined)} />}</Show>
+                    <Problem text={problem()} close={() => setProblem(undefined)} />
                 </>
             }
             below={

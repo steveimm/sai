@@ -101,7 +101,7 @@ export default function ServersView() {
                     )}
                 </Show>
                 <Index each={own.server.parts}>{(part) => <Running server={own.server} part={part()} />}</Index>
-                <Show when={problems()[name()]}>{(problem) => <Problem text={problem()} close={() => setProblem(name())} />}</Show>
+                <Problem text={problems()[name()]} close={() => setProblem(name())} />
             </>
         )
     }

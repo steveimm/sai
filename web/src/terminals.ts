@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js"
+import { createAttempt } from "./attempt.ts"
 import { isFocusLost } from "./focus.ts"
 import { places } from "./languages.ts"
 import { setBottomOpen, showMiddle, showsBottom } from "./panes.ts"
@@ -14,7 +15,7 @@ const [chosen, setChosen] = remembered<string>("bottom-tab", "errors", (stored) 
 const [wantsFocus, setWantsFocus] = createSignal<string>()
 /** The program for which a terminal was not closed yet. */
 const [asking, setAsking] = createSignal<{ id: string; running: string }>()
-const [problem, setProblem] = createSignal<string>()
+const { attempt, problem, setProblem } = createAttempt()
 
 export { asking, problem, setAsking, setProblem, setWantsFocus, wantsFocus }
 
@@ -48,29 +49,19 @@ export function showTerminal(id: string, takesFocus = true) {
 export async function startTerminal() {
     if (isStarting) return
     isStarting = true
-    setProblem(undefined)
     const from = document.activeElement
-    try {
-        const { id } = await request<Shell>("POST", "/api/terminals/start")
-        // The user can have gone elsewhere in the meantime.
-        showTerminal(id, document.activeElement === from || isFocusLost())
-    } catch (error) {
-        setProblem((error as Error).message)
-        setBottomOpen(true)
-    }
+    const shell = await attempt(() => request<Shell>("POST", "/api/terminals/start"))
+    // The user can have gone elsewhere in the meantime.
+    if (shell) showTerminal(shell.id, document.activeElement === from || isFocusLost())
+    else setBottomOpen(true)
     isStarting = false
 }
 
 /** Closes a terminal. When a program runs in it, the user is asked first. */
 export async function closeTerminal(id: string, isSure = false) {
     setAsking(undefined)
-    setProblem(undefined)
-    try {
-        const { running } = await request<Closed>("POST", "/api/terminals/close", { id, isSure } satisfies CloseTerminal)
-        if (running) setAsking({ id, running })
-    } catch (error) {
-        setProblem((error as Error).message)
-    }
+    const closed = await attempt(() => request<Closed>("POST", "/api/terminals/close", { id, isSure } satisfies CloseTerminal))
+    if (closed?.running) setAsking({ id, running: closed.running })
 }
 
 /** Hides the pane, and gives the focus back to where it was. */

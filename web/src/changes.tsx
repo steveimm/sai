@@ -3,6 +3,7 @@ import Minus from "lucide-solid/icons/minus"
 import Plus from "lucide-solid/icons/plus"
 import Undo2 from "lucide-solid/icons/undo-2"
 import { type Component, createEffect, createMemo, createResource, createSignal, Index, Show } from "solid-js"
+import { createAttempt } from "./attempt.ts"
 import { mayTakeFocus } from "./focus.ts"
 import { FileName } from "./found.tsx"
 import { nameOf } from "./keys.ts"
@@ -61,7 +62,7 @@ export default function ChangesView() {
     const changes = () => loaded.latest?.changes
     const rows = createMemo(() => [...rowsOf(true, changes()?.staged), ...rowsOf(false, changes()?.changed)])
     const [message, setMessage] = remembered(`message ${project()?.folder}`, "", (stored) => typeof stored === "string")
-    const [problem, setProblem] = createSignal<string>()
+    const { attempt, problem, setProblem } = createAttempt()
     const [running, setRunning] = createSignal<"commit" | "push" | "pull" | "accept" | "init">()
     /** Without a repository, no button gets the focus, because enter would accept what nobody has looked at. */
     const focus = () => (changes()?.hidden ? view : field)?.focus()
@@ -77,14 +78,7 @@ export default function ChangesView() {
         focus()
     }
     /** Undefined when it has failed. */
-    const act = async <Output,>(name: string, input = {}): Promise<Output | undefined> => {
-        setProblem(undefined)
-        try {
-            return await request<Output>("POST", `/api/changes/${name}`, input)
-        } catch (error) {
-            setProblem((error as Error).message)
-        }
-    }
+    const act = <Output,>(name: string, input = {}) => attempt(() => request<Output>("POST", `/api/changes/${name}`, input))
     const canCommit = () => !running() && message().trim() !== "" && (changes()?.staged.length || changes()?.isMerging)
     const commit = async () => {
         if (!canCommit()) return
@@ -266,10 +260,8 @@ export default function ChangesView() {
                         <Show when={changes().isIgnored}>
                             <p class="note">The repository above ignores this folder, so new files are not shown.</p>
                         </Show>
-                        <Show when={problem()}>
-                            {/* A hook can say a lot before it names the reason. */}
-                            {(problem) => <Problem text={problem()} showsEnd close={closeProblem} />}
-                        </Show>
+                        {/* A hook can say a lot before it names the reason. */}
+                        <Problem text={problem()} showsEnd close={closeProblem} />
                         <Rows rows={rows()}>
                             {(row) => {
                                 const file = () => (row() as { file?: Change }).file

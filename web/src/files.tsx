@@ -2,6 +2,7 @@ import ChevronDown from "lucide-solid/icons/chevron-down"
 import ChevronRight from "lucide-solid/icons/chevron-right"
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"
 import { Dynamic } from "solid-js/web"
+import { createAttempt } from "./attempt.ts"
 import { Dialog } from "./dialog.tsx"
 import { FileIcon } from "./file-icon.tsx"
 import { isFocusLost, mayTakeFocus } from "./focus.ts"
@@ -53,7 +54,7 @@ export default function FilesView() {
     const [entries, setEntries] = createSignal<ReadonlyMap<string, Entry[]>>(new Map())
     const [naming, setNaming] = createSignal<Naming>()
     const [deleting, setDeleting] = createSignal<string>()
-    const [problem, setProblem] = createSignal<string>()
+    const { attempt, problem, setProblem } = createAttempt()
 
     const rows = createMemo(() => rowsOf(entries(), open(), naming()))
     const indexOf = (path: string) => rows().findIndex((row) => isIn(row, path))
@@ -143,16 +144,8 @@ export default function FilesView() {
     })
 
     /** Returns whether it is done. */
-    const act = async (name: "create" | "rename" | "delete", input: NewEntry | Rename | Location): Promise<boolean> => {
-        setProblem(undefined)
-        try {
-            await request("POST", `/api/files/${name}`, { ...input })
-            return true
-        } catch (error) {
-            setProblem((error as Error).message)
-            return false
-        }
-    }
+    const act = async (name: "create" | "rename" | "delete", input: NewEntry | Rename | Location) =>
+        (await attempt(() => request("POST", `/api/files/${name}`, { ...input }))) !== undefined
     const openFile = (path: string) => goTo({ kind: "file", path })
     const startNaming = (next: Naming) => {
         setProblem(undefined)

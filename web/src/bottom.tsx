@@ -91,7 +91,7 @@ export function Bottom() {
                     <span class="space" />
                     <Button name="Close" shortcut={actions.bottom.keys[0]} icon={X} size={14} press={closeBottom} />
                 </div>
-                <Show when={problem()}>{(text) => <Problem text={text()} close={() => setProblem(undefined)} />}</Show>
+                <Problem text={problem()} close={() => setProblem(undefined)} />
                 <Show when={showsList()}>
                     {/* biome-ignore lint/a11y/noStaticElementInteractions: the rows in it have the focus */}
                     <div class="view" onKeyDown={(event) => event.key === "Escape" && closeBottom()}>

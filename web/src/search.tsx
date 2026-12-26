@@ -220,7 +220,7 @@ export default function SearchView() {
                 onReady={(ready) => (field = ready)}
                 press={(event, isReplacement) => event.key === "Enter" && event.target === field && !isReplacement && searchAgain()}
             />
-            <Show when={error()}>{(error) => <Problem text={error()} close={closeNotes} />}</Show>
+            <Problem text={error()} close={closeNotes} />
             <Show when={summary()}>
                 <div class="note summary" title={summary()}>
                     <span class="one-line">{summary()}</span>

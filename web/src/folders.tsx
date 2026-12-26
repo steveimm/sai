@@ -1,5 +1,6 @@
 import X from "lucide-solid/icons/x"
 import { createResource, createSignal, Show } from "solid-js"
+import { createAttempt } from "./attempt.ts"
 import { Button } from "./button.tsx"
 import { Dialog, EndDialog } from "./dialog.tsx"
 import { setShowsFolders } from "./panes.ts"
@@ -18,7 +19,7 @@ import { hasUnsavedText, unsaved } from "./unsaved.ts"
 /** Opens another folder, in this tab of the browser or in a new one, and closes those that are open. */
 export default function Folders() {
     const [typed, setTyped] = createSignal("")
-    const [problem, setProblem] = createSignal<string>()
+    const { attempt, problem, setProblem } = createAttempt()
     /** The folder that waits until the user has decided about his unsaved text. */
     const [waiting, setWaiting] = createSignal<Folder>()
     /** The folder that was not closed yet, because of these programs. */
@@ -36,14 +37,8 @@ export default function Folders() {
 
     const close = () => setShowsFolders(false)
     /** The answer, or undefined when it has failed. */
-    const act = async <Answer,>(path: string, input: Open | Close) => {
-        setProblem(undefined)
-        try {
-            return await request<Answer>("POST", `/api/projects/${path}`, { ...input })
-        } catch (error) {
-            setProblem((error as Error).message)
-        }
-    }
+    const act = <Answer,>(path: string, input: Open | Close) =>
+        attempt(() => request<Answer>("POST", `/api/projects/${path}`, { ...input }))
     const end = async (id: string, isSure = false) => {
         setEnding(undefined)
         const closed = await act<ClosedFolder>("close", { id, isSure })
@@ -93,7 +88,7 @@ export default function Folders() {
                 type={setTyped}
                 choose={choose}
                 close={close}
-                above={<Show when={problem()}>{(text) => <Problem text={text()} close={() => setProblem(undefined)} />}</Show>}
+                above={<Problem text={problem()} close={() => setProblem(undefined)} />}
             >
                 {({ name, id }) => (
                     <>
