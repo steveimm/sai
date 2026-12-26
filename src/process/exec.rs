@@ -159,7 +159,9 @@ pub async fn hang_up_or_kill(child: &mut Child, patience: Duration) {
     }
 
     let parents: HashMap<i32, i32> = all_processes().into_iter().filter_map(|process| Some((process, parent_of(process)?))).collect();
-    let is_below = |process: &i32| std::iter::successors(Some(*process), |process| parents.get(process).copied()).any(|above| above == id);
+    // On macOS, the first process can be its own parent. A way without a circle is not longer than the list.
+    let above = |process: i32| std::iter::successors(Some(process), |process| parents.get(process).copied()).take(parents.len());
+    let is_below = |process: &i32| above(*process).any(|above| above == id);
     let sessions: BTreeSet<i32> =
         parents.keys().filter(|process| is_below(process)).map(|process| unsafe { libc::getsid(*process) }).collect();
     for session in sessions.into_iter().filter(|session| *session > 0) {
