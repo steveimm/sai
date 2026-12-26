@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::web::api::{Failure, Nothing};
 use crate::web::files::{self, MAX_BYTES};
-use crate::web::git::{ChangedFile, Place, failure, read, read_file, shown, state_now};
+use crate::web::git::{ChangedFile, Place, failure, ignored_before, read, read_file, shown, state_now};
 use crate::web::hidden::Hidden;
 use crate::web::project::Project;
 
@@ -269,6 +269,7 @@ pub struct Chosen {
     /// The repository to which the action belongs.
     pub place: Place,
     pub hidden: Option<Hidden>,
+    has_commit: bool,
     /// Those whose change is still the one that the page has shown.
     pub files: Vec<ChangedFile>,
     /// All others in the state.
@@ -281,14 +282,14 @@ pub async fn chosen(project: &Project, Files { files }: Files, staged: bool) -> 
     let mut wanted: HashMap<String, String> = files.into_iter().map(|file| (file.id, file.path)).collect();
     let is_wanted = |file: &ChangedFile| file.letter(staged).is_some() && wanted.remove(&file.id(staged)).is_some();
     let state = state_now(project.folder()).await?;
-    let (place, hidden) = (state.place(project.folder()), state.hidden);
+    let (place, hidden, has_commit) = (state.place(project.folder()), state.hidden, state.commit.is_some());
     let (files, others) = state.files.into_iter().partition(is_wanted);
     let problem = wanted.into_values().min().map(|path| {
         // The page has shown something old.
         project.repository.look();
         format!("{path} has changed in the meantime, so nothing was done to it.")
     });
-    Ok(Chosen { place, hidden, files, others, problem })
+    Ok(Chosen { place, hidden, has_commit, files, others, problem })
 }
 
 /// Runs a git that changes these paths.
@@ -316,8 +317,10 @@ fn refuse_hidden(place: &Place) -> Result<(), Failure> {
 
 pub async fn stage(project: Arc<Project>, files: Files) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    let Chosen { place, files, mut problem, .. } = chosen(&project, files, false).await?;
+    let Chosen { place, has_commit, files, mut problem, .. } = chosen(&project, files, false).await?;
     refuse_hidden(&place)?;
+    let new: Vec<_> = files.iter().filter(|file| file.changed == Some('U')).map(|file| &*file.path).collect();
+    let ignored = ignored_before(&place, has_commit, &new).await?;
     // They go first, because a link or a file can be in place of their folder.
     forget(&project, &place, files.iter().filter_map(|file| file.gone_path(false))).await?;
     let there = files.iter().filter(|file| file.changed != Some('D')).map(|file| &*file.path);
@@ -326,7 +329,9 @@ pub async fn stage(project: Arc<Project>, files: Files) -> Result<(), Failure> {
     if let Some(file) = files.iter().find(|file| file.changed == Some('M') && file.is_submodule && !file.has_new_commit) {
         problem = Some(format!("{} is a repository of its own, so its changes have to be committed there.", file.name()));
     }
-    result(problem)
+    // A secret must not get into a commit only because sai has changed the `.gitignore`.
+    let ignored = ignored.iter().min().map(|path| format!("{} is staged, but git has ignored it so far.", shown(path)));
+    result(problem.or(ignored))
 }
 
 /// `git restore --staged` would do the same as `git reset`, but not before the first commit.
@@ -354,9 +359,10 @@ pub async fn unstage(project: Arc<Project>, files: Files) -> Result<(), Failure>
 }
 
 /// Goes on without the files that cannot be discarded, and names one of them at the end.
+/// A file that was ignored is no work of sai, and nothing would bring it back.
 pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
-    let Chosen { place, files, mut problem, .. } = chosen(&project, files, false).await?;
+    let Chosen { place, has_commit, files, mut problem, .. } = chosen(&project, files, false).await?;
     let (mut new, mut back) = (Vec::new(), Vec::new());
     for file in files {
         match file.changed {
@@ -371,7 +377,10 @@ pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure>
         }
     }
 
+    let paths: Vec<_> = new.iter().map(|file| &*file.path).collect();
+    let ignored = ignored_before(&place, has_commit, &paths).await?;
     forget(&project, &place, new.iter().filter(|file| file.changed != Some('U')).map(|file| &*file.path)).await?;
+    new.retain(|file| !ignored.contains(&file.path));
     for files in new.chunks(MAX_CLEAN) {
         let args = [LITERAL, "clean", "--force", "--quiet", "--"].map(OsStr::new);
         let args = args.into_iter().chain(files.iter().map(|file| file.path.as_os_str()));
@@ -388,7 +397,8 @@ pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure>
     };
     let (back, other_problem) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
     change(&project, &place, &[&[LITERAL, "restore"], &PATHS[..]].concat(), back.iter().map(PathBuf::as_path)).await?;
-    result(problem.or(other_problem))
+    let ignored = ignored.iter().min().map(|path| format!("git has ignored {} before, so it was not deleted.", shown(path)));
+    result(problem.or(other_problem).or(ignored))
 }
 
 /// Whether git would have to delete something else to bring this file back: files in a folder with its name, or a file in place of its folder.
@@ -688,6 +698,63 @@ pub mod tests {
         assert_eq!(error, "nested is a repository of its own, so git does not delete it.");
         assert_eq!(trial.shown().await, " | U nested, U new/b");
         assert!(trial.project.folder().join("new/c.log").exists() && trial.project.folder().join("other").exists());
+    }
+
+    #[tokio::test]
+    async fn what_git_has_ignored_is_not_deleted() {
+        let kept = |path: &str| Err(format!("git has ignored {path} before, so it was not deleted."));
+        // The project can be a part of the repository, and the `.gitignore` above it counts too.
+        for (project, above) in [("work", ""), ("work/part", "../")] {
+            let trial = Trial::new(project);
+            let ignore = format!("{above}.gitignore");
+            trial.write(&ignore, ".env\n*.db\n!shared.db\ndata/\n");
+            trial.write("sub/.gitignore", "/:(top)q\n");
+            trial.write("a", "one\n");
+            trial.commit_all("Start");
+            let secrets = [".env", "data/big", "sub/:(top)q", "sub/x.db"];
+            let write = || {
+                secrets.iter().for_each(|path| trial.write(path, "mine\n"));
+                ["new", "shared.db"].iter().for_each(|path| trial.write(path, "by sai\n"));
+                trial.write("a", "two\n");
+            };
+            let there =
+                || secrets.iter().all(|path| fs::read_to_string(trial.project.folder().join(path)).is_ok_and(|text| text == "mine\n"));
+            let all = [".env", "a", "data/big", "new", "shared.db", "sub/:(top)q", "sub/x.db"];
+
+            // Changed, deleted, and both staged too, when only the last commit has the old version.
+            for (is_deleted, is_staged) in [(false, false), (true, false), (false, true), (true, true)] {
+                write();
+                for path in [&*ignore, "sub/.gitignore"] {
+                    if is_deleted {
+                        fs::remove_file(trial.project.folder().join(path)).unwrap()
+                    } else {
+                        trial.write(path, "# by sai\n")
+                    }
+                    if is_staged {
+                        trial.git(&["add", "--all", path]);
+                    }
+                }
+                assert_eq!(trial.discard(&[".env"]).await, kept(".env"), "{project}");
+                let ignores: &[&str] = if project == "work" { &[".gitignore", "sub/.gitignore"] } else { &["sub/.gitignore"] };
+                let ignores = if is_staged { &[] } else { ignores };
+                assert_eq!(trial.discard(&[&all, ignores].concat()).await, kept(".env"), "{project} {is_deleted} {is_staged}");
+                assert!(there());
+                assert!(!trial.project.folder().join("new").exists() && !trial.project.folder().join("shared.db").exists());
+                trial.git(&["reset", "-q", "--hard"]);
+                assert_eq!(trial.shown().await, " | ");
+            }
+
+            // Staged by mistake, they would be in the next commit.
+            trial.write(&ignore, "");
+            write();
+            let files = trial.files(&[".env", "new"], false).await;
+            let error = stage(trial.project.clone(), files).await.unwrap_err().error;
+            assert_eq!(error, ".env is staged, but git has ignored it so far.");
+            trial.unstage(&[".env", "new"]).await;
+            trial.git(&["add", "--intent-to-add", ".env"]);
+            assert_eq!(trial.discard(&[".env", "new"]).await, kept(".env"));
+            assert!(there());
+        }
     }
 
     #[tokio::test]

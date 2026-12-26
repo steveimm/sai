@@ -394,6 +394,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_was_ignored_is_not_deleted() {
+        let trial = plain(&[(".gitignore", ".env\n"), (".env", "secret\n"), ("a", "one\n")]).await;
+        trial.write(".gitignore", "# by sai\n");
+        trial.write("a", "two\n");
+        let all = [".env", ".gitignore", "a"];
+        assert_eq!(trial.discard(&all).await.unwrap_err(), "git has ignored .env before, so it was not deleted.");
+        assert_eq!(fs::read_to_string(trial.project.folder().join(".env")).unwrap(), "secret\n");
+        assert_eq!(trial.shown().await, " | ");
+    }
+
+    #[tokio::test]
     async fn a_file_comes_back_with_its_bytes() {
         let odd = "one\r\ntwo\n$Id$\r\n";
         let trial = plain(&[("a", odd), (".gitattributes", "* text eol=lf ident filter=lfs working-tree-encoding=UTF-16\n")]).await;

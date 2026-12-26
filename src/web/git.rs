@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -14,7 +15,7 @@ use tokio::sync::{Mutex, Notify, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::files::TemporaryFile;
+use crate::files::{TemporaryFile, TemporaryFolder};
 use crate::process::exec::{self, Group, NO_QUESTIONS, Outcome};
 use crate::text::{NO_HASH, clean, hash};
 use crate::web::api::Failure;
@@ -189,9 +190,7 @@ impl Repository {
 
 /// Runs a git to its end, without a terminal and not longer than the limit.
 pub async fn run(mut command: Command, input: impl AsRef<[u8]>) -> Result<(), Failure> {
-    let cannot_start = |error: std::io::Error| failure(format!("Cannot start git: {error}"));
-    let input = TemporaryFile::new(input).map_err(cannot_start)?;
-    command.envs(NO_QUESTIONS).stdin(File::open(input.path()).map_err(cannot_start)?);
+    command.envs(NO_QUESTIONS).stdin(input_of(input)?);
 
     let mut output = Vec::new();
     let on_data = |data: &[u8]| {
@@ -201,6 +200,7 @@ pub async fn run(mut command: Command, input: impl AsRef<[u8]>) -> Result<(), Fa
     let limit = Duration::from_secs(MAX_ACTION_MINUTES * 60);
     let end = exec::run_program(command, Some(limit), &CancellationToken::new(), || false, on_data).await;
 
+    let cannot_start = |error: std::io::Error| failure(format!("Cannot start git: {error}"));
     let output = clean(&String::from_utf8_lossy(&output));
     Err(failure(match end.map_err(cannot_start)?.outcome {
         Outcome::Exited { code: 0, .. } => return Ok(()),
@@ -208,6 +208,64 @@ pub async fn run(mut command: Command, input: impl AsRef<[u8]>) -> Result<(), Fa
         Outcome::Exited { .. } => output,
         Outcome::TimedOut | Outcome::Cancelled => format!("{output}\ngit was stopped after {MAX_ACTION_MINUTES} minutes."),
     }))
+}
+
+fn input_of(input: impl AsRef<[u8]>) -> Result<Stdio, Failure> {
+    // The file is there for as long as it is open.
+    let file = TemporaryFile::new(input).and_then(|input| File::open(input.path()));
+    file.map(Stdio::from).map_err(|error| failure(format!("Cannot write the input for git: {error}")))
+}
+
+/// Which of these files git ignores when all `.gitignore` files are as in the index, or as in the last commit.
+/// Those on disk can have changed since then, and with them what counts as untracked.
+pub async fn ignored_before(place: &Place, has_commit: bool, paths: &[&Path]) -> Result<HashSet<PathBuf>, Failure> {
+    let mut ignored = HashSet::new();
+    if paths.is_empty() {
+        return Ok(ignored);
+    }
+    let known = in_time(output_of(place, ["rev-parse", "--show-prefix", "--absolute-git-dir"], u64::MAX)).await?;
+    let mut known = known.strip_suffix(b"\n").unwrap_or(&known).splitn(2, |byte| *byte == b'\n').map(OsStr::from_bytes);
+    let (prefix, repository) = (Path::new(known.next().unwrap_or_default()), known.next().unwrap_or_default());
+    // Without the dot, git would read a colon at the start of a name as a command.
+    let names: Vec<_> = paths.iter().map(|path| Path::new(".").join(prefix).join(path).into_os_string().into_vec()).collect();
+
+    for is_index in [true, false] {
+        if !is_index && !has_commit {
+            break;
+        }
+        // Only the `.gitignore` files of this version are in the folder, and git looks at nothing else in it.
+        let cannot = |error: std::io::Error| failure(format!("Cannot compare the .gitignore files: {error}"));
+        let folder = TemporaryFolder::new(&std::env::temp_dir()).map_err(cannot)?;
+        let index = TemporaryFolder::new(&std::env::temp_dir()).map_err(cannot)?;
+        let ask = async |args: &[&str], input: &[u8]| {
+            let mut command = place.command();
+            command.current_dir(folder.path()).arg("--git-dir").arg(repository).arg("--work-tree").arg(folder.path());
+            if !is_index {
+                command.env("GIT_INDEX_FILE", index.path().join("index"));
+            }
+            command.args(args).stdin(input_of(input)?);
+            in_time(output(command, u64::MAX)).await
+        };
+        if !is_index {
+            ask(&["read-tree", "HEAD"], b"").await?;
+        }
+        let files = ask(&["ls-files", "--stage", "-z", "--", ":(glob)**/.gitignore"], b"").await?;
+        // In a conflict, there is no single version. The last commit still has one.
+        let files = files.split(|byte| *byte == 0).filter_map(|file| {
+            let (about, name) = file.split_at(file.iter().position(|byte| *byte == b'\t')?);
+            about.ends_with(b" 0").then_some(&name[1..])
+        });
+        let files: Vec<&[u8]> = files.collect();
+        ask(&["checkout-index", "-z", "--stdin"], &files.join(&0)).await?;
+        let found = match ask(&["check-ignore", "--no-index", "-z", "--stdin"], &names.join(&0)).await {
+            // It fails without a word when it ignores none of them.
+            Err(failure) if failure.error.is_empty() => Vec::new(),
+            found => found?,
+        };
+        let found: HashSet<&[u8]> = found.split(|byte| *byte == 0).collect();
+        ignored.extend(paths.iter().zip(&names).filter(|(_, name)| found.contains(&***name)).map(|(path, _)| path.to_path_buf()));
+    }
+    Ok(ignored)
 }
 
 pub fn failure(error: String) -> Failure {
@@ -311,8 +369,12 @@ pub async fn read_file(place: impl Into<Place>, version: &OsStr, max: u64) -> Re
 /// It takes no locks, because it runs all the time.
 pub async fn output_of(place: impl Into<Place>, args: impl IntoIterator<Item: AsRef<OsStr>>, max: u64) -> Result<Vec<u8>, Failure> {
     let mut command = place.into().command();
-    command.args(["--no-optional-locks", "-c", "core.fsmonitor=false"]).args(args);
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.args(["--no-optional-locks", "-c", "core.fsmonitor=false"]).args(args).stdin(Stdio::null());
+    output(command, max).await
+}
+
+async fn output(mut command: Command, max: u64) -> Result<Vec<u8>, Failure> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     // The group ends what git has started, also when the time is over.
     let (mut child, _group) = Group::spawn(&mut command).map_err(|error| failure(format!("Cannot start git: {error}")))?;
 
