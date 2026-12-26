@@ -165,7 +165,8 @@ pub async fn hang_up_or_kill(child: &mut Child, patience: Duration) {
     for session in sessions.into_iter().filter(|session| *session > 0) {
         drop(Group { id: Some(session) });
     }
-    let _ = child.wait().await;
+    // One that waits for a drive that is gone stays until the drive is back.
+    let _ = tokio::time::timeout(KILL_GRACE, child.wait()).await;
 }
 
 /// How much memory the processes in a session have, in bytes.
