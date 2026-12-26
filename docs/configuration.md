@@ -14,6 +14,7 @@ Where sai keeps its files, how `config.toml` works, and how to check a change.
 | `~/.sai/state.json` | Choices made in the interface: model, effort of each model, permissions, classifier, number of subagents that run at once, width of the panel, whether thinking is shown, whether memory is off, skills and MCP servers that you turned off or on. |
 | `~/.sai/history.jsonl` | What you typed, for **↑**. Delete it to forget. |
 | `~/.sai/sessions` | One folder for each session, see [sessions.md](sessions.md). |
+| `~/.sai/changes` | Copies of the files in folders without a git repository, from which `sai serve` shows the changes, see [web.md](web.md). |
 | `~/.sai/logs` | Standard error of MCP servers, one `mcp-<name>.log` each. |
 | `~/.sai/docs` | These files. sai writes them again when they differ from its version, so do not change them. |
 

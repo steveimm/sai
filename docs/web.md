@@ -170,7 +170,6 @@ What to know about them:
   `cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` writes one.
   It keeps its index in `.cache`, so add that to `.gitignore`.
 - What sai changes on disk reaches the servers after about a second while the page is visible, except for files that git ignores.
-  Without a git repository, only what you change in the page does.
 - `ty` and `tsc` start again when the packages in `.venv` or `node_modules` change.
 - A server ends 10 minutes after its last file was closed.
   `rust-analyzer` can need several GB of memory in a large project.
@@ -221,6 +220,22 @@ Each is stopped after 10 minutes.
 
 When this folder is only a part of a repository, changes outside of it are not shown.
 A commit takes them too when they are staged.
+
+### Without a git repository
+
+The changes then count from the state that the folder had when the page was opened there first.
+sai keeps this state in `~/.sai/changes`, with a copy of the files, and writes nothing into the folder.
+
+- **Accept** at a file and **Accept all** make the present state the new start.
+  **Discard** and **Revert** go back to the last accepted state.
+- **Create repository** runs `git init`, and then everything works as in any repository.
+  All files are untracked in it, so it does not show any more what had changed before.
+- The changes leave out what a `.gitignore` names, folders such as `.venv`, `node_modules`, `target` and `__pycache__`,
+  repositories below this folder, and files that are larger than 5 MB or cannot be read.
+- With more than 1 GB of files, the largest size is 1 MB or 100 KB, and a line says so.
+  With more than 100,000 files, there are no changes until a `.gitignore` in this folder names enough of them.
+- A folder that was moved or renamed starts anew.
+  When `sai serve` starts, it deletes the states of folders that are gone or have a repository now.
 
 ## Branches
 
