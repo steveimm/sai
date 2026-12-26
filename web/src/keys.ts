@@ -62,6 +62,9 @@ export function actionFor(name: string, isInTerminal: boolean): Action | undefin
     return Object.values<Action>(actions).find((action) => action.keys.includes(name))
 }
 
+/** After a list is closed, the editor has the focus again at once, but CodeMirror brings its selection back only 10 milliseconds later. */
+const SELECTION_TIME = 20
+
 export function listenForKeys() {
     const press = (event: KeyboardEvent) => {
         const isInTerminal = document.activeElement?.closest(".sai, .shell") != null
@@ -73,9 +76,10 @@ export function listenForKeys() {
         event.stopPropagation()
         // The same key again must not take what was typed.
         if (action === actions.names && showsNames()) return
-        // This gives the focus back too, which the action can depend on.
-        document.querySelector<HTMLDialogElement>(".picker")?.requestClose()
-        action.run()
+        const list = document.querySelector<HTMLDialogElement>(".picker")
+        if (!list) return action.run()
+        list.requestClose()
+        setTimeout(action.run, SELECTION_TIME)
     }
     addEventListener("keydown", press, { capture: true })
 }
