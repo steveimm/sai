@@ -201,9 +201,10 @@ function createServer(known: LanguageServer, folder: string) {
         if (isOutside(path)) return
         from.set(path, found)
         const all = withoutRepeated([...(answered.get(path) ?? []), ...(sent.get(path) ?? [])])
-        if (all.length > 0) errors().set(path, all)
-        else if (!errors().delete(path)) return
-        setErrors(errors())
+        const now = untrack(errors)
+        if (all.length > 0) now.set(path, all)
+        else if (!now.delete(path)) return
+        setErrors(now)
         const file = files.files.find((file) => file.path === path)
         for (const view of file?.views ?? []) showErrors(view, file as OpenFile, all)
     }

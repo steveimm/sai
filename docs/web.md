@@ -219,7 +219,8 @@ When several files change, those that were saved before are saved again, and one
 When one of the files cannot be changed, or changes in the meantime, none is changed, and the page names it.
 Only an open file that cannot be saved keeps the change as unsaved text.
 
-The line at the bottom counts the errors and warnings of the project, and a click lists them in the pane at the bottom.
+The line at the bottom counts the errors and warnings of the open files, and those that `cargo` finds in all others.
+A click lists them in the pane at the bottom.
 It also has the server:
 
 - `○` means that it starts or works on the project, or that another tab uses it.
