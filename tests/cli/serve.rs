@@ -12,7 +12,7 @@ use tokio_tungstenite::tungstenite::{Error, Message, WebSocket, client};
 use crate::sandbox::{Sandbox, text};
 
 /// Longer than the longest pause between two looks at the disk, which a slow computer can get to.
-const PATIENCE: Duration = Duration::from_secs(40);
+pub const PATIENCE: Duration = Duration::from_secs(40);
 
 /// `sai serve` in the folder of a sandbox.
 pub struct Server {
