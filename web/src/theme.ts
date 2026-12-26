@@ -1,25 +1,18 @@
-import { createEffect, createRoot, createSignal } from "solid-js"
+import { createEffect, createRoot } from "solid-js"
 import { oneOf, remembered } from "./remembered.ts"
 
-const THEMES = ["system", "light", "dark"] as const
+type Theme = "light" | "dark"
 
-const [theme, setTheme] = remembered<(typeof THEMES)[number]>("theme", "system", oneOf(...THEMES))
+/** Until the user has chosen, it is what public/theme.js has taken from the system. */
+const initial = document.documentElement.style.colorScheme === "dark" ? "dark" : "light"
+const [theme, setTheme] = remembered<Theme>("theme", initial, oneOf("light", "dark"))
 
-export { theme }
-
-const system = matchMedia("(prefers-color-scheme: dark)")
-const [isSystemDark, setSystemDark] = createSignal(system.matches)
-system.addEventListener("change", () => setSystemDark(system.matches))
-
-export const isDark = () => (theme() === "system" ? isSystemDark() : theme() === "dark")
-
-export function switchTheme() {
-    setTheme(THEMES[(THEMES.indexOf(theme()) + 1) % THEMES.length])
-}
+export const isDark = () => theme() === "dark"
+export const switchTheme = () => setTheme(isDark() ? "light" : "dark")
 
 // All colors of style.css depend on this property.
 createRoot(() =>
     createEffect(() => {
-        document.documentElement.style.colorScheme = theme() === "system" ? "" : theme()
+        document.documentElement.style.colorScheme = theme()
     }),
 )

@@ -2,7 +2,6 @@ import "./bar.css"
 import Blocks from "lucide-solid/icons/blocks"
 import Files from "lucide-solid/icons/files"
 import GitBranch from "lucide-solid/icons/git-branch"
-import Monitor from "lucide-solid/icons/monitor"
 import Moon from "lucide-solid/icons/moon"
 import Search from "lucide-solid/icons/search"
 import Sun from "lucide-solid/icons/sun"
@@ -16,7 +15,7 @@ import { Middle } from "./middle.tsx"
 import { isCode, showsBranches, showsLeft, showsNames, showsSai, showsView, sizes, switchView } from "./panes.ts"
 import { Sai } from "./sai.tsx"
 import { git } from "./server.ts"
-import { switchTheme, theme } from "./theme.ts"
+import { isDark, switchTheme } from "./theme.ts"
 
 const FilesView = lazy(() => import("./files.tsx"))
 const SearchView = lazy(() => import("./search.tsx"))
@@ -24,12 +23,6 @@ const ChangesView = lazy(() => import("./changes.tsx"))
 const ServersView = lazy(() => import("./servers.tsx"))
 const Names = lazy(() => import("./names.tsx"))
 const Branches = lazy(() => import("./branches.tsx"))
-
-const THEMES = {
-    system: { name: "Colors of the system", icon: Monitor },
-    light: { name: "Light colors", icon: Sun },
-    dark: { name: "Dark colors", icon: Moon },
-}
 
 function Strip() {
     const [files, search, changes, languages] = [actions.files, actions.search, actions.changes, actions.languages].map(
@@ -65,7 +58,7 @@ function Strip() {
                 press={() => switchView("languages")}
             />
             <div class="space" />
-            <Button name={THEMES[theme()].name} icon={THEMES[theme()].icon} size={20} press={switchTheme} />
+            <Button name={isDark() ? "Switch to light" : "Switch to dark"} icon={isDark() ? Moon : Sun} size={20} press={switchTheme} />
         </nav>
     )
 }

@@ -10,7 +10,7 @@ Read it before you change anything.
 - **Few features, each finished.**
   Add only what the user of this repository asks for.
   No plugins, themes, telemetry or settings for taste.
-  The one exception is the choice between light, dark and the system in the browser.
+  The one exception is the choice between light and dark in the browser.
 - **Any OpenAI-compatible endpoint.**
   Never require a feature that only one server has.
   What a server may lack has a fallback.
@@ -125,7 +125,7 @@ web/src/folders.tsx    the list of folders, to open and close them
 web/src/border.tsx     the line between two panes, which changes their size
 web/src/bottom.tsx     the pane at the bottom
 web/src/panes.ts       mode, view, and which panes are open and how large
-web/src/theme.ts       light, dark or as the system, with public/theme.js for the first moment
+web/src/theme.ts       light or dark, with public/theme.js for the first moment
 web/src/middle.tsx     the tabs in the middle and the view of the selected one
 web/src/tabs.ts        the open tabs, one of which can be the preview
 web/src/documents.ts   the open files: their text, saving and conflicts

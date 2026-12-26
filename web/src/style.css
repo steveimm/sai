@@ -1,6 +1,5 @@
 /* The colors are those of src/tui/theme.rs and src/tui/highlight.rs. The first one of each pair is for light. */
 :root {
-    color-scheme: light dark;
     scrollbar-color: var(--line) transparent;
 
     --background: light-dark(#ffffff, #1c1c1c);

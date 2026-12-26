@@ -42,7 +42,8 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
   A filled part means that the pane is open.
   The last one has a `●` when sai has finished or needs an answer while you do not see it.
 - A click on the icon of the open view closes the pane on the left.
-- The icon at the bottom left changes the colors of the page and of sai: as the system, light or dark.
+- The icon at the bottom left switches the page and sai between light and dark.
+  The first time, they are as the system.
 - Drag the borders between the panes, or select one with **tab** and move it with the arrow keys.
 - After a list of matches or changes has moved, its buttons do nothing for half a second.
 
