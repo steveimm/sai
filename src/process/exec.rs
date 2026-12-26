@@ -123,6 +123,26 @@ fn all_processes() -> Vec<i32> {
     processes.filter_map(|process| process.file_name().to_str()?.parse().ok()).collect()
 }
 
+/// How much memory the processes in a session have, in bytes.
+pub fn memory_of(session: i32) -> u64 {
+    all_processes().into_iter().filter(|process| unsafe { libc::getsid(*process) } == session).filter_map(memory).sum()
+}
+
+#[cfg(target_os = "macos")]
+fn memory(process: i32) -> Option<u64> {
+    let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+    let size = size_of_val(&info) as i32;
+    let read = unsafe { libc::proc_pidinfo(process, libc::PROC_PIDTASKINFO, 0, (&raw mut info).cast(), size) };
+    (read == size).then_some(info.pti_resident_size)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn memory(process: i32) -> Option<u64> {
+    let numbers = fs::read_to_string(format!("/proc/{process}/statm")).ok()?;
+    let pages: u64 = numbers.split_whitespace().nth(1)?.parse().ok()?;
+    Some(pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64)
+}
+
 /// In some containers nothing collects ended processes, so they stay in their session.
 fn has_ended(process: i32) -> bool {
     // macOS has no /proc, and there an ended process has no session.

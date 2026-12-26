@@ -1,8 +1,9 @@
 pub mod disk;
+mod download;
 mod process;
+pub mod programs;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,10 +17,10 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::files::follow_links;
 use crate::find::walker;
-use crate::web::api::{Failure, Nothing};
+use crate::web::api::Failure;
 use crate::web::language::disk::{Stamps, Written};
+use crate::web::language::download::{Download, Source};
 use crate::web::language::process::{Order, Page};
 use crate::web::project::Project;
 use crate::web::server::Server;
@@ -34,41 +35,58 @@ const MAX_ROOT_DEPTH: usize = 4;
 pub struct Kind {
     /// Also the name of its program.
     name: &'static str,
+    /// Those that it knows, for the user.
+    languages: &'static str,
     args: &'static [&'static str],
     /// The endings of its files, and what the protocol calls their language.
     files: &'static [(&'static str, &'static str)],
     /// Files at the top of a project.
     roots: &'static [&'static str],
-    /// The command that installs it.
-    install: &'static str,
+    download: Download,
     options: fn() -> Value,
     /// What the packages of a project change below its top. The server does not look at these itself.
     packages: &'static [&'static str],
 }
 
-const KINDS: [Kind; 4] = [
+/// Those of the releases of programs in Rust.
+const RUST_SYSTEMS: &[(&str, &str, &str)] = &[
+    ("linux", "x86_64", "x86_64-unknown-linux-gnu"),
+    ("linux", "aarch64", "aarch64-unknown-linux-gnu"),
+    ("macos", "x86_64", "x86_64-apple-darwin"),
+    ("macos", "aarch64", "aarch64-apple-darwin"),
+];
+
+static KINDS: [Kind; 4] = [
     Kind {
         name: "rust-analyzer",
+        languages: "Rust",
         args: &[],
         files: &[("rs", "rust")],
         roots: &["Cargo.toml", "rust-project.json"],
-        install: "rustup component add rust-analyzer",
+        download: Download {
+            source: Source::GitHub("rust-lang/rust-analyzer"),
+            file: "rust-analyzer-{system}.gz",
+            systems: RUST_SYSTEMS,
+            program: "rust-analyzer",
+        },
         // In the same folder, its cargo and that of sai would wait for each other.
         options: || json!({ "cargo": { "targetDir": true } }),
         packages: &[],
     },
     Kind {
         name: "ty",
+        languages: "Python",
         args: &["server"],
         files: &[("py", "python"), ("pyi", "python")],
         roots: &["pyproject.toml", "ty.toml", "setup.py", "setup.cfg", "requirements.txt"],
-        install: "uv tool install ty",
+        download: Download { source: Source::GitHub("astral-sh/ty"), file: "ty-{system}.tar.gz", systems: RUST_SYSTEMS, program: "ty" },
         // With names from all packages, something fits to each new name, and enter would take it.
         options: || json!({ "completions": { "autoImport": false } }),
         packages: &[".venv", ".venv/lib/*/site-packages", "uv.lock", "poetry.lock"],
     },
     Kind {
         name: "tsc",
+        languages: "TypeScript, JavaScript",
         args: &["--lsp", "--stdio"],
         files: &[
             ("ts", "typescript"),
@@ -81,17 +99,34 @@ const KINDS: [Kind; 4] = [
             ("jsx", "javascriptreact"),
         ],
         roots: &["tsconfig.json", "jsconfig.json", "package.json"],
-        install: "npm install -g typescript@latest",
+        download: Download {
+            source: Source::Npm("@typescript/typescript-{system}"),
+            file: "typescript-{system}-{version}.tgz",
+            systems: &[
+                ("linux", "x86_64", "linux-x64"),
+                ("linux", "aarch64", "linux-arm64"),
+                ("macos", "x86_64", "darwin-x64"),
+                ("macos", "aarch64", "darwin-arm64"),
+            ],
+            program: "lib/tsc",
+        },
         // It says only later which import a name from another file needs, so the name would come without it.
         options: || json!({ "userPreferences": { "suggest": { "autoImports": false } } }),
         packages: &["node_modules", "node_modules/.package-lock.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"],
     },
     Kind {
         name: "clangd",
+        languages: "C, C++",
         args: &[],
         files: &[("c", "c"), ("h", "cpp"), ("cc", "cpp"), ("cpp", "cpp"), ("cxx", "cpp"), ("hh", "cpp"), ("hpp", "cpp"), ("hxx", "cpp")],
         roots: &["compile_commands.json", "compile_flags.txt", ".clangd", "CMakeLists.txt"],
-        install: "uv tool install clangd",
+        download: Download {
+            source: Source::GitHub("clangd/clangd"),
+            file: "clangd-{system}-{version}.zip",
+            // That for Linux is only for x86-64.
+            systems: &[("linux", "x86_64", "linux"), ("macos", "x86_64", "mac"), ("macos", "aarch64", "mac")],
+            program: "bin/clangd",
+        },
         options: || Value::Null,
         packages: &[],
     },
@@ -112,12 +147,12 @@ pub fn list() -> Vec<LanguageServer> {
 
 /// Why a connection to a language server ends. The page gets it as the notification `sai/ended`, before the connection is closed.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub enum Ended {
-    /// It is not there, or it has ended at its start.
+    /// It is not there, or it has ended at its start and `text` says why.
     Missing {
-        install: &'static str,
+        can_install: bool,
         text: String,
     },
     Crashed {
@@ -131,6 +166,12 @@ pub enum Ended {
     Outdated,
 }
 
+impl Ended {
+    fn missing(kind: &Kind, text: String) -> Self {
+        Self::Missing { can_install: kind.download.is_for_this_system(), text }
+    }
+}
+
 /// Names a server, as what follows `/language?` in the address and in requests.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -142,14 +183,6 @@ pub struct Wanted {
 }
 
 impl Kind {
-    /// Never one from the project, because a cloned repository can have any program.
-    fn program(&self, project: &Path) -> Option<PathBuf> {
-        let path = std::env::var_os("PATH")?;
-        let is_outside = |folder: &PathBuf| folder.is_absolute() && !follow_links(folder).as_ref().unwrap_or(folder).starts_with(project);
-        let can_run = |file: &PathBuf| file.metadata().is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0);
-        std::env::split_paths(&path).filter(is_outside).map(|folder| folder.join(self.name)).find(can_run)
-    }
-
     /// The highest folder in the project with one of the files that mark a root. When several are equally high, it is the project itself.
     fn root(&self, project: &Path) -> PathBuf {
         let found = walker(project).max_depth(Some(MAX_ROOT_DEPTH)).build().flatten();
@@ -183,8 +216,7 @@ pub struct Languages {
 }
 
 /// A language server that runs.
-#[derive(Debug, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, PartialEq)]
 pub struct RunningServer {
     pub name: &'static str,
     pub folder: String,
@@ -208,6 +240,15 @@ impl Languages {
         if let Some(server) = self.running.lock().await.get(&(kind.name, folder)) {
             // It has ended already when nobody hears this.
             let _ = server.orders.send(Order::Stop);
+        }
+    }
+
+    /// Ends all servers of a kind, because another program has taken the place of theirs. Their pages start that one.
+    pub async fn renew(&self, kind: &Kind) {
+        for ((name, _), server) in self.running.lock().await.iter() {
+            if *name == kind.name {
+                let _ = server.orders.send(Order::End);
+            }
         }
     }
 
@@ -248,10 +289,6 @@ impl Languages {
         running.insert(key, Running { kind, root, orders, packages: Stamps::new(packages), process });
         Ok(())
     }
-}
-
-pub async fn running(project: Arc<Project>, _: Nothing) -> Result<Vec<RunningServer>, Failure> {
-    Ok(project.languages.list().await)
 }
 
 pub async fn start(project: Arc<Project>, Wanted { server, folder }: Wanted) -> Result<(), Failure> {
@@ -349,7 +386,16 @@ mod tests {
         fs::create_dir(folder.path().join("one")).unwrap();
         let project = Project::new(folder.path().into()).unwrap();
         // Any program that waits for its input can stand for a server.
-        const CAT: Kind = Kind { name: "cat", args: &[], files: &[], roots: &[], install: "", options: || Value::Null, packages: &[] };
+        static CAT: Kind = Kind {
+            name: "cat",
+            languages: "",
+            args: &[],
+            files: &[],
+            roots: &[],
+            download: Download { source: Source::GitHub(""), file: "", systems: &[], program: "cat" },
+            options: || Value::Null,
+            packages: &[],
+        };
         let languages = &project.languages;
         let running = async |count: usize| {
             for _ in 0..500 {

@@ -20,6 +20,7 @@ use crate::config::sai_dir;
 use crate::process::exec::Group;
 use crate::process::log;
 use crate::web::language::disk::Changes;
+use crate::web::language::programs::Program;
 use crate::web::language::{Ended, Kind};
 
 /// How long a server stays without a page. A page that is loaded again needs it at once, and some take long to start.
@@ -59,11 +60,10 @@ impl Id {
 }
 
 /// Runs a language server until it ends, has nothing to do or is outdated.
-pub async fn run(kind: &'static Kind, program: Option<PathBuf>, root: PathBuf, mut orders: mpsc::UnboundedReceiver<Order>, id: Id) {
-    let missing = |text: String| Ended::Missing { install: kind.install, text };
-    let ended = match program.map(|program| Process::start(kind, &program, root)) {
-        None => missing(format!("{} is not in PATH.", kind.name)),
-        Some(Err(error)) => missing(format!("{error:#}")),
+pub async fn run(kind: &'static Kind, program: Option<Program>, root: PathBuf, mut orders: mpsc::UnboundedReceiver<Order>, id: Id) {
+    let ended = match program.map(|program| Process::start(kind, program, root)) {
+        None => Ended::missing(kind, String::new()),
+        Some(Err(error)) => Ended::missing(kind, format!("{error:#}")),
         Some(Ok(mut process)) => {
             id.0.store(process.child.id().unwrap_or_default(), Ordering::Relaxed);
             let ended = process.serve(&mut orders).await;
@@ -115,15 +115,17 @@ struct Process {
     /// What has changed on disk before the server was ready.
     changes: Vec<Arc<Changes>>,
     _group: Group,
+    /// Stands last, because its files have to stay until the group has ended.
+    _program: Program,
 }
 
 impl Process {
-    fn start(kind: &'static Kind, program: &Path, root: PathBuf) -> Result<Self> {
+    fn start(kind: &'static Kind, program: Program, root: PathBuf) -> Result<Self> {
         let path = sai_dir().join("logs").join(format!("language-{}.log", kind.name));
         let (errors, printed) = log::create(&path).context("Cannot write its log")?;
-        let mut command = Command::new(program);
+        let mut command = Command::new(&program.path);
         command.args(kind.args).current_dir(&root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(errors.try_clone()?);
-        let (mut child, group) = Group::spawn(&mut command).with_context(|| format!("Cannot start {}", program.display()))?;
+        let (mut child, group) = Group::spawn(&mut command).with_context(|| format!("Cannot start {}", program.path.display()))?;
         let (stdin, stdout) = (child.stdin.take().expect("it is piped"), child.stdout.take().expect("it is piped"));
         let (sender, output) = mpsc::channel(1);
         tokio::spawn(read(stdout, errors, sender));
@@ -146,6 +148,7 @@ impl Process {
             left: Instant::now(),
             changes: Vec::new(),
             _group: group,
+            _program: program,
         })
     }
 
@@ -186,7 +189,7 @@ impl Process {
         let text = self.printed.try_clone().map(log::end_of).unwrap_or_default();
         match self.answer {
             Some(_) => Ended::Crashed { text },
-            None => Ended::Missing { install: self.kind.install, text },
+            None => Ended::missing(self.kind, text),
         }
     }
 
