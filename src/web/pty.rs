@@ -19,6 +19,10 @@ pub struct Size {
 /// Our side of a pseudo-terminal. When it is dropped, the program hears that its terminal was closed.
 pub type Side = AsyncFd<OwnedFd>;
 
+/// The signals that a terminal, its end or a user sends. A script that starts the server with `&` or `nohup` has turned some of them off,
+/// which each program would inherit.
+const SIGNALS: [i32; 7] = [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU];
+
 /// Starts a program in a pseudo-terminal and a session of its own.
 pub fn spawn(mut command: Command, size: Size) -> Result<(Child, Side)> {
     let (side, its) = open(size).context("Cannot open a terminal")?;
@@ -29,7 +33,9 @@ pub fn spawn(mut command: Command, size: Size) -> Result<(Child, Side)> {
     // The terminal of the server can be in tmux, but this one is not.
     command.env_remove("TMUX").env_remove("TMUX_PANE");
     let own_terminal = || unsafe {
-        let has_failed = libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1;
+        let has_failed = libc::setsid() == -1
+            || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1
+            || SIGNALS.iter().any(|kind| libc::signal(*kind, libc::SIG_DFL) == libc::SIG_ERR);
         if has_failed { Err(io::Error::last_os_error()) } else { Ok(()) }
     };
     let child = unsafe { command.pre_exec(own_terminal) }.spawn();
