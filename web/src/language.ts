@@ -213,7 +213,8 @@ function createServer(known: LanguageServer) {
         clearTimeout(timer)
         timer = setTimeout(() => {
             client.sync()
-            for (const file of files.files) for (const view of file.behind) showErrors(view, file, errors().get(file.path))
+            // A view that is still behind is added again.
+            for (const file of files.files) for (const view of [...file.behind]) showErrors(view, file, errors().get(file.path))
             ask()
         }, SYNC_AFTER)
     }

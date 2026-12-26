@@ -11,6 +11,8 @@ import { serverCompletionSource } from "@codemirror/lsp-client"
 import { type Extension, Prec, type Text } from "@codemirror/state"
 import { type EditorView, keymap } from "@codemirror/view"
 
+/** How long after a key the list is asked for, in milliseconds, as in VS Code. Who types fast never stops for longer. */
+const OPEN_AFTER = 10
 /** How long the user has to stop typing before a list that is not complete is asked for again, in milliseconds. */
 const RENEW_AFTER = 100
 
@@ -25,6 +27,7 @@ const complete: CompletionSource = async (context) => {
     const { view, state, pos } = context
     if (!view) return null
     if (renewed?.text === state.doc && renewed.at === pos) return renewed.result
+    stopRenewing()
     const result = await serverCompletionSource(context)
     return result && keep(result, view)
 }
@@ -43,14 +46,23 @@ function keep(result: CompletionResult, view: EditorView): CompletionResult {
 }
 
 let timer: ReturnType<typeof setTimeout> | undefined
+/** Counts what makes an older renewal wrong. */
+let turn = 0
+
+function stopRenewing() {
+    clearTimeout(timer)
+    turn++
+}
 
 function renew(view: EditorView, known: Set<string>) {
-    clearTimeout(timer)
+    stopRenewing()
+    const own = turn
     timer = setTimeout(async () => {
         const { doc: text, selection } = view.state
         const at = selection.main.head
         const result = await serverCompletionSource(new CompletionContext(view.state, at, true, view))
-        const isNow = view.state.doc === text && view.state.selection.main.head === at && completionStatus(view.state) === "active"
+        const isNow =
+            own === turn && view.state.doc === text && view.state.selection.main.head === at && completionStatus(view.state) === "active"
         if (!result || !isNow || result.options.every((option) => known.has(option.label))) return
         renewed = { text, at, result: keep(result, view) }
         startCompletion(view)
@@ -58,6 +70,11 @@ function renew(view: EditorView, known: Set<string>) {
 }
 
 export const completion: Extension = [
-    autocompletion({ override: [complete], icons: false, optionClass: ({ type }) => `cm-kind-${type}` }),
+    autocompletion({
+        override: [complete],
+        activateOnTypingDelay: OPEN_AFTER,
+        icons: false,
+        optionClass: ({ type }) => `cm-kind-${type}`,
+    }),
     Prec.highest(keymap.of([{ key: "Tab", run: acceptCompletion }])),
 ]
