@@ -8,6 +8,9 @@ import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf } from "./
 import { goTo, oneColumn, type Place, placeOf, readOnly, type Shown, type Start, type Texts, twoColumns } from "./columns.tsx"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
+import { mayTakeFocus } from "./focus.ts"
+// It has to know each place that the user leaves.
+import "./jumps.ts"
 import { Kept } from "./kept.tsx"
 import { Notices } from "./notices.tsx"
 import { git, RequestError, request, watch } from "./server.ts"
@@ -112,7 +115,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         if (!shown || !goal || goal === reached || !isSame(goal.tab, props.tab)) return
         reached = goal
         if (goal.place) goToPlace(shown.main, goal.place)
-        if (goal.takesFocus) shown.main.focus()
+        if (goal.takesFocus && mayTakeFocus(".views")) shown.main.focus()
     }
     const follow = (shown: Shown, now: Texts) => {
         if (container.clientWidth > 0) place = placeOf(shown)

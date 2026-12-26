@@ -1,9 +1,10 @@
 import X from "lucide-solid/icons/x"
-import { createEffect, For, lazy, onMount, Show } from "solid-js"
+import { createEffect, createRenderEffect, For, lazy, onMount, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { Bottom } from "./bottom.tsx"
 import { Dialog } from "./dialog.tsx"
 import { FileIcon } from "./file-icon.tsx"
+import { isFocusLost } from "./focus.ts"
 import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
 import { below } from "./languages.ts"
@@ -11,7 +12,8 @@ import { Line } from "./line.tsx"
 import { isCode } from "./panes.ts"
 import { Path } from "./path.tsx"
 import { nameIn } from "./paths.ts"
-import { closeTab, focusTab, isPreview, isSame, keepTab, selectedTab, selectTab, type Tab, tabs } from "./tabs.ts"
+import { TabBar } from "./tab-bar.tsx"
+import { closeTab, focusTab, isPreview, isSame, keepTab, selectedTab, selectTab, type Tab, tabs, target } from "./tabs.ts"
 import { close, closing, forgetDraft, isEditable, setClosing, unsaved } from "./unsaved.ts"
 
 const EditorView = lazy(() => import("./editor.tsx"))
@@ -62,6 +64,9 @@ export function Middle() {
     const shows = (kind: Tab["kind"]) => selectedTab()?.kind === kind
     const isUnsaved = (tab: Tab) => isEditable(tab) && unsaved().has(tab.path)
     let middle!: HTMLElement
+    let views!: HTMLDivElement
+    // The keys after enter must not go to where the user was before. The editor takes the focus from here when it has the text.
+    createRenderEffect(() => target()?.takesFocus && (isFocusLost() || !views.contains(document.activeElement)) && views.focus())
     const reveal = () => middle.querySelector(".tab.selected")?.scrollIntoView({ block: "nearest", inline: "nearest" })
     createEffect(() => {
         selectedTab()
@@ -71,7 +76,7 @@ export function Middle() {
     return (
         <section class="middle" ref={middle} hidden={!isCode()}>
             <Show when={tabs().length > 0}>
-                <div class="tabs">
+                <TabBar>
                     <For each={tabs()}>
                         {(tab) => (
                             <div
@@ -106,10 +111,10 @@ export function Middle() {
                             </div>
                         )}
                     </For>
-                </div>
+                </TabBar>
             </Show>
             <Show when={selectedTab()}>{(tab) => <Path path={tab().path} />}</Show>
-            <div class="views">
+            <div class="views" ref={views} tabIndex={-1}>
                 <Kept isShown={shows("file")}>
                     <EditorView />
                 </Kept>

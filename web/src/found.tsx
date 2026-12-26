@@ -2,13 +2,16 @@ import { FileIcon } from "./file-icon.tsx"
 import { folderOf, nameIn } from "./paths.ts"
 import type { Match } from "./types/Match.ts"
 
-/** The icon and the name of a file in a list, and its folder behind it. */
+/** The icon and the name of a file in a list, and its folder behind it. A long one loses its start, because the end says more. */
 export function FileName(props: { path: string }) {
     return (
-        <>
+        <span class="found">
             <FileIcon path={props.path} />
-            {nameIn(props.path)} <span class="folder">{folderOf(props.path)}</span>
-        </>
+            <span class="one-line">{nameIn(props.path)}</span>
+            <span class="folder path">
+                <bdi>{folderOf(props.path)}</bdi>
+            </span>
+        </span>
     )
 }
 

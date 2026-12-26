@@ -3,7 +3,7 @@ import Minus from "lucide-solid/icons/minus"
 import Plus from "lucide-solid/icons/plus"
 import Undo2 from "lucide-solid/icons/undo-2"
 import { type Component, createEffect, createMemo, createResource, createSignal, Index, Show } from "solid-js"
-import { FileIcon } from "./file-icon.tsx"
+import { FileName } from "./found.tsx"
 import { nameOf } from "./keys.ts"
 import { setWanted, showsView, wanted } from "./panes.ts"
 import { Problem } from "./problem.tsx"
@@ -139,7 +139,6 @@ export default function ChangesView() {
     }
     const File = (own: { staged: boolean; file: Change }) => {
         const tab = (): Tab => ({ kind: "diff", path: own.file.path, staged: own.staged })
-        const slash = () => own.file.path.lastIndexOf("/")
         const letter = () => LETTERS[own.file.letter]
         return (
             <>
@@ -151,8 +150,7 @@ export default function ChangesView() {
                     onClick={() => previewTab(tab())}
                     onDblClick={() => goTo(tab())}
                 >
-                    <FileIcon path={own.file.path} />
-                    {own.file.path.slice(slash() + 1)} <span class="folder">{own.file.path.slice(0, Math.max(0, slash()))}</span>
+                    <FileName path={own.file.path} />
                 </button>
                 <Actions staged={own.staged} files={[own.file]} />
                 <span class="letter" title={letter()?.name} style={{ color: letter()?.color && `var(--${letter()?.color})` }}>

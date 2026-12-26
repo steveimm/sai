@@ -68,6 +68,8 @@ export function listenForKeys() {
         const action = actionFor(nameOf(event), isInTerminal)
         if (!action) return
         event.preventDefault()
+        // A question or a list over the page has to be answered first.
+        if (document.querySelector("dialog[open]")) return
         event.stopPropagation()
         action.run()
     }

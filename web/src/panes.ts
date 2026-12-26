@@ -9,13 +9,13 @@ const [view, setView] = remembered<View>("view", "files", oneOf("files", "search
 const [isLeftOpen, setLeftOpen] = remembered("left", true, oneOf(true, false))
 const [isSaiOpen, setSaiOpen] = remembered("sai", true, oneOf(true, false))
 const [isBottomOpen, setBottomOpen] = remembered("bottom", false, oneOf(true, false))
-/** The widths of the panes at the sides and the height of the one at the bottom, in pixels. */
-const [sizes, setSizes] = remembered<Record<Pane, number>>(
-    "sizes",
-    { left: 240, bottom: 200, sai: Math.round(globalThis.innerWidth / 3) },
-    (stored) => [stored?.left, stored?.bottom, stored?.sai].every(Number.isFinite),
+/** The width of the left pane and the height of the one at the bottom, in pixels. */
+const [lengths, setLengths] = remembered<Record<"left" | "bottom", number>>("sizes", { left: 240, bottom: 200 }, (stored) =>
+    [stored?.left, stored?.bottom].every(Number.isFinite),
 )
-/** The view that the user has asked for, until it has taken the focus. */
+/** The width of sai in percent of the window, so that both the text and sai get narrower with it. */
+const [share, setShare] = remembered<number>("share", 33, (stored) => typeof stored === "number" && stored > 0 && stored <= 100)
+/** The view that the user has asked for, until it has taken the focus or the user has gone elsewhere. */
 const [wanted, setWanted] = createSignal<View>()
 /** The file that the tree has to show, or the folder that the user wants to see there, until its row is there. */
 const [sought, setSought] = createSignal<{ path: string; isFolder: boolean }>()
@@ -40,7 +40,6 @@ export {
     showsBranches,
     showsFolders,
     showsNames,
-    sizes,
     sought,
     view,
     wanted,
@@ -58,13 +57,18 @@ function openView(name: View) {
     setLeftOpen(true)
 }
 
+/** The text that was selected in an editor when the user asked for the search, when it is a part of one line. */
+export let searched = ""
+
 export function showView(name: View) {
+    const text = document.activeElement?.closest(".cm-content") ? String(getSelection()) : ""
+    searched = text.includes("\n") ? "" : text
     openView(name)
     setWanted(name)
 }
 
 export function showFolder(path: string) {
-    openView("files")
+    showView("files")
     setSought({ path, isFolder: true })
 }
 
@@ -89,6 +93,10 @@ export function switchBottom() {
     if (isCode()) setBottomOpen(!isBottomOpen())
 }
 
+export const sizes = (): Record<Pane, number> => ({ ...lengths(), sai: share() })
+
+/** Takes a size in pixels. */
 export function setSize(pane: Pane, size: number) {
-    setSizes({ ...sizes(), [pane]: Math.round(size) })
+    if (pane === "sai") setShare(Math.round((size / innerWidth) * 10_000) / 100)
+    else setLengths({ ...lengths(), [pane]: Math.round(size) })
 }

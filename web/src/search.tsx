@@ -5,9 +5,9 @@ import { Button } from "./button.tsx"
 import { Dialog } from "./dialog.tsx"
 import { Fields } from "./fields.tsx"
 import { FileName, MatchText } from "./found.tsx"
-import { setWanted, wanted } from "./panes.ts"
+import { searched, setWanted, wanted } from "./panes.ts"
 import { Problem } from "./problem.tsx"
-import { Rows } from "./rows.tsx"
+import { Rows, type ShowRow } from "./rows.tsx"
 import { RequestError, request, requestLines } from "./server.ts"
 import { ignoreRepeated, Small } from "./small.tsx"
 import { goTo, previewTab, type Tab } from "./tabs.ts"
@@ -40,18 +40,12 @@ interface Row {
     match?: Match
 }
 
-/** The selected text of an editor, when it is a part of one line. */
-function selectedText(): string {
-    const text = document.activeElement?.closest(".cm-content") ? String(getSelection()) : ""
-    return text.includes("\n") ? "" : text
-}
-
 const count = (number: number, one: string, many: string) => `${number.toLocaleString()} ${number === 1 ? one : many}`
 
 /** Searches in all files of the project and replaces what the list shows. */
 export default function SearchView() {
     let field!: HTMLInputElement
-    let show!: (index: number, takesFocus: boolean) => void
+    let show!: ShowRow
     const [query, setQuery] = createSignal<Query>({ text: "", isCaseSensitive: false, isWholeWord: false, isRegex: false })
     const [replacement, setReplacement] = createSignal("")
     const [list, setList] = createSignal<List>()
@@ -137,9 +131,8 @@ export default function SearchView() {
     onCleanup(stop)
     createEffect(() => {
         if (wanted() !== "search") return
-        const text = selectedText()
         setWanted(undefined)
-        if (text) setQuery({ ...query(), text, isRegex: false })
+        if (searched) setQuery({ ...query(), text: searched, isRegex: false })
         field.focus()
         field.select()
     })

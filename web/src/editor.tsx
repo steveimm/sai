@@ -9,6 +9,9 @@ import { readOnly, revertWith } from "./columns.tsx"
 import { changesTo, compare } from "./compare.ts"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
+import { mayTakeFocus } from "./focus.ts"
+// It has to know each place that the user leaves.
+import "./jumps.ts"
 import { Notices } from "./notices.tsx"
 import { isOutside } from "./paths.ts"
 import { selectedTab, target } from "./tabs.ts"
@@ -114,7 +117,7 @@ export default function Editor() {
             if (!goal || goal === reached || goal.tab.kind !== "file" || goal.tab.path !== document?.path() || !document.text()) return
             reached = goal
             if (goal.place) scroll = goToPlace(view, goal.place)
-            if (goal.takesFocus) view.focus()
+            if (goal.takesFocus && mayTakeFocus(".views")) view.focus()
         })
     })
 
