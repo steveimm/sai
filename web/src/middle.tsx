@@ -5,6 +5,7 @@ import { Dialog } from "./dialog.tsx"
 import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
 import { below } from "./languages.ts"
+import { Line } from "./line.tsx"
 import { isCode } from "./panes.ts"
 import { nameIn } from "./paths.ts"
 import { closeTab, focusTab, isPreview, isSame, keepTab, selectedTab, selectTab, type Tab, tabs } from "./tabs.ts"
@@ -109,7 +110,8 @@ export function Middle() {
             <Kept isShown={shows("diff")}>
                 <DiffView />
             </Kept>
-            <Dynamic component={below()} />
+            <Dynamic component={below()?.Lists} />
+            <Line />
             <Show when={closing()}>{(tab) => <CloseDialog tab={tab()} />}</Show>
         </section>
     )

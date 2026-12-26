@@ -17,5 +17,5 @@ export function serverOf(path: string): LanguageServer | undefined {
 /** What a server calls the language of a file. Only headers of C++ have no known ending, and that is the last one of its server. */
 export const languageIn = ({ files }: LanguageServer, path: string): string => files[endingOf(path)] ?? Object.values(files).at(-1)
 
-/** What a language server shows below the editor. It comes with the code for the first one. */
-export const [below, setBelow] = createSignal<Component>()
+/** What a language server shows below the editor: its lists, and its state in the line at the bottom. It comes with the code for the first one. */
+export const [below, setBelow] = createSignal<{ Lists: Component; State: Component }>()

@@ -14,6 +14,7 @@ import {
     isCode,
     type Pane,
     setWidth,
+    showsBranches,
     showsLeft,
     showsNames,
     showsSai,
@@ -30,6 +31,7 @@ const FilesView = lazy(() => import("./files.tsx"))
 const SearchView = lazy(() => import("./search.tsx"))
 const ChangesView = lazy(() => import("./changes.tsx"))
 const Names = lazy(() => import("./names.tsx"))
+const Branches = lazy(() => import("./branches.tsx"))
 
 /** How far an arrow key moves a border, in pixels. */
 const STEP = 16
@@ -142,6 +144,9 @@ export function Layout() {
             <Sai />
             <Show when={showsNames()}>
                 <Names />
+            </Show>
+            <Show when={showsBranches()}>
+                <Branches />
             </Show>
         </main>
     )

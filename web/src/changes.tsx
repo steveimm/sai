@@ -57,7 +57,7 @@ export default function ChangesView() {
     const rows = createMemo(() => [...rowsOf(true, changes()?.staged), ...rowsOf(false, changes()?.changed)])
     const [message, setMessage] = remembered(`message ${project()?.folder}`, "", (stored) => typeof stored === "string")
     const [problem, setProblem] = createSignal<string>()
-    const [running, setRunning] = createSignal<"commit" | "push">()
+    const [running, setRunning] = createSignal<"commit" | "push" | "pull">()
 
     createEffect(() => {
         if (wanted() !== "changes" || !changes()) return
@@ -87,11 +87,13 @@ export default function ChangesView() {
         setRunning(undefined)
         if (isDone && message() === sent) setMessage("")
     }
-    const push = async () => {
-        setRunning("push")
-        await act("push")
+    const sync = async (name: "push" | "pull") => {
+        setRunning(name)
+        await act(name)
         setRunning(undefined)
     }
+    /** Both can change what is staged. */
+    const isBusy = () => running() === "commit" || running() === "pull"
     const undo = async (id: string) => {
         const undone = await act<Undone>("undo", { id })
         if (!undone) return
@@ -106,7 +108,7 @@ export default function ChangesView() {
                 icon={icon}
                 on={own.files}
                 since={loaded.latest?.since}
-                isOff={running() === "commit"}
+                isOff={isBusy()}
                 press={(files) => act(name.toLowerCase(), { files })}
             />
         )
@@ -166,7 +168,7 @@ export default function ChangesView() {
                         icon={Undo2}
                         on={[own.commit]}
                         since={loaded.latest?.since}
-                        isOff={running() === "commit"}
+                        isOff={isBusy()}
                         press={([{ id }]) => undo(id)}
                     />
                 </span>
@@ -197,8 +199,22 @@ export default function ChangesView() {
                                 {running() === "commit" ? "● " : ""}Commit
                             </button>
                             <Show when={changes().hasRemote && changes().branch}>
-                                <button type="button" class="action" disabled={!!running() || changes().ahead === 0} onClick={push}>
+                                <button
+                                    type="button"
+                                    class="action"
+                                    disabled={!!running() || changes().ahead === 0}
+                                    onClick={() => sync("push")}
+                                >
                                     {running() === "push" ? "● " : ""}Push {changes().ahead || ""}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="action"
+                                    title={changes().upstream ?? undefined}
+                                    disabled={!!running() || !changes().upstream}
+                                    onClick={() => sync("pull")}
+                                >
+                                    {running() === "pull" ? "● " : ""}Pull {changes().behind || ""}
                                 </button>
                             </Show>
                         </div>
@@ -219,11 +235,6 @@ export default function ChangesView() {
                         <div class="commits">
                             <div class="row">
                                 <b class="name">{changes().branch ?? "No branch"}</b>
-                                <Show when={changes().behind > 0}>
-                                    <span class="letter" title={`Behind ${changes().upstream}`}>
-                                        ↓{changes().behind}
-                                    </span>
-                                </Show>
                             </div>
                             <Index each={changes().commits}>{(commit, index) => <Latest commit={commit()} canUndo={index === 0} />}</Index>
                         </div>

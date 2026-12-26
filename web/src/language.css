@@ -30,29 +30,8 @@
     padding-left: 28px;
 }
 
-.status {
-    flex: none;
-    height: var(--list-row);
-    padding: 0 12px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    border-top: 1px solid var(--line);
-    color: var(--dim);
-    white-space: pre;
-}
-
-.status button:hover,
 .found .title button:hover {
     color: var(--text);
-}
-
-.status .space {
-    flex: 1;
-}
-
-.status .action {
-    padding: 0 8px;
 }
 
 .red {

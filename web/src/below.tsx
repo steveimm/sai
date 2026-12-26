@@ -117,7 +117,7 @@ function Status(props: { server: Server }) {
     }
     const isBusy = () => !props.server.isReady() || props.server.isWorking()
     return (
-        <div class="status">
+        <>
             <button type="button" title="Errors and warnings" onClick={() => setList(list() === "errors" ? undefined : "errors")}>
                 <span classList={{ red: count(ERROR) > 0 }}>✗</span> {count(ERROR)}{" "}
                 <span classList={{ yellow: count(WARNING) > 0 }}>■</span> {count(WARNING)}
@@ -149,24 +149,32 @@ function Status(props: { server: Server }) {
                     </>
                 )}
             </Show>
-        </div>
+        </>
     )
 }
 
-/** What the language servers show below the editor. */
-export function Below() {
-    const server = createMemo(() => {
-        const tab = selectedTab()
-        const known = tab && isEditable(tab) ? serverOf(tab.path) : undefined
-        return known && serverNamed(known)
-    })
+/** The server of the selected file. */
+function server(): Server | undefined {
+    const tab = selectedTab()
+    const known = tab && isEditable(tab) ? serverOf(tab.path) : undefined
+    return known && serverNamed(known)
+}
+
+/** The places that a server has found, above the line at the bottom. */
+export function Lists() {
+    const selected = createMemo(server)
     return (
         <>
-            <Show when={list() && (server() || list() !== "errors")}>
-                <List server={server()} />
+            <Show when={list() && (selected() || list() !== "errors")}>
+                <List server={selected()} />
             </Show>
-            <Show when={server()}>{(server) => <Status server={server()} />}</Show>
             <Show when={menu()}>{(menu) => <Menu {...menu()} close={() => setMenu(undefined)} />}</Show>
         </>
     )
+}
+
+/** What the server says in the line at the bottom. */
+export function State() {
+    const selected = createMemo(server)
+    return <Show when={selected()}>{(server) => <Status server={server()} />}</Show>
 }

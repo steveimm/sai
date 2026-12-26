@@ -171,7 +171,7 @@ dialog .choices {
 }
 
 .fields input,
-.names input {
+.picker input {
     flex: 1;
     min-width: 0;
     padding: 0 12px;
@@ -411,6 +411,11 @@ dialog .choices {
     border: 1px solid var(--line);
 }
 
+/* All three fit next to each other with their numbers. */
+.commit .action {
+    padding: 2px 8px;
+}
+
 .action:hover {
     background: var(--hover);
 }
@@ -477,25 +482,63 @@ dialog .choices {
     white-space: nowrap;
 }
 
-.names {
+.picker {
     width: 90vw;
     max-width: 560px;
     margin-top: 48px;
     padding: 0;
 }
 
-.names[open] {
+.picker[open] {
     max-height: calc(100vh - 96px);
     display: flex;
     flex-direction: column;
 }
 
-.names input {
+.picker .line {
     flex: none;
     height: var(--row);
+    padding-right: 12px;
+    display: flex;
+    align-items: center;
 }
 
-.names [role="listbox"] {
+.picker .line button {
+    display: grid;
+    color: var(--dim);
+}
+
+.status {
+    flex: none;
+    height: var(--list-row);
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-top: 1px solid var(--line);
+    color: var(--dim);
+    white-space: pre;
+}
+
+.status button:hover {
+    color: var(--text);
+}
+
+.status .space {
+    flex: 1;
+}
+
+.status .action {
+    padding: 0 8px;
+}
+
+.status .branch {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.picker [role="listbox"] {
     overflow: auto;
     border-top: 1px solid var(--line);
 }

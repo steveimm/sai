@@ -1,0 +1,120 @@
+import { createEffect, createSignal, For, type JSX, on, onCleanup, onMount, Show } from "solid-js"
+
+interface Props<Item> {
+    /** What the user chooses, for screen readers. */
+    label: string
+    placeholder: string
+    /** Undefined until there is an answer for what was typed first. */
+    items?: Item[]
+    /** Whether the list is still that of an earlier text. */
+    isLoading?: boolean
+    /** What stands in place of an empty list. */
+    empty: string
+    /** What an item is called, to find it again in another list. */
+    id: (item: Item) => string
+    type: (text: string) => void
+    choose: (item: Item) => void
+    close: () => void
+    /** Next to the field. */
+    beside?: JSX.Element
+    /** Between the field and the list. */
+    above?: JSX.Element
+    /** Below the list. */
+    below?: JSX.Element
+    children: (item: Item) => JSX.Element
+}
+
+/** A list over the page, with a field that filters it. */
+export function Picker<Item>(props: Props<Item>) {
+    let dialog!: HTMLDialogElement
+    let field!: HTMLInputElement
+    const [selected, setSelected] = createSignal(0)
+    const [isChosen, setChosen] = createSignal(false)
+    /** The one to which the user has gone. It stays selected when the list changes by itself. */
+    let kept: string | undefined
+    createEffect(
+        on(
+            () => props.items,
+            (items = []) => setSelected(Math.max(0, kept === undefined ? 0 : items.findIndex((item) => props.id(item) === kept))),
+        ),
+    )
+    const type = (text: string) => {
+        kept = undefined
+        setSelected(0)
+        props.type(text)
+    }
+    const select = (index: number) => {
+        kept = props.items?.[index] && props.id(props.items[index])
+        setSelected(index)
+    }
+
+    onMount(() => dialog.showModal())
+    // This also gives the focus back.
+    onCleanup(() => dialog.close())
+    // The list can still be that of an earlier text when enter is pressed.
+    createEffect(() => {
+        if (!isChosen() || props.isLoading) return
+        setChosen(false)
+        const item = props.items?.[selected()]
+        if (item !== undefined) props.choose(item)
+    })
+
+    const press = (event: KeyboardEvent) => {
+        const count = props.items?.length ?? 0
+        const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
+        if (step && count > 0) select((selected() + step + count) % count)
+        else if (event.key === "Enter" && !event.isComposing && !event.repeat) setChosen(true)
+        else return
+        event.preventDefault()
+    }
+    return (
+        // biome-ignore lint/a11y/useKeyWithClickEvents: esc closes it too
+        <dialog
+            class="picker"
+            ref={dialog}
+            onCancel={props.close}
+            onClick={(event) => (event.target === dialog ? props.close() : field.focus())}
+        >
+            <div class="line">
+                <input
+                    ref={field}
+                    role="combobox"
+                    aria-label={props.label}
+                    aria-expanded="true"
+                    aria-controls="choices"
+                    aria-activedescendant={`choice-${selected()}`}
+                    placeholder={props.placeholder}
+                    spellcheck={false}
+                    onInput={(event) => type(event.currentTarget.value)}
+                    onKeyDown={press}
+                />
+                {props.beside}
+            </div>
+            {props.above}
+            <Show when={props.items?.length} fallback={<p class="note">{props.items && props.empty}</p>}>
+                <div id="choices" role="listbox">
+                    <For each={props.items}>
+                        {(item, index) => (
+                            // biome-ignore lint/a11y/useKeyWithClickEvents: the field has the focus and its keys
+                            <div
+                                id={`choice-${index()}`}
+                                class="row"
+                                role="option"
+                                tabIndex={-1}
+                                aria-selected={index() === selected()}
+                                ref={(row) => createEffect(() => index() === selected() && row.scrollIntoView({ block: "nearest" }))}
+                                onClick={() => {
+                                    select(index())
+                                    setChosen(true)
+                                }}
+                            >
+                                {props.children(item)}
+                            </div>
+                        )}
+                    </For>
+                </div>
+            </Show>
+            {props.below}
+        </dialog>
+    )
+}

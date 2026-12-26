@@ -2,13 +2,13 @@ import { linter } from "@codemirror/lint"
 import { hoverTooltips, signatureHelp } from "@codemirror/lsp-client"
 import { type Extension, Prec } from "@codemirror/state"
 import { keymap } from "@codemirror/view"
-import { Below } from "./below.tsx"
+import { Lists, State } from "./below.tsx"
 import { none } from "./codemirror.ts"
 import { completion } from "./completion.ts"
 import type { Document } from "./documents.ts"
 import { errorKeys } from "./errors.ts"
 import { type OpenFile, serverNamed } from "./language.ts"
-import { serverOf, setBelow } from "./languages.ts"
+import { below, serverOf, setBelow } from "./languages.ts"
 import { notes } from "./note.ts"
 import { isOutside } from "./paths.ts"
 import { pointer, symbolKeys } from "./symbols.ts"
@@ -29,7 +29,7 @@ export function featuresOf(document: Document): Extension {
     const server = serverNamed(known)
     // A file of a library belongs to the server that has led there, and starts none.
     if (isOutside(document.path()) && server.state().type !== "ready") return none
-    setBelow(() => Below)
+    if (!below()) setBelow({ Lists, State })
     const file = server.open(document)
     const extension = extensions.get(file) ?? [server.client.plugin(file.uri, file.languageId), common]
     extensions.set(file, extension)

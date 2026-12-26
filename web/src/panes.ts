@@ -18,10 +18,11 @@ const [widths, setWidths] = remembered(
 const [wanted, setWanted] = createSignal<View>()
 /** Whether the user is opening a file by its name. */
 const [showsNames, setShowsNames] = createSignal(false)
+const [showsBranches, setShowsBranches] = createSignal(false)
 /** Whether sai has rung the bell and nobody has looked at it since. */
 const [hasRung, setHasRung] = createSignal(false)
 
-export { hasRung, mode, setHasRung, setShowsNames, setWanted, showsNames, view, wanted, widths }
+export { hasRung, mode, setHasRung, setShowsBranches, setShowsNames, setWanted, showsBranches, showsNames, view, wanted, widths }
 
 export const isCode = () => mode() === "code"
 export const showsLeft = () => isCode() && isLeftOpen()
