@@ -443,6 +443,11 @@ dialog .choices {
     width: 100%;
 }
 
+/* Both buttons of a folder without a repository fit next to each other. */
+.commit .action {
+    padding: 2px 8px;
+}
+
 .action:hover {
     background: var(--hover);
 }
@@ -573,6 +578,10 @@ dialog .choices {
 .status .action,
 .servers .action {
     padding: 0 8px;
+}
+
+.exchange {
+    display: flex;
 }
 
 .branch svg {

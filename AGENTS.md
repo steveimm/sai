@@ -107,7 +107,9 @@ src/web/terminals.rs   the terminals of a project with a shell, and the connecti
 src/web/watch.rs       tells a tab what has changed on disk
 src/web/git.rs         runs git, and its state for all tabs
 src/web/hidden.rs      the repository below ~/.sai for a folder that has none
-src/web/changes.rs     lists, compares, stages, commits, pushes and pulls changes
+src/web/changes.rs     lists, compares, stages and discards changes
+src/web/commits.rs     lists commits and their files, commits, and takes the latest one back
+src/web/remote.rs      pushes, pulls, and does both
 src/web/trash.rs       moves files to the trash of the system
 src/web/branches.rs    lists, switches and creates branches
 src/web/files.rs       lists, reads, saves, creates, renames and deletes files
@@ -161,6 +163,8 @@ web/src/below.tsx      what a language server shows there, and its list in the p
 web/src/paths.ts       the parts of a path
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
 web/src/files.tsx, search.tsx, changes.tsx, servers.tsx  the views on the left
+web/src/commits.tsx    the commits below the changes and their files
+web/src/next.ts        what the one button for commits and the remote repository does next, with remote.ts for what runs
 web/src/tree.ts        the rows of a tree, from what the server lists or from the paths of some files, with tree-row.tsx for their look
 web/src/programs.ts    which language servers are installed and run, for servers.tsx and below.tsx
 web/src/names.tsx      opens a file by its name
@@ -549,7 +553,7 @@ web/src/compare.ts     finds what differs between two texts
   So what sai has changed in the meantime stays.
 - An action must not lose what the user has not chosen, and git does not protect that.
   For it, a path is also a folder with this name, `switch` replaces ignored files, and a `.gitignore` that sai has changed counts at once.
-  So a discard moves what git does not have to the trash, see `trash::send`, and a pull looks first, see `changes::ignored_in_the_way`.
+  So a discard moves what git does not have to the trash, see `trash::send`, and a pull looks first, see `remote::ignored_in_the_way`.
 - An action of git has no terminal, so it fails when it needs a password.
   It goes on when the tab or the project is closed, and stops when the server ends, see `git::end`.
   So a git that writes always runs through `git::run`, and `read` is for all others.

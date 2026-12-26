@@ -315,8 +315,9 @@ fn only_inside(file: &ChangedFile) -> Option<String> {
 async fn add(project: &Project, Chosen { place, files, problem, .. }: Chosen) -> Result<(), Failure> {
     // They go first, because a link or a file can be in place of their folder.
     forget(project, &place, files.iter().filter_map(|file| file.gone_path(false))).await?;
+    // `git add` would compare each path with each file, which takes long for thousands of them.
     let there = files.iter().filter(|file| file.changed != Some('D')).map(|file| &*file.path);
-    change(project, &place, &[&[LITERAL, "add", "--all"], &PATHS[..]].concat(), there).await?;
+    change(project, &place, &["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], there).await?;
 
     result(files.iter().find_map(only_inside).or(problem))
 }

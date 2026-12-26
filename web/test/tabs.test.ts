@@ -50,6 +50,11 @@ test("a file and its staged and unstaged changes are different tabs", () => {
     openTab({ kind: "diff", path: "a", staged: false })
     closeTab({ kind: "diff", path: "a", staged: true })
     assert.deepEqual(tabs(), [file("a"), { kind: "diff", path: "a", staged: false }])
+    // Each commit has a version of its own.
+    for (const id of ["1", "2", "1"]) openTab({ kind: "commit", path: "a", id })
+    assert.equal(tabs().filter((tab) => tab.kind === "commit").length, 2)
+    restoreTabs("/work")
+    assert.deepEqual(selectedTab(), { kind: "commit", path: "a", id: "1" })
 })
 
 test("closing keeps the selection, or moves it to a neighbor", () => {

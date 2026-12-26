@@ -63,7 +63,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 | **ctrl+alt+b** | Show or hide sai. |
 | **ctrl+s** | Save the selected file. |
 | **alt+w** | Close the selected tab of the middle. |
-| **ctrl+enter** | In the message of the changes: commit. |
+| **ctrl+enter** | In the message of the changes: commit, but never push. |
 | **f7**, **shift+f7** | Go to the next or the previous change of the selected file. |
 | **alt+←**, **alt+→** | Go back to the place before the last jump, or forward again. On macOS: **ctrl+-**, **ctrl+shift+-**. |
 
@@ -272,7 +272,7 @@ For a folder without a repository, see the end of this section.
 - You can edit the text after the change and save it, as in the editor.
   The button **Revert** at a change takes back this one, and **ctrl+z** undoes that.
   Staged and deleted files, links and submodules can only be read.
-- The buttons of a file, and those of a whole list, are there when the pointer is on its row.
+- The buttons of a file, of a folder with all changes in it, and of a whole list are there when the pointer is on its row.
   **Stage** takes the file into the next commit, and **Unstage** takes it out again.
   When a staged file changes again, it is in both lists, and "Changes" has only what is new.
 - **Discard** brings a file back to its staged version, or to that of the last commit, and moves an untracked one to the trash.
@@ -285,13 +285,28 @@ For a folder without a repository, see the end of this section.
 - A file that sai has changed in another way since the list was shown stays as it is, and the page says so.
 - **Undo** at the latest commit removes the commit, keeps its changes staged, and puts its message below your draft.
   A merge cannot be undone here, and nothing can while a merge or a rebase is not finished.
-- `○` marks a commit that is not pushed.
-  **Push** shows how many there are, and creates the branch in the remote repository when it is not there yet.
-- **Pull** runs `git pull` with your settings, and shows how many commits are missing as far as git knows.
-  Without a setting such as `git config pull.rebase false`, git refuses it when both sides have new commits.
-  It does not start when it would replace a file that git ignores, such as `.env`.
 - A conflict has a `!`.
   Solve it in the file or let sai do it, then stage the file.
+- A click on a commit below the changes shows its files, and a click on one of them shows it before and after this commit.
+  A merge is compared with its first parent.
+  `○` marks a commit that is not pushed.
+
+The button below the message does what comes next:
+
+| Button | What it does |
+| --- | --- |
+| **Commit** | Commits what is staged. |
+| **Commit all** | Nothing is staged: stages all changes of the list and commits them. When one of them has changed since the list was shown, it does nothing and says so. |
+| **Publish branch** | Creates the branch in the remote repository. |
+| **Push ↑2** | Pushes your 2 commits. |
+| **Pull ↓1** | Runs `git pull` with your settings. |
+| **Sync ↓1 ↑2** | Pulls and then pushes, but only when the pull has worked. |
+
+The line at the bottom has the same for the remote repository behind the branch, also while there are changes.
+When nothing is known to be new, its button asks the remote repository.
+
+Without a setting such as `git config pull.rebase false`, git refuses a pull when both sides have new commits.
+A pull does not start when it would replace a file that git ignores, such as `.env`.
 
 | Letter | Meaning |
 | --- | --- |
@@ -317,7 +332,7 @@ A commit takes them too when they are staged.
 The changes then count from the state that the folder had when the page was opened there first.
 sai keeps this state in `~/.sai/changes`, with a copy of the files, and writes nothing into the folder.
 
-- **Accept** at a file and **Accept all** make the present state the new start.
+- **Accept** at a file or a folder and **Accept all** make the present state the new start.
   **Discard** and **Revert** go back to the last accepted state.
 - **Create repository** runs `git init`, and then everything works as in any repository.
   All files are untracked in it, so it does not show any more what had changed before.

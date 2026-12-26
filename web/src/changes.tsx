@@ -49,6 +49,9 @@ interface Row {
     changes: Change[]
 }
 
+/** A file and a folder can have the same path, and both trees too. */
+const keyOf = ({ staged, item }: Row) => [staged, item?.isFolder, item?.path].join(" ")
+
 function rowsOf(staged: boolean, changes: Change[] = [], closed: string[]): Row[] {
     if (changes.length === 0) return []
     /** The changes at each path and in each folder. Two files can have the same path here when their names are not UTF-8. */
@@ -280,7 +283,7 @@ export default function ChangesView() {
                         </Show>
                         {/* A hook can say a lot before it names the reason. */}
                         <Problem text={problem() ?? exchangeProblem()} showsEnd close={closeProblem} />
-                        <Rows rows={rows()} onReady={(ready) => (show = ready)}>
+                        <Rows rows={rows()} keyOf={keyOf} onReady={(ready) => (show = ready)}>
                             {(row) => (
                                 <Show when={row().item} fallback={<Title row={row()} />}>
                                     {(item) => <Entry row={row()} item={item()} />}
