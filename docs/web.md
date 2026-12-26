@@ -270,6 +270,8 @@ For a folder without a repository, see the end of this section.
   There is no question before and no way back.
   A conflict, a submodule and another repository stay as they are,
   and so does a deleted file when something else is at its place now.
+  A file such as `.env` stays too when sai has taken it out of a `.gitignore`, as long as the staged version or the last commit ignores it.
+  When you stage such a file, the page says so.
 - A file that sai has changed in another way since the list was shown stays as it is, and the page says so.
 - **Undo** at the latest commit removes the commit, keeps its changes staged, and puts its message below your draft.
   A merge cannot be undone here, and nothing can while a merge or a rebase is not finished.
@@ -293,7 +295,8 @@ For a folder without a repository, see the end of this section.
 
 A commit runs the hooks of the repository, and a push, a pull and a fetch use your credentials.
 None of them can ask for a password, so set up a credential helper or an SSH agent.
-Each is stopped after 10 minutes.
+Only for a signed commit, `gpg` can ask for the passphrase on the computer with `sai serve`.
+Each is stopped after 10 minutes, and when `sai serve` ends.
 
 When this folder is only a part of a repository, changes outside of it are not shown.
 A commit takes them too when they are staged.
@@ -312,7 +315,7 @@ sai keeps this state in `~/.sai/changes`, with a copy of the files, and writes n
 - With more than 1 GB of files, the largest size is 1 MB or 100 KB, and a line says so.
   With more than 100,000 files, there are no changes until a `.gitignore` in this folder names enough of them.
 - A folder that was moved or renamed starts anew.
-  When `sai serve` starts, it deletes the states of folders that are gone or have a repository now.
+  When `sai serve` starts, it deletes the states of folders that have a repository now or are gone for 60 days.
 
 ## Branches
 
@@ -325,6 +328,7 @@ A click on it opens the list of branches.
 - For a name that does not exist, the last entry creates it from the current commit.
 - **Fetch** next to the field asks the remote repository for new branches and commits.
 - git refuses a switch that would overwrite something, also an ignored file such as `.env`, and the list shows what it says.
+- When no branch is checked out and the latest commit is on none, create one for it before you switch.
 - Unsaved text stays, as with any change on disk.
 
 To delete, rename or merge a branch, ask sai or use git.

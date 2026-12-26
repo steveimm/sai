@@ -547,8 +547,11 @@ web/src/compare.ts     finds what differs between two texts
 - An action must not lose what the user has not chosen, and git does not protect that.
   For `git add` and `git reset`, a path is also a folder with this name.
   `git switch` replaces ignored files without an option against it, and takes `-` and `@{-1}` for branches.
+  Which files are untracked depends on the `.gitignore` files on disk, which sai can have changed, see `git::ignored_before`.
 - An action of git has no terminal, so it fails when it needs a password.
-  It runs until its end when the tab is closed, and ends with the server.
+  It runs until its end when the tab or the project is closed.
+  With the server, it ends by SIGTERM, see `git::end`, because a git that is killed leaves its lock behind.
+  So a git that writes always runs through `git::run`, and `read` is for all others.
 - A list moves while the agent works.
   So a button in it is a `Small`, which acts on what it had when it was pressed, and does nothing right after it got something else.
 
