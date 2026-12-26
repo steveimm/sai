@@ -272,7 +272,7 @@ impl Process {
         let (id, method) = (message.get("id").cloned(), message["method"].as_str());
         match (id, method) {
             (Some(id), Some(method)) => {
-                let is_news = method == "workspace/diagnostic/refresh";
+                let is_news = method.ends_with("/refresh");
                 let answer = answer(id, method, &message["params"]);
                 self.write(&answer);
                 if is_news && self.is_ready {
@@ -327,9 +327,9 @@ impl Process {
 /// The answer to a request of the server. The page can do nothing of what they ask for.
 fn answer(id: Value, method: &str, params: &Value) -> Value {
     let result = match method {
-        "client/registerCapability" | "client/unregisterCapability" | "window/workDoneProgress/create" | "workspace/diagnostic/refresh" => {
-            Value::Null
-        }
+        "client/registerCapability" | "client/unregisterCapability" | "window/workDoneProgress/create" => Value::Null,
+        // The page hears of these without an ID.
+        "workspace/diagnostic/refresh" | "workspace/semanticTokens/refresh" => Value::Null,
         "workspace/configuration" => vec![Value::Null; params["items"].as_array().map_or(0, Vec::len)].into(),
         _ => return json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } }),
     };

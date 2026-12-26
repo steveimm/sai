@@ -1,6 +1,6 @@
 import { LSPClient, LSPPlugin, Workspace, type WorkspaceFile } from "@codemirror/lsp-client"
 import type { ChangeSet, Text } from "@codemirror/state"
-import type { EditorView } from "@codemirror/view"
+import type { DecorationSet, EditorView } from "@codemirror/view"
 import { createEffect, createRoot, createSignal, untrack } from "solid-js"
 import type * as lsp from "vscode-languageserver-protocol"
 import { changesTo } from "./compare.ts"
@@ -10,6 +10,7 @@ import { showErrors, withoutRepeated } from "./errors.ts"
 import { languageIn } from "./languages.ts"
 import { isOutside, join } from "./paths.ts"
 import { connection, openSocket, project, RETRY } from "./server.ts"
+import { read, setTokens } from "./tokens.ts"
 import type { Ended } from "./types/Ended.ts"
 import type { LanguageServer } from "./types/LanguageServer.ts"
 
@@ -19,6 +20,24 @@ const SYNC_AFTER = 300
 const QUIET_AFTER = 500
 /** How long an answer can take, also from a server that still reads the project. */
 const MAX_WAIT = 60_000
+/** Codes of a server that has given up a request, because it has just read something new. */
+const IS_BUSY = [-32801, -32802]
+const ASK_AGAIN_AFTER = 300
+/** The kinds are only a proposal. Each server answers with its own list. */
+const TOKENS: lsp.SemanticTokensClientCapabilities = {
+    requests: { full: true },
+    tokenTypes: ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property"].concat([
+        "enumMember",
+        "event",
+        "function",
+        "method",
+        "macro",
+        "decorator",
+    ]),
+    tokenModifiers: [],
+    formats: ["relative"],
+    augmentsSyntaxTokens: true,
+}
 
 /** A server names the files by their address. Each one writes it differently, so only paths are compared. */
 export function pathOf(uri: string): string | undefined {
@@ -45,6 +64,8 @@ export class OpenFile implements WorkspaceFile {
     version = 0
     /** The text that the server knows. */
     doc: Text
+    /** What the names in a text stand for. */
+    tokens: { text: Text; found: DecorationSet } | undefined
 
     constructor(document: Document, known: LanguageServer) {
         this.document = document
@@ -56,6 +77,16 @@ export class OpenFile implements WorkspaceFile {
 
     getView(): EditorView | null {
         return [...this.views].find((view) => view.dom.clientWidth > 0) ?? null
+    }
+
+    showTokens() {
+        const { tokens, doc } = this
+        if (tokens?.text !== doc) return
+        for (const view of this.views) {
+            const plugin = LSPPlugin.get(view)
+            // The user can have typed since the server got the text.
+            if (plugin?.syncedDoc === doc) view.dispatch({ effects: setTokens.of(tokens.found.map(plugin.unsyncedChanges)) })
+        }
     }
 
     /** During an update of the view, the document does not have the change yet. */
@@ -89,7 +120,7 @@ class Files extends Workspace {
         const file = this.files.find((file) => file.uri === uri)
         file?.views.add(view)
         // The view is still being made.
-        if (file) queueMicrotask(() => showErrors(view, file, serverOfView(view)?.errors().get(file.path)))
+        if (file) queueMicrotask(() => serverOfView(view)?.show(view, file))
     }
 
     closeFile(uri: string, view: EditorView) {
@@ -156,6 +187,27 @@ function createServer(known: LanguageServer) {
         isAsking = false
     }
 
+    let isColoring = false
+    let isOutdated = false
+    /** Asks what the names on screen stand for, one request after the other. */
+    const color = async () => {
+        const provider = client.serverCapabilities?.semanticTokensProvider
+        isOutdated = isColoring
+        if (!provider || isColoring) return
+        isColoring = true
+        for (const file of files.files.filter((file) => file.getView())) {
+            const { doc: text } = file
+            const params = { textDocument: { uri: file.uri } }
+            const request = client.request<typeof params, lsp.SemanticTokens | null>("textDocument/semanticTokens/full", params)
+            const answer = await request.catch(() => null)
+            if (!answer || file.doc !== text) continue
+            file.tokens = { text, found: read(answer.data, provider.legend, text) }
+            file.showTokens()
+        }
+        isColoring = false
+        if (isOutdated) color()
+    }
+
     const client: LSPClient = new LSPClient({
         workspace: (client) => {
             files = new Files(client)
@@ -187,6 +239,10 @@ function createServer(known: LanguageServer) {
                 ask()
                 return true
             },
+            "workspace/semanticTokens/refresh": () => {
+                color()
+                return true
+            },
             "window/showMessage": (_, { type, message }: lsp.ShowMessageParams) => {
                 if (type <= 2) setMessage(message)
                 return true
@@ -203,8 +259,8 @@ function createServer(known: LanguageServer) {
             {
                 clientCapabilities: {
                     window: { workDoneProgress: true },
-                    workspace: { diagnostics: { refreshSupport: true } },
-                    textDocument: { publishDiagnostics: { versionSupport: true } },
+                    workspace: { diagnostics: { refreshSupport: true }, semanticTokens: { refreshSupport: true } },
+                    textDocument: { publishDiagnostics: { versionSupport: true }, semanticTokens: TOKENS },
                     experimental: { serverStatusNotification: true },
                 },
             },
@@ -213,8 +269,21 @@ function createServer(known: LanguageServer) {
 
     // The client would keep a request too until there is a connection, and then send it before the documents.
     const { request } = client
-    client.request = <Params, Result>(method: string, params: Params): Promise<Result> =>
-        untrack(state).type === "ready" ? (request.call(client, method, params) as Promise<Result>) : Promise.resolve(null as Result)
+    client.request = async <Params, Result>(method: string, params: Params): Promise<Result> => {
+        const { textDocument } = params as Partial<lsp.TextDocumentPositionParams>
+        const file = files.files.find((file) => file.uri === textDocument?.uri)
+        const [text, end] = [file?.doc, Date.now() + MAX_WAIT]
+        // In another text, the place of the question is another one.
+        while (untrack(state).type === "ready" && file?.doc === text && Date.now() < end) {
+            try {
+                return (await request.call(client, method, params)) as Result
+            } catch (error) {
+                if (!IS_BUSY.includes((error as lsp.ResponseError).code)) throw error
+                await new Promise((done) => setTimeout(done, ASK_AGAIN_AFTER))
+            }
+        }
+        return null as Result
+    }
 
     let timer: ReturnType<typeof setTimeout> | undefined
     const sync = () => {
@@ -224,6 +293,7 @@ function createServer(known: LanguageServer) {
             // A view that is still behind is added again.
             for (const file of files.files) for (const view of [...file.behind]) showErrors(view, file, errors().get(file.path))
             ask()
+            color()
         }, SYNC_AFTER)
     }
 
@@ -251,6 +321,7 @@ function createServer(known: LanguageServer) {
                 setState({ type: "ready" })
                 look()
                 ask()
+                color()
             }
             // It fails when the connection has ended before that, which `disconnect` handles.
             client.initializing.then(start, () => {})
@@ -311,6 +382,12 @@ function createServer(known: LanguageServer) {
         errors,
         message,
         isReady: () => state().type === "ready",
+        /** What is known about a file already. */
+        show(view: EditorView, file: OpenFile) {
+            showErrors(view, file, errors().get(file.path))
+            file.showTokens()
+            if (file.tokens?.text !== file.doc) color()
+        },
         /** Starts it again after it has ended. */
         connect,
         /** The file that the server has open for a document. */

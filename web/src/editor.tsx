@@ -3,7 +3,7 @@ import { goToNextChunk, unifiedMergeView } from "@codemirror/merge"
 import { Compartment, EditorState, type Extension, type StateEffect, type Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { createEffect, createMemo, onMount, Show, untrack } from "solid-js"
-import { common, featuresOf, goToPlace, indentationOf, languageOf, none } from "./codemirror.ts"
+import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf } from "./codemirror.ts"
 import { readOnly, revertWith } from "./columns.tsx"
 import { changesTo, compare } from "./compare.ts"
 import { type Document, documentAt } from "./documents.ts"
@@ -94,7 +94,7 @@ export default function Editor() {
                 })
             })
         }
-        load(language, (document) => languageOf(document.path()))
+        load(language, (document) => syntaxOf(document.path()))
         load(features, featuresOf)
         createEffect(() => {
             const [document, original] = [current(), current()?.compared()]

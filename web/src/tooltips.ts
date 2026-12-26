@@ -14,8 +14,7 @@ export const tooltips = EditorView.theme({
     ".cm-lintRange-info": wave("dim"),
     ".cm-lintPoint:after": { borderBottomColor: "var(--red)" },
     ".cm-lintPoint-warning:after": { borderBottomColor: "var(--yellow)" },
-    ".cm-link": { color: "var(--accent)", textDecoration: "underline", cursor: "pointer" },
-    ".cm-link *": { color: "inherit" },
+    ".cm-link": { textDecoration: "underline", cursor: "pointer" },
     ".cm-snippetField": { backgroundColor: "var(--hover)" },
 
     ".cm-tooltip": {
@@ -56,7 +55,7 @@ export const tooltips = EditorView.theme({
     ":is(.cm-kind-function, .cm-kind-method) .cm-completionLabel": { color: "var(--code-function)" },
     ":is(.cm-kind-class, .cm-kind-interface, .cm-kind-type, .cm-kind-namespace) .cm-completionLabel": { color: "var(--code-type)" },
     ".cm-kind-keyword .cm-completionLabel": { color: "var(--code-keyword)" },
-    ".cm-kind-constant .cm-completionLabel": { color: "var(--code-number)" },
+    ".cm-kind-constant .cm-completionLabel": { color: "var(--code-constant)" },
     ".cm-tooltip.cm-completionInfo": { padding: 0, whiteSpace: "normal" },
 
     // It is there while the user writes, so it must not cover much.

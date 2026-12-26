@@ -5,8 +5,8 @@ import solid from "vite-plugin-solid"
 /** What the browser may load, in bytes after compression: at the start, and with each view that comes later. */
 const MAX_START = 110_000
 const MAX_VIEW = 141_000
-/** What comes with the first file that has a language server, in addition to the editor. */
-const MAX_FEATURES = 60_000
+/** What comes after the editor, in addition to it: with the first file, and with the first one that has a language server. */
+const MAX_LATER: Record<string, number> = { syntaxes: 20_000, features: 67_000 }
 
 type Bundle = Rolldown.OutputBundle
 
@@ -34,16 +34,21 @@ function limitSize(): Plugin {
         const chunks = Object.values(bundle).filter((file) => file.type === "chunk")
         const start = new Set(chunks.filter((chunk) => chunk.isEntry).flatMap((chunk) => [...loadedWith(chunk.fileName, bundle)]))
         const views = chunks.filter((chunk) => chunk.facadeModuleId?.startsWith(`${import.meta.dirname}/src/`))
-        const [features, others] = [true, false].map((isIt) => views.filter((chunk) => (chunk.name === "features") === isIt))
-        const editor = new Set(
-            others.filter((chunk) => chunk.name === "editor").flatMap((chunk) => [...loadedWith(chunk.fileName, bundle)]),
-        )
-        const later = new Set(features.flatMap((chunk) => [...(chunk.viteMetadata?.importedCss ?? [])]))
-        const styles = Object.keys(bundle).filter((name) => name.endsWith(".css") && !later.has(name))
+        const editor = views.filter((chunk) => chunk.name === "editor").flatMap((chunk) => [...loadedWith(chunk.fileName, bundle)])
+        const later = views.filter((chunk) => chunk.name in MAX_LATER)
+        const ownStyles = new Set(later.flatMap((chunk) => [...(chunk.viteMetadata?.importedCss ?? [])]))
+        const styles = Object.keys(bundle).filter((name) => name.endsWith(".css") && !ownStyles.has(name))
         check("the start", [...start, ...styles], bundle, MAX_START)
-        for (const chunk of others) check(chunk.name, loadedWith(chunk.fileName, bundle).difference(start), bundle, MAX_VIEW)
-        for (const chunk of features) {
-            check(chunk.name, [...loadedWith(chunk.fileName, bundle).difference(start).difference(editor), ...later], bundle, MAX_FEATURES)
+        for (const chunk of views) {
+            const files = loadedWith(chunk.fileName, bundle).difference(start)
+            if (!later.includes(chunk)) check(chunk.name, files, bundle, MAX_VIEW)
+            else
+                check(
+                    chunk.name,
+                    [...files.difference(new Set(editor)), ...(chunk.viteMetadata?.importedCss ?? [])],
+                    bundle,
+                    MAX_LATER[chunk.name],
+                )
         }
     }
     return { name: "limit-size", generateBundle: { order: "post", handler: checkAll } }

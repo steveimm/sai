@@ -28,13 +28,17 @@
     --cyan: light-dark(#0f766e, #5ec8be);
     --white: light-dark(#dcdcdc, #d8d8d8);
 
+    /* Those of Catppuccin, as in sai. On white, most are darker than there, or nobody could read them well. */
     --code-keyword: light-dark(#8839ef, #cba6f7);
-    --code-string: light-dark(#40a02b, #a6e3a1);
-    --code-number: light-dark(#fe640b, #fab387);
+    --code-string: light-dark(#348123, #a6e3a1);
+    --code-constant: light-dark(#c54901, #fab387);
     --code-function: light-dark(#1e66f5, #89b4fa);
-    --code-type: light-dark(#df8e1d, #f9e2af);
-    --code-operator: light-dark(#04a5e5, #89dceb);
-    --code-comment: light-dark(#7c7f93, #9399b2);
+    --code-type: light-dark(#147e84, #f9e2af);
+    --code-variable: light-dark(#2b3a8c, #b4befe);
+    --code-parameter: light-dark(#a8324f, #eba0ac);
+    --code-macro: light-dark(#ce20a0, #f5c2e7);
+    --code-operator: light-dark(#5c5f77, #a6adc8);
+    --code-comment: light-dark(#6e7185, #9399b2);
 
     --font: system-ui, sans-serif;
     --code-font: ui-monospace, monospace;

@@ -3,7 +3,7 @@ import { getChunks, goToNextChunk, goToPreviousChunk } from "@codemirror/merge"
 import { Compartment, type Extension, Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"
-import { common, featuresOf, goToPlace, indentationOf, languageOf, none } from "./codemirror.ts"
+import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf } from "./codemirror.ts"
 import { goTo, oneColumn, type Place, placeOf, readOnly, type Shown, type Start, type Texts, twoColumns } from "./columns.tsx"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
@@ -45,7 +45,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
     const load = async (_: unknown, { value }: { value: Loaded | undefined }): Promise<Loaded> => {
         const { path, staged } = props.tab
         try {
-            const [sides, language] = await Promise.all([request<Sides>("GET", "/api/changes/file", { path, staged }), languageOf(path)])
+            const [sides, language] = await Promise.all([request<Sides>("GET", "/api/changes/file", { path, staged }), syntaxOf(path)])
             return { sides, language }
         } catch (error) {
             // Without a connection, the last text stays.

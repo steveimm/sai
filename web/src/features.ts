@@ -12,12 +12,13 @@ import { serverOf, setBelow } from "./languages.ts"
 import { notes } from "./note.ts"
 import { isOutside } from "./paths.ts"
 import { pointer, symbolKeys } from "./symbols.ts"
+import { tokens } from "./tokens.ts"
 import { tooltips } from "./tooltips.ts"
 
 // Otherwise esc would only end the selection of the place that was opened from the list.
 const keys = Prec.high(keymap.of([...errorKeys, ...symbolKeys]))
 // The errors stand above the documentation, because their tooltip comes first.
-const common = [linter(null), completion, hoverTooltips(), signatureHelp(), notes, pointer, keys, tooltips]
+const common = [linter(null), completion, hoverTooltips(), signatureHelp(), notes, pointer, keys, tokens, tooltips]
 
 const extensions = new WeakMap<OpenFile, Extension>()
 
