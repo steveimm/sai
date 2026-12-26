@@ -199,9 +199,11 @@ async function connect(isWanted = false) {
         setTimeout(() => connect(), RETRY)
         return
     }
-    // A reload and a bookmark lead to this folder again.
-    if (!known) history.replaceState(null, "", addressOf(welcome.folder))
-    if (!known) setProject(welcome)
+    if (!known) {
+        // A reload and a bookmark lead to this folder again.
+        history.replaceState(null, "", addressOf(welcome.folder))
+        setProject(welcome)
+    }
     open()
 }
 
