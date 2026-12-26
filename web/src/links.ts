@@ -57,8 +57,8 @@ function rowOf(xterm: Terminal, y: number): Row | undefined {
     return row
 }
 
-/** Opens the files that sai names, with ctrl and a click. sai uses all other clicks itself. */
-export function followLinks(xterm: Terminal, container: HTMLElement) {
+/** Opens the files that a program names, with ctrl and a click. The program can use all other clicks itself. */
+export function followLinks(xterm: Terminal, container: HTMLElement, signal: AbortSignal) {
     let hovered: (ILink & { open: () => void }) | undefined
     let isHeld = false
     const mark = () => {
@@ -68,7 +68,7 @@ export function followLinks(xterm: Terminal, container: HTMLElement) {
         isHeld = event.ctrlKey || event.metaKey
         mark()
     }
-    for (const name of ["keydown", "keyup", "mousemove"] as const) addEventListener(name, look, { capture: true })
+    for (const name of ["keydown", "keyup", "mousemove"] as const) addEventListener(name, look, { capture: true, signal })
 
     const linkOf = (path: string, { place, start, end }: Word) => {
         const link: typeof hovered = {

@@ -1,5 +1,6 @@
 import { setShowsNames, showView, switchBottom, switchLeft, switchSai } from "./panes.ts"
 import { goToChange, selectedTab } from "./tabs.ts"
+import { switchTerminal } from "./terminals.ts"
 import { close } from "./unsaved.ts"
 
 interface Action {
@@ -28,6 +29,7 @@ export const actions = {
     left: { keys: ["ctrl+b"], run: switchLeft },
     bottom: { keys: ["ctrl+j"], run: switchBottom },
     sai: { keys: ["ctrl+alt+b"], run: switchSai },
+    terminal: { keys: ["ctrl+`"], run: switchTerminal },
     // The documents need the text of CodeMirror, which the page does not load at the start.
     save: { keys: ["ctrl+s"], run: () => import("./documents.ts").then(({ saveSelected }) => saveSelected()) },
     mention: { keys: ["ctrl+l"], run: () => import("./mention.ts").then(({ mention }) => mention()) },
@@ -40,25 +42,30 @@ export const actions = {
     forward: { keys: isMac ? ["ctrl+shift+_"] : ["alt+arrowright"], run: () => goBy(1) },
 } satisfies Record<string, Action>
 
+/** The key below `esc`, which gives an accent or another character in many layouts. */
+const BELOW_ESCAPE = "Backquote"
+
 /** The name of a pressed key, such as `ctrl+shift+e`. */
 export function nameOf(event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "altKey" | "shiftKey">): string {
     // Other layouts, input methods and alt on macOS give another character for a letter.
     const letter = /^Key([A-Z])$/.exec(event.code)?.[1]
-    const key = letter && !/^[a-z]$/i.test(event.key) ? letter : event.key
+    const other = event.code === BELOW_ESCAPE ? "`" : event.key
+    const key = letter && !/^[a-z]$/i.test(event.key) ? letter : other
     const held = [event.ctrlKey && "ctrl", event.altKey && "alt", event.shiftKey && "shift"]
     return [...held.filter(Boolean), key.toLowerCase()].join("+")
 }
 
-/** sai uses many keys itself, so only those that no program in a terminal can get are for the page there. */
-export function actionFor(name: string, isInSai: boolean): Action | undefined {
-    if (isInSai && !name.startsWith("ctrl+shift+") && !actions.sai.keys.includes(name)) return undefined
+/** sai and other programs use many keys, so only those that no program in a terminal can get are for the page there. */
+export function actionFor(name: string, isInTerminal: boolean): Action | undefined {
+    const isForPage = name.startsWith("ctrl+shift+") || [actions.sai, actions.terminal].some(({ keys }) => keys.includes(name))
+    if (isInTerminal && !isForPage) return undefined
     return Object.values<Action>(actions).find((action) => action.keys.includes(name))
 }
 
 export function listenForKeys() {
     const press = (event: KeyboardEvent) => {
-        const isInSai = document.activeElement?.closest(".sai") != null
-        const action = actionFor(nameOf(event), isInSai)
+        const isInTerminal = document.activeElement?.closest(".sai, .shell") != null
+        const action = actionFor(nameOf(event), isInTerminal)
         if (!action) return
         event.preventDefault()
         event.stopPropagation()

@@ -10,7 +10,7 @@ sai serve --host 10.0.0.5  # listen on another address than 127.0.0.1, see below
 
 Open the address that it prints.
 It has a token, which is a new one after each start, and whoever has it can run commands on this computer.
-**ctrl+c** ends the server, and sai with it, in all folders.
+**ctrl+c** ends the server, and with it sai and the terminals of all folders.
 
 - The page shows the same interface as sai in a terminal, with its [keys and commands](interface.md).
 - sai goes on when you close the page.
@@ -29,9 +29,9 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
   Type a part of the name, or a path such as `~/projects/`, which also lists the folders below it.
 - **enter** opens a folder in this tab, and **ctrl+enter** or the middle button in a new one.
   The sai of the folder before goes on.
-- The `✕` of an open folder closes it and ends its sai, as closing a terminal does.
+- The `✕` of an open folder closes it and ends its sai and its terminals.
   Its tabs stay with their unsaved text, and **Open again** goes on there.
-- The commands of sai have the environment of the terminal in which you have started `sai serve`, in all folders.
+- The commands of sai and the terminals have the environment in which you have started `sai serve`, in all folders.
 
 ## Page
 
@@ -56,7 +56,8 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 | **ctrl+p** | Open a file by its name, see below. |
 | **ctrl+l** | Put the selected file and lines into the input of sai, such as `@src/main.rs#10-20`. |
 | **ctrl+b** | Show or hide the pane on the left. |
-| **ctrl+j** | Show or hide the pane at the bottom, with the errors and warnings. |
+| **ctrl+j** | Show or hide the pane at the bottom, with the errors and the terminals. |
+| **ctrl+`** | Go to the terminal, and back. |
 | **ctrl+alt+b** | Show or hide sai. |
 | **ctrl+s** | Save the selected file. |
 | **alt+w** | Close the selected tab of the middle. |
@@ -64,16 +65,31 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 | **f7**, **shift+f7** | Go to the next or the previous change of the selected file. |
 | **alt+←**, **alt+→** | Go back to the place before the last jump, or forward again. On macOS: **ctrl+-**, **ctrl+shift+-**. |
 
-While sai has the focus, it gets every key, except **ctrl+alt+b** and those with **ctrl+shift**.
+While sai or a terminal has the focus, it gets every key, except **ctrl+`**, **ctrl+alt+b** and those with **ctrl+shift**.
 So **ctrl+p** and **ctrl+l** open a file and name one only when the focus is elsewhere.
 
-**ctrl+click** on a path in sai, such as `src/main.rs:12`, opens the file at this line.
+**ctrl+click** on a path in sai or in a terminal, such as `src/main.rs:12`, opens the file at this line.
 While **ctrl** is held, a path of an existing file in this folder is underlined.
 On macOS, **cmd** does the same.
 
 Firefox uses **ctrl+w**, **ctrl+t** and **ctrl+n** itself.
 To use them in sai, and **ctrl+w** to close a tab of the middle, open `about:keyboard` and clear them there.
 This counts for all pages.
+
+## Terminals
+
+**ctrl+`** opens the pane at the bottom with a terminal in this folder, and goes back when you press it again.
+It runs your shell, which is the program in `SHELL`.
+
+- `+` starts another one, and each tab has the name of the program that runs in it.
+- A terminal goes on when you close the pane or the page, and all tabs of the browser with this folder show it.
+  After a reload, you see the end of its output, at least the last 256 KB.
+- The `✕` of a tab ends the terminal, after a question when a program runs in it.
+  `exit` does so too.
+  What the shell has started in the background ends with it, also with `nohup`.
+- **ctrl+shift+c** copies the selected text, and **ctrl+shift+v** pastes.
+  A right click has both in the menu of the browser.
+- After an output that is faster than the page can show, only its end is there.
 
 ## Files
 

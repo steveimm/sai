@@ -11,9 +11,11 @@ mod page;
 mod pane;
 mod project;
 mod projects;
+mod pty;
 mod search;
 mod server;
 mod tab;
+mod terminals;
 #[cfg(test)]
 mod types;
 mod watch;
@@ -87,11 +89,13 @@ pub async fn run(command: Command) -> Result<ExitCode> {
     }
 
     tokio::task::spawn_blocking(hidden::remove_unused);
-    tokio::select! {
+    let end = tokio::select! {
         () = accept(&listener, &server) => Ok(ExitCode::SUCCESS),
         code = stopped() => Ok(ExitCode::from(code)),
-        () = start::panicked() => Err(anyhow!("A part of sai crashed, so the server has ended.")),
-    }
+        () = start::panicked() => return Err(anyhow!("A part of sai crashed, so the server has ended.")),
+    };
+    server.end().await;
+    end
 }
 
 async fn accept(listener: &TcpListener, server: &Arc<Server>) {

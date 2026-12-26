@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::Result;
+use futures_util::future::join_all;
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
@@ -119,6 +120,12 @@ impl Projects {
         for project in open {
             project.languages.renew(kind).await;
         }
+    }
+
+    /// Ends what runs in the terminals of all projects.
+    pub async fn end(&self) {
+        let open = self.state().open.clone();
+        join_all(open.iter().map(|project| project.terminals.end())).await;
     }
 
     fn is_known(&self, folder: &Path) -> bool {

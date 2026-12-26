@@ -7,7 +7,7 @@ import { project } from "./server.ts"
 /** Where each pane is in its icon, on whole pixels: the area that is filled while it is open, and the line in front of it. */
 const PLACES: Record<Pane, { name: string; area: string; line: string }> = {
     left: { name: "Left pane", area: "M2 3h4v10H2z", line: "M5 3h1v10H5z" },
-    bottom: { name: "Errors and warnings", area: "M2 9h12v4H2z", line: "M2 9h12v1H2z" },
+    bottom: { name: "Bottom pane", area: "M2 9h12v4H2z", line: "M2 9h12v1H2z" },
     sai: { name: "sai", area: "M10 3h4v10h-4z", line: "M10 3h1v10h-1z" },
 }
 

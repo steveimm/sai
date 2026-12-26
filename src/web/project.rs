@@ -13,13 +13,16 @@ use crate::web::api::Failure;
 use crate::web::git::Repository;
 use crate::web::language::{Languages, disk};
 use crate::web::pane::Pane;
+use crate::web::terminals::Terminals;
 
 /// A folder that is open, with all that belongs to it. All paths of its pages are relative to it.
 pub struct Project {
     /// Another one each time the folder is opened. So a request of a page that belongs to a closed project reaches no other one.
     id: String,
     folder: PathBuf,
+    /// sai itself.
     pub pane: Arc<Pane>,
+    pub terminals: Terminals,
     pub repository: Repository,
     closed: CancellationToken,
     pub names: Mutex<FileIndex>,
@@ -30,9 +33,9 @@ impl Project {
     pub fn new(folder: PathBuf) -> Result<Self> {
         let folder = start::find_folder(&folder)?;
         let names = Mutex::new(FileIndex::new(folder.clone()));
-        let pane = Arc::new(Pane::new(&folder)?);
+        let pane = Arc::new(Pane::sai(&folder)?);
         let (repository, languages, closed) = (Repository::default(), Languages::default(), CancellationToken::new());
-        Ok(Self { id: new_id(), folder, pane, repository, closed, names, languages })
+        Ok(Self { id: new_id(), folder, pane, terminals: Terminals::default(), repository, closed, names, languages })
     }
 
     /// Runs what goes on without a request, until the project is closed.
@@ -47,6 +50,7 @@ impl Project {
 
     pub fn close(&self) {
         self.pane.close();
+        self.terminals.close_all();
         self.closed.cancel();
     }
 

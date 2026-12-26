@@ -101,7 +101,9 @@ src/web/api.rs         the requests of the page and their handlers
 src/web/projects.rs    all open projects: opens, lists and closes them
 src/web/project.rs     one project: its folder, its paths and what runs for it
 src/web/tab.rs         the WebSocket of one tab and its messages
-src/web/pane.rs        sai in a pseudo-terminal, with modes.rs for what a later tab has to hear
+src/web/pane.rs        sai or a shell in a terminal that all tabs share, with modes.rs for what a later tab has to hear
+src/web/pty.rs         opens a pseudo-terminal, and reads and writes it
+src/web/terminals.rs   the terminals of a project with a shell, and the connection of a tab to one
 src/web/watch.rs       tells a tab what has changed on disk
 src/web/git.rs         runs git, and its state for all tabs
 src/web/hidden.rs      the repository below ~/.sai for a folder that has none
@@ -123,7 +125,10 @@ web/src/layout.tsx     the strip and the panes, with kept.tsx for views that sta
 web/src/bar.tsx        the bar at the top
 web/src/folders.tsx    the list of folders, to open and close them
 web/src/border.tsx     the line between two panes, which changes their size
-web/src/bottom.tsx     the pane at the bottom
+web/src/bottom.tsx     the pane at the bottom and its tabs
+web/src/terminals.ts   which of these tabs is shown, and starts and closes terminals
+web/src/shell.tsx      a terminal with a shell
+web/src/terminal.ts    what this one and the pane of sai have in common
 web/src/panes.ts       mode, view, and which panes are open and how large
 web/src/theme.ts       light or dark, with public/theme.js for the first moment
 web/src/middle.tsx     the tabs in the middle and the view of the selected one
@@ -505,11 +510,18 @@ web/src/compare.ts     finds what differs between two texts
 - `sai serve` does not set the variables of `[env]`.
   sai would take them for those of the shell, and a change in the config would have no effect.
 
-#### The pane of sai
+#### sai and the terminals
 
 - The terminal has the size and the colors of the tab that was used last, and only the input of this tab counts.
   Every xterm.js answers the questions of a program, so sai would get each answer several times.
   So the page sends `use` in front of what the user does, and otherwise only from a window with the focus.
+- `pane.rs` runs both sai and a shell.
+  sai draws everything again for a tab that joins, and a shell does not, so the end of its output stays, see `Past`.
+  In this old output, xterm.js must not answer the questions of programs and not copy, or the shell gets the answers as keys.
+- No program waits for a slow page.
+  The page says how much it has read, and when too much is on its way, it misses some and gets the end of the output again.
+- A terminal is in the list until nothing of it runs any more, so the end of the server can wait for an empty list.
+- xterm.js gives its own element the class `terminal`, so no other element may have it.
 - When the colors change, the server sends SIGUSR1, and sai asks for the background again.
   What keeps colors between two frames has to be made anew in `App::recolor`.
 - A text that nobody has typed goes to sai only through `pasteText`, also the name of a file, which can come from a cloned repository.
@@ -865,8 +877,10 @@ Ask before you change one.
   Only subagents change files at the same time, and a change is quick.
 - The page shows sai's own interface in xterm.js, and no second chat.
   So all of sai works there, and the engine needs no protocol for a page.
-- One `sai serve` has all folders, each with its own sai and language servers, because the owner works in several at once.
+- One `sai serve` has all folders, each with its own sai, terminals and language servers, because the owner works in several at once.
   Their commands share the environment of the server, and its end or a crash ends all of them.
+- What `sai serve` sets for sai is not set in a terminal, and no environment of Python is activated there.
+  So a command does the same as in the terminal in which the server was started.
 - `sai serve` never takes another port by itself and opens no browser.
   Other users can read the arguments of a program, and the address has the token.
 - The first state of a folder without a repository is taken when the page looks at it first, and nothing in the folder shows that.

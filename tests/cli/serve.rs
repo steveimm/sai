@@ -319,6 +319,132 @@ fn sai_can_be_left_and_started_again() {
     assert_eq!(tab.terminal()["progress"], "running");
 }
 
+/// A server whose terminals have a bash without the settings of anyone.
+fn with_shell(name: &str) -> (Sandbox, Server) {
+    let sandbox = Sandbox::new(name, |_, _| text("Hello."));
+    let mut command = sandbox.command(&["serve", "--port", "0"]);
+    command.env("SHELL", "bash").env("PS1", "$ ").env("TERM_PROGRAM", "of the server");
+    let server = Server::run(command);
+    (sandbox, server)
+}
+
+impl Server {
+    /// Starts a terminal and returns the ID and a tab that shows it.
+    fn terminal(&self) -> (String, Tab) {
+        let (status, shell) = self.ask("POST", "/api/terminals/start", json!({}));
+        assert_eq!((status, &shell["name"]), (200, &json!("bash")));
+        let id = shell["id"].as_str().unwrap().to_string();
+        let mut tab = self.terminal_of(&id);
+        assert_eq!(tab.terminal()["progress"], "waiting");
+        tab.turn_to(100, 30);
+        (id, tab)
+    }
+
+    fn terminal_of(&self, id: &str) -> Tab {
+        let mut tab = self.connect(&self.project, &format!("/terminal?id={id}"));
+        tab.wait("the end of the output", |tab| tab.heard.last().is_some_and(|message| message["type"] == "again"));
+        tab
+    }
+}
+
+/// The names of all terminals, as the page heard them last.
+fn terminals(tab: &Tab) -> Vec<&str> {
+    let last = tab.heard.iter().rfind(|message| message["type"] == "terminals");
+    last.map_or(Vec::new(), |last| last["terminals"].as_array().unwrap().iter().map(|shell| shell["name"].as_str().unwrap()).collect())
+}
+
+#[test]
+fn a_terminal_goes_on_without_a_page() {
+    let (sandbox, server) = with_shell("serve-terminal");
+    let mut page = server.tab();
+    let (id, mut first) = server.terminal();
+    first.keys("echo $((6 * 7)) [$TERM_PROGRAM] $(stty size) $PWD\n");
+    first.wait_for(&format!("42 [] 30 100 {}", sandbox.path("work").canonicalize().unwrap().display()));
+    first.keys("read; echo later-$REPLY; sleep 1000\n");
+    page.wait("the terminal", |page| terminals(page) == ["bash"]);
+    drop(first);
+
+    // A page that comes later gets what it has missed, and only the tab in use can write.
+    let mut second = server.terminal_of(&id);
+    second.wait_for("42 []");
+    second.keys("ignored\n");
+    second.say(json!({ "type": "use", "size": { "columns": 90, "rows": 20 } }));
+    second.keys("text\n");
+    second.wait_for("later-text");
+    page.wait("the program in front", |page| terminals(page) == ["sleep"]);
+
+    let close = |is_sure: bool| server.ask("POST", "/api/terminals/close", json!({ "id": id, "isSure": is_sure }));
+    assert_eq!(close(false), (200, json!({ "running": "sleep" })));
+    second.keys("\x03exit\n");
+    page.wait("the end of the shell", |page| terminals(page).is_empty());
+    assert_eq!(close(true).0, 404);
+
+    // Without a program in front, nobody has to be asked.
+    let (id, mut third) = server.terminal();
+    third.wait_for("$ ");
+    let input = json!({ "id": id, "isSure": false });
+    assert_eq!(server.ask("POST", "/api/terminals/close", input), (200, json!({ "running": null })));
+    page.wait("the closed terminal", |page| terminals(page).is_empty());
+}
+
+#[test]
+fn a_slow_page_gets_the_end_of_a_long_output() {
+    let (sandbox, server) = with_shell("serve-output");
+    let (_, mut tab) = server.terminal();
+    tab.keys("seq 1 400000; touch done\n");
+    let started = Instant::now();
+    while !sandbox.path("work/done").exists() {
+        assert!(started.elapsed() < PATIENCE, "The program waits for the page.");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // As long as the page does not say that it has read something, only a part comes.
+    let mut length = 0;
+    while length != tab.output.len() || length == 0 {
+        length = tab.output.len();
+        let quiet = Instant::now();
+        tab.wait("a quiet moment", |tab| tab.output.len() != length || quiet.elapsed() > Duration::from_millis(300));
+    }
+    assert!(length < 1_200_000, "{length}");
+    tab.say(json!({ "type": "read", "bytes": length }));
+    tab.wait_for("399999\r\n400000\r\n");
+}
+
+#[test]
+fn nothing_of_a_terminal_is_left() {
+    let (sandbox, server) = with_shell("serve-left");
+    let is_running = |file: &str| {
+        let id = std::fs::read_to_string(sandbox.path(file)).unwrap();
+        Command::new("kill").args(["-0", id.trim()]).stderr(Stdio::null()).status().unwrap().success()
+    };
+    let begin = |name: &str| {
+        let (_, mut tab) = server.terminal();
+        // One in the background that ignores the end of its terminal, and one in front that has to clean up.
+        tab.keys(&format!("(trap '' HUP TERM; echo $BASHPID > {name}; while :; do sleep 0.1; done) &\n"));
+        tab.keys(&format!("bash -c 'trap \"touch {name}-cleaned; exit\" HUP; echo $$ > {name}-front; while :; do sleep 0.1; done'\n"));
+        let started = Instant::now();
+        while !sandbox.path(&format!("work/{name}-front")).exists() || !is_running(&format!("work/{name}")) {
+            assert!(started.elapsed() < PATIENCE, "{}", tab.output);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        tab
+    };
+
+    let mut first = begin("first");
+    first.keys("\x1a");
+    first.keys("exit\nexit\n");
+    let started = Instant::now();
+    while is_running("work/first") || is_running("work/first-front") {
+        assert!(started.elapsed() < PATIENCE, "A program still runs after the end of its shell.");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let _second = begin("second");
+    server.stop();
+    assert!(!is_running("work/second") && !is_running("work/second-front"));
+    assert!(sandbox.path("work/second-cleaned").exists());
+}
+
 #[test]
 fn a_visible_page_hears_what_has_changed_on_disk() {
     let sandbox = Sandbox::new("serve-disk", |_, _| text("Hello."));

@@ -3,6 +3,7 @@ import type { Failure } from "./types/Failure.ts"
 import type { FromPage } from "./types/FromPage.ts"
 import type { Git } from "./types/Git.ts"
 import type { Open } from "./types/Open.ts"
+import type { Shell } from "./types/Shell.ts"
 import type { Terminal } from "./types/Terminal.ts"
 import type { ToPage } from "./types/ToPage.ts"
 import type { Welcome } from "./types/Welcome.ts"
@@ -25,6 +26,8 @@ const [connection, setConnection] = createSignal<Connection>("starting")
 const [project, setProject] = createSignal<Welcome>()
 /** Null when git has failed, and undefined until the server has looked. */
 const [git, setGit] = createSignal<Git | null>()
+/** The terminals in the pane at the bottom. */
+const [terminals, setTerminals] = createSignal<Shell[]>([])
 /** Whether the folder is still on disk. */
 const [exists, setExists] = createSignal(true)
 /** The folder about which the page asks, or why it cannot be opened. */
@@ -32,7 +35,7 @@ const [reason, setReason] = createSignal("")
 
 let mayReload = () => true
 
-export { connection, exists, git, project, reason }
+export { connection, exists, git, project, reason, terminals }
 
 /** The address of the page for a folder. */
 export const addressOf = (folder: string) => `/?folder=${encodeURIComponent(folder).replaceAll("%2F", "/")}`
@@ -264,6 +267,7 @@ function open() {
 
 function hear(message: ToPage, isFirst: boolean) {
     if (message.type === "git") setGit(message.state)
+    else if (message.type === "terminals") setTerminals(message.terminals)
     else if (message.type === "folder") setExists(message.exists)
     else if (message.type === "terminal") listener?.terminal(message, isFirst)
     else if (message.type === "changed") {

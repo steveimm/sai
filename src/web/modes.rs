@@ -2,6 +2,7 @@ const ESCAPE: u8 = 0x1b;
 const BELL: u8 = 0x07;
 /// A longer sequence is none, or its end was lost.
 const MAX_SEQUENCE: usize = 1 << 20;
+const ALTERNATE_SCREEN: &str = "1049";
 
 /// What a terminal that joins later has to hear before it can show what comes next.
 #[derive(Default)]
@@ -59,6 +60,43 @@ impl Modes {
     }
 }
 
+/// The end of the output, and the modes that were on before it. Together, they bring a tab that joins later to the same state.
+pub struct Past {
+    before: Modes,
+    output: Vec<u8>,
+    now: Modes,
+    /// How much of the output stays at least, in bytes.
+    max: usize,
+}
+
+impl Past {
+    pub fn new(max: usize) -> Self {
+        Self { before: Modes::default(), output: Vec::new(), now: Modes::default(), max }
+    }
+
+    /// Returns whether this output has cleared the screen.
+    pub fn follow(&mut self, output: &[u8]) -> bool {
+        self.output.extend_from_slice(output);
+        // Only at twice the length, because each cut moves the rest.
+        if self.output.len() > 2 * self.max {
+            let cut = self.output.len() - self.max;
+            let end_of_line = self.output[cut..].iter().position(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+            self.before.follow(&self.output[..cut + end_of_line]);
+            self.output.drain(..cut + end_of_line);
+        }
+        self.now.follow(output)
+    }
+
+    pub fn output(&self) -> Vec<u8> {
+        [self.before.sequences(), self.output.clone()].concat()
+    }
+
+    /// Whether a program such as an editor has the whole screen. It draws everything again when the size changes.
+    pub fn fills_screen(&self) -> bool {
+        self.now.changed.iter().any(|(number, is_on)| *is_on && number == ALTERNATE_SCREEN)
+    }
+}
+
 /// Whether the sequence contains text, such as a title. An escape character only starts its end.
 fn is_text(sequence: &[u8]) -> bool {
     matches!(sequence, [ESCAPE, b']' | b'P' | b'X' | b'^' | b'_', ..])
@@ -92,6 +130,30 @@ mod tests {
 
         modes.follow(b"\x1bc");
         assert_eq!(modes.sequences(), b"");
+    }
+
+    #[test]
+    fn the_end_of_a_long_output_stays_from_the_start_of_a_line() {
+        let mut past = Past::new(100);
+        past.follow(b"\x1b[?2004h\x1b[?1049hfull");
+        assert!(past.fills_screen());
+        past.follow(b"\x1b[?1049l");
+        for number in 0..1000 {
+            past.follow(format!("line {number}\r\n").as_bytes());
+        }
+        let output = String::from_utf8(past.output()).unwrap();
+        let (modes, lines) = output.split_at(output.find("line").unwrap());
+        assert_eq!(modes, "\x1b[?2004h\x1b[?1049l");
+        assert!(lines.ends_with("line 998\r\nline 999\r\n") && (90..=200).contains(&lines.len()), "{lines}");
+        assert!(!past.fills_screen());
+
+        // Without a line, such as from a program that fills the screen, the length still has a limit.
+        past.follow(&[b'a'; 1000]);
+        assert!(past.output().len() < 250);
+        // sai keeps only its modes.
+        let mut past = Past::new(0);
+        past.follow(b"\x1b[?1049htext");
+        assert_eq!(past.output(), b"\x1b[?1049h");
     }
 
     #[test]

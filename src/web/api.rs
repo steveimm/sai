@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::web::language::{environment, programs};
 use crate::web::project::Project;
 use crate::web::projects::{self, Projects};
-use crate::web::{branches, changes, files, hidden, language, names, search};
+use crate::web::{branches, changes, files, hidden, language, names, search, terminals};
 
 /// More than the text of any file that the page can edit.
 const MAX_BODY: usize = 20 << 20;
@@ -77,6 +77,8 @@ pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming
         (&Method::POST, "/api/languages/start") => run_git(project, request, language::start).await,
         (&Method::POST, "/api/languages/stop") => run_git(project, request, language::stop).await,
         (&Method::POST, "/api/files/save") => run(project, request, files::save_all).await,
+        (&Method::POST, "/api/terminals/start") => run_git(project, request, terminals::start).await,
+        (&Method::POST, "/api/terminals/close") => run_git(project, request, terminals::close).await,
         (&Method::GET, "/api/names") => run(project, request, names::list).await,
         (&Method::POST, "/api/links") => run(project, request, names::follow).await,
         (&Method::POST, "/api/search") => search::search(project, &read(request).await?),

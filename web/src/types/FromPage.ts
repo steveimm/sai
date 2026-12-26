@@ -2,6 +2,6 @@
 import type { Size } from "./Size.ts";
 
 /**
- * What a tab says. The keys for sai come as binary messages.
+ * What a tab says, also to a terminal, which has a WebSocket of its own. The keys come as binary messages.
  */
-export type FromPage = { "type": "login", token: string, } | { "type": "show", paths: Array<string>, isVisible: boolean, } | { "type": "use", size: Size, } | { "type": "colors", isDark: boolean, } | { "type": "start" };
+export type FromPage = { "type": "login", token: string, } | { "type": "show", paths: Array<string>, isVisible: boolean, } | { "type": "use", size: Size, } | { "type": "colors", isDark: boolean, } | { "type": "start" } | { "type": "read", bytes: number, };

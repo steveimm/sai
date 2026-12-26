@@ -13,9 +13,11 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use crate::web::git::Git;
-use crate::web::pane::{Size, Terminal};
+use crate::web::pane::Terminal;
 use crate::web::project::Project;
+use crate::web::pty::Size;
 use crate::web::server::Server;
+use crate::web::terminals::Shell;
 use crate::web::watch::{self as disk, Shown};
 
 /// Before the login, anyone can send something.
@@ -28,7 +30,7 @@ pub const SIGN_OF_LIFE: Duration = Duration::from_secs(10);
 /// How long a message to a tab can take.
 pub const SEND_TIME: Duration = Duration::from_secs(20);
 
-/// What a tab says. The keys for sai come as binary messages.
+/// What a tab says, also to a terminal, which has a WebSocket of its own. The keys come as binary messages.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -41,16 +43,24 @@ pub enum FromPage {
     Use { size: Size },
     /// The colors of the page. Comes before the first `Use`, and when they change.
     Colors { is_dark: bool },
-    /// Starts sai for the first time or after its end.
+    /// Starts sai for the first time or after its end, or the shell of a new terminal.
     Start,
+    /// The page has shown so much more of the output of a terminal.
+    Read { bytes: usize },
 }
 
-/// What a tab hears. The output of sai comes as binary messages.
+/// What a tab hears, also from a terminal. The output comes as binary messages.
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub enum ToPage {
     Terminal(Terminal),
+    /// The terminal starts anew with the next output, which is an old one. Nobody waits for answers to the questions in it.
+    Again,
+    /// All terminals of the project besides that of sai. Comes at the start and when they change.
+    Terminals {
+        terminals: Vec<Shell>,
+    },
     /// These files and folders have changed since the page has heard of them.
     Changed {
         paths: Vec<String>,
@@ -102,6 +112,8 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) ->
     let (sender, mut news) = mpsc::channel(8);
     tokio::spawn(disk::run(project.clone(), on_shown, sender));
 
+    let mut terminals = project.terminals.watch();
+    terminals.mark_changed();
     let mut signs = tokio::time::interval(SIGN_OF_LIFE);
     let (mut is_alive, mut has_dark) = (true, true);
     loop {
@@ -113,6 +125,7 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) ->
                 return Ok(sink.close().await?);
             }
             Some(news) = news.recv() => news.message(),
+            Ok(()) = terminals.changed() => ToPage::Terminals { terminals: terminals.borrow_and_update().clone() }.message(),
             message = source.next() => {
                 match message.context("The tab is gone")?? {
                     Message::Binary(keys) => project.pane.write(tab, keys),
@@ -124,7 +137,7 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) ->
                             project.pane.recolor(tab, is_dark);
                         }
                         FromPage::Start => project.pane.start(tab, has_dark),
-                        FromPage::Login { .. } => bail!("The tab has logged in twice"),
+                        FromPage::Login { .. } | FromPage::Read { .. } => bail!("This is not for sai"),
                     },
                     Message::Pong(_) => is_alive = true,
                     Message::Close(_) => return Ok(()),

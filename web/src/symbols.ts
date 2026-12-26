@@ -5,13 +5,14 @@ import { createSignal } from "solid-js"
 import type * as lsp from "vscode-languageserver-protocol"
 import { documents } from "./documents.ts"
 import { pathOf, serverOfView } from "./language.ts"
-import { leadTo, places, setPlaces } from "./languages.ts"
+import { leadTo, setPlaces } from "./languages.ts"
 import type { Item, Point } from "./menu.tsx"
 import { showNote } from "./note.ts"
 import { setBottomOpen, showsBottom } from "./panes.ts"
 import { isOutside } from "./paths.ts"
 import { request } from "./server.ts"
 import { goTo, previewTab, selectedTab, type Tab } from "./tabs.ts"
+import { shownTab, showTab } from "./terminals.ts"
 import type { Match } from "./types/Match.ts"
 import type { Wanted } from "./types/Wanted.ts"
 import { isEditable } from "./unsaved.ts"
@@ -28,20 +29,23 @@ export interface Places {
     files: { path: string; matches: Found[] }[]
 }
 
-/** Whether the pane at the bottom was opened only for the places in it. */
-let isOpenedForPlaces = false
+const showsPlaces = () => showsBottom() && shownTab() === "places"
+
+/** What the pane at the bottom has shown before the places. Undefined when it was closed. */
+let tabBefore: string | undefined
 
 function showPlaces(found: Places) {
-    isOpenedForPlaces = !showsBottom() || (isOpenedForPlaces && places() !== undefined)
+    if (!showsPlaces()) tabBefore = showsBottom() ? shownTab() : undefined
     setPlaces(found)
-    setBottomOpen(true)
+    showTab("places")
 }
 
-/** Goes back to the errors, or closes the pane when it was not open before. */
+/** Goes back to what was there before. */
 function hidePlaces(): boolean {
-    if (!showsBottom() || !places()) return false
+    if (!showsPlaces()) return false
     setPlaces(undefined)
-    if (isOpenedForPlaces) setBottomOpen(false)
+    if (tabBefore === undefined) setBottomOpen(false)
+    else showTab(tabBefore)
     return true
 }
 

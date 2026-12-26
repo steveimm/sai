@@ -22,6 +22,7 @@ use crate::web::language::{self, Wanted, kind_of};
 use crate::web::page;
 use crate::web::projects::Projects;
 use crate::web::tab::{self, Stream};
+use crate::web::terminals::{self, Named};
 
 /// How long a connection may take to say what it wants.
 const REQUEST_TIME: Duration = Duration::from_secs(10);
@@ -44,6 +45,11 @@ impl Server {
         File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut random)).context("Cannot make a token")?;
         let token = random.iter().map(|byte| format!("{byte:02x}")).collect();
         Ok(Self { token, projects: Arc::new(Projects::new(folder)?) })
+    }
+
+    /// Ends what runs in the terminals. sai ends by itself when its own one is gone.
+    pub async fn end(&self) {
+        self.projects.end().await;
     }
 
     pub fn token(&self) -> &str {
@@ -109,6 +115,13 @@ impl Server {
             let wanted: Wanted = api::query(&request)?;
             let kind = kind_of(&wanted.server)?;
             return open_socket(request, |stream| language::talk(self, project, kind, wanted.folder, stream));
+        }
+
+        if let Some((id, "/terminal")) = own {
+            check_origin(headers)?;
+            let project = self.projects.find(id)?;
+            let Named { id } = api::query(&request)?;
+            return open_socket(request, |stream| terminals::talk(self, project, id, stream));
         }
 
         if !self.has_token(&request) {

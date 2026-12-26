@@ -14,7 +14,7 @@ test("a shortcut works with every layout", () => {
     assert.equal(press("Enter", "Enter", "ctrl"), "ctrl+enter")
 })
 
-test("sai gets the keys that a program in a terminal can use", () => {
+test("sai and a shell get the keys that a program in a terminal can use", () => {
     for (const name of ["ctrl+b", "ctrl+l", "ctrl+p", "ctrl+w", "alt+w"]) {
         assert.equal(actionFor(name, true), undefined)
         assert.ok(actionFor(name, false))
@@ -22,4 +22,6 @@ test("sai gets the keys that a program in a terminal can use", () => {
     assert.equal(actionFor("ctrl+alt+b", true), actions.sai)
     assert.equal(actionFor("ctrl+shift+f", true), actions.search)
     assert.equal(actionFor("ctrl+shift+v", true), undefined)
+    // This key has an accent in German, and another character in many layouts.
+    for (const key of ["`", "Dead", "§"]) assert.equal(actionFor(press(key, "Backquote", "ctrl"), true), actions.terminal)
 })

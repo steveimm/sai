@@ -4,13 +4,14 @@ import { Environments, labelOf, setShowsEnvironments, showsEnvironments } from "
 import { messageOf } from "./errors.ts"
 import { FileName, MatchText } from "./found.tsx"
 import { type Server, serverFor } from "./language.ts"
-import { ownerOf, partOf, places, setPlaces } from "./languages.ts"
+import { ownerOf, partOf, places } from "./languages.ts"
 import { Menu } from "./menu.tsx"
 import { setBottomOpen, showsBottom } from "./panes.ts"
 import { describeLoading, install, problems, programNamed } from "./programs.ts"
 import { Rows } from "./rows.tsx"
 import { type Found, menu, placeOf, setMenu, tabFor } from "./symbols.ts"
 import { goTo, type Place, previewTab, selectedTab } from "./tabs.ts"
+import { shownTab, showTab } from "./terminals.ts"
 import type { Environment } from "./types/Environment.ts"
 import { isEditable } from "./unsaved.ts"
 
@@ -41,7 +42,7 @@ export function List() {
     const [opened, setOpened] = createSignal<unknown>()
     const selected = createMemo(server)
     const rows = createMemo((): Row[] => {
-        const found = places()
+        const found = shownTab() === "places" && places()
         if (!found) return rowsOfErrors(selected()?.errors() ?? new Map())
         return found.files.flatMap(({ path, matches }) => [
             { path, count: matches.length },
@@ -108,8 +109,8 @@ function Status(props: { server: Server }) {
         if (state.type === "crashed") return { text: `${name()} has ended.`, title: state.text }
     }
     const showErrors = () => {
-        setBottomOpen(!showsBottom() || places() !== undefined)
-        setPlaces(undefined)
+        if (showsBottom() && shownTab() === "errors") setBottomOpen(false)
+        else showTab("errors")
     }
     /** How far its installation is, while it does not run. */
     const loading = () => {

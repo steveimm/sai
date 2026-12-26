@@ -1,30 +1,114 @@
+import Plus from "lucide-solid/icons/plus"
 import X from "lucide-solid/icons/x"
-import { Show } from "solid-js"
+import { createEffect, For, type JSX, lazy, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { Border } from "./border.tsx"
 import { Button } from "./button.tsx"
+import { Dialog } from "./dialog.tsx"
+import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
-import { below, places } from "./languages.ts"
-import { setBottomOpen, showsBottom } from "./panes.ts"
+import { below, places, setPlaces } from "./languages.ts"
+import { showsBottom } from "./panes.ts"
+import { Problem } from "./problem.tsx"
+import { terminals } from "./server.ts"
+import {
+    asking,
+    closeBottom,
+    closeTerminal,
+    problem,
+    setAsking,
+    setProblem,
+    shownTab,
+    showTab,
+    showTerminal,
+    startTerminal,
+} from "./terminals.ts"
 
-/** The pane below the editor: the errors and warnings of the project, or the places of a name. */
+const ShellView = lazy(() => import("./shell.tsx"))
+
+function Tab(props: { id: string; show: () => void; close?: () => void; children: JSX.Element }) {
+    let tab!: HTMLDivElement
+    const isShown = () => shownTab() === props.id
+    createEffect(() => showsBottom() && isShown() && tab.scrollIntoView({ block: "nearest", inline: "nearest" }))
+    return (
+        <div class="tab" classList={{ selected: isShown() }} ref={tab}>
+            <button
+                type="button"
+                class="name"
+                aria-pressed={isShown()}
+                onClick={props.show}
+                onAuxClick={(event) => event.button === 1 && props.close?.()}
+            >
+                {props.children}
+            </button>
+            <Show when={props.close}>
+                {(close) => (
+                    <button type="button" class="close" aria-label="Close" title="Close" onClick={() => close()()}>
+                        <X size={14} />
+                    </button>
+                )}
+            </Show>
+        </div>
+    )
+}
+
+/** The pane below the editor: the errors and warnings of the project, the places of a name, and the terminals. */
 export function Bottom() {
-    const close = () => {
-        setBottomOpen(false)
-        import("./jumps.ts").then(({ shownView }) => shownView()?.focus())
-    }
+    const showsList = () => showsBottom() && ["errors", "places"].includes(shownTab())
+    const nameOf = (id: string) => terminals().find((shell) => shell.id === id)?.name
+    // The names change while a terminal stays.
+    const ids = () => terminals().map(({ id }) => id)
     return (
         <>
             <Border pane="bottom" isShown={showsBottom()} />
-            <Show when={showsBottom()}>
-                {/* biome-ignore lint/a11y/noStaticElementInteractions: the buttons in it have the focus */}
-                <div class="bottom" onKeyDown={(event) => event.key === "Escape" && close()}>
-                    <div class="title">
-                        <span class="one-line">{places()?.title ?? "Errors and warnings"}</span>
-                        <Button name="Close" shortcut={actions.bottom.keys[0]} icon={X} size={14} press={close} />
+            <div class="bottom" hidden={!showsBottom()}>
+                <div class="title">
+                    <div class="tabs">
+                        <Tab id="errors" show={() => showTab("errors")}>
+                            Errors
+                        </Tab>
+                        <Show when={places()}>
+                            {(places) => (
+                                <Tab id="places" show={() => showTab("places")} close={() => setPlaces(undefined)}>
+                                    {places().title}
+                                </Tab>
+                            )}
+                        </Show>
+                        <For each={ids()}>
+                            {(id) => (
+                                <Tab id={id} show={() => showTerminal(id)} close={() => closeTerminal(id)}>
+                                    {nameOf(id)}
+                                </Tab>
+                            )}
+                        </For>
                     </div>
-                    <Dynamic component={below()?.List} />
+                    <Button name="New terminal" icon={Plus} size={14} press={startTerminal} />
+                    <span class="space" />
+                    <Button name="Close" shortcut={actions.bottom.keys[0]} icon={X} size={14} press={closeBottom} />
                 </div>
+                <Show when={problem()}>{(text) => <Problem text={text()} close={() => setProblem(undefined)} />}</Show>
+                <Show when={showsList()}>
+                    {/* biome-ignore lint/a11y/noStaticElementInteractions: the rows in it have the focus */}
+                    <div class="view" onKeyDown={(event) => event.key === "Escape" && closeBottom()}>
+                        <Dynamic component={below()?.List} />
+                    </div>
+                </Show>
+                <For each={ids()}>
+                    {(id) => (
+                        <Kept isShown={showsBottom() && shownTab() === id}>
+                            <ShellView id={id} />
+                        </Kept>
+                    )}
+                </For>
+            </div>
+            <Show when={asking()}>
+                {(asking) => (
+                    <Dialog
+                        question={`"${asking().running}" runs in this terminal. End it?`}
+                        choices={[{ name: "End", run: () => closeTerminal(asking().id, true) }]}
+                        cancel={() => setAsking(undefined)}
+                    />
+                )}
             </Show>
         </>
     )

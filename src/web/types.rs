@@ -16,6 +16,7 @@ use crate::web::names::{Links, Name, Names};
 use crate::web::projects::{Close, Folder, Open, Typed, Welcome};
 use crate::web::search::{Found, Replace, Replaced};
 use crate::web::tab::{FromPage, ToPage};
+use crate::web::terminals::{CloseTerminal, Closed};
 
 fn files(folder: &Path) -> BTreeMap<String, String> {
     let paths = fs::read_dir(folder).into_iter().flatten().map(|entry| entry.unwrap().path());
@@ -60,6 +61,8 @@ fn the_types_of_the_page_are_up_to_date() {
     Part::export_all(&config).unwrap();
     Environments::export_all(&config).unwrap();
     Choice::export_all(&config).unwrap();
+    CloseTerminal::export_all(&config).unwrap();
+    Closed::export_all(&config).unwrap();
 
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/types");
     let types = files(folder.path());

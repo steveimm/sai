@@ -84,24 +84,58 @@
 .bottom .title {
     flex: none;
     height: var(--list-row);
-    padding: 0 12px;
+    padding-right: 12px;
     display: flex;
-    justify-content: space-between;
     align-items: center;
+    border-bottom: 1px solid var(--line);
     color: var(--dim);
 }
 
-.bottom .title button {
+.bottom .tabs {
+    flex: 0 1 auto;
+    height: 100%;
+    border: 0;
+}
+
+/* A tab without a cross. */
+.bottom .tab .name:last-child {
+    padding-right: 12px;
+}
+
+.bottom .title > button {
+    padding: 0 8px;
     display: grid;
     color: var(--dim);
 }
 
-.bottom .title button:hover {
+.bottom .title > button:hover {
     color: var(--text);
+}
+
+.bottom .view {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
 }
 
 .bottom .rows {
     flex: 1;
+    border: 0;
+}
+
+.bottom[hidden],
+.bottom .view[hidden] {
+    display: none;
+}
+
+.shell {
+    position: relative;
+    flex: 1;
+}
+
+.shell .screen {
+    left: 12px;
 }
 
 .bottom .error {

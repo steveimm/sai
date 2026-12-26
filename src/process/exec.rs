@@ -66,8 +66,13 @@ impl Group {
             }
             _ => error,
         })?;
-        let group = Self { id: child.id().map(|id| id as i32) };
+        let group = Self::of(&child);
         Ok((child, group))
+    }
+
+    /// The group of a program that has started with a session of its own.
+    pub fn of(child: &Child) -> Self {
+        Self { id: child.id().map(|id| id as i32) }
     }
 
     /// The process groups with a process that has not ended yet. A program such as `timeout` has one of its own.
@@ -92,6 +97,23 @@ impl Group {
         for group in self.running_groups() {
             unsafe { libc::killpg(group, signal) };
         }
+    }
+
+    /// Waits until all processes have ended.
+    async fn wait(&self, child: &mut Child) {
+        let _ = child.wait().await;
+        while self.is_alive() {
+            tokio::time::sleep(END_POLL).await;
+        }
+    }
+
+    /// Ends all processes as a terminal does that is closed, and kills those that are still there after a moment.
+    pub async fn hang_up(mut self, child: &mut Child) {
+        self.signal(libc::SIGHUP);
+        // One that was stopped hears it only when it goes on.
+        self.signal(libc::SIGCONT);
+        let _ = tokio::time::timeout(TERM_GRACE, self.wait(child)).await;
+        self.end();
     }
 
     /// Kills what is left after the first process was collected. Then the system can give its ID to another program.
@@ -141,6 +163,24 @@ fn memory(process: i32) -> Option<u64> {
     let numbers = fs::read_to_string(format!("/proc/{process}/statm")).ok()?;
     let pages: u64 = numbers.split_whitespace().nth(1)?.parse().ok()?;
     Some(pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64)
+}
+
+/// The name of the first program of a process group, or of another one when that has ended, as in `seq 9 | less`.
+pub fn name_of_group(group: i32) -> Option<String> {
+    let members = || all_processes().into_iter().filter(|process| unsafe { libc::getpgid(*process) } == group && !has_ended(*process));
+    name_of(group).filter(|_| !has_ended(group)).or_else(|| members().find_map(name_of))
+}
+
+#[cfg(target_os = "macos")]
+fn name_of(process: i32) -> Option<String> {
+    let mut name = [0u8; 64];
+    let length = unsafe { libc::proc_name(process, name.as_mut_ptr().cast(), name.len() as u32) };
+    (length > 0).then(|| String::from_utf8_lossy(&name[..length as usize]).into_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn name_of(process: i32) -> Option<String> {
+    Some(fs::read_to_string(format!("/proc/{process}/comm")).ok()?.trim_end().into())
 }
 
 /// In some containers nothing collects ended processes, so they stay in their session.
@@ -226,12 +266,7 @@ pub async fn run_program(
     let mut has_survivors = false;
     if group.is_alive() {
         group.signal(libc::SIGTERM);
-        let ended = async {
-            let _ = child.wait().await;
-            while group.is_alive() {
-                tokio::time::sleep(END_POLL).await;
-            }
-        };
+        let ended = group.wait(&mut child);
         // What the processes print while they end still counts.
         let read = async {
             while let Ok(count @ 1..) = reader.read(&mut buffer).await {
