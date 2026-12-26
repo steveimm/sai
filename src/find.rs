@@ -37,7 +37,9 @@ pub fn walker(root: &Path, is_wanted: impl Fn(&DirEntry) -> bool + Send + Sync +
     let cost = above.iter().fold(0, |sum: usize, (cost, _)| sum.saturating_add(*cost));
     let has_rules = cost <= MAX_RULES;
     let largest = above.into_iter().max_by_key(|(cost, _)| *cost).filter(|_| !has_rules);
-    let left_out = LeftOut::new(Mutex::new(largest.into_iter().map(|(_, path)| path).collect()));
+    // The caller knows the folder by its own path, which can lead through a link.
+    let largest = largest.map(|(_, path)| path.strip_prefix(&real).map(|own| root.join(own)).unwrap_or(path));
+    let left_out = LeftOut::new(Mutex::new(largest.into_iter().collect()));
 
     // What the rules cost for each folder on the way to the present one.
     let (costs, own) = (Mutex::new(vec![cost]), left_out.clone());

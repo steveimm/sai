@@ -623,7 +623,8 @@ fn a_search_streams_its_matches_and_replaces_them() {
         (status, reply.lines().filter_map(|line| serde_json::from_str(line).ok()).filter(Value::is_object).collect::<Vec<_>>())
     };
     let (status, found) = search("(ONE)", "");
-    assert_eq!((status, &found[0]["path"], &found[1]["path"]), (200, &json!("a.txt"), &json!("b.txt")));
+    assert_eq!((status, found.len()), (200, 3), "{found:?}");
+    assert_eq!((&found[0]["path"], &found[1]["path"]), (&json!("a.txt"), &json!("b.txt")));
     assert_eq!(found[2], json!({ "type": "end", "hasMore": false, "notSearched": [] }));
     assert_eq!(search("(one", "").0, 400);
     assert_eq!(search("one", "./b*").1[0]["path"], "b.txt");
