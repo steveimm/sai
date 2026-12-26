@@ -5,7 +5,7 @@ import GitBranch from "lucide-solid/icons/git-branch"
 import Moon from "lucide-solid/icons/moon"
 import Search from "lucide-solid/icons/search"
 import Sun from "lucide-solid/icons/sun"
-import { createEffect, lazy, on, Show } from "solid-js"
+import { createEffect, For, lazy, on, Show } from "solid-js"
 import { Bar } from "./bar.tsx"
 import { Border } from "./border.tsx"
 import { Button } from "./button.tsx"
@@ -24,6 +24,7 @@ import {
     showsView,
     sizes,
     switchView,
+    type View,
     wanted,
 } from "./panes.ts"
 import { Sai } from "./sai.tsx"
@@ -38,39 +39,31 @@ const ServersView = lazy(() => import("./servers.tsx"))
 const Names = lazy(() => import("./names.tsx"))
 const Branches = lazy(() => import("./branches.tsx"))
 
+const VIEWS: { view: View; name: string; icon: typeof Files }[] = [
+    { view: "files", name: "Files", icon: Files },
+    { view: "search", name: "Search", icon: Search },
+    { view: "changes", name: "Changes", icon: GitBranch },
+    { view: "languages", name: "Languages", icon: Blocks },
+]
+
 function Strip() {
-    const [files, search, changes, languages] = [actions.files, actions.search, actions.changes, actions.languages].map(
-        ({ keys }) => keys[0],
-    )
     const changed = () => git()?.files ?? 0
+    const mark = () => (changed() > 99 ? "99+" : changed() ? String(changed()) : undefined)
     return (
         <nav class="strip" hidden={!isCode()}>
-            <Button name="Files" shortcut={files} icon={Files} size={20} isPressed={showsView("files")} press={() => switchView("files")} />
-            <Button
-                name="Search"
-                shortcut={search}
-                icon={Search}
-                size={20}
-                isPressed={showsView("search")}
-                press={() => switchView("search")}
-            />
-            <Button
-                name="Changes"
-                shortcut={changes}
-                icon={GitBranch}
-                size={20}
-                isPressed={showsView("changes")}
-                mark={changed() > 99 ? "99+" : changed() ? String(changed()) : undefined}
-                press={() => switchView("changes")}
-            />
-            <Button
-                name="Languages"
-                shortcut={languages}
-                icon={Blocks}
-                size={20}
-                isPressed={showsView("languages")}
-                press={() => switchView("languages")}
-            />
+            <For each={VIEWS}>
+                {({ view, name, icon }) => (
+                    <Button
+                        name={name}
+                        shortcut={actions[view].keys[0]}
+                        icon={icon}
+                        size={20}
+                        isPressed={showsView(view)}
+                        mark={view === "changes" ? mark() : undefined}
+                        press={() => switchView(view)}
+                    />
+                )}
+            </For>
             <div class="space" />
             <Button name={isDark() ? "Switch to light" : "Switch to dark"} icon={isDark() ? Moon : Sun} size={20} press={switchTheme} />
         </nav>
