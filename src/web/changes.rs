@@ -525,12 +525,13 @@ pub async fn pull(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
 /// An ignored file that a pull would replace or delete. git has no option against it, as it has for a switch.
 async fn ignored_in_the_way(folder: &Path, state: &State) -> Result<Option<PathBuf>, Failure> {
     let (Some(branch), Some((_, 1..))) = (&state.branch, state.ahead_behind) else { return Ok(None) };
-    // A merge brings what the other side has added. A rebase starts from the other side, also with files that are only deleted here.
+    // A merge brings what the other side has added or changed, also in a file that is out of git here.
+    // A rebase starts from the other side, also with files that are only deleted here.
     let own = read(folder, ["config", &format!("branch.{branch}.rebase")]).await;
     let setting = if own.is_ok() { own } else { read(folder, ["config", "pull.rebase"]).await }.unwrap_or_default();
     let is_merge = matches!(setting.trim(), "" | "false" | "no" | "off" | "0");
     let range = if is_merge { "HEAD...@{upstream}" } else { "HEAD..@{upstream}" };
-    let added = read_bytes(folder, ["diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", range]).await?;
+    let theirs = read_bytes(folder, ["diff", "--no-renames", "--name-only", "--diff-filter=d", "-z", range]).await?;
 
     // A pull changes the whole repository, and the project can be a part of it.
     let top = read_bytes(folder, ["rev-parse", "--show-toplevel"]).await?;
@@ -538,9 +539,9 @@ async fn ignored_in_the_way(folder: &Path, state: &State) -> Result<Option<PathB
     let look = {
         let top = top.clone();
         move || {
-            let added = added.split(|byte| *byte == 0).filter(|path| !path.is_empty()).map(|path| Path::new(OsStr::from_bytes(path)));
+            let theirs = theirs.split(|byte| *byte == 0).filter(|path| !path.is_empty()).map(|path| Path::new(OsStr::from_bytes(path)));
             // The file itself, files in a folder with its name, or a file in place of one of its folders.
-            let in_the_way = added.filter_map(|path| {
+            let in_the_way = theirs.filter_map(|path| {
                 path.ancestors()
                     .find(|above| kind_of(&top.join(above)).is_some())
                     .filter(|found| *found == path || kind_of(&top.join(found)).is_some_and(|kind| !kind.is_dir()))
@@ -1428,6 +1429,11 @@ pub mod tests {
             theirs(&other, "part/b");
             let result = pull(trial.project.clone(), Nothing {}).await.map_err(|failure| failure.error);
             assert_eq!(result, if rebase == "true" { refused("part/.env") } else { Ok(()) });
+            fs::write(other.join("part/.env"), "changed\n").unwrap();
+            git_in(&other, &["commit", "-qam", "Changed"]);
+            git_in(&other, &["push", "-q"]);
+            let result = pull(trial.project.clone(), Nothing {}).await.map_err(|failure| failure.error);
+            assert_eq!(result, refused("part/.env"));
             assert_eq!(fs::read_to_string(trial.project.folder().join(".env")).unwrap(), "mine\n");
         }
     }

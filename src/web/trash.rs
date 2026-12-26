@@ -73,8 +73,8 @@ mod system {
             let top = folder.ancestors().take_while(|above| drive_of(above) == drive_of(folder)).last().unwrap_or(folder);
             Trash { folder: at_top(top).map_err(|error| failed(top, error))?, top: Some(top.into()) }
         };
-        // Otherwise the list of changes would show the files again, as new ones in the trash.
-        if trash.folder.canonicalize().is_ok_and(|trash| trash.starts_with(project)) {
+        // It can be in a repository, whose changes would show the files again, as new ones in the trash.
+        if trash.top.is_some() || trash.folder.canonicalize().is_ok_and(|trash| trash.starts_with(project)) {
             let _ = File::create_new(trash.folder.join(".gitignore")).and_then(|mut file| file.write_all(b"*\n"));
         }
         Ok(trash)
