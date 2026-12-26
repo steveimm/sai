@@ -6,6 +6,7 @@ import { Dynamic } from "solid-js/web"
 import { below, serverOf } from "./languages.ts"
 import { countsOf, exchangeOf } from "./next.ts"
 import { setShowsBranches, showsView } from "./panes.ts"
+import { createPress } from "./press.ts"
 import { Problem } from "./problem.tsx"
 import { exchange, exchanging, problem, setProblem } from "./remote.ts"
 import { git } from "./server.ts"
@@ -28,6 +29,14 @@ export function Line() {
         return now && countsOf(now)
     }
     const isPublished = () => repository()?.ahead !== null
+    const { hold, release } = createPress(
+        () => remote()?.step,
+        () => remote()?.name,
+    )
+    const start = () => {
+        const step = release()
+        if (step) exchange(step)
+    }
     return (
         <Show when={repository() || server()}>
             {/* The view of the changes shows it itself. */}
@@ -51,7 +60,9 @@ export function Line() {
                             title={next().name}
                             aria-label={next().name}
                             disabled={!!exchanging()}
-                            onClick={() => exchange(next().step)}
+                            onPointerDown={hold}
+                            onKeyDown={hold}
+                            onClick={start}
                         >
                             {exchanging() ? "●" : counts() || <Dynamic component={isPublished() ? RefreshCw : CloudUpload} size={14} />}
                         </button>

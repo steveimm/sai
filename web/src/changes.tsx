@@ -12,6 +12,7 @@ import { Letter } from "./letter.tsx"
 import { nextOf } from "./next.ts"
 import { setWanted, showsView, sizes, wanted } from "./panes.ts"
 import { parentsOf } from "./paths.ts"
+import { createPress } from "./press.ts"
 import { Problem } from "./problem.tsx"
 import { remembered } from "./remembered.ts"
 import { exchange, problem as exchangeProblem, exchanging, setProblem as setExchangeProblem } from "./remote.ts"
@@ -103,7 +104,10 @@ export default function ChangesView() {
         focus()
     }
     /** Undefined when it has failed. */
-    const act = <Output,>(name: string, input = {}) => attempt(() => request<Output>("POST", `/api/changes/${name}`, input))
+    const act = <Output,>(name: string, input = {}) => {
+        setExchangeProblem(undefined)
+        return attempt(() => request<Output>("POST", `/api/changes/${name}`, input))
+    }
     const next = createMemo(() => {
         const now = changes()
         return now && nextOf(now)
@@ -114,16 +118,21 @@ export default function ChangesView() {
         if (!now || running() || exchanging()) return false
         return !isCommit() || (message().trim() !== "" && (now.staged.length > 0 || now.changed.length > 0 || now.isMerging))
     }
-    const commit = async () => {
-        const [sent, files] = [message(), next()?.step === "commit all" ? changes()?.changed : undefined]
+    const commit = async (files?: Change[]) => {
+        const sent = message()
         const isDone = (await run("commit", { message: sent, files })) !== undefined
         if (isDone && message() === sent) setMessage("")
     }
+    // A click for a commit must not push, also not the second one of a double click.
+    const { hold, release } = createPress(
+        () => ({ step: next()?.step, changed: changes()?.changed }),
+        () => next()?.name,
+    )
     const goOn = () => {
-        const step = next()?.step
+        const { step, changed } = release() ?? {}
         if (!step || !canGoOn()) return
         setProblem(undefined)
-        if (step === "commit" || step === "commit all") commit()
+        if (step === "commit" || step === "commit all") commit(step === "commit all" ? changed : undefined)
         else exchange(step)
     }
     const run = async (name: "commit" | "accept" | "init", input = {}) => {
@@ -177,7 +186,7 @@ export default function ChangesView() {
     /** What the arrows do in the tree of files, they do here too. */
     const press = (event: KeyboardEvent) => {
         ignoreRepeated(event)
-        const place = (event.target as Element).closest<HTMLElement>("[data-index]")
+        const place = (event.target as Element).closest<HTMLElement>(".changes > .rows [data-index]")
         const index = Number(place?.dataset.index)
         const row = rows()[index]
         if (!row?.item || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
@@ -231,7 +240,15 @@ export default function ChangesView() {
                 onInput={(event) => setMessage(event.currentTarget.value)}
                 onKeyDown={(event) => nameOf(event) === "ctrl+enter" && !event.repeat && isCommit() && goOn()}
             />
-            <button type="button" class="action wide" disabled={!canGoOn()} title={isCommit() ? "ctrl+enter" : undefined} onClick={goOn}>
+            <button
+                type="button"
+                class="action wide"
+                disabled={!canGoOn()}
+                title={isCommit() ? "ctrl+enter" : undefined}
+                onPointerDown={hold}
+                onKeyDown={hold}
+                onClick={goOn}
+            >
                 {running() === "commit" || exchanging() ? "● " : ""}
                 {next()?.name}
             </button>
@@ -282,7 +299,7 @@ export default function ChangesView() {
                             <p class="note">The repository above ignores this folder, so new files are not shown.</p>
                         </Show>
                         {/* A hook can say a lot before it names the reason. */}
-                        <Problem text={problem() ?? exchangeProblem()} showsEnd close={closeProblem} />
+                        <Problem text={exchangeProblem() ?? problem()} showsEnd close={closeProblem} />
                         <Rows rows={rows()} keyOf={keyOf} onReady={(ready) => (show = ready)}>
                             {(row) => (
                                 <Show when={row().item} fallback={<Title row={row()} />}>

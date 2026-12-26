@@ -172,7 +172,7 @@ web/src/branches.tsx   switches to a branch
 web/src/picker.tsx     the list with a field that both have
 web/src/fields.tsx     the fields and switches of a search, for the project and for find.tsx, which searches in one file
 web/src/button.tsx     a button that is only an icon
-web/src/small.tsx      such a button in a list that moves, which acts only on what the user has seen
+web/src/small.tsx      such a button in a list that moves, which acts only on what the user has seen, see press.ts
 web/src/problem.tsx    says why something was not done, with attempt.ts for actions that can fail
 web/src/rows.tsx       a long list of which only the rows on screen exist
 web/src/found.tsx      the names and matches in such a list
@@ -559,6 +559,7 @@ web/src/compare.ts     finds what differs between two texts
   So a git that writes always runs through `git::run`, and `read` is for all others.
 - A list moves while the agent works.
   So a button in it is a `Small`, which acts on what it had when it was pressed, and does nothing right after it got something else.
+  The one button for commits and the remote repository is like that too, see `createPress`, or a double click would commit and push.
 
 #### Files, editor and diff
 

@@ -46,9 +46,10 @@ export function Commits(props: { changes: Changes; since?: number; isBusy: boole
 
     /** Another commit at the start, or a push, makes another list, whose other parts are read again. */
     const start = createMemo(() => [props.changes.commits[0]?.id, props.changes.upstream, props.changes.ahead].join(" "))
-    const read = async (count: number) => {
+    /** Goes on behind the ones that are known, until there are so many. */
+    const read = async (known: Commit[], count: number) => {
         const [from, started] = [props.changes.commits[0]?.id, start()]
-        const found: Commit[] = []
+        const found = [...known]
         const skipped = props.changes.commits.length
         let isEnd = !from
         while (!isEnd && found.length < count) {
@@ -67,7 +68,7 @@ export function Commits(props: { changes: Changes; since?: number; isBusy: boole
             start,
             () => {
                 setWhole(false)
-                if (later().length > 0) read(later().length)
+                if (later().length > 0) read([], later().length)
             },
             { defer: true },
         ),
@@ -160,8 +161,8 @@ export function Commits(props: { changes: Changes; since?: number; isBusy: boole
             </>
         )
     }
-    const End = (own: { length: number }) => {
-        onMount(() => read(own.length - props.changes.commits.length + 1))
+    const End = () => {
+        onMount(() => read(later(), later().length + 1))
         return undefined
     }
 
@@ -174,7 +175,7 @@ export function Commits(props: { changes: Changes; since?: number; isBusy: boole
                     return (
                         <Switch fallback={<Subject commit={row().commit as Commit} />}>
                             <Match when={!row().commit}>
-                                <End length={(row() as { length: number }).length} />
+                                <End />
                             </Match>
                             <Match when={at("file")}>{(file) => <File id={row().commit?.id ?? ""} file={file()} />}</Match>
                             <Match when={at("note")}>{(note) => <span class="name folder of-commit">{note()}</span>}</Match>
