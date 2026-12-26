@@ -129,8 +129,11 @@ pub fn list(project: &Project, Location { path }: Location) -> Result<Vec<Entry>
 
 /// The names in a folder that git does not ignore.
 fn not_ignored(folder: &Path) -> HashSet<OsString> {
-    let found = walker(folder).max_depth(Some(1)).build().flatten().filter(|entry| entry.depth() == 1);
-    found.map(|entry| entry.file_name().to_owned()).collect()
+    let (mut walker, left_out) = walker(folder, |_| true);
+    let found = walker.max_depth(Some(1)).build().flatten().filter(|entry| entry.depth() == 1);
+    let mut names: HashSet<_> = found.map(|entry| entry.file_name().to_owned()).collect();
+    names.extend(left_out.lock().expect("a panic ends sai").iter().filter_map(|path| Some(path.file_name()?.to_owned())));
+    names
 }
 
 /// Adds the folders in this one to its name, as long as each one has nothing else. A link can lead anywhere, so it ends them.
@@ -396,6 +399,8 @@ mod tests {
             ("a.log", ""),
             ("src/a.log", ""),
             ("out/a", ""),
+            // A search leaves this folder out, but git does not ignore it.
+            ("rules/.gitignore", &"name\n".repeat(100_000)),
         ];
         let (_root, project) = project(&files);
         symlink("src", project.folder().join("code")).unwrap();
@@ -406,7 +411,7 @@ mod tests {
             };
             list(&project, at(path)).unwrap().into_iter().map(mark).collect()
         };
-        assert_eq!(shown(""), ["code/", "out/ ignored", "src/", ".gitignore", "a.log ignored", "A.rs", "b.rs"]);
+        assert_eq!(shown(""), ["code/", "out/ ignored", "rules/", "src/", ".gitignore", "a.log ignored", "A.rs", "b.rs"]);
         // The rules of the folders above count too.
         assert_eq!(shown("src"), ["a.log ignored"]);
         assert_eq!(list(&project, at("gone")).unwrap_err().status, StatusCode::NOT_FOUND);

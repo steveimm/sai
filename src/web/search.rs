@@ -11,11 +11,12 @@ use grep_searcher::{Searcher, SearcherBuilder, Sink, SinkMatch};
 use http_body_util::{BodyExt, StreamBody};
 use hyper::body::{Bytes, Frame};
 use hyper::{Response, StatusCode};
+use ignore::DirEntry;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::find::{denied, is_walked, walker};
+use crate::find::{denied, walker};
 use crate::text::{clip, tail_str};
 use crate::web::api::{Failure, Reply};
 use crate::web::files::{self, Location, MAX_BYTES, Save, TextFile};
@@ -273,12 +274,9 @@ pub fn search(project: Arc<Project>, Search { query, include, exclude }: Search)
 fn search_folder(folder: &Path, scope: Scope, matcher: &RegexMatcher, mut output: Output) {
     let (mut room, mut has_more, mut not_searched) = (MAX_MATCHES, false, Vec::new());
     let name = |path: &Path| path.strip_prefix(folder).unwrap_or(path).to_string_lossy().into_owned();
-    let mut walker = walker(folder);
-    walker.sort_by_file_name(|one, other| one.cmp(other)).filter_entry(move |entry| {
-        let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
-        is_walked(entry) && (entry.depth() == 0 || scope.has(entry.path(), is_folder))
-    });
-    for entry in walker.build() {
+    let is_wanted = move |entry: &DirEntry| scope.has(entry.path(), entry.file_type().is_some_and(|kind| kind.is_dir()));
+    let (mut walker, left_out) = walker(folder, is_wanted);
+    for entry in walker.sort_by_file_name(|one, other| one.cmp(other)).build() {
         if has_more || (output.sent.elapsed() > SEND_AFTER && !output.send()) {
             break;
         }
@@ -309,6 +307,7 @@ fn search_folder(folder: &Path, scope: Scope, matcher: &RegexMatcher, mut output
             output.add(&Found::File(FoundFile { path, hash: files::hash(&bytes), matches }));
         }
     }
+    not_searched.extend(left_out.lock().expect("a panic ends sai").iter().map(|path| name(path)));
     output.add(&Found::End { has_more, not_searched });
     output.send();
 }
@@ -492,10 +491,12 @@ mod tests {
             ("large", &large),
             ("src/a", b"one"),
             (".hidden", b"one"),
+            ("rules/.gitignore", &b"name\n".repeat(100_000)),
+            ("rules/a", b"one"),
         ]);
         std::os::unix::fs::symlink("src/a", root.path().join("link")).unwrap();
         assert_eq!(shown(&project, "one", ""), [".hidden:1:1 [one]", "src/a:1:1 [one]"]);
-        assert_eq!(found(&project, &query("one", "")).1, json!({ "type": "end", "hasMore": false, "notSearched": ["large"] }));
+        assert_eq!(found(&project, &query("one", "")).1, json!({ "type": "end", "hasMore": false, "notSearched": ["large", "rules"] }));
     }
 
     #[test]
