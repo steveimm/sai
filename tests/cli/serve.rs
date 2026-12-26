@@ -19,7 +19,7 @@ pub struct Server {
     address: String,
     token: String,
     /// The address of the project in the folder where it was started, such as `/project/1234`.
-    project: String,
+    pub project: String,
 }
 
 impl Server {
@@ -38,7 +38,7 @@ impl Server {
     }
 
     /// Opens a folder and returns the address of its project.
-    fn open(&self, input: Value) -> String {
+    pub fn open(&self, input: Value) -> String {
         let (status, project) = self.ask_all("POST", "/api/projects/open", input);
         assert_eq!(status, 200, "{project}");
         format!("/project/{}", project["id"].as_str().unwrap())
@@ -62,7 +62,7 @@ impl Server {
     }
 
     /// The same with the whole address.
-    fn ask_all(&self, method: &str, path: &str, input: Value) -> (u16, Value) {
+    pub fn ask_all(&self, method: &str, path: &str, input: Value) -> (u16, Value) {
         let (login, own) = (format!("Bearer {}", self.token), format!("http://{}", self.address));
         let headers = [("authorization", &*login), ("origin", &*own), ("content-type", "application/json")];
         let (status, reply) = self.request(method, path, &headers, &input.to_string());
@@ -80,12 +80,8 @@ impl Server {
         Some(socket)
     }
 
-    /// Opens the WebSocket at a path of the first project and logs in.
-    pub fn connect(&self, path: &str) -> Tab {
-        self.connect_to(&self.project, path)
-    }
-
-    fn connect_to(&self, project: &str, path: &str) -> Tab {
+    /// Opens the WebSocket at a path of a project and logs in.
+    pub fn connect(&self, project: &str, path: &str) -> Tab {
         let mut socket = self.socket(&format!("{project}{path}"), &format!("http://{}", self.address)).unwrap();
         socket.send(Message::text(json!({ "type": "login", "token": self.token }).to_string())).unwrap();
         Tab { socket, output: String::new(), heard: Vec::new() }
@@ -96,7 +92,7 @@ impl Server {
     }
 
     fn tab_of(&self, project: &str) -> Tab {
-        let mut tab = self.connect_to(project, "/socket");
+        let mut tab = self.connect(project, "/socket");
         tab.wait("the terminal", |tab| !tab.heard.is_empty());
         tab
     }

@@ -651,6 +651,12 @@ dialog .choices {
     display: none;
 }
 
+/* The keyboard has to reach the buttons, and nothing else in these rows has the focus. */
+.servers .actions {
+    display: flex;
+    opacity: 0;
+}
+
 .row:hover .actions,
 .row[aria-selected="true"] .actions,
 .row:focus-within .actions {
@@ -677,6 +683,35 @@ dialog .choices {
     min-width: 16px;
     color: var(--dim);
     text-align: right;
+}
+
+.servers {
+    height: 100%;
+    overflow: auto;
+}
+
+.servers .row:hover .actions,
+.servers .row:focus-within .actions {
+    opacity: 1;
+}
+
+.servers .part .name {
+    padding-left: 28px;
+}
+
+.servers .action {
+    flex: none;
+    margin-left: 4px;
+    padding: 0 8px;
+}
+
+.servers .letter {
+    padding-left: 8px;
+}
+
+.servers .problem {
+    max-height: 200px;
+    border: 0;
 }
 
 .files .rows {

@@ -7,6 +7,7 @@ import { type Server, serverNamed } from "./language.ts"
 import { places, serverOf, setPlaces } from "./languages.ts"
 import { Menu } from "./menu.tsx"
 import { setBottomOpen, showsBottom } from "./panes.ts"
+import { describeLoading, install, problems, programNamed } from "./programs.ts"
 import { Rows } from "./rows.tsx"
 import { type Found, menu, placeOf, setMenu, tabFor } from "./symbols.ts"
 import { goTo, type Place, previewTab, selectedTab } from "./tabs.ts"
@@ -97,12 +98,27 @@ function Status(props: { server: Server }) {
     /** Why it does not run, with all that it has said for the tooltip. */
     const ended = () => {
         const state = props.server.state()
-        if (state.type === "missing") return { text: `${name()} does not start. Install it with: ${state.install}`, title: state.text }
+        if (state.type === "missing") {
+            const problem = problems()[name()]
+            if (problem) return { text: `${name()} was not installed. ${problem}`, title: problem }
+            return { text: `${name()} ${state.text ? "does not start" : "is not installed"}.`, title: state.text }
+        }
+        if (state.type === "stopped") return { text: `${name()} was stopped`, title: "" }
         if (state.type === "crashed") return { text: `${name()} has ended.`, title: state.text }
     }
     const showErrors = () => {
         setBottomOpen(!showsBottom() || places() !== undefined)
         setPlaces(undefined)
+    }
+    /** How far its installation is, while it does not run. */
+    const loading = () => {
+        const progress = ended() && programNamed(name())?.loading
+        return progress ? describeLoading(progress) : undefined
+    }
+    const isStopped = () => props.server.state().type === "stopped"
+    const canInstall = () => {
+        const state = props.server.state()
+        return state.type === "missing" && state.canInstall
     }
     const isBusy = () => !props.server.isReady() || props.server.isWorking()
     return (
@@ -120,21 +136,28 @@ function Status(props: { server: Server }) {
             </Show>
             <span class="space" />
             <Show
-                when={ended()}
+                when={!loading() && ended()}
                 fallback={
                     <span title={props.server.state().type === "taken" ? "Another tab uses it" : undefined}>
-                        {isBusy() ? "○" : "●"} {name()}
+                        {loading() || !isBusy() ? "●" : "○"} {[name(), loading()].filter(Boolean).join(" · ")}
                     </span>
                 }
             >
                 {(ended) => (
                     <>
-                        <span class="red one-line" title={ended().title}>
-                            ✗ {ended().text}
+                        <span class="one-line" classList={{ red: !isStopped() }} title={ended().title}>
+                            {isStopped() ? "■" : "✗"} {ended().text}
                         </span>
-                        <button type="button" class="action" onClick={props.server.connect}>
-                            Start
-                        </button>
+                        <Show when={canInstall()}>
+                            <button type="button" class="action" onClick={() => install(name())}>
+                                Install
+                            </button>
+                        </Show>
+                        <Show when={!canInstall() || ended().title}>
+                            <button type="button" class="action" onClick={props.server.connect}>
+                                Start
+                            </button>
+                        </Show>
                     </>
                 )}
             </Show>

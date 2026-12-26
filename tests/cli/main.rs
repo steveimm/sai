@@ -8,6 +8,7 @@ mod mcp_command;
 mod memory;
 mod models;
 mod print;
+mod programs;
 mod sandbox;
 mod serve;
 mod sessions;

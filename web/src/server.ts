@@ -10,8 +10,9 @@ import type { Welcome } from "./types/Welcome.ts"
 export const RETRY = 2000
 /** The server says something every 10 seconds. After this time without a word, the connection is dead. */
 const SILENCE = 20_000
-/** Requests with this start are about no project. All others go to the one of this page. */
 const PROJECTS = "/api/projects"
+/** Requests with these starts are about no single project. All others go to the one of this page. */
+const SHARED = [PROJECTS, "/api/programs"]
 
 /**
  * `refused` means that the token is not that of this server, which makes a new one at each start.
@@ -39,7 +40,7 @@ export const addressOf = (folder: string) => `/?folder=${encodeURIComponent(fold
 /** Names the project of this page for the server, which has a new one each time the folder is opened. */
 let projectId = ""
 
-const addressIn = (path: string) => (path.startsWith(PROJECTS) ? path : `/project/${projectId}${path}`)
+const addressIn = (path: string) => (SHARED.some((start) => path.startsWith(start)) ? path : `/project/${projectId}${path}`)
 
 /** Sets what has to be true before the page loads itself again. */
 export function checkBeforeReload(check: () => boolean) {

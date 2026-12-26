@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::fmt::Display;
 use std::sync::Arc;
 
 use http_body_util::combinators::UnsyncBoxBody;
@@ -9,9 +10,10 @@ use hyper::{Method, Request, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::web::language::programs;
 use crate::web::project::Project;
 use crate::web::projects::{self, Projects};
-use crate::web::{branches, changes, files, hidden, names, search};
+use crate::web::{branches, changes, files, hidden, language, names, search};
 
 /// More than the text of any file that the page can edit.
 const MAX_BODY: usize = 20 << 20;
@@ -68,6 +70,9 @@ pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming
         (&Method::GET, "/api/file") => run(project, request, files::open).await,
         (&Method::PUT, "/api/file") => run(project, request, files::save).await,
         (&Method::POST, "/api/lines") => run(project, request, files::lines).await,
+        (&Method::GET, "/api/languages") => run_git(project, request, programs::list).await,
+        (&Method::POST, "/api/languages/start") => run_git(project, request, language::start).await,
+        (&Method::POST, "/api/languages/stop") => run_git(project, request, language::stop).await,
         (&Method::GET, "/api/names") => run(project, request, names::list).await,
         (&Method::POST, "/api/links") => run(project, request, names::follow).await,
         (&Method::POST, "/api/search") => search::search(project, &read(request).await?),
@@ -82,6 +87,8 @@ pub async fn answer_all(projects: Arc<Projects>, request: Request<Incoming>) -> 
         (&Method::GET, "/api/projects") => run(projects, request, projects::list).await,
         (&Method::POST, "/api/projects/open") => run(projects, request, projects::open).await,
         (&Method::POST, "/api/projects/close") => run(projects, request, projects::close).await,
+        (&Method::POST, "/api/programs/install") => run_git(projects, request, programs::install).await,
+        (&Method::POST, "/api/programs/remove") => run_git(projects, request, programs::remove).await,
         _ => Err(Failure::new(StatusCode::NOT_FOUND, "There is nothing at this address.")),
     }
 }
@@ -102,11 +109,11 @@ where
     Ok(json(StatusCode::OK, &output))
 }
 
-/// For a handler that waits for git. It goes on when the tab is gone, and ends with the server.
-async fn run_git<Input, Output, Answer>(
-    project: Arc<Project>,
+/// For a handler that waits for a program, such as git. It goes on when the tab is gone, and ends with the server.
+async fn run_git<Place, Input, Output, Answer>(
+    place: Arc<Place>,
     request: Request<Incoming>,
-    handler: impl FnOnce(Arc<Project>, Input) -> Answer,
+    handler: impl FnOnce(Arc<Place>, Input) -> Answer,
 ) -> Result<Reply, Failure>
 where
     Input: DeserializeOwned,
@@ -114,18 +121,25 @@ where
     Answer: Future<Output = Result<Output, Failure>> + Send + 'static,
 {
     let input = read(request).await?;
-    let output = tokio::spawn(handler(project, input)).await.expect("a panic ends sai")?;
+    let output = tokio::spawn(handler(place, input)).await.expect("a panic ends sai")?;
     Ok(json(StatusCode::OK, &output))
+}
+
+fn invalid(error: impl Display) -> Failure {
+    Failure::new(StatusCode::BAD_REQUEST, format!("Cannot read the request: {error}"))
+}
+
+pub fn query<Input: DeserializeOwned>(request: &Request<Incoming>) -> Result<Input, Failure> {
+    serde_urlencoded::from_str(request.uri().query().unwrap_or_default()).map_err(invalid)
 }
 
 /// The input of a GET request is in its address, and that of all others is JSON.
 async fn read<Input: DeserializeOwned>(request: Request<Incoming>) -> Result<Input, Failure> {
-    let invalid = |error: String| Failure::new(StatusCode::BAD_REQUEST, format!("Cannot read the request: {error}"));
     if request.method() == Method::GET {
-        return serde_urlencoded::from_str(request.uri().query().unwrap_or_default()).map_err(|error| invalid(error.to_string()));
+        return query(&request);
     }
-    let body = Limited::new(request.into_body(), MAX_BODY).collect().await.map_err(|error| invalid(error.to_string()))?;
-    serde_json::from_slice(&body.to_bytes()).map_err(|error| invalid(error.to_string()))
+    let body = Limited::new(request.into_body(), MAX_BODY).collect().await.map_err(invalid)?;
+    serde_json::from_slice(&body.to_bytes()).map_err(invalid)
 }
 
 fn json(status: StatusCode, value: &impl Serialize) -> Reply {

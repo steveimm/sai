@@ -7,7 +7,8 @@ use crate::sandbox::{Sandbox, text};
 use crate::serve::{Server, Tab};
 
 /// Talks like a language server and writes down what it gets.
-const LANGUAGE_SERVER: &str = r#"#!/bin/sh
+pub const LANGUAGE_SERVER: &str = r#"#!/bin/sh
+[ "$1" = --version ] && { echo "server 0.5.0 (test)"; exit; }
 echo start >> "$HOME/heard"
 [ -e "$HOME/broken" ] && { echo "a part is missing" >&2; exit 1; }
 say() { printf 'Content-Length: %s\r\n\r\n%s' ${#1} "$1"; }
@@ -48,28 +49,32 @@ fn serve(sandbox: &Sandbox) -> Server {
 }
 
 /// What the language server got, one message in each line.
-fn heard(sandbox: &Sandbox) -> String {
+pub fn heard(sandbox: &Sandbox) -> String {
     read_to_string(sandbox.path("home/heard")).unwrap_or_default()
 }
 
 /// Connects a page, which has an answer to its login then.
-fn connect(server: &Server, name: &str) -> Tab {
-    let mut tab = server.connect(&format!("/language?server={name}"));
+pub fn connect(server: &Server, name: &str) -> Tab {
+    connect_in(server, &server.project, name)
+}
+
+pub fn connect_in(server: &Server, project: &str, name: &str) -> Tab {
+    let mut tab = server.connect(project, &format!("/language?server={name}"));
     tab.wait("the login", |tab| !tab.heard.is_empty());
     assert_eq!(tab.heard.remove(0), json!({ "type": "alive" }));
     tab
 }
 
-fn ask(tab: &mut Tab, id: usize, method: &str) {
+pub fn ask(tab: &mut Tab, id: usize, method: &str) {
     tab.say(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": { "capabilities": {} } }));
 }
 
-fn wait_for_answer(tab: &mut Tab, id: usize) -> Value {
+pub fn wait_for_answer(tab: &mut Tab, id: usize) -> Value {
     tab.wait("answer", |tab| tab.heard.iter().any(|message| message["id"] == id));
     tab.heard.iter().find(|message| message["id"] == id).unwrap().clone()
 }
 
-fn wait_for_end(tab: &mut Tab) -> Value {
+pub fn wait_for_end(tab: &mut Tab) -> Value {
     tab.wait("end", |tab| tab.heard.iter().any(|message| message["method"] == "sai/ended"));
     tab.heard.last().unwrap()["params"].clone()
 }
@@ -130,13 +135,11 @@ fn a_page_hears_why_there_is_no_language_server() {
     let sandbox = sandbox("language-missing");
     let server = serve(&sandbox);
     let ended = |kind: &str| wait_for_end(&mut connect(&server, kind));
-    let missing = json!({ "type": "missing", "install": "uv tool install ty", "text": "ty is not in PATH." });
-    assert_eq!(ended("ty"), missing);
+    assert_eq!(ended("ty"), json!({ "type": "missing", "canInstall": true, "text": "" }));
 
     // One from the project does not count.
     sandbox.write("home/broken", "");
-    let broken = json!({ "type": "missing", "install": "uv tool install clangd", "text": "a part is missing" });
-    assert_eq!(ended("clangd"), broken);
+    assert_eq!(ended("clangd")["text"], "a part is missing");
     std::fs::remove_file(sandbox.path("home/broken")).unwrap();
 
     let mut tab = connect(&server, "clangd");
@@ -152,6 +155,13 @@ fn a_page_hears_why_there_is_no_language_server() {
     ask(&mut tab, 1, "initialize");
     wait_for_answer(&mut tab, 1);
     assert_eq!(starts(), 3);
+
+    let parts = || server.ask("GET", "/api/languages", json!({})).1["servers"][3]["parts"].clone();
+    assert_eq!(parts()[0]["folder"], "");
+    assert!(parts()[0]["memory"].as_u64().unwrap() > 100_000);
+    assert_eq!(server.ask("POST", "/api/languages/stop", json!({ "server": "clangd" })).0, 200);
+    assert_eq!(wait_for_end(&mut tab), json!({ "type": "stopped" }));
+    assert_eq!(parts(), json!([]));
 }
 
 #[test]

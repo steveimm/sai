@@ -11,7 +11,7 @@ use crate::session;
 use crate::start;
 use crate::text::{display_path, expand_home};
 use crate::web::api::{Failure, Nothing};
-use crate::web::language::{self, LanguageServer};
+use crate::web::language::{self, Kind, LanguageServer};
 use crate::web::project::Project;
 
 /// The most folders that a list has.
@@ -111,6 +111,14 @@ impl Projects {
         tokio::spawn(project.clone().run());
         state.open.push(project.clone());
         Ok(project)
+    }
+
+    /// Ends the servers of a kind in all projects, because another program has taken the place of theirs.
+    pub async fn renew(&self, kind: &Kind) {
+        let open = self.state().open.clone();
+        for project in open {
+            project.languages.renew(kind).await;
+        }
     }
 
     fn is_known(&self, folder: &Path) -> bool {

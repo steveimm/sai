@@ -9,6 +9,7 @@ import { type Document, documents } from "./documents.ts"
 import { showErrors, withoutRepeated } from "./errors.ts"
 import { languageIn } from "./languages.ts"
 import { isOutside, join } from "./paths.ts"
+import { wantedServer } from "./programs.ts"
 import { connection, openSocket, project, RETRY } from "./server.ts"
 import { read, setTokens } from "./tokens.ts"
 import type { Ended } from "./types/Ended.ts"
@@ -361,6 +362,10 @@ function createServer(known: LanguageServer) {
                 if (files.isConnected) client.didClose(file.uri)
             }
             if (files.files.length === 0) disconnect()
+        })
+        // Its program was just installed, or the user has started it in the view.
+        createEffect(() => {
+            if (wantedServer()?.name === known.name && untrack(state).type !== "ready") connect()
         })
         // sai changes files too, also those that no view shows.
         createEffect(() => {

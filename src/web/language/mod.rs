@@ -1,23 +1,26 @@
 pub mod disk;
+mod download;
 mod process;
+pub mod programs;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use futures_util::{SinkExt, StreamExt};
+use hyper::StatusCode;
 use hyper::body::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::files::follow_links;
 use crate::find::walker;
+use crate::web::api::Failure;
 use crate::web::language::disk::{Stamps, Written};
+use crate::web::language::download::{Download, Source};
 use crate::web::language::process::{Order, Page};
 use crate::web::project::Project;
 use crate::web::server::Server;
@@ -32,41 +35,58 @@ const MAX_ROOT_DEPTH: usize = 4;
 pub struct Kind {
     /// Also the name of its program.
     name: &'static str,
+    /// Those that it knows, for the user.
+    languages: &'static str,
     args: &'static [&'static str],
     /// The endings of its files, and what the protocol calls their language.
     files: &'static [(&'static str, &'static str)],
     /// Files at the top of a project.
     roots: &'static [&'static str],
-    /// The command that installs it.
-    install: &'static str,
+    download: Download,
     options: fn() -> Value,
     /// What the packages of a project change below its top. The server does not look at these itself.
     packages: &'static [&'static str],
 }
 
-const KINDS: [Kind; 4] = [
+/// Those of the releases of programs in Rust.
+const RUST_SYSTEMS: &[(&str, &str, &str)] = &[
+    ("linux", "x86_64", "x86_64-unknown-linux-gnu"),
+    ("linux", "aarch64", "aarch64-unknown-linux-gnu"),
+    ("macos", "x86_64", "x86_64-apple-darwin"),
+    ("macos", "aarch64", "aarch64-apple-darwin"),
+];
+
+static KINDS: [Kind; 4] = [
     Kind {
         name: "rust-analyzer",
+        languages: "Rust",
         args: &[],
         files: &[("rs", "rust")],
         roots: &["Cargo.toml", "rust-project.json"],
-        install: "rustup component add rust-analyzer",
+        download: Download {
+            source: Source::GitHub("rust-lang/rust-analyzer"),
+            file: "rust-analyzer-{system}.gz",
+            systems: RUST_SYSTEMS,
+            program: "rust-analyzer",
+        },
         // In the same folder, its cargo and that of sai would wait for each other.
         options: || json!({ "cargo": { "targetDir": true } }),
         packages: &[],
     },
     Kind {
         name: "ty",
+        languages: "Python",
         args: &["server"],
         files: &[("py", "python"), ("pyi", "python")],
         roots: &["pyproject.toml", "ty.toml", "setup.py", "setup.cfg", "requirements.txt"],
-        install: "uv tool install ty",
+        download: Download { source: Source::GitHub("astral-sh/ty"), file: "ty-{system}.tar.gz", systems: RUST_SYSTEMS, program: "ty" },
         // With names from all packages, something fits to each new name, and enter would take it.
         options: || json!({ "completions": { "autoImport": false } }),
         packages: &[".venv", ".venv/lib/*/site-packages", "uv.lock", "poetry.lock"],
     },
     Kind {
         name: "tsc",
+        languages: "TypeScript, JavaScript",
         args: &["--lsp", "--stdio"],
         files: &[
             ("ts", "typescript"),
@@ -79,17 +99,34 @@ const KINDS: [Kind; 4] = [
             ("jsx", "javascriptreact"),
         ],
         roots: &["tsconfig.json", "jsconfig.json", "package.json"],
-        install: "npm install -g typescript@latest",
+        download: Download {
+            source: Source::Npm("@typescript/typescript-{system}"),
+            file: "typescript-{system}-{version}.tgz",
+            systems: &[
+                ("linux", "x86_64", "linux-x64"),
+                ("linux", "aarch64", "linux-arm64"),
+                ("macos", "x86_64", "darwin-x64"),
+                ("macos", "aarch64", "darwin-arm64"),
+            ],
+            program: "lib/tsc",
+        },
         // It says only later which import a name from another file needs, so the name would come without it.
         options: || json!({ "userPreferences": { "suggest": { "autoImports": false } } }),
         packages: &["node_modules", "node_modules/.package-lock.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"],
     },
     Kind {
         name: "clangd",
+        languages: "C, C++",
         args: &[],
         files: &[("c", "c"), ("h", "cpp"), ("cc", "cpp"), ("cpp", "cpp"), ("cxx", "cpp"), ("hh", "cpp"), ("hpp", "cpp"), ("hxx", "cpp")],
         roots: &["compile_commands.json", "compile_flags.txt", ".clangd", "CMakeLists.txt"],
-        install: "uv tool install clangd",
+        download: Download {
+            source: Source::GitHub("clangd/clangd"),
+            file: "clangd-{system}-{version}.zip",
+            // That for Linux is only for x86-64.
+            systems: &[("linux", "x86_64", "linux"), ("macos", "x86_64", "mac"), ("macos", "aarch64", "mac")],
+            program: "bin/clangd",
+        },
         options: || Value::Null,
         packages: &[],
     },
@@ -110,12 +147,12 @@ pub fn list() -> Vec<LanguageServer> {
 
 /// Why a connection to a language server ends. The page gets it as the notification `sai/ended`, before the connection is closed.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub enum Ended {
-    /// It is not there, or it has ended at its start.
+    /// It is not there, or it has ended at its start and `text` says why.
     Missing {
-        install: &'static str,
+        can_install: bool,
         text: String,
     },
     Crashed {
@@ -123,30 +160,29 @@ pub enum Ended {
     },
     /// Another tab has it now.
     Taken,
+    /// The user has stopped it.
+    Stopped,
     /// The next connection starts a new one.
     Outdated,
 }
 
-/// What follows `/language?` in the address.
+impl Ended {
+    fn missing(kind: &Kind, text: String) -> Self {
+        Self::Missing { can_install: kind.download.is_for_this_system(), text }
+    }
+}
+
+/// Names a server, as what follows `/language?` in the address and in requests.
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Wanted {
-    server: String,
+    pub server: String,
+    /// The part of the project that it is for, relative to the project. Empty for all of it.
+    #[serde(default)]
+    pub folder: String,
 }
 
 impl Kind {
-    pub fn wanted(query: &str) -> Option<&'static Self> {
-        let Wanted { server } = serde_urlencoded::from_str(query).ok()?;
-        KINDS.iter().find(|kind| kind.name == server)
-    }
-
-    /// Never one from the project, because a cloned repository can have any program.
-    fn program(&self, project: &Path) -> Option<PathBuf> {
-        let path = std::env::var_os("PATH")?;
-        let is_outside = |folder: &PathBuf| folder.is_absolute() && !follow_links(folder).as_ref().unwrap_or(folder).starts_with(project);
-        let can_run = |file: &PathBuf| file.metadata().is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0);
-        std::env::split_paths(&path).filter(is_outside).map(|folder| folder.join(self.name)).find(can_run)
-    }
-
     /// The highest folder in the project with one of the files that mark a root. When several are equally high, it is the project itself.
     fn root(&self, project: &Path) -> PathBuf {
         let found = walker(project).max_depth(Some(MAX_ROOT_DEPTH)).build().flatten();
@@ -161,18 +197,31 @@ impl Kind {
     }
 }
 
+/// The name of a server and the part of the project that it is for.
+type Key = (&'static str, String);
+
 struct Running {
     kind: &'static Kind,
     root: PathBuf,
     orders: mpsc::UnboundedSender<Order>,
     packages: Stamps,
+    process: process::Id,
 }
 
-/// The language servers of a project. Each one starts with its first connection.
+/// The language servers of a project, one for each kind and part of the project. Each one starts with its first connection.
 #[derive(Default)]
 pub struct Languages {
-    running: Mutex<HashMap<&'static str, Running>>,
+    running: Mutex<HashMap<Key, Running>>,
     pub written: Written,
+}
+
+/// A language server that runs.
+#[derive(Debug, PartialEq)]
+pub struct RunningServer {
+    pub name: &'static str,
+    pub folder: String,
+    /// The first process of its group, which can have others below it.
+    pub process: u32,
 }
 
 impl Languages {
@@ -182,37 +231,94 @@ impl Languages {
     }
 
     /// Gives a server to a page. The one that had it before loses it.
-    async fn join(&self, kind: &'static Kind, project: &Path, page: Page) {
+    async fn join(&self, kind: &'static Kind, project: &Project, folder: String, page: Page) -> Result<(), Failure> {
+        self.send(kind, project, folder, Some(Order::Join(page))).await
+    }
+
+    /// Starts a server without a page, which then waits for one.
+    pub async fn start(&self, kind: &'static Kind, project: &Project, folder: String) -> Result<(), Failure> {
+        self.send(kind, project, folder, None).await
+    }
+
+    /// Ends a server until the user starts it again.
+    pub async fn stop(&self, kind: &'static Kind, folder: String) {
+        if let Some(server) = self.running.lock().await.get(&(kind.name, folder)) {
+            // It has ended already when nobody hears this.
+            let _ = server.orders.send(Order::Stop);
+        }
+    }
+
+    /// Ends all servers of a kind, because another program has taken the place of theirs. Their pages start that one.
+    pub async fn renew(&self, kind: &Kind) {
+        for ((name, _), server) in self.running.lock().await.iter() {
+            if *name == kind.name {
+                let _ = server.orders.send(Order::End);
+            }
+        }
+    }
+
+    pub async fn list(&self) -> Vec<RunningServer> {
+        let running = self.running.lock().await;
+        let servers = running
+            .iter()
+            .filter_map(|((name, folder), server)| Some(RunningServer { name, folder: folder.clone(), process: server.process.get()? }));
+        servers.collect()
+    }
+
+    /// Gives an order to a server, which is started for that when it does not run.
+    async fn send(&self, kind: &'static Kind, project: &Project, folder: String, mut order: Option<Order>) -> Result<(), Failure> {
+        let top = project.resolve(&folder)?;
         let mut running = self.running.lock().await;
-        let mut order = Order::Join(page);
-        if let Some(server) = running.get(kind.name) {
-            match server.orders.send(order) {
-                Ok(()) => return,
-                Err(unsent) => order = unsent.0,
+        let key = (kind.name, folder);
+        if let Some(server) = running.get(&key).filter(|server| !server.orders.is_closed()) {
+            let Some(own) = order.take() else { return Ok(()) };
+            match server.orders.send(own) {
+                Ok(()) => return Ok(()),
+                Err(unsent) => order = Some(unsent.0),
             }
         }
 
-        let folder = project.to_path_buf();
+        let project = project.folder().to_path_buf();
         let look = move || {
-            let root = kind.root(&folder);
-            (kind.program(&folder), disk::packages(kind, &root), root)
+            // A part was chosen because it is a top itself.
+            let root = if top == project { kind.root(&project) } else { top };
+            (kind.program(&project), disk::packages(kind, &root), root)
         };
         let (program, packages, root) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
         let (orders, waiting) = mpsc::unbounded_channel();
-        let _ = orders.send(order);
-        tokio::spawn(process::run(kind, program, root.clone(), waiting));
-        running.insert(kind.name, Running { kind, root, orders, packages: Stamps::new(packages) });
+        if let Some(order) = order {
+            let _ = orders.send(order);
+        }
+        let process = process::Id::default();
+        tokio::spawn(process::run(kind, program, root.clone(), waiting, process.clone()));
+        running.insert(key, Running { kind, root, orders, packages: Stamps::new(packages), process });
+        Ok(())
     }
 }
 
+pub async fn start(project: Arc<Project>, Wanted { server, folder }: Wanted) -> Result<(), Failure> {
+    project.languages.start(kind_of(&server)?, &project, folder).await
+}
+
+pub async fn stop(project: Arc<Project>, Wanted { server, folder }: Wanted) -> Result<(), Failure> {
+    project.languages.stop(kind_of(&server)?, folder).await;
+    Ok(())
+}
+
+pub fn kind_of(name: &str) -> Result<&'static Kind, Failure> {
+    let kind = KINDS.iter().find(|kind| kind.name == name);
+    kind.ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "There is no such language server."))
+}
+
 /// Connects a tab to a language server until one of them is gone. After the answer to the login, each message is one of the protocol.
-pub async fn talk(server: Arc<Server>, project: Arc<Project>, kind: &'static Kind, stream: Stream) -> Result<()> {
+pub async fn talk(server: Arc<Server>, project: Arc<Project>, kind: &'static Kind, folder: String, stream: Stream) -> Result<()> {
     let (mut sink, mut source) = tab::login(&server, stream).await?.split();
     sink.send(ToPage::Alive.message()).await?;
     let (input, from_page) = mpsc::channel(MAX_WAITING);
     let (to_page, mut output) = mpsc::channel(MAX_WAITING);
     let (end, ended) = oneshot::channel();
-    project.languages.join(kind, project.folder(), Page { input: from_page, output: to_page, end }).await;
+    let page = Page { input: from_page, output: to_page, end };
+    project.languages.join(kind, &project, folder, page).await.map_err(|failure| anyhow!(failure.error))?;
 
     let is_alive = AtomicBool::new(true);
     let read = async {
@@ -263,7 +369,7 @@ mod tests {
     #[test]
     fn the_root_is_the_highest_folder_with_a_marker() {
         let folder = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
-        let rust = Kind::wanted("server=rust-analyzer").unwrap();
+        let rust = kind_of("rust-analyzer").unwrap();
         let add = |path: &str| {
             let path = folder.path().join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -278,5 +384,44 @@ mod tests {
         assert_eq!(root(), "code");
         add("Cargo.toml");
         assert_eq!(root(), "");
+    }
+
+    #[tokio::test]
+    async fn each_part_of_a_project_has_its_own_server() {
+        let folder = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        fs::create_dir(folder.path().join("one")).unwrap();
+        let project = Project::new(folder.path().into()).unwrap();
+        // Any program that waits for its input can stand for a server.
+        static CAT: Kind = Kind {
+            name: "cat",
+            languages: "",
+            args: &[],
+            files: &[],
+            roots: &[],
+            download: Download { source: Source::GitHub(""), file: "", systems: &[], program: "cat" },
+            options: || Value::Null,
+            packages: &[],
+        };
+        let languages = &project.languages;
+        let running = async |count: usize| {
+            for _ in 0..500 {
+                let mut list = languages.list().await;
+                if list.len() == count {
+                    list.sort_by(|one, other| one.folder.cmp(&other.folder));
+                    return list.into_iter().map(|server| (server.folder, server.process)).collect::<Vec<_>>();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("There are {:?} and not {count}", languages.list().await);
+        };
+
+        for part in ["", "one", "one"] {
+            languages.start(&CAT, &project, part.into()).await.unwrap();
+        }
+        let both = running(2).await;
+        assert_eq!((both[0].0.as_str(), both[1].0.as_str()), ("", "one"));
+        languages.stop(&CAT, String::new()).await;
+        assert_eq!(running(1).await, both[1..]);
+        assert_eq!(languages.start(&CAT, &project, "../one".into()).await.unwrap_err().status, StatusCode::FORBIDDEN);
     }
 }

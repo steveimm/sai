@@ -18,7 +18,7 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 
 use crate::web::api::{self, Failure, Reply};
-use crate::web::language::{self, Kind};
+use crate::web::language::{self, Wanted, kind_of};
 use crate::web::page;
 use crate::web::projects::Projects;
 use crate::web::tab::{self, Stream};
@@ -106,9 +106,9 @@ impl Server {
         if let Some((id, "/language")) = own {
             check_origin(headers)?;
             let project = self.projects.find(id)?;
-            let kind = request.uri().query().and_then(Kind::wanted);
-            let kind = kind.ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "There is no such language server."))?;
-            return open_socket(request, |stream| language::talk(self, project, kind, stream));
+            let wanted: Wanted = api::query(&request)?;
+            let kind = kind_of(&wanted.server)?;
+            return open_socket(request, |stream| language::talk(self, project, kind, wanted.folder, stream));
         }
 
         if !self.has_token(&request) {
