@@ -128,7 +128,7 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 - The three switches are for upper and lower case, whole words and [regular expressions](https://docs.rs/regex/latest/regex/#syntax).
   A match is always in one line.
 - The list ends after 10,000 matches.
-- A click on a match shows it in the tab for the preview.
+- A click on a match shows it in the tab with the italic name.
   **enter** or a double-click opens it in a normal tab.
 - The list does not follow later changes on disk.
   **enter** in the field searches again.
@@ -185,7 +185,7 @@ The view "Languages" lists them, with the parts of this project for which each o
 - **Install** downloads the latest version to `~/.sai/servers` and checks it.
   It goes on when you close the page.
 - **Update** appears when there is a newer version.
-  sai looks for one only while the view is open, and at most once an hour.
+  sai looks for one only while the view is open.
 - **Start** and **Stop** count for this project.
   A server that you have stopped stays off until you start it or load the page again.
 - **Remove** deletes an installed one.
@@ -265,7 +265,7 @@ The changes show what git says about this folder.
 For a folder without a repository, see the end of this section.
 
 - A click on a file shows it before and after its change.
-  Below 900 pixels, both are in one column, so hide sai to see them side by side.
+  When there are fewer than 900 pixels for them, both are in one column, so hide sai to see them side by side.
   A click on "unchanged lines" shows these lines.
 - You can edit the text after the change and save it, as in the editor.
   The button **Revert** at a change takes back this one, and **ctrl+z** undoes that.
