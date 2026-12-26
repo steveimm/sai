@@ -122,7 +122,7 @@ src/web/types.rs       writes the types of the page
 
 web/src/main.tsx       starts the page
 web/src/layout.tsx     the strip and the panes, with kept.tsx for views that stay while they are hidden
-web/src/bar.tsx        the bar at the top
+web/src/bar.tsx        the bar at the top, with bar.css, which also has the pane at the bottom
 web/src/folders.tsx    the list of folders, to open and close them
 web/src/border.tsx     the line between two panes, which changes their size
 web/src/focus.ts       when a view may take the focus, and where a lost one goes
@@ -144,7 +144,7 @@ web/src/server.ts      token, requests, the WebSocket and what has changed on di
 web/src/keys.ts        every shortcut of the page
 web/src/codemirror.ts  colors and extensions of every view with code
 web/src/syntaxes.ts    the language of a file by its name, with own-syntaxes.ts for those that CodeMirror does not have
-web/src/names.ts       colors names by the code around them, and has the kinds that tokens.ts takes from a language server
+web/src/name-colors.ts  colors names by the code around them, and has the kinds that tokens.ts takes from a language server
 web/src/jumps.ts       the places before each jump, to go back to them
 web/src/languages.ts   which language server knows a file, and to which part of the project it belongs
 web/src/features.ts    all that a language server adds to a view, which is loaded with its first file
@@ -622,7 +622,7 @@ web/src/compare.ts     finds what differs between two texts
   Nobody knows what a server has read from the disk, when, and whether it counts a byte order mark.
   So it gets the text of each closed file that it names and is asked again, and none may have changed until the answer is there.
   Then the closed files are written with one request that changes all or none, and after that the documents.
-- The colors of names have two layers, `names.ts` from the grammar and `tokens.ts` from the server.
+- The colors of names have two layers, `name-colors.ts` from the grammar and `tokens.ts` from the server.
   The marks can lie in each other in any order, so CSS decides by its specificity.
 
 #### The page

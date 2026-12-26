@@ -4,7 +4,7 @@ import { languages } from "@codemirror/language-data"
 import { type Extension, Prec } from "@codemirror/state"
 import { keymap } from "@codemirror/view"
 import { languageIn, serverOf } from "./languages.ts"
-import { nameColors, names } from "./names.ts"
+import { nameColors, names } from "./name-colors.ts"
 import { nameIn } from "./paths.ts"
 
 const own = (name: "makefile" | "ignore" | "jsonWithComments") =>

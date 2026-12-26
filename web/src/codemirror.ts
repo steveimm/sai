@@ -73,7 +73,7 @@ export const none: Extension = []
 /** The words of the page for the line that the editor asks for. */
 const phrases = { close: "Close", go: "Go" }
 
-/** What stands for the same as in names.ts has the same color. */
+/** What stands for the same as in name-colors.ts has the same color. */
 const highlighting = HighlightStyle.define([
     { tag: [tags.keyword, tags.modifier, tags.processingInstruction, tags.self, tags.heading], color: "var(--code-keyword)" },
     { tag: [tags.string, tags.regexp], color: "var(--code-string)" },

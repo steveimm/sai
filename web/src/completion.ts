@@ -24,7 +24,7 @@ import { changesTo } from "./compare.ts"
 import { documents } from "./documents.ts"
 import { changesOf } from "./edits.ts"
 import { uriOf } from "./language.ts"
-import { kindOf } from "./names.ts"
+import { kindOf } from "./name-colors.ts"
 import { showNote } from "./note.ts"
 
 /** How long after a key the list is asked for, in milliseconds, as in VS Code. Who types fast never stops for longer. */

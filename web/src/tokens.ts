@@ -1,7 +1,7 @@
 import { RangeSetBuilder, StateEffect, StateField, type Text } from "@codemirror/state"
 import { Decoration, type DecorationSet, EditorView } from "@codemirror/view"
 import type * as lsp from "vscode-languageserver-protocol"
-import { isConstant, KINDS, type Kind } from "./names.ts"
+import { isConstant, KINDS, type Kind } from "./name-colors.ts"
 
 /** The kinds of the protocol, and those that single servers add. The grammar knows all others better, such as strings. */
 const KNOWN: Record<string, Kind> = {
