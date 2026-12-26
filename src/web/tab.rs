@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use hyper::body::Bytes;
 use hyper::upgrade::Upgraded;
@@ -28,7 +29,7 @@ const MAX_MESSAGE: usize = 16 << 20;
 /// How often both sides show that they are still there. The page waits twice as long, see `SILENCE` in web/src/server.ts.
 pub const SIGN_OF_LIFE: Duration = Duration::from_secs(10);
 /// How long a message to a tab can take.
-pub const SEND_TIME: Duration = Duration::from_secs(20);
+const SEND_TIME: Duration = Duration::from_secs(20);
 
 /// What a tab says, also to a terminal, which has a WebSocket of its own. The keys come as binary messages.
 #[derive(Deserialize)]
@@ -91,6 +92,11 @@ async fn open(stream: Stream, max_size: usize) -> WebSocketStream<Stream> {
     WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await
 }
 
+/// Sends a message to a page, which can be gone or read nothing.
+pub async fn send(sink: &mut SplitSink<WebSocketStream<Stream>, Message>, message: Message) -> Result<()> {
+    Ok(tokio::time::timeout(SEND_TIME, sink.send(message)).await??)
+}
+
 /// Waits for the token, which comes as the first message. What the tab sends behind it is lost, so it has to wait for an answer.
 pub async fn login(server: &Server, stream: Stream) -> Result<WebSocketStream<Stream>> {
     let mut socket = open(stream, MAX_LOGIN).await;
@@ -106,7 +112,7 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) ->
     let (mut sink, mut source) = login(&server, stream).await?.split();
     let (tab, first, mut output) = project.pane.join();
     for message in first {
-        sink.send(message).await?;
+        send(&mut sink, message).await?;
     }
     let (shown, on_shown) = watch::channel(Shown::default());
     let (sender, mut news) = mpsc::channel(8);
@@ -121,7 +127,7 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) ->
             // A tab that is too slow has missed something. It connects again and then gets a full picture.
             message = output.recv() => message?,
             () = project.closed() => {
-                sink.send(ToPage::Closed.message()).await?;
+                send(&mut sink, ToPage::Closed.message()).await?;
                 return Ok(sink.close().await?);
             }
             Some(news) = news.recv() => news.message(),
@@ -149,10 +155,10 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) ->
                 if !std::mem::take(&mut is_alive) {
                     bail!("The tab does not answer");
                 }
-                tokio::time::timeout(SEND_TIME, sink.send(Message::Ping(Bytes::new()))).await??;
+                send(&mut sink, Message::Ping(Bytes::new())).await?;
                 ToPage::Alive.message()
             }
         };
-        tokio::time::timeout(SEND_TIME, sink.send(message)).await??;
+        send(&mut sink, message).await?;
     }
 }

@@ -104,24 +104,21 @@ impl Server {
         // A request about a project has its ID in front. There is no other way to one, and no default.
         let path = request.uri().path().to_string();
         let own = path.strip_prefix("/project/").and_then(|path| Some(path.split_at(path.find('/')?)));
-        if let Some((id, "/socket")) = own {
+        if let Some((id, path @ ("/socket" | "/language" | "/terminal"))) = own {
             check_origin(headers)?;
             let project = self.projects.find(id)?;
-            return open_socket(request, |stream| tab::talk(self, project, stream));
-        }
-        if let Some((id, "/language")) = own {
-            check_origin(headers)?;
-            let project = self.projects.find(id)?;
-            let wanted: Wanted = api::query(&request)?;
-            let kind = kind_of(&wanted.server)?;
-            return open_socket(request, |stream| language::talk(self, project, kind, wanted.folder, stream));
-        }
-
-        if let Some((id, "/terminal")) = own {
-            check_origin(headers)?;
-            let project = self.projects.find(id)?;
-            let Named { id } = api::query(&request)?;
-            return open_socket(request, |stream| terminals::talk(self, project, id, stream));
+            return match path {
+                "/socket" => open_socket(request, |stream| tab::talk(self, project, stream)),
+                "/terminal" => {
+                    let Named { id } = api::query(&request)?;
+                    open_socket(request, |stream| terminals::talk(self, project, id, stream))
+                }
+                _ => {
+                    let wanted: Wanted = api::query(&request)?;
+                    let kind = kind_of(&wanted.server)?;
+                    open_socket(request, |stream| language::talk(self, project, kind, wanted.folder, stream))
+                }
+            };
         }
 
         if !self.has_token(&request) {

@@ -25,7 +25,7 @@ use crate::web::language::download::{Download, Source};
 use crate::web::language::process::{Order, Page, Start};
 use crate::web::project::Project;
 use crate::web::server::Server;
-use crate::web::tab::{self, SEND_TIME, SIGN_OF_LIFE, Stream, ToPage};
+use crate::web::tab::{self, SIGN_OF_LIFE, Stream, ToPage};
 
 /// How many messages can wait for the other side. After that, the one that sends them has to wait too.
 const MAX_WAITING: usize = 16;
@@ -341,7 +341,7 @@ pub fn kind_of(name: &str) -> Result<&'static Kind, Failure> {
 /// Connects a tab to a language server until one of them is gone. After the answer to the login, each message is one of the protocol.
 pub async fn talk(server: Arc<Server>, project: Arc<Project>, kind: &'static Kind, folder: String, stream: Stream) -> Result<()> {
     let (mut sink, mut source) = tab::login(&server, stream).await?.split();
-    sink.send(ToPage::Alive.message()).await?;
+    tab::send(&mut sink, ToPage::Alive.message()).await?;
     let (input, from_page) = mpsc::channel(MAX_WAITING);
     let (to_page, mut output) = mpsc::channel(MAX_WAITING);
     let (end, ended) = oneshot::channel();
@@ -374,10 +374,10 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, kind: &'static Kin
                     Message::Ping(Bytes::new())
                 }
             };
-            tokio::time::timeout(SEND_TIME, sink.send(message)).await??;
+            tab::send(&mut sink, message).await?;
         }
         let ended = json!({ "jsonrpc": "2.0", "method": "sai/ended", "params": ended.await? });
-        tokio::time::timeout(SEND_TIME, sink.send(Message::text(ended.to_string()))).await??;
+        tab::send(&mut sink, Message::text(ended.to_string())).await?;
         Ok(sink.close().await?)
     };
     tokio::select! {

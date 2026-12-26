@@ -15,7 +15,7 @@ use crate::web::api::{Failure, Nothing};
 use crate::web::pane::{Pane, Program, shell};
 use crate::web::project::Project;
 use crate::web::server::Server;
-use crate::web::tab::{self, FromPage, SEND_TIME, SIGN_OF_LIFE, Stream, ToPage};
+use crate::web::tab::{self, FromPage, SIGN_OF_LIFE, Stream, ToPage};
 
 /// How much output can be on its way to a page, in bytes. Then the page is too slow and misses some.
 const MAX_UNREAD: usize = 512 << 10;
@@ -149,7 +149,7 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, id: String, stream
         let [size, past] = picture;
         unread += past.len();
         for message in [size, ToPage::Again.message(), past] {
-            tokio::time::timeout(SEND_TIME, sink.send(message)).await??;
+            tab::send(&mut sink, message).await?;
         }
 
         while !is_behind || unread > CAUGHT_UP {
@@ -185,7 +185,7 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, id: String, stream
             if message.is_binary() {
                 unread += message.len();
             }
-            tokio::time::timeout(SEND_TIME, sink.send(message)).await??;
+            tab::send(&mut sink, message).await?;
         }
         (picture, output) = pane.catch_up();
         is_behind = false;
