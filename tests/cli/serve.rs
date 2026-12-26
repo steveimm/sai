@@ -600,6 +600,9 @@ fn a_file_is_saved_only_over_the_version_that_was_read() {
     assert_eq!(save("three"), (409, error));
     assert_eq!(send("POST", "/api/files/rename", json!({ "from": "src", "to": "code" })).0, 200);
     assert_eq!(std::fs::read_to_string(sandbox.path("work/code/a b")).unwrap(), "two");
+
+    let long = json!({ "files": [{ "path": "src/a b", "text": "a".repeat(21 << 20), "hash": "" }] });
+    assert_eq!(send("POST", "/api/files/save", long), (413, json!({ "error": "This is more than 20 MB at once." })));
 }
 
 #[test]

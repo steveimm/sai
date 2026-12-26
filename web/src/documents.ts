@@ -24,7 +24,7 @@ interface Content {
 }
 
 /** A file as it is or was on disk. */
-interface Version {
+export interface Version {
     hash: string
     content: Content
 }
@@ -34,14 +34,14 @@ function separatorOf(text: string): string {
     return text.includes("\r\n") && !/(?<!\r)\n|\r(?!\n)/.test(text) ? "\r\n" : "\n"
 }
 
-function contentOf(text: string, separator = separatorOf(text)): Content {
+export function contentOf(text: string, separator = separatorOf(text)): Content {
     const mark = text.startsWith("\ufeff") ? "\ufeff" : ""
     // A text of one line shows no line end, so it can take those of another version as they are.
     const keepsReturns = separator === "\n" && (text.includes("\r\n") || !text.includes("\n"))
     return { text: Text.of(text.slice(mark.length).split(separator)), separator, mark, keepsReturns }
 }
 
-const stringOf = ({ text, separator, mark }: Content) => mark + text.sliceString(0, undefined, separator)
+export const stringOf = ({ text, separator, mark }: Content) => mark + text.sliceString(0, undefined, separator)
 
 const isEqual = (one: Content, other: Content) => one.separator === other.separator && one.mark === other.mark && one.text.eq(other.text)
 

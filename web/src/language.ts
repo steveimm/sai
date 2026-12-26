@@ -167,6 +167,9 @@ function oneByOne(run: () => Promise<void>) {
     }
 }
 
+/** The texts that a server has from the page, by path. */
+export type Known = Map<string, { doc: Text; version: number }>
+
 /** What the user can see of a server. */
 type State = { type: "starting" | "ready" } | Ended
 
@@ -180,6 +183,8 @@ function createServer(known: LanguageServer, folder: string) {
     /** What it has said to the user. */
     const [message, setMessage] = createSignal<string>()
     let files!: Files
+    /** The texts of files that the server has only for the next answer. */
+    const lent: Known = new Map()
 
     const work = new Set<lsp.ProgressToken>()
     let quiet: ReturnType<typeof setTimeout> | undefined
@@ -196,9 +201,10 @@ function createServer(known: LanguageServer, folder: string) {
         if (isOutside(path)) return
         from.set(path, found)
         const all = withoutRepeated([...(answered.get(path) ?? []), ...(sent.get(path) ?? [])])
-        if (all.length > 0) errors().set(path, all)
-        else if (!errors().delete(path)) return
-        setErrors(errors())
+        const now = untrack(errors)
+        if (all.length > 0) now.set(path, all)
+        else if (!now.delete(path)) return
+        setErrors(now)
         const file = files.files.find((file) => file.path === path)
         for (const view of file?.views ?? []) showErrors(view, file as OpenFile, all)
     }
@@ -376,6 +382,7 @@ function createServer(known: LanguageServer, folder: string) {
         socket.close()
         socket = undefined
         files.isConnected = false
+        lent.clear()
         client.disconnect()
         // Nobody answers them any more, and the completion would wait for that.
         // biome-ignore lint/complexity/useLiteralKeys: it is private
@@ -400,6 +407,8 @@ function createServer(known: LanguageServer, folder: string) {
 
     const close = (file: OpenFile) => {
         files.files = files.files.filter((other) => other !== file)
+        // Nobody asks for them again.
+        take(answered, file.path, [])
         if (files.isConnected) client.didClose(file.uri)
         if (files.files.length === 0) disconnect()
     }
@@ -410,10 +419,8 @@ function createServer(known: LanguageServer, folder: string) {
             else if (untrack(state).type === "starting") connect()
         })
         createEffect(() => {
-            const open = documents()
-            for (const file of files.files.filter((file) => !open.includes(file.document) || file.document.path() !== file.path)) {
-                close(file)
-            }
+            const open = new Map(documents().map((document) => [document, document.path()]))
+            for (const file of files.files.filter(({ document, path }) => open.get(document) !== path)) close(file)
         })
         // Its program was just installed, or the user has started it in the view. An installation does not start one that was stopped.
         createEffect(() => {
@@ -444,8 +451,16 @@ function createServer(known: LanguageServer, folder: string) {
         /** Starts it again after it has ended. */
         connect: () => connect(),
         isOpen: (path: string) => files.files.some((file) => file.path === path),
-        /** Whether the server has the text that the document has now. */
-        knows: (document: Document) => files.files.some((file) => file.document === document && file.doc === document.text()),
+        texts: (): Known => new Map([...lent, ...files.files.map(({ path, doc, version }) => [path, { doc, version }] as const)]),
+        /** Gives the server the text of a file that it has not open, in place of what it has read from the disk. */
+        lend(path: string, doc: Text) {
+            if (!files.isConnected || lent.has(path) || files.files.some((file) => file.path === path)) return
+            lent.set(path, { doc, version: 0 })
+            client.didOpen({ uri: uriOf(path), languageId: languageIn(known, path), version: 0, doc, getView: () => null })
+        },
+        takeBack(paths = [...lent.keys()]) {
+            for (const path of paths) if (lent.delete(path)) client.didClose(uriOf(path))
+        },
         pathOf: (view: EditorView) => files.files.find((file) => file.views.has(view))?.path,
         /** The view on screen that shows a document. */
         viewOf: (document: Document) => files.files.find((file) => file.document === document)?.getView() ?? undefined,
@@ -458,6 +473,7 @@ function createServer(known: LanguageServer, folder: string) {
             for (const other of servers.values()) if (other.client !== client) other.close(document)
             const open = files.files.find((file) => file.document === document && file.path === document.path())
             if (open) return open
+            this.takeBack([document.path()])
             const file = new OpenFile(document, known)
             files.files.push(file)
             if (files.isConnected) client.didOpen(file)

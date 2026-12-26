@@ -58,7 +58,7 @@ export const renameSymbol: Command = (view) => {
     const word = state.wordAt(head)
     const start = async () => {
         const refuse = (reason: string) => showNote(view, head, reason)
-        if (!server.isReady()) return refuse(`${server.known.name} is not ready yet`)
+        if (!server.isReady()) return refuse(`${server.known.name} is not ready yet.`)
         if (!word) return
         // The server has to know them, or it would miss names or name wrong places.
         await openUnsaved(server)
@@ -66,15 +66,18 @@ export const renameSymbol: Command = (view) => {
         const place = { textDocument: { uri: plugin.uri }, position: plugin.toPosition(head) }
         const found = await plugin.client.request<typeof place, Prepared>("textDocument/prepareRename", place)
         if (view.state.doc !== state.doc) return
-        if (!found) return refuse("This cannot be renamed")
+        if (!found) return refuse("This cannot be renamed.")
         const range = "range" in found ? found.range : "start" in found ? found : undefined
         const [from, to] = range ? [offsetOf(state.doc, range.start), offsetOf(state.doc, range.end)] : [word.from, word.to]
         const name = "placeholder" in found ? found.placeholder : state.sliceDoc(from, to)
         askForName(view, from, name, async (newName) => {
             const params = { ...place, newName }
-            const edit = await plugin.client.request<typeof params, lsp.WorkspaceEdit | null>("textDocument/rename", params)
-            if (!edit) throw new Error("This cannot be renamed")
-            await applyEdit(edit, server)
+            const ask = async () => {
+                // The place is one of this text.
+                if (view.state.doc !== state.doc) throw new Error("The text has changed in the meantime.")
+                return plugin.client.request<typeof params, lsp.WorkspaceEdit | null>("textDocument/rename", params)
+            }
+            await applyEdit(server, ask, "This cannot be renamed.")
         })
     }
     start().catch((error) => showNote(view, Math.min(head, view.state.doc.length), error.message, "error"))

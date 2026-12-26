@@ -211,14 +211,17 @@ A right click has most of them too.
 
 A completion with the name of a module or a file at the right also adds the import, and **ctrl+z** takes back both.
 These come after the names that are there already.
+When you have typed such a name in full, **enter** ends the line, and only **tab** adds the import.
 They are left out where you give something a new name and at the start of a line, unless you press **ctrl+space** there.
 
 A rename changes the open files in the editor and all others on disk, and so does a fix.
-Files that were saved before are saved again, and one with other unsaved text stays unsaved.
+When several files change, those that were saved before are saved again, and one with other unsaved text stays unsaved.
 **ctrl+z** takes it back only in the file in which you press it.
-When one of the files cannot be changed, none is, and the page names it.
+When one of the files cannot be changed, or changes in the meantime, none is changed, and the page names it.
+Only an open file that cannot be saved keeps the change as unsaved text.
 
-The line at the bottom counts the errors and warnings of the project, and a click lists them in the pane at the bottom.
+The line at the bottom counts the errors and warnings of the open files, and those that `cargo` finds in all others.
+A click lists them in the pane at the bottom.
 It also has the server:
 
 - `○` means that it starts or works on the project, or that another tab uses it.
@@ -233,6 +236,7 @@ It also has the server:
 The line at the bottom has the Python environment of the selected file, such as `.venv 3.13`.
 It is the `.venv` in the nearest folder above the file, or else in the project, or else the one of the terminal in which `sai serve` was started.
 So the parts of a project can have different ones, and each one that is in use gets a `ty` of its own.
+**f2** and **shift+f12** in such a part leave out the files outside of it.
 
 A click opens a list to choose another one: those in the project, those of conda, or any path that you type.
 The choice counts for this part of the project, and is kept in `~/.sai/state.json`.

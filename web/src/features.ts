@@ -1,7 +1,7 @@
 import { linter } from "@codemirror/lint"
 import { hoverTooltips, signatureHelp } from "@codemirror/lsp-client"
-import { type Extension, Prec } from "@codemirror/state"
-import { keymap } from "@codemirror/view"
+import { Compartment, type Extension, Prec } from "@codemirror/state"
+import { type Command, keymap } from "@codemirror/view"
 import { List, Over, State } from "./below.tsx"
 import { menuItems } from "./code-menu.ts"
 import { none } from "./codemirror.ts"
@@ -18,12 +18,23 @@ import { findReferences, goToDefinition, pointer, symbolKeys, wordAt } from "./s
 import { tokens } from "./tokens.ts"
 import { tooltips } from "./tooltips.ts"
 
+const parameters = new Compartment()
+
+/** The package has no other way to close them. */
+const closeParameters: Command = (view) => {
+    if (!view.dom.querySelector(".cm-lsp-signature-tooltip")) return false
+    view.dispatch({ effects: parameters.reconfigure([]) })
+    view.dispatch({ effects: parameters.reconfigure(signatureHelp()) })
+    return true
+}
+
 // Otherwise esc would only end the selection of the place that was opened from the list.
 const changeKeys = [
     { key: "F2", run: renameSymbol },
     { key: "Mod-.", run: showFixes },
+    { key: "Escape", run: closeParameters },
 ]
-const keys = Prec.high(keymap.of([...errorKeys, ...symbolKeys, ...changeKeys]))
+const keys = Prec.high(keymap.of([...errorKeys, ...changeKeys, ...symbolKeys]))
 const items = menuItems.of((view, at) => {
     if (!wordAt(view, at)) return []
     const symbol = [
@@ -37,7 +48,19 @@ const items = menuItems.of((view, at) => {
     return view.state.readOnly ? symbol : [...symbol, ...change]
 })
 // The errors stand above the documentation, because their tooltip comes first.
-const common = [linter(null), completion, hoverTooltips(), signatureHelp(), notes, pointer, fixes, items, keys, tokens, tooltips]
+const common = [
+    linter(null),
+    completion,
+    hoverTooltips(),
+    parameters.of(signatureHelp()),
+    notes,
+    pointer,
+    fixes,
+    items,
+    keys,
+    tokens,
+    tooltips,
+]
 
 const extensions = new WeakMap<OpenFile, Extension>()
 

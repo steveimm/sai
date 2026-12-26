@@ -5,7 +5,7 @@ import { type Command, type EditorView, GutterMarker, gutterLineClass, ViewPlugi
 import type * as lsp from "vscode-languageserver-protocol"
 import { applyEdit } from "./edits.ts"
 import { offsetOf } from "./errors.ts"
-import { serverOfView } from "./language.ts"
+import { type Server, serverOfView } from "./language.ts"
 import { type Item, openMenu } from "./menu.tsx"
 import { showNote } from "./note.ts"
 
@@ -22,11 +22,10 @@ const hasError = (state: EditorState, line: { from: number; to: number }) => {
     return isThere
 }
 
-/** What the server can do at the cursor. A fix for an error in its line counts too, also when the cursor is next to it. */
-async function fixesAt(view: EditorView, only?: string[]): Promise<lsp.CodeAction[]> {
+/** The question for fixes at the cursor. Those for an error in its line count too, also when the cursor is next to it. */
+function questionAt(view: EditorView, only?: string[]): lsp.CodeActionParams | undefined {
     const [plugin, server] = [LSPPlugin.get(view), serverOfView(view)]
-    if (!plugin || !server?.isReady() || !plugin.client.serverCapabilities?.codeActionProvider) return []
-    plugin.client.sync()
+    if (!plugin || !server?.isReady() || !plugin.client.serverCapabilities?.codeActionProvider) return undefined
     const { doc, selection } = view.state
     const { from, to, head } = selection.main
     const path = server.pathOf(view)
@@ -38,12 +37,18 @@ async function fixesAt(view: EditorView, only?: string[]): Promise<lsp.CodeActio
     const line = doc.lineAt(head)
     const diagnostics = here.length > 0 ? here : errors.filter((error) => isIn(error, line.from, line.to)).slice(0, 1)
     const range = here.length > 0 || diagnostics.length === 0 ? undefined : diagnostics[0].range
-    const params: lsp.CodeActionParams = {
+    return {
         textDocument: { uri: plugin.uri },
         range: range ?? { start: plugin.toPosition(from), end: plugin.toPosition(to) },
         context: { diagnostics, only },
     }
-    const found = await plugin.client.request<typeof params, (lsp.CodeAction | lsp.Command)[] | null>("textDocument/codeAction", params)
+}
+
+/** What the server can change, the best first. */
+async function fixesFor({ client }: Server, params: lsp.CodeActionParams | undefined): Promise<lsp.CodeAction[]> {
+    if (!params) return []
+    client.sync()
+    const found = await client.request<typeof params, (lsp.CodeAction | lsp.Command)[] | null>("textDocument/codeAction", params)
     // A command would be run by the server, which then asks the page for things that it cannot do.
     const usable = (found ?? []).filter((action): action is lsp.CodeAction => {
         return !("disabled" in action && action.disabled) && ("edit" in action || ("data" in action && action.data != null))
@@ -59,18 +64,22 @@ export const showFixes: Command = (view) => {
     const { doc, selection } = view.state
     const { head } = selection.main
     const refuse = (reason: string, kind?: string) => showNote(view, Math.min(head, view.state.doc.length), reason, kind)
-    const run = async (action: lsp.CodeAction) => {
-        const resolved = action.edit ? action : await server.client.request<lsp.CodeAction, lsp.CodeAction>("codeAction/resolve", action)
-        if (view.state.doc !== doc) return refuse("The text has changed in the meantime")
-        if (!resolved?.edit) return refuse("The server has no change for this")
-        await applyEdit(resolved.edit, server)
+    const question = questionAt(view)
+    // The one in the menu can be about an older text of another file.
+    const ask = async ({ title }: lsp.CodeAction, index: number) => {
+        if (view.state.doc !== doc) throw new Error("The text has changed in the meantime.")
+        const action = (await fixesFor(server, question)).filter((action) => action.title === title)[index]
+        if (!action || action.edit) return action?.edit
+        return (await server.client.request<lsp.CodeAction, lsp.CodeAction | null>("codeAction/resolve", action))?.edit
     }
     const show = async () => {
-        const fixes = await fixesAt(view)
+        const fixes = await fixesFor(server, question)
         if (view.state.doc !== doc || !view.state.selection.eq(selection)) return
-        if (fixes.length === 0) return refuse(server.isReady() ? "No fixes here" : `${server.known.name} is not ready yet`)
+        if (fixes.length === 0) return refuse(server.isReady() ? "No fixes here" : `${server.known.name} is not ready yet.`)
         const items: Item[] = fixes.slice(0, MAX_FIXES).map((action) => {
-            return { name: action.title, run: () => run(action).catch((error) => refuse(error.message, "error")) }
+            const index = fixes.filter(({ title }) => title === action.title).indexOf(action)
+            const run = () => applyEdit(server, () => ask(action, index), "The server has no change for this.")
+            return { name: action.title, run: () => run().catch((error) => refuse(error.message, "error")) }
         })
         const at = view.coordsAtPos(head)
         openMenu({ x: at?.left ?? 0, y: at?.bottom ?? 0 }, items)
@@ -121,7 +130,8 @@ const look = ViewPlugin.fromClass(
             this.timer = setTimeout(async () => {
                 const { state } = view
                 const line = state.doc.lineAt(state.selection.main.head)
-                const isThere = !state.readOnly && hasError(state, line) && (await fixesAt(view, ["quickfix"]).catch(() => [])).length > 0
+                const server = !state.readOnly && hasError(state, line) && serverOfView(view)
+                const isThere = server && (await fixesFor(server, questionAt(view, ["quickfix"])).catch(() => [])).length > 0
                 if (view.state.doc !== state.doc || !view.state.selection.eq(state.selection)) return
                 const now = view.state.field(lamps)
                 const next = isThere ? line.from : null

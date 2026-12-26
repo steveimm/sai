@@ -69,6 +69,23 @@ export function matchIn(line: string, { start, end }: lsp.Range): Found {
     }
 }
 
+/** Where a place of the list is now: in the nearest line that still has the same text, because lines above it can be new. */
+export function placeNow(text: Text, match: Found): Found {
+    const start = match.before.replace(/^…/, "")
+    const wanted = start + match.text + match.after
+    let found = match
+    let distance = Number.POSITIVE_INFINITY
+    let line = 0
+    for (const content of text.iterLines()) {
+        line++
+        const at = content.indexOf(wanted)
+        if (!wanted || at < 0 || Math.abs(line - match.line) >= distance) continue
+        distance = Math.abs(line - match.line)
+        found = { ...match, line, column: at + start.length + 1 }
+    }
+    return found
+}
+
 /** Gets the lines of the places, those of open files with their unsaved text. */
 async function placesIn(title: string, found: Map<string, lsp.Range[]>): Promise<Places> {
     const paths = [...found.keys()].sort()
@@ -121,7 +138,7 @@ function find(method: "definition" | "references", name: string): Command {
             const all = [...found].flatMap(([path, ranges]) => ranges.map((range) => ({ path, range })))
             if (all.length === 0) {
                 const isBusy = server.state().type === "starting" || (server.isReady() && server.isWorking())
-                const reason = isBusy ? `${server.known.name} is not ready yet` : `${server.known.name} does not run`
+                const reason = isBusy ? `${server.known.name} is not ready yet.` : `${server.known.name} does not run.`
                 showNote(view, head, server.isReady() && !isBusy ? `No ${name}` : reason)
             } else if (all.length === 1 && method === "definition") {
                 goTo(tabFor(all[0].path), placeOf(all[0].range), previewTab)
