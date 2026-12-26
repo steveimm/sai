@@ -1,6 +1,6 @@
 import { For, Show } from "solid-js"
 import { actions } from "./keys.ts"
-import { hasRung, isCode, mode, type Pane, setMode, showsBottom, showsLeft, showsSai } from "./panes.ts"
+import { hasRung, isCode, mode, type Pane, setMode, setShowsFolders, showsBottom, showsLeft, showsSai } from "./panes.ts"
 import { sessionName } from "./sai.tsx"
 import { project } from "./server.ts"
 
@@ -37,9 +37,9 @@ function PaneButton(props: { pane: Pane; isOpen: boolean; mark?: string }) {
 export function Bar() {
     return (
         <header class="bar">
-            <span class="folder" title={project()?.folder}>
+            <button type="button" class="folder path" title="Open another folder" onClick={() => setShowsFolders(true)}>
                 <bdi>{project()?.name}</bdi>
-            </span>
+            </button>
             <span class="session one-line" title={sessionName()}>
                 {sessionName()}
             </span>

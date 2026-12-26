@@ -55,10 +55,11 @@ Object.assign(globalThis, {
     document: { visibilityState: "visible", addEventListener: () => {}, documentElement: { style: {} } },
     localStorage: storage,
     sessionStorage: storage,
-    location: { hash: "", protocol: "http:", host: "a" },
+    history: { replaceState: () => {} },
+    location: { hash: "", search: "", protocol: "http:", host: "a" },
     fetch: async (address: string) => {
         const path = new URL(address, "http://a").searchParams.get("path") ?? ""
-        if (!address.startsWith("/api/file")) return Response.json({ folder: "/work", version: "1", languageServers: [ty] })
+        if (!address.includes("/api/file")) return Response.json({ id: "1", folder: "/work", version: "1", languageServers: [ty] })
         return Response.json({ text: files.get(path), hash: `hash of ${files.get(path)}` })
     },
 })

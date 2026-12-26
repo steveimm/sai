@@ -3,13 +3,16 @@ import type { LanguageServer } from "./LanguageServer.ts";
 
 /**
  * What the page has to know before it can show anything.
- * A page that was open before and gets another answer loads itself again.
  */
-export type Welcome = { folder: string, 
+export type Welcome = { id: string, folder: string, 
 /**
  * The folder with `~` for that of the user.
  */
-name: string, version: string, 
+name: string, 
+/**
+ * A page of another version loads itself again.
+ */
+version: string, 
 /**
  * Those that sai knows, also when they are not installed.
  */

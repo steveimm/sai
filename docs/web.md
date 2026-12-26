@@ -10,7 +10,7 @@ sai serve --host 10.0.0.5  # listen on another address than 127.0.0.1, see below
 
 Open the address that it prints.
 It has a token, which is a new one after each start, and whoever has it can run commands on this computer.
-**ctrl+c** ends the server, and sai with it.
+**ctrl+c** ends the server, and sai with it, in all folders.
 
 - The page shows the same interface as sai in a terminal, with its [keys and commands](interface.md).
 - sai goes on when you close the page.
@@ -20,9 +20,22 @@ It has a token, which is a new one after each start, and whoever has it can run 
 - `serve` is a command only when nothing but options follow.
   Everything else is a prompt, such as `sai serve the page`.
 
+## Folders
+
+One `sai serve` can have several folders open, each with its own sai.
+Each tab of the browser shows one, which its address names, so you can bookmark it.
+
+- A click on the folder in the bar at the top lists the open folders with `●`, and below them those in which sai has worked before.
+  Type a part of the name, or a path such as `~/projects/`, which also lists the folders below it.
+- **enter** opens a folder in this tab, and **ctrl+enter** or the middle button in a new one.
+  The sai of the folder before goes on.
+- The `✕` of an open folder closes it and ends its sai, as closing a terminal does.
+  Its tabs stay with their unsaved text, and **Open again** goes on there.
+- The commands of sai have the environment of the terminal in which you have started `sai serve`, in all folders.
+
 ## Page
 
-- The bar at the top names the folder, and the session of sai when it has a name, see `/rename`.
+- The bar at the top names the folder, see above, and the session of sai when it has a name, see `/rename`.
 - **Code** has a strip of icons, the pane on the left, the middle with a pane at its bottom, and sai on the right.
   **Chat** has only sai.
 - The three icons at the right of the bar show or hide the pane on the left, that at the bottom, and sai.

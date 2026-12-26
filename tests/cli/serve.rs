@@ -18,6 +18,8 @@ pub struct Server {
     /// The host and the port.
     address: String,
     token: String,
+    /// The address of the project in the folder where it was started, such as `/project/1234`.
+    project: String,
 }
 
 impl Server {
@@ -30,7 +32,16 @@ impl Server {
         let mut line = String::new();
         BufReader::new(process.stdout.take().unwrap()).read_line(&mut line).unwrap();
         let (address, token) = line.trim().strip_prefix("http://").and_then(|line| line.split_once("/#token=")).unwrap();
-        Self { process, address: address.into(), token: token.into() }
+        let mut server = Self { process, address: address.into(), token: token.into(), project: String::new() };
+        server.project = server.open(json!({ "folder": null, "isWanted": false }));
+        server
+    }
+
+    /// Opens a folder and returns the address of its project.
+    fn open(&self, input: Value) -> String {
+        let (status, project) = self.ask_all("POST", "/api/projects/open", input);
+        assert_eq!(status, 200, "{project}");
+        format!("/project/{}", project["id"].as_str().unwrap())
     }
 
     /// Sends a request with these headers. Returns the status and all that follows it.
@@ -45,8 +56,13 @@ impl Server {
         (reply[9..12].parse().unwrap(), reply)
     }
 
-    /// Sends a request as the page does. Returns the status and the answer.
+    /// Sends a request about the first project, as its page does. Returns the status and the answer.
     pub fn ask(&self, method: &str, path: &str, input: Value) -> (u16, Value) {
+        self.ask_all(method, &format!("{}{path}", self.project), input)
+    }
+
+    /// The same with the whole address.
+    fn ask_all(&self, method: &str, path: &str, input: Value) -> (u16, Value) {
         let (login, own) = (format!("Bearer {}", self.token), format!("http://{}", self.address));
         let headers = [("authorization", &*login), ("origin", &*own), ("content-type", "application/json")];
         let (status, reply) = self.request(method, path, &headers, &input.to_string());
@@ -64,15 +80,23 @@ impl Server {
         Some(socket)
     }
 
-    /// Opens the WebSocket at a path and logs in.
+    /// Opens the WebSocket at a path of the first project and logs in.
     pub fn connect(&self, path: &str) -> Tab {
-        let mut socket = self.socket(path, &format!("http://{}", self.address)).unwrap();
+        self.connect_to(&self.project, path)
+    }
+
+    fn connect_to(&self, project: &str, path: &str) -> Tab {
+        let mut socket = self.socket(&format!("{project}{path}"), &format!("http://{}", self.address)).unwrap();
         socket.send(Message::text(json!({ "type": "login", "token": self.token }).to_string())).unwrap();
         Tab { socket, output: String::new(), heard: Vec::new() }
     }
 
     pub fn tab(&self) -> Tab {
-        let mut tab = self.connect("/socket");
+        self.tab_of(&self.project)
+    }
+
+    fn tab_of(&self, project: &str) -> Tab {
+        let mut tab = self.connect_to(project, "/socket");
         tab.wait("the terminal", |tab| !tab.heard.is_empty());
         tab
     }
@@ -171,19 +195,21 @@ fn only_the_page_itself_needs_no_login() {
     let own = format!("http://{}", server.address);
     let login = format!("Bearer {}", server.token);
     let json = ("content-type", "application/json");
+    let own_project = format!("{}/api/project", server.project);
 
     let (status, page) = server.request("GET", "/", &[], "");
     assert_eq!(status, 200);
     assert!(page.contains("script-src 'self';") && page.contains("nosniff") && !page.contains(&server.token), "{page}");
-    assert_eq!(server.request("GET", "/api/project", &[], "").0, 401);
-    assert_eq!(server.request("GET", "/api/project", &[("authorization", "Bearer 1234")], "").0, 401);
+    assert_eq!(server.request("GET", &own_project, &[], "").0, 401);
+    assert_eq!(server.request("GET", &own_project, &[("authorization", "Bearer 1234")], "").0, 401);
     assert_eq!(server.request("GET", "/nothing", &[], "").0, 401);
-    let (status, project) = server.request("GET", "/api/project", &[("authorization", &login)], "");
+    let (status, project) = server.request("GET", &own_project, &[("authorization", &login)], "");
     assert!(status == 200 && project.contains(&*sandbox.path("work").canonicalize().unwrap().to_string_lossy()), "{project}");
 
     // A change needs the page itself, also with the token.
-    let change =
-        |headers: &[(&str, &str)]| server.request("POST", "/api/nothing", &[&[("authorization", login.as_str())], headers].concat(), "{}");
+    let change = |headers: &[(&str, &str)]| {
+        server.request("POST", &format!("{}/api/nothing", server.project), &[&[("authorization", login.as_str())], headers].concat(), "{}")
+    };
     assert_eq!(change(&[json]).0, 403);
     assert_eq!(change(&[json, ("origin", "http://example.com")]).0, 403);
     assert_eq!(change(&[json, ("origin", "null")]).0, 403);
@@ -191,9 +217,9 @@ fn only_the_page_itself_needs_no_login() {
     let (status, reply) = change(&[json, ("origin", &own)]);
     assert!(status == 404 && reply.ends_with(r#"{"error":"There is nothing at this address."}"#), "{reply}");
 
-    assert!(server.socket("/socket", "http://example.com").is_none());
+    assert!(server.socket(&format!("{}/socket", server.project), "http://example.com").is_none());
     for first in [json!({ "type": "login", "token": "1234" }), json!({ "type": "start" }), json!("a".repeat(2000))] {
-        let mut socket = server.socket("/socket", &own).unwrap();
+        let mut socket = server.socket(&format!("{}/socket", server.project), &own).unwrap();
         socket.send(Message::text(first.to_string())).unwrap();
         let started = Instant::now();
         while !matches!(socket.read(), Err(error) if !matches!(&error, Error::Io(error) if error.kind() == ErrorKind::WouldBlock)) {
@@ -377,7 +403,8 @@ fn a_search_streams_its_matches_and_replaces_them() {
     let server = Server::start(&sandbox);
     let (login, own) = (format!("Bearer {}", server.token), format!("http://{}", server.address));
     let headers = [("authorization", &*login), ("origin", &own), ("content-type", "application/json")];
-    let send = |method: &str, path: &str, input: Value| server.request(method, path, &headers, &input.to_string());
+    let send =
+        |method: &str, path: &str, input: Value| server.request(method, &format!("{}{path}", server.project), &headers, &input.to_string());
 
     let query = |text: &str| json!({ "text": text, "isCaseSensitive": false, "isWholeWord": false, "isRegex": true });
     let (status, reply) = send("POST", "/api/search", query("(ONE)"));
@@ -419,6 +446,169 @@ fn a_git_that_hangs_does_not_hold_up_the_files() {
         tab.wait("the file", |tab| tab.heard.iter().any(|message| message["type"] == "changed"));
     }
     assert_eq!(server.children("sleep").len(), 1);
+}
+
+/// A server with two folders that have the same files, and the address of the second project.
+fn two_folders(name: &str) -> (Sandbox, Server, String) {
+    let sandbox = Sandbox::new(name, |_, _| text("Hello."));
+    std::fs::create_dir(sandbox.path("other")).unwrap();
+    sandbox.write("work/a", "of work");
+    sandbox.write("other/a", "of other");
+    let server = Server::start(&sandbox);
+    let other = server.open(json!({ "folder": sandbox.path("other"), "isWanted": true }));
+    assert_ne!(other, server.project);
+    (sandbox, server, other)
+}
+
+#[test]
+fn a_request_reaches_only_its_own_project() {
+    let (sandbox, server, other) = two_folders("serve-own");
+    let ask = |method: &str, path: String, input: Value| server.ask_all(method, &path, input);
+    let read = |project: &str, path: &str| ask("GET", format!("{project}/api/file?path={path}"), json!({}));
+    let (work, file) = (server.project.clone(), read(&other, "a").1);
+    assert_eq!((&read(&work, "a").1["text"], &file["text"]), (&json!("of work"), &json!("of other")));
+
+    // What a page knows of one project changes nothing in the other one.
+    let save = |project: &str, path: &str| {
+        ask("PUT", format!("{project}/api/file"), json!({ "path": path, "text": "new", "hash": file["hash"] })).0
+    };
+    assert_eq!(save(&work, "a"), 409);
+    let inside = sandbox.path("other/a").canonicalize().unwrap();
+    for path in ["../other/a", inside.to_str().unwrap()] {
+        assert_eq!(save(&work, path), 403, "{path}");
+        for (action, input) in [
+            ("create", json!({ "path": path, "isFolder": false })),
+            ("delete", json!({ "path": path })),
+            ("rename", json!({ "from": path, "to": "b" })),
+            ("rename", json!({ "from": "a", "to": path })),
+        ] {
+            assert_eq!(ask("POST", format!("{work}/api/files/{action}"), input).0, 403, "{action} {path}");
+        }
+    }
+    let names = |project: &str| ask("GET", format!("{project}/api/names?query=a"), json!({})).1["paths"].clone();
+    assert_eq!((names(&work), names(&other)), (json!(["a"]), json!(["a"])));
+    assert_eq!(std::fs::read_to_string(sandbox.path("other/a")).unwrap(), "of other");
+    assert_eq!(save(&other, "a"), 200);
+    let text = |path: &str| std::fs::read_to_string(sandbox.path(path)).unwrap();
+    assert_eq!((text("work/a"), text("other/a")), ("of work".into(), "new".into()));
+
+    // Without the ID of a project, or with a wrong one, there is none.
+    assert_eq!(ask("GET", "/api/file?path=a".into(), json!({})).0, 404);
+    for project in ["/project/", "/project/none"] {
+        assert_eq!(read(project, "a").0, 421, "{project}");
+        assert!(server.socket(&format!("{project}/socket"), &format!("http://{}", server.address)).is_none());
+    }
+}
+
+#[test]
+fn each_folder_has_its_own_sai_until_it_is_closed() {
+    let (sandbox, server, other) = two_folders("serve-two");
+    let (mut first, mut second) = (server.tab(), server.tab_of(&other));
+    first.turn_to(100, 30);
+    first.answer();
+    let sai = server.sai().unwrap();
+    second.turn_to(90, 20);
+    second.answer();
+    assert_eq!(server.children("sai").len(), 2);
+
+    // Both work at the same time, and no tab hears of the other project.
+    first.paste("in work");
+    second.paste("in other");
+    first.wait_for("in work");
+    second.wait_for("in other");
+    for (tab, columns) in [(&mut first, 100), (&mut second, 90)] {
+        tab.say(json!({ "type": "show", "paths": ["a"], "isVisible": true }));
+        tab.wait("the first look", |tab| tab.heard.iter().any(|message| message["type"] == "changed"));
+        assert_eq!(tab.terminal()["size"]["columns"], columns);
+        assert!(!tab.output.contains("in "), "{}", tab.output);
+        tab.heard.retain(|message| message["type"] == "terminal");
+    }
+    sandbox.write("other/a", "changed there");
+    second.wait("the change", |tab| tab.heard.iter().any(|message| message["type"] == "changed"));
+    std::thread::sleep(Duration::from_millis(1200));
+    first.paste("!");
+    first.wait_for("!");
+    assert!(!first.heard.iter().any(|message| message["type"] == "changed"));
+
+    let id = other.trim_start_matches("/project/");
+    assert_eq!(server.ask_all("POST", "/api/projects/close", json!({ "id": id })).0, 200);
+    second.wait("that it was closed", |tab| tab.heard.last().is_some_and(|message| message["type"] == "closed"));
+    let started = Instant::now();
+    while server.children("sai") != [sai.clone()] {
+        assert!(started.elapsed() < PATIENCE, "The sai of the closed folder still runs.");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // It has ended as in a terminal that was closed, and the other one goes on.
+    assert!(std::fs::read_to_string(sandbox.path("home/history.jsonl")).unwrap().contains("in other"));
+    first.paste("later");
+    first.wait_for("later");
+    for path in ["/api/file?path=a", "/api/project"] {
+        assert_eq!(server.ask_all("GET", &format!("{other}{path}"), json!({})).0, 410);
+    }
+    assert!(server.socket(&format!("{other}/socket"), &format!("http://{}", server.address)).is_none());
+    assert_eq!(server.ask_all("POST", "/api/projects/close", json!({ "id": id })).0, 410);
+
+    // It is another project when it is opened again.
+    let again = server.open(json!({ "folder": sandbox.path("other"), "isWanted": true }));
+    assert_ne!(again, other);
+    let mut third = server.tab_of(&again);
+    assert_eq!(third.terminal()["progress"], "waiting");
+    third.turn_to(90, 20);
+    third.answer();
+    let all = server.children("sai");
+    assert_eq!(all.len(), 2);
+    server.stop();
+    let started = Instant::now();
+    let is_running = |id: &String| Command::new("kill").args(["-0", id]).stderr(Stdio::null()).status().unwrap().success();
+    while all.iter().any(is_running) {
+        assert!(started.elapsed() < PATIENCE, "sai still runs.");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_folder_is_one_project_by_every_way_to_it() {
+    let (sandbox, server, other) = two_folders("serve-ways");
+    let open = |folder: &str, is_wanted: bool| {
+        server.ask_all("POST", "/api/projects/open", json!({ "folder": sandbox.path(folder), "isWanted": is_wanted }))
+    };
+    std::os::unix::fs::symlink("other", sandbox.path("link")).unwrap();
+    for folder in ["other", "link", "work/../other", "other/"] {
+        assert_eq!(format!("/project/{}", open(folder, false).1["id"].as_str().unwrap()), other, "{folder}");
+    }
+
+    // A folder inside of another one is a project of its own, with the same files.
+    std::fs::create_dir_all(sandbox.path("work/inner")).unwrap();
+    sandbox.write("work/inner/b", "one");
+    let inner = server.open(json!({ "folder": sandbox.path("work/inner"), "isWanted": true }));
+    let hash = server.ask_all("GET", &format!("{inner}/api/file?path=b"), json!({})).1["hash"].clone();
+    let save = |project: &str, path: &str| {
+        let input = json!({ "path": path, "text": format!("by {project}"), "hash": hash });
+        server.ask_all("PUT", &format!("{project}/api/file"), input).0
+    };
+    assert_eq!((save(&server.project, "inner/b"), save(&inner, "b")), (200, 409));
+    assert_eq!(server.ask_all("GET", &format!("{inner}/api/file?path=a"), json!({})).0, 404);
+
+    // Any page can lead to an address with a folder, and sai would start the servers of that folder.
+    std::fs::create_dir_all(sandbox.path("new")).unwrap();
+    assert_eq!(open("new", false).0, 403);
+    assert_eq!(open("gone", true).0, 404);
+    assert_eq!(open("work/a", true).0, 404);
+    sandbox.answer(&["--print", "hello"]);
+    let known = sandbox.command(&["--print", "hello"]).current_dir(sandbox.path("new")).output().unwrap();
+    assert!(known.status.success());
+    assert_eq!(open("new", false).0, 200);
+
+    let list = |text: &str| {
+        let (_, found) = server.ask_all("GET", &format!("/api/projects?text={text}"), json!({}));
+        let name = |folder: &Value| (folder["name"].as_str().unwrap().rsplit('/').next().unwrap().to_string(), !folder["id"].is_null());
+        found.as_array().unwrap().iter().map(name).collect::<Vec<_>>()
+    };
+    let named = |names: &[(&str, bool)]| names.iter().map(|(name, is_open)| (name.to_string(), *is_open)).collect::<Vec<_>>();
+    assert_eq!(list(""), named(&[("work", true), ("other", true), ("inner", true), ("new", true)]));
+    assert_eq!(list("INNER"), named(&[("inner", true)]));
+    let folder = sandbox.path("wo").canonicalize().unwrap_or(sandbox.path("wo"));
+    assert_eq!(list(folder.to_str().unwrap())[0], ("work".to_string(), true));
 }
 
 #[test]

@@ -13,7 +13,8 @@ interface Props<Item> {
     /** What an item is called, to find it again in another list. */
     id: (item: Item) => string
     type: (text: string) => void
-    choose: (item: Item) => void
+    /** With ctrl or the middle button, in another tab of the browser. */
+    choose: (item: Item, isElsewhere: boolean) => void
     close: () => void
     /** Next to the field. */
     beside?: JSX.Element
@@ -29,7 +30,7 @@ export function Picker<Item>(props: Props<Item>) {
     let dialog!: HTMLDialogElement
     let field!: HTMLInputElement
     const [selected, setSelected] = createSignal(0)
-    const [isChosen, setChosen] = createSignal(false)
+    const [chosen, setChosen] = createSignal<{ isElsewhere: boolean }>()
     /** The one to which the user has gone. It stays selected when the list changes by itself. */
     let kept: string | undefined
     createEffect(
@@ -53,17 +54,24 @@ export function Picker<Item>(props: Props<Item>) {
     onCleanup(() => dialog.close())
     // The list can still be that of an earlier text when enter is pressed.
     createEffect(() => {
-        if (!isChosen() || props.isLoading) return
-        setChosen(false)
+        const how = chosen()
+        if (!how || props.isLoading) return
+        setChosen(undefined)
         const item = props.items?.[selected()]
-        if (item !== undefined) props.choose(item)
+        if (item !== undefined) props.choose(item, how.isElsewhere)
     })
 
-    const press = (event: KeyboardEvent) => {
+    const press = (event: MouseEvent, index: number) => {
+        // A button in the row has its own action.
+        if ((event.target as Element).closest("button")) return
+        select(index)
+        setChosen({ isElsewhere: event.ctrlKey || event.button === 1 })
+    }
+    const move = (event: KeyboardEvent) => {
         const count = props.items?.length ?? 0
         const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
         if (step && count > 0) select((selected() + step + count) % count)
-        else if (event.key === "Enter" && !event.isComposing && !event.repeat) setChosen(true)
+        else if (event.key === "Enter" && !event.isComposing && !event.repeat) setChosen({ isElsewhere: event.ctrlKey })
         else return
         event.preventDefault()
     }
@@ -86,7 +94,7 @@ export function Picker<Item>(props: Props<Item>) {
                     placeholder={props.placeholder}
                     spellcheck={false}
                     onInput={(event) => type(event.currentTarget.value)}
-                    onKeyDown={press}
+                    onKeyDown={move}
                 />
                 {props.beside}
             </div>
@@ -103,10 +111,8 @@ export function Picker<Item>(props: Props<Item>) {
                                 tabIndex={-1}
                                 aria-selected={index() === selected()}
                                 ref={(row) => createEffect(() => index() === selected() && row.scrollIntoView({ block: "nearest" }))}
-                                onClick={() => {
-                                    select(index())
-                                    setChosen(true)
-                                }}
+                                onClick={(event) => press(event, index())}
+                                onAuxClick={(event) => event.button === 1 && press(event, index())}
                             >
                                 {props.children(item)}
                             </div>

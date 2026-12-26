@@ -48,17 +48,21 @@ pub async fn run(project: Arc<Project>, shown: watch::Receiver<Shown>, news: mps
 
 /// A path that is new here counts as changed, because it can have changed since the page has read it.
 async fn follow_paths(project: &Arc<Project>, mut shown: watch::Receiver<Shown>, news: &mpsc::Sender<ToPage>) -> Result<()> {
-    let mut stamps: HashMap<String, Stamp> = HashMap::new();
+    let (mut stamps, mut exists): (HashMap<String, Stamp>, bool) = (HashMap::new(), true);
     loop {
         let paths = shown.wait_for(|shown| shown.is_visible).await?.paths.clone();
         let started = Instant::now();
         let project = project.clone();
-        let look = tokio::task::spawn_blocking(move || look(&project, paths)).await?;
+        let (look, is_there) = tokio::task::spawn_blocking(move || (look(&project, paths), project.folder().is_dir())).await?;
         let duration = started.elapsed();
 
         let changed: Vec<String> =
             look.iter().filter(|(path, stamp)| stamps.get(*path) != Some(stamp)).map(|(path, _)| path.clone()).collect();
         stamps = look;
+        if exists != is_there {
+            exists = is_there;
+            news.send(ToPage::Folder { exists }).await?;
+        }
         if !changed.is_empty() {
             news.send(ToPage::Changed { paths: changed }).await?;
         }

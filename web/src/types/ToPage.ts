@@ -5,4 +5,4 @@ import type { Terminal } from "./Terminal.ts";
 /**
  * What a tab hears. The output of sai comes as binary messages.
  */
-export type ToPage = { "type": "terminal" } & Terminal | { "type": "changed", paths: Array<string>, } | { "type": "git", state: Git | null, } | { "type": "alive" };
+export type ToPage = { "type": "terminal" } & Terminal | { "type": "changed", paths: Array<string>, } | { "type": "git", state: Git | null, } | { "type": "folder", exists: boolean, } | { "type": "closed" } | { "type": "alive" };

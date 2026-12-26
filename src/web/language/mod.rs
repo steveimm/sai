@@ -19,6 +19,7 @@ use crate::files::follow_links;
 use crate::find::walker;
 use crate::web::language::disk::{Stamps, Written};
 use crate::web::language::process::{Order, Page};
+use crate::web::project::Project;
 use crate::web::server::Server;
 use crate::web::tab::{self, SEND_TIME, SIGN_OF_LIFE, Stream, ToPage};
 
@@ -175,6 +176,11 @@ pub struct Languages {
 }
 
 impl Languages {
+    /// Ends all of them, because each one stops when nobody can give it an order any more.
+    pub async fn end(&self) {
+        self.running.lock().await.clear();
+    }
+
     /// Gives a server to a page. The one that had it before loses it.
     async fn join(&self, kind: &'static Kind, project: &Path, page: Page) {
         let mut running = self.running.lock().await;
@@ -200,13 +206,13 @@ impl Languages {
 }
 
 /// Connects a tab to a language server until one of them is gone. After the answer to the login, each message is one of the protocol.
-pub async fn talk(server: Arc<Server>, kind: &'static Kind, stream: Stream) -> Result<()> {
+pub async fn talk(server: Arc<Server>, project: Arc<Project>, kind: &'static Kind, stream: Stream) -> Result<()> {
     let (mut sink, mut source) = tab::login(&server, stream).await?.split();
     sink.send(ToPage::Alive.message()).await?;
     let (input, from_page) = mpsc::channel(MAX_WAITING);
     let (to_page, mut output) = mpsc::channel(MAX_WAITING);
     let (end, ended) = oneshot::channel();
-    server.project.languages.join(kind, server.project.folder(), Page { input: from_page, output: to_page, end }).await;
+    project.languages.join(kind, project.folder(), Page { input: from_page, output: to_page, end }).await;
 
     let is_alive = AtomicBool::new(true);
     let read = async {
@@ -243,6 +249,7 @@ pub async fn talk(server: Arc<Server>, kind: &'static Kind, stream: Stream) -> R
     tokio::select! {
         end = read => end,
         end = write => end,
+        () = project.closed() => Ok(()),
     }
 }
 

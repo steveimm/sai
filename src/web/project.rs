@@ -1,47 +1,69 @@
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::Result;
 use hyper::StatusCode;
-use serde::Serialize;
+use tokio_util::sync::CancellationToken;
 
 use crate::files::follow_links;
 use crate::find::FileIndex;
 use crate::start;
-use crate::text::display_path;
-use crate::web::api::{Failure, Nothing};
+use crate::text::new_id;
+use crate::web::api::Failure;
 use crate::web::git::Repository;
-use crate::web::language::{self, LanguageServer, Languages};
+use crate::web::language::{Languages, disk};
+use crate::web::pane::Pane;
 
-/// The folder that the page shows. All paths of the page are relative to it.
+/// A folder that is open, with all that belongs to it. All paths of its pages are relative to it.
 pub struct Project {
+    /// Another one each time the folder is opened. So a request of a page that belongs to a closed project reaches no other one.
+    id: String,
     folder: PathBuf,
+    pub pane: Arc<Pane>,
     pub repository: Repository,
-    /// Held by a request that changes files, so that no other one gets between its look at a file and its change.
-    pub changes: Mutex<()>,
+    closed: CancellationToken,
     pub names: Mutex<FileIndex>,
     pub languages: Languages,
-}
-
-/// What the page has to know before it can show anything.
-/// A page that was open before and gets another answer loads itself again.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct Welcome {
-    folder: String,
-    /// The folder with `~` for that of the user.
-    name: String,
-    version: &'static str,
-    /// Those that sai knows, also when they are not installed.
-    language_servers: Vec<LanguageServer>,
 }
 
 impl Project {
     pub fn new(folder: PathBuf) -> Result<Self> {
         let folder = start::find_folder(&folder)?;
         let names = Mutex::new(FileIndex::new(folder.clone()));
-        Ok(Self { folder, repository: Repository::default(), changes: Mutex::default(), names, languages: Languages::default() })
+        let pane = Arc::new(Pane::new(&folder)?);
+        let (repository, languages, closed) = (Repository::default(), Languages::default(), CancellationToken::new());
+        Ok(Self { id: new_id(), folder, pane, repository, closed, names, languages })
+    }
+
+    /// Runs what goes on without a request, until the project is closed.
+    pub async fn run(self: Arc<Self>) {
+        tokio::select! {
+            () = self.repository.watch(&self.folder) => {}
+            () = disk::follow(&self) => {}
+            () = self.closed() => {}
+        }
+        self.languages.end().await;
+    }
+
+    pub fn close(&self) {
+        self.pane.close();
+        self.closed.cancel();
+    }
+
+    /// Waits until the project is closed.
+    pub async fn closed(&self) {
+        self.closed.cancelled().await;
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Held by a request that changes files, so that no other one gets between its look at a file and its change.
+    /// It is the same one for all projects, because the folder of one can be inside of that of another.
+    pub fn lock_files(&self) -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().expect("a panic ends sai")
     }
 
     pub fn folder(&self) -> &Path {
@@ -68,11 +90,6 @@ impl Project {
             _ => Err(Failure::new(StatusCode::BAD_REQUEST, "This is not the name of a file or a folder.")),
         }
     }
-}
-
-pub fn welcome(project: &Project, _: Nothing) -> Result<Welcome, Failure> {
-    let folder = project.folder.display().to_string();
-    Ok(Welcome { folder, name: display_path(&project.folder), version: env!("CARGO_PKG_VERSION"), language_servers: language::list() })
 }
 
 #[cfg(test)]

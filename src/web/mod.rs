@@ -9,6 +9,7 @@ mod names;
 mod page;
 mod pane;
 mod project;
+mod projects;
 mod search;
 mod server;
 mod tab;
@@ -71,7 +72,7 @@ pub fn parse(args: &[OsString]) -> Result<Option<Command>> {
 pub async fn run(command: Command) -> Result<ExitCode> {
     let Command::Serve { host, port } = command else { return show(HELP).map(|()| ExitCode::SUCCESS) };
     start::watch_panics();
-    let server = Arc::new(Server::new(start::current_dir()?)?);
+    let server = Arc::new(Server::new(&start::current_dir()?)?);
     let listener = TcpListener::bind((host.as_str(), port)).await.map_err(|error| match error.kind() {
         ErrorKind::AddrInUse => anyhow!("Port {port} is already in use. Choose another one with --port."),
         _ => anyhow!(error).context(format!("Cannot listen on {host}")),
@@ -84,11 +85,8 @@ pub async fn run(command: Command) -> Result<ExitCode> {
         warn("The connection is not encrypted. Whoever can read it can run commands on this computer.");
     }
 
-    let project = &server.project;
     tokio::select! {
         () = accept(&listener, &server) => Ok(ExitCode::SUCCESS),
-        () = project.repository.watch(project.folder()) => Ok(ExitCode::SUCCESS),
-        () = language::disk::follow(project) => Ok(ExitCode::SUCCESS),
         code = stopped() => Ok(ExitCode::from(code)),
         () = start::panicked() => Err(anyhow!("A part of sai crashed, so the server has ended.")),
     }

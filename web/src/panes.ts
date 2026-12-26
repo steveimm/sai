@@ -20,6 +20,7 @@ const [wanted, setWanted] = createSignal<View>()
 /** Whether the user is opening a file by its name. */
 const [showsNames, setShowsNames] = createSignal(false)
 const [showsBranches, setShowsBranches] = createSignal(false)
+const [showsFolders, setShowsFolders] = createSignal(false)
 /** Whether sai has rung the bell and nobody has looked at it since. */
 const [hasRung, setHasRung] = createSignal(false)
 
@@ -30,9 +31,11 @@ export {
     setHasRung,
     setMode,
     setShowsBranches,
+    setShowsFolders,
     setShowsNames,
     setWanted,
     showsBranches,
+    showsFolders,
     showsNames,
     sizes,
     view,

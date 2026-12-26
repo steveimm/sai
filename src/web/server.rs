@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 use std::fs::File;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::Path;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,8 +20,7 @@ use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body
 use crate::web::api::{self, Failure, Reply};
 use crate::web::language::{self, Kind};
 use crate::web::page;
-use crate::web::pane::Pane;
-use crate::web::project::Project;
+use crate::web::projects::Projects;
 use crate::web::tab::{self, Stream};
 
 /// How long a connection may take to say what it wants.
@@ -35,17 +34,16 @@ const CONTENT_POLICY: &str = "default-src 'none'; script-src 'self'; style-src '
 /// Everything that lives as long as `sai serve`.
 pub struct Server {
     token: String,
-    pub project: Arc<Project>,
-    pub pane: Arc<Pane>,
+    projects: Arc<Projects>,
 }
 
 impl Server {
-    pub fn new(folder: PathBuf) -> Result<Self> {
+    /// Opens the first folder.
+    pub fn new(folder: &Path) -> Result<Self> {
         let mut random = [0; 32];
         File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut random)).context("Cannot make a token")?;
         let token = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        let project = Arc::new(Project::new(folder)?);
-        Ok(Self { token, pane: Arc::new(Pane::new(project.folder())?), project })
+        Ok(Self { token, projects: Arc::new(Projects::new(folder)?) })
     }
 
     pub fn token(&self) -> &str {
@@ -97,15 +95,20 @@ impl Server {
         {
             return Ok(file.map(BodyExt::boxed_unsync));
         }
-        if request.uri().path() == "/socket" {
+        // A request about a project has its ID in front. There is no other way to one, and no default.
+        let path = request.uri().path().to_string();
+        let own = path.strip_prefix("/project/").and_then(|path| Some(path.split_at(path.find('/')?)));
+        if let Some((id, "/socket")) = own {
             check_origin(headers)?;
-            return open_socket(request, |stream| tab::talk(self, stream));
+            let project = self.projects.find(id)?;
+            return open_socket(request, |stream| tab::talk(self, project, stream));
         }
-        if request.uri().path() == "/language" {
+        if let Some((id, "/language")) = own {
             check_origin(headers)?;
+            let project = self.projects.find(id)?;
             let kind = request.uri().query().and_then(Kind::wanted);
             let kind = kind.ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "There is no such language server."))?;
-            return open_socket(request, |stream| language::talk(self, kind, stream));
+            return open_socket(request, |stream| language::talk(self, project, kind, stream));
         }
 
         if !self.has_token(&request) {
@@ -117,7 +120,10 @@ impl Server {
                 return Err(Failure::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "The request is not JSON."));
             }
         }
-        api::answer(self.project.clone(), request).await
+        match own {
+            Some((id, path)) => api::answer(self.projects.find(id)?, path, request).await,
+            None => api::answer_all(self.projects.clone(), request).await,
+        }
     }
 }
 

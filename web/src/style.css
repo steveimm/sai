@@ -495,6 +495,24 @@ dialog .choices {
     white-space: nowrap;
 }
 
+/* Only the end of a long path is shown, because that names the folder. The path itself is in a bdi. */
+.path {
+    overflow: hidden;
+    direction: rtl;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.picker .path {
+    flex: 1;
+    padding: 0 12px 0 4px;
+    text-align: left;
+}
+
+.picker .state {
+    padding-left: 12px;
+}
+
 .picker {
     width: 90vw;
     max-width: 560px;
@@ -629,6 +647,7 @@ dialog .choices {
 }
 
 .row:hover .actions,
+.row[aria-selected="true"] .actions,
 .row:focus-within .actions {
     display: flex;
 }

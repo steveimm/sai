@@ -98,7 +98,8 @@ src/web/mod.rs         sai serve
 src/web/server.rs      connections, the login and the rules of security
 src/web/page.rs        the files of the page, which build.rs embeds
 src/web/api.rs         the requests of the page and their handlers
-src/web/project.rs     the folder of the project and its paths
+src/web/projects.rs    all open projects: opens, lists and closes them
+src/web/project.rs     one project: its folder, its paths and what runs for it
 src/web/tab.rs         the WebSocket of one tab and its messages
 src/web/pane.rs        sai in a pseudo-terminal, with modes.rs for what a later tab has to hear
 src/web/watch.rs       tells a tab what has changed on disk
@@ -116,6 +117,7 @@ src/web/types.rs       writes the types of the page
 web/src/main.tsx       starts the page
 web/src/layout.tsx     the strip and the panes, with kept.tsx for views that stay while they are hidden
 web/src/bar.tsx        the bar at the top
+web/src/folders.tsx    the list of folders, to open and close them
 web/src/border.tsx     the line between two panes, which changes their size
 web/src/bottom.tsx     the pane at the bottom
 web/src/panes.ts       mode, view, and which panes are open and how large
@@ -563,9 +565,18 @@ web/src/compare.ts     finds what differs between two texts
   So a request that never ends would block the document, and each one has a limit and ends with a dead connection, see `endRequests`.
 - Unsaved text is in `sessionStorage`, because two tabs of the browser would replace each other's text in `localStorage`.
   What `remembered` stores is in both: each tab has its own, and a new one starts with the last value of all.
-- A page belongs to the project with which it has started, and never acts on another one that gets its address.
-  All its requests have `ownToken`, which `connect` changes only for a server of the same project.
-  It loads itself again only without any unsaved text, see `checkBeforeReload`.
+- Each request and each WebSocket names its project by the ID in front of its path, see `Server::route` and `addressIn`.
+  There is no default, and a handler gets only this project.
+  A folder has a new ID each time it is opened, so a late request of an old page reaches nothing: 410 after closing, 421 on another server.
+  Only `connect` asks again then, by the folder, and all other requests fail as without a connection.
+- A page shows one folder until it is loaded again, so none of its state can belong to another one.
+  The storage of the browser is for all of them, so what belongs to a folder has the folder in its key.
+- The address of the page names the folder, and any other page can lead there.
+  sai starts the servers of a folder, so an unknown one is opened only after the user has said so, see `Projects::is_known`.
+- One open folder can be inside of another one, so `Project::lock_files` is one lock for all.
+  The lock of the index is not, because a hook can hold it for minutes, and git refuses a second one itself.
+- What goes on without a request belongs in `Project::run`, and a loop for a tab has to wait for `Project::closed` too.
+- The page loads itself again for a new version of sai only without any unsaved text, see `checkBeforeReload`.
   After a reload, Firefox closes the tab without a question until the user has touched the page.
 - A file is saved with the bytes that it had, apart from what the user has changed.
   Only when all its line ends are those of Windows, they are the separator of the lines.
@@ -901,7 +912,8 @@ Ask before you change one.
   Only subagents change files at the same time, and a change is quick.
 - The page shows sai's own interface in xterm.js, and no second chat.
   So all of sai works there, and the engine needs no protocol for a page.
-- One `sai serve` serves one folder, so each project keeps its own environment, and an update or a crash ends only one.
+- One `sai serve` has all folders, each with its own sai and language servers, because the owner works in several at once.
+  Their commands share the environment of the server, and its end or a crash ends all of them.
 - `sai serve` never takes another port by itself and opens no browser.
   Other users can read the arguments of a program, and the address has the token.
 - No axum, no git library, no file watcher and no crate for the pseudo-terminal.

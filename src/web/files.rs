@@ -179,7 +179,7 @@ pub fn write(project: &Project, Save { path, text, hash: known }: &Save, creates
     if text.len() as u64 > MAX_BYTES {
         return Err(too_large(path));
     }
-    let _lock = project.changes.lock().expect("a panic ends sai");
+    let _lock = project.lock_files();
     let file = project.resolve(path)?;
     let old = match read(&file) {
         Ok(old) => Some(old),
@@ -202,7 +202,7 @@ fn already_there(path: &str) -> Failure {
 
 /// Creates the folders above it too.
 pub fn create(project: &Project, NewEntry { path, is_folder }: NewEntry) -> Result<(), Failure> {
-    let _lock = project.changes.lock().expect("a panic ends sai");
+    let _lock = project.lock_files();
     let place = project.place(&path)?;
     let create = || {
         fs::create_dir_all(place.parent().unwrap_or(&place))?;
@@ -214,7 +214,7 @@ pub fn create(project: &Project, NewEntry { path, is_folder }: NewEntry) -> Resu
 }
 
 pub fn rename(project: &Project, Rename { from, to }: Rename) -> Result<(), Failure> {
-    let _lock = project.changes.lock().expect("a panic ends sai");
+    let _lock = project.lock_files();
     let (old, new) = (project.place(&from)?, project.place(&to)?);
     let there = old.symlink_metadata().map_err(|error| failed("rename", &from, &error))?;
     // On macOS, a name that differs only in case is already there, as the same file. Another hard link to it is not renamed.
@@ -231,7 +231,7 @@ pub fn rename(project: &Project, Rename { from, to }: Rename) -> Result<(), Fail
 
 /// Deletes a folder with its content, and of a link only the link.
 pub fn delete(project: &Project, Location { path }: Location) -> Result<(), Failure> {
-    let _lock = project.changes.lock().expect("a panic ends sai");
+    let _lock = project.lock_files();
     let place = project.place(&path)?;
     let delete = || if place.symlink_metadata()?.is_dir() { fs::remove_dir_all(&place) } else { fs::remove_file(&place) };
     delete().map_err(|error| failed("delete", &path, &error))?;

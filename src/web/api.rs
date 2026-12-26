@@ -9,7 +9,8 @@ use hyper::{Method, Request, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::web::project::{self, Project};
+use crate::web::project::Project;
+use crate::web::projects::{self, Projects};
 use crate::web::{branches, changes, files, names, search};
 
 /// More than the text of any file that the page can edit.
@@ -41,9 +42,10 @@ impl Failure {
 pub struct Nothing {}
 
 /// Answers a request that comes from the page. Each handler gets the project and its input, and may block.
-pub async fn answer(project: Arc<Project>, request: Request<Incoming>) -> Result<Reply, Failure> {
-    match (request.method(), request.uri().path()) {
-        (&Method::GET, "/api/project") => run(project, request, project::welcome).await,
+/// The path is that behind the ID of the project.
+pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming>) -> Result<Reply, Failure> {
+    match (request.method(), path) {
+        (&Method::GET, "/api/project") => run(project, request, projects::again).await,
         (&Method::GET, "/api/changes") => run_git(project, request, changes::list).await,
         (&Method::GET, "/api/changes/file") => run_git(project, request, changes::file).await,
         (&Method::POST, "/api/changes/stage") => run_git(project, request, changes::stage).await,
@@ -72,17 +74,29 @@ pub async fn answer(project: Arc<Project>, request: Request<Incoming>) -> Result
     }
 }
 
-async fn run<Input, Output>(
-    project: Arc<Project>,
+/// Answers a request that is about no single project.
+pub async fn answer_all(projects: Arc<Projects>, request: Request<Incoming>) -> Result<Reply, Failure> {
+    match (request.method(), request.uri().path()) {
+        (&Method::GET, "/api/projects") => run(projects, request, projects::list).await,
+        (&Method::POST, "/api/projects/open") => run(projects, request, projects::open).await,
+        (&Method::POST, "/api/projects/close") => run(projects, request, projects::close).await,
+        _ => Err(Failure::new(StatusCode::NOT_FOUND, "There is nothing at this address.")),
+    }
+}
+
+/// `place` is a project, or all of them.
+async fn run<Place, Input, Output>(
+    place: Arc<Place>,
     request: Request<Incoming>,
-    handler: impl FnOnce(&Project, Input) -> Result<Output, Failure> + Send + 'static,
+    handler: impl FnOnce(&Place, Input) -> Result<Output, Failure> + Send + 'static,
 ) -> Result<Reply, Failure>
 where
+    Place: Send + Sync + 'static,
     Input: DeserializeOwned + Send + 'static,
     Output: Serialize + Send + 'static,
 {
     let input = read(request).await?;
-    let output = tokio::task::spawn_blocking(move || handler(&project, input)).await.expect("a panic ends sai")?;
+    let output = tokio::task::spawn_blocking(move || handler(&place, input)).await.expect("a panic ends sai")?;
     Ok(json(StatusCode::OK, &output))
 }
 

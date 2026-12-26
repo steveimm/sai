@@ -4,7 +4,9 @@ import { createRoot, createSignal } from "solid-js"
 import type { ToPage } from "../src/types/ToPage.ts"
 
 const stored = new Map([["token", "right"]])
-const status = { now: 200, folder: "/work", token: "right" }
+/** The server at the address: whether it answers, its token, the ID of each open folder, and those that were closed. */
+const status = { now: 200, token: "right", open: new Map([["/work", "1"]]), closed: new Set<string>() }
+const asked: string[] = []
 const sockets: Socket[] = []
 let isReloaded = false
 let lastToken: string | undefined
@@ -16,7 +18,10 @@ class Socket {
     onclose = () => {}
     onmessage: ((_: { data: string }) => void) | null = null
 
-    constructor() {
+    address: string
+
+    constructor(address: string) {
+        this.address = address
         sockets.push(this)
     }
 
@@ -37,18 +42,37 @@ Object.assign(globalThis, {
         if (name === "hashchange") hashchange = listener
     },
     document: { visibilityState: "visible", addEventListener: () => {} },
-    history: { replaceState: () => Object.assign(location, { hash: "" }) },
+    history: { replaceState: (_: unknown, __: string, address: string) => Object.assign(location, { hash: "", search: address.slice(1) }) },
     localStorage: { getItem: (key: string) => stored.get(key), setItem: (key: string, value: string) => stored.set(key, value) },
-    location: { hash: "#token=wrong", pathname: "/", protocol: "https:", host: "a", reload: () => (isReloaded = true) },
-    fetch: async (_: string, { headers }: RequestInit) => {
+    location: {
+        hash: "#token=wrong",
+        pathname: "/",
+        search: "?folder=/work",
+        protocol: "https:",
+        host: "a",
+        reload: () => (isReloaded = true),
+    },
+    fetch: async (address: string, { headers, body }: RequestInit) => {
         if (status.now === 0) throw new TypeError()
         lastToken = (headers as Record<string, string>).authorization.replace("Bearer ", "")
-        const isKnown = lastToken === status.token
-        return isKnown ? Response.json({ folder: status.folder, version: "1" }) : Response.json({ error: "Wrong." }, { status: 401 })
+        asked.push(address)
+        const refuse = (status: number) => Response.json({ error: "Refused." }, { status })
+        if (lastToken !== status.token) return refuse(401)
+        const id = /^\/project\/(\w+)\//.exec(address)?.[1]
+        if (id && status.closed.has(id)) return refuse(410)
+        if (id && ![...status.open.values()].includes(id)) return refuse(421)
+        const { folder = "/work", isWanted } = JSON.parse(String(body ?? "{}"))
+        if (!id && !status.open.has(folder)) {
+            if (!isWanted) return refuse(403)
+            status.open.set(folder, String(10 + status.closed.size))
+        }
+        return Response.json({ id: id ?? status.open.get(folder), folder, version: "1" })
     },
 })
 
-const { checkBeforeReload, connection, git, RequestError, request, requestLines, start, watch } = await import("../src/server.ts")
+const { checkBeforeReload, connection, git, openAgain, RequestError, request, requestLines, start, watch } = await import(
+    "../src/server.ts"
+)
 const settle = () => new Promise((done) => setImmediate(done))
 const terminal: ToPage = { type: "terminal", size: { columns: 80, rows: 24 }, isDark: true, progress: "running" }
 
@@ -66,8 +90,8 @@ test("the page connects again and says anew what it shows", async (context) => {
     })
 
     start()
-    // The address had a token that is wrong, so the stored one still counts.
-    assert.equal(location.hash, "")
+    // The address had a token that is wrong, so the stored one still counts. The folder stays in it.
+    assert.deepEqual([location.hash, location.search], ["", "?folder=/work"])
     await settle()
     sockets[0].onopen()
     assert.deepEqual([connection(), sockets[0].sent], ["starting", [{ type: "login", token: "right" }]])
@@ -114,26 +138,36 @@ test("the page connects again and says anew what it shows", async (context) => {
     await settle()
     assert.deepEqual([stored.get("token"), sockets.length], ["new", 3])
 
-    // Another project gets the address, and another tab has stored its token already.
-    Object.assign(status, { folder: "/other", token: "other" })
+    // Another server gets the address, and another tab has stored its token already.
+    Object.assign(status, { token: "other", open: new Map([["/other", "2"]]) })
     sockets[2].onclose()
     stored.set("token", "other")
     const save = async () => {
         await assert.rejects(request("PUT", "/api/file"), (error) => error instanceof RequestError && error.status === 0)
-        assert.equal(lastToken, "new")
+        assert.equal(asked.at(-1), "/project/1/api/file")
     }
     await save()
+    assert.equal(lastToken, "new")
+    // The page opens its own folder there, and never acts on the other one.
     checkBeforeReload(() => false)
     context.mock.timers.tick(2000)
     await settle()
-    assert.deepEqual([connection(), isReloaded, sockets.length], ["replaced", false, 3])
-    await save()
+    assert.deepEqual([sockets.length, sockets[3].address, status.open.get("/work")], [4, "wss://a/project/10/socket", "10"])
+    await request("PUT", "/api/file")
+    assert.equal(asked.at(-1), "/project/10/api/file")
 
-    // The page of another project has to start from nothing.
-    checkBeforeReload(() => true)
-    context.mock.timers.tick(2000)
+    // The user closes the folder in another tab, and opens it again only here.
+    status.open.delete("/work")
+    status.closed.add("10")
+    sockets[3].say(terminal)
+    sockets[3].say({ type: "closed" })
+    assert.equal(connection(), "closed")
+    context.mock.timers.tick(20_000)
     await settle()
-    assert.deepEqual([isReloaded, sockets.length], [true, 3])
+    assert.deepEqual([connection(), sockets.length, isReloaded], ["closed", 4, false])
+    await openAgain()
+    sockets[4].say(terminal)
+    assert.deepEqual([connection(), sockets[4].address], ["open", "wss://a/project/11/socket"])
 })
 
 test("values that arrive in parts are read as a whole", async (context) => {

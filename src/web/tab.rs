@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use crate::web::git::Git;
 use crate::web::pane::{Size, Terminal};
+use crate::web::project::Project;
 use crate::web::server::Server;
 use crate::web::watch::{self as disk, Shown};
 
@@ -57,6 +58,12 @@ pub enum ToPage {
     Git {
         state: Option<Git>,
     },
+    /// Whether the folder itself is still there.
+    Folder {
+        exists: bool,
+    },
+    /// The user has closed the folder. This is the last message.
+    Closed,
     /// Comes regularly, because a page cannot see a ping.
     Alive,
 }
@@ -85,15 +92,15 @@ pub async fn login(server: &Server, stream: Stream) -> Result<WebSocketStream<St
 }
 
 /// Talks to one tab until it is gone.
-pub async fn talk(server: Arc<Server>, stream: Stream) -> Result<()> {
+pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) -> Result<()> {
     let (mut sink, mut source) = login(&server, stream).await?.split();
-    let (tab, first, mut output) = server.pane.join();
+    let (tab, first, mut output) = project.pane.join();
     for message in first {
         sink.send(message).await?;
     }
     let (shown, on_shown) = watch::channel(Shown::default());
     let (sender, mut news) = mpsc::channel(8);
-    tokio::spawn(disk::run(server.project.clone(), on_shown, sender));
+    tokio::spawn(disk::run(project.clone(), on_shown, sender));
 
     let mut signs = tokio::time::interval(SIGN_OF_LIFE);
     let (mut is_alive, mut has_dark) = (true, true);
@@ -101,18 +108,22 @@ pub async fn talk(server: Arc<Server>, stream: Stream) -> Result<()> {
         let message = tokio::select! {
             // A tab that is too slow has missed something. It connects again and then gets a full picture.
             message = output.recv() => message?,
+            () = project.closed() => {
+                sink.send(ToPage::Closed.message()).await?;
+                return Ok(sink.close().await?);
+            }
             Some(news) = news.recv() => news.message(),
             message = source.next() => {
                 match message.context("The tab is gone")?? {
-                    Message::Binary(keys) => server.pane.write(tab, keys),
+                    Message::Binary(keys) => project.pane.write(tab, keys),
                     Message::Text(text) => match serde_json::from_str(&text)? {
                         FromPage::Show { paths, is_visible } => drop(shown.send_replace(Shown { paths, is_visible })),
-                        FromPage::Use { size } => server.pane.give_to(tab, size, has_dark),
+                        FromPage::Use { size } => project.pane.give_to(tab, size, has_dark),
                         FromPage::Colors { is_dark } => {
                             has_dark = is_dark;
-                            server.pane.recolor(tab, is_dark);
+                            project.pane.recolor(tab, is_dark);
                         }
-                        FromPage::Start => server.pane.start(tab, has_dark),
+                        FromPage::Start => project.pane.start(tab, has_dark),
                         FromPage::Login { .. } => bail!("The tab has logged in twice"),
                     },
                     Message::Pong(_) => is_alive = true,

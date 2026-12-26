@@ -11,7 +11,7 @@ use crate::web::changes::{Changes, Sides, Undone};
 use crate::web::files::{Entry, Location, NewEntry, Rename, Save, Saved, TextFile, Wanted};
 use crate::web::language::Ended;
 use crate::web::names::{Links, Name, Names};
-use crate::web::project::Welcome;
+use crate::web::projects::{Close, Folder, Open, Typed, Welcome};
 use crate::web::search::{Found, Replace, Replaced};
 use crate::web::tab::{FromPage, ToPage};
 
@@ -29,6 +29,10 @@ fn the_types_of_the_page_are_up_to_date() {
     FromPage::export_all(&config).unwrap();
     ToPage::export_all(&config).unwrap();
     Welcome::export_all(&config).unwrap();
+    Open::export_all(&config).unwrap();
+    Close::export_all(&config).unwrap();
+    Typed::export_all(&config).unwrap();
+    Folder::export_all(&config).unwrap();
     Changes::export_all(&config).unwrap();
     Branches::export_all(&config).unwrap();
     Target::export_all(&config).unwrap();

@@ -70,9 +70,12 @@ struct State {
     /// The tab that was used last. Only its input counts, or each tab would answer the questions of the program.
     user: usize,
     tabs: usize,
+    is_closed: bool,
 }
 
 enum Order {
+    /// Closes the terminal, as if its window were closed.
+    Close,
     Write(Bytes),
     Resize(Size),
     Redraw,
@@ -88,7 +91,7 @@ impl Pane {
             program: std::env::current_exe().context("Cannot find the program of sai")?,
             folder: folder.into(),
             output: broadcast::channel(MAX_WAITING).0,
-            state: Mutex::new(State { terminal, modes: Modes::default(), orders: None, user: 0, tabs: 0 }),
+            state: Mutex::new(State { terminal, modes: Modes::default(), orders: None, user: 0, tabs: 0, is_closed: false }),
         })
     }
 
@@ -141,10 +144,17 @@ impl Pane {
         }
     }
 
+    /// Ends sai for good.
+    pub fn close(&self) {
+        let mut state = self.state();
+        state.is_closed = true;
+        state.order(Order::Close);
+    }
+
     /// Starts sai, unless it runs already. This tab then answers what sai asks at its start.
     pub fn start(self: &Arc<Self>, tab: usize, is_dark: bool) {
         let mut state = self.state();
-        if state.terminal.progress == Progress::Running {
+        if state.is_closed || state.terminal.progress == Progress::Running {
             return;
         }
         state.user = tab;
@@ -214,6 +224,7 @@ impl Pane {
                     }
                 }
                 Some(order) = orders.recv() => match order {
+                    Order::Close => break,
                     Order::Write(keys) => unwritten.extend_from_slice(&keys),
                     Order::Resize(new) => {
                         size = new;

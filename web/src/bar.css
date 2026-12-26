@@ -8,14 +8,10 @@
     border-bottom: 1px solid var(--line);
 }
 
-/* Only the end of a long path is shown, because that names the folder. */
 .bar .folder {
     flex: 0 1 auto;
     min-width: 48px;
-    overflow: hidden;
-    direction: rtl;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    color: var(--text);
 }
 
 .bar .session {
@@ -33,6 +29,10 @@
     position: relative;
     flex: none;
     color: var(--dim);
+}
+
+.bar .folder:hover {
+    color: var(--accent);
 }
 
 .bar .panes {

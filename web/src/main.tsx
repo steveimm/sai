@@ -1,11 +1,15 @@
 import "./style.css"
-import { Match, Show, Switch } from "solid-js"
+import { lazy, Match, Show, Switch } from "solid-js"
 import { render } from "solid-js/web"
+import { Dialog } from "./dialog.tsx"
 import { listenForKeys } from "./keys.ts"
 import { Layout } from "./layout.tsx"
-import { connection, project, start } from "./server.ts"
+import { setShowsFolders, showsFolders } from "./panes.ts"
+import { connection, exists, openAgain, project, reason, start } from "./server.ts"
 import { restoreTabs } from "./tabs.ts"
 import { restoreUnsaved } from "./unsaved.ts"
+
+const Folders = lazy(() => import("./folders.tsx"))
 
 function Page() {
     return (
@@ -21,18 +25,45 @@ function Page() {
                 <Match when={connection() === "lost"}>
                     <div class="notice warning">■ No connection to sai serve</div>
                 </Match>
-                <Match when={connection() === "replaced"}>
-                    <div class="notice warning">
-                        ■ Another project is at this address now. Copy your unsaved text, or start sai serve in {project()?.folder} again.
-                    </div>
-                </Match>
                 <Match when={connection() === "outdated"}>
                     <div class="notice warning">■ sai has another version now. Save your files, and the page loads itself again.</div>
                 </Match>
                 <Match when={connection() === "refused"}>
                     <div class="notice error">✗ The login is missing or out of date. Open the address that sai serve shows.</div>
                 </Match>
+                <Match when={connection() === "closed"}>
+                    <div class="notice warning">
+                        ■ {project()?.name ?? "The folder"} was closed, and its sai has ended.
+                        <button type="button" class="action" onClick={openAgain}>
+                            Open again
+                        </button>
+                    </div>
+                </Match>
+                <Match when={connection() === "missing"}>
+                    <div class="notice error">
+                        ✗ {reason()}
+                        <button type="button" class="action" onClick={openAgain}>
+                            Try again
+                        </button>
+                        <button type="button" class="action" onClick={() => setShowsFolders(true)}>
+                            Open another folder
+                        </button>
+                    </div>
+                </Match>
+                <Match when={!exists()}>
+                    <div class="notice warning">■ {project()?.name} is gone.</div>
+                </Match>
             </Switch>
+            <Show when={connection() === "asking"}>
+                <Dialog
+                    question={`Open ${reason()}? sai has not worked there yet, and starts with the settings of this folder.`}
+                    choices={[{ name: "Open", run: openAgain }]}
+                    cancel={() => location.assign("/")}
+                />
+            </Show>
+            <Show when={showsFolders()}>
+                <Folders />
+            </Show>
         </>
     )
 }

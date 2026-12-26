@@ -7,7 +7,7 @@ import { followLinks } from "./links.ts"
 import { hasRung, setHasRung, showSai, showsSai } from "./panes.ts"
 import { pasteText, takePaste } from "./paste.ts"
 import { nameIn } from "./paths.ts"
-import { listen, project, say, write } from "./server.ts"
+import { connection, listen, project, say, write } from "./server.ts"
 import { isDark } from "./theme.ts"
 import type { Size } from "./types/Size.ts"
 import type { Terminal } from "./types/Terminal.ts"
@@ -170,7 +170,7 @@ export function Sai() {
     return (
         <section class="sai" ref={pane} hidden={!showsSai()}>
             <div class="screen" ref={container} />
-            <Show when={terminal()?.progress === "ended"}>
+            <Show when={terminal()?.progress === "ended" && connection() === "open"}>
                 <button
                     type="button"
                     class="notice"
