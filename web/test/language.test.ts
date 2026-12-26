@@ -1,0 +1,220 @@
+import assert from "node:assert/strict"
+import { beforeEach, mock, test } from "node:test"
+import { Text } from "@codemirror/state"
+import type * as lsp from "vscode-languageserver-protocol"
+import type { Ended } from "../src/types/Ended.ts"
+import type { LanguageServer } from "../src/types/LanguageServer.ts"
+
+const ty: LanguageServer = { name: "ty", files: { py: "python" } }
+const files = new Map<string, string>()
+const listeners = new Map<string, () => void>()
+/** The connections to the language server, the latest one last. */
+const connections: Socket[] = []
+let main!: Socket
+
+interface Message {
+    id?: number
+    method?: string
+    // biome-ignore lint/suspicious/noExplicitAny: each method has other ones
+    params?: any
+}
+
+class Socket {
+    sent: Message[] = []
+    onopen = () => {}
+    onclose: (() => void) | null = () => {}
+    onmessage: ((_: { data: string }) => void) | null = null
+
+    constructor(address: string) {
+        if (address.endsWith("/socket")) main = this
+        else connections.push(this)
+    }
+
+    close() {}
+    send(text: string) {
+        this.sent.push(JSON.parse(text))
+    }
+    say(message: object) {
+        this.onmessage?.({ data: JSON.stringify(message) })
+    }
+    /** What the page has sent with this method. */
+    got(method: string) {
+        return this.sent.filter((message) => message.method === method).map((message) => message.params)
+    }
+    end(ended: Ended) {
+        this.say({ jsonrpc: "2.0", method: "sai/ended", params: ended })
+        this.onclose?.()
+    }
+}
+
+const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+Object.assign(globalThis, {
+    WebSocket: Socket,
+    addEventListener: (name: string, listener: () => void) => listeners.set(name, listener),
+    // CodeMirror looks at the styles.
+    document: { visibilityState: "visible", addEventListener: () => {}, documentElement: { style: {} } },
+    localStorage: storage,
+    sessionStorage: storage,
+    location: { hash: "", protocol: "http:", host: "a" },
+    fetch: async (address: string) => {
+        const path = new URL(address, "http://a").searchParams.get("path") ?? ""
+        if (!address.startsWith("/api/file")) return Response.json({ folder: "/work", version: "1", languageServers: [ty] })
+        return Response.json({ text: files.get(path), hash: `hash of ${files.get(path)}` })
+    },
+})
+
+const { documentAt } = await import("../src/documents.ts")
+const { pathOf, serverNamed, uriOf } = await import("../src/language.ts")
+const { start } = await import("../src/server.ts")
+const { closeTab, openTab, tabs } = await import("../src/tabs.ts")
+
+const settle = async () => {
+    for (let index = 0; index < 5; index++) await new Promise((done) => setImmediate(done))
+}
+const pass = async (time: number) => {
+    mock.timers.tick(time)
+    // Without a sign of life, the page would give up all its connections.
+    main.say({ type: "alive" })
+    await settle()
+}
+mock.timers.enable({ apis: ["setTimeout"] })
+start()
+await settle()
+main.say({ type: "alive" })
+const server = serverNamed(ty)
+const latest = () => connections[connections.length - 1]
+const text = (path: string) => documentAt(path).text() as Text
+
+async function open(path: string, content: string) {
+    files.set(path, content)
+    openTab({ kind: "file", path })
+    const document = documentAt(path)
+    await settle()
+    server.open(document)
+    return document
+}
+
+/** The language server accepts the page. */
+async function answer() {
+    latest().say({ type: "alive" })
+    const id = latest().sent.find((message) => message.method === "initialize")?.id
+    const capabilities: lsp.ServerCapabilities = {
+        textDocumentSync: 2,
+        diagnosticProvider: { interFileDependencies: true, workspaceDiagnostics: false },
+    }
+    latest().say({ jsonrpc: "2.0", id, result: { capabilities } })
+    await settle()
+}
+
+const publish = (path: string, version: number | undefined, message: string) => {
+    const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }
+    latest().say({ method: "textDocument/publishDiagnostics", params: { uri: uriOf(path), version, diagnostics: [{ range, message }] } })
+}
+const errorsOf = (path: string) =>
+    server
+        .errors()
+        .get(path)
+        ?.map(({ message }) => message)
+
+beforeEach(async () => {
+    tabs().forEach(closeTab)
+    await pass(3000)
+    connections.length = 0
+})
+
+test("an address is a path of the project, also with characters that each server writes in its own way", () => {
+    for (const path of ["src/a b.py", "src/ä+#%.py", "/usr/include/c++/15/vector"]) assert.equal(pathOf(uriOf(path)), path)
+    assert.equal(pathOf("file:///usr/include/c%2B%2B/15/vector"), "/usr/include/c++/15/vector")
+    assert.equal(pathOf("file:///usr/include/c++/15/vector"), "/usr/include/c++/15/vector")
+    assert.equal(pathOf("file:///work-old/a.py"), "/work-old/a.py")
+    assert.equal(pathOf("untitled:a"), undefined)
+})
+
+test("the server gets the unsaved text, and all of it again after the connection was lost", async () => {
+    const document = await open("a.py", "one\ntwo\n")
+    assert.deepEqual(latest().got("textDocument/didOpen"), [])
+    await answer()
+    assert.equal(latest().got("textDocument/didOpen")[0].textDocument.text, "one\ntwo\n")
+
+    const long = Text.of(["one", ...Array(500).fill("line"), ""])
+    document.edit(long)
+    document.edit(long.replace(4, 8, Text.of(["new"])))
+    await pass(300)
+    // Many keys are one message.
+    assert.equal(latest().got("textDocument/didChange").length, 1)
+    document.edit(text("a.py").replace(0, 3, Text.of(["1"])))
+    await pass(300)
+    const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }
+    assert.deepEqual(latest().got("textDocument/didChange")[1].contentChanges, [{ range, text: "1" }])
+
+    latest().onclose?.()
+    document.edit(text("a.py").replace(0, 1, Text.of(["last"])))
+    await pass(3000)
+    assert.equal(connections.length, 2)
+    await answer()
+    assert.match(latest().got("textDocument/didOpen")[0].textDocument.text, /^last\nnew\n/)
+    assert.deepEqual(latest().got("textDocument/didChange"), [])
+
+    await open("other.py", "")
+    closeTab({ kind: "file", path: "a.py" })
+    await settle()
+    assert.equal(latest().got("textDocument/didClose").length, 1)
+})
+
+test("a server that has crashed stays down until the user starts it, and nothing waits for it", async () => {
+    await open("b.py", "b")
+    await answer()
+    publish("b.py", 0, "wrong")
+    assert.deepEqual(errorsOf("b.py"), ["wrong"])
+    const waiting = server.client.request("textDocument/hover", {})
+    await settle()
+    latest().end({ type: "crashed", text: "out of memory" })
+    await assert.rejects(waiting)
+    assert.equal(errorsOf("b.py"), undefined)
+    assert.equal(await server.client.request("textDocument/hover", {}), null)
+
+    await open("c.py", "c")
+    await pass(10_000)
+    assert.deepEqual([connections.length, server.state().type], [1, "crashed"])
+    server.connect()
+    await answer()
+    assert.deepEqual([connections.length, server.state().type], [2, "ready"])
+    // The old request does not reach the new one.
+    assert.deepEqual(latest().got("textDocument/hover"), [])
+    assert.equal(latest().got("textDocument/didOpen").length, 2)
+})
+
+test("a tab whose server was taken gets it back when the user turns to it", async () => {
+    await open("d.py", "d")
+    await answer()
+    latest().end({ type: "taken" })
+    await pass(10_000)
+    assert.equal(connections.length, 1)
+    listeners.get("focus")?.()
+    assert.equal(connections.length, 2)
+    await answer()
+
+    // After a change of the packages, the next one starts by itself.
+    latest().end({ type: "outdated" })
+    assert.equal(connections.length, 3)
+})
+
+test("only errors of the text that the server knows count, and it is asked for them only when it does not send them", async () => {
+    const document = await open("e.py", "e")
+    await answer()
+    const asked = () => latest().got("textDocument/diagnostic").length
+    assert.equal(asked(), 1)
+    document.edit(Text.of(["ef"]))
+    await pass(300)
+    publish("e.py", 0, "old")
+    assert.equal(errorsOf("e.py"), undefined)
+    publish("e.py", 1, "new")
+    publish("closed.py", undefined, "in a closed file")
+    publish("/usr/lib/python/a.py", undefined, "in a library")
+    assert.deepEqual([...server.errors().keys()], ["e.py", "closed.py"])
+
+    const before = asked()
+    document.edit(Text.of(["efg"]))
+    await pass(300)
+    assert.equal(asked(), before)
+})

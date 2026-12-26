@@ -1,5 +1,5 @@
 import { EditorView } from "@codemirror/view"
-import { beforeJump, goTo, openTab, type Place, previewTab, selectedTab, type Tab, tabs } from "./tabs.ts"
+import { beforeJump, goTo, isSame, openTab, type Place, previewTab, selectedTab, type Tab, tabs } from "./tabs.ts"
 
 interface Spot {
     tab: Tab
@@ -26,8 +26,7 @@ function here(): Spot | undefined {
     return { tab, place: { line: line.number, column: head - line.from + 1 } }
 }
 
-const isSameSpot = (one: Spot | undefined, other: Spot) =>
-    JSON.stringify(one?.tab) === JSON.stringify(other.tab) && one?.place?.line === other.place?.line
+const isSameSpot = (one: Spot | undefined, other: Spot) => isSame(one?.tab, other.tab) && one?.place?.line === other.place?.line
 
 beforeJump(() => {
     const now = here()
@@ -46,7 +45,7 @@ export function go(by: 1 | -1) {
     at += by
     isMoving = true
     // A tab that the next file has taken comes back in the same way.
-    const isOpen = tabs().some((tab) => isSameSpot({ tab }, { tab: next.tab }))
+    const isOpen = tabs().some((tab) => isSame(tab, next.tab))
     goTo(next.tab, next.place, isOpen ? openTab : previewTab)
     isMoving = false
 }

@@ -43,6 +43,7 @@ It has a token, which is a new one after each start, and whoever has it can run 
 | **alt+w** | Close the selected tab of the middle. |
 | **ctrl+enter** | In the message of the changes: commit. |
 | **f7**, **shift+f7** | Go to the next or the previous change of the selected file. |
+| **alt+←**, **alt+→** | Go back to the place before the last jump, or forward again. On macOS: **ctrl+-**, **ctrl+shift+-**. |
 
 While sai has the focus, it gets every key, except **ctrl+alt+b** and those with **ctrl+shift**.
 So **ctrl+p** and **ctrl+l** open a file and name one only when the focus is elsewhere.
@@ -63,7 +64,7 @@ This counts for all pages.
   The name of a new one can have a `/`, which creates the folders too.
   A deleted file cannot be brought back here, and a folder is deleted with its content.
 - Files that git ignores are dim, and `.git` is not shown.
-- The page opens and changes only files in this folder.
+- The page changes only files in this folder.
   A link that leads out of it can only be renamed or deleted.
 
 | Key | Action |
@@ -118,9 +119,61 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 | **ctrl+alt+g** | Go to a line. |
 | **ctrl+z**, **ctrl+y** | Undo and redo. |
 | **ctrl+d** | Select the next place with the same text too. |
-| **ctrl+click**, **ctrl+alt+↑**, **ctrl+alt+↓** | Add a cursor. |
+| **alt+click**, **ctrl+alt+↑**, **ctrl+alt+↓** | Add a cursor. |
 | **ctrl+/** | Turn the lines into a comment, or back. |
 | **alt+↑**, **alt+↓** | Move the lines. |
+
+## Language servers
+
+With the language server of a language, the editor shows errors, documentation and completions, and finds definitions and references.
+This works in the diff too.
+The server starts with the first file of its language, and has to be in `PATH` when you start `sai serve`:
+
+| Language | Program | Install it with |
+| --- | --- | --- |
+| Rust | `rust-analyzer` | `rustup component add rust-analyzer` |
+| Python | `ty` | `uv tool install ty` |
+| TypeScript, JavaScript | `tsc` of TypeScript 7 or later | `npm install -g typescript@latest` |
+| C, C++ | `clangd` | `uv tool install clangd` |
+
+**rust-analyzer runs code of the project**: its build scripts and macros, as `cargo build` does.
+So open Rust files only in a project that you trust.
+
+| Key | Action |
+| --- | --- |
+| **f12**, **ctrl+click** | Go to the definition. |
+| **shift+f12** | List the references. **enter** or a double-click opens one, and **esc** closes the list. |
+| **f8**, **shift+f8** | Go to the next or the previous error or warning in the file. |
+| **ctrl+space** | Show the completions. They also open while you type, and **enter** or **tab** takes one. |
+| **ctrl+shift+space** | Show the parameters of a call. |
+
+A right click has the definition and the references too.
+**shift** and a right click opens the menu of the browser.
+
+The line below the editor has the errors and warnings of the project, and a click lists them.
+It also has the server:
+
+- `○` means that it starts or works on the project, or that another tab uses it.
+  Click into this tab to get it back.
+- `●` means that it is ready.
+- `✗` means that it does not run, and the tooltip has the reason.
+  **Start** tries it again.
+
+What to know about them:
+
+- A definition outside of this folder, such as in the standard library, opens in a file that can only be read.
+- A program in this folder is never used, such as one in `node_modules` or `.venv`.
+- `cargo` finds more errors than `rust-analyzer` itself, but only looks at saved files.
+  It builds in a folder of its own below `target`, so it needs more space on the disk.
+- `clangd` needs a `compile_commands.json` to find references in files that are not open.
+  `cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` writes one.
+  It keeps its index in `.cache`, so add that to `.gitignore`.
+- What sai changes on disk reaches the servers after about a second while the page is visible, except for files that git ignores.
+  Without a git repository, only what you change in the page does.
+- `ty` and `tsc` start again when the packages in `.venv` or `node_modules` change.
+- A server ends 10 minutes after its last file was closed.
+  `rust-analyzer` can need several GB of memory in a large project.
+- The log of each one is in `~/.sai/logs`, such as `language-ty.log`.
 
 ## Changes
 

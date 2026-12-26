@@ -7,11 +7,15 @@ const led = new Map<string, LanguageServer>()
 
 export const leadTo = (path: string, server: LanguageServer) => led.set(path, server)
 
+const endingOf = (path: string) => /\.(\w+)$/.exec(path)?.[1] ?? ""
+
 /** The language server that knows a file. It can be one that is not installed. */
 export function serverOf(path: string): LanguageServer | undefined {
-    const ending = /\.(\w+)$/.exec(path)?.[1] ?? ""
-    return led.get(path) ?? project()?.languageServers.find(({ files }) => Object.hasOwn(files, ending))
+    return led.get(path) ?? project()?.languageServers.find(({ files }) => Object.hasOwn(files, endingOf(path)))
 }
+
+/** What a server calls the language of a file. Only headers of C++ have no known ending, and that is the last one of its server. */
+export const languageIn = ({ files }: LanguageServer, path: string): string => files[endingOf(path)] ?? Object.values(files).at(-1)
 
 /** What a language server shows below the editor. It comes with the code for the first one. */
 export const [below, setBelow] = createSignal<Component>()

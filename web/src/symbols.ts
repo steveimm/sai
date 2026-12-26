@@ -202,7 +202,8 @@ export const pointer = ViewPlugin.fromClass(
             contextmenu(event, view) {
                 const at = { x: event.clientX, y: event.clientY }
                 const pos = view.posAtCoords(at)
-                if (pos === null) return false
+                // With shift, the user wants the menu of the browser. Firefox does not even ask then.
+                if (pos === null || event.shiftKey) return false
                 event.preventDefault()
                 const { from, to } = view.state.selection.main
                 if (pos < from || pos > to) view.dispatch({ selection: { anchor: pos } })

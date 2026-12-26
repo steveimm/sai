@@ -79,7 +79,8 @@ function List(props: { server?: Server }) {
                 <Show when={own.row.error}>
                     {(error) => (
                         <>
-                            <Icon isError={error().severity !== WARNING} /> {messageOf(error()).split("\n")[0]}
+                            {error().severity === WARNING ? <span class="yellow">■</span> : <span class="red">✗</span>}{" "}
+                            {messageOf(error()).split("\n")[0]}
                         </>
                     )}
                 </Show>
@@ -100,10 +101,6 @@ function List(props: { server?: Server }) {
             </Rows>
         </div>
     )
-}
-
-function Icon(props: { isError: boolean }) {
-    return <span class={props.isError ? "red" : "yellow"}>{props.isError ? "✗" : "■"}</span>
 }
 
 function Status(props: { server: Server }) {

@@ -15,7 +15,7 @@ import { EditorState, type Extension, Prec, type Text } from "@codemirror/state"
 import { drawSelection, EditorView, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view"
 import { tags } from "@lezer/highlight"
 import type { Document } from "./documents.ts"
-import { serverOf } from "./languages.ts"
+import { languageIn, serverOf } from "./languages.ts"
 import { nameIn } from "./paths.ts"
 import type { Place } from "./tabs.ts"
 
@@ -125,7 +125,10 @@ const loaded = new Map<LanguageDescription | null, Promise<Extension>>()
 
 /** The language of a file by its name. Each one is loaded when it is needed first, and is the same for all its files. */
 export function languageOf(path: string): Promise<Extension> {
-    const language = LanguageDescription.matchFilename(languages, nameIn(path))
+    const server = serverOf(path)
+    const language =
+        LanguageDescription.matchFilename(languages, nameIn(path)) ??
+        (server ? LanguageDescription.matchLanguageName(languages, languageIn(server, path)) : null)
     let extension = loaded.get(language)
     if (!extension) {
         extension = Promise.all([language?.load() ?? none, loadBrackets()])

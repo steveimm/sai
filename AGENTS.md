@@ -71,6 +71,7 @@ src/llm/claude/reply.rs    reads an answer from its events
 src/llm/claude/limits.rs   how much of the limits of the plan is used up
 src/process/exec.rs    runs shell commands in their own session
 src/process/background.rs  background processes and watchers
+src/process/log.rs     the logs of MCP and language servers
 src/mcp/mod.rs         MCP client for stdio and HTTP, with files.rs for the mcp.json files
 src/tools/             one file per tool, or per group of similar tools
 
@@ -105,6 +106,9 @@ src/web/changes.rs     lists, compares, stages, commits and pushes changes
 src/web/files.rs       lists, reads, saves, creates, renames and deletes files
 src/web/search.rs      searches in all files, and replaces what the page has shown
 src/web/names.rs       finds a file by a part of its name, or by a path in the output of sai
+src/web/language/mod.rs      the language servers that sai knows, and the connection of a tab to one
+src/web/language/process.rs  a running language server, which stays while its pages come and go
+src/web/language/disk.rs     tells the language servers what has changed on disk
 src/web/types.rs       writes the types of the page
 
 web/src/main.tsx       starts the page
@@ -120,6 +124,14 @@ web/src/mention.ts     names the selected lines in the input of sai
 web/src/server.ts      token, requests, the WebSocket and what has changed on disk
 web/src/keys.ts        every shortcut of the page
 web/src/codemirror.ts  colors, languages and extensions of every view with code
+web/src/jumps.ts       the places before each jump, to go back to them
+web/src/languages.ts   which language server knows a file
+web/src/features.ts    all that a language server adds to a view, which is loaded with its first file
+web/src/language.ts    the connection to a language server, its state and the documents that it has open
+web/src/errors.ts, completion.ts, symbols.ts  what it finds, completes, and where names are defined and used
+web/src/documentation.ts  cleans and colors its texts
+web/src/note.ts, tooltips.ts  a short text in the code, and the look of everything above it
+web/src/below.tsx      the list and the line with the state below the editor
 web/src/paths.ts       the parts of a path
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
 web/src/files.tsx, search.tsx, changes.tsx  the views on the left
@@ -129,6 +141,7 @@ web/src/button.tsx     a button that is only an icon
 web/src/small.tsx      such a button in a list that moves, which acts only on what the user has seen
 web/src/problem.tsx    says why something was not done
 web/src/rows.tsx       a long list of which only the rows on screen exist
+web/src/found.tsx      the names and matches in such a list
 web/src/menu.tsx, dialog.tsx                the menu of a right click, and a question
 web/src/notices.tsx    what the views in the middle say about a file, such as a conflict
 web/src/editor.tsx, diff.tsx                the views in the middle
@@ -450,6 +463,8 @@ web/src/compare.ts     finds what differs between two texts
 - What is in the project is data.
   It goes out as JSON and never with a type that a browser runs.
 - Paths of the page go through `Project::resolve`, which follows links and refuses what is outside of the project.
+  Only `files::open` and `files::lines` also read a file by its whole path, because a definition can be in a library.
+  Whoever has the token can run commands anyway.
 - A handler in `api.rs` runs on a blocking thread, and gets the project and its input.
   Its types have `ts_rs::TS` in tests and are listed in `types.rs`.
   That test writes `web/src/types` and fails when they were out of date.
@@ -534,6 +549,32 @@ web/src/compare.ts     finds what differs between two texts
 - `Project::resolve` follows a link, and `Project::place` does not.
   Reading and saving need the first one, and renaming and deleting the second, or they would act on what the link leads to.
 - `documents.ts` needs the text of CodeMirror, so what the page loads at the start may import it only with `import()`.
+- A language server knows one client and starts slowly, so `process.rs` stands between it and the pages.
+  It answers `initialize` of each page with the first answer, closes the documents of the last page and tells the next one all errors again.
+  The ID of a request names the page, so a late answer reaches no other one.
+- What a tab sends behind its token is lost, see `tab::login`.
+  So it waits for an answer, also at `/language`.
+- A server that waits for its page does not read, so `process.rs` never waits for both sides at once.
+- The page hears none of the requests of a server, except that errors have to be asked for again.
+- A server that has ended starts only with a new connection.
+  The page makes one by itself when the packages have changed or the network was gone, and never after a crash.
+- `disk::follow` has no look of its own at git, so it runs only with a visible page.
+  It compares the time and size of the files, because a commit and a stage change what git says and nothing on disk.
+  So a file that the page saves is told once and not again by the next look.
+- The bridge sends `didSave` and not the page, because rust-analyzer starts cargo and clangd reads headers only then, also for changes of sai.
+- `rust-analyzer`, `ty` and `clangd` send all errors by themselves.
+  What `rust-analyzer` gives when it is asked is only a part of them.
+  So the page asks only a server that has never sent errors of an open file, as `tsc`.
+- `@codemirror/lsp-client` has gaps: errors of closed files, errors that have to be asked for, references in closed files,
+  and requests without a connection, which it keeps for the next one.
+  So of its features only the completion, the documentation and the parameters are used, and `request` is replaced in `language.ts`.
+- `Files` in `language.ts` takes the text from the document and not from a view, because one editor shows all files in turn.
+  Only during an update of a view, that view is ahead of its document.
+- Before each key, CodeMirror turns off a completion that is not complete, and enter or tab would do something else then.
+  So `completion.ts` keeps the list and asks for a new one beside it.
+- Texts of a language server come from any library.
+  They go through `clean`, which leaves only what Markdown makes.
+- An editor imports nothing of the language servers itself, and neither closing brackets, whose package has the completion.
 - The answer to a search is a stream with a line of JSON for each file, and it ends when the page closes the connection.
   So a new search only has to abort the request of the last one.
 - A replacement names each match by its first byte and the hash of the file, and the server searches the file again for them.
@@ -833,6 +874,14 @@ Ask before you change one.
   Without it, `build.rs` embeds a page that says how to build it, so `cargo build` needs no Node.
 - git runs as a program, so hooks, credentials and the config of the user count.
 - Deleting a file asks first, because no git brings an untracked one back, and the key for it is easy to hit.
+- The language servers are in a table in `web/language`, and there is no setting for them.
+  sai installs none and names the command.
+  The program comes only from `PATH` and never from the project, because a cloned repository can have any program.
+- One language server for each language and project, and only one tab has it at a time.
+  One for each tab would need the memory several times, and sharing it would need most of a second language server.
+- `ty` and `tsc` offer no names that need an import, because that is not ready: `tsc` would leave out the import,
+  and with all packages something fits to each new name.
+- A click with ctrl goes to the definition and one with alt adds a cursor, as in VS Code.
 - Comparing with the version on disk uses the editor and no view of its own, so the user can edit and save there.
   In a diff, that version takes the place of the one in git until the user has saved or loaded.
 - Replacing everything asks first, because it can change hundreds of files, some of which no git brings back.

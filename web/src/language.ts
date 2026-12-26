@@ -7,6 +7,7 @@ import { changesTo } from "./compare.ts"
 import { clean, highlightLanguage } from "./documentation.ts"
 import { type Document, documents } from "./documents.ts"
 import { showErrors, withoutRepeated } from "./errors.ts"
+import { languageIn } from "./languages.ts"
 import { isOutside, join } from "./paths.ts"
 import { connection, openSocket, project, RETRY } from "./server.ts"
 import type { Ended } from "./types/Ended.ts"
@@ -45,11 +46,11 @@ export class OpenFile implements WorkspaceFile {
     /** The text that the server knows. */
     doc: Text
 
-    constructor(document: Document, { files }: LanguageServer) {
+    constructor(document: Document, known: LanguageServer) {
         this.document = document
         this.path = document.path()
         this.uri = uriOf(this.path)
-        this.languageId = files[/\.(\w+)$/.exec(this.path)?.[1] ?? ""] ?? Object.values(files).at(-1)
+        this.languageId = languageIn(known, this.path)
         this.doc = document.text() as Text
     }
 
@@ -210,7 +211,7 @@ function createServer(known: LanguageServer) {
         ],
     })
 
-    // It would do the same with requests.
+    // The client would keep a request too until there is a connection, and then send it before the documents.
     const { request } = client
     client.request = <Params, Result>(method: string, params: Params): Promise<Result> =>
         untrack(state).type === "ready" ? (request.call(client, method, params) as Promise<Result>) : Promise.resolve(null as Result)
@@ -235,7 +236,7 @@ function createServer(known: LanguageServer) {
         const next = openSocket(`/language?server=${known.name}`)
         socket = next
         const handlers = new Set<(message: string) => void>()
-        const begin = async () => {
+        const begin = () => {
             next.onmessage = ({ data }: MessageEvent<string>) => {
                 for (const handle of handlers) handle(data)
             }
@@ -246,10 +247,13 @@ function createServer(known: LanguageServer) {
                 unsubscribe: (handler) => handlers.delete(handler),
             })
             setWorking(true)
-            await client.initializing
-            setState({ type: "ready" })
-            look()
-            ask()
+            const start = () => {
+                setState({ type: "ready" })
+                look()
+                ask()
+            }
+            // It fails when the connection has ended before that, which `disconnect` handles.
+            client.initializing.then(start, () => {})
         }
         // The first message is the answer to the login.
         next.onmessage = begin

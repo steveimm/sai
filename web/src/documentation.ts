@@ -6,7 +6,7 @@ import DOMPurify from "dompurify"
 const TAGS = "a blockquote br code del em h1 h2 h3 h4 h5 h6 hr li ol p pre span strong table tbody td th thead tr ul".split(" ")
 const WANTED = { ALLOWED_TAGS: TAGS, ALLOWED_ATTR: ["class", "href"], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false }
 
-DOMPurify.addHook("afterSanitizeAttributes", (element) => {
+function checkAttributes(element: Element) {
     // CodeMirror gives such classes to colored code. Those of the page could cover it with something else.
     const colors = [...element.classList].filter((name) => name.startsWith("ͼ"))
     if (element.hasAttribute("class")) element.setAttribute("class", colors.join(" "))
@@ -17,10 +17,14 @@ DOMPurify.addHook("afterSanitizeAttributes", (element) => {
     } else {
         element.removeAttribute("href")
     }
-})
+}
 
 /** Cleans what comes from a language server, because it can be a text of any library. */
-export const clean = (html: string): string => DOMPurify.sanitize(html, WANTED)
+export function clean(html: string): string {
+    DOMPurify.removeAllHooks()
+    DOMPurify.addHook("afterSanitizeAttributes", checkAttributes)
+    return DOMPurify.sanitize(html, WANTED)
+}
 
 /** The language of code in a text. The first time, it is still being loaded and the code stays plain. */
 export function highlightLanguage(name: string): Language | null {

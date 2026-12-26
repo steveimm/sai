@@ -22,14 +22,19 @@ const isBefore = (one: lsp.Position, other: lsp.Position) =>
 
 /** Leaves out what another source has found at the same place, such as rust-analyzer and the compiler that it runs. The first one stays. */
 export function withoutRepeated(errors: lsp.Diagnostic[]): lsp.Diagnostic[] {
-    return errors.filter(({ code, source, range }, index) => {
-        const isSame = (other: lsp.Diagnostic) =>
-            other.code === code &&
-            other.source !== source &&
-            isBefore(other.range.start, range.end) &&
-            isBefore(range.start, other.range.end)
-        return code == null || !errors.slice(0, index).some(isSame)
-    })
+    const kept: lsp.Diagnostic[] = []
+    for (const error of errors) {
+        const { code, source, range } = error
+        const isRepeated = kept.some(
+            (other) =>
+                other.code === code &&
+                other.source !== source &&
+                isBefore(other.range.start, range.end) &&
+                isBefore(range.start, other.range.end),
+        )
+        if (code == null || !isRepeated) kept.push(error)
+    }
+    return kept
 }
 
 /** Marks the errors of a file in one of its views. One that has another text gets them when the server has the same. */
