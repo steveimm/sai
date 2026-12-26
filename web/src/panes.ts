@@ -60,8 +60,9 @@ function openView(name: View) {
 /** The text that was selected in an editor when the user asked for the search, when it is a part of one line. */
 export let searched = ""
 
-export function showView(name: View) {
-    const text = document.activeElement?.closest(".cm-content") ? String(getSelection()) : ""
+/** The key for the search takes the selected text, and its icon keeps what was searched before. */
+export function showView(name: View, isByKey = true) {
+    const text = isByKey && document.activeElement?.closest(".cm-content") ? String(getSelection()) : ""
     searched = text.includes("\n") ? "" : text
     openView(name)
     setWanted(name)
@@ -75,7 +76,7 @@ export function showFolder(path: string) {
 /** What a click on its icon does. The icon of the view on screen closes the pane. */
 export function switchView(name: View) {
     if (showsView(name)) setLeftOpen(false)
-    else showView(name)
+    else showView(name, false)
 }
 
 export function switchLeft() {
