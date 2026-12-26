@@ -1,6 +1,7 @@
 mod api;
 mod branches;
 mod changes;
+mod commits;
 mod files;
 mod git;
 mod hidden;
@@ -12,6 +13,7 @@ mod pane;
 mod project;
 mod projects;
 mod pty;
+mod remote;
 mod search;
 mod server;
 mod tab;

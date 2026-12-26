@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::web::language::{environment, programs};
 use crate::web::project::Project;
 use crate::web::projects::{self, Projects};
-use crate::web::{branches, changes, files, hidden, language, names, search, terminals};
+use crate::web::{branches, changes, commits, files, hidden, language, names, remote, search, terminals};
 
 /// More than the text of any file that the page can edit. Several files that are saved together, as after a rename, share it.
 const MAX_BODY: usize = 20 << 20;
@@ -53,10 +53,10 @@ pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming
         (&Method::POST, "/api/changes/stage") => run_async(project, request, changes::stage).await,
         (&Method::POST, "/api/changes/unstage") => run_async(project, request, changes::unstage).await,
         (&Method::POST, "/api/changes/discard") => run_async(project, request, changes::discard).await,
-        (&Method::POST, "/api/changes/commit") => run_async(project, request, changes::commit).await,
-        (&Method::POST, "/api/changes/undo") => run_async(project, request, changes::undo).await,
-        (&Method::POST, "/api/changes/push") => run_async(project, request, changes::push).await,
-        (&Method::POST, "/api/changes/pull") => run_async(project, request, changes::pull).await,
+        (&Method::POST, "/api/changes/commit") => run_async(project, request, commits::commit).await,
+        (&Method::POST, "/api/changes/undo") => run_async(project, request, commits::undo).await,
+        (&Method::POST, "/api/changes/push") => run_async(project, request, remote::push).await,
+        (&Method::POST, "/api/changes/pull") => run_async(project, request, remote::pull).await,
         (&Method::POST, "/api/changes/accept") => run_async(project, request, hidden::accept).await,
         (&Method::POST, "/api/changes/init") => run_async(project, request, hidden::create_repository).await,
         (&Method::GET, "/api/branches") => run_async(project, request, branches::list).await,
