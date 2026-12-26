@@ -225,7 +225,7 @@ pub fn write(project: &Project, Save { path, text, hash: known }: &Save, creates
 
     let written = overwrite(&file, path, old.as_deref(), text.as_bytes());
     written.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")))?;
-    project.languages.written.add(path, old.is_none());
+    project.languages.written.add(path);
     Ok(Saved { hash: hash(text.as_bytes()) })
 }
 
@@ -255,7 +255,7 @@ pub fn save_all(project: &Project, Together { files }: Together) -> Result<(), F
         return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}.{changed}")));
     }
     for file in &files {
-        project.languages.written.add(&file.path, false);
+        project.languages.written.add(&file.path);
     }
     Ok(())
 }
@@ -273,7 +273,7 @@ pub fn create(project: &Project, NewEntry { path, is_folder }: NewEntry) -> Resu
         if is_folder { fs::create_dir(&place) } else { File::create_new(&place).map(drop) }
     };
     create().map_err(|error| if place.symlink_metadata().is_ok() { already_there(&path) } else { failed("create", &path, &error) })?;
-    project.languages.written.add(&path, true);
+    project.languages.written.add(&path);
     Ok(())
 }
 
@@ -288,8 +288,8 @@ pub fn rename(project: &Project, Rename { from, to }: Rename) -> Result<(), Fail
     }
     let renamed = fs::rename(&old, &new);
     renamed.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot rename {from} to {to}: {error}")))?;
-    project.languages.written.add(&from, false);
-    project.languages.written.add(&to, true);
+    project.languages.written.add(&from);
+    project.languages.written.add(&to);
     Ok(())
 }
 
@@ -299,7 +299,7 @@ pub fn delete(project: &Project, Location { path }: Location) -> Result<(), Fail
     let place = project.place(&path)?;
     let delete = || if place.symlink_metadata()?.is_dir() { fs::remove_dir_all(&place) } else { fs::remove_file(&place) };
     delete().map_err(|error| failed("delete", &path, &error))?;
-    project.languages.written.add(&path, false);
+    project.languages.written.add(&path);
     Ok(())
 }
 

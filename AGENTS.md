@@ -600,6 +600,9 @@ web/src/compare.ts     finds what differs between two texts
   So the page asks for it each time it shows such a file, and moves the document to another server when it has changed.
 - `disk::follow` has no look of its own at git, so it runs only with a visible page.
   What writes a file for the page adds it to `Languages::written`, so the servers hear of it at once and only one time.
+  It keeps what it knows also without a server, and tells all that it does not know, so nothing is lost right after a start.
+- The servers hear only of created and deleted files, see `CREATED`, and of one saved file, also when it is gone.
+  To check a change of this, switch between two branches with the real servers, because each one understands the events in its own way.
 - `@codemirror/lsp-client` has gaps: errors of closed files, errors that have to be asked for, references in closed files,
   requests without a connection, and what a completion brings besides its name.
   So of its features only the documentation and the parameters are used, and `request` is replaced in `language.ts`.

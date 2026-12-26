@@ -48,7 +48,7 @@ pub enum Order {
     Join(Page),
     /// Files have changed on disk.
     Change(Arc<Changes>),
-    /// The packages of the project have changed.
+    /// It has to start again, such as for other packages, another environment or another version of its program.
     End,
     /// The user does not want it any more.
     Stop,
@@ -258,10 +258,10 @@ impl Process {
     }
 
     fn tell_changes(&mut self, changes: &Changes) {
-        self.say("workspace/didChangeWatchedFiles", json!({ "changes": changes.events }));
-        // rust-analyzer runs cargo only after a file was saved, and clangd reads headers again only then. One file is enough.
-        let is_own = |path: &&PathBuf| path.extension().is_some_and(|ending| self.kind.files.iter().any(|(own, _)| ending == *own));
-        if let Some(uri) = changes.written.iter().rfind(is_own).and_then(|path| uri_of(path)) {
+        self.say("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
+        // rust-analyzer runs cargo only after a file was saved, and clangd reads headers again only then, also for one that is gone.
+        let is_own = |uri: &&str| uri.rsplit_once('.').is_some_and(|(_, ending)| self.kind.files.iter().any(|(own, _)| ending == *own));
+        if let Some(uri) = changes.iter().filter_map(|change| change["uri"].as_str()).rfind(is_own) {
             self.say("textDocument/didSave", json!({ "textDocument": { "uri": uri } }));
         }
     }

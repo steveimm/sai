@@ -292,7 +292,7 @@ const UNFINISHED: [(&str, &str); 6] = [
     ("sequencer", "cherry-picking"),
 ];
 
-async fn in_time<Output>(answer: impl Future<Output = Result<Output, Failure>>) -> Result<Output, Failure> {
+pub async fn in_time<Output>(answer: impl Future<Output = Result<Output, Failure>>) -> Result<Output, Failure> {
     let result = tokio::time::timeout(MAX_TIME, answer).await;
     result.unwrap_or_else(|_| Err(failure(format!("git has not answered in {} seconds.", MAX_TIME.as_secs()))))
 }

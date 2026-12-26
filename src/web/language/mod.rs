@@ -192,7 +192,7 @@ impl Ended {
     }
 }
 
-/// Names a server, as what follows `/language?` in the address and in requests.
+/// Names a server that the user starts or stops.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WantedServer {
@@ -232,8 +232,9 @@ type Key = (&'static str, String);
 
 struct Running {
     kind: &'static Kind,
+    /// The part of the project, and where the server works. Without parts, that can be a folder below.
+    top: PathBuf,
     root: PathBuf,
-    environment: Option<PathBuf>,
     orders: mpsc::UnboundedSender<Order>,
     packages: Stamps,
     process: process::Id,
@@ -335,22 +336,21 @@ impl Languages {
         let project = project.folder().to_path_buf();
         let part = Path::new(project.file_name().unwrap_or_default()).join(&key.1);
         let look = move || {
-            let environment = if kind.has_environments { environment::current(&top, &project) } else { None };
-            let environment = environment.map(|environment| PathBuf::from(environment.path));
             // A part was chosen because it is a top itself.
-            let root = if top == project { kind.root(&project) } else { top };
-            let packages = disk::packages(kind, &root, environment.as_deref());
-            (Start { kind, program: kind.program(&project), part, root, environment }, packages)
+            let root = if top == project { kind.root(&project) } else { top.clone() };
+            let packages = disk::packages(kind, &top, &root, &project);
+            let environment = packages.environment.clone();
+            (Start { kind, program: kind.program(&project), part, root, environment }, packages, top)
         };
-        let (start, packages) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
-        let (root, environment) = (start.root.clone(), start.environment.clone());
+        let (start, packages, top) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
+        let root = start.root.clone();
         let (orders, waiting) = mpsc::unbounded_channel();
         if let Some(order) = order {
             let _ = orders.send(order);
         }
         let process = process::Id::default();
         tokio::spawn(process::run(start, waiting, process.clone()));
-        running.insert(key, Running { kind, root, environment, orders, packages: Stamps::new(packages), process });
+        running.insert(key, Running { kind, top, root, orders, packages: Stamps::new(packages), process });
         Ok(())
     }
 }
