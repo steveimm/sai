@@ -132,7 +132,10 @@ function takeToken() {
     if (givenToken) history.replaceState(null, "", location.pathname + location.search)
 }
 
-let socket: WebSocket | undefined
+type Data = string | ArrayBuffer
+
+/** The WebSocket of this page. */
+let socket: Socket | undefined
 
 /** Connects now, and again whenever the connection is lost. */
 export function start() {
@@ -219,22 +222,39 @@ function retry() {
     setTimeout(() => connect(), RETRY)
 }
 
-/** Opens a WebSocket of the project of this page and logs in. */
-export function openSocket(path: string): WebSocket {
-    const next = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}${addressIn(path)}`)
-    next.onopen = () => next.send(JSON.stringify({ type: "login", token: ownToken } satisfies FromPage))
-    return next
+export type Socket = ReturnType<typeof openSocket>
+
+/**
+ * Opens a WebSocket of the project of this page and logs in. `hear` gets the answer to the login first, and nothing is sent before it.
+ * After `close`, neither `hear` nor `lose` is called, because a dead connection takes long to close.
+ */
+export function openSocket(path: string, hear: (data: Data, isFirst: boolean) => void, lose: () => void) {
+    const socket = new WebSocket(`${location.protocol.replace("http", "ws")}//${location.host}${addressIn(path)}`)
+    socket.binaryType = "arraybuffer"
+    let isOpen = false
+    socket.onopen = () => socket.send(JSON.stringify({ type: "login", token: ownToken } satisfies FromPage))
+    socket.onmessage = ({ data }: MessageEvent<Data>) => {
+        const isFirst = !isOpen
+        isOpen = true
+        hear(data, isFirst)
+    }
+    socket.onclose = lose
+    const sendData = (data: string | Uint8Array<ArrayBuffer>) => isOpen && socket.send(data)
+    return {
+        send: sendData,
+        say: (message: FromPage) => sendData(JSON.stringify(message)),
+        write: (keys: string) => sendData(new TextEncoder().encode(keys)),
+        close() {
+            socket.onmessage = socket.onclose = null
+            socket.close()
+        },
+    }
 }
 
 function open() {
-    const next = openSocket("/socket")
-    next.binaryType = "arraybuffer"
     const end = () => {
         clearTimeout(silence)
-        // A dead connection takes long to close, and nothing it still brings may count.
-        next.onmessage = null
-        next.onclose = null
-        next.close()
+        socket?.close()
         socket = undefined
     }
     const lose = () => {
@@ -246,14 +266,10 @@ function open() {
         lose()
     }
     let silence = setTimeout(giveUp, SILENCE)
-    next.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
+    const hearAny = (data: Data, isFirst: boolean) => {
         clearTimeout(silence)
         silence = setTimeout(giveUp, SILENCE)
-
-        // The first message is the answer to the login.
-        const isFirst = socket !== next
         if (isFirst) {
-            socket = next
             setConnection("open")
             setExists(true)
             sendShown()
@@ -265,7 +281,7 @@ function open() {
         endRequests()
         setConnection("closed")
     }
-    next.onclose = lose
+    socket = openSocket("/socket", hearAny, lose)
 }
 
 function hear(message: ToPage, isFirst: boolean) {
@@ -283,14 +299,10 @@ function hear(message: ToPage, isFirst: boolean) {
 }
 
 /** Without a connection, nothing is sent. */
-export function say(message: FromPage) {
-    socket?.send(JSON.stringify(message))
-}
+export const say = (message: FromPage) => socket?.say(message)
 
 /** Keys for sai. */
-export function write(keys: string) {
-    socket?.send(new TextEncoder().encode(keys))
-}
+export const write = (keys: string) => socket?.write(keys)
 
 /** The pane of sai. */
 interface Listener {

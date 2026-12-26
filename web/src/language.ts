@@ -10,7 +10,7 @@ import { showErrors, withoutRepeated } from "./errors.ts"
 import { askParts, languageIn } from "./languages.ts"
 import { isOutside, join } from "./paths.ts"
 import { wantedServer } from "./programs.ts"
-import { connection, openSocket, project, RETRY } from "./server.ts"
+import { connection, openSocket, project, RETRY, type Socket } from "./server.ts"
 import { read, setTokens } from "./tokens.ts"
 import type { Ended } from "./types/Ended.ts"
 import type { LanguageServer } from "./types/LanguageServer.ts"
@@ -338,22 +338,21 @@ function createServer(known: LanguageServer, folder: string) {
         }, SYNC_AFTER)
     }
 
-    let socket: WebSocket | undefined
+    let socket: Socket | undefined
     let reason: Ended | undefined
     const connect = (isReturning = false) => {
         if (socket || files.files.length === 0 || untrack(connection) !== "open") return
         setState({ type: "starting" })
         setMessage(undefined)
-        const next = openSocket(`/language?${new URLSearchParams({ server: known.name, folder, isReturning: String(isReturning) })}`)
-        socket = next
+        const query = new URLSearchParams({ server: known.name, folder, isReturning: String(isReturning) })
         const handlers = new Set<(message: string) => void>()
+        const hear = (data: unknown) => {
+            for (const handle of handlers) handle(data as string)
+        }
         const begin = () => {
-            next.onmessage = ({ data }: MessageEvent<string>) => {
-                for (const handle of handlers) handle(data)
-            }
             files.isConnected = true
             client.connect({
-                send: (message) => next.send(message),
+                send: (message) => socket?.send(message),
                 subscribe: (handler) => handlers.add(handler),
                 unsubscribe: (handler) => handlers.delete(handler),
             })
@@ -371,14 +370,10 @@ function createServer(known: LanguageServer, folder: string) {
             // It fails when the connection has ended before that, which `disconnect` handles.
             client.initializing.then(start, () => {})
         }
-        // The first message is the answer to the login.
-        next.onmessage = begin
-        next.onclose = disconnect
+        socket = openSocket(`/language?${query}`, (data, isFirst) => (isFirst ? begin() : hear(data)), disconnect)
     }
     const disconnect = () => {
         if (!socket) return
-        // A dead connection takes long to close, and nothing it still brings may count.
-        socket.onmessage = socket.onclose = null
         socket.close()
         socket = undefined
         files.isConnected = false

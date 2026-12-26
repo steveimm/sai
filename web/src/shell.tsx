@@ -3,11 +3,10 @@ import { mayTakeFocus } from "./focus.ts"
 import { nameOf } from "./keys.ts"
 import { showsBottom } from "./panes.ts"
 import { takePaste } from "./paste.ts"
-import { connection, openSocket, RETRY } from "./server.ts"
+import { connection, openSocket, RETRY, type Socket } from "./server.ts"
 import { createTerminal } from "./terminal.ts"
 import { goOn, setWantsFocus, shownTab, wantsFocus } from "./terminals.ts"
 import { isDark } from "./theme.ts"
-import type { FromPage } from "./types/FromPage.ts"
 import type { ToPage } from "./types/ToPage.ts"
 
 const SCROLLBACK = 5000
@@ -22,21 +21,17 @@ export default function ShellView(props: { id: string }) {
     const isShown = () => showsBottom() && shownTab() === props.id
 
     onMount(() => {
-        let current: WebSocket | undefined
-        /** The same one after the login. */
-        let socket: WebSocket | undefined
+        let socket: Socket | undefined
         let retry: ReturnType<typeof setTimeout> | undefined
         /** Whether xterm.js reads an old output. Nobody waits for its answers any more, and the shell would take them for keys. */
         let isOld = false
-        let unconfirmed = 0
 
-        const say = (message: FromPage) => socket?.send(JSON.stringify(message))
         const terminal = createTerminal({
             pane: container,
             container,
             scrollback: SCROLLBACK,
             isShown,
-            use: (size) => say({ type: "use", size }),
+            use: (size) => socket?.say({ type: "use", size }),
             canCopy: () => !isOld,
         })
         const { xterm } = terminal
@@ -51,7 +46,7 @@ export default function ShellView(props: { id: string }) {
             if (mayTakeFocus(".bottom")) xterm.focus()
         })
 
-        const write = (keys: string) => !isOld && socket?.send(new TextEncoder().encode(keys))
+        const write = (keys: string) => !isOld && socket?.write(keys)
         xterm.onData(write)
         xterm.attachCustomKeyEventHandler((event) => {
             const name = nameOf(event)
@@ -76,18 +71,14 @@ export default function ShellView(props: { id: string }) {
             terminal.measure()
             if (message.progress !== "waiting") return terminal.useInFront()
             terminal.use()
-            say({ type: "start" })
+            socket?.say({ type: "start" })
         }
         const connect = () => {
             clearTimeout(retry)
-            if (current || connection() !== "open") return
-            const next = openSocket(`/terminal?${new URLSearchParams({ id: props.id })}`)
-            next.binaryType = "arraybuffer"
-            current = next
+            if (socket || connection() !== "open") return
             let isNextOld = false
-            next.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
-                const isFirst = socket !== next
-                socket = next
+            let unconfirmed = 0
+            const hearAny = (data: string | ArrayBuffer, isFirst: boolean) => {
                 if (typeof data === "string") {
                     const message: ToPage = JSON.parse(data)
                     isNextOld = message.type === "again"
@@ -99,21 +90,20 @@ export default function ShellView(props: { id: string }) {
                     if (wasOld) isOld = false
                     unconfirmed += data.byteLength
                     if (unconfirmed < CONFIRM_AFTER) return
-                    if (socket === next) say({ type: "read", bytes: unconfirmed })
+                    next.say({ type: "read", bytes: unconfirmed })
                     unconfirmed = 0
                 })
             }
-            next.onclose = () => {
+            const next = openSocket(`/terminal?${new URLSearchParams({ id: props.id })}`, hearAny, () => {
                 disconnect()
                 retry = setTimeout(connect, RETRY)
-            }
+            })
+            socket = next
         }
         const disconnect = () => {
             clearTimeout(retry)
-            if (current) current.onmessage = current.onclose = null
-            current?.close()
-            current = socket = undefined
-            unconfirmed = 0
+            socket?.close()
+            socket = undefined
         }
         createEffect(() => {
             if (connection() === "open") connect()
