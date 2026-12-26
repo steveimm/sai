@@ -5,7 +5,7 @@ import { Dialog, EndDialog } from "./dialog.tsx"
 import { setShowsFolders } from "./panes.ts"
 import { Picker } from "./picker.tsx"
 import { Problem } from "./problem.tsx"
-import { addressOf, connection, project, RequestError, request } from "./server.ts"
+import { addressOf, connection, isOffline, project, request } from "./server.ts"
 import { closeTab, focusTab, tabs } from "./tabs.ts"
 import type { Close } from "./types/Close.ts"
 import type { ClosedFolder } from "./types/ClosedFolder.ts"
@@ -13,7 +13,7 @@ import type { Folder } from "./types/Folder.ts"
 import type { Open } from "./types/Open.ts"
 import type { Typed } from "./types/Typed.ts"
 import type { Welcome } from "./types/Welcome.ts"
-import { isEditable, unsaved } from "./unsaved.ts"
+import { hasUnsavedText, unsaved } from "./unsaved.ts"
 
 /** Opens another folder, in this tab of the browser or in a new one, and closes those that are open. */
 export default function Folders() {
@@ -27,8 +27,7 @@ export default function Folders() {
         try {
             return await request<Folder[]>("GET", "/api/projects", { text })
         } catch (error) {
-            // Without a connection, the page says so itself.
-            if (!(error instanceof RequestError) || error.status !== 0) setProblem((error as Error).message)
+            if (!isOffline(error)) setProblem((error as Error).message)
             return value ?? []
         }
     }
@@ -65,7 +64,7 @@ export default function Folders() {
         else open(item, isElsewhere)
     }
 
-    const unsavedTabs = () => tabs().filter((tab) => isEditable(tab) && unsaved().has(tab.path))
+    const unsavedTabs = () => tabs().filter(hasUnsavedText)
     const save = async (item: Folder) => {
         const { documentAt } = await import("./documents.ts")
         for (const tab of unsavedTabs()) {

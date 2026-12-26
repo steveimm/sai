@@ -60,6 +60,9 @@ export class RequestError extends Error {
     }
 }
 
+/** Whether a request has got no answer. The page says so itself. */
+export const isOffline = (error: unknown) => error instanceof RequestError && error.status === 0
+
 interface Options {
     token?: string
     signal?: AbortSignal

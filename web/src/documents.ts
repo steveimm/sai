@@ -7,7 +7,7 @@ import type { Location } from "./types/Location.ts"
 import type { Save } from "./types/Save.ts"
 import type { Saved } from "./types/Saved.ts"
 import type { TextFile } from "./types/TextFile.ts"
-import { draftOf, forgetDraft, isEditable, markUnsaved, storeDraft, unsaved } from "./unsaved.ts"
+import { draftOf, forgetDraft, hasUnsavedText, isEditable, markUnsaved, storeDraft, unsaved } from "./unsaved.ts"
 
 /** How long it can take until the browser keeps a change. */
 const STORE_AFTER = 500
@@ -269,7 +269,7 @@ export function documentAt(path: string): Document {
 export function saveSelected() {
     const tab = selectedTab()
     // A diff shows no text of a file that is gone, so saving must not bring that back.
-    if (tab?.kind === "file" || (tab && isEditable(tab) && unsaved().has(tab.path))) documentAt(tab.path).save()
+    if (tab && (tab.kind === "file" || hasUnsavedText(tab))) documentAt(tab.path).save()
 }
 
 /** Follows a file or a folder to its new name. What has a tab there already stays behind, because both can have unsaved text. */
@@ -301,7 +301,7 @@ createRoot(() => {
     // The next click on a file would close the tab of the preview.
     createEffect(() => {
         tabs()
-            .filter((tab) => isPreview(tab) && isEditable(tab) && unsaved().has(tab.path))
+            .filter((tab) => isPreview(tab) && hasUnsavedText(tab))
             .forEach(keepTab)
     })
     // A document stays open for as long as it has a tab.

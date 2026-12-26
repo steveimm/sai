@@ -13,7 +13,7 @@ import { mayTakeFocus } from "./focus.ts"
 import "./jumps.ts"
 import { Kept } from "./kept.tsx"
 import { Notices } from "./notices.tsx"
-import { git, RequestError, request, watch } from "./server.ts"
+import { git, isOffline, request, watch } from "./server.ts"
 import { isSame, selectedTab, step, type Tab, tabs, target } from "./tabs.ts"
 import type { Sides } from "./types/Sides.ts"
 import { unsaved } from "./unsaved.ts"
@@ -53,7 +53,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
             return { sides, language }
         } catch (error) {
             // Without a connection, the last text stays.
-            if (error instanceof RequestError && error.status === 0 && value) return value
+            if (isOffline(error) && value) return value
             return { ...value, problem: (error as Error).message }
         }
     }

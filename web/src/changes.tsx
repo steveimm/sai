@@ -10,7 +10,7 @@ import { setWanted, showsView, wanted } from "./panes.ts"
 import { Problem } from "./problem.tsx"
 import { remembered } from "./remembered.ts"
 import { Rows } from "./rows.tsx"
-import { git, project, RequestError, request } from "./server.ts"
+import { git, isOffline, project, request } from "./server.ts"
 import { ignoreRepeated, Small } from "./small.tsx"
 import { goTo, isSame, previewTab, selectedTab, type Tab } from "./tabs.ts"
 import type { Change } from "./types/Change.ts"
@@ -43,7 +43,7 @@ async function load(_: unknown, { value }: { value: Loaded | undefined }): Promi
         return { changes: await request<Changes>("GET", "/api/changes"), since: performance.now() }
     } catch (error) {
         // Without a connection, the last state stays.
-        return error instanceof RequestError && error.status === 0 && value ? value : { problem: (error as Error).message }
+        return isOffline(error) && value ? value : { problem: (error as Error).message }
     }
 }
 

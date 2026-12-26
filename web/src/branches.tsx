@@ -4,7 +4,7 @@ import { Button } from "./button.tsx"
 import { setShowsBranches } from "./panes.ts"
 import { Picker } from "./picker.tsx"
 import { Problem } from "./problem.tsx"
-import { git, RequestError, request } from "./server.ts"
+import { git, isOffline, request } from "./server.ts"
 import type { Branch } from "./types/Branch.ts"
 import type { Branches as Found } from "./types/Branches.ts"
 import type { Target } from "./types/Target.ts"
@@ -38,8 +38,7 @@ const load = async (_: unknown, { value }: { value: Found | undefined }) => {
     try {
         return await request<Found>("GET", "/api/branches")
     } catch (error) {
-        // Without a connection, the page says so itself.
-        if (!(error instanceof RequestError) || error.status !== 0) setProblem((error as Error).message)
+        if (!isOffline(error)) setProblem((error as Error).message)
         return value ?? { branches: [], hasRemote: false }
     }
 }

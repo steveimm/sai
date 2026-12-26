@@ -1,7 +1,7 @@
 import { RangeSetBuilder, StateEffect, StateField, type Text } from "@codemirror/state"
 import { Decoration, type DecorationSet, EditorView } from "@codemirror/view"
 import type * as lsp from "vscode-languageserver-protocol"
-import { isConstant, KINDS, type Kind } from "./name-colors.ts"
+import { isConstant, type Kind, marksWith } from "./name-colors.ts"
 
 /** The kinds of the protocol, and those that single servers add. The grammar knows all others better, such as strings. */
 const KNOWN: Record<string, Kind> = {
@@ -39,10 +39,7 @@ const KNOWN: Record<string, Kind> = {
 /** Some servers call them types. */
 const KEYWORDS = new Set(["auto", "const"])
 
-const marks = Object.fromEntries(KINDS.map((kind) => [kind, Decoration.mark({ class: `cm-name cm-known cm-name-${kind}` })])) as Record<
-    Kind,
-    Decoration
->
+const marks = marksWith("cm-name cm-known")
 
 /** Reads the answer of a server: five numbers for each word, which count from the word before it. */
 export function read(data: number[], { tokenTypes }: lsp.SemanticTokensLegend, text: Text): DecorationSet {

@@ -31,7 +31,7 @@ export function restoreUnsaved(folder: string) {
     // Its tab is missing when the browser had no room for the list of tabs.
     for (const path of unsaved()) if (!tabs().some((tab) => isEditable(tab) && tab.path === path)) openTab({ kind: "file", path })
     addEventListener("beforeunload", (event) => {
-        if (tabs().some((tab) => isEditable(tab) && unsaved().has(tab.path))) event.preventDefault()
+        if (tabs().some(hasUnsavedText)) event.preventDefault()
     })
 }
 
@@ -65,10 +65,12 @@ export function isEditable(tab: Tab): boolean {
     return tab.kind === "file" || !tab.staged
 }
 
+export const hasUnsavedText = (tab: Tab) => isEditable(tab) && unsaved().has(tab.path)
+
 /** Closes a tab, or asks before that when its unsaved text has no other tab. */
 export function close(tab: Tab) {
     const isShown = tabs().some((other) => other.path === tab.path && isEditable(other) && !isSame(tab, other))
-    if (isEditable(tab) && unsaved().has(tab.path) && !isShown) return setClosing(tab)
+    if (hasUnsavedText(tab) && !isShown) return setClosing(tab)
     closeTab(tab)
     const next = selectedTab()
     if (next) focusTab(next)

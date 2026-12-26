@@ -56,10 +56,11 @@ export function kindOf({ node, name }: SyntaxNodeRef, text: string): Kind | unde
     return undefined
 }
 
-const marks = Object.fromEntries(KINDS.map((kind) => [kind, Decoration.mark({ class: `cm-name cm-name-${kind}` })])) as Record<
-    Kind,
-    Decoration
->
+/** A mark for each kind. It has these classes too. */
+export const marksWith = (classes: string) =>
+    Object.fromEntries(KINDS.map((kind) => [kind, Decoration.mark({ class: `${classes} cm-name-${kind}` })])) as Record<Kind, Decoration>
+
+const marks = marksWith("cm-name")
 
 function namesIn(state: EditorState, ranges: readonly { from: number; to: number }[]): DecorationSet {
     const builder = new RangeSetBuilder<Decoration>()

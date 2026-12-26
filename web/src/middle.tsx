@@ -14,7 +14,7 @@ import { Path } from "./path.tsx"
 import { nameIn } from "./paths.ts"
 import { TabBar } from "./tab-bar.tsx"
 import { closeTab, focusTab, isPreview, isSame, keepTab, selectedTab, selectTab, type Tab, tabs, target } from "./tabs.ts"
-import { close, closing, forgetDraft, isEditable, setClosing, unsaved } from "./unsaved.ts"
+import { close, closing, forgetDraft, hasUnsavedText, setClosing } from "./unsaved.ts"
 
 const EditorView = lazy(() => import("./editor.tsx"))
 const DiffView = lazy(() => import("./diff.tsx"))
@@ -62,7 +62,6 @@ function CloseDialog(props: { tab: Tab }) {
 /** The open files and changes, and below them the one that is selected. */
 export function Middle() {
     const shows = (kind: Tab["kind"]) => selectedTab()?.kind === kind
-    const isUnsaved = (tab: Tab) => isEditable(tab) && unsaved().has(tab.path)
     let middle!: HTMLElement
     let views!: HTMLDivElement
     // The keys after enter must not go to where the user was before. The editor takes the focus from here when it has the text.
@@ -81,7 +80,7 @@ export function Middle() {
                         {(tab) => (
                             <div
                                 class="tab"
-                                classList={{ selected: isSame(tab, selectedTab()), preview: isPreview(tab), unsaved: isUnsaved(tab) }}
+                                classList={{ selected: isSame(tab, selectedTab()), preview: isPreview(tab), unsaved: hasUnsavedText(tab) }}
                             >
                                 <button
                                     type="button"
@@ -102,7 +101,7 @@ export function Middle() {
                                     onClick={() => close(tab)}
                                 >
                                     <X size={14} />
-                                    <Show when={isUnsaved(tab)}>
+                                    <Show when={hasUnsavedText(tab)}>
                                         <span role="img" aria-label="Unsaved">
                                             ●
                                         </span>
