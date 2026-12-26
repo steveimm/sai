@@ -1,4 +1,4 @@
-import { setShowsNames, showView, switchBottom, switchLeft, switchSai } from "./panes.ts"
+import { setShowsNames, showsNames, showView, switchBottom, switchLeft, switchSai } from "./panes.ts"
 import { goToChange, selectedTab } from "./tabs.ts"
 import { switchTerminal } from "./terminals.ts"
 import { close } from "./unsaved.ts"
@@ -68,9 +68,13 @@ export function listenForKeys() {
         const action = actionFor(nameOf(event), isInTerminal)
         if (!action) return
         event.preventDefault()
-        // A question or a list over the page has to be answered first.
-        if (document.querySelector("dialog[open]")) return
+        // A question has to be answered first, also one above a list.
+        if (document.querySelector("dialog[open]:not(.picker)")) return
         event.stopPropagation()
+        // The same key again must not take what was typed.
+        if (action === actions.names && showsNames()) return
+        // This gives the focus back too, which the action can depend on.
+        document.querySelector(".picker")?.dispatchEvent(new Event("cancel"))
         action.run()
     }
     addEventListener("keydown", press, { capture: true })
