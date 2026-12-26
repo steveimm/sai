@@ -1,6 +1,7 @@
 import { gzipSync } from "node:zlib"
 import { defineConfig, type Plugin, type Rolldown } from "vite"
 import solid from "vite-plugin-solid"
+import { fileIcons } from "./file-icons.ts"
 
 /** What the browser may load, in bytes after compression: at the start, and with each view that comes later. */
 const MAX_START = 116_000
@@ -55,6 +56,6 @@ function limitSize(): Plugin {
 }
 
 export default defineConfig({
-    plugins: [solid(), limitSize()],
+    plugins: [solid(), fileIcons(), limitSize()],
     build: { modulePreload: { polyfill: false }, target: "es2025" },
 })

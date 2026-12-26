@@ -3,6 +3,7 @@ import ChevronRight from "lucide-solid/icons/chevron-right"
 import { createEffect, createMemo, createSignal, on, onMount, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { Dialog } from "./dialog.tsx"
+import { FileIcon } from "./file-icon.tsx"
 import { type Item, Menu, type Point } from "./menu.tsx"
 import { setWanted, wanted } from "./panes.ts"
 import { folderOf, isWithin, join, nameIn } from "./paths.ts"
@@ -260,11 +261,14 @@ export default function FilesView() {
         </button>
     )
     const Icon = (own: { row: Row }) => (
-        <span class="chevron">
-            <Show when={own.row.isFolder}>
-                <Dynamic component={own.row.isOpen ? ChevronDown : ChevronRight} size={14} />
-            </Show>
-        </span>
+        <>
+            <span class="chevron">
+                <Show when={own.row.isFolder}>
+                    <Dynamic component={own.row.isOpen ? ChevronDown : ChevronRight} size={14} />
+                </Show>
+            </span>
+            <FileIcon path={own.row.name} isFolder={own.row.isFolder} isOpen={own.row.isOpen} />
+        </>
     )
 
     return (

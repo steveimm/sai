@@ -3,6 +3,7 @@ import { createEffect, For, lazy, onMount, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { Bottom } from "./bottom.tsx"
 import { Dialog } from "./dialog.tsx"
+import { FileIcon } from "./file-icon.tsx"
 import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
 import { below } from "./languages.ts"
@@ -19,6 +20,7 @@ function TabName(props: { tab: Tab }) {
     const kind = () => props.tab.kind === "diff" && (props.tab.staged ? " staged" : " changed")
     return (
         <>
+            <FileIcon path={props.tab.path} />
             {nameIn(props.tab.path)}
             <Show when={kind()}>
                 <span class="kind">{kind()}</span>

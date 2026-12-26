@@ -601,8 +601,18 @@ dialog .choices {
     color: var(--dim);
 }
 
+.file-icon {
+    display: inline-block;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-right: 6px;
+    background: center / contain no-repeat;
+    vertical-align: -3px;
+}
+
 .row .match {
-    padding-left: 28px;
+    padding-left: 34px;
     font-family: var(--code-font);
     tab-size: 4;
 }

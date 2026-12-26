@@ -153,6 +153,8 @@ web/src/small.tsx      such a button in a list that moves, which acts only on wh
 web/src/problem.tsx    says why something was not done
 web/src/rows.tsx       a long list of which only the rows on screen exist
 web/src/found.tsx      the names and matches in such a list
+web/src/icons.ts       which icon a file has, with file-icon.tsx to show it
+web/file-icons.ts      the chosen icons, read from their package during the build
 web/src/menu.tsx, dialog.tsx                the menu of a right click, and a question
 web/src/notices.tsx    what the views in the middle say about a file, such as a conflict
 web/src/editor.tsx, diff.tsx                the views in the middle
@@ -497,6 +499,8 @@ web/src/compare.ts     finds what differs between two texts
 - The title of sai is only the name of its session in the browser, and `sai` without one.
   The bar shows the folder itself, and could not tell a folder from a name.
 - In Chat, the icons of the panes keep their room, or the switch between Code and Chat would move below the pointer.
+- `material-icon-theme` has 1,200 icons and is only a part of the build, which takes the chosen ones and their names from its table.
+  They come after the page, so an icon has its room from the start.
 - The page is drawn before its main script has run, so `public/theme.js` sets the chosen colors, or a dark page would start white.
 - `sai serve` does not set the variables of `[env]`.
   sai would take them for those of the shell, and a change in the config would have no effect.
