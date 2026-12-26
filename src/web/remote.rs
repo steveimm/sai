@@ -8,6 +8,7 @@ use crate::web::api::{Failure, Nothing};
 use crate::web::changes::{LITERAL, kind_of, result};
 use crate::web::git::{State, failure, read, read_bytes, shown, state_now};
 use crate::web::project::Project;
+use crate::web::work;
 
 /// `git ls-files` takes paths only as arguments.
 const MAX_ARGUMENTS: usize = 1000;
@@ -78,7 +79,7 @@ async fn ignored_in_the_way(folder: &Path, state: &State) -> Result<Option<PathB
             in_the_way.map(Path::to_path_buf).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>()
         }
     };
-    let in_the_way = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
+    let in_the_way = work::on_disk(look).await;
     for paths in in_the_way.chunks(MAX_ARGUMENTS) {
         let args = [LITERAL, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--"].map(OsStr::new);
         let ignored = read_bytes(&*top, args.into_iter().chain(paths.iter().map(|path| path.as_os_str()))).await?;

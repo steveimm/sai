@@ -65,7 +65,8 @@ impl Place {
 
     pub fn command(&self) -> Command {
         let mut command = Command::new("git");
-        command.current_dir(&self.folder);
+        // git goes there itself, because a program does not start before it is in its folder, and the drive can hang.
+        command.arg("-C").arg(&self.folder);
         let Some(repository) = &self.hidden else {
             for name in ELSEWHERE {
                 command.env_remove(name);

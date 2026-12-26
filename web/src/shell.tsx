@@ -86,7 +86,7 @@ export default function ShellView(props: { id: string }) {
                 }
                 const wasOld = isNextOld
                 isNextOld = false
-                xterm.write(new Uint8Array(data), () => {
+                terminal.write(new Uint8Array(data), () => {
                     if (wasOld) isOld = false
                     unconfirmed += data.byteLength
                     if (unconfirmed < CONFIRM_AFTER) return

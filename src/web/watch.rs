@@ -10,6 +10,7 @@ use tokio::time::Instant;
 use crate::web::git::Git;
 use crate::web::project::Project;
 use crate::web::tab::ToPage;
+use crate::web::work;
 
 /// The time between two looks at the disk. A look that takes long is followed by a pause of this many times its duration.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -53,7 +54,7 @@ async fn follow_paths(project: &Arc<Project>, mut shown: watch::Receiver<Shown>,
         let paths = shown.wait_for(|shown| shown.is_visible).await?.paths.clone();
         let started = Instant::now();
         let project = project.clone();
-        let (look, is_there) = tokio::task::spawn_blocking(move || (look(&project, paths), project.folder().is_dir())).await?;
+        let (look, is_there) = work::on_disk(move || (look(&project, paths), project.folder().is_dir())).await;
         let duration = started.elapsed();
 
         let changed: Vec<String> =

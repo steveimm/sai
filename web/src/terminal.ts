@@ -29,6 +29,15 @@ function themeOf(element: HTMLElement): ITheme {
     return theme
 }
 
+/**
+ * xterm.js does the work of these sequences as often as their number says: scroll, insert and delete lines, tabs, and repeat.
+ * It ends that of all others at the edge of the screen. A file can have any number, and programs say 999 for "all".
+ */
+const REPEATING = ["S", "T", "L", "M", "I", "Z", "b"]
+const MAX_REPEATED = 1000
+/** Between two pieces of output, in bytes, the page can do something else. */
+const PIECE = 1024
+
 interface Options {
     /** Has the font and the colors. */
     pane: HTMLElement
@@ -59,6 +68,10 @@ export function createTerminal({ pane, container, scrollback, isShown, use: say,
         if (canCopy()) await navigator.clipboard?.writeText(text).catch(() => {})
     }
     xterm.loadAddon(new ClipboardAddon(undefined, { readText: () => "", writeText: copy }))
+    for (const final of REPEATING) {
+        // Without an answer that it is done, xterm.js does it itself.
+        xterm.parser.registerCsiHandler({ final }, ([count]) => Number(count) > MAX_REPEATED)
+    }
     xterm.open(container)
 
     // A hidden terminal cannot be measured, so it keeps its last size.
@@ -107,6 +120,10 @@ export function createTerminal({ pane, container, scrollback, isShown, use: say,
         measure,
         use,
         useInFront,
+        write: (output: Uint8Array, done?: () => void) => {
+            for (let at = 0; at < output.length; at += PIECE) xterm.write(output.subarray(at, at + PIECE))
+            if (done) xterm.write("", done)
+        },
         /** After the colors of the pane have changed. */
         recolor: () => {
             xterm.options.theme = themeOf(pane)

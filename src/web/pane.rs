@@ -12,6 +12,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::process::exec::{Group, hang_up_or_kill, name_of_group};
@@ -19,6 +20,7 @@ use crate::start::{self, BROWSER};
 use crate::web::modes::Past;
 use crate::web::pty::{self, Side, Size, set_size};
 use crate::web::tab::ToPage;
+use crate::web::work;
 
 /// How many pieces of output can wait for a tab before it has missed some.
 const MAX_WAITING: usize = 256;
@@ -28,6 +30,8 @@ const MAX_LINES_WAITING: usize = 4096;
 const REDRAW_TIME: Duration = Duration::from_secs(1);
 /// How long after some output the program in front is looked at. A shell writes a line before it starts one.
 const LOOK_TIME: Duration = Duration::from_millis(200);
+/// How long the answer to `Order::Name` can take.
+const NAME_TIME: Duration = Duration::from_secs(1);
 /// How much of the output of a shell stays, in bytes. sai draws everything again for a tab that joins.
 const MAX_PAST: usize = 256 << 10;
 /// How often the output is read after the end of the program. The system keeps less than that.
@@ -72,7 +76,10 @@ pub struct Pane {
     /// The end of the server waits for what is in here.
     running: TaskTracker,
     output: broadcast::Sender<Message>,
+    /// Never held while something waits for a drive.
     state: Mutex<State>,
+    /// The program ends, as if the window of its terminal were closed, and no other one starts.
+    closed: CancellationToken,
 }
 
 struct State {
@@ -82,12 +89,9 @@ struct State {
     /// The tab that was used last. Only its input counts, or each tab would answer the questions of the program.
     user: usize,
     tabs: usize,
-    is_closed: bool,
 }
 
 enum Order {
-    /// Closes the terminal, as if its window were closed.
-    Close,
     Write(Bytes),
     Resize(Size),
     Redraw,
@@ -110,8 +114,8 @@ impl Pane {
             Program::Shell(_) => (MAX_LINES_WAITING, MAX_PAST),
         };
         let past = Past::new(max_past);
-        let state = Mutex::new(State { terminal, past, orders: None, user: 0, tabs: 0, is_closed: false });
-        Self { program, folder: folder.into(), running, output: broadcast::channel(max_waiting).0, state }
+        let state = Mutex::new(State { terminal, past, orders: None, user: 0, tabs: 0 });
+        Self { program, folder: folder.into(), running, output: broadcast::channel(max_waiting).0, state, closed: CancellationToken::new() }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -177,9 +181,8 @@ impl Pane {
 
     /// Ends the program for good. Returns whether one was running.
     pub fn close(&self) -> bool {
-        let mut state = self.state();
-        state.is_closed = true;
-        state.order(Order::Close);
+        let state = self.state();
+        self.closed.cancel();
         state.orders.is_some()
     }
 
@@ -187,13 +190,14 @@ impl Pane {
     pub async fn name(&self) -> Option<String> {
         let (name, answer) = oneshot::channel();
         self.state().order(Order::Name(name));
-        answer.await.ok()
+        // Until the program has started, which can wait for a drive, nobody answers.
+        tokio::time::timeout(NAME_TIME, answer).await.ok()?.ok()
     }
 
     /// Starts the program, unless it runs already. This tab then answers what it asks at its start.
     pub fn start(self: &Arc<Self>, tab: usize, is_dark: bool) {
         let mut state = self.state();
-        if state.is_closed || state.terminal.progress == Progress::Running {
+        if self.closed.is_cancelled() || state.terminal.progress == Progress::Running {
             return;
         }
         state.user = tab;
@@ -201,17 +205,27 @@ impl Pane {
         self.announce(&state);
         self.show(&mut state, RESET);
 
-        let size = state.terminal.size;
-        match self.spawn(size) {
-            Ok((child, side)) => {
-                let (orders, waiting) = mpsc::unbounded_channel();
-                state.orders = Some(orders);
-                self.running.spawn(self.clone().attend(child, side, waiting, size));
-            }
-            Err(error) => {
-                self.show(&mut state, format!("sai: {error:#}\r\n").as_bytes());
-                self.end(&mut state);
-            }
+        let (orders, waiting) = mpsc::unbounded_channel();
+        state.orders = Some(orders);
+        self.running.spawn(self.clone().run(waiting, state.terminal.size));
+    }
+
+    /// Runs the program to its end. The drive of its folder can hang, so its start has a thread of its own.
+    async fn run(self: Arc<Self>, orders: mpsc::UnboundedReceiver<Order>, size: Size) {
+        let pane = self.clone();
+        tokio::select! {
+            started = work::on_disk(move || pane.spawn(size)) => match started {
+                Ok((child, side)) => return self.attend(child, side, orders, size).await,
+                Err(error) => drop(self.show(&mut self.state(), format!("sai: {error:#}\r\n").as_bytes())),
+            },
+            // When it starts later, it finds its terminal closed.
+            () = self.closed.cancelled() => {}
+        }
+        self.end(&mut self.state());
+        if let Program::Shell(report) = &self.program
+            && self.closed.is_cancelled()
+        {
+            report(None);
         }
     }
 
@@ -277,8 +291,8 @@ impl Pane {
                         unwritten.drain(..count);
                     }
                 }
+                () = self.closed.cancelled() => break,
                 Some(order) = orders.recv() => match order {
-                    Order::Close => break,
                     Order::Write(keys) => unwritten.extend(&keys),
                     Order::Resize(new) => {
                         size = new;

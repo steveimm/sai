@@ -23,6 +23,7 @@ mod trash;
 #[cfg(test)]
 mod types;
 mod watch;
+mod work;
 
 use std::ffi::OsString;
 use std::io::ErrorKind;

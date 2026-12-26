@@ -56,7 +56,7 @@ export function Sai() {
             start()
         }
         createEffect(sayColors)
-        listen({ terminal: show, output: (bytes) => xterm.write(bytes) })
+        listen({ terminal: show, output: shared.write })
 
         xterm.onData(write)
         // A program that has the terminal for a while, such as an editor, has other titles.

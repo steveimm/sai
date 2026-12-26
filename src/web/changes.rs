@@ -15,6 +15,7 @@ use crate::web::git::{ChangedFile, Place, failure, read, read_file, shown, state
 use crate::web::hidden::Hidden;
 use crate::web::project::Project;
 use crate::web::trash;
+use crate::web::work;
 
 /// Without it, git reads `*` in a path as a pattern. Hooks get it too, so commit and push do not have it.
 pub const LITERAL: &str = "--literal-pathspecs";
@@ -125,7 +126,8 @@ pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<
     let file = match files.into_iter().filter(|file| file.name() == path).max_by_key(|file| file.letter(staged).is_some()) {
         Some(file) => file,
         None => {
-            project.resolve(&path)?;
+            let (project, wanted) = (project.clone(), path.clone());
+            work::on_disk(move || project.resolve(wanted)).await?;
             ChangedFile { path: path.into(), ..ChangedFile::default() }
         }
     };
@@ -210,8 +212,14 @@ pub fn submodule(commit: &str) -> String {
 
 /// The file as git sees it, and whether the page can edit it: of a link the text is where it leads, and a folder is a repository of its own.
 async fn on_disk(project: &Arc<Project>, path: &Path) -> Result<(String, bool), Failure> {
-    let place = project.place(path)?;
-    if place.symlink_metadata().is_ok_and(|metadata| metadata.is_dir()) {
+    let (project, wanted) = (project.clone(), path.to_path_buf());
+    let find = move || {
+        let place = project.place(wanted)?;
+        let is_folder = place.symlink_metadata().is_ok_and(|metadata| metadata.is_dir());
+        Ok((place, is_folder))
+    };
+    let (place, is_folder) = work::on_disk(find).await?;
+    if is_folder {
         return read(place.as_path(), ["rev-parse", "HEAD"]).await.map(|commit| (submodule(&commit), false));
     }
 
@@ -224,7 +232,7 @@ async fn on_disk(project: &Arc<Project>, path: &Path) -> Result<(String, bool), 
         }
         Ok((files::read(&place)?, is_plain))
     };
-    match tokio::task::spawn_blocking(look).await.expect("a panic ends sai") {
+    match work::on_disk(look).await {
         Ok((bytes, can_edit)) => Ok((files::text(&shown(path), bytes)?, can_edit)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok((String::new(), false)),
         Err(error) => Err(failure(format!("Cannot read {}: {error}", shown(path)))),
@@ -394,7 +402,7 @@ pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure>
         new.retain(|file| folder.join(&file.path).symlink_metadata().is_err());
         (new, kept.or(left))
     };
-    let (gone, kept) = tokio::task::spawn_blocking(take_away).await.expect("a panic ends sai");
+    let (gone, kept) = work::on_disk(take_away).await;
     forget(&project, &place, gone.iter().filter(|file| file.changed != Some('U')).map(|file| &*file.path)).await?;
     let taken = restore(&project, &place, back).await?;
     result(problem.or(kept).or(taken))
@@ -404,7 +412,7 @@ pub async fn discard(project: Arc<Project>, files: Files) -> Result<(), Failure>
 async fn restore(project: &Arc<Project>, place: &Place, paths: Vec<PathBuf>) -> Result<Option<String>, Failure> {
     let folder = project.folder().to_path_buf();
     let look = move || paths.into_iter().partition::<Vec<_>, _>(|path| is_taken(&folder, path));
-    let (taken, back) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
+    let (taken, back) = work::on_disk(look).await;
     change(project, place, &[&[LITERAL, "restore"], &PATHS[..]].concat(), back.iter().map(PathBuf::as_path)).await?;
     Ok(taken.first().map(|path| format!("Something else is at the place of {} now, and git would delete it.", shown(path))))
 }

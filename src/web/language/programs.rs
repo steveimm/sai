@@ -22,6 +22,7 @@ use crate::web::api::Failure;
 use crate::web::language::{KINDS, Kind, kind_of};
 use crate::web::project::Project;
 use crate::web::projects::Projects;
+use crate::web::work;
 
 /// The link to the installed version. Each version has a folder of its own, because one that runs still needs its files.
 const CURRENT: &str = "current";
@@ -191,12 +192,16 @@ impl Kind {
         });
     }
 
-    async fn describe(&self, project: &Project, parts: Vec<RunningPart>) -> Listed {
-        let installed = self.installed_version();
+    async fn describe(&'static self, project: Arc<Project>, parts: Vec<RunningPart>) -> Listed {
+        // `PATH` can name folders on any drive.
+        let look = move || {
+            let installed = self.installed_version();
+            let found = if installed.is_none() { self.in_path(project.folder()) } else { None };
+            (installed, found)
+        };
+        let (installed, found) = work::on_disk(look).await;
         let (mut version, mut path) = (installed.clone(), None);
-        if installed.is_none()
-            && let Some(found) = self.in_path(project.folder())
-        {
+        if let Some(found) = found {
             version = known_version(&found).await;
             path = version.as_ref().map(|_| display_path(&found));
         }
@@ -312,7 +317,7 @@ pub struct Question {
 pub async fn list(project: Arc<Project>, question: Question) -> Result<Programs, Failure> {
     let running = project.languages.list().await;
     let measure = move || running.into_iter().map(|server| (exec::memory_of(server.process as i32), server)).collect::<Vec<_>>();
-    let mut running = tokio::task::spawn_blocking(measure).await.expect("a panic ends sai");
+    let mut running = work::on_disk(measure).await;
     running.sort_by(|(_, one), (_, other)| one.folder.cmp(&other.folder));
 
     let servers = join_all(KINDS.iter().map(|kind| {
@@ -320,7 +325,7 @@ pub async fn list(project: Arc<Project>, question: Question) -> Result<Programs,
             kind.check();
         }
         let own = running.iter().filter(|(_, server)| server.name == kind.name);
-        kind.describe(&project, own.map(|(memory, server)| RunningPart { folder: server.folder.clone(), memory: *memory }).collect())
+        kind.describe(project.clone(), own.map(|(memory, server)| RunningPart { folder: server.folder.clone(), memory: *memory }).collect())
     }));
     let servers = servers.await;
     let warning = KINDS.iter().filter(|kind| kind.installed().is_some()).find_map(|kind| kind.change(|state| state.warning.clone()));
@@ -364,7 +369,7 @@ pub async fn remove(projects: Arc<Projects>, Named { server }: Named) -> Result<
         clean(&kind.place());
         removed.or_else(|error| if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) })
     };
-    let removed = tokio::task::spawn_blocking(remove).await.expect("a panic ends sai");
+    let removed = work::on_disk(remove).await;
     removed.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot remove {server}: {error}")))?;
     kind.change(|state| state.problem = None);
     // What runs is deleted as soon as it has ended.

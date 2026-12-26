@@ -14,6 +14,7 @@ use crate::web::language::process::{Order, uri_of};
 use crate::web::language::{Kind, environment};
 use crate::web::project::Project;
 use crate::web::watch::{Stamp, stamp};
+use crate::web::work;
 
 /// What a server hears of a file, with the numbers of the protocol. Each one that is there counts as created, also when it only has another
 /// text: all servers read it again then, and `ty` never finds a new module that was told as changed.
@@ -119,7 +120,7 @@ pub async fn follow(project: &Project) {
             (changes, known, packages)
         };
         let (changes, mut packages);
-        (changes, known, packages) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
+        (changes, known, packages) = work::on_disk(look).await;
 
         let changes = Arc::new(changes);
         // One that has started in the meantime can have read the disk before this look, so it hears of the changes too.
