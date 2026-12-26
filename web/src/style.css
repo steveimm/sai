@@ -572,14 +572,9 @@ dialog .choices {
     padding: 0 8px;
 }
 
-.status .branch {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-}
-
-.status svg {
-    flex: none;
+.branch svg {
+    margin-right: 4px;
+    vertical-align: -2px;
 }
 
 .picker [role="listbox"] {

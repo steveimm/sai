@@ -61,8 +61,8 @@ export function Rows<Row>(props: {
         if (index !== undefined) {
             const top = index * height()
             list.scrollTop = Math.max(top + height() - list.clientHeight, Math.min(top, list.scrollTop))
-            look()
         }
+        look()
         if (!takesFocus) return
         const goal = index ?? firstOnScreen()
         // In an effect, the list draws its rows only afterwards.

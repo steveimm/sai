@@ -5,7 +5,7 @@ import GitBranch from "lucide-solid/icons/git-branch"
 import Moon from "lucide-solid/icons/moon"
 import Search from "lucide-solid/icons/search"
 import Sun from "lucide-solid/icons/sun"
-import { createEffect, lazy, Show } from "solid-js"
+import { createEffect, lazy, on, Show } from "solid-js"
 import { Bar } from "./bar.tsx"
 import { Border } from "./border.tsx"
 import { Button } from "./button.tsx"
@@ -84,10 +84,7 @@ export function Layout() {
     const leave = (event: FocusEvent) => {
         if (document.hasFocus() && !left.contains(event.relatedTarget as Node | null)) setWanted(undefined)
     }
-    createEffect(() => {
-        const what = [isCode(), showsLeft(), showsBottom(), showsSai(), selectedTab()]
-        if (what) queueMicrotask(keepFocus)
-    })
+    createEffect(on([isCode, showsLeft, showsBottom, showsSai, selectedTab], () => queueMicrotask(keepFocus)))
     return (
         <>
             <Bar />

@@ -3,6 +3,7 @@ import Minus from "lucide-solid/icons/minus"
 import Plus from "lucide-solid/icons/plus"
 import Undo2 from "lucide-solid/icons/undo-2"
 import { type Component, createEffect, createMemo, createResource, createSignal, Index, Show } from "solid-js"
+import { mayTakeFocus } from "./focus.ts"
 import { FileName } from "./found.tsx"
 import { nameOf } from "./keys.ts"
 import { setWanted, showsView, wanted } from "./panes.ts"
@@ -104,7 +105,7 @@ export default function ChangesView() {
         const undone = await act<Undone>("undo", { id })
         if (!undone) return
         setMessage([message(), undone.message].filter((text) => text.trim() !== "").join("\n\n"))
-        focus()
+        if (mayTakeFocus(".left")) focus()
     }
 
     const Actions = (own: { staged: boolean; files: Change[]; all?: string }) => {

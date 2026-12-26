@@ -58,8 +58,8 @@ export default function FilesView() {
     const rows = createMemo(() => rowsOf(entries(), open(), naming()))
     const indexOf = (path: string) => rows().findIndex((row) => isIn(row, path))
     let show!: ShowRow
-    /** Whether the user has not gone anywhere else while he had to wait. */
-    const isHere = () => mayTakeFocus(".left")
+    /** Whether the user has gone to no other row and to no other part of the page while he had to wait. */
+    const isWaiting = () => mayTakeFocus(".left") && !document.activeElement?.closest("[data-index]")
 
     const openFolders = (paths: string[]) => {
         const closed = paths.filter((path) => !open().includes(path))
@@ -129,7 +129,7 @@ export default function FilesView() {
         const index = indexOf(goal.path)
         if (index < 0) return
         if (goal.isFolder) openFolders(partsOf(rows()[index]))
-        show(index, goal.isFolder && isHere())
+        show(index, goal.isFolder && mayTakeFocus(".left"))
     }
     createEffect(() => {
         const goal = sought()
@@ -195,8 +195,8 @@ export default function FilesView() {
         setNaming(undefined)
         if (!isDone || isLeft) return
         openFolders(parentsOf(path))
-        if (now.path || now.isFolder) show(indexOf(path), isHere())
-        else if (isHere()) openFile(path)
+        if (now.path || now.isFolder) show(indexOf(path), isWaiting())
+        else if (isWaiting()) openFile(path)
         else openTab({ kind: "file", path })
     }
     const remove = async (path: string) => {
@@ -210,7 +210,7 @@ export default function FilesView() {
         setSought(undefined)
         setOpen(open().filter((folder) => !isWithin(folder, path)))
         await refresh([folderOf(path)])
-        if (isHere()) show(Math.min(index, rows().length - 1), true)
+        if (isWaiting()) show(Math.min(index, rows().length - 1), true)
     }
     const keep = () => {
         setDeleting(undefined)

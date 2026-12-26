@@ -34,6 +34,7 @@ const theme = EditorView.theme({
     ".cm-searchMatch-selected": { backgroundColor: "var(--selected)" },
     ".cm-panels": { color: "var(--text)", backgroundColor: "var(--background)", fontFamily: "var(--font)" },
     ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--line)" },
+    ".cm-panels.cm-panels-bottom": { borderTop: "1px solid var(--line)" },
     ".cm-textfield": { border: "1px solid var(--line)", backgroundColor: "var(--background)", fontSize: "var(--size)" },
     ".cm-textfield:focus": { borderColor: "var(--accent)", outline: "none" },
     ".cm-button": { padding: "2px 8px", border: "1px solid var(--line)", borderRadius: 0, background: "none", fontSize: "var(--size)" },
