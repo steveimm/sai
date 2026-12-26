@@ -3,7 +3,7 @@ import { type Accessor, createEffect, createMemo, createSignal, For, type JSX, o
 /** How many rows there are above and below the ones on screen, so that the keyboard can go on to them. */
 const MARGIN = 10
 
-/** Scrolls to a row and can give the focus to its name. Without an index, that is the first one on the screen. */
+/** Scrolls to a row and can give the focus to its name. Without an index, the list itself gets it, and no row is selected. */
 export type ShowRow = (index: number | undefined, takesFocus: boolean) => void
 
 /** A list with rows of the same height. Only those on screen exist, so it can have many thousands. The arrow keys go from name to name. */
@@ -64,7 +64,7 @@ export function Rows<Row>(props: {
         }
         look()
         if (!takesFocus) return
-        const goal = index ?? firstOnScreen()
+        const goal = index ?? -1
         // In an effect, the list draws its rows only afterwards.
         if (!nameAt(goal)) queueMicrotask(() => document.activeElement === list && nameAt(goal)?.focus())
         ;(nameAt(goal) ?? list).focus()

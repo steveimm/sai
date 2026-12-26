@@ -99,7 +99,7 @@ export default function ChangesView() {
         const undone = await act<Undone>("undo", { id })
         if (!undone) return
         setMessage([message(), undone.message].filter((text) => text.trim() !== "").join("\n\n"))
-        if (mayTakeFocus(".left")) focus()
+        if (mayTakeFocus(".changes")) focus()
     }
 
     const Actions = (own: { staged: boolean; files: Change[]; all?: string }) => {

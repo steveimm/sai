@@ -615,6 +615,8 @@ web/src/compare.ts     finds what differs between two texts
   What the page loads at the start may import `documents.ts` only with `import()`, and an editor nothing of the language servers.
 - What the user asks for gets the focus at once: the left pane, the middle or the pane at the bottom.
   What is in it takes the focus when it is ready, and only from there, see `mayTakeFocus`.
+- A click on a button or a border takes no focus, except on a name in a list, see `listenForPresses`.
+  So a button that leads to another place gives it the focus itself.
 - Colors, sizes and fonts are variables in `style.css`.
   xterm.js and CodeMirror take theirs from there.
 - The page connects again for as long as it is open.

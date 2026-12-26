@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js"
 import { storeItem } from "./remembered.ts"
 import { checkBeforeReload } from "./server.ts"
-import { closeTab, focusTab, isSame, openTab, selectedTab, type Tab, tabs } from "./tabs.ts"
+import { closeTab, isSame, openTab, type Tab, tabs } from "./tabs.ts"
 
 /** A text that is not saved. It is still there after a reload, but only in this tab of the browser, so no other one can replace it. */
 export interface Draft {
@@ -72,6 +72,4 @@ export function close(tab: Tab) {
     const isShown = tabs().some((other) => other.path === tab.path && isEditable(other) && !isSame(tab, other))
     if (hasUnsavedText(tab) && !isShown) return setClosing(tab)
     closeTab(tab)
-    const next = selectedTab()
-    if (next) focusTab(next)
 }
