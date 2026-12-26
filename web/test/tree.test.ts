@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { isIn, keyOf, type Naming, partsOf, type Row, rowsOf } from "../src/tree.ts"
+import { isIn, keyOf, type Naming, partsOf, type Row, rowsOf, rowsOfPaths } from "../src/tree.ts"
 
 /** The lists of the folders. A name with a slash at its end is a folder. */
 const lists = (folders: Record<string, string[]>) =>
@@ -57,4 +57,32 @@ test("a new name has its field in its folder, also when that shares its row", ()
     assert.deepEqual(shown(rowsOf(split, ["mysite"], naming("mysite"))).slice(0, 3), ["mysite", "  []", "  mysite/mysite"])
     // In a closed folder or one that is gone, there is no place for it.
     assert.deepEqual(shown(rowsOf(split, [], naming("mysite"))), ["mysite", "main.txt"])
+})
+
+test("the tree of some files has their folders first, and those with only the next one share a row", () => {
+    const paths = [
+        "z.txt",
+        "apps/rag/src/rag/b.py",
+        "apps/rag/src/rag/A.py",
+        "apps/rag/pyproject.toml",
+        "libs/deep/only/one.txt",
+        "Apps.md",
+    ]
+    const tree = (closed: string[], files = paths) =>
+        rowsOfPaths(files, closed).map(
+            ({ depth, name, isFolder, isOpen }) => `${"  ".repeat(depth)}${name}${isFolder ? (isOpen ? "/" : "/ …") : ""}`,
+        )
+    const libs = ["libs/deep/only/", "  one.txt"]
+    const rag = ["  src/rag/", "    A.py", "    b.py", "  pyproject.toml"]
+    assert.deepEqual(tree([]), ["apps/rag/", ...rag, ...libs, "Apps.md", "z.txt"])
+    // A closed folder stays closed when it comes to share a row with others, or no longer does.
+    assert.deepEqual(tree(["apps/rag", "libs/deep"]), ["apps/rag/ …", "libs/deep/only/ …", "Apps.md", "z.txt"])
+    assert.deepEqual(tree(["apps/rag/src"]).slice(0, 3), ["apps/rag/", "  src/rag/ …", "  pyproject.toml"])
+    assert.deepEqual(tree(["apps/rag"], [...paths, "apps/x"]).slice(0, 3), ["apps/", "  rag/ …", "  x"])
+    assert.deepEqual(rowsOfPaths([], []), [])
+
+    const [row] = rowsOfPaths(paths, [])
+    assert.deepEqual([row.path, row.folder, partsOf(row)], ["apps/rag", "", ["apps", "apps/rag"]])
+    // The file was deleted, and a folder has its name now.
+    assert.deepEqual(tree([], ["a", "a/b"]), ["a/", "  b", "a"])
 })
