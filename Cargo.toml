@@ -48,8 +48,8 @@ unicode-width = "0.2.3"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 
 [profile.release]
-lto = "thin"
-codegen-units = 16
+lto = "fat"
+codegen-units = 1
 strip = true
 
 [profile.dev]

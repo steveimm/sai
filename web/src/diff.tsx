@@ -64,7 +64,9 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
     }
     // A commit never changes, so it is read again only after the connection was lost.
     const news = () => (props.tab.kind === "commit" ? connection() === "open" : [git(), changedOnDisk()])
-    const [loaded] = createResource(() => props.isShown && news(), load)
+    // Every change of the tabs would load it again.
+    const isShown = createMemo(() => props.isShown)
+    const [loaded] = createResource(() => isShown() && news(), load)
 
     const isUnsaved = () => isEditable(props.tab) && unsaved().has(props.tab.path)
     /** The document that the user edits here. Unsaved text stays in view, also when the file is gone. */

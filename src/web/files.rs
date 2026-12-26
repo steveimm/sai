@@ -157,8 +157,8 @@ fn only_folder_in(place: &Path) -> Option<String> {
 
 /// One byte more than the page can edit is enough for `text` to refuse it.
 pub fn read(file: &Path) -> io::Result<Vec<u8>> {
-    regular_file(file)?;
-    let mut bytes = Vec::new();
+    let size = regular_file(file)?.len().min(MAX_BYTES);
+    let mut bytes = Vec::with_capacity(size as usize + 1);
     File::open(file)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
