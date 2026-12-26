@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -28,7 +29,12 @@ pub struct Shown {
 }
 
 /// The time and the size of a file or a folder. None when there is none.
-type Stamp = Option<(SystemTime, u64)>;
+pub type Stamp = Option<(SystemTime, u64)>;
+
+pub fn stamp(path: &Path) -> Stamp {
+    let metadata = path.metadata().ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
+}
 
 /// Tells a tab what has changed on disk, for as long as it is there. While it is not visible, nothing runs.
 pub async fn run(project: Arc<Project>, shown: watch::Receiver<Shown>, news: mpsc::Sender<ToPage>) {
@@ -83,9 +89,9 @@ async fn follow_repository(project: &Project, mut shown: watch::Receiver<Shown>,
 }
 
 fn look(project: &Project, paths: Vec<String>) -> HashMap<String, Stamp> {
-    let stamp = |path: &str| {
-        let metadata = project.resolve(path).ok()?.metadata().ok()?;
-        Some((metadata.modified().ok()?, metadata.len()))
+    let look = |path: String| {
+        let stamp = project.resolve(&path).ok().and_then(|path| stamp(&path));
+        (path, stamp)
     };
-    paths.into_iter().map(|path| (path.clone(), stamp(&path))).collect()
+    paths.into_iter().map(look).collect()
 }

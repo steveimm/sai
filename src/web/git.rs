@@ -47,6 +47,8 @@ pub struct Repository {
     /// None until git has answered for the first time. Each visible tab is a receiver.
     status: watch::Sender<Option<Status>>,
     wanted: Notify,
+    /// Told after each look, also when it has found nothing new.
+    pub looked: Notify,
     /// Held by an action that needs the index, because git refuses a second one.
     pub index: Mutex<()>,
 }
@@ -67,6 +69,7 @@ impl Repository {
                     *last = Some(status);
                     is_new
                 });
+                self.looked.notify_one();
             }
             tokio::select! {
                 () = tokio::time::sleep(pause_after(started.elapsed())) => {}
@@ -87,10 +90,14 @@ impl Repository {
         status
     }
 
+    /// What the last look has found. None without a repository.
+    pub fn last(&self) -> Option<State> {
+        self.status.borrow().as_ref()?.as_ref().map(Look::state)
+    }
+
     /// The state that the tabs have heard of last.
     pub async fn state(&self, folder: &Path) -> Result<State, Failure> {
-        let last = self.status.borrow().clone().flatten();
-        if let Some(look) = last { Ok(look.state()) } else { state_now(folder).await }
+        if let Some(state) = self.last() { Ok(state) } else { state_now(folder).await }
     }
 
     /// Runs a git that changes something, with the hooks and the credentials of the user. What it needs from a user makes it fail.
@@ -197,7 +204,7 @@ pub async fn read_file(folder: &Path, version: &OsStr, max: u64) -> Result<Vec<u
 }
 
 /// It takes no locks, because it runs all the time.
-async fn output_of(folder: &Path, args: impl IntoIterator<Item: AsRef<OsStr>>, max: u64) -> Result<Vec<u8>, Failure> {
+pub async fn output_of(folder: &Path, args: impl IntoIterator<Item: AsRef<OsStr>>, max: u64) -> Result<Vec<u8>, Failure> {
     let mut command = Command::new("git");
     command.args(["--no-optional-locks", "-c", "core.fsmonitor=false"]).args(args).current_dir(folder);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -227,7 +234,8 @@ async fn output_of(folder: &Path, args: impl IntoIterator<Item: AsRef<OsStr>>, m
 pub struct State {
     /// None when no branch is checked out.
     pub branch: Option<String>,
-    pub has_commits: bool,
+    /// None before the first one.
+    pub commit: Option<String>,
     pub upstream: Option<String>,
     /// How many commits only the branch and only its upstream has. None when the upstream is missing or not there yet.
     pub ahead_behind: Option<(usize, usize)>,
@@ -360,7 +368,7 @@ impl State {
     fn read_header(&mut self, header: &str) {
         let (name, value) = header.split_once(' ').unwrap_or_default();
         match name {
-            "branch.oid" => self.has_commits = value != "(initial)",
+            "branch.oid" => self.commit = (value != "(initial)").then(|| value.into()),
             "branch.head" => self.branch = (value != "(detached)").then(|| value.into()),
             "branch.upstream" => self.upstream = Some(value.into()),
             "branch.ab" => {

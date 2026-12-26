@@ -2,6 +2,7 @@ mod api;
 mod changes;
 mod files;
 mod git;
+mod language;
 mod modes;
 mod names;
 mod page;
@@ -86,6 +87,7 @@ pub async fn run(command: Command) -> Result<ExitCode> {
     tokio::select! {
         () = accept(&listener, &server) => Ok(ExitCode::SUCCESS),
         () = project.repository.watch(project.folder()) => Ok(ExitCode::SUCCESS),
+        () = language::disk::follow(project) => Ok(ExitCode::SUCCESS),
         code = stopped() => Ok(ExitCode::from(code)),
         () = start::panicked() => Err(anyhow!("A part of sai crashed, so the server has ended.")),
     }

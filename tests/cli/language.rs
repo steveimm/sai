@@ -1,0 +1,158 @@
+use std::fs::{Permissions, read_to_string, set_permissions};
+use std::os::unix::fs::PermissionsExt;
+
+use serde_json::{Value, json};
+
+use crate::sandbox::{Sandbox, text};
+use crate::serve::{Server, Tab};
+
+const CLANGD: &str = "/language?server=clangd";
+
+/// Talks like a language server and writes down what it gets.
+const LANGUAGE_SERVER: &str = r#"#!/bin/sh
+echo start >> "$HOME/heard"
+[ -e "$HOME/broken" ] && { echo "a part is missing" >&2; exit 1; }
+say() { printf 'Content-Length: %s\r\n\r\n%s' ${#1} "$1"; }
+while read -r header; do
+  length=${header#*: }
+  read -r empty
+  body=$(dd bs=1 count="${length%?}" 2> /dev/null)
+  printf '%s\n' "$body" >> "$HOME/heard"
+  id=${body#*'"id":'}; id=${id%%,*}
+  case "$body" in
+    *'"method":"initialize"'*)
+      say '{"jsonrpc":"2.0","id":7,"method":"workspace/configuration","params":{"items":[{},{}]}}'
+      say '{"jsonrpc":"2.0","id":'"$id"',"result":{"capabilities":{"hoverProvider":true}}}' ;;
+    *didOpen*)
+      uri=${body#*'"uri":"'}
+      say '{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"'"${uri%%'"'*}"'","version":3,"diagnostics":[{}]}}' ;;
+    *'"method":"late"'*) late=$id ;;
+    *'"method":"crash"'*) echo "out of memory" >&2; exit 3 ;;
+    *'"id":'*'"method"'*)
+      [ -z "$late" ] || say '{"jsonrpc":"2.0","id":'"$late"',"result":"late"}'
+      say '{"jsonrpc":"2.0","id":'"$id"',"result":"answer"}' ;;
+  esac
+done
+"#;
+
+fn sandbox(name: &str) -> Sandbox {
+    let sandbox = Sandbox::new(name, |_, _| text("Hello."));
+    std::fs::create_dir(sandbox.path("bin")).unwrap();
+    sandbox.write("bin/clangd", LANGUAGE_SERVER);
+    set_permissions(sandbox.path("bin/clangd"), Permissions::from_mode(0o755)).unwrap();
+    sandbox
+}
+
+fn serve(sandbox: &Sandbox) -> Server {
+    let mut command = sandbox.command(&["serve", "--port", "0"]);
+    command.env("PATH", format!("{}:/usr/bin:/bin", sandbox.path("bin").display()));
+    Server::run(command)
+}
+
+/// What the language server got, one message in each line.
+fn heard(sandbox: &Sandbox) -> String {
+    read_to_string(sandbox.path("home/heard")).unwrap_or_default()
+}
+
+fn ask(tab: &mut Tab, id: usize, method: &str) {
+    tab.say(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": { "capabilities": {} } }));
+}
+
+fn wait_for_answer(tab: &mut Tab, id: usize) -> Value {
+    tab.wait("answer", |tab| tab.heard.iter().any(|message| message["id"] == id));
+    tab.heard.iter().find(|message| message["id"] == id).unwrap().clone()
+}
+
+fn wait_for_end(tab: &mut Tab) -> Value {
+    tab.wait("end", |tab| tab.heard.iter().any(|message| message["method"] == "sai/ended"));
+    tab.heard.last().unwrap()["params"].clone()
+}
+
+#[test]
+fn a_language_server_stays_when_the_page_is_loaded_again() {
+    let sandbox = sandbox("language-again");
+    let server = serve(&sandbox);
+    let open = |tab: &mut Tab, uri: &str| {
+        tab.say(json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": uri } } }));
+    };
+
+    let mut first = server.connect(CLANGD);
+    ask(&mut first, 1, "initialize");
+    assert_eq!(wait_for_answer(&mut first, 1)["result"]["capabilities"]["hoverProvider"], true);
+    first.say(json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+    open(&mut first, "file:///a");
+    first.wait("the errors", |tab| tab.heard.iter().any(|message| message["params"]["diagnostics"].is_array()));
+    ask(&mut first, 2, "late");
+
+    // The second page has the same number for its request, and only gets its own answer and what the first one was told.
+    let mut second = server.connect(CLANGD);
+    assert_eq!(wait_for_end(&mut first), json!({ "type": "taken" }));
+    ask(&mut second, 1, "initialize");
+    assert_eq!(wait_for_answer(&mut second, 1)["result"]["capabilities"]["hoverProvider"], true);
+    ask(&mut second, 2, "textDocument/hover");
+    assert_eq!(wait_for_answer(&mut second, 2)["result"], "answer");
+    let errors = json!({ "uri": "file:///a", "diagnostics": [{}] });
+    assert_eq!(second.heard[1]["params"], errors);
+    assert_eq!(second.heard.len(), 3, "{:?}", second.heard);
+
+    // A save in the page is told at once.
+    sandbox.write("work/a.cpp", "");
+    let hash = server.ask("GET", "/api/file?path=a.cpp", json!({})).1["hash"].take();
+    assert_eq!(server.ask("PUT", "/api/file", json!({ "path": "a.cpp", "text": "int a;", "hash": hash })).0, 200);
+    second.wait("the saved file", |_| heard(&sandbox).contains("didSave"));
+
+    let heard = heard(&sandbox);
+    let count = |text: &str| heard.matches(text).count();
+    assert_eq!((count("start\n"), count(r#""method":"initialize""#), count(r#""method":"initialized""#)), (1, 1, 1), "{heard}");
+    assert!(heard.contains(r#""id":7,"result":[null,null]"#), "{heard}");
+    let closed = heard.find("didClose").unwrap();
+    assert!(heard.find("didOpen").unwrap() < closed && closed < heard.find("textDocument/hover").unwrap(), "{heard}");
+    let folder = sandbox.path("work").canonicalize().unwrap();
+    assert!(heard.contains(&format!("\"rootUri\":\"file://{}\"", folder.display())), "{heard}");
+    assert!(heard.contains("a.cpp\",\"type\":2"), "{heard}");
+
+    let is_running = || !server.children("clangd").is_empty() || !server.children("sh").is_empty();
+    assert!(is_running());
+    let process = server.children("clangd").into_iter().chain(server.children("sh")).next().unwrap();
+    server.stop();
+    let ended = std::process::Command::new("kill").args(["-0", &process]).output().unwrap();
+    assert!(!ended.status.success());
+}
+
+#[test]
+fn a_page_hears_why_there_is_no_language_server() {
+    let sandbox = sandbox("language-missing");
+    let server = serve(&sandbox);
+    let ended = |kind: &str| wait_for_end(&mut server.connect(&format!("/language?server={kind}")));
+    let missing = json!({ "type": "missing", "install": "uv tool install ty", "text": "ty is not in PATH." });
+    assert_eq!(ended("ty"), missing);
+
+    // One from the project does not count.
+    sandbox.write("home/broken", "");
+    let broken = json!({ "type": "missing", "install": "uv tool install clangd", "text": "a part is missing" });
+    assert_eq!(ended("clangd"), broken);
+    std::fs::remove_file(sandbox.path("home/broken")).unwrap();
+
+    let mut tab = server.connect(CLANGD);
+    ask(&mut tab, 1, "initialize");
+    wait_for_answer(&mut tab, 1);
+    ask(&mut tab, 2, "crash");
+    assert_eq!(wait_for_end(&mut tab), json!({ "type": "crashed", "text": "out of memory" }));
+
+    // Nothing starts it again but a new connection.
+    let starts = || heard(&sandbox).matches("start\n").count();
+    assert_eq!(starts(), 2);
+    let mut tab = server.connect(CLANGD);
+    ask(&mut tab, 1, "initialize");
+    wait_for_answer(&mut tab, 1);
+    assert_eq!(starts(), 3);
+}
+
+#[test]
+fn no_language_server_comes_from_the_project() {
+    let sandbox = sandbox("language-project");
+    std::fs::rename(sandbox.path("bin"), sandbox.path("work/bin")).unwrap();
+    std::os::unix::fs::symlink("work/bin", sandbox.path("bin")).unwrap();
+    let ended = wait_for_end(&mut serve(&sandbox).connect(CLANGD));
+    assert_eq!((&ended["type"], heard(&sandbox)), (&json!("missing"), String::new()));
+}

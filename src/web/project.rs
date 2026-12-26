@@ -10,6 +10,7 @@ use crate::find::FileIndex;
 use crate::start;
 use crate::web::api::{Failure, Nothing};
 use crate::web::git::Repository;
+use crate::web::language::{self, LanguageServer, Languages};
 
 /// The folder that the page shows. All paths of the page are relative to it.
 pub struct Project {
@@ -18,6 +19,7 @@ pub struct Project {
     /// Held by a request that changes files, so that no other one gets between its look at a file and its change.
     pub changes: Mutex<()>,
     pub names: Mutex<FileIndex>,
+    pub languages: Languages,
 }
 
 /// What the page has to know before it can show anything.
@@ -28,13 +30,15 @@ pub struct Project {
 pub struct Welcome {
     folder: String,
     version: &'static str,
+    /// Those that sai knows, also when they are not installed.
+    language_servers: Vec<LanguageServer>,
 }
 
 impl Project {
     pub fn new(folder: PathBuf) -> Result<Self> {
         let folder = start::find_folder(&folder)?;
         let names = Mutex::new(FileIndex::new(folder.clone()));
-        Ok(Self { folder, repository: Repository::default(), changes: Mutex::default(), names })
+        Ok(Self { folder, repository: Repository::default(), changes: Mutex::default(), names, languages: Languages::default() })
     }
 
     pub fn folder(&self) -> &Path {
@@ -64,7 +68,8 @@ impl Project {
 }
 
 pub fn welcome(project: &Project, _: Nothing) -> Result<Welcome, Failure> {
-    Ok(Welcome { folder: project.folder.display().to_string(), version: env!("CARGO_PKG_VERSION") })
+    let folder = project.folder.display().to_string();
+    Ok(Welcome { folder, version: env!("CARGO_PKG_VERSION"), language_servers: language::list() })
 }
 
 #[cfg(test)]

@@ -23,9 +23,9 @@ const MAX_LOGIN: usize = 1 << 10;
 /// Enough for a large text that is pasted into sai.
 const MAX_MESSAGE: usize = 16 << 20;
 /// How often both sides show that they are still there. The page waits twice as long, see `SILENCE` in web/src/server.ts.
-const SIGN_OF_LIFE: Duration = Duration::from_secs(10);
+pub const SIGN_OF_LIFE: Duration = Duration::from_secs(10);
 /// How long a message to a tab can take.
-const SEND_TIME: Duration = Duration::from_secs(20);
+pub const SEND_TIME: Duration = Duration::from_secs(20);
 
 /// What a tab says. The keys for sai come as binary messages.
 #[derive(Deserialize)]
@@ -65,23 +65,26 @@ impl ToPage {
     }
 }
 
-type Stream = TokioIo<Upgraded>;
+pub type Stream = TokioIo<Upgraded>;
 
 async fn open(stream: Stream, max_size: usize) -> WebSocketStream<Stream> {
     let config = WebSocketConfig::default().max_message_size(Some(max_size)).max_frame_size(Some(max_size));
     WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await
 }
 
-/// Talks to one tab until it is gone.
-pub async fn talk(server: Arc<Server>, stream: Stream) -> Result<()> {
+/// Waits for the token, which comes as the first message.
+pub async fn login(server: &Server, stream: Stream) -> Result<WebSocketStream<Stream>> {
     let mut socket = open(stream, MAX_LOGIN).await;
     let first = tokio::time::timeout(LOGIN_TIME, socket.next()).await?.context("The tab is gone")??;
     match serde_json::from_str(first.to_text()?)? {
-        FromPage::Login { token } if server.is_token(&token) => {}
+        FromPage::Login { token } if server.is_token(&token) => Ok(open(socket.into_inner(), MAX_MESSAGE).await),
         _ => bail!("The login has failed"),
     }
+}
 
-    let (mut sink, mut source) = open(socket.into_inner(), MAX_MESSAGE).await.split();
+/// Talks to one tab until it is gone.
+pub async fn talk(server: Arc<Server>, stream: Stream) -> Result<()> {
+    let (mut sink, mut source) = login(&server, stream).await?.split();
     let (tab, first, mut output) = server.pane.join();
     for message in first {
         sink.send(message).await?;

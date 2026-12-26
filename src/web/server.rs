@@ -18,9 +18,11 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 
 use crate::web::api::{self, Failure, Reply};
+use crate::web::language::{self, Kind};
+use crate::web::page;
 use crate::web::pane::Pane;
 use crate::web::project::Project;
-use crate::web::{page, tab};
+use crate::web::tab::{self, Stream};
 
 /// How long a connection may take to say what it wants.
 const REQUEST_TIME: Duration = Duration::from_secs(10);
@@ -97,7 +99,13 @@ impl Server {
         }
         if request.uri().path() == "/socket" {
             check_origin(headers)?;
-            return self.open_socket(request);
+            return open_socket(request, |stream| tab::talk(self, stream));
+        }
+        if request.uri().path() == "/language" {
+            check_origin(headers)?;
+            let kind = request.uri().query().and_then(Kind::wanted);
+            let kind = kind.ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "There is no such language server."))?;
+            return open_socket(request, |stream| language::talk(self, kind, stream));
         }
 
         if !self.has_token(&request) {
@@ -111,19 +119,22 @@ impl Server {
         }
         api::answer(self.project.clone(), request).await
     }
+}
 
-    /// The token comes as the first message, because a page cannot add a header here.
-    fn open_socket(self: Arc<Self>, mut request: Request<Incoming>) -> Result<Reply, Failure> {
-        let reply = create_response_with_body(&request, || Full::default().boxed_unsync());
-        let reply = reply.map_err(|error| Failure::new(StatusCode::BAD_REQUEST, format!("This is not a WebSocket: {error}")))?;
-        tokio::spawn(async move {
-            if let Ok(stream) = hyper::upgrade::on(&mut request).await {
-                // It ends with an error when the tab is gone, which nobody has to know.
-                let _ = tab::talk(self, TokioIo::new(stream)).await;
-            }
-        });
-        Ok(reply)
-    }
+/// The token comes as the first message, because a page cannot add a header here.
+fn open_socket<Talk>(mut request: Request<Incoming>, talk: impl FnOnce(Stream) -> Talk + Send + 'static) -> Result<Reply, Failure>
+where
+    Talk: Future<Output = Result<()>> + Send,
+{
+    let reply = create_response_with_body(&request, || Full::default().boxed_unsync());
+    let reply = reply.map_err(|error| Failure::new(StatusCode::BAD_REQUEST, format!("This is not a WebSocket: {error}")))?;
+    tokio::spawn(async move {
+        if let Ok(stream) = hyper::upgrade::on(&mut request).await {
+            // It ends with an error when the tab is gone, which nobody has to know.
+            let _ = talk(TokioIo::new(stream)).await;
+        }
+    });
+    Ok(reply)
 }
 
 /// Refuses other pages. A tunnel can change the port and a proxy the scheme, so both only have to agree with the address in the browser.

@@ -13,7 +13,7 @@ use crate::sandbox::{Sandbox, text};
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// `sai serve` in the folder of a sandbox.
-struct Server {
+pub struct Server {
     process: Child,
     /// The host and the port.
     address: String,
@@ -25,7 +25,7 @@ impl Server {
         Self::run(sandbox.command(&["serve", "--port", "0"]))
     }
 
-    fn run(mut command: Command) -> Self {
+    pub fn run(mut command: Command) -> Self {
         let mut process = command.stdout(Stdio::piped()).spawn().unwrap();
         let mut line = String::new();
         BufReader::new(process.stdout.take().unwrap()).read_line(&mut line).unwrap();
@@ -45,9 +45,17 @@ impl Server {
         (reply[9..12].parse().unwrap(), reply)
     }
 
+    /// Sends a request as the page does. Returns the status and the answer.
+    pub fn ask(&self, method: &str, path: &str, input: Value) -> (u16, Value) {
+        let (login, own) = (format!("Bearer {}", self.token), format!("http://{}", self.address));
+        let headers = [("authorization", &*login), ("origin", &*own), ("content-type", "application/json")];
+        let (status, reply) = self.request(method, path, &headers, &input.to_string());
+        (status, serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap())
+    }
+
     /// Opens a WebSocket as a page from this origin does.
-    fn socket(&self, origin: &str) -> Option<WebSocket<TcpStream>> {
-        let mut request = format!("ws://{}/socket", self.address).into_client_request().unwrap();
+    fn socket(&self, path: &str, origin: &str) -> Option<WebSocket<TcpStream>> {
+        let mut request = format!("ws://{}{path}", self.address).into_client_request().unwrap();
         request.headers_mut().insert("origin", origin.parse().unwrap());
         let stream = TcpStream::connect(&self.address).unwrap();
         let (socket, _) = client(request, stream).ok()?;
@@ -56,10 +64,15 @@ impl Server {
         Some(socket)
     }
 
-    fn tab(&self) -> Tab {
-        let mut socket = self.socket(&format!("http://{}", self.address)).unwrap();
+    /// Opens the WebSocket at a path and logs in.
+    pub fn connect(&self, path: &str) -> Tab {
+        let mut socket = self.socket(path, &format!("http://{}", self.address)).unwrap();
         socket.send(Message::text(json!({ "type": "login", "token": self.token }).to_string())).unwrap();
-        let mut tab = Tab { socket, output: String::new(), heard: Vec::new() };
+        Tab { socket, output: String::new(), heard: Vec::new() }
+    }
+
+    pub fn tab(&self) -> Tab {
+        let mut tab = self.connect("/socket");
         tab.wait("the terminal", |tab| !tab.heard.is_empty());
         tab
     }
@@ -69,12 +82,12 @@ impl Server {
         self.children("sai").pop()
     }
 
-    fn children(&self, name: &str) -> Vec<String> {
+    pub fn children(&self, name: &str) -> Vec<String> {
         let output = Command::new("pgrep").args(["-x", "-P", &self.process.id().to_string(), name]).output().unwrap();
         String::from_utf8(output.stdout).unwrap().lines().map(String::from).collect()
     }
 
-    fn stop(mut self) -> ExitStatus {
+    pub fn stop(mut self) -> ExitStatus {
         assert!(Command::new("kill").arg(self.process.id().to_string()).status().unwrap().success());
         self.process.wait().unwrap()
     }
@@ -87,17 +100,17 @@ impl Drop for Server {
     }
 }
 
-/// A tab of the browser.
-struct Tab {
+/// A connection of a tab of the browser.
+pub struct Tab {
     socket: WebSocket<TcpStream>,
     /// What sai has written since the last wait for it.
     output: String,
     /// All other messages.
-    heard: Vec<Value>,
+    pub heard: Vec<Value>,
 }
 
 impl Tab {
-    fn say(&mut self, message: Value) {
+    pub fn say(&mut self, message: Value) {
         self.socket.send(Message::text(message.to_string())).unwrap();
     }
 
@@ -116,7 +129,7 @@ impl Tab {
         self.say(json!({ "type": "start", "isDark": true }));
     }
 
-    fn wait(&mut self, what: &str, has_happened: impl Fn(&Self) -> bool) {
+    pub fn wait(&mut self, what: &str, has_happened: impl Fn(&Self) -> bool) {
         let started = Instant::now();
         while !has_happened(self) {
             assert!(started.elapsed() < PATIENCE, "No {what} in {:?} and {:?}", self.output, self.heard);
@@ -178,9 +191,9 @@ fn only_the_page_itself_needs_no_login() {
     let (status, reply) = change(&[json, ("origin", &own)]);
     assert!(status == 404 && reply.ends_with(r#"{"error":"There is nothing at this address."}"#), "{reply}");
 
-    assert!(server.socket("http://example.com").is_none());
+    assert!(server.socket("/socket", "http://example.com").is_none());
     for first in [json!({ "type": "login", "token": "1234" }), json!({ "type": "start", "isDark": true }), json!("a".repeat(2000))] {
-        let mut socket = server.socket(&own).unwrap();
+        let mut socket = server.socket("/socket", &own).unwrap();
         socket.send(Message::text(first.to_string())).unwrap();
         let started = Instant::now();
         while !matches!(socket.read(), Err(error) if !matches!(&error, Error::Io(error) if error.kind() == ErrorKind::WouldBlock)) {
@@ -280,12 +293,7 @@ fn a_page_can_stage_and_commit() {
     git(&["config", "user.email", "a@a"]);
     sandbox.write("work/one file", "text\n");
     let server = Server::start(&sandbox);
-    let (login, origin) = (format!("Bearer {}", server.token), format!("http://{}", server.address));
-    let headers = [("authorization", &*login), ("origin", &*origin), ("content-type", "application/json")];
-    let ask = |method: &str, path: &str, body: Value| {
-        let (status, reply) = server.request(method, path, &headers, &body.to_string());
-        (status, serde_json::from_str::<Value>(reply.split_once("\r\n\r\n").unwrap().1).unwrap())
-    };
+    let ask = |method: &str, path: &str, input: Value| server.ask(method, path, input);
 
     let mut tab = server.tab();
     tab.say(json!({ "type": "show", "paths": [], "isVisible": true }));
@@ -312,12 +320,7 @@ fn a_file_is_saved_only_over_the_version_that_was_read() {
     std::fs::create_dir(sandbox.path("work/src")).unwrap();
     sandbox.write("work/src/a b", "one\r\n");
     let server = Server::start(&sandbox);
-    let (login, own) = (format!("Bearer {}", server.token), format!("http://{}", server.address));
-    let headers = [("authorization", &*login), ("origin", &own), ("content-type", "application/json")];
-    let send = |method: &str, path: &str, input: Value| {
-        let (status, reply) = server.request(method, path, &headers, &input.to_string());
-        (status, serde_json::from_str::<Value>(reply.split_once("\r\n\r\n").unwrap().1).unwrap())
-    };
+    let send = |method: &str, path: &str, input: Value| server.ask(method, path, input);
 
     assert_eq!(send("GET", "/api/files?path=src", json!({})).1, json!([{ "name": "a b", "isFolder": false, "isIgnored": false }]));
     let (_, file) = send("GET", "/api/file?path=src%2Fa+b", json!({}));

@@ -2,6 +2,7 @@
 
 mod claude;
 mod home;
+mod language;
 mod mcp;
 mod mcp_command;
 mod memory;

@@ -123,7 +123,7 @@ pub async fn list(project: Arc<Project>, _: Nothing) -> Result<Changes, Failure>
     let has_remote = !read(folder, ["remote"]).await?.is_empty();
     // Without an upstream, a commit counts as pushed when any remote branch has it.
     let published = if state.ahead_behind.is_some() { "@{upstream}" } else { "--remotes" };
-    let commits = if state.has_commits { commits(folder, has_remote.then_some(published)).await? } else { Vec::new() };
+    let commits = if state.commit.is_some() { commits(folder, has_remote.then_some(published)).await? } else { Vec::new() };
 
     let side = |staged: bool| {
         let change = |file: &ChangedFile| {

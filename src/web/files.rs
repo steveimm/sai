@@ -163,6 +163,7 @@ pub fn write(project: &Project, Save { path, text, hash: known }: &Save, creates
 
     let written = overwrite(&file, path, old.as_deref(), text.as_bytes());
     written.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")))?;
+    project.languages.written.add(path, old.is_none());
     Ok(Saved { hash: hash(text.as_bytes()) })
 }
 
@@ -178,7 +179,9 @@ pub fn create(project: &Project, NewEntry { path, is_folder }: NewEntry) -> Resu
         fs::create_dir_all(place.parent().unwrap_or(&place))?;
         if is_folder { fs::create_dir(&place) } else { File::create_new(&place).map(drop) }
     };
-    create().map_err(|error| if place.symlink_metadata().is_ok() { already_there(&path) } else { failed("create", &path, &error) })
+    create().map_err(|error| if place.symlink_metadata().is_ok() { already_there(&path) } else { failed("create", &path, &error) })?;
+    project.languages.written.add(&path, true);
+    Ok(())
 }
 
 pub fn rename(project: &Project, Rename { from, to }: Rename) -> Result<(), Failure> {
@@ -191,7 +194,10 @@ pub fn rename(project: &Project, Rename { from, to }: Rename) -> Result<(), Fail
         return Err(already_there(&to));
     }
     let renamed = fs::rename(&old, &new);
-    renamed.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot rename {from} to {to}: {error}")))
+    renamed.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot rename {from} to {to}: {error}")))?;
+    project.languages.written.add(&from, false);
+    project.languages.written.add(&to, true);
+    Ok(())
 }
 
 /// Deletes a folder with its content, and of a link only the link.
@@ -199,7 +205,9 @@ pub fn delete(project: &Project, Location { path }: Location) -> Result<(), Fail
     let _lock = project.changes.lock().expect("a panic ends sai");
     let place = project.place(&path)?;
     let delete = || if place.symlink_metadata()?.is_dir() { fs::remove_dir_all(&place) } else { fs::remove_file(&place) };
-    delete().map_err(|error| failed("delete", &path, &error))
+    delete().map_err(|error| failed("delete", &path, &error))?;
+    project.languages.written.add(&path, false);
+    Ok(())
 }
 
 #[cfg(test)]

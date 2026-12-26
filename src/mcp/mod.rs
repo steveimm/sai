@@ -2,7 +2,6 @@ pub mod files;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,14 +24,12 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{State, sai_dir};
-use crate::files::create_private_dir;
 use crate::http::{EventLines, TooManyRequests, client, describe, error_text, event_bytes, has_scheme, header, moved, retry_after};
 use crate::llm::message::{MAX_IMAGE_BYTES, Part, ToolStatus, image_mime, text_of};
 use crate::mcp::files::{Definition, Settings};
 use crate::process::exec::Group;
-use crate::text::{
-    NO_HASH, clean, display_path, expand_env, expand_home, hash, head_str, new_id, parse_json, resolve, single_line, tail_str,
-};
+use crate::process::log;
+use crate::text::{NO_HASH, display_path, expand_env, expand_home, hash, head_str, parse_json, resolve, single_line};
 use crate::tools::{INTERRUPTED, Output};
 
 const PROTOCOL: &str = "2025-06-18";
@@ -45,8 +42,6 @@ const CANCEL_TIMEOUT: Duration = Duration::from_millis(500);
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(1000);
 /// How long the last answers of a server that has ended can still be read. Its children may keep the output open.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
-/// How much of the log of a failed server its error contains.
-const MAX_LOG: usize = 500;
 const MAX_NAME: usize = 64;
 /// How much of a name stays in front of a hash.
 const MAX_HEAD: usize = MAX_NAME - 9;
@@ -623,7 +618,7 @@ impl Connection {
         match (&settings.command, &settings.url) {
             (Some(command), _) => {
                 let log = sai_dir().join("logs").join(format!("mcp-{}.log", name.replace('/', "_")));
-                let (errors, printed) = new_log(&log).with_context(|| format!("Cannot write the log {}", display_path(&log)))?;
+                let (errors, printed) = log::create(&log).with_context(|| format!("Cannot write the log {}", display_path(&log)))?;
                 let pipes = Pipes::spawn(command, settings, folder, errors)?;
                 let closed = pipes.closed.clone();
                 let connection = Self { transport: Transport::Stdio(pipes), next_id: AtomicU64::new(1) };
@@ -736,25 +731,9 @@ fn expand_values(values: &BTreeMap<String, String>) -> Result<BTreeMap<String, S
     values.iter().map(|(name, value)| Ok((name.clone(), expand_env(value)?))).collect()
 }
 
-/// A new file to write to and to read from. It replaces the old one, to which the server of another sai may still write.
-fn new_log(path: &Path) -> Result<(File, File)> {
-    path.parent().map_or(Ok(()), create_private_dir)?;
-    let own = path.with_extension(new_id());
-    let files = (File::create(&own)?, File::open(&own)?);
-    std::fs::rename(own, path)?;
-    Ok(files)
-}
-
-/// The end of what a server has printed, which mostly says why it ended.
-fn ended_at_start(mut printed: File, log: &Path) -> String {
-    let mut bytes = Vec::new();
-    let _ = printed.read_to_end(&mut bytes);
-    let printed = clean(&String::from_utf8_lossy(&bytes));
-    let printed = printed.trim();
-    let tail = tail_str(printed, MAX_LOG);
-    let whole_lines = tail.split_once('\n').filter(|_| tail.len() < printed.len()).map_or(tail, |(_, rest)| rest);
+fn ended_at_start(printed: File, log: &Path) -> String {
     let place = format!("Log: {}", display_path(log));
-    ["It ended at start.", whole_lines, &place].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
+    ["It ended at start.", &log::end_of(printed), &place].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
 /// The answer to a request from the server. sai offers no features, so only pings succeed.
