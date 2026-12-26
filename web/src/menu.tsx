@@ -1,4 +1,4 @@
-import { For, onMount, Show } from "solid-js"
+import { For, onCleanup, onMount, Show } from "solid-js"
 import { render } from "solid-js/web"
 
 export interface Item {
@@ -21,16 +21,22 @@ interface Props {
 
 function Menu(props: Props) {
     let menu!: HTMLDivElement
-    const before = document.activeElement
+    const before = document.activeElement as HTMLElement | null
+    const list = before?.closest<HTMLElement>(".rows")
     onMount(() => {
         menu.style.left = `${Math.max(0, Math.min(props.at.x, innerWidth - menu.offsetWidth))}px`
         menu.style.top = `${Math.max(0, Math.min(props.at.y, innerHeight - menu.offsetHeight))}px`
         menu.querySelector("button")?.focus()
     })
     const leave = () => {
-        if (before instanceof HTMLElement) before.focus()
+        // Its row can be gone by now.
+        ;(before?.isConnected ? before : list)?.focus()
         props.close()
     }
+    // A press on a button elsewhere takes no focus from the menu, see `listenForPresses`.
+    const pressOutside = (event: PointerEvent) => !menu.contains(event.target as Node) && leave()
+    addEventListener("pointerdown", pressOutside, { capture: true })
+    onCleanup(() => removeEventListener("pointerdown", pressOutside, { capture: true }))
     const press = (event: KeyboardEvent) => {
         const buttons = [...menu.querySelectorAll("button")]
         const index = buttons.indexOf(document.activeElement as HTMLButtonElement)

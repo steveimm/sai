@@ -160,7 +160,8 @@ web/src/environments.tsx  chooses the Python environment
 web/src/below.tsx      what a language server shows there, and its list in the pane at the bottom
 web/src/paths.ts       the parts of a path
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
-web/src/files.tsx, search.tsx, changes.tsx, servers.tsx  the views on the left, with tree.ts for the rows of the files
+web/src/files.tsx, search.tsx, changes.tsx, servers.tsx  the views on the left
+web/src/tree.ts        the rows of a tree, from what the server lists or from the paths of some files, with tree-row.tsx for their look
 web/src/programs.ts    which language servers are installed and run, for servers.tsx and below.tsx
 web/src/names.tsx      opens a file by its name
 web/src/branches.tsx   switches to a branch
@@ -611,6 +612,8 @@ web/src/compare.ts     finds what differs between two texts
   What the page loads at the start may import `documents.ts` only with `import()`, and an editor nothing of the language servers.
 - What the user asks for gets the focus at once: the left pane, the middle or the pane at the bottom.
   What is in it takes the focus when it is ready, and only from there, see `mayTakeFocus`.
+- A click on a button or a border takes no focus, except on a name in a list, see `listenForPresses`.
+  So a button that leads to another place gives it the focus itself.
 - Colors, sizes and fonts are variables in `style.css`.
   xterm.js and CodeMirror take theirs from there.
 - The page connects again for as long as it is open.
