@@ -676,6 +676,12 @@ impl Cell {
         }
     }
 
+    pub fn recolor(&mut self) {
+        if let Self::Answer { live: Some(stream), .. } = self {
+            stream.recolor();
+        }
+    }
+
     pub fn rows(&mut self, width: usize, expanded: bool) -> Vec<Row> {
         let inner = width.saturating_sub(2).max(1);
         match self {

@@ -1,11 +1,11 @@
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 type Rgb = (u8, u8, u8);
 
-/// Colors derived once from the terminal's own background, so sai fits light and dark terminals.
+/// Colors derived from the terminal's own background, so sai fits light and dark terminals.
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     pub dark: bool,
@@ -25,7 +25,7 @@ pub struct Theme {
     logo: Option<[Rgb; 3]>,
 }
 
-static THEME: OnceLock<Theme> = OnceLock::new();
+static THEME: RwLock<Option<Theme>> = RwLock::new(None);
 
 fn blend(top: Rgb, bottom: Rgb, alpha: f32) -> Color {
     let mix = |a: u8, b: u8| (f32::from(a) * alpha + f32::from(b) * (1.0 - alpha)).round() as u8;
@@ -87,12 +87,12 @@ impl Theme {
     }
 
     pub fn install(self) {
-        let _ = THEME.set(self);
+        *THEME.write().unwrap() = Some(self);
     }
 }
 
-pub fn theme() -> &'static Theme {
-    THEME.get_or_init(|| Theme::new(None, false))
+pub fn theme() -> Theme {
+    THEME.read().unwrap().unwrap_or_else(|| Theme::new(None, false))
 }
 
 pub fn bold() -> Style {

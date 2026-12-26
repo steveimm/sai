@@ -2,8 +2,11 @@ import Code from "lucide-solid/icons/code"
 import Files from "lucide-solid/icons/files"
 import GitBranch from "lucide-solid/icons/git-branch"
 import MessageSquare from "lucide-solid/icons/message-square"
+import Monitor from "lucide-solid/icons/monitor"
+import Moon from "lucide-solid/icons/moon"
 import PanelRight from "lucide-solid/icons/panel-right"
 import Search from "lucide-solid/icons/search"
+import Sun from "lucide-solid/icons/sun"
 import { lazy, Show } from "solid-js"
 import { Button } from "./button.tsx"
 import { Kept } from "./kept.tsx"
@@ -26,6 +29,7 @@ import {
 } from "./panes.ts"
 import { Sai } from "./sai.tsx"
 import { git } from "./server.ts"
+import { switchTheme, theme } from "./theme.ts"
 
 const FilesView = lazy(() => import("./files.tsx"))
 const SearchView = lazy(() => import("./search.tsx"))
@@ -35,6 +39,12 @@ const Branches = lazy(() => import("./branches.tsx"))
 
 /** How far an arrow key moves a border, in pixels. */
 const STEP = 16
+
+const THEMES = {
+    system: { name: "Colors of the system", icon: Monitor },
+    light: { name: "Light colors", icon: Sun },
+    dark: { name: "Dark colors", icon: Moon },
+}
 
 function Strip() {
     const [files, search, changes] = [actions.files, actions.search, actions.changes].map((action) => action.keys[0])
@@ -69,6 +79,7 @@ function Strip() {
                 />
             </Show>
             <div class="space" />
+            <Button name={THEMES[theme()].name} icon={THEMES[theme()].icon} size={20} press={switchTheme} />
             <Show when={isCode()}>
                 <Button
                     name="sai"

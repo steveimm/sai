@@ -7,6 +7,6 @@ import type { Size } from "./Size.ts";
  */
 export type Terminal = { size: Size, 
 /**
- * The colors for which sai was started. It asks for them only once.
+ * The colors of the tab that was used last.
  */
 isDark: boolean, progress: Progress, };

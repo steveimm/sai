@@ -4,4 +4,4 @@ import type { Size } from "./Size.ts";
 /**
  * What a tab says. The keys for sai come as binary messages.
  */
-export type FromPage = { "type": "login", token: string, } | { "type": "show", paths: Array<string>, isVisible: boolean, } | { "type": "use", size: Size, } | { "type": "start", isDark: boolean, };
+export type FromPage = { "type": "login", token: string, } | { "type": "show", paths: Array<string>, isVisible: boolean, } | { "type": "use", size: Size, } | { "type": "colors", isDark: boolean, } | { "type": "start" };

@@ -13,16 +13,19 @@ const MAX_LINES: usize = 3000;
 const MAX_LINE_BYTES: usize = 4096;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
-static PAINTER: LazyLock<Painter<'static>> = LazyLock::new(|| Painter::new(&COLORS));
-static COLORS: LazyLock<Theme> = LazyLock::new(|| {
-    let name = if theme().dark { EmbeddedThemeName::CatppuccinMocha } else { EmbeddedThemeName::CatppuccinLatte };
-    two_face::theme::extra().get(name).clone()
-});
+static DARK: LazyLock<Theme> = LazyLock::new(|| two_face::theme::extra().get(EmbeddedThemeName::CatppuccinMocha).clone());
+static LIGHT: LazyLock<Theme> = LazyLock::new(|| two_face::theme::extra().get(EmbeddedThemeName::CatppuccinLatte).clone());
+static DARK_PAINTER: LazyLock<Painter<'static>> = LazyLock::new(|| Painter::new(&DARK));
+static LIGHT_PAINTER: LazyLock<Painter<'static>> = LazyLock::new(|| Painter::new(&LIGHT));
+
+fn painter() -> &'static Painter<'static> {
+    if theme().dark { &DARK_PAINTER } else { &LIGHT_PAINTER }
+}
 
 /// Loads the syntax set and the theme, which would otherwise delay the first code block.
 pub fn warm() {
     LazyLock::force(&SYNTAXES);
-    LazyLock::force(&PAINTER);
+    painter();
 }
 
 /// Colors code, or returns None when the language is unknown or the code is too large.
@@ -54,7 +57,7 @@ pub struct Highlighter {
 
 impl Highlighter {
     pub fn new(language: &str) -> Self {
-        let state = syntax(language).map(|syntax| (ParseState::new(syntax), HighlightState::new(&PAINTER, ScopeStack::new())));
+        let state = syntax(language).map(|syntax| (ParseState::new(syntax), HighlightState::new(painter(), ScopeStack::new())));
         Self { state, lines: 0 }
     }
 
@@ -71,7 +74,7 @@ impl Highlighter {
         let (parser, state) = self.state.as_mut()?;
         let source = format!("{text}\n");
         let operations = parser.parse_line(&source, &SYNTAXES).ok()?;
-        let spans = HighlightIterator::new(state, &operations, &source, &PAINTER)
+        let spans = HighlightIterator::new(state, &operations, &source, painter())
             .map(|(style, part)| (style, part.trim_end_matches('\n')))
             .filter(|(_, part)| !part.is_empty())
             .map(|(style, part)| Span::styled(part.to_string(), convert(style)));
@@ -100,7 +103,8 @@ fn syntax(language: &str) -> Option<&'static SyntaxReference> {
 fn convert(style: syntect::highlighting::Style) -> Style {
     let base = if style.font_style.contains(FontStyle::BOLD) { bold() } else { Style::new() };
     let color = style.foreground;
-    if COLORS.settings.foreground == Some(color) {
+    let colors = if theme().dark { &DARK } else { &LIGHT };
+    if colors.settings.foreground == Some(color) {
         return base;
     }
     // Without tints, the theme has only the colors of the terminal.

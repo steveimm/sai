@@ -20,6 +20,11 @@ use crate::{Open, Options};
 /// The name of the terminal in the page of `sai serve`, as `TERM_PROGRAM` has it.
 pub const BROWSER: &str = "sai";
 
+/// The browser can be on another computer than sai, and it says when its colors change, see `Order::Recolor`.
+pub fn is_in_browser() -> bool {
+    std::env::var("TERM_PROGRAM").is_ok_and(|name| name == BROWSER)
+}
+
 static PANICKED: Notify = Notify::const_new();
 
 /// Makes `panicked` report every panic. One in a task ends only the task, and what waits for it would wait forever.

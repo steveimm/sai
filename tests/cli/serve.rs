@@ -126,7 +126,7 @@ impl Tab {
     /// Turns to the terminal of this tab, and starts sai when it does not run.
     fn turn_to(&mut self, columns: u16, rows: u16) {
         self.say(json!({ "type": "use", "size": { "columns": columns, "rows": rows } }));
-        self.say(json!({ "type": "start", "isDark": true }));
+        self.say(json!({ "type": "start" }));
     }
 
     pub fn wait(&mut self, what: &str, has_happened: impl Fn(&Self) -> bool) {
@@ -192,7 +192,7 @@ fn only_the_page_itself_needs_no_login() {
     assert!(status == 404 && reply.ends_with(r#"{"error":"There is nothing at this address."}"#), "{reply}");
 
     assert!(server.socket("/socket", "http://example.com").is_none());
-    for first in [json!({ "type": "login", "token": "1234" }), json!({ "type": "start", "isDark": true }), json!("a".repeat(2000))] {
+    for first in [json!({ "type": "login", "token": "1234" }), json!({ "type": "start" }), json!("a".repeat(2000))] {
         let mut socket = server.socket("/socket", &own).unwrap();
         socket.send(Message::text(first.to_string())).unwrap();
         let started = Instant::now();
@@ -243,6 +243,42 @@ fn all_tabs_show_the_same_sai_until_the_server_ends() {
     }
     // It has ended as in a terminal that was closed.
     assert!(std::fs::read_to_string(sandbox.path("home/history.jsonl")).unwrap().contains("onetwo"));
+}
+
+#[test]
+fn sai_follows_the_colors_of_the_tab_in_use_while_it_runs() {
+    let sandbox = Sandbox::new("serve-colors", |_, _| text("```rust\nfn main() {}\n```"));
+    let server = Server::start(&sandbox);
+    let (mut first, mut second) = (server.tab(), server.tab());
+    let colors = |is_dark: bool| json!({ "type": "colors", "isDark": is_dark });
+    first.turn_to(100, 30);
+    first.answer();
+    first.paste("draft");
+    first.wait_for("draft");
+    first.keys("\x15hello\r");
+    // `fn` in the dark colors for code, and then in the light ones.
+    first.wait_for("38;2;203;166;247;49mfn");
+
+    first.say(colors(false));
+    first.wait_for("\x1b]11;?");
+    assert_eq!(first.terminal()["isDark"], false);
+    // What the user types meanwhile is kept.
+    first.keys("typed\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[?62;c");
+    first.wait("the light colors", |tab| tab.output.contains("38;2;136;57;239;49mfn") && tab.output.contains("typed"));
+
+    // The colors of another tab count when it is used.
+    second.say(colors(true));
+    second.say(colors(false));
+    second.say(colors(true));
+    second.output.clear();
+    first.output.clear();
+    first.paste("!");
+    first.wait_for("!");
+    assert_eq!(first.terminal()["isDark"], false);
+    second.turn_to(100, 30);
+    second.wait_for("\x1b]11;?");
+    second.keys("\x1b]11;rgb:1c1c/1c1c/1c1c\x1b\\\x1b[?62;c");
+    second.wait_for("38;2;203;166;247;49mfn");
 }
 
 #[test]

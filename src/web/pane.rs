@@ -49,7 +49,7 @@ pub enum Progress {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Terminal {
     size: Size,
-    /// The colors for which sai was started. It asks for them only once.
+    /// The colors of the tab that was used last.
     is_dark: bool,
     progress: Progress,
 }
@@ -76,6 +76,9 @@ enum Order {
     Write(Bytes),
     Resize(Size),
     Redraw,
+    /// Makes sai ask for the background again.
+    /// Terminals have a report for this, `CSI ? 997 n`, but crossterm 0.29 takes all later keys for a part of it.
+    Recolor,
 }
 
 impl Pane {
@@ -102,14 +105,32 @@ impl Pane {
         (state.tabs, first, self.output.subscribe())
     }
 
-    /// Makes this tab the one whose input and size count.
-    pub fn give_to(&self, tab: usize, size: Size) {
+    /// Makes this tab the one whose input, size and colors count.
+    pub fn give_to(&self, tab: usize, size: Size, is_dark: bool) {
         let mut state = self.state();
         state.user = tab;
         if state.terminal.size != size {
             state.terminal.size = size;
             state.order(Order::Resize(size));
             self.announce(&state);
+        }
+        self.set_colors(&mut state, is_dark);
+    }
+
+    /// Follows the colors of a tab, if it is the one that was used last.
+    pub fn recolor(&self, tab: usize, is_dark: bool) {
+        let mut state = self.state();
+        if state.user == tab {
+            self.set_colors(&mut state, is_dark);
+        }
+    }
+
+    fn set_colors(&self, state: &mut State, is_dark: bool) {
+        if state.terminal.is_dark != is_dark {
+            state.terminal.is_dark = is_dark;
+            // The tab has to know them before sai asks.
+            self.announce(state);
+            state.order(Order::Recolor);
         }
     }
 
@@ -156,9 +177,12 @@ impl Pane {
         command.envs([("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", BROWSER)]);
         // The terminal of the server can be in tmux, but this one is not.
         command.env_remove("TMUX").env_remove("TMUX_PANE");
-        let own_terminal = || match unsafe { (libc::setsid(), libc::ioctl(0, libc::TIOCSCTTY as _, 0)) } {
-            (-1, _) | (_, -1) => Err(io::Error::last_os_error()),
-            _ => Ok(()),
+        let own_terminal = || unsafe {
+            // Until sai listens to the last one, `Order::Recolor` must not end it.
+            let has_failed = libc::setsid() == -1
+                || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1
+                || libc::signal(libc::SIGUSR1, libc::SIG_IGN) == libc::SIG_ERR;
+            if has_failed { Err(io::Error::last_os_error()) } else { Ok(()) }
         };
         let child = unsafe { command.pre_exec(own_terminal) }.spawn();
         Ok((child.with_context(|| format!("Cannot start {}", self.program.display()))?, side))
@@ -200,6 +224,11 @@ impl Pane {
                     Order::Redraw => {
                         set_size(&side, Size { rows: size.rows.saturating_sub(1), ..size });
                         smaller_until = Some(Instant::now() + REDRAW_TIME);
+                    }
+                    Order::Recolor => {
+                        if let Some(id) = child.id() {
+                            unsafe { libc::kill(id as i32, libc::SIGUSR1) };
+                        }
                     }
                 },
                 () = tokio::time::sleep_until(smaller_until.unwrap_or_else(Instant::now)), if smaller_until.is_some() => {

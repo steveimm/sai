@@ -7,6 +7,7 @@ import { followLinks } from "./links.ts"
 import { hasRung, setHasRung, showSai, showsSai } from "./panes.ts"
 import { pasteText, takePaste } from "./paste.ts"
 import { listen, say, write } from "./server.ts"
+import { isDark } from "./theme.ts"
 import type { Size } from "./types/Size.ts"
 import type { Terminal } from "./types/Terminal.ts"
 
@@ -48,7 +49,8 @@ export function Sai() {
     const [title, setTitle] = createSignal("sai")
 
     let focus = () => {}
-    const start = () => say({ type: "start", isDark: matchMedia("(prefers-color-scheme: dark)").matches })
+    const start = () => say({ type: "start" })
+    const sayColors = () => say({ type: "colors", isDark: isDark() })
 
     onMount(() => {
         const font = (name: string) => getComputedStyle(pane).getPropertyValue(name)
@@ -115,10 +117,12 @@ export function Sai() {
             if (!isFirst) return
             xterm.reset()
             measure()
+            sayColors()
             if (next.progress !== "waiting") return useInFront()
             use()
             start()
         }
+        createEffect(sayColors)
         listen({ terminal: show, output: (bytes) => xterm.write(bytes) })
 
         xterm.onData(write)

@@ -38,8 +38,10 @@ pub enum FromPage {
     Show { paths: Vec<String>, is_visible: bool },
     /// The user has turned to the terminal of this tab, or its size has changed.
     Use { size: Size },
+    /// The colors of the page. Comes before the first `Use`, and when they change.
+    Colors { is_dark: bool },
     /// Starts sai for the first time or after its end.
-    Start { is_dark: bool },
+    Start,
 }
 
 /// What a tab hears. The output of sai comes as binary messages.
@@ -94,7 +96,7 @@ pub async fn talk(server: Arc<Server>, stream: Stream) -> Result<()> {
     tokio::spawn(disk::run(server.project.clone(), on_shown, sender));
 
     let mut signs = tokio::time::interval(SIGN_OF_LIFE);
-    let mut is_alive = true;
+    let (mut is_alive, mut has_dark) = (true, true);
     loop {
         let message = tokio::select! {
             // A tab that is too slow has missed something. It connects again and then gets a full picture.
@@ -105,8 +107,12 @@ pub async fn talk(server: Arc<Server>, stream: Stream) -> Result<()> {
                     Message::Binary(keys) => server.pane.write(tab, keys),
                     Message::Text(text) => match serde_json::from_str(&text)? {
                         FromPage::Show { paths, is_visible } => drop(shown.send_replace(Shown { paths, is_visible })),
-                        FromPage::Use { size } => server.pane.give_to(tab, size),
-                        FromPage::Start { is_dark } => server.pane.start(tab, is_dark),
+                        FromPage::Use { size } => server.pane.give_to(tab, size, has_dark),
+                        FromPage::Colors { is_dark } => {
+                            has_dark = is_dark;
+                            server.pane.recolor(tab, is_dark);
+                        }
+                        FromPage::Start => server.pane.start(tab, has_dark),
                         FromPage::Login { .. } => bail!("The tab has logged in twice"),
                     },
                     Message::Pong(_) => is_alive = true,

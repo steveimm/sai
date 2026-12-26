@@ -129,15 +129,22 @@ impl Terminal {
         }));
 
         enable_raw_mode()?;
-        let truecolor = std::env::var("COLORTERM").is_ok_and(|value| value == "truecolor" || value == "24bit")
-            && !std::env::var("TERM").is_ok_and(|term| term.starts_with("screen"))
-            && !Colored::ansi_color_disabled_memoized();
         let input = ask_for_color();
-        Theme::new(parse_color(&input), truecolor).install();
+        theme_for(parse_color(&input)).install();
         enter()?;
         let output = Output::default();
         let inner = ManuallyDrop::new(blank(&output)?);
         Ok((Self { inner, output, shown: Buffer::default(), title: String::new() }, typed_keys(&input)))
+    }
+
+    /// Takes over the colors that the terminal has now, and returns the keys that the user has pressed meanwhile.
+    /// Without an answer, the colors stay.
+    pub fn recolor(&mut self) -> Vec<KeyEvent> {
+        let input = ask_for_color();
+        if let Some(background) = parse_color(&input) {
+            theme_for(Some(background)).install();
+        }
+        typed_keys(&input)
     }
 
     /// Draws one frame in a single write, because some terminals ignore synchronized updates, such as GNOME Terminal.
@@ -246,6 +253,13 @@ fn remove_colors(buffer: &mut Buffer) {
     for cell in &mut buffer.content {
         (cell.fg, cell.bg) = (Color::Reset, Color::Reset);
     }
+}
+
+fn theme_for(background: Option<(u8, u8, u8)>) -> Theme {
+    let truecolor = std::env::var("COLORTERM").is_ok_and(|value| value == "truecolor" || value == "24bit")
+        && !std::env::var("TERM").is_ok_and(|term| term.starts_with("screen"))
+        && !Colored::ansi_color_disabled_memoized();
+    Theme::new(background, truecolor)
 }
 
 /// Asks the terminal for its background color. Every terminal answers the second question, which ends the wait.
