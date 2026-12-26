@@ -948,13 +948,10 @@ pub mod tests {
         trial.git(&["switch", "-q", "main"]);
         trial.write("a", "main\n");
         trial.commit_all("Main");
-        let fails = |args: &[&str]| {
-            assert!(!Command::new("git").args(args).current_dir(trial.project.folder()).output().unwrap().status.success());
-        };
 
         for command in ["rebase", "cherry-pick"] {
             trial.git(&["switch", "-q", if command == "rebase" { "topic" } else { "main" }]);
-            fails(&[command, if command == "rebase" { "main" } else { "topic" }]);
+            assert!(trial.fails(&[command, if command == "rebase" { "main" } else { "topic" }]));
             assert_eq!(trial.shown().await, " | ! a");
             assert_eq!(trial.undo().await.unwrap_err(), UNFINISHED);
             trial.write("a", "both\n");
@@ -969,7 +966,7 @@ pub mod tests {
         trial.git(&["stash", "-q"]);
         trial.write("a", "other\n");
         trial.commit_all("Other");
-        fails(&["stash", "pop"]);
+        assert!(trial.fails(&["stash", "pop"]));
         assert_eq!(trial.undo().await.unwrap_err(), UNFINISHED);
         trial.git(&["reset", "-q", "--hard"]);
         assert_eq!(trial.undo().await.unwrap(), "Other");
@@ -1045,7 +1042,7 @@ pub mod tests {
         trial.write("a", "ours\n");
         fs::remove_file(trial.project.folder().join("b")).unwrap();
         trial.commit_all("Ours");
-        assert!(!Command::new("git").args(["merge", "-q", "other"]).current_dir(trial.project.folder()).output().unwrap().status.success());
+        assert!(trial.fails(&["merge", "-q", "other"]));
 
         assert_eq!(trial.shown().await, " | ! a, ! b");
         let (before, after) = trial.sides("a", false).await;
