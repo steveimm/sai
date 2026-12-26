@@ -196,6 +196,7 @@ dialog .choices {
 }
 
 .strip button,
+.head button,
 .fields button {
     display: grid;
     place-items: center;
@@ -207,6 +208,7 @@ dialog .choices {
     height: var(--strip);
 }
 
+.head button,
 .fields button {
     flex: none;
     width: 22px;
@@ -214,6 +216,7 @@ dialog .choices {
 }
 
 .strip button:hover,
+.head button:hover,
 .fields button:hover {
     color: var(--text);
 }
@@ -607,6 +610,10 @@ dialog .choices {
     background: var(--hover);
 }
 
+.row:has(.name.chosen) {
+    background: var(--hover);
+}
+
 .row:has(.name[aria-pressed="true"]),
 .row[aria-selected="true"] {
     background: var(--selected);
@@ -752,6 +759,18 @@ dialog .choices {
     margin-right: 4px;
 }
 
+.head {
+    flex: none;
+    height: var(--row);
+    padding: 0 8px 0 12px;
+    display: flex;
+    align-items: center;
+}
+
+.head b {
+    flex: 1;
+}
+
 .files .rows {
     flex: 1;
     border: 0;
@@ -774,7 +793,7 @@ dialog .choices {
     padding-left: var(--indent);
 }
 
-.entry .name.ignored {
+.entry .name.dim {
     color: var(--dim);
 }
 
