@@ -199,6 +199,8 @@ The changes show what git says about this folder.
   A merge cannot be undone here, and nothing can while a merge or a rebase is not finished.
 - `○` marks a commit that is not pushed.
   **Push** shows how many there are, and creates the branch in the remote repository when it is not there yet.
+- **Pull** runs `git pull` with your settings, and shows how many commits are missing as far as git knows.
+  Without a setting such as `git config pull.rebase false`, git refuses it when both sides have new commits.
 - A conflict has a `!`.
   Solve it in the file or let sai do it, then stage the file.
 
@@ -213,12 +215,27 @@ The changes show what git says about this folder.
 | `T` | Another type of file, such as a link |
 | `!` | Conflict |
 
-A commit runs the hooks of the repository, and a push uses your credentials.
-Neither can ask for a password, so set up a credential helper or an SSH agent.
-Both are stopped after 10 minutes.
+A commit runs the hooks of the repository, and a push, a pull and a fetch use your credentials.
+None of them can ask for a password, so set up a credential helper or an SSH agent.
+Each is stopped after 10 minutes.
 
 When this folder is only a part of a repository, changes outside of it are not shown.
 A commit takes them too when they are staged.
+
+## Branches
+
+The line at the bottom has the current branch, and what git has not finished, such as `main · merging`.
+A click on it opens the list of branches.
+
+- The local ones come first, with those that were used last at the top.
+  Those behind them have the name of a remote repository, and get a local branch when you switch to them.
+- Type to filter, and press **enter** to switch.
+- For a name that does not exist, the last entry creates it from the current commit.
+- **Fetch** next to the field asks the remote repository for new branches and commits.
+- git refuses a switch that would overwrite something, also an ignored file such as `.env`, and the list shows what it says.
+- Unsaved text stays, as with any change on disk.
+
+To delete, rename or merge a branch, ask sai or use git.
 
 ## From another computer
 

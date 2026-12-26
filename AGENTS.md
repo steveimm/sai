@@ -102,7 +102,8 @@ src/web/tab.rs         the WebSocket of one tab and its messages
 src/web/pane.rs        sai in a pseudo-terminal, with modes.rs for what a later tab has to hear
 src/web/watch.rs       tells a tab what has changed on disk
 src/web/git.rs         runs git, and its state for all tabs
-src/web/changes.rs     lists, compares, stages, commits and pushes changes
+src/web/changes.rs     lists, compares, stages, commits, pushes and pulls changes
+src/web/branches.rs    lists, switches and creates branches
 src/web/files.rs       lists, reads, saves, creates, renames and deletes files
 src/web/search.rs      searches in all files, and replaces what the page has shown
 src/web/names.rs       finds a file by a part of its name, or by a path in the output of sai
@@ -133,11 +134,14 @@ web/src/language.ts    the connection to a language server, its state and the do
 web/src/errors.ts, completion.ts, symbols.ts  what it finds, completes, and where names are defined and used
 web/src/documentation.ts  cleans and colors its texts
 web/src/note.ts, tooltips.ts  a short text in the code, and the look of everything above it
-web/src/below.tsx      the list and the line with the state below the editor
+web/src/line.tsx       the line at the bottom, with the branch and the state of a language server
+web/src/below.tsx      what a language server shows there, and its list above it
 web/src/paths.ts       the parts of a path
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
 web/src/files.tsx, search.tsx, changes.tsx  the views on the left
 web/src/names.tsx      opens a file by its name
+web/src/branches.tsx   switches to a branch
+web/src/picker.tsx     the list with a field that both have
 web/src/fields.tsx     the fields and switches of a search, for the project and for find.tsx, which searches in one file
 web/src/button.tsx     a button that is only an icon
 web/src/small.tsx      such a button in a list that moves, which acts only on what the user has seen
@@ -504,6 +508,11 @@ web/src/compare.ts     finds what differs between two texts
 - An action of git has no terminal, so it fails when it needs a password.
   It runs until its end when the tab is closed, and ends with the server.
 - `--literal-pathspecs` is only for actions with paths, because hooks get it too and could not use patterns.
+- For `git switch`, `-` and `@{-1}` are branches too, and a name can look like an option.
+  So `branches::switch` looks for the full name of the ref first, and `branches::create` asks `git check-ref-format`.
+- `git switch` replaces an ignored file that the other branch has and says nothing, so it gets `--no-overwrite-ignore`.
+  `git pull` has no such option.
+- The list of branches changes while the user moves in it, so `Picker` keeps the selected item and not its place.
 - A shallow clone hides the parents of its last commit, and taking it for the first one would delete the branch.
   So `changes::undo` reads the commit itself, which names them in any case.
 - The files on disk are compared with what git would write there, so `cat-file` runs the filters of the user, such as for line ends.
@@ -901,6 +910,8 @@ Ask before you change one.
 - Replacing everything asks first, because it can change hundreds of files, some of which no git brings back.
   Replacing in one file or one match does not ask.
 - After a replacement, the server sends the new matches of only these files, so the list keeps its place.
+- git decides whether a branch can be switched.
+  The page asks nothing, stashes nothing, and cannot delete, rename or merge a branch.
 - A discard asks no question, and a commit without a staged file is not offered instead of staging everything.
 - xterm.js has no way to give its styles a nonce, so the CSP allows `unsafe-inline` for styles, and only for them.
 - `sai serve` sets `TERM_PROGRAM`, and sai copies through the browser then.
