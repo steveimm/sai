@@ -35,6 +35,23 @@ const TOKENS: lsp.SemanticTokensClientCapabilities = {
     augmentsSyntaxTokens: true,
 }
 
+/** What the page can do with completions, fixes and new names. What a server resolves later comes only for the one that is chosen. */
+const EDITS: lsp.TextDocumentClientCapabilities = {
+    completion: {
+        completionItem: { labelDetailsSupport: true, resolveSupport: { properties: ["additionalTextEdits", "documentation"] } },
+    },
+    codeAction: {
+        codeActionLiteralSupport: {
+            codeActionKind: { valueSet: ["quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite"] },
+        },
+        dataSupport: true,
+        disabledSupport: true,
+        isPreferredSupport: true,
+        resolveSupport: { properties: ["edit"] },
+    },
+    rename: { prepareSupport: true },
+}
+
 /** A server names the files by their address. Each one writes it differently, so only paths are compared. */
 export function pathOf(uri: string): string | undefined {
     if (!uri.startsWith("file://")) return undefined
@@ -135,6 +152,21 @@ class Files extends Workspace {
     }
 }
 
+/** Runs something again only after its last run has ended, and once for all that wanted it meanwhile. */
+function oneByOne(run: () => Promise<void>) {
+    let [isRunning, isWanted] = [false, false]
+    return async () => {
+        isWanted = isRunning
+        if (isRunning) return
+        isRunning = true
+        do {
+            isWanted = false
+            await run()
+        } while (isWanted)
+        isRunning = false
+    }
+}
+
 /** What the user can see of a server. */
 type State = { type: "starting" | "ready" } | Ended
 
@@ -157,40 +189,38 @@ function createServer(known: LanguageServer, folder: string) {
         else quiet = setTimeout(() => setWorking(false), QUIET_AFTER)
     }
 
-    const take = (path: string, sent: lsp.Diagnostic[]) => {
+    /** What the server sends by itself, and what it answers when it is asked. Both count, such as cargo and rust-analyzer itself. */
+    const [sent, answered] = [new Map<string, lsp.Diagnostic[]>(), new Map<string, lsp.Diagnostic[]>()]
+    const take = (from: typeof sent, path: string, found: lsp.Diagnostic[]) => {
         // Nobody can correct a file of a library, and some have errors when they are looked at alone.
         if (isOutside(path)) return
-        const found = withoutRepeated(sent)
-        if (found.length > 0) errors().set(path, found)
+        from.set(path, found)
+        const all = withoutRepeated([...(answered.get(path) ?? []), ...(sent.get(path) ?? [])])
+        if (all.length > 0) errors().set(path, all)
         else if (!errors().delete(path)) return
         setErrors(errors())
         const file = files.files.find((file) => file.path === path)
-        for (const view of file?.views ?? []) showErrors(view, file as OpenFile, found)
+        for (const view of file?.views ?? []) showErrors(view, file as OpenFile, all)
     }
-    /** Most servers send the errors by themselves. Those that they give when they are asked are not all, so only the others are asked. */
-    let isTold = false
-    let isAsking = false
-    const ask = async () => {
-        if (isTold || isAsking || !client.serverCapabilities?.diagnosticProvider) return
-        isAsking = true
-        for (const file of files.files) {
+
+    /** The file on screen comes first. */
+    const inOrder = () => files.files.toSorted((one, other) => Number(other.getView() !== null) - Number(one.getView() !== null))
+    /** Asks for the errors of all open files, because a change in one of them can lead to errors in others. */
+    const ask = oneByOne(async () => {
+        if (!client.serverCapabilities?.diagnosticProvider) return
+        for (const file of inOrder()) {
             const { version } = file
             const params = { textDocument: { uri: file.uri } }
             const request = client.request<typeof params, lsp.DocumentDiagnosticReport>("textDocument/diagnostic", params)
             const report = await request.catch(() => undefined)
-            if (!isTold && report?.kind === "full" && file.version === version) take(file.path, report.items)
+            if (report?.kind === "full" && file.version === version) take(answered, file.path, report.items)
         }
-        isAsking = false
-    }
+    })
 
-    let isColoring = false
-    let isOutdated = false
-    /** Asks what the names on screen stand for, one request after the other. */
-    const color = async () => {
+    /** Asks what the names on screen stand for. */
+    const color = oneByOne(async () => {
         const provider = client.serverCapabilities?.semanticTokensProvider
-        isOutdated = isColoring
-        if (!provider || isColoring) return
-        isColoring = true
+        if (!provider) return
         for (const file of files.files.filter((file) => file.getView())) {
             const { doc: text } = file
             const params = { textDocument: { uri: file.uri } }
@@ -200,8 +230,14 @@ function createServer(known: LanguageServer, folder: string) {
             file.tokens = { text, found: read(answer.data, provider.legend, text) }
             file.showTokens()
         }
-        isColoring = false
-        if (isOutdated) color()
+    })
+
+    /** A server lists the names of all packages when it is asked for the first time, which can take a second. */
+    const warmUp = () => {
+        const [file] = inOrder()
+        if (!file || !client.serverCapabilities?.completionProvider) return
+        const params = { textDocument: { uri: file.uri }, position: { line: file.doc.lines - 1, character: 0 } }
+        client.request("textDocument/completion", params).catch(() => {})
     }
 
     const client: LSPClient = new LSPClient({
@@ -226,9 +262,8 @@ function createServer(known: LanguageServer, folder: string) {
             "textDocument/publishDiagnostics": (_, { uri, version, diagnostics }: lsp.PublishDiagnosticsParams) => {
                 const path = pathOf(uri)
                 const file = files.files.find((file) => file.path === path)
-                if (file) isTold = true
                 // The errors of an older text are replaced soon.
-                if (path && (version == null || !file || version === file.version)) take(path, diagnostics)
+                if (path && (version == null || !file || version === file.version)) take(sent, path, diagnostics)
                 return true
             },
             "workspace/diagnostic/refresh": () => {
@@ -255,8 +290,12 @@ function createServer(known: LanguageServer, folder: string) {
             {
                 clientCapabilities: {
                     window: { workDoneProgress: true },
-                    workspace: { diagnostics: { refreshSupport: true }, semanticTokens: { refreshSupport: true } },
-                    textDocument: { publishDiagnostics: { versionSupport: true }, semanticTokens: TOKENS },
+                    workspace: {
+                        workspaceEdit: { documentChanges: true },
+                        diagnostics: { refreshSupport: true },
+                        semanticTokens: { refreshSupport: true },
+                    },
+                    textDocument: { diagnostic: {}, publishDiagnostics: { versionSupport: true }, semanticTokens: TOKENS, ...EDITS },
                     experimental: { serverStatusNotification: true },
                 },
             },
@@ -318,6 +357,7 @@ function createServer(known: LanguageServer, folder: string) {
                 look()
                 ask()
                 color()
+                warmUp()
             }
             // It fails when the connection has ended before that, which `disconnect` handles.
             client.initializing.then(start, () => {})
@@ -332,13 +372,14 @@ function createServer(known: LanguageServer, folder: string) {
         socket.onmessage = socket.onclose = null
         socket.close()
         socket = undefined
-        files.isConnected = isTold = false
+        files.isConnected = false
         client.disconnect()
         // Nobody answers them any more, and the completion would wait for that.
         // biome-ignore lint/complexity/useLiteralKeys: it is private
         for (const request of client["requests"].splice(0)) request.reject({ code: -32800, message: "The connection has ended." })
         work.clear()
-        for (const path of [...errors().keys()]) take(path, [])
+        answered.clear()
+        for (const path of [...sent.keys(), ...errors().keys()]) take(sent, path, [])
 
         const ended = reason
         reason = undefined
@@ -399,6 +440,12 @@ function createServer(known: LanguageServer, folder: string) {
         },
         /** Starts it again after it has ended. */
         connect,
+        isOpen: (path: string) => files.files.some((file) => file.path === path),
+        /** Whether the server has the text that the document has now. */
+        knows: (document: Document) => files.files.some((file) => file.document === document && file.doc === document.text()),
+        pathOf: (view: EditorView) => files.files.find((file) => file.views.has(view))?.path,
+        /** The view on screen that shows a document. */
+        viewOf: (document: Document) => files.files.find((file) => file.document === document)?.getView() ?? undefined,
         /** Another server has the document now. */
         close(document: Document) {
             files.files.filter((file) => file.document === document).forEach(close)

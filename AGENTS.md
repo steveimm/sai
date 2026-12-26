@@ -143,6 +143,8 @@ web/src/languages.ts   which language server knows a file
 web/src/features.ts    all that a language server adds to a view, which is loaded with its first file
 web/src/language.ts    the connection to a language server, its state and the documents that it has open
 web/src/errors.ts, completion.ts, symbols.ts  what it finds, completes, and where names are defined and used
+web/src/edits.ts       applies the changes that a server proposes, for rename.ts, fixes.ts and an import
+web/src/code-menu.ts   the menu of a right click in the code
 web/src/documentation.ts  cleans and colors its texts
 web/src/note.ts, tooltips.ts  a short text in the code, and the look of everything above it
 web/src/line.tsx       the line at the bottom, with the branch and the state of a language server
@@ -632,16 +634,25 @@ web/src/compare.ts     finds what differs between two texts
   It compares the time and size of the files, because a commit and a stage change what git says and nothing on disk.
   So a file that the page saves is told once and not again by the next look.
 - The bridge sends `didSave` and not the page, because rust-analyzer starts cargo and clangd reads headers only then, also for changes of sai.
-- `rust-analyzer`, `ty` and `clangd` send all errors by themselves.
-  What `rust-analyzer` gives when it is asked is only a part of them.
-  So the page asks only a server that has never sent errors of an open file, as `tsc`.
+- The page says that it asks for errors, and does so for all open files after each change, because one file can break another.
+  What a server still sends by itself counts too, such as what `cargo` has found.
 - `@codemirror/lsp-client` has gaps: errors of closed files, errors that have to be asked for, references in closed files,
   and requests without a connection, which it keeps for the next one.
-  So of its features only the completion, the documentation and the parameters are used, and `request` is replaced in `language.ts`.
+  Its completion hides what the server has sent, which an import needs.
+  So of its features only the documentation and the parameters are used, and `request` is replaced in `language.ts`.
 - `Files` in `language.ts` takes the text from the document and not from a view, because one editor shows all files in turn.
   Only during an update of a view, that view is ahead of its document.
-- Before each key, CodeMirror turns off a completion that is not complete, and enter or tab would do something else then.
-  So `completion.ts` keeps the list and asks for a new one beside it.
+- After each key, CodeMirror turns off a list of completions that is not complete, and enter or tab would do something else then.
+  So `completion.ts` keeps the list and asks for a new one beside it, and a key that comes while it is replaced waits for that.
+- Completion must never take what the user does not want.
+  Enter ends the line when the selected name is there already, or each line that ends in a complete word would lose its break.
+  To check a change of `completion.ts`, type whole functions without wanting any completion: the result has to be exactly that.
+- Names that need an import must start with what was typed, and are left out where a new name is given, see `isNewName`.
+  With thousands of packages, something always fits otherwise.
+- An edit of a server is about the text that it has, so `applyEdit` refuses when a document has changed since.
+  It checks everything first, writes the closed files with one request that changes all or none, and only then the documents.
+  The server has to know each unsaved text before a rename, see `openUnsaved`.
+- The import of a name can come after the name, so it is joined to it in the undo history, see `belongs`.
 - Texts of a language server come from any library.
   They go through `clean`, which leaves only what Markdown makes.
 - An editor imports nothing of the language servers itself, and neither the languages and closing brackets, whose packages are large.
@@ -966,8 +977,6 @@ Ask before you change one.
   One for each tab would need the memory several times, and sharing it would need most of a second language server.
 - sai never starts conda, which takes seconds.
   Its own list of environments has only some of them, so `environment.rs` also looks into the folder `envs` of each base.
-- `ty` and `tsc` offer no names that need an import, because that is not ready: `tsc` would leave out the import,
-  and with all packages something fits to each new name.
 - The code has the colors of Catppuccin, as in sai, but darker ones on white, and few kinds of names share them.
   Types are teal on white, where the yellow of sai is too weak, and yellow on black, where teal is too close to the strings.
 - No package is added for a single kind of file.

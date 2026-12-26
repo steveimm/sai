@@ -232,22 +232,37 @@ test("a tab whose server was taken gets it back when the user turns to it", asyn
     assert.equal(connections.length, 3)
 })
 
-test("only errors of the text that the server knows count, and it is asked for them only when it does not send them", async () => {
+test("errors come from both ways in which a server gives them, and only for the text that it knows", async () => {
     const document = await open("e.py", "e")
+    await open("f.py", "f")
     await answer()
-    const asked = () => latest().got("textDocument/diagnostic").length
-    assert.equal(asked(), 1)
+    const asked = () => latest().sent.filter((message) => message.method === "textDocument/diagnostic")
+    const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }
+    const report = async (message: string) => {
+        latest().say({ jsonrpc: "2.0", id: asked().at(-1)?.id, result: { kind: "full", items: [{ range, message }] } })
+        await settle()
+    }
+    await report("in e")
+    await report("in f")
+    assert.deepEqual([errorsOf("e.py"), errorsOf("f.py"), asked().length], [["in e"], ["in f"], 2])
+    publish("e.py", 0, "by cargo")
+    assert.deepEqual(errorsOf("e.py"), ["in e", "by cargo"])
+
+    // After a change, the errors of the other file can be different too. An answer for an older text does not count.
     document.edit(Text.of(["ef"]))
     await pass(300)
     publish("e.py", 0, "old")
-    assert.equal(errorsOf("e.py"), undefined)
-    publish("e.py", 1, "new")
-    publish("closed.py", undefined, "in a closed file")
-    publish("/usr/lib/python/a.py", undefined, "in a library")
-    assert.deepEqual([...server.errors().keys()], ["e.py", "closed.py"])
-
-    const before = asked()
+    assert.deepEqual(errorsOf("e.py"), ["in e", "by cargo"])
+    assert.equal(asked().length, 3)
     document.edit(Text.of(["efg"]))
     await pass(300)
-    assert.equal(asked(), before)
+    await report("too late")
+    await report("new in f")
+    assert.deepEqual([errorsOf("e.py"), errorsOf("f.py")], [["in e", "by cargo"], ["new in f"]])
+    await report("new in e")
+    assert.deepEqual(errorsOf("e.py"), ["new in e", "by cargo"])
+
+    publish("closed.py", undefined, "in a closed file")
+    publish("/usr/lib/python/a.py", undefined, "in a library")
+    assert.deepEqual([...server.errors().keys()], ["e.py", "f.py", "closed.py"])
 })

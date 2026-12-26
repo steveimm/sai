@@ -3,22 +3,29 @@ import { hoverTooltips, signatureHelp } from "@codemirror/lsp-client"
 import { type Extension, Prec } from "@codemirror/state"
 import { keymap } from "@codemirror/view"
 import { List, Over, State } from "./below.tsx"
+import { codeMenu } from "./code-menu.ts"
 import { none } from "./codemirror.ts"
 import { completion } from "./completion.ts"
 import type { Document } from "./documents.ts"
 import { errorKeys } from "./errors.ts"
+import { fixes, showFixes } from "./fixes.ts"
 import { type OpenFile, serverFor } from "./language.ts"
 import { below, ownerOf, setBelow } from "./languages.ts"
 import { notes } from "./note.ts"
 import { isOutside } from "./paths.ts"
+import { renameSymbol } from "./rename.ts"
 import { pointer, symbolKeys } from "./symbols.ts"
 import { tokens } from "./tokens.ts"
 import { tooltips } from "./tooltips.ts"
 
 // Otherwise esc would only end the selection of the place that was opened from the list.
-const keys = Prec.high(keymap.of([...errorKeys, ...symbolKeys]))
+const changeKeys = [
+    { key: "F2", run: renameSymbol },
+    { key: "Mod-.", run: showFixes },
+]
+const keys = Prec.high(keymap.of([...errorKeys, ...symbolKeys, ...changeKeys]))
 // The errors stand above the documentation, because their tooltip comes first.
-const common = [linter(null), completion, hoverTooltips(), signatureHelp(), notes, pointer, keys, tokens, tooltips]
+const common = [linter(null), completion, hoverTooltips(), signatureHelp(), notes, pointer, fixes, codeMenu, keys, tokens, tooltips]
 
 const extensions = new WeakMap<OpenFile, Extension>()
 

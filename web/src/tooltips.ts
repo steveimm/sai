@@ -14,6 +14,22 @@ export const tooltips = EditorView.theme({
     ".cm-lintRange-info": wave("dim"),
     ".cm-lintPoint:after": { borderBottomColor: "var(--red)" },
     ".cm-lintPoint-warning:after": { borderBottomColor: "var(--yellow)" },
+    // It stands where the arrow for folding is, so nothing moves.
+    ".cm-foldGutter .cm-lamp": { color: "var(--yellow)", cursor: "pointer" },
+    ".cm-foldGutter .cm-lamp:before": { content: "'◆'" },
+    ".cm-foldGutter .cm-lamp > *": { display: "none" },
+    ".cm-tooltip.cm-new-name.wrong": { color: "var(--red)", borderColor: "var(--red)" },
+    ".cm-tooltip.cm-new-name": {
+        margin: 0,
+        padding: "2px 4px",
+        width: "240px",
+        border: "1px solid var(--accent)",
+        color: "inherit",
+        backgroundColor: "var(--background)",
+        font: "var(--size) var(--code-font)",
+        outline: "none",
+    },
+
     ".cm-link": { textDecoration: "underline", cursor: "pointer" },
     ".cm-snippetField": { backgroundColor: "var(--hover)" },
 
@@ -39,6 +55,7 @@ export const tooltips = EditorView.theme({
 
     ".cm-tooltip.cm-tooltip-autocomplete > ul": { maxHeight: "242px", fontFamily: "var(--code-font)" },
     ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { display: "flex", gap: "16px", padding: "0 8px", lineHeight: "20px" },
+    ".cm-tooltip.cm-tooltip-autocomplete > ul > hr": { margin: 0, border: "none", borderTop: "1px solid var(--line)" },
     // Between two lists it cannot be used for a moment, which nobody has to see.
     ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": { color: "inherit", background: "var(--selected)" },
     ".cm-completionLabel": { flex: "none", maxWidth: "400px", overflow: "hidden", textOverflow: "ellipsis" },

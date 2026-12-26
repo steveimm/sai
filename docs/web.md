@@ -178,11 +178,22 @@ So open Rust files only in a project that you trust.
 | **f12**, **ctrl+click** | Go to the definition. |
 | **shift+f12** | List the references. **enter** or a double-click opens one, and **esc** goes back to the errors, or closes the pane. |
 | **f8**, **shift+f8** | Go to the next or the previous error or warning in the file. |
+| **f2** | Rename, in all files of the project. **enter** takes the new name, and **esc** gives up. |
+| **ctrl+.** | Show the fixes for the place of the cursor. A `◆` next to the line marks that there are some for an error. |
 | **ctrl+space** | Show the completions. They also open while you type, and **enter** or **tab** takes one. |
 | **ctrl+shift+space** | Show the parameters of a call. |
 
-A right click has the definition and the references too.
+A right click has most of them too.
 **shift** and a right click opens the menu of the browser.
+
+A completion with the name of a module or a file at the right also adds the import, and **ctrl+z** takes back both.
+These come after the names that are there already.
+They are left out where you give something a new name and at the start of a line, unless you press **ctrl+space** there.
+
+A new name changes the open files in the editor and all others on disk.
+Files that were saved before are saved again, and one with other unsaved text stays unsaved.
+**ctrl+z** takes it back only in the file in which you press it.
+When one of the files cannot be changed, none is, and the page names it.
 
 The line below the editor counts the errors and warnings of the project, and a click lists them in the pane at the bottom.
 It also has the server:
