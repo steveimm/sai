@@ -3,4 +3,4 @@
 /**
  * Why a connection to a language server ends. The page gets it as the notification `sai/ended`, before the connection is closed.
  */
-export type Ended = { "type": "missing", install: string, text: string, } | { "type": "crashed", text: string, } | { "type": "taken" } | { "type": "outdated" };
+export type Ended = { "type": "missing", install: string, text: string, } | { "type": "crashed", text: string, } | { "type": "taken" } | { "type": "stopped" } | { "type": "outdated" };

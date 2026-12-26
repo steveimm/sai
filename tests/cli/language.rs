@@ -152,6 +152,12 @@ fn a_page_hears_why_there_is_no_language_server() {
     ask(&mut tab, 1, "initialize");
     wait_for_answer(&mut tab, 1);
     assert_eq!(starts(), 3);
+
+    let running = server.ask("GET", "/api/languages", json!({})).1;
+    assert_eq!((&running[0]["name"], &running[0]["folder"]), (&json!("clangd"), &json!("")));
+    assert_eq!(server.ask("POST", "/api/languages/stop", json!({ "server": "clangd" })).0, 200);
+    assert_eq!(wait_for_end(&mut tab), json!({ "type": "stopped" }));
+    assert_eq!(server.ask("GET", "/api/languages", json!({})).1, json!([]));
 }
 
 #[test]

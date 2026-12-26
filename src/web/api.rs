@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::fmt::Display;
 use std::sync::Arc;
 
 use http_body_util::combinators::UnsyncBoxBody;
@@ -10,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::web::project::{self, Project};
-use crate::web::{branches, changes, files, names, search};
+use crate::web::{branches, changes, files, language, names, search};
 
 /// More than the text of any file that the page can edit.
 const MAX_BODY: usize = 20 << 20;
@@ -64,6 +65,9 @@ pub async fn answer(project: Arc<Project>, request: Request<Incoming>) -> Result
         (&Method::GET, "/api/file") => run(project, request, files::open).await,
         (&Method::PUT, "/api/file") => run(project, request, files::save).await,
         (&Method::POST, "/api/lines") => run(project, request, files::lines).await,
+        (&Method::GET, "/api/languages") => run_git(project, request, language::running).await,
+        (&Method::POST, "/api/languages/start") => run_git(project, request, language::start).await,
+        (&Method::POST, "/api/languages/stop") => run_git(project, request, language::stop).await,
         (&Method::GET, "/api/names") => run(project, request, names::list).await,
         (&Method::POST, "/api/links") => run(project, request, names::follow).await,
         (&Method::POST, "/api/search") => search::search(project, &read(request).await?),
@@ -86,7 +90,7 @@ where
     Ok(json(StatusCode::OK, &output))
 }
 
-/// For a handler that waits for git. It goes on when the tab is gone, and ends with the server.
+/// For a handler that waits for a program, such as git. It goes on when the tab is gone, and ends with the server.
 async fn run_git<Input, Output, Answer>(
     project: Arc<Project>,
     request: Request<Incoming>,
@@ -102,14 +106,21 @@ where
     Ok(json(StatusCode::OK, &output))
 }
 
+fn invalid(error: impl Display) -> Failure {
+    Failure::new(StatusCode::BAD_REQUEST, format!("Cannot read the request: {error}"))
+}
+
+pub fn query<Input: DeserializeOwned>(request: &Request<Incoming>) -> Result<Input, Failure> {
+    serde_urlencoded::from_str(request.uri().query().unwrap_or_default()).map_err(invalid)
+}
+
 /// The input of a GET request is in its address, and that of all others is JSON.
 async fn read<Input: DeserializeOwned>(request: Request<Incoming>) -> Result<Input, Failure> {
-    let invalid = |error: String| Failure::new(StatusCode::BAD_REQUEST, format!("Cannot read the request: {error}"));
     if request.method() == Method::GET {
-        return serde_urlencoded::from_str(request.uri().query().unwrap_or_default()).map_err(|error| invalid(error.to_string()));
+        return query(&request);
     }
-    let body = Limited::new(request.into_body(), MAX_BODY).collect().await.map_err(|error| invalid(error.to_string()))?;
-    serde_json::from_slice(&body.to_bytes()).map_err(|error| invalid(error.to_string()))
+    let body = Limited::new(request.into_body(), MAX_BODY).collect().await.map_err(invalid)?;
+    serde_json::from_slice(&body.to_bytes()).map_err(invalid)
 }
 
 fn json(status: StatusCode, value: &impl Serialize) -> Reply {

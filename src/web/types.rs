@@ -9,7 +9,7 @@ use crate::web::api::Failure;
 use crate::web::branches::{Branches, Target};
 use crate::web::changes::{Changes, Sides, Undone};
 use crate::web::files::{Entry, Location, NewEntry, Rename, Save, Saved, TextFile, Wanted};
-use crate::web::language::Ended;
+use crate::web::language::{Ended, RunningServer};
 use crate::web::names::{Links, Name, Names};
 use crate::web::project::Welcome;
 use crate::web::search::{Found, Replace, Replaced};
@@ -49,6 +49,7 @@ fn the_types_of_the_page_are_up_to_date() {
     Links::export_all(&config).unwrap();
     Wanted::export_all(&config).unwrap();
     Ended::export_all(&config).unwrap();
+    RunningServer::export_all(&config).unwrap();
 
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/types");
     let types = files(folder.path());

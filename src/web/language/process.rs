@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -43,16 +44,30 @@ pub enum Order {
     Change(Arc<Changes>),
     /// The packages of the project have changed.
     End,
+    /// The user does not want it any more.
+    Stop,
+}
+
+/// The process of a server for as long as it runs.
+#[derive(Clone, Default)]
+pub struct Id(Arc<AtomicU32>);
+
+impl Id {
+    pub fn get(&self) -> Option<u32> {
+        Some(self.0.load(Ordering::Relaxed)).filter(|id| *id > 0)
+    }
 }
 
 /// Runs a language server until it ends, has nothing to do or is outdated.
-pub async fn run(kind: &'static Kind, program: Option<PathBuf>, root: PathBuf, mut orders: mpsc::UnboundedReceiver<Order>) {
+pub async fn run(kind: &'static Kind, program: Option<PathBuf>, root: PathBuf, mut orders: mpsc::UnboundedReceiver<Order>, id: Id) {
     let missing = |text: String| Ended::Missing { install: kind.install, text };
     let ended = match program.map(|program| Process::start(kind, &program, root)) {
         None => missing(format!("{} is not in PATH.", kind.name)),
         Some(Err(error)) => missing(format!("{error:#}")),
         Some(Ok(mut process)) => {
+            id.0.store(process.child.id().unwrap_or_default(), Ordering::Relaxed);
             let ended = process.serve(&mut orders).await;
+            id.0.store(0, Ordering::Relaxed);
             if let Some(page) = process.page.take() {
                 let _ = page.end.send(ended.clone());
             }
@@ -142,6 +157,7 @@ impl Process {
                     Some(Order::Join(page)) => self.give_to(page),
                     Some(Order::Change(changes)) if self.answer.is_none() => self.changes.push(changes),
                     Some(Order::Change(changes)) => self.tell_changes(&changes),
+                    Some(Order::Stop) => return Ended::Stopped,
                     Some(Order::End) | None => return Ended::Outdated,
                 },
                 message = async { self.page.as_mut().expect("it is there").input.recv().await },

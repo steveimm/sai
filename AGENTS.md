@@ -902,7 +902,7 @@ Ask before you change one.
 - The language servers are in a table in `web/language`, and there is no setting for them.
   sai installs none and names the command.
   The program comes only from `PATH` and never from the project, because a cloned repository can have any program.
-- One language server for each language and project, and only one tab has it at a time.
+- One language server for each language and part of a project, see `Key` in `web/language`, and only one tab has it at a time.
   One for each tab would need the memory several times, and sharing it would need most of a second language server.
 - `ty` and `tsc` offer no names that need an import, because that is not ready: `tsc` would leave out the import,
   and with all packages something fits to each new name.

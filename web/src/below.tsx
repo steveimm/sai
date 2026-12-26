@@ -113,6 +113,7 @@ function Status(props: { server: Server }) {
     const ended = () => {
         const state = props.server.state()
         if (state.type === "missing") return { text: `${name()} does not start. Install it with: ${state.install}`, title: state.text }
+        if (state.type === "stopped") return { text: `${name()} was stopped.`, title: "" }
         if (state.type === "crashed") return { text: `${name()} has ended.`, title: state.text }
     }
     const isBusy = () => !props.server.isReady() || props.server.isWorking()

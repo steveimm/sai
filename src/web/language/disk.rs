@@ -96,7 +96,7 @@ pub async fn follow(project: &Project) {
         let tops: Vec<_> = {
             let mut running = languages.running.lock().await;
             running.retain(|_, server| !server.orders.is_closed());
-            running.values().map(|server| (server.kind, server.root.clone())).collect()
+            running.iter().map(|(key, server)| (key.clone(), server.kind, server.root.clone())).collect()
         };
         if tops.is_empty() {
             known = None;
@@ -115,7 +115,7 @@ pub async fn follow(project: &Project) {
         }
         let look = move || {
             let (changes, known) = compare(&folder, paths, state, known);
-            let packages: Vec<_> = tops.iter().map(|(kind, root)| (kind.name, packages(kind, root))).collect();
+            let packages: Vec<_> = tops.into_iter().map(|(key, kind, root)| (key, packages(kind, &root))).collect();
             (changes, known, packages)
         };
         let (changes, packages);
@@ -123,8 +123,8 @@ pub async fn follow(project: &Project) {
 
         let changes = Arc::new(changes);
         let mut running = languages.running.lock().await;
-        for (name, packages) in packages {
-            let Some(server) = running.get_mut(name) else { continue };
+        for (key, packages) in packages {
+            let Some(server) = running.get_mut(&key) else { continue };
             // It has ended when nobody hears this.
             if is_look && server.packages.have_changed(packages) {
                 let _ = server.orders.send(Order::End);

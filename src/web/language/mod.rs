@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use futures_util::{SinkExt, StreamExt};
+use hyper::StatusCode;
 use hyper::body::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,8 +18,10 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::files::follow_links;
 use crate::find::walker;
+use crate::web::api::{Failure, Nothing};
 use crate::web::language::disk::{Stamps, Written};
 use crate::web::language::process::{Order, Page};
+use crate::web::project::Project;
 use crate::web::server::Server;
 use crate::web::tab::{self, SEND_TIME, SIGN_OF_LIFE, Stream, ToPage};
 
@@ -122,22 +125,23 @@ pub enum Ended {
     },
     /// Another tab has it now.
     Taken,
+    /// The user has stopped it.
+    Stopped,
     /// The next connection starts a new one.
     Outdated,
 }
 
-/// What follows `/language?` in the address.
+/// Names a server, as what follows `/language?` in the address and in requests.
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Wanted {
-    server: String,
+    pub server: String,
+    /// The part of the project that it is for, relative to the project. Empty for all of it.
+    #[serde(default)]
+    pub folder: String,
 }
 
 impl Kind {
-    pub fn wanted(query: &str) -> Option<&'static Self> {
-        let Wanted { server } = serde_urlencoded::from_str(query).ok()?;
-        KINDS.iter().find(|kind| kind.name == server)
-    }
-
     /// Never one from the project, because a cloned repository can have any program.
     fn program(&self, project: &Path) -> Option<PathBuf> {
         let path = std::env::var_os("PATH")?;
@@ -160,53 +164,119 @@ impl Kind {
     }
 }
 
+/// The name of a server and the part of the project that it is for.
+type Key = (&'static str, String);
+
 struct Running {
     kind: &'static Kind,
     root: PathBuf,
     orders: mpsc::UnboundedSender<Order>,
     packages: Stamps,
+    process: process::Id,
 }
 
-/// The language servers of a project. Each one starts with its first connection.
+/// The language servers of a project, one for each kind and part of the project. Each one starts with its first connection.
 #[derive(Default)]
 pub struct Languages {
-    running: Mutex<HashMap<&'static str, Running>>,
+    running: Mutex<HashMap<Key, Running>>,
     pub written: Written,
+}
+
+/// A language server that runs.
+#[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RunningServer {
+    pub name: &'static str,
+    pub folder: String,
+    /// The first process of its group, which can have others below it.
+    pub process: u32,
 }
 
 impl Languages {
     /// Gives a server to a page. The one that had it before loses it.
-    async fn join(&self, kind: &'static Kind, project: &Path, page: Page) {
+    async fn join(&self, kind: &'static Kind, project: &Project, folder: String, page: Page) -> Result<(), Failure> {
+        self.send(kind, project, folder, Some(Order::Join(page))).await
+    }
+
+    /// Starts a server without a page, which then waits for one.
+    pub async fn start(&self, kind: &'static Kind, project: &Project, folder: String) -> Result<(), Failure> {
+        self.send(kind, project, folder, None).await
+    }
+
+    /// Ends a server until the user starts it again.
+    pub async fn stop(&self, kind: &'static Kind, folder: String) {
+        if let Some(server) = self.running.lock().await.get(&(kind.name, folder)) {
+            // It has ended already when nobody hears this.
+            let _ = server.orders.send(Order::Stop);
+        }
+    }
+
+    pub async fn list(&self) -> Vec<RunningServer> {
+        let running = self.running.lock().await;
+        let servers = running
+            .iter()
+            .filter_map(|((name, folder), server)| Some(RunningServer { name, folder: folder.clone(), process: server.process.get()? }));
+        servers.collect()
+    }
+
+    /// Gives an order to a server, which is started for that when it does not run.
+    async fn send(&self, kind: &'static Kind, project: &Project, folder: String, mut order: Option<Order>) -> Result<(), Failure> {
+        let top = project.resolve(&folder)?;
         let mut running = self.running.lock().await;
-        let mut order = Order::Join(page);
-        if let Some(server) = running.get(kind.name) {
-            match server.orders.send(order) {
-                Ok(()) => return,
-                Err(unsent) => order = unsent.0,
+        let key = (kind.name, folder);
+        if let Some(server) = running.get(&key).filter(|server| !server.orders.is_closed()) {
+            let Some(own) = order.take() else { return Ok(()) };
+            match server.orders.send(own) {
+                Ok(()) => return Ok(()),
+                Err(unsent) => order = Some(unsent.0),
             }
         }
 
-        let folder = project.to_path_buf();
+        let project = project.folder().to_path_buf();
         let look = move || {
-            let root = kind.root(&folder);
-            (kind.program(&folder), disk::packages(kind, &root), root)
+            // A part was chosen because it is a top itself.
+            let root = if top == project { kind.root(&project) } else { top };
+            (kind.program(&project), disk::packages(kind, &root), root)
         };
         let (program, packages, root) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
         let (orders, waiting) = mpsc::unbounded_channel();
-        let _ = orders.send(order);
-        tokio::spawn(process::run(kind, program, root.clone(), waiting));
-        running.insert(kind.name, Running { kind, root, orders, packages: Stamps::new(packages) });
+        if let Some(order) = order {
+            let _ = orders.send(order);
+        }
+        let process = process::Id::default();
+        tokio::spawn(process::run(kind, program, root.clone(), waiting, process.clone()));
+        running.insert(key, Running { kind, root, orders, packages: Stamps::new(packages), process });
+        Ok(())
     }
 }
 
+pub async fn running(project: Arc<Project>, _: Nothing) -> Result<Vec<RunningServer>, Failure> {
+    Ok(project.languages.list().await)
+}
+
+pub async fn start(project: Arc<Project>, Wanted { server, folder }: Wanted) -> Result<(), Failure> {
+    project.languages.start(kind_of(&server)?, &project, folder).await
+}
+
+pub async fn stop(project: Arc<Project>, Wanted { server, folder }: Wanted) -> Result<(), Failure> {
+    project.languages.stop(kind_of(&server)?, folder).await;
+    Ok(())
+}
+
+pub fn kind_of(name: &str) -> Result<&'static Kind, Failure> {
+    let kind = KINDS.iter().find(|kind| kind.name == name);
+    kind.ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, "There is no such language server."))
+}
+
 /// Connects a tab to a language server until one of them is gone. After the answer to the login, each message is one of the protocol.
-pub async fn talk(server: Arc<Server>, kind: &'static Kind, stream: Stream) -> Result<()> {
+pub async fn talk(server: Arc<Server>, kind: &'static Kind, folder: String, stream: Stream) -> Result<()> {
     let (mut sink, mut source) = tab::login(&server, stream).await?.split();
     sink.send(ToPage::Alive.message()).await?;
     let (input, from_page) = mpsc::channel(MAX_WAITING);
     let (to_page, mut output) = mpsc::channel(MAX_WAITING);
     let (end, ended) = oneshot::channel();
-    server.project.languages.join(kind, server.project.folder(), Page { input: from_page, output: to_page, end }).await;
+    let page = Page { input: from_page, output: to_page, end };
+    server.project.languages.join(kind, &server.project, folder, page).await.map_err(|failure| anyhow!(failure.error))?;
 
     let is_alive = AtomicBool::new(true);
     let read = async {
@@ -256,7 +326,7 @@ mod tests {
     #[test]
     fn the_root_is_the_highest_folder_with_a_marker() {
         let folder = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
-        let rust = Kind::wanted("server=rust-analyzer").unwrap();
+        let rust = kind_of("rust-analyzer").unwrap();
         let add = |path: &str| {
             let path = folder.path().join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -271,5 +341,35 @@ mod tests {
         assert_eq!(root(), "code");
         add("Cargo.toml");
         assert_eq!(root(), "");
+    }
+
+    #[tokio::test]
+    async fn each_part_of_a_project_has_its_own_server() {
+        let folder = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        fs::create_dir(folder.path().join("one")).unwrap();
+        let project = Project::new(folder.path().into()).unwrap();
+        // Any program that waits for its input can stand for a server.
+        const CAT: Kind = Kind { name: "cat", args: &[], files: &[], roots: &[], install: "", options: || Value::Null, packages: &[] };
+        let languages = &project.languages;
+        let running = async |count: usize| {
+            for _ in 0..500 {
+                let mut list = languages.list().await;
+                if list.len() == count {
+                    list.sort_by(|one, other| one.folder.cmp(&other.folder));
+                    return list.into_iter().map(|server| (server.folder, server.process)).collect::<Vec<_>>();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("There are {:?} and not {count}", languages.list().await);
+        };
+
+        for part in ["", "one", "one"] {
+            languages.start(&CAT, &project, part.into()).await.unwrap();
+        }
+        let both = running(2).await;
+        assert_eq!((both[0].0.as_str(), both[1].0.as_str()), ("", "one"));
+        languages.stop(&CAT, String::new()).await;
+        assert_eq!(running(1).await, both[1..]);
+        assert_eq!(languages.start(&CAT, &project, "../one".into()).await.unwrap_err().status, StatusCode::FORBIDDEN);
     }
 }
