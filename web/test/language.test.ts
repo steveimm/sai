@@ -5,7 +5,7 @@ import type * as lsp from "vscode-languageserver-protocol"
 import type { Ended } from "../src/types/Ended.ts"
 import type { LanguageServer } from "../src/types/LanguageServer.ts"
 
-const ty: LanguageServer = { name: "ty", files: { py: "python" } }
+const ty: LanguageServer = { name: "ty", hasEnvironments: false, files: { py: "python" } }
 const files = new Map<string, string>()
 const listeners = new Map<string, () => void>()
 /** The connections to the language server, the latest one last. */
@@ -65,7 +65,7 @@ Object.assign(globalThis, {
 })
 
 const { documentAt } = await import("../src/documents.ts")
-const { pathOf, serverNamed, uriOf } = await import("../src/language.ts")
+const { pathOf, serverFor, uriOf } = await import("../src/language.ts")
 const { start } = await import("../src/server.ts")
 const { closeTab, openTab, tabs } = await import("../src/tabs.ts")
 
@@ -82,7 +82,7 @@ mock.timers.enable({ apis: ["setTimeout"] })
 start()
 await settle()
 main.say({ type: "alive" })
-const server = serverNamed(ty)
+const server = serverFor(ty, "")
 const latest = () => connections[connections.length - 1]
 const text = (path: string) => documentAt(path).text() as Text
 
@@ -228,6 +228,7 @@ test("a tab whose server was taken gets it back when the user turns to it", asyn
 
     // After a change of the packages, the next one starts by itself.
     latest().end({ type: "outdated" })
+    await settle()
     assert.equal(connections.length, 3)
 })
 

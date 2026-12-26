@@ -116,7 +116,7 @@ export function Middle() {
                 </Kept>
             </div>
             <Bottom />
-            <Dynamic component={below()?.RightClick} />
+            <Dynamic component={below()?.Over} />
             <Line />
             <Show when={closing()}>{(tab) => <CloseDialog tab={tab()} />}</Show>
         </section>

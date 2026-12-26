@@ -7,7 +7,7 @@ import { fileIcons } from "./file-icons.ts"
 const MAX_START = 112_500
 const MAX_VIEW = 138_000
 /** What comes after the editor, in addition to it: with the first file, and with the first one that has a language server. */
-const MAX_LATER: Record<string, number> = { syntaxes: 20_000, features: 67_000 }
+const MAX_LATER: Record<string, number> = { syntaxes: 20_000, features: 80_000 }
 
 type Bundle = Rolldown.OutputBundle
 

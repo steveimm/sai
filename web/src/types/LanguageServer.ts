@@ -5,6 +5,10 @@
  */
 export type LanguageServer = { name: string, 
 /**
+ * Whether the page has to ask for the part of the project to which a file belongs.
+ */
+hasEnvironments: boolean, 
+/**
  * The language of its files by their ending.
  */
 files: { [key in string]: string }, };

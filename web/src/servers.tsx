@@ -10,7 +10,7 @@ import { describeLoading, follow, install, problems, programs, remove, setProble
 import { project } from "./server.ts"
 import { ignoreRepeated, Small } from "./small.tsx"
 import type { Listed } from "./types/Listed.ts"
-import type { Part } from "./types/Part.ts"
+import type { RunningPart } from "./types/RunningPart.ts"
 
 /** Installs, updates, removes, starts and stops the language servers. */
 export default function ServersView() {
@@ -32,7 +32,7 @@ export default function ServersView() {
             {own.name}
         </button>
     )
-    const Running = (own: { server: Listed; part: Part }) => (
+    const Running = (own: { server: Listed; part: RunningPart }) => (
         <div class="row part">
             <span class="name" title={own.part.folder || project()?.folder}>
                 ● {own.part.folder || nameIn(project()?.folder ?? "")}

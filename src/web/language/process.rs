@@ -59,12 +59,35 @@ impl Id {
     }
 }
 
+/// What a server starts with.
+pub struct Start {
+    pub kind: &'static Kind,
+    /// None when it is not installed.
+    pub program: Option<Program>,
+    /// The part of the project that it is for.
+    pub part: String,
+    pub root: PathBuf,
+    pub environment: Option<PathBuf>,
+}
+
+impl Start {
+    fn options(&self) -> Value {
+        let mut options = (self.kind.options)();
+        if let Some(python) = &self.environment {
+            // It counts more than a ty.toml, and than an environment of the terminal.
+            options["configuration"] = json!({ "environment": { "python": python } });
+        }
+        options
+    }
+}
+
 /// Runs a language server until it ends, has nothing to do or is outdated.
-pub async fn run(kind: &'static Kind, program: Option<Program>, root: PathBuf, mut orders: mpsc::UnboundedReceiver<Order>, id: Id) {
-    let ended = match program.map(|program| Process::start(kind, program, root)) {
-        None => Ended::missing(kind, String::new()),
-        Some(Err(error)) => Ended::missing(kind, format!("{error:#}")),
-        Some(Ok(mut process)) => {
+pub async fn run(start: Start, mut orders: mpsc::UnboundedReceiver<Order>, id: Id) {
+    let kind = start.kind;
+    let ended = match Process::start(start) {
+        Ok(None) => Ended::missing(kind, String::new()),
+        Err(error) => Ended::missing(kind, format!("{error:#}")),
+        Ok(Some(mut process)) => {
             id.0.store(process.child.id().unwrap_or_default(), Ordering::Relaxed);
             let ended = process.serve(&mut orders).await;
             id.0.store(0, Ordering::Relaxed);
@@ -88,6 +111,7 @@ pub async fn run(kind: &'static Kind, program: Option<Program>, root: PathBuf, m
 struct Process {
     kind: &'static Kind,
     root: PathBuf,
+    options: Value,
     child: Child,
     stdin: ChildStdin,
     unwritten: VecDeque<u8>,
@@ -120,8 +144,12 @@ struct Process {
 }
 
 impl Process {
-    fn start(kind: &'static Kind, program: Program, root: PathBuf) -> Result<Self> {
-        let path = sai_dir().join("logs").join(format!("language-{}.log", kind.name));
+    /// None when its program is not installed.
+    fn start(start: Start) -> Result<Option<Self>> {
+        let options = start.options();
+        let Start { kind, program: Some(program), part, root, .. } = start else { return Ok(None) };
+        let name = [kind.name, &part].join(" ").trim().replace([' ', '/'], "-");
+        let path = sai_dir().join("logs").join(format!("language-{name}.log"));
         let (errors, printed) = log::create(&path).context("Cannot write its log")?;
         let mut command = Command::new(&program.path);
         command.args(kind.args).current_dir(&root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(errors.try_clone()?);
@@ -129,9 +157,10 @@ impl Process {
         let (stdin, stdout) = (child.stdin.take().expect("it is piped"), child.stdout.take().expect("it is piped"));
         let (sender, output) = mpsc::channel(1);
         tokio::spawn(read(stdout, errors, sender));
-        Ok(Self {
+        Ok(Some(Self {
             kind,
             root,
+            options,
             child,
             stdin,
             unwritten: VecDeque::new(),
@@ -149,7 +178,7 @@ impl Process {
             changes: Vec::new(),
             _group: group,
             _program: program,
-        })
+        }))
     }
 
     /// Stands between the server and its page.
@@ -265,7 +294,7 @@ impl Process {
         params["processId"] = json!(std::process::id());
         params["rootUri"] = json!(root);
         params["workspaceFolders"] = json!([{ "uri": root, "name": self.root.file_name().unwrap_or_default().to_string_lossy() }]);
-        params["initializationOptions"] = (self.kind.options)();
+        params["initializationOptions"] = self.options.take();
         self.write(&json!({ "jsonrpc": "2.0", "id": INITIALIZE, "method": "initialize", "params": params }));
     }
 

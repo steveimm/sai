@@ -1,16 +1,18 @@
 import "./language.css"
 import { createEffect, createMemo, createSignal, on, Show } from "solid-js"
 import type * as lsp from "vscode-languageserver-protocol"
+import { Environments, labelOf, setShowsEnvironments, showsEnvironments } from "./environments.tsx"
 import { messageOf } from "./errors.ts"
 import { FileName, MatchText } from "./found.tsx"
-import { type Server, serverNamed } from "./language.ts"
-import { places, serverOf, setPlaces } from "./languages.ts"
+import { type Server, serverFor } from "./language.ts"
+import { ownerOf, partOf, places, setPlaces } from "./languages.ts"
 import { Menu } from "./menu.tsx"
 import { setBottomOpen, showsBottom } from "./panes.ts"
 import { describeLoading, install, problems, programNamed } from "./programs.ts"
 import { Rows } from "./rows.tsx"
 import { type Found, menu, placeOf, setMenu, tabFor } from "./symbols.ts"
 import { goTo, type Place, previewTab, selectedTab } from "./tabs.ts"
+import type { Environment } from "./types/Environment.ts"
 import { isEditable } from "./unsaved.ts"
 
 /** A file, or one of its places below it. */
@@ -121,6 +123,7 @@ function Status(props: { server: Server }) {
         return state.type === "missing" && state.canInstall
     }
     const isBusy = () => !props.server.isReady() || props.server.isWorking()
+    const part = () => partOf(selectedTab()?.path ?? "")
     return (
         <>
             <button type="button" title="Errors and warnings" onClick={showErrors}>
@@ -161,6 +164,13 @@ function Status(props: { server: Server }) {
                     </>
                 )}
             </Show>
+            <Show when={part()}>
+                {(part) => (
+                    <button type="button" title={part().environment?.path ?? "Choose a Python"} onClick={() => setShowsEnvironments(true)}>
+                        {part().environment ? labelOf(part().environment as Environment) : "No Python"}
+                    </button>
+                )}
+            </Show>
         </>
     )
 }
@@ -168,13 +178,18 @@ function Status(props: { server: Server }) {
 /** The server of the selected file. */
 function server(): Server | undefined {
     const tab = selectedTab()
-    const known = tab && isEditable(tab) ? serverOf(tab.path) : undefined
-    return known && serverNamed(known)
+    const owner = tab && isEditable(tab) ? ownerOf(tab.path) : undefined
+    return owner && serverFor(owner.known, owner.folder)
 }
 
-/** The menu of a right click in the code. */
-export function RightClick() {
-    return <Show when={menu()}>{(menu) => <Menu {...menu()} close={() => setMenu(undefined)} />}</Show>
+/** What opens over the page: the menu of a right click in the code, and the choice of an environment. */
+export function Over() {
+    return (
+        <>
+            <Show when={showsEnvironments() && partOf(selectedTab()?.path ?? "")}>{(part) => <Environments part={part()} />}</Show>
+            <Show when={menu()}>{(menu) => <Menu {...menu()} close={() => setMenu(undefined)} />}</Show>
+        </>
+    )
 }
 
 /** What the server says in the line at the bottom. */

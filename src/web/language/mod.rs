@@ -1,5 +1,6 @@
 pub mod disk;
 mod download;
+pub mod environment;
 mod process;
 pub mod programs;
 
@@ -21,7 +22,7 @@ use crate::find::walker;
 use crate::web::api::Failure;
 use crate::web::language::disk::{Stamps, Written};
 use crate::web::language::download::{Download, Source};
-use crate::web::language::process::{Order, Page};
+use crate::web::language::process::{Order, Page, Start};
 use crate::web::project::Project;
 use crate::web::server::Server;
 use crate::web::tab::{self, SEND_TIME, SIGN_OF_LIFE, Stream, ToPage};
@@ -46,6 +47,8 @@ pub struct Kind {
     options: fn() -> Value,
     /// What the packages of a project change below its top. The server does not look at these itself.
     packages: &'static [&'static str],
+    /// Whether each part of a project can have packages and a version of its own, as in Python.
+    has_environments: bool,
 }
 
 /// Those of the releases of programs in Rust.
@@ -72,6 +75,7 @@ static KINDS: [Kind; 4] = [
         // In the same folder, its cargo and that of sai would wait for each other.
         options: || json!({ "cargo": { "targetDir": true } }),
         packages: &[],
+        has_environments: false,
     },
     Kind {
         name: "ty",
@@ -82,7 +86,8 @@ static KINDS: [Kind; 4] = [
         download: Download { source: Source::GitHub("astral-sh/ty"), file: "ty-{system}.tar.gz", systems: RUST_SYSTEMS, program: "ty" },
         // With names from all packages, something fits to each new name, and enter would take it.
         options: || json!({ "completions": { "autoImport": false } }),
-        packages: &[".venv", ".venv/lib/*/site-packages", "uv.lock", "poetry.lock"],
+        packages: &[".venv", "uv.lock", "poetry.lock"],
+        has_environments: true,
     },
     Kind {
         name: "tsc",
@@ -113,6 +118,7 @@ static KINDS: [Kind; 4] = [
         // It says only later which import a name from another file needs, so the name would come without it.
         options: || json!({ "userPreferences": { "suggest": { "autoImports": false } } }),
         packages: &["node_modules", "node_modules/.package-lock.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"],
+        has_environments: false,
     },
     Kind {
         name: "clangd",
@@ -129,20 +135,29 @@ static KINDS: [Kind; 4] = [
         },
         options: || Value::Null,
         packages: &[],
+        has_environments: false,
     },
 ];
 
 /// What the page has to know about a language server.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LanguageServer {
     name: &'static str,
+    /// Whether the page has to ask for the part of the project to which a file belongs.
+    has_environments: bool,
     /// The language of its files by their ending.
     files: BTreeMap<&'static str, &'static str>,
 }
 
 pub fn list() -> Vec<LanguageServer> {
-    KINDS.iter().map(|kind| LanguageServer { name: kind.name, files: kind.files.iter().copied().collect() }).collect()
+    let server = |kind: &Kind| LanguageServer {
+        name: kind.name,
+        has_environments: kind.has_environments,
+        files: kind.files.iter().copied().collect(),
+    };
+    KINDS.iter().map(server).collect()
 }
 
 /// Why a connection to a language server ends. The page gets it as the notification `sai/ended`, before the connection is closed.
@@ -203,6 +218,7 @@ type Key = (&'static str, String);
 struct Running {
     kind: &'static Kind,
     root: PathBuf,
+    environment: Option<PathBuf>,
     orders: mpsc::UnboundedSender<Order>,
     packages: Stamps,
     process: process::Id,
@@ -250,8 +266,17 @@ impl Languages {
 
     /// Ends all servers of a kind, because another program has taken the place of theirs. Their pages start that one.
     pub async fn renew(&self, kind: &Kind) {
-        for ((name, _), server) in self.running.lock().await.iter() {
-            if *name == kind.name {
+        self.end_where(|own, _| own.name == kind.name).await;
+    }
+
+    /// Ends the servers of a part of the project that depend on its environment. The page starts them again with the new one.
+    async fn renew_part(&self, folder: &str) {
+        self.end_where(|kind, part| part == folder && kind.has_environments).await;
+    }
+
+    async fn end_where(&self, is_outdated: impl Fn(&Kind, &str) -> bool) {
+        for ((_, part), server) in self.running.lock().await.iter() {
+            if is_outdated(server.kind, part) {
                 let _ = server.orders.send(Order::End);
             }
         }
@@ -278,20 +303,24 @@ impl Languages {
             }
         }
 
-        let project = project.folder().to_path_buf();
+        let (part, project) = (key.1.clone(), project.folder().to_path_buf());
         let look = move || {
+            let environment = if kind.has_environments { environment::current(&top, &project) } else { None };
+            let environment = environment.map(|environment| PathBuf::from(environment.path));
             // A part was chosen because it is a top itself.
             let root = if top == project { kind.root(&project) } else { top };
-            (kind.program(&project), disk::packages(kind, &root), root)
+            let packages = disk::packages(kind, &root, environment.as_deref());
+            (Start { kind, program: kind.program(&project), part, root, environment }, packages)
         };
-        let (program, packages, root) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
+        let (start, packages) = tokio::task::spawn_blocking(look).await.expect("a panic ends sai");
+        let (root, environment) = (start.root.clone(), start.environment.clone());
         let (orders, waiting) = mpsc::unbounded_channel();
         if let Some(order) = order {
             let _ = orders.send(order);
         }
         let process = process::Id::default();
-        tokio::spawn(process::run(kind, program, root.clone(), waiting, process.clone()));
-        running.insert(key, Running { kind, root, orders, packages: Stamps::new(packages), process });
+        tokio::spawn(process::run(start, waiting, process.clone()));
+        running.insert(key, Running { kind, root, environment, orders, packages: Stamps::new(packages), process });
         Ok(())
     }
 }
@@ -401,6 +430,7 @@ mod tests {
             download: Download { source: Source::GitHub(""), file: "", systems: &[], program: "cat" },
             options: || Value::Null,
             packages: &[],
+            has_environments: false,
         };
         let languages = &project.languages;
         let running = async |count: usize| {

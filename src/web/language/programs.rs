@@ -191,7 +191,7 @@ impl Kind {
         });
     }
 
-    async fn describe(&self, project: &Project, parts: Vec<Part>) -> Listed {
+    async fn describe(&self, project: &Project, parts: Vec<RunningPart>) -> Listed {
         let installed = self.installed_version();
         let (mut version, mut path) = (installed.clone(), None);
         if installed.is_none()
@@ -269,7 +269,7 @@ pub struct Loading {
 /// A server that runs for a part of the project.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub struct Part {
+pub struct RunningPart {
     folder: String,
     /// In bytes.
     memory: u64,
@@ -291,7 +291,7 @@ pub struct Listed {
     can_install: bool,
     loading: Option<Loading>,
     problem: Option<String>,
-    parts: Vec<Part>,
+    parts: Vec<RunningPart>,
 }
 
 #[derive(Serialize)]
@@ -320,7 +320,7 @@ pub async fn list(project: Arc<Project>, question: Question) -> Result<Programs,
             kind.check();
         }
         let own = running.iter().filter(|(_, server)| server.name == kind.name);
-        kind.describe(&project, own.map(|(memory, server)| Part { folder: server.folder.clone(), memory: *memory }).collect())
+        kind.describe(&project, own.map(|(memory, server)| RunningPart { folder: server.folder.clone(), memory: *memory }).collect())
     }));
     let servers = servers.await;
     let warning = KINDS.iter().filter(|kind| kind.installed().is_some()).find_map(|kind| kind.change(|state| state.warning.clone()));

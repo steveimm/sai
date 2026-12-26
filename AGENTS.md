@@ -115,6 +115,7 @@ src/web/language/process.rs  a running language server, which stays while its pa
 src/web/language/programs.rs  finds, installs, updates and removes their programs, and what the view shows of them
 src/web/language/download.rs  where each program comes from, its checksum and its archive
 src/web/language/disk.rs     tells the language servers what has changed on disk
+src/web/language/environment.rs  finds the Python environments, and which one counts for a part of a project
 src/web/types.rs       writes the types of the page
 
 web/src/main.tsx       starts the page
@@ -145,6 +146,7 @@ web/src/errors.ts, completion.ts, symbols.ts  what it finds, completes, and wher
 web/src/documentation.ts  cleans and colors its texts
 web/src/note.ts, tooltips.ts  a short text in the code, and the look of everything above it
 web/src/line.tsx       the line at the bottom, with the branch and the state of a language server
+web/src/environments.tsx  chooses the Python environment
 web/src/below.tsx      what a language server shows there, and its list in the pane at the bottom
 web/src/paths.ts       the parts of a path
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
@@ -619,6 +621,9 @@ web/src/compare.ts     finds what differs between two texts
   So it waits for an answer, also at `/language`.
 - A server that waits for its page does not read, so `process.rs` never waits for both sides at once.
 - The page hears none of the requests of a server, except that errors have to be asked for again.
+- A Python file belongs to the part of the project with the nearest `.venv`, which only the server knows.
+  So the page asks for it each time it shows such a file, and moves the document to another server when it has changed.
+  `ty` gets the environment as an option at its start, so another choice ends it as `Outdated`.
 - A server that has ended starts only with a new connection.
   The page makes one by itself when the packages have changed or the network was gone, and never after a crash.
 - `disk::follow` has no look of its own at git, so it runs only with a visible page.
@@ -957,6 +962,8 @@ Ask before you change one.
   `aws-lc-rs` makes the checksums, which TLS needs anyway.
 - One language server for each language and part of a project, see `Key` in `web/language`, and only one tab has it at a time.
   One for each tab would need the memory several times, and sharing it would need most of a second language server.
+- sai never starts conda, which takes seconds.
+  Its own list of environments has only some of them, so `environment.rs` also looks into the folder `envs` of each base.
 - `ty` and `tsc` offer no names that need an import, because that is not ready: `tsc` would leave out the import,
   and with all packages something fits to each new name.
 - The code has the colors of Catppuccin, as in sai, but darker ones on white, and few kinds of names share them.
