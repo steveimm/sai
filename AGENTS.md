@@ -110,6 +110,8 @@ src/web/search.rs      searches in all files, and replaces what the page has sho
 src/web/names.rs       finds a file by a part of its name, or by a path in the output of sai
 src/web/language/mod.rs      the language servers that sai knows, and the connection of a tab to one
 src/web/language/process.rs  a running language server, which stays while its pages come and go
+src/web/language/programs.rs  finds, installs, updates and removes their programs, and what the view shows of them
+src/web/language/download.rs  where each program comes from, its checksum and its archive
 src/web/language/disk.rs     tells the language servers what has changed on disk
 src/web/types.rs       writes the types of the page
 
@@ -140,7 +142,8 @@ web/src/line.tsx       the line at the bottom, with the branch and the state of 
 web/src/below.tsx      what a language server shows there, and its list above it
 web/src/paths.ts       the parts of a path
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
-web/src/files.tsx, search.tsx, changes.tsx  the views on the left
+web/src/files.tsx, search.tsx, changes.tsx, servers.tsx  the views on the left
+web/src/programs.ts    which language servers are installed and run, for servers.tsx and below.tsx
 web/src/names.tsx      opens a file by its name
 web/src/branches.tsx   switches to a branch
 web/src/picker.tsx     the list with a field that both have
@@ -569,6 +572,17 @@ web/src/compare.ts     finds what differs between two texts
 - A language server knows one client and starts slowly, so `process.rs` stands between it and the pages.
   It answers `initialize` of each page with the first answer, closes the documents of the last page and tells the next one all errors again.
   The ID of a request names the page, so a late answer reaches no other one.
+- The addresses of the programs are made only in `download.rs`, and an answer decides only about the version and the checksum.
+  Nothing is unpacked before the checksum was compared, and an archive with a link or with a path that leads out of it is refused.
+- Each version of a program has a folder of its own, and the link `current` names the installed one.
+  `clangd` and `tsc` read files next to them while they run, so an update cannot replace the folder.
+- Whoever uses or unpacks a version holds a shared lock on its folder, see `Version`.
+  `clean` deletes only what is not installed and not locked, because another `sai serve` can still run it.
+- After an update or a removal, the servers of this project end as outdated, and their pages connect again and get the new program.
+- `--version` of a program in `PATH` runs outside of the project, where a `rust-toolchain.toml` could make rustup run any program.
+- The page asks for the state of the programs again and again, but only while the view is on screen or something is being installed.
+  So an installation needs no page, and each page can show it.
+- `SAI_TEST_DOWNLOADS` is the address of a test in place of GitHub and npm, only in debug builds.
 - What a tab sends behind its token is lost, see `tab::login`.
   So it waits for an answer, also at `/language`.
 - A server that waits for its page does not read, so `process.rs` never waits for both sides at once.
@@ -899,9 +913,13 @@ Ask before you change one.
   Without it, `build.rs` embeds a page that says how to build it, so `cargo build` needs no Node.
 - git runs as a program, so hooks, credentials and the config of the user count.
 - Deleting a file asks first, because no git brings an untracked one back, and the key for it is easy to hit.
-- The language servers are in a table in `web/language`, and there is no setting for them.
-  sai installs none and names the command.
-  The program comes only from `PATH` and never from the project, because a cloned repository can have any program.
+- The language servers are in a table in `web/language`, and there is no setting for them and no way to add one.
+  The program is the one that the user has installed in the view, or else that in `PATH`.
+  It never comes from the project, because a cloned repository can have any program.
+- sai downloads a program only after a click and never updates one by itself.
+  It takes the official releases and no package of `uv`, `npm` or `rustup`, because these programs can be missing.
+- `tar`, `zip` and `flate2` unpack them, because not every Linux has `unzip`.
+  `aws-lc-rs` makes the checksums, which TLS needs anyway.
 - One language server for each language and part of a project, see `Key` in `web/language`, and only one tab has it at a time.
   One for each tab would need the memory several times, and sharing it would need most of a second language server.
 - `ty` and `tsc` offer no names that need an import, because that is not ready: `tsc` would leave out the import,

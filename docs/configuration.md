@@ -15,6 +15,7 @@ Where sai keeps its files, how `config.toml` works, and how to check a change.
 | `~/.sai/history.jsonl` | What you typed, for **↑**. Delete it to forget. |
 | `~/.sai/sessions` | One folder for each session, see [sessions.md](sessions.md). |
 | `~/.sai/logs` | Standard error of MCP servers, one `mcp-<name>.log` each. |
+| `~/.sai/servers` | The language servers that you have installed in the browser, see [web.md](web.md). |
 | `~/.sai/docs` | These files. sai writes them again when they differ from its version, so do not change them. |
 
 Set `SAI_HOME` to use another folder than `~/.sai`.

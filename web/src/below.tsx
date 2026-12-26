@@ -118,7 +118,7 @@ function Status(props: { server: Server }) {
             if (problem) return { text: `${name()} was not installed. ${problem}`, title: problem }
             return { text: `${name()} ${state.text ? "does not start" : "is not installed"}.`, title: state.text }
         }
-        if (state.type === "stopped") return { text: `${name()} was stopped.`, title: "" }
+        if (state.type === "stopped") return { text: `${name()} was stopped`, title: "" }
         if (state.type === "crashed") return { text: `${name()} has ended.`, title: state.text }
     }
     /** How far its installation is, while it does not run. */
@@ -126,6 +126,7 @@ function Status(props: { server: Server }) {
         const progress = ended() && programNamed(name())?.loading
         return progress ? describeLoading(progress) : undefined
     }
+    const isStopped = () => props.server.state().type === "stopped"
     const canInstall = () => {
         const state = props.server.state()
         return state.type === "missing" && state.canInstall
@@ -155,8 +156,8 @@ function Status(props: { server: Server }) {
             >
                 {(ended) => (
                     <>
-                        <span class="red one-line" title={ended().title}>
-                            ✗ {ended().text}
+                        <span class="one-line" classList={{ red: !isStopped() }} title={ended().title}>
+                            {isStopped() ? "■" : "✗"} {ended().text}
                         </span>
                         <Show when={canInstall()}>
                             <button type="button" class="action" onClick={() => install(name())}>

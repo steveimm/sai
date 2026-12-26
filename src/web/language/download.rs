@@ -183,7 +183,7 @@ fn write(folder: &Path, path: &Path, can_run: bool, content: &mut impl Read) -> 
         let mode = if can_run { 0o755 } else { 0o644 };
         io::copy(content, &mut File::options().write(true).create_new(true).mode(mode).open(&place)?)
     };
-    write().map(drop).with_context(|| format!("Cannot unpack {}", path.display()))
+    write().map(drop).with_context(|| format!("Cannot write {}", path.display()))
 }
 
 fn describe_break(error: reqwest::Error) -> anyhow::Error {

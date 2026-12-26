@@ -35,6 +35,7 @@ It has a token, which is a new one after each start, and whoever has it can run 
 | **ctrl+shift+e** | Show the files. |
 | **ctrl+shift+f** | Show the search, for the selected text of the editor. |
 | **ctrl+shift+g** | Show the changes. |
+| **ctrl+shift+x** | Show the language servers. |
 | **ctrl+p** | Open a file by its name, see below. |
 | **ctrl+l** | Put the selected file and lines into the input of sai, such as `@src/main.rs#10-20`. |
 | **ctrl+b** | Show or hide the pane on the left. |
@@ -128,14 +129,28 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 With the language server of a language, the editor shows errors, documentation and completions, and finds definitions and references.
 It also colors names by what they stand for, such as a parameter wherever it is used.
 This works in the diff too.
-The server starts with the first file of its language, and has to be in `PATH` when you start `sai serve`:
+The server starts with the first file of its language.
+When it is missing, the line at the bottom offers to install it.
 
-| Language | Program | Install it with |
+| Language | Program | Comes from |
 | --- | --- | --- |
-| Rust | `rust-analyzer` | `rustup component add rust-analyzer` |
-| Python | `ty` | `uv tool install ty` |
-| TypeScript, JavaScript | `tsc` of TypeScript 7 or later | `npm install -g typescript@latest` |
-| C, C++ | `clangd` | `uv tool install clangd` |
+| Rust | `rust-analyzer` | [GitHub](https://github.com/rust-lang/rust-analyzer/releases) |
+| Python | `ty` | [GitHub](https://github.com/astral-sh/ty/releases) |
+| TypeScript, JavaScript | `tsc` | [npm](https://www.npmjs.com/package/typescript) |
+| C, C++ | `clangd` | [GitHub](https://github.com/clangd/clangd/releases), not for Linux on ARM |
+
+The view "Languages" lists them, with the parts of this project for which each one runs and the memory that it uses there.
+
+- **Install** downloads the latest version to `~/.sai/servers` and checks it.
+  It goes on when you close the page.
+- **Update** appears when there is a newer version.
+  sai looks for one only while the view is open, and at most once an hour.
+- **Start** and **Stop** count for this project.
+  A server that you have stopped stays off until you start it or load the page again.
+- **Remove** deletes an installed one.
+- One that is in `PATH` when you start `sai serve` works too, and the list shows where it is.
+  An installed one is used before it.
+  `tsc` has to be that of TypeScript 7 or later.
 
 **rust-analyzer runs code of the project**: its build scripts and macros, as `cargo build` does.
 So open Rust files only in a project that you trust.
@@ -159,6 +174,7 @@ It also has the server:
 - `●` means that it is ready.
 - `✗` means that it does not run, and the tooltip has the reason.
   **Start** tries it again.
+- `■` means that you have stopped it.
 
 What to know about them:
 

@@ -95,6 +95,10 @@ impl Kind {
         Some(name).filter(|name| is_name && self.place().join(name).join(self.download.program).is_file())
     }
 
+    fn installed_version(&self) -> Option<String> {
+        Some(self.installed()?.to_str()?.split_once('_')?.0.into())
+    }
+
     /// The installed one, or else that in `PATH`.
     pub fn program(&self, project: &Path) -> Option<Program> {
         // An update can delete the version before it is locked.
@@ -116,9 +120,13 @@ impl Kind {
         std::env::split_paths(&path).filter(is_outside).map(|folder| folder.join(self.name)).find(can_run)
     }
 
-    /// Puts the latest version in place of the installed one. Until its last step, nothing has changed.
-    async fn install(&self) -> Result<()> {
+    /// Puts the latest version in place of the installed one, and returns whether it is another one. Until its last step, nothing has changed.
+    async fn install(&self) -> Result<bool> {
         let release = self.download.latest().await?;
+        self.change(|state| (state.latest, state.warning) = (Some(release.version.clone()), None));
+        if self.installed_version().as_ref() == Some(&release.version) {
+            return Ok(false);
+        }
         let new = self.create(&release.version).context("Cannot create its folder")?;
 
         // It has no name any more when it is unpacked, so no file in it can be in its place.
@@ -133,7 +141,8 @@ impl Kind {
         if let Err(error) = version_of(&new.folder.join(self.download.program)).await {
             bail!("{} {} does not run on this system: {error:#}", self.name, release.version);
         }
-        self.choose(&new.folder).context("Cannot replace the installed version")
+        self.choose(&new.folder).context("Cannot replace the installed version")?;
+        Ok(true)
     }
 
     fn create(&self, version: &str) -> io::Result<Version> {
@@ -146,6 +155,8 @@ impl Kind {
     }
 
     fn choose(&self, folder: &Path) -> io::Result<()> {
+        // Otherwise, `clean` of another sai could delete the new link.
+        let _lock = folder.parent().and_then(lock);
         let new = folder.with_file_name(format!("{CURRENT}-{}", new_id()));
         symlink(folder.file_name().expect("it was made from a name"), &new)?;
         fs::rename(new, folder.with_file_name(CURRENT))
@@ -180,9 +191,8 @@ impl Kind {
     }
 
     async fn describe(&self, project: &Project, parts: Vec<Part>) -> Listed {
-        let installed = self.installed();
-        let version = installed.as_ref().and_then(|name| Some(name.to_str()?.split_once('_')?.0.to_string()));
-        let (mut version, mut path) = (version, None);
+        let installed = self.installed_version();
+        let (mut version, mut path) = (installed.clone(), None);
         if installed.is_none()
             && let Some(found) = self.in_path(project.folder())
         {
@@ -192,7 +202,7 @@ impl Kind {
         self.change(|state| Listed {
             name: self.name,
             languages: self.languages,
-            update: state.latest.clone().filter(|latest| installed.is_some() && Some(latest) != version.as_ref()),
+            update: state.latest.clone().filter(|latest| installed.as_ref().is_some_and(|installed| installed != latest)),
             version,
             path,
             can_install: self.download.is_for_this_system(),
@@ -334,7 +344,7 @@ pub async fn install(project: Arc<Project>, Named { server }: Named) -> Result<(
     if kind.change(begin) {
         tokio::spawn(async move {
             let result = kind.install().await;
-            if result.is_ok() {
+            if matches!(result, Ok(true)) {
                 project.languages.renew(kind).await;
             }
             kind.change(|state| (state.loading, state.problem) = (None, result.err().map(|error| format!("{error:#}"))));

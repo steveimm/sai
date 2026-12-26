@@ -47,6 +47,7 @@ async function ask() {
     // Without a connection, the page says so itself, and the last state stays.
     const found = await request<Programs>("GET", "/api/languages", { withUpdates: isFollowed }).catch(() => undefined)
     if (own !== last) return
+    const isFirst = programs() === undefined
     batch(() => {
         if (found) setPrograms(found)
         for (const { name, loading: progress, problem } of found?.servers ?? []) {
@@ -54,19 +55,19 @@ async function ask() {
             else if (loading.delete(name)) {
                 setProblem(name, problem ?? undefined)
                 if (!problem) setWantedServer({ name })
-            }
+            } else if (isFirst && problem) setProblem(name, problem)
         }
     })
     const isShown = isFollowed && document.visibilityState === "visible"
     if (isShown || loading.size > 0) timer = setTimeout(ask, loading.size > 0 ? LOADING_PAUSE : PAUSE)
 }
 
-document.addEventListener("visibilitychange", () => isFollowed && ask())
-
 /** Keeps the state up to date, for as long as the view is on screen. */
 export function follow(isShown: boolean) {
     isFollowed = isShown
-    if (isShown) ask()
+    if (!isShown) return document.removeEventListener("visibilitychange", ask)
+    document.addEventListener("visibilitychange", ask)
+    ask()
 }
 
 async function act(action: string, server: string, folder = "") {
