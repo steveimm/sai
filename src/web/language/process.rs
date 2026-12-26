@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use reqwest::Url;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -19,9 +19,10 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::config::sai_dir;
 use crate::process::exec::Group;
 use crate::process::log;
+use crate::text::tail_str;
 use crate::web::language::disk::Changes;
 use crate::web::language::programs::Program;
-use crate::web::language::{Ended, Kind};
+use crate::web::language::{Ended, Kind, environment};
 
 /// How long a server stays without a page. A page that is loaded again needs it at once, and some take long to start.
 const MAX_IDLE: Duration = Duration::from_secs(600);
@@ -29,6 +30,10 @@ const MAX_IDLE: Duration = Duration::from_secs(600);
 const MAX_UNWRITTEN: usize = 1 << 20;
 /// How long the last words of a server that has ended can take.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
+/// More than any message of a server has.
+const MAX_MESSAGE: usize = 1 << 30;
+/// How much of the name of a part is in the name of its log. The system allows 255 bytes for all of it.
+const MAX_NAME: usize = 150;
 /// The ID of the only `initialize` that a server gets.
 const INITIALIZE: &str = "initialize";
 
@@ -148,8 +153,11 @@ impl Process {
     fn start(start: Start) -> Result<Option<Self>> {
         let options = start.options();
         let Start { kind, program: Some(program), part, root, .. } = start else { return Ok(None) };
-        let name = format!("{}-{}", kind.name, part.display()).trim_end_matches('/').replace([' ', '/'], "-");
-        let path = sai_dir().join("logs").join(format!("language-{name}.log"));
+        if kind.has_environments {
+            environment::check(&root)?;
+        }
+        let part = part.to_string_lossy().trim_end_matches('/').replace([' ', '/'], "-");
+        let path = sai_dir().join("logs").join(format!("language-{}-{}.log", kind.name, tail_str(&part, MAX_NAME)));
         let (errors, printed) = log::create(&path).context("Cannot write its log")?;
         let mut command = Command::new(&program.path);
         command.args(kind.args).current_dir(&root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(errors.try_clone()?);
@@ -406,7 +414,9 @@ async fn read(stdout: ChildStdout, mut log: File, messages: mpsc::Sender<Value>)
                 _ => log.write_all(line.as_bytes())?,
             }
         }
-        let mut body = vec![0; length.unwrap_or_default()];
+        let length = length.unwrap_or_default();
+        ensure!(length <= MAX_MESSAGE, "A message is too large");
+        let mut body = vec![0; length];
         stdout.read_exact(&mut body).await?;
         messages.send(serde_json::from_slice(&body)?).await?;
     }
