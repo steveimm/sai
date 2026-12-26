@@ -1,12 +1,12 @@
-import { type Pane, setSize, sizes } from "./panes.ts"
+import { type Part, setSize, sizes } from "./panes.ts"
 
 /** How far an arrow key moves a border, in pixels. */
 const STEP = 16
 
 /** The line next to a pane. It changes the size of the pane, and what is on its other side gets the rest. */
-export function Border(props: { pane: Pane; isShown: boolean }) {
+export function Border(props: { pane: Part; isShown: boolean }) {
     const isFirst = () => props.pane === "left"
-    const isBelow = () => props.pane === "bottom"
+    const isBelow = () => props.pane === "bottom" || props.pane === "commits"
     const sizeOf = (element: HTMLElement) => (isBelow() ? element.offsetHeight : element.offsetWidth)
     const resize = (border: HTMLElement, change: (pane: HTMLElement) => number) => {
         const neighbors = [border.previousElementSibling, border.nextElementSibling] as HTMLElement[]

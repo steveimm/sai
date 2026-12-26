@@ -1,8 +1,13 @@
+import CloudUpload from "lucide-solid/icons/cloud-upload"
 import GitBranch from "lucide-solid/icons/git-branch"
+import RefreshCw from "lucide-solid/icons/refresh-cw"
 import { Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { below, serverOf } from "./languages.ts"
-import { setShowsBranches } from "./panes.ts"
+import { countsOf, exchangeOf } from "./next.ts"
+import { setShowsBranches, showsView } from "./panes.ts"
+import { Problem } from "./problem.tsx"
+import { exchange, exchanging, problem, setProblem } from "./remote.ts"
 import { git } from "./server.ts"
 import { selectedTab } from "./tabs.ts"
 import { isEditable } from "./unsaved.ts"
@@ -14,8 +19,19 @@ export function Line() {
         return tab && isEditable(tab) ? serverOf(tab.path) : undefined
     }
     const repository = () => (git()?.isHidden ? undefined : git())
+    const remote = () => {
+        const now = repository()
+        return now && exchangeOf(now, now.commit !== null)
+    }
+    const counts = () => {
+        const now = repository()
+        return now && countsOf(now)
+    }
+    const isPublished = () => repository()?.ahead !== null
     return (
         <Show when={repository() || server()}>
+            {/* The view of the changes shows it itself. */}
+            <Problem text={showsView("changes") ? undefined : problem()} showsEnd close={() => setProblem(undefined)} />
             <div class="status">
                 <Show when={repository()}>
                     {(git) => (
@@ -24,6 +40,20 @@ export function Line() {
                             <span class="one-line">
                                 {[git().branch ?? `No branch, at ${git().commit}`, git().unfinished].filter(Boolean).join(" · ")}
                             </span>
+                        </button>
+                    )}
+                </Show>
+                <Show when={remote()}>
+                    {(next) => (
+                        <button
+                            type="button"
+                            class="exchange"
+                            title={next().name}
+                            aria-label={next().name}
+                            disabled={!!exchanging()}
+                            onClick={() => exchange(next().step)}
+                        >
+                            {exchanging() ? "●" : counts() || <Dynamic component={isPublished() ? RefreshCw : CloudUpload} size={14} />}
                         </button>
                     )}
                 </Show>

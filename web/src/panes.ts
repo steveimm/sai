@@ -3,6 +3,8 @@ import { oneOf, remembered } from "./remembered.ts"
 
 export type View = "files" | "search" | "changes" | "languages"
 export type Pane = "left" | "bottom" | "sai"
+/** What a border can resize. */
+export type Part = Pane | "commits"
 
 const [mode, setMode] = remembered<"code" | "chat">("mode", "code", oneOf("code", "chat"))
 const [view, setView] = remembered<View>("view", "files", oneOf("files", "search", "changes", "languages"))
@@ -13,6 +15,8 @@ const [isBottomOpen, setBottomOpen] = remembered("bottom", false, oneOf(true, fa
 const [lengths, setLengths] = remembered<Record<"left" | "bottom", number>>("sizes", { left: 240, bottom: 200 }, (stored) =>
     [stored?.left, stored?.bottom].every(Number.isFinite),
 )
+/** The height of the commits below the changes, in pixels. */
+const [commits, setCommits] = remembered<number>("commits", 320, Number.isFinite)
 /** The width of sai in percent of the window, so that both the text and sai get narrower with it. */
 const [share, setShare] = remembered<number>("share", 33, (stored) => typeof stored === "number" && stored > 0 && stored <= 100)
 /** The view that the user has asked for, until it has taken the focus or the user has gone elsewhere. */
@@ -93,10 +97,11 @@ export function switchBottom() {
     if (isCode()) setBottomOpen(!isBottomOpen())
 }
 
-export const sizes = (): Record<Pane, number> => ({ ...lengths(), sai: share() })
+export const sizes = (): Record<Part, number> => ({ ...lengths(), sai: share(), commits: commits() })
 
 /** Takes a size in pixels. */
-export function setSize(pane: Pane, size: number) {
+export function setSize(pane: Part, size: number) {
     if (pane === "sai") setShare(Math.round((size / innerWidth) * 10_000) / 100)
+    else if (pane === "commits") setCommits(Math.round(size))
     else setLengths({ ...lengths(), [pane]: Math.round(size) })
 }

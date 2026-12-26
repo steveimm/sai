@@ -60,9 +60,9 @@ export function storeDraft(path: string, draft: Draft): boolean {
     return storeItem("sessionStorage", prefix + path, JSON.stringify(draft))
 }
 
-/** Whether a tab shows the text of the file itself and can change it. The staged version can only be read. */
+/** Whether a tab shows the text of the file itself and can change it. The staged version and that of a commit can only be read. */
 export function isEditable(tab: Tab): boolean {
-    return tab.kind === "file" || !tab.staged
+    return tab.kind === "file" || (tab.kind === "diff" && !tab.staged)
 }
 
 export const hasUnsavedText = (tab: Tab) => isEditable(tab) && unsaved().has(tab.path)

@@ -103,7 +103,10 @@ test("the page connects again and says anew what it shows", async (context) => {
 
     sockets[0].say({ type: "changed", paths: ["b", "c"] })
     assert.deepEqual(changed, [["c"], ["b"]])
-    sockets[0].say({ type: "git", state: { files: 2, branch: "main", commit: "1234567", unfinished: null, isHidden: false } })
+    sockets[0].say({
+        type: "git",
+        state: { files: 2, branch: "main", commit: "1234567", unfinished: null, ahead: 0, behind: 0, hasRemote: true, isHidden: false },
+    })
     assert.equal(git()?.files, 2)
 
     // The server is gone for a while, and then another one with the same token has started.

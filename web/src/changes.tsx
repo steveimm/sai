@@ -2,35 +2,29 @@ import Check from "lucide-solid/icons/check"
 import Minus from "lucide-solid/icons/minus"
 import Plus from "lucide-solid/icons/plus"
 import Undo2 from "lucide-solid/icons/undo-2"
-import { type Component, createEffect, createMemo, createResource, createSignal, Index, Show } from "solid-js"
+import { type Component, createEffect, createMemo, createResource, createSignal, Show } from "solid-js"
 import { createAttempt } from "./attempt.ts"
+import { Border } from "./border.tsx"
+import { Commits } from "./commits.tsx"
 import { mayTakeFocus } from "./focus.ts"
-import { FileName } from "./found.tsx"
 import { nameOf } from "./keys.ts"
-import { setWanted, showsView, wanted } from "./panes.ts"
+import { Letter } from "./letter.tsx"
+import { nextOf } from "./next.ts"
+import { setWanted, showsView, sizes, wanted } from "./panes.ts"
+import { parentsOf } from "./paths.ts"
 import { Problem } from "./problem.tsx"
 import { remembered } from "./remembered.ts"
-import { Rows } from "./rows.tsx"
+import { exchange, problem as exchangeProblem, exchanging, setProblem as setExchangeProblem } from "./remote.ts"
+import { Rows, type ShowRow } from "./rows.tsx"
 import { git, isOffline, project, request } from "./server.ts"
 import { ignoreRepeated, Small } from "./small.tsx"
 import { goTo, isSame, previewTab, selectedTab, type Tab } from "./tabs.ts"
+import { partsOf, rowsOfPaths, type TreeItem } from "./tree.ts"
+import { TreeRow } from "./tree-row.tsx"
 import type { Change } from "./types/Change.ts"
 import type { Changes } from "./types/Changes.ts"
-import type { Commit } from "./types/Commit.ts"
 import type { Hidden } from "./types/Hidden.ts"
 import type { Undone } from "./types/Undone.ts"
-
-/** The letters of VS Code. */
-const LETTERS: Record<string, { name: string; color?: string }> = {
-    M: { name: "Modified" },
-    T: { name: "Another type of file" },
-    R: { name: "Renamed" },
-    C: { name: "Copied" },
-    A: { name: "Added", color: "green" },
-    U: { name: "Untracked", color: "green" },
-    D: { name: "Deleted", color: "red" },
-    "!": { name: "Conflict", color: "red" },
-}
 
 interface Loaded {
     changes?: Changes
@@ -48,22 +42,49 @@ async function load(_: unknown, { value }: { value: Loaded | undefined }): Promi
     }
 }
 
-/** What a list says above its files, or one of these files. */
-type Row = { staged: boolean; files: Change[] } | { staged: boolean; file: Change }
-
-function rowsOf(staged: boolean, files: Change[] = []): Row[] {
-    return files.length > 0 ? [{ staged, files }, ...files.map((file) => ({ staged, file }))] : []
+/** What stands above a tree, or one of its files and folders, with the changes on which its buttons act. */
+interface Row {
+    staged: boolean
+    item?: TreeItem
+    changes: Change[]
 }
+
+function rowsOf(staged: boolean, changes: Change[] = [], closed: string[]): Row[] {
+    if (changes.length === 0) return []
+    /** The changes at each path and in each folder. Two files can have the same path here when their names are not UTF-8. */
+    const [files, folders] = [new Map<string, Change[]>(), new Map<string, Change[]>()]
+    const put = (place: typeof files, path: string, change: Change) => {
+        const known = place.get(path)
+        if (known) known.push(change)
+        else place.set(path, [change])
+    }
+    for (const change of changes) {
+        put(files, change.path, change)
+        for (const folder of parentsOf(change.path)) put(folders, folder, change)
+    }
+    const items = rowsOfPaths([...files.keys()], closed)
+    const row = (item: TreeItem) => ({ staged, item, changes: (item.isFolder ? folders : files).get(item.path) ?? [] })
+    return [{ staged, changes }, ...items.map(row)]
+}
+
+const isPaths = (stored: Partial<string[]> | null) => Array.isArray(stored) && stored.every((path) => typeof path === "string")
 
 export default function ChangesView() {
     let view!: HTMLDivElement
     let field: HTMLTextAreaElement | undefined
     const [loaded] = createResource(() => showsView("changes") && git() !== undefined && { git: git() }, load)
     const changes = () => loaded.latest?.changes
-    const rows = createMemo(() => [...rowsOf(true, changes()?.staged), ...rowsOf(false, changes()?.changed)])
+    /** The folders that the user has closed in each tree. */
+    const [closedStaged, setClosedStaged] = remembered<string[]>(`closed staged ${project()?.folder}`, [], isPaths)
+    const [closedChanged, setClosedChanged] = remembered<string[]>(`closed changed ${project()?.folder}`, [], isPaths)
+    const staged = createMemo(() => rowsOf(true, changes()?.staged, closedStaged()))
+    const changed = createMemo(() => rowsOf(false, changes()?.changed, closedChanged()))
+    const rows = createMemo(() => [...staged(), ...changed()])
+    let show!: ShowRow
     const [message, setMessage] = remembered(`message ${project()?.folder}`, "", (stored) => typeof stored === "string")
     const { attempt, problem, setProblem } = createAttempt()
-    const [running, setRunning] = createSignal<"commit" | "push" | "pull" | "accept" | "init">()
+    /** What changes at once what is staged. */
+    const [running, setRunning] = createSignal<"commit" | "accept" | "init">()
     /** Without a repository, no button gets the focus, because enter would accept what nobody has looked at. */
     const focus = () => (changes()?.hidden ? view : field)?.focus()
 
@@ -75,26 +96,39 @@ export default function ChangesView() {
 
     const closeProblem = () => {
         setProblem(undefined)
+        setExchangeProblem(undefined)
         focus()
     }
     /** Undefined when it has failed. */
     const act = <Output,>(name: string, input = {}) => attempt(() => request<Output>("POST", `/api/changes/${name}`, input))
-    const canCommit = () => !running() && message().trim() !== "" && (changes()?.staged.length || changes()?.isMerging)
+    const next = createMemo(() => {
+        const now = changes()
+        return now && nextOf(now)
+    })
+    const isCommit = () => next()?.step === "commit" || next()?.step === "commit all"
+    const canGoOn = () => {
+        const now = changes()
+        if (!now || running() || exchanging()) return false
+        return !isCommit() || (message().trim() !== "" && (now.staged.length > 0 || now.changed.length > 0 || now.isMerging))
+    }
     const commit = async () => {
-        if (!canCommit()) return
-        const sent = message()
-        setRunning("commit")
-        const isDone = (await act("commit", { message: sent })) !== undefined
-        setRunning(undefined)
+        const [sent, files] = [message(), next()?.step === "commit all" ? changes()?.changed : undefined]
+        const isDone = (await run("commit", { message: sent, files })) !== undefined
         if (isDone && message() === sent) setMessage("")
     }
-    const run = async (name: "push" | "pull" | "accept" | "init", input = {}) => {
-        setRunning(name)
-        await act(name, input)
-        setRunning(undefined)
+    const goOn = () => {
+        const step = next()?.step
+        if (!step || !canGoOn()) return
+        setProblem(undefined)
+        if (step === "commit" || step === "commit all") commit()
+        else exchange(step)
     }
-    /** All others change at once what is staged. The network can hang. */
-    const isBusy = () => running() !== undefined && running() !== "push" && running() !== "pull"
+    const run = async (name: "commit" | "accept" | "init", input = {}) => {
+        setRunning(name)
+        const result = await act(name, input)
+        setRunning(undefined)
+        return result
+    }
     const undo = async (id: string) => {
         const undone = await act<Undone>("undo", { id })
         if (!undone) return
@@ -102,32 +136,32 @@ export default function ChangesView() {
         if (mayTakeFocus(".left")) focus()
     }
 
-    const Actions = (own: { staged: boolean; files: Change[]; all?: string }) => {
+    const Actions = (own: { row: Row }) => {
         /** Before the first commit, a new file has no earlier state, and the server does not delete it. */
         const discarded = () => {
             const isEmpty = changes()?.commits.length === 0 && !changes()?.hidden
-            return isEmpty ? own.files.filter(({ letter }) => !"UARC".includes(letter)) : own.files
+            return isEmpty ? own.row.changes.filter(({ letter }) => !"UARC".includes(letter)) : own.row.changes
         }
-        const button = (name: string, icon: Component<{ size: number }>, on: () => Change[] = () => own.files) => (
+        const button = (name: string, icon: Component<{ size: number }>, on: () => Change[] = () => own.row.changes) => (
             <Small
-                name={name + (own.all ?? "")}
+                name={own.row.item ? name : `${name} all`}
                 icon={icon}
                 on={on()}
                 since={loaded.latest?.since}
-                isOff={isBusy()}
+                isOff={running() !== undefined}
                 press={(files) => act(name.toLowerCase(), { files })}
             />
         )
         return (
             <span class="actions">
                 <Show
-                    when={own.staged}
+                    when={own.row.staged}
                     fallback={
                         <>
                             <Show when={discarded().length > 0}>{button("Discard", Undo2, discarded)}</Show>
                             <Show when={changes()?.hidden} fallback={button("Stage", Plus)}>
                                 {/* That of all files is above the list. */}
-                                {!own.all && button("Accept", Check)}
+                                {own.row.item && button("Accept", Check)}
                             </Show>
                         </>
                     }
@@ -137,57 +171,54 @@ export default function ChangesView() {
             </span>
         )
     }
-    const File = (own: { staged: boolean; file: Change }) => {
-        const tab = (): Tab => ({ kind: "diff", path: own.file.path, staged: own.staged })
-        const letter = () => LETTERS[own.file.letter]
+    /** What the arrows do in the tree of files, they do here too. */
+    const press = (event: KeyboardEvent) => {
+        ignoreRepeated(event)
+        const place = (event.target as Element).closest<HTMLElement>("[data-index]")
+        const index = Number(place?.dataset.index)
+        const row = rows()[index]
+        if (!row?.item || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+        const { isFolder, isOpen, folder } = row.item
+        const isParent = (other: Row) => other.staged === row.staged && other.item?.isFolder && other.item.path === folder
+        if (event.key === "ArrowRight" && isFolder) isOpen ? show(index + 1, true) : turn(row)
+        else if (event.key === "ArrowLeft" && isOpen) turn(row)
+        else if (event.key === "ArrowLeft" && folder) show(rows().findIndex(isParent), true)
+        else return
+        event.preventDefault()
+    }
+    const turn = ({ staged, item }: Row) => {
+        if (!item) return
+        const [closed, setClosed] = staged ? [closedStaged(), setClosedStaged] : [closedChanged(), setClosedChanged]
+        const parts = partsOf(item)
+        setClosed(item.isOpen ? [...closed, item.path] : closed.filter((path) => !parts.includes(path)))
+    }
+    const Entry = (own: { row: Row; item: TreeItem }) => {
+        const tab = (): Tab => ({ kind: "diff", path: own.item.path, staged: own.row.staged })
+        const oldPath = () => (own.item.isFolder ? undefined : own.row.changes[0]?.oldPath)
         return (
-            <>
-                <button
-                    type="button"
-                    class="name"
-                    aria-pressed={isSame(tab(), selectedTab())}
-                    title={own.file.oldPath ? `${own.file.oldPath} → ${own.file.path}` : own.file.path}
-                    onClick={() => previewTab(tab())}
-                    onDblClick={() => goTo(tab())}
-                >
-                    <FileName path={own.file.path} />
-                </button>
-                <Actions staged={own.staged} files={[own.file]} />
-                <span class="letter" title={letter()?.name} style={{ color: letter()?.color && `var(--${letter()?.color})` }}>
-                    {own.file.letter}
-                </span>
-            </>
+            <TreeRow
+                item={own.item}
+                isPressed={isSame(tab(), selectedTab())}
+                title={oldPath() ? `${oldPath()} → ${own.item.path}` : undefined}
+                onClick={() => (own.item.isFolder ? turn(own.row) : previewTab(tab()))}
+                onDblClick={() => !own.item.isFolder && goTo(tab())}
+            >
+                <Actions row={own.row} />
+                <Show when={!own.item.isFolder} fallback={<span class="letter" />}>
+                    <Letter letter={own.row.changes[0]?.letter ?? ""} />
+                </Show>
+            </TreeRow>
         )
     }
-    const Title = (own: { staged: boolean; files: Change[] }) => (
+    const Title = (own: { row: Row }) => (
         <>
-            <b class="name">{own.staged ? "Staged" : "Changes"}</b>
-            <Actions {...own} all=" all" />
-            <span class="letter">{own.files.length}</span>
+            <b class="name">{own.row.staged ? "Staged" : "Changes"}</b>
+            <Actions row={own.row} />
+            <span class="letter">{own.row.changes.length}</span>
         </>
     )
-    const Latest = (own: { commit: Commit; canUndo: boolean }) => (
-        <div class="row" title={`${own.commit.subject}\n${own.commit.author} · ${new Date(own.commit.time * 1000).toLocaleString()}`}>
-            <span class="name">{own.commit.subject}</span>
-            <Show when={own.canUndo}>
-                <span class="actions">
-                    <Small
-                        name="Undo"
-                        icon={Undo2}
-                        on={[own.commit]}
-                        since={loaded.latest?.since}
-                        isOff={isBusy()}
-                        press={([{ id }]) => undo(id)}
-                    />
-                </span>
-            </Show>
-            <span class="letter" title={own.commit.isPushed ? undefined : "Not pushed"}>
-                {own.commit.isPushed ? "" : "○"}
-            </span>
-        </div>
-    )
 
-    const Own = (own: { changes: Changes }) => (
+    const Own = () => (
         <div class="commit">
             <textarea
                 ref={field}
@@ -195,25 +226,12 @@ export default function ChangesView() {
                 placeholder="Message"
                 value={message()}
                 onInput={(event) => setMessage(event.currentTarget.value)}
-                onKeyDown={(event) => nameOf(event) === "ctrl+enter" && !event.repeat && commit()}
+                onKeyDown={(event) => nameOf(event) === "ctrl+enter" && !event.repeat && isCommit() && goOn()}
             />
-            <button type="button" class="action" disabled={!canCommit()} title="ctrl+enter" onClick={commit}>
-                {running() === "commit" ? "● " : ""}Commit
+            <button type="button" class="action wide" disabled={!canGoOn()} title={isCommit() ? "ctrl+enter" : undefined} onClick={goOn}>
+                {running() === "commit" || exchanging() ? "● " : ""}
+                {next()?.name}
             </button>
-            <Show when={own.changes.hasRemote && own.changes.branch}>
-                <button type="button" class="action" disabled={!!running() || own.changes.ahead === 0} onClick={() => run("push")}>
-                    {running() === "push" ? "● " : ""}Push {own.changes.ahead || ""}
-                </button>
-                <button
-                    type="button"
-                    class="action"
-                    title={own.changes.upstream ?? undefined}
-                    disabled={!!running() || !own.changes.upstream}
-                    onClick={() => run("pull")}
-                >
-                    {running() === "pull" ? "● " : ""}Pull {own.changes.behind || ""}
-                </button>
-            </Show>
         </div>
     )
     /** In place of the message, for a folder without a repository. */
@@ -249,38 +267,29 @@ export default function ChangesView() {
 
     return (
         // biome-ignore lint/a11y/noStaticElementInteractions: it only looks at the keys of its buttons
-        <div class="changes" tabIndex={-1} ref={view} onKeyDown={ignoreRepeated}>
+        <div class="changes" tabIndex={-1} ref={view} onKeyDown={press} style={{ "--commits": `${sizes().commits}px` }}>
             <Show when={loaded.latest?.problem}>{(problem) => <p class="note">{problem()}</p>}</Show>
             <Show when={changes()}>
                 {(changes) => (
                     <>
-                        <Show when={changes().hidden} fallback={<Own changes={changes()} />}>
+                        <Show when={changes().hidden} fallback={<Own />}>
                             {(hidden) => <Without hidden={hidden()} files={changes().changed} />}
                         </Show>
                         <Show when={changes().isIgnored}>
                             <p class="note">The repository above ignores this folder, so new files are not shown.</p>
                         </Show>
                         {/* A hook can say a lot before it names the reason. */}
-                        <Problem text={problem()} showsEnd close={closeProblem} />
-                        <Rows rows={rows()}>
-                            {(row) => {
-                                const file = () => (row() as { file?: Change }).file
-                                return (
-                                    <Show when={file()} fallback={<Title {...(row() as { staged: boolean; files: Change[] })} />}>
-                                        {(file) => <File staged={row().staged} file={file()} />}
-                                    </Show>
-                                )
-                            }}
+                        <Problem text={problem() ?? exchangeProblem()} showsEnd close={closeProblem} />
+                        <Rows rows={rows()} onReady={(ready) => (show = ready)}>
+                            {(row) => (
+                                <Show when={row().item} fallback={<Title row={row()} />}>
+                                    {(item) => <Entry row={row()} item={item()} />}
+                                </Show>
+                            )}
                         </Rows>
                         <Show when={!changes().hidden}>
-                            <div class="commits">
-                                <div class="row">
-                                    <b class="name">{changes().branch ?? "No branch"}</b>
-                                </div>
-                                <Index each={changes().commits}>
-                                    {(commit, index) => <Latest commit={commit()} canUndo={index === 0} />}
-                                </Index>
-                            </div>
+                            <Border pane="commits" isShown />
+                            <Commits changes={changes()} since={loaded.latest?.since} isBusy={running() !== undefined} undo={undo} />
                         </Show>
                     </>
                 )}

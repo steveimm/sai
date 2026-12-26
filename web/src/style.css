@@ -52,6 +52,7 @@
     --min-sai: 320px;
     --min-views: 96px;
     --min-bottom: 72px;
+    --min-list: 72px;
 }
 
 * {
@@ -438,9 +439,8 @@ dialog .choices {
     border: 1px solid var(--line);
 }
 
-/* All three fit next to each other with their numbers. */
-.commit .action {
-    padding: 2px 8px;
+.action.wide {
+    width: 100%;
 }
 
 .action:hover {
@@ -585,7 +585,6 @@ dialog .choices {
     border-top: 1px solid var(--line);
 }
 
-/* The commits follow the files and stay in view when there are many. */
 .rows {
     position: relative;
     flex: 0 1 auto;
@@ -825,10 +824,28 @@ dialog .choices {
     outline: none;
 }
 
+.changes > .rows,
 .commits {
-    flex: 1 0 35%;
-    overflow: auto;
-    border-top: 1px solid var(--line);
+    min-height: var(--min-list);
+}
+
+.changes > .rows,
+.commits .rows {
+    flex: 1;
+}
+
+.commits {
+    flex: 0 1 var(--commits);
+    display: flex;
+    flex-direction: column;
+}
+
+.commits .rows {
+    border: 0;
+}
+
+.row .of-commit {
+    padding-left: 28px;
 }
 
 .editor .text,

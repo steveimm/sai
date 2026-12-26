@@ -3,7 +3,11 @@ import { showMiddle } from "./panes.ts"
 import { remembered } from "./remembered.ts"
 
 /** Paths are relative to the folder of the project. */
-export type Tab = { kind: "file"; path: string } | { kind: "diff"; path: string; staged: boolean }
+export type Tab =
+    | { kind: "file"; path: string }
+    | { kind: "diff"; path: string; staged: boolean }
+    /** A file before and after a commit. */
+    | { kind: "commit"; path: string; id: string }
 
 /** Where the editor goes in a file. The line and the column count from 1. */
 export interface Place {
@@ -20,7 +24,9 @@ interface Open {
     preview?: Tab
 }
 
-const isTab = (stored: Partial<Tab> | null) => typeof stored?.path === "string" && (stored.kind === "file" || stored.kind === "diff")
+const isTab = (stored: Partial<Tab> | null) =>
+    typeof stored?.path === "string" &&
+    (stored.kind === "file" || stored.kind === "diff" || (stored.kind === "commit" && typeof stored.id === "string"))
 const isOpen = (stored: Partial<Open> | null) =>
     Number.isInteger(stored?.selected) &&
     Array.isArray(stored?.tabs) &&
@@ -57,8 +63,8 @@ export function beforeJump(run: () => void) {
 export const goToChange = (by: 1 | -1) => setStep({ by })
 
 export function isSame(one: Tab | undefined, other: Tab | undefined): boolean {
-    const staged = (tab: Tab | undefined) => tab?.kind === "diff" && tab.staged
-    return one?.kind === other?.kind && one?.path === other?.path && staged(one) === staged(other)
+    const version = (tab: Tab | undefined) => (tab?.kind === "commit" ? tab.id : tab?.kind === "diff" && tab.staged)
+    return one?.kind === other?.kind && one?.path === other?.path && version(one) === version(other)
 }
 
 const indexOf = (tab: Tab) => tabs().findIndex((other) => isSame(tab, other))
