@@ -15,7 +15,7 @@ use crate::web::language::programs::Programs;
 use crate::web::language::{Ended, WantedServer};
 use crate::web::names::{Links, Name, Names};
 use crate::web::projects::{Close, ClosedFolder, Folder, Open, Typed, Welcome};
-use crate::web::search::{Found, Replace, Replaced};
+use crate::web::search::{Found, Replace, Replaced, Search};
 use crate::web::tab::{FromPage, ToPage};
 use crate::web::terminals::{CloseTerminal, Closed};
 
@@ -56,6 +56,7 @@ fn the_types_of_the_page_are_up_to_date() {
     Found::export_all(&config).unwrap();
     Replace::export_all(&config).unwrap();
     Replaced::export_all(&config).unwrap();
+    Search::export_all(&config).unwrap();
     Name::export_all(&config).unwrap();
     Names::export_all(&config).unwrap();
     Links::export_all(&config).unwrap();

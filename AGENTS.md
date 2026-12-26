@@ -114,6 +114,7 @@ src/web/trash.rs       moves files to the trash of the system
 src/web/branches.rs    lists, switches and creates branches
 src/web/files.rs       lists, reads, saves, creates, renames and deletes files
 src/web/search.rs      searches in all files, and replaces what the page has shown
+src/web/patterns.rs    which files a search includes and excludes
 src/web/names.rs       finds a file by a part of its name, or by a path in the output of sai
 src/web/language/mod.rs      the language servers that sai knows, and the connection of a tab to one
 src/web/language/process.rs  a running language server, which stays while its pages come and go
@@ -583,6 +584,8 @@ web/src/compare.ts     finds what differs between two texts
 - Only the page knows about unsaved text, so it leaves such a file out of a replacement itself.
 - The buttons to replace are off until the list is complete and fits the fields.
   Nothing above the list changes its height after a replacement, or another match gets below the pointer.
+- The patterns for files mean what they mean in VS Code, and not in a `.gitignore`: `apps/one` counts in every folder.
+  A pattern with a place, such as `./apps`, keeps the walker out of all other folders, see `Pattern::folders`.
 - `Matches` looks at each line without its end, or `\s+$` would change the line ends of Windows.
 - Columns and lengths for the page count as JavaScript does, and `start` counts bytes.
 

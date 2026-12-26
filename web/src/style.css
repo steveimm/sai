@@ -168,6 +168,10 @@ dialog .choices {
     border: 1px solid var(--line);
 }
 
+.fields .caption {
+    color: var(--dim);
+}
+
 .fields .field:focus-within {
     border-color: var(--accent);
 }
@@ -233,6 +237,7 @@ dialog .choices {
 
 .fields .invalid {
     color: var(--red);
+    overflow-wrap: anywhere;
 }
 
 .fields button:disabled {

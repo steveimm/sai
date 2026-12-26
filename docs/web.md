@@ -129,6 +129,15 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
   It looks at what is on disk, so not at unsaved text.
 - The three switches are for upper and lower case, whole words and [regular expressions](https://docs.rs/regex/latest/regex/#syntax).
   A match is always in one line.
+- `…` shows the fields for the files to include and to exclude.
+  When they are hidden and have a text, `…` is blue, because they still count.
+  Write several patterns with commas between them:
+  - `*.py` counts in every folder.
+  - `apps` or `apps/one` counts for each folder with this name with all that is in it, and for each file with this name.
+  - `./apps` counts only for the one at the top of the project.
+  - `src/**/test` has any number of folders in its middle, and `*.{ts,tsx}` has two ends.
+
+  A file that git ignores is never searched, also when a pattern names it.
 - The list ends after 10,000 matches.
 - A click on a match shows it in the tab with the italic name.
   **enter** or a double-click opens it in a normal tab.
