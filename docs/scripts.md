@@ -58,4 +58,5 @@ sai -c -p "And now the tests." < /dev/null
 ## Update
 
 `sai update` installs the latest release over the running program.
+Restart `sai serve` after that, because a running one keeps the old version.
 When you have built sai from source, run `cargo install` again instead.

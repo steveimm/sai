@@ -64,7 +64,8 @@ pub fn connect(command: &mut Command) -> io::Result<UnboundedSender<News>> {
 /// # Safety
 /// There can be no other thread yet, and it can be called only once.
 pub unsafe fn take_pipe() -> Option<OwnedFd> {
-    let number = std::env::var(PIPE).ok()?.parse().ok()?;
+    // The first three are those of the terminal.
+    let number = std::env::var(PIPE).ok()?.parse().ok().filter(|number| *number > 2)?;
     unsafe {
         std::env::remove_var(PIPE);
         // Fails when the descriptor is not open.

@@ -248,7 +248,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let mut page = Page::new(options.pipe);
     let background = page.next().await.map(|News::Colors { is_dark }| browser::background(is_dark));
     let (mut terminal, typed) = Terminal::new(background)?;
-    // Uses the colors that the terminal has just reported.
+    // Uses the colors that are known since then.
     highlight::warm();
     let mut app = App::new(shared, session, done);
     app.set_env = options.set_env;

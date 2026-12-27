@@ -565,7 +565,7 @@ web/src/terminal/      sai and the shells
 #### sai and the terminals
 
 - The terminal has the size and the colors of the tab that was used last, and only the input of this tab counts.
-  Every xterm.js answers the questions of a program, so sai would get each answer several times.
+  Every xterm.js answers the questions of a program, so a shell would get each answer several times.
 - `pane.rs` runs both sai and a shell.
   sai draws everything again for a tab that joins, and a shell does not, so the end of its output stays, see `Past`.
 - No program waits for a slow page, which misses some of the output then and gets the end of it again.
