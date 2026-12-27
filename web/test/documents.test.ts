@@ -58,7 +58,11 @@ async function answer(address: string, { method, body, signal }: RequestInit) {
     if (!isConnected) throw new TypeError()
     if (method === "GET") {
         if (before === undefined) return Response.json({ error: `${input.path} does not exist.` }, { status: 404 })
-        return Response.json({ text: before, hash: hashOf(before) })
+        const hash = hashOf(before)
+        if (searchParams.get("known") === hash) return Response.json({ text: null, hash })
+        const isLarge = before.startsWith("large") && searchParams.get("isWanted") !== "true"
+        if (isLarge) return Response.json({ error: `${input.path} has 38 MB.` }, { status: 428 })
+        return Response.json({ text: before, hash })
     }
     const now = files.get(input.path)
     if (now === "read-only") return Response.json({ error: "Permission denied" }, { status: 500 })
@@ -87,6 +91,8 @@ const { close, closing, restoreUnsaved, setClosing, unsaved } = await import("..
 const { connection, start } = await import("../src/server.ts")
 restoreTabs("/work")
 const { documentAt, moveDocuments, saveSelected } = await import("../src/documents.ts")
+const { allow, isAllowed } = await import("../src/large.ts")
+const { setText } = await import("../src/media.ts")
 
 const settle = () => new Promise((done) => setImmediate(done))
 const file = (path: string) => ({ kind: "file", path }) as const
@@ -347,6 +353,61 @@ test("the browser says when it has no room for the unsaved text", async () => {
     document.edit(Text.of(["short"]))
     mock.timers.tick(500)
     assert.equal(document.isKept(), true)
+})
+
+test("a text that is too long for the browser says so, and is stored again when it is short", async () => {
+    const document = await open("a", "one")
+    document.edit(Text.of(["a".repeat(5_000_001)]))
+    mock.timers.tick(500)
+    assert.deepEqual([document.isKept(), document.isUnsaved()], [false, true])
+    assert.equal(await document.save(), true)
+    assert.deepEqual([document.isKept(), files.get("a")?.length], [true, 5_000_001])
+})
+
+test("a large file is read only after the user has asked for it", async () => {
+    const document = await open("a", "large one")
+    assert.deepEqual([document.text(), document.question(), document.error()], [undefined, "a has 38 MB.", undefined])
+    allow("a")
+    await settle()
+    assert.deepEqual([document.text()?.toString(), document.question()], ["large one", undefined])
+
+    // The answer counts until the tab is closed.
+    closeTab(file("a"))
+    assert.equal(isAllowed("a"), false)
+    assert.equal((await open("a", "large one")).question(), "a has 38 MB.")
+})
+
+test("a large file that changes on disk is read when the user wants its new version", async () => {
+    const document = await open("a", "large one")
+    allow("a")
+    await settle()
+    await change("a", "large one")
+    assert.equal(document.hasChanged(), false)
+    await change("a", "large two")
+    assert.deepEqual([document.text()?.toString(), document.hasChanged()], ["large one", true])
+    await document.load()
+    assert.deepEqual([document.text()?.toString(), document.hasChanged()], ["large two", false])
+
+    // Unsaved text does not replace what nobody has seen.
+    document.edit(Text.of(["large mine"]))
+    await change("a", "large three")
+    assert.deepEqual([await document.save(), files.get("a")], [false, "large three"])
+    await document.compare()
+    assert.equal(document.compared()?.toString(), "large three")
+    assert.deepEqual([await document.save(), files.get("a")], [true, "large mine"])
+})
+
+test("saving does nothing while a drawing is shown as a picture", async () => {
+    const document = await open("a.svg", "<svg/>")
+    document.edit(Text.of(["<svg></svg>"]))
+    setText(file("a.svg"), false)
+    saveSelected()
+    await settle()
+    assert.equal(files.get("a.svg"), "<svg/>")
+    setText(file("a.svg"), true)
+    saveSelected()
+    await settle()
+    assert.equal(files.get("a.svg"), "<svg></svg>")
 })
 
 test("a tab with unsaved text asks before it is closed, also next to its staged version", async () => {

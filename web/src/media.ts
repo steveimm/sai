@@ -3,33 +3,35 @@ import type { Tab } from "./tabs.ts"
 import { unsaved } from "./unsaved.ts"
 
 /** The files that the browser shows itself, by their ending, and the type that it needs to know. It takes the videos of Apple as MP4. */
-const TYPES: Record<string, string> = {
-    png: "image/png",
-    jpg: "image/jpeg",
-    jpeg: "image/jpeg",
-    gif: "image/gif",
-    webp: "image/webp",
-    avif: "image/avif",
-    bmp: "image/bmp",
-    ico: "image/x-icon",
-    svg: "image/svg+xml",
-    mp4: "video/mp4",
-    m4v: "video/mp4",
-    mov: "video/mp4",
-    webm: "video/webm",
-    ogv: "video/ogg",
-    mkv: "video/x-matroska",
-    mp3: "audio/mpeg",
-    wav: "audio/wav",
-    ogg: "audio/ogg",
-    oga: "audio/ogg",
-    opus: "audio/ogg",
-    flac: "audio/flac",
-    m4a: "audio/mp4",
-    aac: "audio/aac",
-}
+const TYPES = new Map(
+    Object.entries({
+        png: "image/png",
+        jpg: "image/jpeg",
+        jpeg: "image/jpeg",
+        gif: "image/gif",
+        webp: "image/webp",
+        avif: "image/avif",
+        bmp: "image/bmp",
+        ico: "image/x-icon",
+        svg: "image/svg+xml",
+        mp4: "video/mp4",
+        m4v: "video/mp4",
+        mov: "video/mp4",
+        webm: "video/webm",
+        ogv: "video/ogg",
+        mkv: "video/x-matroska",
+        mp3: "audio/mpeg",
+        wav: "audio/wav",
+        ogg: "audio/ogg",
+        oga: "audio/ogg",
+        opus: "audio/ogg",
+        flac: "audio/flac",
+        m4a: "audio/mp4",
+        aac: "audio/aac",
+    }),
+)
 
-export const typeOf = (path: string): string | undefined => TYPES[/\.(\w+)$/.exec(path)?.[1].toLowerCase() ?? ""]
+export const typeOf = (path: string): string | undefined => TYPES.get(/\.(\w+)$/.exec(path)?.[1].toLowerCase() ?? "")
 
 /** Whether a file is a text as well. */
 export const isTextToo = (path: string) => typeOf(path) === "image/svg+xml"
@@ -43,4 +45,4 @@ export function showsMedia({ path }: Tab): boolean {
     return typeOf(path) !== undefined
 }
 
-export const switchText = (tab: Tab) => setAsText(new Map(asText()).set(tab.path, showsMedia(tab)))
+export const setText = ({ path }: Tab, isText: boolean) => setAsText(new Map(asText()).set(path, isText))
