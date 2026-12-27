@@ -1,7 +1,6 @@
 use std::cell::RefCell;
 use std::io::{self, Read, Write};
 use std::mem::ManuallyDrop;
-use std::os::fd::AsRawFd;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -11,7 +10,7 @@ use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, KeyCode,
     KeyEvent, KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
-use crossterm::style::{Colored, Print};
+use crossterm::style::Print;
 use crossterm::terminal::{
     BeginSynchronizedUpdate, Clear, ClearType, DisableLineWrap, EnableLineWrap, EndSynchronizedUpdate, EnterAlternateScreen,
     LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -23,11 +22,10 @@ use ratatui::buffer::{Buffer, Cell, CellDiffOption};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 
+use crate::colors::{self, wait_for_input};
 use crate::text::skip_escape;
 use crate::tui::theme::Theme;
 
-/// A later answer would be read as keys. Over a slow connection, it can take a second.
-const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long input must be quiet before the shell gets the terminal back.
 const DRAIN_QUIET: i32 = 30;
 
@@ -114,11 +112,6 @@ pub fn restore() {
     let _ = disable_raw_mode();
 }
 
-fn wait_for_input(millis: i32) -> bool {
-    let mut poll = libc::pollfd { fd: io::stdin().as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    unsafe { libc::poll(&mut poll, 1, millis) > 0 && poll.revents & libc::POLLIN != 0 }
-}
-
 impl Terminal {
     /// Also returns the keys that the user has pressed so far.
     pub fn new() -> Result<(Self, Vec<KeyEvent>)> {
@@ -129,8 +122,8 @@ impl Terminal {
         }));
 
         enable_raw_mode()?;
-        let input = ask_for_color();
-        theme_for(parse_color(&input)).install();
+        let input = colors::ask();
+        Theme::new(colors::parse(&input), colors::has_truecolor()).install();
         enter()?;
         let output = Output::default();
         let inner = ManuallyDrop::new(blank(&output)?);
@@ -140,9 +133,9 @@ impl Terminal {
     /// Takes over the colors that the terminal has now, and returns the keys that the user has pressed meanwhile.
     /// Without an answer, the colors stay.
     pub fn recolor(&mut self) -> Vec<KeyEvent> {
-        let input = ask_for_color();
-        if let Some(background) = parse_color(&input) {
-            theme_for(Some(background)).install();
+        let input = colors::ask();
+        if let Some(background) = colors::parse(&input) {
+            Theme::new(Some(background), colors::has_truecolor()).install();
         }
         typed_keys(&input)
     }
@@ -159,7 +152,7 @@ impl Terminal {
         let mut rows = Vec::new();
         self.inner.draw(|frame| {
             render(frame);
-            if Colored::ansi_color_disabled_memoized() {
+            if colors::are_off() {
                 remove_colors(frame.buffer_mut());
             }
             rows = take_uncertain_rows(&mut self.shown, frame.buffer_mut());
@@ -255,35 +248,6 @@ fn remove_colors(buffer: &mut Buffer) {
     }
 }
 
-fn theme_for(background: Option<(u8, u8, u8)>) -> Theme {
-    let truecolor = std::env::var("COLORTERM").is_ok_and(|value| value == "truecolor" || value == "24bit")
-        && !std::env::var("TERM").is_ok_and(|term| term.starts_with("screen"))
-        && !Colored::ansi_color_disabled_memoized();
-    Theme::new(background, truecolor)
-}
-
-/// Asks the terminal for its background color. Every terminal answers the second question, which ends the wait.
-/// Returns all input until then, because the user may already be typing.
-fn ask_for_color() -> String {
-    let mut stdout = io::stdout();
-    let _ = stdout.write_all(b"\x1b]11;?\x1b\\\x1b[c").and_then(|()| stdout.flush());
-
-    let mut reply = Vec::new();
-    // As large as the buffer of `stdin`, which would keep the rest of a longer input.
-    let mut buffer = [0; 8 * 1024];
-    let started = Instant::now();
-    let answered = |reply: &[u8]| reply.windows(3).position(|bytes| bytes == b"\x1b[?").is_some_and(|at| reply[at..].contains(&b'c'));
-    while !answered(&reply) {
-        let left = QUERY_TIMEOUT.saturating_sub(started.elapsed()).as_millis() as i32;
-        if left == 0 || !wait_for_input(left) {
-            break;
-        }
-        let Ok(count @ 1..) = io::stdin().read(&mut buffer) else { break };
-        reply.extend_from_slice(&buffer[..count]);
-    }
-    String::from_utf8_lossy(&reply).into_owned()
-}
-
 /// The keys that the user has pressed, without the answers and keys that send a sequence. Enter becomes a line break, so it sends nothing.
 fn typed_keys(input: &str) -> Vec<KeyEvent> {
     let mut text = String::new();
@@ -305,27 +269,9 @@ fn typed_keys(input: &str) -> Vec<KeyEvent> {
     text.trim_matches('\n').chars().filter_map(key).collect()
 }
 
-/// Reads `rgb:RRRR/GGGG/BBBB` with 1 to 4 digits per channel.
-fn parse_color(reply: &str) -> Option<(u8, u8, u8)> {
-    let digits = |text: &str| text.chars().take_while(char::is_ascii_hexdigit).collect::<String>();
-    let mut channels = reply.split_once("rgb:")?.1.splitn(3, '/').map(|channel| {
-        let hex = digits(channel);
-        let largest = 16_u32.checked_pow(hex.len() as u32)?.checked_sub(1).filter(|&largest| largest > 0)?;
-        Some((u32::from_str_radix(&hex, 16).ok()? * 255 / largest) as u8)
-    });
-    Some((channels.next()??, channels.next()??, channels.next()??))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reads_background_colors_of_any_precision() {
-        assert_eq!(parse_color("\x1b]11;rgb:1e1e/2020/ffff\x1b\\\x1b[?62;c"), Some((30, 32, 255)));
-        assert_eq!(parse_color("\x1b]11;rgb:f/0/8\x07"), Some((255, 0, 136)));
-        assert_eq!(parse_color("\x1b[?62;c"), None);
-    }
 
     #[test]
     fn keys_pressed_around_the_answers_are_kept() {

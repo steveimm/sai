@@ -25,15 +25,6 @@ pub fn is_in_browser() -> bool {
     std::env::var("TERM_PROGRAM").is_ok_and(|name| name == BROWSER)
 }
 
-pub const LOGO: [&str; 6] = [
-    "███████╗  █████╗  ██╗",
-    "██╔════╝ ██╔══██╗ ██║",
-    "███████╗ ███████║ ██║",
-    "╚════██║ ██╔══██║ ██║",
-    "███████║ ██║  ██║ ██║",
-    "╚══════╝ ╚═╝  ╚═╝ ╚═╝",
-];
-
 static PANICKED: Notify = Notify::const_new();
 
 /// Makes `panicked` report every panic. One in a task ends only the task, and what waits for it would wait forever.

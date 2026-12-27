@@ -49,6 +49,7 @@ src/files.rs           private folders and files, and safe ways to read and repl
 src/find.rs            lists the files of a folder without the ignored ones, and finds them by name
 src/http.rs            HTTP client and event streams, for models, MCP servers and web pages
 src/diff.rs            compares two texts by line
+src/colors.rs          the background color of the terminal, and the logo in colors that fit it
 src/text.rs            small text helpers, always look here first
 
 src/agent/mod.rs       the agent loop, message queue, interruption

@@ -3,7 +3,7 @@ use std::sync::RwLock;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-type Rgb = (u8, u8, u8);
+use crate::colors::{self, Rgb};
 
 /// Colors derived from the terminal's own background, so sai fits light and dark terminals.
 #[derive(Debug, Clone, Copy)]
@@ -21,21 +21,19 @@ pub struct Theme {
     pub prompt_bg: Option<Color>,
     pub added_bg: Option<Color>,
     pub removed_bg: Option<Color>,
-    /// The start, the middle and the end of the color of the logo.
-    logo: Option<[Rgb; 3]>,
+    /// Whether the logo has a gradient.
+    has_gradient: bool,
 }
 
 static THEME: RwLock<Option<Theme>> = RwLock::new(None);
 
 fn blend(top: Rgb, bottom: Rgb, alpha: f32) -> Color {
-    let mix = |a: u8, b: u8| (f32::from(a) * alpha + f32::from(b) * (1.0 - alpha)).round() as u8;
-    Color::Rgb(mix(top.0, bottom.0), mix(top.1, bottom.1), mix(top.2, bottom.2))
+    Color::from(colors::mix(top, bottom, alpha))
 }
 
 impl Theme {
     pub fn new(background: Option<Rgb>, truecolor: bool) -> Self {
-        let luma = |(r, g, b): Rgb| 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
-        let dark = background.is_none_or(|color| luma(color) <= 128.0);
+        let dark = background.is_none_or(colors::is_dark);
         // With an unknown background, only the colors of the terminal are certain to be readable.
         let Some(background) = background.filter(|_| truecolor) else {
             return Self {
@@ -49,7 +47,7 @@ impl Theme {
                 prompt_bg: None,
                 added_bg: None,
                 removed_bg: None,
-                logo: None,
+                has_gradient: false,
             };
         };
 
@@ -72,18 +70,13 @@ impl Theme {
             prompt_bg: tint(0.14, 0.07),
             added_bg: Some(rgb((33, 58, 43), (218, 251, 225))),
             removed_bg: Some(rgb((74, 34, 29), (255, 235, 233))),
-            logo: Some(if dark {
-                [(219, 234, 254), (99, 168, 248), (59, 130, 246)]
-            } else {
-                [(96, 165, 250), (37, 99, 235), (30, 64, 175)]
-            }),
+            has_gradient: true,
         }
     }
 
-    /// The color of the logo at a place from 0 to 1.
+    /// The color of the logo at a place in its gradient.
     pub fn logo(&self, at: f32) -> Color {
-        let Some([start, middle, end]) = self.logo else { return self.accent };
-        if at < 0.5 { blend(middle, start, at * 2.0) } else { blend(end, middle, at * 2.0 - 1.0) }
+        if self.has_gradient { colors::logo(at, self.dark).into() } else { self.accent }
     }
 
     pub fn install(self) {
