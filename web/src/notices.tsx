@@ -33,7 +33,7 @@ export function Notices(props: { document: Document; tab: Tab }) {
                 </Match>
                 <Match when={props.document.hasChanged()}>
                     <Warning>
-                        The file has changed on disk. {button("Compare", props.document.compare)}
+                        The file has changed on disk. {props.document.isUnsaved() && button("Compare", props.document.compare)}
                         {load()}
                     </Warning>
                 </Match>

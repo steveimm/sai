@@ -2,13 +2,15 @@ use std::convert::Infallible;
 use std::fmt::Display;
 use std::sync::Arc;
 
+use futures_util::stream::poll_fn;
 use http_body_util::combinators::UnsyncBoxBody;
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
-use hyper::body::{Bytes, Incoming};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited, StreamBody};
+use hyper::body::{Bytes, Frame, Incoming};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 
 use crate::web::language::{environment, programs};
 use crate::web::project::Project;
@@ -16,8 +18,10 @@ use crate::web::projects::{self, Projects};
 use crate::web::work;
 use crate::web::{branches, changes, commits, files, hidden, language, names, remote, search, terminals};
 
-/// More than the text of any file that the page can edit. Several files that are saved together, as after a rename, share it.
-const MAX_BODY: usize = 20 << 20;
+/// Several files that are saved together, as after a rename, share it.
+const MAX_BODY: usize = 20_000_000;
+/// For the text of one file. In JSON, some of its characters need two bytes.
+const MAX_SAVE: usize = 2 * files::MAX_OPEN as usize;
 
 pub type Reply = Response<UnsyncBoxBody<Bytes, Infallible>>;
 
@@ -72,8 +76,15 @@ pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming
         (&Method::POST, "/api/files/create") => run(project, request, files::create).await,
         (&Method::POST, "/api/files/rename") => run(project, request, files::rename).await,
         (&Method::POST, "/api/files/delete") => run(project, request, files::delete).await,
+        (&Method::GET, "/api/bytes") => files::bytes(project, read(request).await?).await,
+        (&Method::GET, "/api/changes/bytes") => changes::bytes(project, read(request).await?).await,
+        (&Method::GET, "/api/commits/bytes") => commits::bytes(project, read(request).await?).await,
         (&Method::GET, "/api/file") => run(project, request, files::open).await,
-        (&Method::PUT, "/api/file") => run(project, request, files::save).await,
+        (&Method::PUT, "/api/file") => {
+            let input = read_up_to(request, MAX_SAVE).await?;
+            let saved = work::on_disk(move || files::save(&project, input)).await?;
+            Ok(json(StatusCode::OK, &saved))
+        }
         (&Method::POST, "/api/lines") => run(project, request, files::lines).await,
         (&Method::GET, "/api/languages/part") => run(project, request, environment::part).await,
         (&Method::GET, "/api/languages/environments") => run(project, request, environment::list).await,
@@ -146,19 +157,47 @@ pub fn query<Input: DeserializeOwned>(request: &Request<Incoming>) -> Result<Inp
 
 /// The input of a GET request is in its address, and that of all others is JSON.
 async fn read<Input: DeserializeOwned>(request: Request<Incoming>) -> Result<Input, Failure> {
+    read_up_to(request, MAX_BODY).await
+}
+
+async fn read_up_to<Input: DeserializeOwned>(request: Request<Incoming>, max: usize) -> Result<Input, Failure> {
     if request.method() == Method::GET {
         return query(&request);
     }
     let mut body = request.into_body();
-    match Limited::new(&mut body, MAX_BODY).collect().await {
+    match Limited::new(&mut body, max).collect().await {
         Ok(input) => serde_json::from_slice(&input.to_bytes()).map_err(invalid),
         Err(error) if error.is::<LengthLimitError>() => {
             // With a part of it unread, the connection would end before the page has the answer.
             while let Some(Ok(_)) = body.frame().await {}
-            Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE, "This is more than 20 MB at once."))
+            Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("This is more than {} MB at once.", max / 1_000_000)))
         }
         Err(error) => Err(invalid(error)),
     }
+}
+
+/// The body of an answer whose parts come one after the other. When the page is gone, their sender hears of it.
+pub fn stream(mut parts: mpsc::Receiver<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
+    let frames = poll_fn(move |context| parts.poll_recv(context).map(|part| part.map(|part| Ok(Frame::data(part)))));
+    StreamBody::new(frames).boxed_unsync()
+}
+
+/// Data of the project, which the browser must not take for anything else. Its version is in `etag`.
+pub fn bytes(body: UnsyncBoxBody<Bytes, Infallible>, size: u64, version: &str) -> Reply {
+    let mut reply = Response::new(body);
+    let headers = reply.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+    headers.insert(header::CONTENT_LENGTH, size.into());
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::ETAG, HeaderValue::from_str(version).expect("a version has only hex digits and dashes"));
+    reply
+}
+
+/// The page has this version already.
+pub fn unchanged() -> Reply {
+    let mut reply = Response::new(Full::default().boxed_unsync());
+    *reply.status_mut() = StatusCode::NO_CONTENT;
+    reply
 }
 
 fn json(status: StatusCode, value: &impl Serialize) -> Reply {

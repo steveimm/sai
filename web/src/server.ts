@@ -68,7 +68,7 @@ interface Options {
     signal?: AbortSignal
 }
 
-const fail = () => {
+export const fail = () => {
     throw new RequestError(0, "There is no connection to sai serve.")
 }
 
@@ -94,7 +94,7 @@ export async function* requestLines<Output>(path: string, input: Record<string, 
     }
 }
 
-async function send(method: string, path: string, input: Record<string, unknown>, { token, signal }: Options): Promise<Response> {
+export async function send(method: string, path: string, input: Record<string, unknown>, { token, signal }: Options): Promise<Response> {
     const isGet = method === "GET"
     const query = isGet ? `?${new URLSearchParams(Object.entries(input).map(([name, value]) => [name, String(value)]))}` : ""
     const headers: Record<string, string> = { authorization: `Bearer ${token ?? ownToken}` }

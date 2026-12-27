@@ -183,7 +183,9 @@ web/src/icons.ts       which icon a file has, with file-icon.tsx to show it
 web/file-icons.ts      the chosen icons, read from their package during the build
 web/src/menu.tsx, dialog.tsx                the menu of a right click, and a question
 web/src/notices.tsx    what the views in the middle say about a file, such as a conflict
-web/src/editor.tsx, diff.tsx                the views in the middle
+web/src/editor.tsx, diff.tsx, media-view.tsx  the views in the middle
+web/src/media.ts       which files are pictures, videos or sounds, by their ending
+web/src/large.ts       the large files that the user has asked for
 web/src/columns.tsx    two texts in one or two editors, with the buttons to take back a change
 web/src/compare.ts     finds what differs between two texts
 ```
@@ -504,7 +506,10 @@ web/src/compare.ts     finds what differs between two texts
 - Any page can open the address of sai with a wrong token or a folder of its choice.
   So the page stores a token only after the server has accepted it, and opens an unknown folder only after a question.
 - What is in the project is data.
-  It goes out as JSON and never with a type that a browser runs, and texts of a language server go through `clean`.
+  It goes out as JSON or as `application/octet-stream`, and never with a type that a browser runs.
+  Texts of a language server go through `clean`.
+- The page loads the bytes of a picture with the token and makes a `blob:` of them, so no address works without it.
+  An SVG is only shown in `<img>`, where its scripts never run.
 - Paths of the page go through `Project::resolve`, which follows links and refuses what is outside of the project.
   Renaming and deleting use `Project::place`, which does not follow them, or they would act on what the link leads to.
   Only `files::open` and `files::lines` also read outside, because a definition can be in a library.
@@ -589,6 +594,10 @@ web/src/compare.ts     finds what differs between two texts
 - A replacement names each match by its first byte and the hash of the file, and needs the query of the list, not that of the fields.
   The server searches the file again for them and writes with `files::write`, which refuses another hash.
 - Only the page knows about unsaved text, so it leaves such a file out of a replacement itself.
+- A file above `MAX_UNASKED` is answered with 428 until the user wants it, and is read again only when he loads it, see `large.ts`.
+  Above `MAX_OPEN`, Firefox stands still for seconds and a save does not arrive.
+  Above `MAX_SERVED`, each key would wait for the language server.
+- A large text is never written to the storage of the browser, because each try would hold up the keys, see `MAX_DRAFT`.
 - The buttons to replace are off until the list is complete and fits the fields.
   Nothing above the list changes its height after a replacement, or another match gets below the pointer.
 - The patterns for files mean what they mean in VS Code, and not in a `.gitignore`: `apps/one` counts in every folder.

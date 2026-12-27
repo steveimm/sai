@@ -167,7 +167,20 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
   **Load** takes the version on disk, for the whole file or for one place.
 - A right click on selected text has **Add to sai**, which does the same as **ctrl+l**.
   **shift** and a right click opens the menu of the browser.
-- Files that are not UTF-8, binary or larger than 5 MB cannot be opened.
+- A file above 10 MB opens after a click on **Open anyway**, and one above 100 MB cannot be opened.
+  When a large file changes on disk, a line says so, and **Load** reads it again.
+- Unsaved text above 5 MB is lost when the page is loaded again, and a line says so.
+- Binary files and text that is not UTF-8 cannot be opened, apart from these:
+
+| Files | Endings |
+| --- | --- |
+| Images | png, jpg, jpeg, gif, webp, avif, bmp, ico, svg |
+| Videos | mp4, webm, mov, m4v, ogv, mkv |
+| Sounds | mp3, wav, ogg, oga, opus, flac, m4a, aac |
+
+A click on an image shows it at its real size, and a second one fits it into the pane.
+The button at the right of the path switches between an SVG and its text.
+The changes and the commits show such files before and after.
 
 | Key | Action |
 | --- | --- |
@@ -188,6 +201,7 @@ With the language server of a language, the editor shows errors, documentation a
 renames, and fixes errors.
 It also colors names by what they stand for, such as a parameter wherever it is used.
 This works in the diff too.
+A file above 500 KB gets nothing of this, and the line at the bottom says so.
 The server starts with the first file of its language.
 When it is missing, the line at the bottom offers to install it.
 

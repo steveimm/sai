@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7,9 +7,9 @@ use std::sync::Arc;
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
-use crate::web::api::Failure;
-use crate::web::changes::{self, Files, Sides, note, submodule};
-use crate::web::files::{self, MAX_BYTES};
+use crate::web::api::{Failure, Reply};
+use crate::web::changes::{self, Files, Sides, note, submodule, version_of};
+use crate::web::files::{self, MAX_BYTES, MAX_OPEN};
 use crate::web::git::{ShownBranch, State, read, read_bytes, read_file, shown, state_now};
 use crate::web::project::Project;
 
@@ -66,6 +66,20 @@ pub struct CommitFile {
 pub struct OfCommit {
     id: String,
     path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SideOfCommit {
+    id: String,
+    path: String,
+    is_before: bool,
+    /// As in `Opening`.
+    #[serde(default)]
+    known: String,
+    #[serde(default)]
+    is_wanted: bool,
 }
 
 #[derive(Deserialize)]
@@ -163,22 +177,33 @@ pub async fn files(project: Arc<Project>, CommitId { id }: CommitId) -> Result<V
     Ok(files.into_iter().map(file).collect())
 }
 
+/// Only a file that the commit has changed can be read, so no path leads out of the project.
+async fn find(folder: &Path, id: &str, path: &str) -> Result<(Option<String>, Changed), Failure> {
+    let (parent, files) = changed(folder, id).await?;
+    let file = files.into_iter().find(|file| shown(&file.path) == path);
+    Ok((parent, file.ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, format!("This commit has not changed {path}.")))?))
+}
+
+/// One side of a file as it is, for a picture, a video or a sound.
+pub async fn bytes(project: Arc<Project>, SideOfCommit { id, path, is_before, known, is_wanted }: SideOfCommit) -> Result<Reply, Failure> {
+    let folder = project.folder();
+    let (parent, file) = find(folder, &id, &path).await?;
+    let (commit, place) = if is_before { (parent.as_deref(), file.old_path.as_ref()) } else { (Some(&*id), None) };
+    let (Some(commit), false) = (commit, [NONE, SUBMODULE].contains(&&*file.modes[usize::from(!is_before)])) else {
+        return Err(changes::no_version());
+    };
+    let bytes = read_file(folder, &version_of(commit, place.unwrap_or(&file.path)), MAX_OPEN).await?;
+    files::bytes_of_version(&path, bytes, &known, is_wanted)
+}
+
 /// A file before and after a commit.
 pub async fn file(project: Arc<Project>, OfCommit { id, path }: OfCommit) -> Result<Sides, Failure> {
     let folder = project.folder();
-    let (parent, files) = changed(folder, &id).await?;
-    // Only a file of this list can be read, so no path leads out of the project.
-    let file = files.into_iter().find(|file| shown(&file.path) == path);
-    let file = file.ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, format!("This commit has not changed {path}.")))?;
-
+    let (parent, file) = find(folder, &id, &path).await?;
     let side = async |commit: Option<&str>, path: &Path, at: usize| match (commit, &*file.modes[at]) {
         (None, _) | (_, NONE) => Ok(String::new()),
         (_, SUBMODULE) => Ok(submodule(&file.hashes[at])),
-        (Some(commit), _) => {
-            let mut version = OsString::from(format!("{commit}:./"));
-            version.push(path);
-            files::text(&shown(path), read_file(folder, &version, MAX_BYTES).await?)
-        }
+        (Some(commit), _) => files::text(&shown(path), read_file(folder, &version_of(commit, path), MAX_BYTES).await?, MAX_BYTES),
     };
     let (before, after) =
         tokio::try_join!(side(parent.as_deref(), file.old_path.as_deref().unwrap_or(&file.path), 0), side(Some(&id), &file.path, 1))?;
@@ -535,5 +560,29 @@ mod tests {
         assert!(trial.fails(&["stash", "pop"]));
         trial.git(&["reset", "-q", "new"]);
         assert_eq!(all(trial.files(&["other"], false).await).await.unwrap_err(), "other has a conflict. Solve and stage it first.");
+    }
+
+    #[tokio::test]
+    async fn a_commit_has_both_versions_of_a_picture() {
+        let trial = Trial::new("work");
+        trial.write("a", "one\0");
+        trial.write("gone", "gone\0");
+        trial.commit_all("First");
+        trial.write("a", "two\0");
+        trial.write("new", "new\0");
+        fs::remove_file(trial.project.folder().join("gone")).unwrap();
+        trial.commit_all("Second");
+        trial.write("a", "three\0");
+
+        let side = async |commit: &str, path: &str, is_before: bool| {
+            let id = trial.git(&["rev-parse", commit]);
+            let wanted = SideOfCommit { id, path: path.into(), is_before, known: String::new(), is_wanted: false };
+            sent(bytes(trial.project.clone(), wanted).await).await
+        };
+        let missing = "There is no such version.";
+        assert_eq!((side("HEAD", "a", true).await, side("HEAD", "a", false).await), ("one\0".into(), "two\0".into()));
+        assert_eq!((side("HEAD", "new", true).await, side("HEAD", "new", false).await), (missing.into(), "new\0".into()));
+        assert_eq!((side("HEAD", "gone", true).await, side("HEAD", "gone", false).await), ("gone\0".into(), missing.into()));
+        assert_eq!((side("HEAD~1", "a", true).await, side("HEAD~1", "a", false).await), (missing.into(), "one\0".into()));
     }
 }

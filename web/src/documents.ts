@@ -1,9 +1,11 @@
 import { Text } from "@codemirror/state"
 import { batch, createEffect, createRoot, createSignal, untrack } from "solid-js"
+import { isAllowed } from "./large.ts"
+import { showsMedia } from "./media.ts"
 import { isWithin } from "./paths.ts"
 import { RequestError, request, watch } from "./server.ts"
 import { isPreview, keepTab, renameTab, selectedTab, tabs } from "./tabs.ts"
-import type { Location } from "./types/Location.ts"
+import type { Opening } from "./types/Opening.ts"
 import type { Save } from "./types/Save.ts"
 import type { Saved } from "./types/Saved.ts"
 import type { TextFile } from "./types/TextFile.ts"
@@ -11,8 +13,11 @@ import { draftOf, forgetDraft, hasUnsavedText, isEditable, markUnsaved, storeDra
 
 /** How long it can take until the browser keeps a change. */
 const STORE_AFTER = 500
-/** How long the server can take to read or save a file, also over a slow connection. */
+/** The storage of the browser has no room for more. Trying it would hold up each key. */
+const MAX_DRAFT = 5_000_000
+/** How long the server can take to read or save a file, also over a slow connection, and a large one. */
 const MAX_WAIT = 60_000
+const MAX_WAIT_LARGE = 600_000
 
 /** The lines of a text, what separates them in the file, and its byte order mark, which is not a part of the text. */
 interface Content {
@@ -57,8 +62,10 @@ function createDocument(firstPath: string) {
     const [content, setContent] = createSignal(draft && contentOf(draft.text, draft.separator))
     /** The version from which the text comes. For a draft, only its hash is known until the file was read. */
     const [base, setBase] = createSignal<Partial<Version> & { hash: string }>({ hash: draft?.hash ?? "" })
-    /** What is on disk instead, when the text does not follow it. */
-    const [disk, setDisk] = createSignal<Version | "gone">()
+    /** What is on disk instead, when the text does not follow it. A large file is not read again before the user wants it. */
+    const [disk, setDisk] = createSignal<Version | "gone" | "unread">()
+    /** What the user is asked before a large file is read. */
+    const [question, setQuestion] = createSignal<string>()
     /** The version on disk with which the user compares the text. */
     const [compared, setCompared] = createSignal<Text>()
     const [error, setError] = createSignal<string>()
@@ -76,7 +83,8 @@ function createDocument(firstPath: string) {
         clearTimeout(timer)
         timer = undefined
         const now = content()
-        if (now && isUnsaved()) setKept(storeDraft(path(), { text: stringOf(now), separator: now.separator, hash: base().hash }))
+        if (now && now.text.length > MAX_DRAFT) setKept(!isUnsaved())
+        else if (now && isUnsaved()) setKept(storeDraft(path(), { text: stringOf(now), separator: now.separator, hash: base().hash }))
     }
     let isDropped = false
     const mark = () => {
@@ -122,13 +130,23 @@ function createDocument(firstPath: string) {
         }
     }
 
-    const read = async () => {
+    const isLarge = () => isAllowed(path())
+
+    /** Only the first time, or when the user asks for it, a large file is read. */
+    const read = async (isAsked = false) => {
+        const { hash: known, content: saved } = base()
+        const isWanted = isAsked || (!saved && isLarge())
         try {
-            const { text, hash } = await request<TextFile>("GET", "/api/file", { path: path() } satisfies Location, limit())
-            setError(undefined)
-            receive({ hash, content: contentOf(text) })
+            const input = { path: path(), known: saved ? known : "", isWanted } satisfies Opening
+            const { text, hash } = await request<TextFile>("GET", "/api/file", input, limit(isLarge()))
+            batch(() => {
+                setError(undefined)
+                setQuestion(undefined)
+            })
+            receive({ hash, content: text === null ? (saved as Content) : contentOf(text) })
         } catch (failure) {
             if (!(failure instanceof RequestError)) throw failure
+            if (failure.status === 428) return content() ? setDisk("unread") : setQuestion(failure.message)
             // Without a connection, the page says so itself, and reads each file again afterwards.
             if (failure.status === 404 && content()) setDisk("gone")
             else if (failure.status !== 0) {
@@ -140,11 +158,11 @@ function createDocument(firstPath: string) {
 
     const write = async (): Promise<boolean> => {
         const now = content()
-        if (!now || typeof disk() === "object") return false
+        if (!now || hasChanged()) return false
         if (!isUnsaved() && disk() !== "gone") return true
         try {
             const input = { path: path(), text: stringOf(now), hash: base().hash } satisfies Save
-            const { hash } = await request<Saved>("PUT", "/api/file", input, limit())
+            const { hash } = await request<Saved>("PUT", "/api/file", input, limit(isLarge()))
             batch(() => {
                 setBase({ hash, content: now })
                 setDisk(undefined)
@@ -163,6 +181,8 @@ function createDocument(firstPath: string) {
         return !isUnsaved()
     }
 
+    const hasChanged = () => disk() !== undefined && disk() !== "gone"
+
     let last: Promise<unknown> = Promise.resolve()
     /** What was read before a save must not arrive after it. */
     const inOrder = <Result>(work: () => Promise<Result>): Promise<Result> => {
@@ -179,6 +199,12 @@ function createDocument(firstPath: string) {
         return now?.keepsReturns ? contentOf(version, "\n").text : text
     }
 
+    /** Does something with the version on disk, which may have to be read first. */
+    const withDisk = async (use: () => void) => {
+        if (disk() === "unread") await inOrder(() => read(true))
+        use()
+    }
+
     let waiting: Promise<boolean> | undefined
 
     return {
@@ -191,9 +217,10 @@ function createDocument(firstPath: string) {
         lineEnds: () => `${content()?.separator} ${content()?.keepsReturns}`,
         /** Why the last request has failed. */
         error: () => error() ?? (isUnanswered() ? "The file was not saved, because there was no connection." : undefined),
+        question,
         isGone: () => disk() === "gone",
         /** Whether the file has another version than the one from which the unsaved text comes. It is saved only after `compare`. */
-        hasChanged: () => typeof disk() === "object",
+        hasChanged,
         /** What the user compares the text with. */
         compared,
         /** Whether the unsaved text is still there after a reload. */
@@ -214,24 +241,26 @@ function createDocument(firstPath: string) {
             return waiting
         },
         /** Reads the file again. */
-        refresh: () => inOrder(read),
+        refresh: () => inOrder(() => read()),
         /** Shows the user what has changed on disk, so the next save may overwrite it. */
-        compare() {
-            const version = disk()
-            if (typeof version !== "object") return
-            batch(() => {
-                setBase(version)
-                setDisk(undefined)
-                setCompared(linesOf(stringOf(version.content)))
-                mark()
-            })
-        },
+        compare: () =>
+            withDisk(() => {
+                const version = disk()
+                if (typeof version !== "object") return
+                batch(() => {
+                    setBase(version)
+                    setDisk(undefined)
+                    setCompared(linesOf(stringOf(version.content)))
+                    mark()
+                })
+            }),
         /** Takes the version on disk instead of the unsaved text. */
-        load() {
-            const [{ hash, content }, version] = [base(), disk()]
-            if (typeof version === "object") take(version)
-            else if (content) take({ hash, content })
-        },
+        load: () =>
+            withDisk(() => {
+                const [{ hash, content }, version] = [base(), disk()]
+                if (typeof version === "object") take(version)
+                else if (content) take({ hash, content })
+            }),
         store,
         rename(to: string) {
             forgetDraft(path())
@@ -247,7 +276,7 @@ function createDocument(firstPath: string) {
     }
 }
 
-const limit = () => ({ signal: AbortSignal.timeout(MAX_WAIT) })
+const limit = (isLarge: boolean) => ({ signal: AbortSignal.timeout(isLarge ? MAX_WAIT_LARGE : MAX_WAIT) })
 
 const [documents, setDocuments] = createSignal<Document[]>([])
 
@@ -271,8 +300,8 @@ export function documentAt(path: string): Document {
 /** Saves the file of the selected tab. */
 export function saveSelected() {
     const tab = selectedTab()
-    // A diff shows no text of a file that is gone, so saving must not bring that back.
-    if (tab && (tab.kind === "file" || hasUnsavedText(tab))) documentAt(tab.path).save()
+    // A picture shows no text, and neither does a diff of a file that is gone, so saving must not bring that back.
+    if (tab && !showsMedia(tab) && (tab.kind === "file" || hasUnsavedText(tab))) documentAt(tab.path).save()
 }
 
 /** Follows a file or a folder to its new name. What has a tab there already stays behind, because both can have unsaved text. */
@@ -299,6 +328,10 @@ createRoot(() => {
             for (const document of documents()) if (paths.includes(document.path())) document.refresh()
         },
     )
+    // The user has answered the question of a large file.
+    createEffect(() => {
+        for (const document of documents()) if (document.question() && isAllowed(document.path())) document.refresh()
+    })
     // The next click on a file would close the tab of the preview.
     createEffect(() => {
         tabs()

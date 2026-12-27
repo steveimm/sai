@@ -3,7 +3,7 @@ import GitBranch from "lucide-solid/icons/git-branch"
 import RefreshCw from "lucide-solid/icons/refresh-cw"
 import { Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
-import { below, serverOf } from "./languages.ts"
+import { below, serverOf, unserved } from "./languages.ts"
 import { countsOf, exchangeOf } from "./next.ts"
 import { setShowsBranches, showsView } from "./panes.ts"
 import { createPress } from "./press.ts"
@@ -19,6 +19,7 @@ export function Line() {
         const tab = selectedTab()
         return tab && isEditable(tab) ? serverOf(tab.path) : undefined
     }
+    const tooLarge = () => server() && unserved().has(selectedTab()?.path ?? "")
     const repository = () => (git()?.isHidden ? undefined : git())
     const remote = () => {
         const now = repository()
@@ -68,7 +69,10 @@ export function Line() {
                         </button>
                     )}
                 </Show>
-                <Dynamic component={below()?.State} />
+                <Show when={tooLarge()} fallback={<Dynamic component={below()?.State} />}>
+                    <span class="space" />
+                    <span>○ {server()?.name} · file too large</span>
+                </Show>
             </div>
         </Show>
     )

@@ -647,6 +647,22 @@ fn a_file_is_saved_only_over_the_version_that_was_read() {
 }
 
 #[test]
+fn a_picture_needs_the_login_and_is_never_a_page() {
+    let sandbox = Sandbox::new("serve-bytes", |_, _| text("Hello."));
+    sandbox.write("work/a.svg", "<svg><script>alert(1)</script></svg>");
+    let server = Server::start(&sandbox);
+    let path = format!("{}/api/bytes?path=a.svg", server.project);
+    assert_eq!(server.request("GET", &path, &[], "").0, 401);
+
+    let (status, reply) = server.request("GET", &path, &[("authorization", &format!("Bearer {}", server.token))], "");
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    assert_eq!((status, body), (200, "<svg><script>alert(1)</script></svg>"));
+    for header in ["content-type: application/octet-stream", "x-content-type-options: nosniff"] {
+        assert!(head.lines().any(|line| line == header), "{head}");
+    }
+}
+
+#[test]
 fn a_search_streams_its_matches_and_replaces_them() {
     let sandbox = Sandbox::new("serve-search", |_, _| text("Hello."));
     sandbox.write("work/a.txt", "one two\r\n");

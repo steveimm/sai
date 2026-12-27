@@ -12,6 +12,7 @@ import { mayTakeFocus } from "./focus.ts"
 // It has to know each place that the user leaves.
 import "./jumps.ts"
 import { Kept } from "./kept.tsx"
+import { showsMedia } from "./media.ts"
 import { Notices } from "./notices.tsx"
 import { connection, git, isOffline, request, watch } from "./server.ts"
 import { isSame, selectedTab, step, type Tab, tabs, target } from "./tabs.ts"
@@ -218,7 +219,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
 }
 
 export default function DiffView() {
-    const diffs = () => tabs().filter((tab) => tab.kind !== "file")
+    const diffs = () => tabs().filter((tab): tab is DiffTab => tab.kind !== "file" && !showsMedia(tab))
     return (
         <For each={diffs()}>
             {(tab) => (
