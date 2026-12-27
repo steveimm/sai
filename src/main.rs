@@ -1,5 +1,6 @@
 mod agent;
 mod cli;
+mod colors;
 mod config;
 mod diff;
 mod docs;

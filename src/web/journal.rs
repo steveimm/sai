@@ -10,7 +10,7 @@ use std::thread;
 use chrono::Local;
 use hyper::Method;
 
-use crate::start::LOGO;
+use crate::colors;
 use crate::text::{clip, display_path, first_names, plain, single_line};
 use crate::web::api::Failure;
 use crate::web::git::{State, read, shown};
@@ -22,7 +22,8 @@ const MAX_WAITING: usize = 1000;
 const MAX_LINE: usize = 300;
 const DIM: &str = "\x1b[2m";
 const RED: &str = "\x1b[31m";
-const BLUE: &str = "\x1b[34m";
+const CYAN: &str = "\x1b[36m";
+const BOLD: &str = "\x1b[1m";
 const END: &str = "\x1b[0m";
 
 static LINES: OnceLock<SyncSender<String>> = OnceLock::new();
@@ -38,19 +39,31 @@ pub fn start(folder: &Path, address: &str, token: &str) {
     thread::spawn(move || lines.into_iter().try_for_each(|line| writeln!(stdout(), "{line}")));
 }
 
+/// It looks like the start of sai in a terminal.
 fn banner(folder: &Path, link: &str, token: &str) -> String {
+    let is_dark = colors::background().filter(|_| colors::has_truecolor()).map(colors::is_dark);
+    let letter = |(c, at): (char, f32)| {
+        let color = match is_dark {
+            _ if colors::are_off() => String::new(),
+            None => CYAN.into(),
+            Some(is_dark) => {
+                let (r, g, b) = colors::logo(at, is_dark);
+                format!("\x1b[38;2;{r};{g};{b}m")
+            }
+        };
+        if c == ' ' { c.into() } else { format!("{color}{}{c}{END}", if c == '█' { "" } else { DIM }) }
+    };
     let beside = [
-        format!("v{}", env!("CARGO_PKG_VERSION")),
-        plain(&display_path(folder)),
+        format!("{BOLD}v{}{END}", env!("CARGO_PKG_VERSION")),
+        format!("{DIM}{}{END}", plain(&display_path(folder))),
         String::new(),
-        "ctrl+c ends sai and all terminals".into(),
+        format!("{BOLD}ctrl+c{END}{DIM} end sai and all terminals{END}"),
     ];
     let mut text = String::from("\n");
-    for (row, line) in LOGO.iter().enumerate() {
-        let letters: String = line.chars().map(|c| format!("{}{c}{END}", if c == '█' { BLUE } else { DIM })).collect();
-        let note =
-            beside.get(row).filter(|note| !note.is_empty()).map(|note| if row == 0 { note.clone() } else { format!("{DIM}{note}{END}") });
-        text += format!("  {letters}   {}", note.unwrap_or_default()).trim_end();
+    for (row, letters) in colors::logo_rows().enumerate() {
+        text += &letters.into_iter().map(letter).collect::<String>();
+        text += beside.get(row).map_or("", String::as_str);
+        text.truncate(text.trim_end().len());
         text.push('\n');
     }
     text + &format!("\n{link}\n\n{DIM}Token{END}\n{token}\n")
