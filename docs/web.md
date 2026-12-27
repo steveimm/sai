@@ -193,7 +193,7 @@ The changes and the commits show such files before and after.
 | **ctrl+f** | Search and replace in the file, and **esc** to close it. |
 | **f3**, **shift+f3** | Go to the next or the previous match. |
 | **ctrl+alt+g** | Go to a line. |
-| **alt+z** | Wrap long lines or not, in all files. A diff in one column always wraps them. |
+| **alt+z** | Switch word wrap on or off, in all files. A diff in one column always wraps them. |
 | **ctrl+z**, **ctrl+y** | Undo and redo. |
 | **ctrl+d** | Select the next place with the same text too. |
 | **alt+click** | Add a cursor. |
