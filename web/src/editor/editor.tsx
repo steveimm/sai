@@ -2,11 +2,11 @@ import { isolateHistory } from "@codemirror/commands"
 import { goToNextChunk, unifiedMergeView } from "@codemirror/merge"
 import { Compartment, EditorState, type Extension, type StateEffect, type Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
-import { createEffect, createMemo, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, on, onCleanup, onMount, Show } from "solid-js"
 import { mayTakeFocus } from "../page/focus.ts"
 import { codeMenu } from "./code-menu.ts"
-import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf } from "./codemirror.ts"
-import { readOnly, revertWith } from "./columns.tsx"
+import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf, wrap } from "./codemirror.ts"
+import { readOnly, revertWith, wrapInPlace } from "./columns.tsx"
 import { changesTo, compare } from "./compare.ts"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
@@ -17,6 +17,7 @@ import { selectedTab, target } from "../page/tabs.ts"
 import { isOutside } from "../paths.ts"
 import { Notices } from "./notices.tsx"
 import { Question } from "./question.tsx"
+import { isWrapping } from "./wrapping.ts"
 
 /** What the editor has to restore when the user comes back to a file. */
 interface Place {
@@ -70,6 +71,7 @@ export default function Editor() {
             const extensions = [common, find, codeMenu, indentationOf(text), parts, listener, isOutside(document.path()) ? readOnly : []]
             const place: Place = places.get(document) ?? { state: EditorState.create({ doc: text, extensions }), scroll: atTop }
             view.setState(place.state)
+            wrap(view)
             scroll = place.scroll
             view.dispatch({ effects: scroll })
         }
@@ -88,6 +90,8 @@ export default function Editor() {
             // This is a step of its own, so the user can undo it.
             view.dispatch({ changes: changesTo(view.state.doc, text), annotations: isolateHistory.of("full") })
         })
+        const rewrap = () => wrapInPlace({ main: view, scroller: view.scrollDOM }, () => wrap(view))
+        createEffect(on(isWrapping, rewrap, { defer: true }))
         const isRead = createMemo(() => current()?.text() !== undefined)
         /** What a part loads for the file arrives when its text is on screen already. */
         const load = (part: Compartment, extensionFor: (document: Document) => Promise<Extension>) => {

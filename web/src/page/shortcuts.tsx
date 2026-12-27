@@ -50,6 +50,7 @@ const GROUPS: { name: string; shortcuts: Shortcut[] }[] = [
             ["Search and replace", `${mod}+f`],
             ["Next, previous match", "f3, shift+f3"],
             ["Go to a line", `${mod}+alt+g`],
+            ["Wrap long lines", keyOf("wrap")],
             ["Cursor above, below", `${isMac ? "cmd" : "shift"}+alt+↑, ↓`],
             ["Another cursor", "alt+click"],
             ["Also select the same text", `${mod}+d`],

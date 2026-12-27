@@ -170,6 +170,7 @@ web/src/editor/        texts on screen
   diff.tsx             the view of a change, with columns.tsx for its editors and compare.ts, which finds what differs
   documents.ts         the open files: their text, saving and conflicts
   unsaved.ts           which files have unsaved text, and its copy in the browser
+  wrapping.ts          whether long lines are wrapped
   large.ts             the large files that the user has asked for, with question.tsx and question.css, which ask
   codemirror.ts        colors and extensions of every view with code
   syntaxes.ts          the language of a file by its name, with own-syntaxes.ts for those that CodeMirror does not have
@@ -617,6 +618,8 @@ web/src/terminal/      sai and the shells
   A view that can change the text has to be in `isEditable`, and one that cannot must not, or unsaved text is closed or saved unseen.
 - The reads and saves of a document run one after the other, so one that never ends would block it.
   Each request has a limit and ends with a dead connection, see `endRequests`.
+- With wrapped lines, the two columns of a diff are aligned with estimates of what is off the screen, see `borders`.
+  To check a change of this, scroll through a diff with thousands of long lines: afterwards, both sides are aligned and nothing is drawn any more.
 - A file is saved with the bytes that it had, apart from what the user has changed, see `contentOf`.
   Text from another version goes through `linesOf` and is put in with `takeBack`, or saving writes `\r\r\n`.
 - Files come and go while the user is in the tree, and a key there is only ever for the file that was selected.
