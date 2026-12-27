@@ -52,6 +52,7 @@
     --min-sai: 320px;
     --min-views: 96px;
     --min-bottom: 72px;
+    --min-list: 72px;
 }
 
 * {
@@ -167,6 +168,10 @@ dialog .choices {
     border: 1px solid var(--line);
 }
 
+.fields .caption {
+    color: var(--dim);
+}
+
 .fields .field:focus-within {
     border-color: var(--accent);
 }
@@ -196,6 +201,7 @@ dialog .choices {
 }
 
 .strip button,
+.head button,
 .fields button {
     display: grid;
     place-items: center;
@@ -207,6 +213,7 @@ dialog .choices {
     height: var(--strip);
 }
 
+.head button,
 .fields button {
     flex: none;
     width: 22px;
@@ -214,6 +221,7 @@ dialog .choices {
 }
 
 .strip button:hover,
+.head button:hover,
 .fields button:hover {
     color: var(--text);
 }
@@ -229,6 +237,7 @@ dialog .choices {
 
 .fields .invalid {
     color: var(--red);
+    overflow-wrap: anywhere;
 }
 
 .fields button:disabled {
@@ -435,7 +444,11 @@ dialog .choices {
     border: 1px solid var(--line);
 }
 
-/* All three fit next to each other with their numbers. */
+.action.wide {
+    width: 100%;
+}
+
+/* Both buttons of a folder without a repository fit next to each other. */
 .commit .action {
     padding: 2px 8px;
 }
@@ -545,6 +558,35 @@ dialog .choices {
     color: var(--dim);
 }
 
+.picker.shortcuts {
+    max-width: 760px;
+    padding: 4px 24px 16px;
+}
+
+.shortcuts[open] {
+    display: block;
+    outline: none;
+    overflow: auto;
+    columns: 2 280px;
+    column-gap: 40px;
+}
+
+.shortcuts section {
+    padding-top: 12px;
+    break-inside: avoid;
+}
+
+.shortcuts .line {
+    height: var(--list-row);
+    padding: 0;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.shortcuts .keys {
+    color: var(--dim);
+}
+
 .status {
     flex: none;
     height: var(--list-row);
@@ -572,6 +614,10 @@ dialog .choices {
     padding: 0 8px;
 }
 
+.exchange {
+    display: flex;
+}
+
 .branch svg {
     margin-right: 4px;
     vertical-align: -2px;
@@ -582,7 +628,6 @@ dialog .choices {
     border-top: 1px solid var(--line);
 }
 
-/* The commits follow the files and stay in view when there are many. */
 .rows {
     position: relative;
     flex: 0 1 auto;
@@ -604,6 +649,10 @@ dialog .choices {
 }
 
 .row:hover {
+    background: var(--hover);
+}
+
+.row:has(.name.chosen) {
     background: var(--hover);
 }
 
@@ -730,10 +779,16 @@ dialog .choices {
     border: 0;
 }
 
-.crumbs {
+.above {
     flex: none;
     height: var(--list-row);
     padding: 0 12px;
+    display: flex;
+    align-items: center;
+}
+
+.crumbs {
+    flex: 1;
     color: var(--dim);
     line-height: var(--list-row);
     text-align: left;
@@ -750,6 +805,18 @@ dialog .choices {
 
 .crumbs .file-icon {
     margin-right: 4px;
+}
+
+.head {
+    flex: none;
+    height: var(--row);
+    padding: 0 8px 0 12px;
+    display: flex;
+    align-items: center;
+}
+
+.head b {
+    flex: 1;
 }
 
 .files .rows {
@@ -774,7 +841,7 @@ dialog .choices {
     padding-left: var(--indent);
 }
 
-.entry .name.ignored {
+.entry .name.dim {
     color: var(--dim);
 }
 
@@ -806,10 +873,28 @@ dialog .choices {
     outline: none;
 }
 
+.changes > .rows,
 .commits {
-    flex: 1 0 35%;
-    overflow: auto;
-    border-top: 1px solid var(--line);
+    min-height: var(--min-list);
+}
+
+.changes > .rows,
+.commits .rows {
+    flex: 1;
+}
+
+.commits {
+    flex: 0 1 var(--commits);
+    display: flex;
+    flex-direction: column;
+}
+
+.commits .rows {
+    border: 0;
+}
+
+.row .of-commit {
+    padding-left: 28px;
 }
 
 .editor .text,
@@ -902,6 +987,16 @@ dialog .choices {
 .middle .notice {
     border: 0;
     border-bottom: 1px solid var(--line);
+}
+
+.notice input {
+    width: 320px;
+    margin-left: 8px;
+    padding: 2px 8px;
+    border: 1px solid var(--line);
+    background: none;
+    color: var(--text);
+    font: inherit;
 }
 
 .notice .action {

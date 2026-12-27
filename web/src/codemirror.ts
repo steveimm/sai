@@ -1,4 +1,13 @@
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands"
+import {
+    addCursorAbove,
+    addCursorBelow,
+    copyLineDown,
+    copyLineUp,
+    defaultKeymap,
+    history,
+    historyKeymap,
+    indentWithTab,
+} from "@codemirror/commands"
 import {
     bracketMatching,
     foldGutter,
@@ -10,10 +19,19 @@ import {
 } from "@codemirror/language"
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search"
 import { EditorState, type Extension, type Text } from "@codemirror/state"
-import { drawSelection, EditorView, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view"
+import {
+    type Command,
+    drawSelection,
+    EditorView,
+    highlightActiveLineGutter,
+    highlightSpecialChars,
+    type KeyBinding,
+    keymap,
+    lineNumbers,
+} from "@codemirror/view"
 import { tags } from "@lezer/highlight"
 import type { Document } from "./documents.ts"
-import { askPart, serverOf } from "./languages.ts"
+import { askPart, serverOf, setServed } from "./languages.ts"
 import type { Place } from "./tabs.ts"
 
 /** The colors come from style.css, so they change between light and dark without a change here. */
@@ -23,6 +41,8 @@ const theme = EditorView.theme({
     ".cm-scroller": { fontFamily: "var(--code-font)", lineHeight: "1.5" },
     ".cm-content": { caretColor: "var(--text)" },
     ".cm-cursor": { borderLeftColor: "var(--text)" },
+    // Firefox works for each frame of an animation, so the cursor stands still when nothing has happened for a while.
+    "&.cm-focused > .cm-scroller > .cm-cursorLayer": { animationIterationCount: "10" },
     ".cm-gutters": { color: "var(--dim)", backgroundColor: "var(--background)", border: "none" },
     ".cm-activeLineGutter": { color: "var(--text)", backgroundColor: "transparent" },
     ".cm-foldPlaceholder": { color: "var(--dim)", backgroundColor: "var(--hover)", border: "none" },
@@ -91,6 +111,20 @@ const highlighting = HighlightStyle.define([
     { tag: tags.emphasis, fontStyle: "italic" },
 ])
 
+/** Ends there also when it can do nothing, or the next one with this key would run, such as at the first line. */
+const only =
+    (command: Command): Command =>
+    (view) =>
+        command(view) || true
+
+/** As in VS Code on Linux, where many desktops take ctrl+alt with an arrow for themselves. */
+const linuxKeys: KeyBinding[] = [
+    { linux: "Shift-Alt-ArrowUp", run: only(addCursorAbove) },
+    { linux: "Shift-Alt-ArrowDown", run: only(addCursorBelow) },
+    { linux: "Ctrl-Shift-Alt-ArrowUp", run: only(copyLineUp) },
+    { linux: "Ctrl-Shift-Alt-ArrowDown", run: only(copyLineDown) },
+]
+
 /** What every view with code has in common. */
 export const common: Extension = [
     lineNumbers(),
@@ -106,7 +140,7 @@ export const common: Extension = [
     indentOnInput(),
     bracketMatching(),
     EditorState.phrases.of(phrases),
-    keymap.of([...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
+    keymap.of([...linuxKeys, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
     theme,
     syntaxHighlighting(highlighting),
 ]
@@ -127,8 +161,12 @@ export async function syntaxOf(path: string): Promise<Extension> {
 
 /** What a language server does for a file. */
 export async function featuresOf(document: Document): Promise<Extension> {
-    if (!serverOf(document.path())) return none
-    const [{ featuresOf }] = await Promise.all([import("./features.ts"), askPart(document.path())])
+    const path = document.path()
+    if (!serverOf(path)) return none
+    const isTooLarge = document.isTooLarge()
+    setServed(path, !isTooLarge)
+    if (isTooLarge) return none
+    const [{ featuresOf }] = await Promise.all([import("./features.ts"), askPart(path)])
     return featuresOf(document)
 }
 

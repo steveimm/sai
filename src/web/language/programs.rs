@@ -19,6 +19,7 @@ use crate::files::{create_private_dir, follow_links, lock};
 use crate::process::exec::{self, Outcome};
 use crate::text::{clip, display_path, new_id};
 use crate::web::api::Failure;
+use crate::web::journal;
 use crate::web::language::{KINDS, Kind, kind_of};
 use crate::web::project::Project;
 use crate::web::projects::Projects;
@@ -350,8 +351,13 @@ pub async fn install(projects: Arc<Projects>, Named { server }: Named) -> Result
     if kind.change(begin) {
         tokio::spawn(async move {
             let result = kind.install().await;
-            if matches!(result, Ok(true)) {
-                projects.renew(kind).await;
+            match &result {
+                Ok(true) => {
+                    journal::tell_all(format!("{server} installed"));
+                    projects.renew(kind).await;
+                }
+                Ok(false) => {}
+                Err(error) => journal::warn(None, format!("{server} was not installed: {error:#}")),
             }
             kind.change(|state| (state.loading, state.problem) = (None, result.err().map(|error| format!("{error:#}"))));
         });
@@ -371,6 +377,7 @@ pub async fn remove(projects: Arc<Projects>, Named { server }: Named) -> Result<
     };
     let removed = work::on_disk(remove).await;
     removed.map_err(|error| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot remove {server}: {error}")))?;
+    journal::tell_all(format!("{server} removed"));
     kind.change(|state| state.problem = None);
     // What runs is deleted as soon as it has ended.
     projects.renew(kind).await;

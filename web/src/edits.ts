@@ -8,6 +8,7 @@ import { type Known, pathOf, type Server } from "./language.ts"
 import { askPart, ownerOf } from "./languages.ts"
 import { isOutside } from "./paths.ts"
 import { request } from "./server.ts"
+import type { Opening } from "./types/Opening.ts"
 import type { Save } from "./types/Save.ts"
 import type { TextFile } from "./types/TextFile.ts"
 import type { Together } from "./types/Together.ts"
@@ -73,8 +74,8 @@ export async function applyEdit(server: Server, ask: () => Promise<lsp.Workspace
         const text = documentOf(path)?.text()
         if (text) return text
         if (unsaved().has(path)) throw new Error(`${path} has unsaved text that is not loaded.`)
-        const file = await request<TextFile>("GET", "/api/file", { path })
-        const version = { hash: file.hash, content: contentOf(file.text) }
+        const file = await request<TextFile>("GET", "/api/file", { path, known: "", isWanted: false } satisfies Opening)
+        const version = { hash: file.hash, content: contentOf(file.text ?? "") }
         closed.set(path, version)
         return version.content.text
     }

@@ -8,6 +8,8 @@ const SCAN_LIMIT = 500
 /** Two characters of UTF-16 are one, and the algorithm never cuts between them. So those that begin or end such a pair stand for no line. */
 const PAIRS = { from: 0xd800, count: 0x800 }
 const MAX_IDS = 0x10000 - PAIRS.count - 2
+/** A text that only follows another one needs no detail. With more characters than these, finding it could hold up the page. */
+const MAX_DETAILED = 5_000_000
 
 interface Lines {
     /** With their line ends. */
@@ -75,10 +77,12 @@ function sameEnds(a: string, b: string): [number, number] {
  * Finds the changed lines, and in them the changed characters.
  * The algorithm of CodeMirror compares only characters, so a few changes in a long text would be one that covers everything.
  */
-export function compare(before: string, after: string): Change[] {
+export function compare(before: string, after: string, max = Number.POSITIVE_INFINITY): Change[] {
     // Most of the time, a few lines of a file have changed, such as with each key that the user presses.
     const [start, end] = sameEnds(before, after)
-    const changes = compareLines(before.slice(start, before.length - end), after.slice(start, after.length - end))
+    const [endA, endB] = [before.length - end, after.length - end]
+    if (endA + endB - 2 * start > max) return [new Change(start, endA, start, endB)]
+    const changes = compareLines(before.slice(start, endA), after.slice(start, endB))
     const inTexts = changes.map(({ fromA, toA, fromB, toB }) => new Change(fromA + start, toA + start, fromB + start, toB + start))
     return leaveEmptyLines(inTexts, before, after)
 }
@@ -142,7 +146,7 @@ function compareLines(before: string, after: string): Change[] {
 
 /** Replaces only what differs, so cursors and what is on screen stay at their place. */
 export function changesTo(before: Text, after: Text): ChangeSet {
-    const changes = compare(before.toString(), after.toString())
+    const changes = compare(before.toString(), after.toString(), MAX_DETAILED)
     const replace = changes.map(({ fromA, toA, fromB, toB }) => ({ from: fromA, to: toA, insert: after.slice(fromB, toB) }))
     return ChangeSet.of(replace, before.length)
 }

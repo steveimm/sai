@@ -1,8 +1,6 @@
-import { type Component, createEffect, createMemo, untrack } from "solid-js"
+import { type Component, createMemo } from "solid-js"
 import { Dynamic } from "solid-js/web"
-
-/** How long a button waits after it got something else, in milliseconds. A press before that was meant for what was there. */
-const NEW_THINGS = 500
+import { createPress } from "./press.ts"
 
 interface Item {
     /** Changes with everything that the action depends on. */
@@ -25,19 +23,11 @@ interface SmallProps<Kind extends Item> {
 /** Acts on what it stood for when it was pressed. The list can move until it is released. */
 export function Small<Kind extends Item>(props: SmallProps<Kind>) {
     const on = createMemo(() => props.on, undefined, { equals: isSameList })
-    let since = 0
-    createEffect(() => {
-        on()
-        since = untrack(() => props.since) ?? 0
-    })
-    const take = () => ({ on: performance.now() - since < NEW_THINGS ? undefined : on() })
-    let pressed: ReturnType<typeof take> | undefined
+    const { hold, release } = createPress(on, on, () => props.since ?? 0)
     const click = (event: MouseEvent) => {
-        // A click without a press comes from a tool, such as a screen reader.
-        const { on } = pressed ?? take()
-        pressed = undefined
+        const pressed = release()
         // The second click of a double click is no action of its own.
-        if (on && event.detail < 2) props.press(on)
+        if (pressed && event.detail < 2) props.press(pressed)
     }
     return (
         <button
@@ -45,12 +35,8 @@ export function Small<Kind extends Item>(props: SmallProps<Kind>) {
             aria-label={props.name}
             title={props.name}
             disabled={props.isOff}
-            onPointerDown={() => {
-                pressed = take()
-            }}
-            onKeyDown={() => {
-                pressed = take()
-            }}
+            onPointerDown={hold}
+            onKeyDown={hold}
             onClick={click}
         >
             <Dynamic component={props.icon} size={14} />

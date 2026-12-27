@@ -10,6 +10,7 @@ sai serve --host 10.0.0.5  # listen on another address than 127.0.0.1, see below
 
 Open the address that it prints.
 It has a token, which is a new one after each start, and whoever has it can run commands on this computer.
+When the token of a page is out of date, the page asks for the new one.
 **ctrl+c** ends the server, and with it sai and the terminals of all folders.
 When a script has started it with `&`, use `kill`, because the shell turns **ctrl+c** off for it.
 
@@ -18,6 +19,9 @@ When a script has started it with `&`, use `kill`, because the shell turns **ctr
   All tabs with this address show the same sai, in the size and the colors of the tab that you have used last.
   In a tab of another size, the first click only turns to it.
 - After `/quit`, **enter** starts sai again, with a new session.
+- The terminal shows what happens: pages that come and go, a login with a wrong token, files, commits and branches that have changed,
+  what starts and ends, and what has failed.
+  Changes on disk, also those of sai, appear while a page with this folder is visible.
 - `serve` is a command only when nothing but options follow.
   Everything else is a prompt, such as `sai serve the page`.
 
@@ -40,12 +44,12 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 - The bar at the top names the folder and the session of sai, when it has a name from `/rename`.
 - **Code** has a strip of icons, the pane on the left, the middle with a pane at its bottom, and sai on the right.
   **Chat** has only sai.
-- The three icons at the right of the bar show or hide the pane on the left, that at the bottom, and sai.
+- The three icons in the bar show or hide the pane on the left, that at the bottom, and sai.
   A filled part means that the pane is open.
   The last one has a `●` when sai has finished or needs an answer while you do not see it.
 - A click on the icon of the open view closes the pane on the left.
-- The icon at the bottom left switches the page and sai between light and dark.
-  The first time, they are as the system.
+- The icons at the bottom left list all shortcuts, and switch the page and sai between light and dark.
+  The first time, the colors are as the system.
 - Drag the borders between the panes, or select one with **tab** and move it with the arrow keys.
 - After a list of matches or changes has moved, its buttons do nothing for half a second.
 
@@ -63,7 +67,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 | **ctrl+alt+b** | Show or hide sai. |
 | **ctrl+s** | Save the selected file. |
 | **alt+w** | Close the selected tab of the middle. |
-| **ctrl+enter** | In the message of the changes: commit. |
+| **ctrl+enter** | In the message of the changes: commit, but never push. |
 | **f7**, **shift+f7** | Go to the next or the previous change of the selected file. |
 | **alt+←**, **alt+→** | Go back to the place before the last jump, or forward again. On macOS: **ctrl+-**, **ctrl+shift+-**. |
 
@@ -97,6 +101,8 @@ It runs your shell, which is the program in `SHELL`.
 - A click on a file shows it in a tab with an italic name, which the next click on a file takes again.
   It becomes a normal tab when you edit the file, double-click the file or the tab, or open the file with **enter**.
 - The list opens the folders of a file and scrolls to it when you open the file in another way, such as with **ctrl+p**.
+- The icons above the list create a file or a folder and close all folders.
+  The new one goes into the selected folder, or next to the selected file.
 - Folders that each have only the next one share a row, such as `src/main`.
   A right click there is about the one below the pointer, and the keys are about the last one.
 - The path of the selected file is above its text, and a click on a folder in it shows this folder in the list.
@@ -128,6 +134,15 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
   It looks at what is on disk, so not at unsaved text.
 - The three switches are for upper and lower case, whole words and [regular expressions](https://docs.rs/regex/latest/regex/#syntax).
   A match is always in one line.
+- `…` shows the fields for the files to include and to exclude.
+  When they are hidden and have a text, `…` is blue, because they still count.
+  Write several patterns with commas between them:
+  - `*.py` counts in every folder.
+  - `apps` or `apps/one` counts for each folder with this name with all that is in it, and for each file with this name.
+  - `./apps` counts only for the one at the top of the project.
+  - `src/**/test` has any number of folders in its middle, and `*.{ts,tsx}` has two ends.
+
+  A file that git ignores is never searched, also when a pattern names it.
 - The list ends after 10,000 matches.
 - A click on a match shows it in the tab with the italic name.
   **enter** or a double-click opens it in a normal tab.
@@ -150,9 +165,23 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 - When it changes one with unsaved text, a line says so, and the file cannot be saved at first.
   **Compare** shows both versions, and **Save** overwrites the one on disk after that.
   **Load** takes the version on disk, for the whole file or for one place.
+  Above 5 MB, **Keep my text** takes the place of **Compare**, so that **Save** overwrites the version on disk.
 - A right click on selected text has **Add to sai**, which does the same as **ctrl+l**.
   **shift** and a right click opens the menu of the browser.
-- Files that are not UTF-8, binary or larger than 5 MB cannot be opened.
+- A file above 10 MB opens after a click on **Open anyway**, and one above 100 MB cannot be opened.
+  When a large file changes on disk, a line says so, and **Load** reads it again.
+- Unsaved text above 5 MB is lost when the page is loaded again, and a line says so.
+- Binary files and text that is not UTF-8 cannot be opened, apart from these:
+
+| Files | Endings |
+| --- | --- |
+| Images | png, jpg, jpeg, gif, webp, avif, bmp, ico, svg |
+| Videos | mp4, webm, mov, m4v, ogv, mkv |
+| Sounds | mp3, wav, ogg, oga, opus, flac, m4a, aac |
+
+A click on an image shows it at its real size, and a second one fits it into the pane.
+The button at the right of the path switches between an SVG and its text.
+The changes and the commits show such files before and after.
 
 | Key | Action |
 | --- | --- |
@@ -161,7 +190,9 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 | **ctrl+alt+g** | Go to a line. |
 | **ctrl+z**, **ctrl+y** | Undo and redo. |
 | **ctrl+d** | Select the next place with the same text too. |
-| **alt+click**, **ctrl+alt+↑**, **ctrl+alt+↓** | Add a cursor. |
+| **alt+click** | Add a cursor. |
+| **shift+alt+↑**, **shift+alt+↓** | Add a cursor above or below. On macOS: **cmd+alt+↑**, **cmd+alt+↓**. |
+| **ctrl+shift+alt+↑**, **ctrl+shift+alt+↓** | Copy the lines. On macOS: **shift+alt+↑**, **shift+alt+↓**. |
 | **ctrl+/** | Turn the lines into a comment, or back. |
 | **alt+↑**, **alt+↓** | Move the lines. |
 
@@ -171,6 +202,7 @@ With the language server of a language, the editor shows errors, documentation a
 renames, and fixes errors.
 It also colors names by what they stand for, such as a parameter wherever it is used.
 This works in the diff too.
+A file above 500 KB gets nothing of this, and the line at the bottom says so.
 The server starts with the first file of its language.
 When it is missing, the line at the bottom offers to install it.
 
@@ -272,7 +304,7 @@ For a folder without a repository, see the end of this section.
 - You can edit the text after the change and save it, as in the editor.
   The button **Revert** at a change takes back this one, and **ctrl+z** undoes that.
   Staged and deleted files, links and submodules can only be read.
-- The buttons of a file, and those of a whole list, are there when the pointer is on its row.
+- The buttons of a file, of a folder with all changes in it, and of a whole list are there when the pointer is on its row.
   **Stage** takes the file into the next commit, and **Unstage** takes it out again.
   When a staged file changes again, it is in both lists, and "Changes" has only what is new.
 - **Discard** brings a file back to its staged version, or to that of the last commit, and moves an untracked one to the trash.
@@ -285,13 +317,30 @@ For a folder without a repository, see the end of this section.
 - A file that sai has changed in another way since the list was shown stays as it is, and the page says so.
 - **Undo** at the latest commit removes the commit, keeps its changes staged, and puts its message below your draft.
   A merge cannot be undone here, and nothing can while a merge or a rebase is not finished.
-- `○` marks a commit that is not pushed.
-  **Push** shows how many there are, and creates the branch in the remote repository when it is not there yet.
-- **Pull** runs `git pull` with your settings, and shows how many commits are missing as far as git knows.
-  Without a setting such as `git config pull.rebase false`, git refuses it when both sides have new commits.
-  It does not start when it would replace a file that git ignores, such as `.env`.
 - A conflict has a `!`.
   Solve it in the file or let sai do it, then stage the file.
+- A click on a commit below the changes shows its files, and a click on one of them shows it before and after this commit.
+  A merge is compared with its first parent.
+  `○` marks a commit that is not pushed.
+
+The button below the message does what comes next:
+
+| Button | What it does |
+| --- | --- |
+| **Commit** | Commits what is staged. |
+| **Commit all** | Nothing is staged: stages all changes of the list and commits them, with the text that the files have at this moment. When the kind of a change is another one by now, or something outside of this folder is staged, it does nothing and says so. |
+| **Publish branch** | Creates the branch in the remote repository. |
+| **Push ↑2** | Pushes your 2 commits. |
+| **Pull ↓1** | Runs `git pull` with your settings. |
+| **Sync ↓1 ↑2** | Pulls and then pushes, but only when the pull has worked. |
+
+When sai has switched to another branch since the page has shown it, the button does nothing and says so.
+
+The line at the bottom has the same for the remote repository behind the branch, also while there are changes.
+When nothing is known to be new, its button asks the remote repository.
+
+Without a setting such as `git config pull.rebase false`, git refuses a pull when both sides have new commits.
+A pull does not start when it would replace a file that git ignores, such as `.env`.
 
 | Letter | Meaning |
 | --- | --- |
@@ -317,7 +366,7 @@ A commit takes them too when they are staged.
 The changes then count from the state that the folder had when the page was opened there first.
 sai keeps this state in `~/.sai/changes`, with a copy of the files, and writes nothing into the folder.
 
-- **Accept** at a file and **Accept all** make the present state the new start.
+- **Accept** at a file or a folder and **Accept all** make the present state the new start.
   **Discard** and **Revert** go back to the last accepted state.
 - **Create repository** runs `git init`, and then everything works as in any repository.
   All files are untracked in it, so it does not show any more what had changed before.

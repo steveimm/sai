@@ -1,10 +1,10 @@
-import ChevronDown from "lucide-solid/icons/chevron-down"
-import ChevronRight from "lucide-solid/icons/chevron-right"
-import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"
-import { Dynamic } from "solid-js/web"
+import CopyMinus from "lucide-solid/icons/copy-minus"
+import FilePlus from "lucide-solid/icons/file-plus"
+import FolderPlus from "lucide-solid/icons/folder-plus"
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack } from "solid-js"
 import { createAttempt } from "./attempt.ts"
+import { Button } from "./button.tsx"
 import { Dialog } from "./dialog.tsx"
-import { FileIcon } from "./file-icon.tsx"
 import { isFocusLost, mayTakeFocus } from "./focus.ts"
 import { type Item, openMenu } from "./menu.tsx"
 import { setSought, setWanted, showsView, sought, wanted } from "./panes.ts"
@@ -14,6 +14,7 @@ import { Rows, type ShowRow } from "./rows.tsx"
 import { project, RequestError, request, watch } from "./server.ts"
 import { closeTab, goTo, openTab, previewTab, selectedTab, type Tab, tabs } from "./tabs.ts"
 import { isIn, keyOf, type Naming, partsOf, type Row, rowsOf } from "./tree.ts"
+import { TreeField, TreeRow } from "./tree-row.tsx"
 import type { Entry } from "./types/Entry.ts"
 import type { Location } from "./types/Location.ts"
 import type { NewEntry } from "./types/NewEntry.ts"
@@ -50,6 +51,7 @@ function NameField(props: { name: string; isFolder: boolean; finish: (name: stri
 
 /** The files of the project. A folder is read when it is opened. */
 export default function FilesView() {
+    let view!: HTMLDivElement
     const [open, setOpen] = remembered<string[]>(`folders ${project()?.folder}`, [], isPaths)
     const [entries, setEntries] = createSignal<ReadonlyMap<string, Entry[]>>(new Map())
     const [naming, setNaming] = createSignal<Naming>()
@@ -57,6 +59,16 @@ export default function FilesView() {
     const { attempt, problem, setProblem } = createAttempt()
 
     const rows = createMemo(() => rowsOf(entries(), open(), naming()))
+    /** The path of the row that had the focus last, until another file is opened. */
+    const [chosen, setChosen] = createSignal<string>()
+    const rowAt = (path: string | undefined) => rows().find((row) => row.path === path && !row.isNamed)
+    /** What the user sees selected: the chosen row, or that of the open file. When sai has moved or deleted the chosen one, the nearest folder. */
+    const current = createMemo(() => {
+        const path = chosen()
+        if (!path) return rowAt(selectedTab()?.path)
+        const folderAt = (folder: string) => rows().find((row) => isIn(row, folder) && !row.isNamed)
+        return rowAt(path) ?? parentsOf(path).reverse().map(folderAt).find(Boolean)
+    })
     const indexOf = (path: string) => rows().findIndex((row) => isIn(row, path))
     let show!: ShowRow
     /** Whether the user has gone to no other row and to no other part of the page while he had to wait. */
@@ -120,13 +132,20 @@ export default function FilesView() {
     )
 
     let opened: string | undefined
+    /** The file for which the folders were opened last. After a reload, those that the user has closed since then stay closed. */
+    const [followed, setFollowed] = remembered(`followed ${project()?.folder}`, "", (stored) => typeof stored === "string")
+    let isReloaded = true
     createEffect(
         on(
             () => selectedTab()?.path,
             (path) => {
                 // The user sees what he has opened here.
-                const isKnown = path === opened
+                const isClosed = isReloaded && path === followed() && !parentsOf(path).every((folder) => open().includes(folder))
+                const isKnown = path === opened || isClosed
                 opened = undefined
+                isReloaded = false
+                setFollowed(path ?? "")
+                setChosen(undefined)
                 setSought(!path || isKnown || isOutside(path) ? undefined : { path, isFolder: false })
             },
         ),
@@ -172,10 +191,10 @@ export default function FilesView() {
     // It ends for good, or the field would come back and take the focus when a file has this name again.
     createEffect(() => naming() && !rows().some((row) => row.isNamed) && setNaming(undefined))
     const endNaming = (isLeft: boolean) => {
-        const { path, folder } = naming() ?? {}
         setNaming(undefined)
-        const index = indexOf(path ?? folder ?? "")
-        if (!isLeft) show(index < 0 ? undefined : index, true)
+        if (isLeft) return
+        const row = current()
+        show(row && rows().indexOf(row), true)
     }
 
     let isBusy = false
@@ -198,7 +217,8 @@ export default function FilesView() {
             setOpen(open().map((folder) => (isWithin(folder, from) ? path + folder.slice(from.length) : folder)))
         }
         await refresh([now.folder, folderOf(path)])
-        setNaming(undefined)
+        // The user can have started another one in the meantime.
+        if (naming() === now) setNaming(undefined)
         if (!isDone || isLeft) return
         openFolders(parentsOf(path))
         if (now.path || now.isFolder) show(indexOf(path), isWaiting())
@@ -248,6 +268,24 @@ export default function FilesView() {
         }
         openMenu({ x: event.clientX, y: event.clientY }, items)
     }
+    /** The buttons above the tree take no focus, so they end a field themselves. As everywhere else, its name counts. */
+    const leaveField = () => view.querySelector("input")?.blur()
+    const createHere = (isFolder: boolean) => {
+        const row = current()
+        // A row with a field is not selected.
+        const folder = naming()?.folder ?? (row?.isFolder ? row.path : row?.folder) ?? ""
+        leaveField()
+        startNaming({ folder, isFolder })
+    }
+    const collapse = () => {
+        leaveField()
+        setOpen([])
+        show(0, false)
+    }
+    const choose = (event: FocusEvent) => {
+        const row = rowOf(event)
+        if (row && !row.isNamed) setChosen(row.path)
+    }
     const rename = (path: string, isFolder: boolean) => startNaming({ folder: folderOf(path), isFolder, path })
     const switchFolder = (row: Row) => (row.isOpen ? closeFolders : openFolders)(partsOf(row))
 
@@ -285,70 +323,47 @@ export default function FilesView() {
         else previewTab({ kind: "file", path: row.path })
     }
 
-    const Name = (own: { row: Row }) => (
-        <button
-            type="button"
-            class="name"
-            classList={{ ignored: own.row.isIgnored }}
-            aria-expanded={own.row.isFolder ? own.row.isOpen : undefined}
-            aria-pressed={own.row.isFolder ? undefined : own.row.path === selectedTab()?.path}
-            onClick={(event) => click(event, own.row)}
-            onDblClick={() => !own.row.isFolder && openFile(own.row.path)}
-            onPointerEnter={({ currentTarget: name }) => {
-                name.title = name.scrollWidth > name.clientWidth ? own.row.name : ""
-            }}
-        >
-            <Icon row={own.row} />
-            <Show when={own.row.name.includes("/")} fallback={own.row.name}>
-                <For each={partsOf(own.row)}>
-                    {(path, index) => (
-                        <>
-                            <Show when={index() > 0}>
-                                <span class="folder">/</span>
-                            </Show>
-                            <span class="part" data-path={path}>
-                                {nameIn(path)}
-                            </span>
-                        </>
-                    )}
-                </For>
-            </Show>
-        </button>
-    )
-    const Icon = (own: { row: Row }) => (
-        <>
-            <span class="chevron">
-                <Show when={own.row.isFolder}>
-                    <Dynamic component={own.row.isOpen ? ChevronDown : ChevronRight} size={14} />
-                </Show>
-            </span>
-            <FileIcon path={own.row.name} isFolder={own.row.isFolder} isOpen={own.row.isOpen} />
-        </>
-    )
-
     return (
         // biome-ignore lint/a11y/noStaticElementInteractions: the buttons in the rows have the focus
         <div
             class="files"
+            ref={view}
             onKeyDown={press}
+            onFocusIn={choose}
             onContextMenu={showMenu}
             // What the user does here counts more than a file that is still sought.
             on:pointerdown={() => setSought(undefined)}
             on:wheel={{ handleEvent: () => setSought(undefined), passive: true }}
         >
+            <div class="head">
+                <b class="one-line">{nameIn(project()?.folder ?? "") || project()?.name}</b>
+                <Button name="New file" icon={FilePlus} size={16} press={() => createHere(false)} />
+                <Button name="New folder" icon={FolderPlus} size={16} press={() => createHere(true)} />
+                <Button name="Collapse folders" icon={CopyMinus} size={16} press={collapse} />
+            </div>
             <Rows rows={rows()} keyOf={keyOf} onReady={(ready) => (show = ready)}>
                 {(row) => (
-                    <div class="entry" style={{ "--depth": row().depth }}>
-                        <Show when={row().isNamed} fallback={<Name row={row()} />}>
-                            <Icon row={row()} />
-                            <NameField
-                                name={nameIn(naming()?.path ?? "")}
-                                isFolder={row().isFolder}
-                                finish={finishNaming}
-                                cancel={() => endNaming(false)}
+                    <Show
+                        // Another name gets a new field, and the same one keeps its field when its row changes.
+                        when={row().isNamed && naming()}
+                        keyed
+                        fallback={
+                            <TreeRow
+                                item={row()}
+                                isPressed={row().path === selectedTab()?.path}
+                                isChosen={row() === current()}
+                                isDim={row().isIgnored}
+                                onClick={(event) => click(event, row())}
+                                onDblClick={() => !row().isFolder && openFile(row().path)}
                             />
-                        </Show>
-                    </div>
+                        }
+                    >
+                        {({ path = "", isFolder }) => (
+                            <TreeField item={row()}>
+                                <NameField name={nameIn(path)} isFolder={isFolder} finish={finishNaming} cancel={() => endNaming(false)} />
+                            </TreeField>
+                        )}
+                    </Show>
                 )}
             </Rows>
             <Show when={problem()}>

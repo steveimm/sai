@@ -7,9 +7,9 @@ function focusedView(): EditorView | null {
     return editor ? EditorView.findFromDOM(editor) : null
 }
 
-/** The selected lines, such as `#10-20`. Those of the text before a change have other numbers now. */
+/** The selected lines, such as `#10-20`. Those of the text before a change and in a commit have other numbers now. */
 function selectedLines({ dom, state }: EditorView): string {
-    if (state.selection.main.empty || dom.matches(".cm-merge-a")) return ""
+    if (state.selection.main.empty || dom.matches(".cm-merge-a") || selectedTab()?.kind === "commit") return ""
     const { from, to } = state.selection.main
     const first = state.doc.lineAt(from).number
     // A selection of whole lines ends at the start of the next one.

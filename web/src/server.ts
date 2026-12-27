@@ -68,7 +68,7 @@ interface Options {
     signal?: AbortSignal
 }
 
-const fail = () => {
+export const fail = () => {
     throw new RequestError(0, "There is no connection to sai serve.")
 }
 
@@ -94,7 +94,7 @@ export async function* requestLines<Output>(path: string, input: Record<string, 
     }
 }
 
-async function send(method: string, path: string, input: Record<string, unknown>, { token, signal }: Options): Promise<Response> {
+export async function send(method: string, path: string, input: Record<string, unknown>, { token, signal }: Options): Promise<Response> {
     const isGet = method === "GET"
     const query = isGet ? `?${new URLSearchParams(Object.entries(input).map(([name, value]) => [name, String(value)]))}` : ""
     const headers: Record<string, string> = { authorization: `Bearer ${token ?? ownToken}` }
@@ -166,10 +166,28 @@ async function greet(options: Options, isWanted: boolean): Promise<Welcome> {
     })
 }
 
+/** Tries a token that the user has typed, or the whole address with it at its end. Returns whether the server takes it. */
+export function logIn(typed: string): Promise<boolean> {
+    // A terminal can break it into two lines.
+    givenToken = /[0-9a-f]{64}(?=\W*$)/.exec(typed.replace(/\s/g, ""))?.[0]
+    return connect()
+}
+
 /** Opens the folder of this page, because the user wants it. */
 export const openAgain = () => connect(true)
 
-async function connect(isWanted = false) {
+let connecting: Promise<boolean> | undefined
+
+/** Returns whether the server has not refused the token. The page can ask twice, such as when enter was pressed twice, but connects only once. */
+async function connect(isWanted = false): Promise<boolean> {
+    if (socket) return true
+    connecting ??= tryToConnect(isWanted).finally(() => {
+        connecting = undefined
+    })
+    return connecting
+}
+
+async function tryToConnect(isWanted: boolean): Promise<boolean> {
     // The address can change until the server has answered, and only this token was tried then.
     const given = givenToken
     givenToken = undefined
@@ -189,25 +207,30 @@ async function connect(isWanted = false) {
             setReason(message)
             setConnection(state)
         } else if (status === 401) {
-            if (given) connect()
-            else setConnection("refused")
+            // The one that is stored, or one that the user has entered since then.
+            if (given || givenToken) return tryToConnect(isWanted)
+            setConnection("refused")
+            return false
         } else {
             givenToken ??= given
             endRequests()
             retry()
         }
-        return
+        return true
     }
     accept()
     projectId = welcome.id
 
     const known = project()
     if (known && known.version !== welcome.version) {
-        if (mayReload()) return location.reload()
+        if (mayReload()) {
+            location.reload()
+            return true
+        }
         setConnection("outdated")
         // The user can get rid of the unsaved text.
         setTimeout(() => connect(), RETRY)
-        return
+        return true
     }
     if (!known) {
         // A reload and a bookmark lead to this folder again.
@@ -215,6 +238,7 @@ async function connect(isWanted = false) {
         setProject(welcome)
     }
     open()
+    return true
 }
 
 function retry() {

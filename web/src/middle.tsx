@@ -9,6 +9,7 @@ import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
 import { below } from "./languages.ts"
 import { Line } from "./line.tsx"
+import { showsMedia, showText } from "./media.ts"
 import { isCode } from "./panes.ts"
 import { Path } from "./path.tsx"
 import { nameIn } from "./paths.ts"
@@ -18,9 +19,14 @@ import { close, closing, forgetDraft, hasUnsavedText, setClosing } from "./unsav
 
 const EditorView = lazy(() => import("./editor.tsx"))
 const DiffView = lazy(() => import("./diff.tsx"))
+const MediaView = lazy(() => import("./media-view.tsx"))
 
 function TabName(props: { tab: Tab }) {
-    const kind = () => props.tab.kind === "diff" && (props.tab.staged ? " staged" : " changed")
+    const kind = () => {
+        const { tab } = props
+        if (tab.kind === "commit") return ` ${tab.id.slice(0, 7)}`
+        return tab.kind === "diff" && (tab.staged ? " staged" : " changed")
+    }
     return (
         <>
             <FileIcon path={props.tab.path} />
@@ -37,9 +43,10 @@ function CloseDialog(props: { tab: Tab }) {
         const { tab } = props
         setClosing(undefined)
         const { documentAt } = await import("./documents.ts")
-        if (await documentAt(tab.path).save()) closeTab(tab)
-        // Its view says why.
-        else selectTab(tab)
+        if (await documentAt(tab.path).save()) return closeTab(tab)
+        // Its text says why.
+        selectTab(tab)
+        showText(tab)
     }
     const drop = () => {
         const { tab } = props
@@ -61,7 +68,10 @@ function CloseDialog(props: { tab: Tab }) {
 
 /** The open files and changes, and below them the one that is selected. */
 export function Middle() {
-    const shows = (kind: Tab["kind"]) => selectedTab()?.kind === kind
+    const shows = (view: "file" | "diff" | "media") => {
+        const tab = selectedTab()
+        return tab !== undefined && (showsMedia(tab) ? "media" : tab.kind === "file" ? "file" : "diff") === view
+    }
     let middle!: HTMLElement
     let views!: HTMLDivElement
     // The keys after enter must not go to where the user was before. The editor takes the focus from here when it has the text.
@@ -112,13 +122,16 @@ export function Middle() {
                     </For>
                 </TabBar>
             </Show>
-            <Show when={selectedTab()}>{(tab) => <Path path={tab().path} />}</Show>
+            <Show when={selectedTab()}>{(tab) => <Path tab={tab()} />}</Show>
             <div class="views" ref={views} tabIndex={-1}>
                 <Kept isShown={shows("file")}>
                     <EditorView />
                 </Kept>
                 <Kept isShown={shows("diff")}>
                     <DiffView />
+                </Kept>
+                <Kept isShown={shows("media")}>
+                    <MediaView />
                 </Kept>
             </div>
             <Bottom />

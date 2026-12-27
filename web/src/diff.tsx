@@ -12,18 +12,20 @@ import { mayTakeFocus } from "./focus.ts"
 // It has to know each place that the user leaves.
 import "./jumps.ts"
 import { Kept } from "./kept.tsx"
+import { showsMedia } from "./media.ts"
 import { Notices } from "./notices.tsx"
-import { git, isOffline, request, watch } from "./server.ts"
+import { connection, git, isOffline, request, watch } from "./server.ts"
 import { isSame, selectedTab, step, type Tab, tabs, target } from "./tabs.ts"
+import type { OfCommit } from "./types/OfCommit.ts"
 import type { Sides } from "./types/Sides.ts"
-import { unsaved } from "./unsaved.ts"
+import { isEditable, unsaved } from "./unsaved.ts"
 
 /** Below this width in pixels, both sides are in one column, as in VS Code. */
 const MIN_TWO_COLUMNS = 900
 
 const features = new Compartment()
 
-type DiffTab = Extract<Tab, { kind: "diff" }>
+type DiffTab = Exclude<Tab, { kind: "file" }>
 
 const linesOf = (text: string) => Text.of(text.split(/\r\n?|\n/))
 
@@ -43,13 +45,17 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
     const [isWide, setWide] = createSignal<boolean>()
     const [changedOnDisk, setChangedOnDisk] = createSignal({})
     watch(
-        () => (props.isShown && !props.tab.staged ? [props.tab.path] : []),
+        () => (props.isShown && isEditable(props.tab) ? [props.tab.path] : []),
         () => setChangedOnDisk({}),
     )
     const load = async (_: unknown, { value }: { value: Loaded | undefined }): Promise<Loaded> => {
-        const { path, staged } = props.tab
+        const { tab } = props
+        const read = () =>
+            tab.kind === "commit"
+                ? request<Sides>("GET", "/api/commits/file", { id: tab.id, path: tab.path } satisfies OfCommit)
+                : request<Sides>("GET", "/api/changes/file", { path: tab.path, staged: tab.staged })
         try {
-            const [sides, language] = await Promise.all([request<Sides>("GET", "/api/changes/file", { path, staged }), syntaxOf(path)])
+            const [sides, language] = await Promise.all([read(), syntaxOf(tab.path)])
             return { sides, language }
         } catch (error) {
             // Without a connection, the last text stays.
@@ -57,9 +63,13 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
             return { ...value, problem: (error as Error).message }
         }
     }
-    const [loaded] = createResource(() => props.isShown && [git(), changedOnDisk()], load)
+    // A commit never changes, so it is read again only after the connection was lost.
+    const news = () => (props.tab.kind === "commit" ? connection() === "open" : [git(), changedOnDisk()])
+    // Every change of the tabs would load it again.
+    const isShown = createMemo(() => props.isShown)
+    const [loaded] = createResource(() => isShown() && news(), load)
 
-    const isUnsaved = () => !props.tab.staged && unsaved().has(props.tab.path)
+    const isUnsaved = () => isEditable(props.tab) && unsaved().has(props.tab.path)
     /** The document that the user edits here. Unsaved text stays in view, also when the file is gone. */
     const edited = createMemo<Document | undefined>((before) => {
         const { sides, problem } = loaded.latest ?? {}
@@ -209,7 +219,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
 }
 
 export default function DiffView() {
-    const diffs = () => tabs().filter((tab) => tab.kind === "diff")
+    const diffs = () => tabs().filter((tab): tab is DiffTab => tab.kind !== "file" && !showsMedia(tab))
     return (
         <For each={diffs()}>
             {(tab) => (

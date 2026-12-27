@@ -103,16 +103,20 @@ src/web/project.rs     one project: its folder, its paths and what runs for it
 src/web/tab.rs         the WebSocket of one tab and its messages
 src/web/pane.rs        sai or a shell in a terminal that all tabs share, with modes.rs for what a later tab has to hear
 src/web/pty.rs         opens a pseudo-terminal, and reads and writes it
+src/web/journal.rs     what happens, for the terminal in which the server was started
 src/web/terminals.rs   the terminals of a project with a shell, and the connection of a tab to one
 src/web/watch.rs       tells a tab what has changed on disk
 src/web/work.rs        runs what waits for a drive outside of the threads of tokio
 src/web/git.rs         runs git, and its state for all tabs
 src/web/hidden.rs      the repository below ~/.sai for a folder that has none
-src/web/changes.rs     lists, compares, stages, commits, pushes and pulls changes
+src/web/changes.rs     lists, compares, stages and discards changes
+src/web/commits.rs     lists commits and their files, commits, and takes the latest one back
+src/web/remote.rs      pushes, pulls, and does both
 src/web/trash.rs       moves files to the trash of the system
 src/web/branches.rs    lists, switches and creates branches
 src/web/files.rs       lists, reads, saves, creates, renames and deletes files
 src/web/search.rs      searches in all files, and replaces what the page has shown
+src/web/patterns.rs    which files a search includes and excludes
 src/web/names.rs       finds a file by a part of its name, or by a path in the output of sai
 src/web/language/mod.rs      the language servers that sai knows, and the connection of a tab to one
 src/web/language/process.rs  a running language server, which stays while its pages come and go
@@ -122,7 +126,7 @@ src/web/language/disk.rs     tells the language servers what has changed on disk
 src/web/language/environment.rs  finds the Python environments, and which one counts for a part of a project
 src/web/types.rs       writes the types of the page
 
-web/src/main.tsx       starts the page
+web/src/main.tsx       starts the page, with login.tsx for a token that is out of date
 web/src/layout.tsx     the strip and the panes, with kept.tsx for views that stay while they are hidden
 web/src/bar.tsx        the bar at the top, with bar.css, which also has the pane at the bottom
 web/src/folders.tsx    the list of folders, to open and close them
@@ -143,7 +147,7 @@ web/src/sai.tsx        the pane of sai, with paste.ts for what is pasted there
 web/src/links.ts       the paths in the output of sai that open a file
 web/src/mention.ts     names the selected lines in the input of sai
 web/src/server.ts      token, requests, the WebSocket and what has changed on disk
-web/src/keys.ts        every shortcut of the page
+web/src/keys.ts        every shortcut of the page, and shortcuts.tsx has the list of these and all others for the user
 web/src/codemirror.ts  colors and extensions of every view with code
 web/src/syntaxes.ts    the language of a file by its name, with own-syntaxes.ts for those that CodeMirror does not have
 web/src/name-colors.ts  colors names by the code around them, and has the kinds that tokens.ts takes from a language server
@@ -161,14 +165,17 @@ web/src/environments.tsx  chooses the Python environment
 web/src/below.tsx      what a language server shows there, and its list in the pane at the bottom
 web/src/paths.ts       the parts of a path
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
-web/src/files.tsx, search.tsx, changes.tsx, servers.tsx  the views on the left, with tree.ts for the rows of the files
+web/src/files.tsx, search.tsx, changes.tsx, servers.tsx  the views on the left
+web/src/commits.tsx    the commits below the changes and their files
+web/src/next.ts        what the one button for commits and the remote repository does next, with remote.ts for what runs
+web/src/tree.ts        the rows of a tree, from what the server lists or from the paths of some files, with tree-row.tsx for their look
 web/src/programs.ts    which language servers are installed and run, for servers.tsx and below.tsx
 web/src/names.tsx      opens a file by its name
 web/src/branches.tsx   switches to a branch
 web/src/picker.tsx     the list with a field that both have
 web/src/fields.tsx     the fields and switches of a search, for the project and for find.tsx, which searches in one file
 web/src/button.tsx     a button that is only an icon
-web/src/small.tsx      such a button in a list that moves, which acts only on what the user has seen
+web/src/small.tsx      such a button in a list that moves, which acts only on what the user has seen, see press.ts
 web/src/problem.tsx    says why something was not done, with attempt.ts for actions that can fail
 web/src/rows.tsx       a long list of which only the rows on screen exist
 web/src/found.tsx      the names and matches in such a list
@@ -176,7 +183,9 @@ web/src/icons.ts       which icon a file has, with file-icon.tsx to show it
 web/file-icons.ts      the chosen icons, read from their package during the build
 web/src/menu.tsx, dialog.tsx                the menu of a right click, and a question
 web/src/notices.tsx    what the views in the middle say about a file, such as a conflict
-web/src/editor.tsx, diff.tsx                the views in the middle
+web/src/editor.tsx, diff.tsx, media-view.tsx  the views in the middle
+web/src/media.ts       which files are pictures, videos or sounds, by their ending
+web/src/large.ts       the large files that the user has asked for
 web/src/columns.tsx    two texts in one or two editors, with the buttons to take back a change
 web/src/compare.ts     finds what differs between two texts
 ```
@@ -497,7 +506,11 @@ web/src/compare.ts     finds what differs between two texts
 - Any page can open the address of sai with a wrong token or a folder of its choice.
   So the page stores a token only after the server has accepted it, and opens an unknown folder only after a question.
 - What is in the project is data.
-  It goes out as JSON and never with a type that a browser runs, and texts of a language server go through `clean`.
+  It goes out as JSON or as `application/octet-stream`, and never with a type that a browser runs.
+  Texts of a language server go through `clean`.
+- The page loads the bytes of a picture with the token and makes a `blob:` of them, so no address works without it.
+  An SVG is only shown in `<img>`, where its scripts never run, and from a `data:` address.
+  The user can open the address of a picture in a tab, where the scripts of an SVG run, and those of a `blob:` could read the token.
 - Paths of the page go through `Project::resolve`, which follows links and refuses what is outside of the project.
   Renaming and deleting use `Project::place`, which does not follow them, or they would act on what the link leads to.
   Only `files::open` and `files::lines` also read outside, because a definition can be in a library.
@@ -554,12 +567,13 @@ web/src/compare.ts     finds what differs between two texts
   So what sai has changed in the meantime stays.
 - An action must not lose what the user has not chosen, and git does not protect that.
   For it, a path is also a folder with this name, `switch` replaces ignored files, and a `.gitignore` that sai has changed counts at once.
-  So a discard moves what git does not have to the trash, see `trash::send`, and a pull looks first, see `changes::ignored_in_the_way`.
+  So a discard moves what git does not have to the trash, see `trash::send`, and a pull looks first, see `remote::ignored_in_the_way`.
 - An action of git has no terminal, so it fails when it needs a password.
   It goes on when the tab or the project is closed, and stops when the server ends, see `git::end`.
   So a git that writes always runs through `git::run`, and `read` is for all others.
 - A list moves while the agent works.
   So a button in it is a `Small`, which acts on what it had when it was pressed, and does nothing right after it got something else.
+  The one button for commits and the remote repository is like that too, see `createPress`, or a double click would commit and push.
 
 #### Files, editor and diff
 
@@ -581,8 +595,14 @@ web/src/compare.ts     finds what differs between two texts
 - A replacement names each match by its first byte and the hash of the file, and needs the query of the list, not that of the fields.
   The server searches the file again for them and writes with `files::write`, which refuses another hash.
 - Only the page knows about unsaved text, so it leaves such a file out of a replacement itself.
+- A file above `MAX_UNASKED` is answered with 428 until the user wants it, and is read again only when he loads it, see `large.ts`.
+  Above `MAX_OPEN`, Firefox stands still for seconds and a save does not arrive.
+  Above `MAX_SERVED`, each key would wait for the language server.
+- A large text is never written to the storage of the browser, because each try would hold up the keys, see `MAX_DRAFT`.
 - The buttons to replace are off until the list is complete and fits the fields.
   Nothing above the list changes its height after a replacement, or another match gets below the pointer.
+- The patterns for files mean what they mean in VS Code, and not in a `.gitignore`: `apps/one` counts in every folder.
+  A pattern with a place, such as `./apps`, keeps the walker out of all other folders, see `Pattern::folders`.
 - `Matches` looks at each line without its end, or `\s+$` would change the line ends of Windows.
 - Columns and lengths for the page count as JavaScript does, and `start` counts bytes.
 

@@ -15,6 +15,7 @@ use crate::start;
 use crate::text::{display_path, expand_home};
 use crate::web::api::{Failure, Nothing};
 use crate::web::git;
+use crate::web::journal;
 use crate::web::language::{self, Kind, LanguageServer};
 use crate::web::project::Project;
 
@@ -130,6 +131,7 @@ impl Projects {
         }
         ensure!(!state.is_ending, "sai serve is ending");
         tokio::spawn(project.clone().run());
+        journal::tell(project.folder(), format!("folder opened: {}", display_path(project.folder())));
         state.open.push(project.clone());
         Ok(project)
     }
@@ -212,6 +214,7 @@ pub async fn close(projects: Arc<Projects>, Close { id, is_sure }: Close) -> Res
     state.open.retain(|open| open.id() != id);
     state.closed.insert(id, project.running.clone());
     project.close();
+    journal::tell(project.folder(), "folder closed");
     Ok(ClosedFolder { running })
 }
 

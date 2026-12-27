@@ -1,8 +1,8 @@
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Lines, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -29,14 +29,19 @@ impl Server {
         Self::run(sandbox.command(&["serve", "--port", "0"]))
     }
 
-    pub fn run(mut command: Command) -> Self {
+    pub fn run(command: Command) -> Self {
+        Self::run_with_journal(command).0
+    }
+
+    /// The same with the lines that follow the address.
+    fn run_with_journal(mut command: Command) -> (Self, Lines<BufReader<ChildStdout>>) {
         let mut process = command.stdout(Stdio::piped()).spawn().unwrap();
-        let mut line = String::new();
-        BufReader::new(process.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
+        let line = lines.next().unwrap().unwrap();
         let (address, token) = line.trim().strip_prefix("http://").and_then(|line| line.split_once("/#token=")).unwrap();
         let mut server = Self { process, address: address.into(), token: token.into(), project: String::new() };
         server.project = server.open(json!({ "folder": null, "isWanted": false }));
-        server
+        (server, lines)
     }
 
     /// Opens a folder and returns the address of its project.
@@ -577,11 +582,46 @@ fn a_page_can_stage_and_commit() {
     assert_eq!(ask("POST", "/api/changes/stage", json!({ "files": files })).0, 200);
     tab.wait("the staged file", |tab| states(tab) == 2);
     assert_eq!(ask("GET", "/api/changes", json!(null)).1["staged"][0]["letter"], "A");
-    let (status, error) = ask("POST", "/api/changes/commit", json!({ "message": " " }));
+    let branch = ask("GET", "/api/changes", json!(null)).1["branch"].take();
+    let (status, error) = ask("POST", "/api/changes/commit", json!({ "message": " ", "branch": branch }));
     assert!(status == 422 && error["error"].as_str().unwrap().contains("empty commit message"), "{error}");
-    assert_eq!(ask("POST", "/api/changes/commit", json!({ "message": "Start" })).0, 200);
+    assert_eq!(ask("POST", "/api/changes/commit", json!({ "message": "Start", "branch": branch })).0, 200);
     tab.wait("the commit", |tab| states(tab) == 3);
     assert_eq!(ask("GET", "/api/changes", json!(null)).1["commits"][0]["subject"], "Start");
+}
+
+#[test]
+fn the_terminal_shows_what_happens_and_no_file_can_control_it() {
+    let sandbox = Sandbox::new("serve-journal", |_, _| text("Hello."));
+    let git = |args: &[&str]| {
+        let own = ["-c", "user.name=a", "-c", "user.email=a@a", "-c", "commit.gpgsign=false"];
+        assert!(Command::new("git").args(own).args(args).current_dir(sandbox.path("work")).status().unwrap().success());
+    };
+    git(&["init", "-qb", "main"]);
+    git(&["commit", "-qm", "One", "--allow-empty"]);
+    sandbox.write("work/old", "changed before");
+    let (server, mut lines) = Server::run_with_journal(sandbox.command(&["serve", "--port", "0"]));
+    assert_eq!(lines.next().unwrap().unwrap(), server.token);
+    // Each line has the time, the folder and what has happened.
+    let mut next = || lines.next().unwrap().unwrap().splitn(3, "  ").skip(1).collect::<Vec<_>>().join(": ");
+
+    server.request("GET", "/api/projects", &[("authorization", "Bearer wrong")], "");
+    assert_eq!(next(), "sai serve: ✗ login with a wrong token from 127.0.0.1");
+    let mut tab = server.tab();
+    assert_eq!(next(), "work: page connected");
+    tab.say(json!({ "type": "show", "paths": [], "isVisible": true }));
+    tab.wait("the state of git", |tab| tab.heard.iter().any(|message| message["type"] == "git"));
+    assert_eq!(server.ask("POST", "/api/files/create", json!({ "path": "a\u{1b}[2Jb", "isFolder": false })).0, 200);
+    assert_eq!(next(), "work: changed ab");
+    git(&["commit", "-qm", "Two", "--allow-empty"]);
+    let commit = next();
+    assert!(commit.starts_with("work: commit ") && commit.ends_with(" Two"), "{commit}");
+    git(&["switch", "-qc", "other"]);
+    assert_eq!(next(), "work: on branch other");
+    assert_eq!(server.ask("POST", "/api/files/delete", json!({ "path": "gone" })).0, 404);
+    assert_eq!(next(), "work: ✗ gone does not exist.");
+    drop(tab);
+    assert_eq!(next(), "work: page disconnected");
 }
 
 #[test]
@@ -607,10 +647,27 @@ fn a_file_is_saved_only_over_the_version_that_was_read() {
 }
 
 #[test]
+fn a_picture_needs_the_login_and_is_never_a_page() {
+    let sandbox = Sandbox::new("serve-bytes", |_, _| text("Hello."));
+    sandbox.write("work/a.svg", "<svg><script>alert(1)</script></svg>");
+    let server = Server::start(&sandbox);
+    let path = format!("{}/api/bytes?path=a.svg", server.project);
+    assert_eq!(server.request("GET", &path, &[], "").0, 401);
+
+    let (status, reply) = server.request("GET", &path, &[("authorization", &format!("Bearer {}", server.token))], "");
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    assert_eq!((status, body), (200, "<svg><script>alert(1)</script></svg>"));
+    for header in ["content-type: application/octet-stream", "x-content-type-options: nosniff"] {
+        assert!(head.lines().any(|line| line == header), "{head}");
+    }
+}
+
+#[test]
 fn a_search_streams_its_matches_and_replaces_them() {
     let sandbox = Sandbox::new("serve-search", |_, _| text("Hello."));
     sandbox.write("work/a.txt", "one two\r\n");
     sandbox.write("work/b.txt", "one\n");
+    sandbox.write("work/c.txt", "one\n");
     let server = Server::start(&sandbox);
     let (login, own) = (format!("Bearer {}", server.token), format!("http://{}", server.address));
     let headers = [("authorization", &*login), ("origin", &own), ("content-type", "application/json")];
@@ -618,12 +675,18 @@ fn a_search_streams_its_matches_and_replaces_them() {
         |method: &str, path: &str, input: Value| server.request(method, &format!("{}{path}", server.project), &headers, &input.to_string());
 
     let query = |text: &str| json!({ "text": text, "isCaseSensitive": false, "isWholeWord": false, "isRegex": true });
-    let (status, reply) = send("POST", "/api/search", query("(ONE)"));
-    let found: Vec<Value> = reply.lines().filter_map(|line| serde_json::from_str(line).ok()).filter(Value::is_object).collect();
-    assert_eq!((status, found.len()), (200, 3), "{reply}");
+    let search = |text: &str, include: &str| {
+        let (status, reply) = send("POST", "/api/search", json!({ "query": query(text), "include": include, "exclude": "c*" }));
+        (status, reply.lines().filter_map(|line| serde_json::from_str(line).ok()).filter(Value::is_object).collect::<Vec<_>>())
+    };
+    let (status, found) = search("(ONE)", "");
+    assert_eq!((status, found.len()), (200, 3), "{found:?}");
     assert_eq!((&found[0]["path"], &found[1]["path"]), (&json!("a.txt"), &json!("b.txt")));
     assert_eq!(found[2], json!({ "type": "end", "hasMore": false, "notSearched": [] }));
-    assert_eq!(send("POST", "/api/search", query("(one")).0, 400);
+    assert_eq!(search("(one", "").0, 400);
+    assert_eq!(search("one", "./b*").1[0]["path"], "b.txt");
+    let reason = "Invalid pattern {b: unclosed alternate group";
+    assert_eq!(search("one", "{b").1, [json!({ "type": "invalid", "include": reason, "exclude": null })]);
 
     sandbox.write("work/b.txt", "one more\n");
     let files = found[..2].iter().map(|file| json!({ "path": file["path"], "hash": file["hash"], "starts": [0] }));

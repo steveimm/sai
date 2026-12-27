@@ -20,6 +20,7 @@ use crate::config::sai_dir;
 use crate::process::exec::Group;
 use crate::process::log;
 use crate::text::tail_str;
+use crate::web::journal;
 use crate::web::language::disk::Changes;
 use crate::web::language::programs::Program;
 use crate::web::language::{Ended, Kind, environment};
@@ -90,11 +91,13 @@ impl Start {
 /// Runs a language server until it ends, has nothing to do or is outdated.
 pub async fn run(start: Start, mut orders: mpsc::UnboundedReceiver<Order>, id: Id) {
     let kind = start.kind;
+    let project = start.part.iter().next().map(PathBuf::from).unwrap_or_default();
     // The drive of its folder can hang.
     let ended = match work::on_disk(move || Process::start(start)).await {
         Ok(None) => Ended::missing(kind, String::new()),
         Err(error) => Ended::missing(kind, format!("{error:#}")),
         Ok(Some(mut process)) => {
+            journal::tell(&project, format!("{} started", kind.name));
             id.0.store(process.child.id().unwrap_or_default(), Ordering::Relaxed);
             let ended = process.serve(&mut orders).await;
             id.0.store(0, Ordering::Relaxed);
@@ -104,6 +107,13 @@ pub async fn run(start: Start, mut orders: mpsc::UnboundedReceiver<Order>, id: I
             ended
         }
     };
+
+    match &ended {
+        Ended::Missing { text, .. } if text.is_empty() => {}
+        Ended::Missing { text, .. } => journal::warn(Some(&project), format!("{} does not start: {text}", kind.name)),
+        Ended::Crashed { text } => journal::warn(Some(&project), format!("{} has crashed: {text}", kind.name)),
+        _ => journal::tell(&project, format!("{} ended", kind.name)),
+    }
 
     // A page can have come in the last moment.
     orders.close();

@@ -2,7 +2,7 @@ import { isolateHistory } from "@codemirror/commands"
 import { goToNextChunk, unifiedMergeView } from "@codemirror/merge"
 import { Compartment, EditorState, type Extension, type StateEffect, type Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
-import { createEffect, createMemo, onMount, Show, untrack } from "solid-js"
+import { createEffect, createMemo, onCleanup, onMount, Show } from "solid-js"
 import { codeMenu } from "./code-menu.ts"
 import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf } from "./codemirror.ts"
 import { readOnly, revertWith } from "./columns.tsx"
@@ -12,8 +12,10 @@ import { find } from "./find.tsx"
 import { mayTakeFocus } from "./focus.ts"
 // It has to know each place that the user leaves.
 import "./jumps.ts"
+import { showsMedia } from "./media.ts"
 import { Notices } from "./notices.tsx"
 import { isOutside } from "./paths.ts"
+import { Question } from "./question.tsx"
 import { selectedTab, target } from "./tabs.ts"
 
 /** What the editor has to restore when the user comes back to a file. */
@@ -37,7 +39,7 @@ export default function Editor() {
     // While a diff is selected, this view is hidden and keeps its file.
     const current = createMemo<Document | undefined>((before) => {
         const tab = selectedTab()
-        return tab?.kind === "file" ? documentAt(tab.path) : before
+        return tab?.kind === "file" && !showsMedia(tab) ? documentAt(tab.path) : before
     })
 
     onMount(() => {
@@ -92,10 +94,10 @@ export default function Editor() {
             createEffect(() => {
                 const document = current()
                 if (!document || !isRead()) return
-                const path = document.path()
-                extensionFor(document).then((extension) => {
-                    if (shown === document && untrack(document.path) === path) configure(part, extension)
-                })
+                // Another one can take its place in the meantime, such as after a new name.
+                let isLatest = true
+                onCleanup(() => (isLatest = false))
+                extensionFor(document).then((extension) => isLatest && shown === document && configure(part, extension))
             })
         }
         load(language, (document) => syntaxOf(document.path()))
@@ -124,6 +126,7 @@ export default function Editor() {
     return (
         <div class="editor">
             <Show when={current()}>{(document) => <Notices document={document()} tab={{ kind: "file", path: document().path() }} />}</Show>
+            <Show when={current()}>{(document) => <Question text={document().question()} path={document().path()} />}</Show>
             <div class="text" ref={container} hidden={!current()?.text()} />
         </div>
     )

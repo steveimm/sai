@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::read::HEAD_BYTES;
 use super::{MAX_BYTES, Output, given, tool};
-use crate::find::{LeftOut, denied, walker};
+use crate::find::{LeftOut, composed_path, denied, walker};
 use crate::text::{clip, composed, expand_home, first_names, resolve};
 
 const MAX_MATCHES: usize = 100;
@@ -128,10 +128,6 @@ fn search_root(path: Option<&str>, cwd: &Path) -> Result<PathBuf> {
         File::open(&root).with_context(context)?;
     }
     Ok(root)
-}
-
-fn composed_path(path: &Path) -> PathBuf {
-    path.to_str().map_or_else(|| path.into(), |path| composed(path).into_owned().into())
 }
 
 /// Files below a folder in sorted order, with an optional glob. A folder that the user may not read is an error with its path.

@@ -70,7 +70,7 @@ Object.assign(globalThis, {
     },
 })
 
-const { checkBeforeReload, connection, git, openAgain, reason, RequestError, request, requestLines, start, watch } = await import(
+const { checkBeforeReload, connection, git, logIn, openAgain, reason, RequestError, request, requestLines, start, watch } = await import(
     "../src/server.ts"
 )
 const settle = () => new Promise((done) => setImmediate(done))
@@ -103,7 +103,10 @@ test("the page connects again and says anew what it shows", async (context) => {
 
     sockets[0].say({ type: "changed", paths: ["b", "c"] })
     assert.deepEqual(changed, [["c"], ["b"]])
-    sockets[0].say({ type: "git", state: { files: 2, branch: "main", commit: "1234567", unfinished: null, isHidden: false } })
+    sockets[0].say({
+        type: "git",
+        state: { files: 2, branch: "main", commit: "1234567", unfinished: null, ahead: 0, behind: 0, hasRemote: true, isHidden: false },
+    })
     assert.equal(git()?.files, 2)
 
     // The server is gone for a while, and then another one with the same token has started.
@@ -127,16 +130,20 @@ test("the page connects again and says anew what it shows", async (context) => {
     assert.equal(connection(), "open")
     context.mock.timers.tick(5000)
     assert.equal(connection(), "lost")
-    status.token = "new"
+    const fresh = "0a".repeat(32)
+    status.token = fresh
     context.mock.timers.tick(2000)
     await settle()
     assert.deepEqual([connection(), stored.get("token")], ["refused", "right"])
 
-    // The user opens the address of the new server.
-    location.hash = "#token=new"
+    // The user enters a wrong one, then opens the address of the new server, and also enters it, all before the first answer.
+    assert.equal(await logIn("wrong"), false)
+    const first = logIn("1".repeat(64))
+    location.hash = `#token=${fresh}`
     hashchange()
-    await settle()
-    assert.deepEqual([stored.get("token"), sockets.length], ["new", 3])
+    const second = logIn(`Token\nhttps://a/#token=${fresh.slice(0, 40)}\n  ${fresh.slice(40)}.\n`)
+    assert.deepEqual([await first, await second, await logIn(fresh)], [true, true, true])
+    assert.deepEqual([stored.get("token"), sockets.length], [fresh, 3])
 
     // Another server gets the address, and another tab has stored its token already.
     Object.assign(status, { token: "other", open: new Map([["/other", "2"]]) })
@@ -147,7 +154,7 @@ test("the page connects again and says anew what it shows", async (context) => {
         assert.equal(asked.at(-1), "/project/1/api/file")
     }
     await save()
-    assert.equal(lastToken, "new")
+    assert.equal(lastToken, fresh)
     // The page opens its own folder there, and never acts on the other one.
     checkBeforeReload(() => false)
     context.mock.timers.tick(2000)

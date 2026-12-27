@@ -21,6 +21,14 @@ commit: string | null,
  */
 unfinished: string | null, 
 /**
+ * How many commits only the branch has. Null when it is not in a remote repository yet.
+ */
+ahead: number | null, 
+/**
+ * How many commits only its upstream has, as far as git knows.
+ */
+behind: number, hasRemote: boolean, 
+/**
  * Whether the folder has no repository of its own.
  */
 isHidden: boolean, };

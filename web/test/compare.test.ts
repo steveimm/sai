@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Chunk } from "@codemirror/merge"
 import { Text } from "@codemirror/state"
-import { compare, takeBack } from "../src/compare.ts"
+import { changesTo, compare, takeBack } from "../src/compare.ts"
 
 const lines = (count: number, line: (index: number) => string) => Array.from({ length: count }, (_, index) => `${line(index)}\n`).join("")
 
@@ -29,6 +29,16 @@ test("each changed line of a long text is a change of its own", () => {
         [...Array(30).keys()].map((index) => index * 100 + 50),
     )
     assert.ok(changes.every((change) => lineOf(change.fromA) === lineOf(change.toA)))
+})
+
+test("a very long text follows another one at once, also when all of its lines are the same", () => {
+    const text = (first: string, last: string) => Text.of([first, ...Array(400_000).fill("0,0,0,0"), last, "end"])
+    const [before, after] = [text("a", "b"), text("c", "d")]
+    const started = performance.now()
+    const changes = changesTo(before, after)
+    assert.ok(performance.now() - started < 2000)
+    assert.ok(changes.apply(before).eq(after))
+    assert.equal(changes.mapPos(before.length - 1), after.length - 1)
 })
 
 test("a change is as small as possible", () => {

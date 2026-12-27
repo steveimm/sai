@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use hyper::StatusCode;
 use hyper::body::Bytes;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, RwLock, watch};
@@ -104,6 +104,7 @@ pub struct Look {
     unfinished: Option<&'static str>,
     /// When the config has changed, which names the remote repositories.
     config: Option<SystemTime>,
+    has_remote: bool,
     /// Only in a folder without a repository.
     pub hidden: Option<Hidden>,
 }
@@ -176,6 +177,17 @@ impl Repository {
         if let Some(last) = last { last } else { state_now(folder).await }
     }
 
+    /// Refuses what the user has started for another branch. sai can switch at any time, and the page hears of it later.
+    pub async fn check_branch(&self, folder: &Path, shown: &ShownBranch) -> Result<(), Failure> {
+        // Without a branch, git ends with an error.
+        let head = read(folder, ["symbolic-ref", "--quiet", "HEAD"]).await.unwrap_or_default();
+        if head.trim_end().strip_prefix("refs/heads/") == shown.branch.as_deref() {
+            return Ok(());
+        }
+        self.look();
+        Err(other_branch())
+    }
+
     /// Runs a git that changes something, with the hooks and the credentials of the user. What it needs from a user makes it fail.
     pub async fn change(
         &self,
@@ -236,6 +248,7 @@ pub fn failure(error: String) -> Failure {
 
 /// The state of the repository, as the page shows it.
 #[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Git {
     /// How many files have changed.
@@ -246,26 +259,40 @@ pub struct Git {
     commit: Option<String>,
     /// What git has not finished, such as "merging".
     unfinished: Option<&'static str>,
+    /// How many commits only the branch has. Null when it is not in a remote repository yet.
+    ahead: Option<usize>,
+    /// How many commits only its upstream has, as far as git knows.
+    behind: usize,
+    has_remote: bool,
     /// Whether the folder has no repository of its own.
-    #[serde(rename = "isHidden")]
     is_hidden: bool,
 }
 
 impl Look {
     /// That of a hidden repository. It has no branch and no commit that the user knows.
     pub fn of_hidden(status: Vec<u8>, hidden: Hidden) -> Self {
-        Self { status: status.into(), places: Bytes::new(), unfinished: None, config: None, hidden: Some(hidden) }
+        Self { status: status.into(), places: Bytes::new(), unfinished: None, config: None, has_remote: false, hidden: Some(hidden) }
     }
 
     fn state(&self) -> State {
         let prefix = self.places.split(|byte| *byte == b'\n').next().unwrap_or_default();
-        State { unfinished: self.unfinished, hidden: self.hidden.clone(), ..State::new(&self.status, prefix) }
+        State { unfinished: self.unfinished, has_remote: self.has_remote, hidden: self.hidden.clone(), ..State::new(&self.status, prefix) }
     }
 }
 
 /// The state at this moment. What the tabs show can be some seconds old.
 pub async fn state_now(folder: &Path) -> Result<State, Failure> {
     in_time(look_at(folder)).await.map(|look| look.state())
+}
+
+/// The branch that the page has shown when the user started an action. None when no branch was checked out.
+#[derive(Deserialize)]
+pub struct ShownBranch {
+    pub branch: Option<String>,
+}
+
+pub fn other_branch() -> Failure {
+    failure("Another branch is checked out now, so nothing was done.".into())
 }
 
 /// Asks git about the branch, its commit and the changed files in this folder. It can start a filter that the config names.
@@ -278,7 +305,7 @@ async fn look_at(folder: &Path) -> Result<Look, Failure> {
         Err(_) if is_missing(folder).await? => return hidden::look(folder).await,
         Err(failure) => return Err(failure),
     };
-    let status = output_of(folder, status, u64::MAX).await?;
+    let (status, remotes) = tokio::try_join!(output_of(folder, status, u64::MAX), output_of(folder, ["remote"], u64::MAX))?;
 
     let mut paths = places.split(|byte| *byte == b'\n').skip(1).map(|path| folder.join(OsStr::from_bytes(path)));
     let config = tokio::fs::metadata(paths.next().unwrap_or_default()).await.and_then(|metadata| metadata.modified()).ok();
@@ -288,7 +315,7 @@ async fn look_at(folder: &Path) -> Result<Look, Failure> {
             unfinished = Some(doing);
         }
     }
-    Ok(Look { status: status.into(), places: places.into(), unfinished, config, hidden: None })
+    Ok(Look { status: status.into(), places: places.into(), unfinished, config, has_remote: !remotes.is_empty(), hidden: None })
 }
 
 /// Whether the folder certainly has no repository. Otherwise git says why it cannot use the one that is there, such as that of another user.
@@ -388,6 +415,8 @@ pub struct State {
     pub ahead_behind: Option<(usize, usize)>,
     /// What git has not finished, such as "merging".
     pub unfinished: Option<&'static str>,
+    /// Whether there is a remote repository to push to.
+    pub has_remote: bool,
     pub hidden: Option<Hidden>,
     pub files: Vec<ChangedFile>,
 }
@@ -538,8 +567,17 @@ impl State {
 
 impl Git {
     pub fn new(look: &Look) -> Self {
-        let State { files, branch, commit, unfinished, hidden, .. } = look.state();
-        Self { files: files.len(), branch, commit: commit.map(|id| id.chars().take(7).collect()), unfinished, is_hidden: hidden.is_some() }
+        let state = look.state();
+        Self {
+            files: state.files.len(),
+            branch: state.branch,
+            commit: state.commit.map(|id| id.chars().take(7).collect()),
+            unfinished: state.unfinished,
+            ahead: state.ahead_behind.map(|(ahead, _)| ahead),
+            behind: state.ahead_behind.map_or(0, |(_, behind)| behind),
+            has_remote: state.has_remote,
+            is_hidden: state.hidden.is_some(),
+        }
     }
 }
 

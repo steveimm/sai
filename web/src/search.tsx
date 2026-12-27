@@ -1,31 +1,46 @@
+import Ellipsis from "lucide-solid/icons/ellipsis"
 import Replace from "lucide-solid/icons/replace"
 import ReplaceAll from "lucide-solid/icons/replace-all"
 import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js"
 import { Button } from "./button.tsx"
 import { Dialog } from "./dialog.tsx"
 import { Fields } from "./fields.tsx"
+import { isFocusLost } from "./focus.ts"
 import { FileName, MatchText } from "./found.tsx"
 import { searched, setWanted, wanted } from "./panes.ts"
 import { Problem } from "./problem.tsx"
+import { remembered } from "./remembered.ts"
 import { Rows, type ShowRow } from "./rows.tsx"
-import { RequestError, request, requestLines } from "./server.ts"
+import { project, RequestError, request, requestLines } from "./server.ts"
 import { ignoreRepeated, Small } from "./small.tsx"
 import { goTo, previewTab, type Tab } from "./tabs.ts"
 import type { Chosen } from "./types/Chosen.ts"
 import type { Found } from "./types/Found.ts"
 import type { FoundFile } from "./types/FoundFile.ts"
+import type { Invalid } from "./types/Invalid.ts"
 import type { Match } from "./types/Match.ts"
 import type { Query } from "./types/Query.ts"
 import type { Replace as Replacement } from "./types/Replace.ts"
 import type { Replaced } from "./types/Replaced.ts"
+import type { Search } from "./types/Search.ts"
 import { unsaved } from "./unsaved.ts"
 
 /** How long the user has to stop typing before the search starts, in milliseconds. */
 const PAUSE = 200
 
+/** Which files to search, and whether the user sees these fields. */
+interface Patterns {
+    include: string
+    exclude: string
+    isOpen: boolean
+}
+
+const isPatterns = (stored: Partial<Patterns> | null) =>
+    typeof stored?.include === "string" && typeof stored.exclude === "string" && typeof stored.isOpen === "boolean"
+
 /** What a search has found until now. */
 interface List {
-    query: Query
+    asked: Search
     /** When the last part has arrived. */
     since: number
     files: FoundFile[]
@@ -48,6 +63,15 @@ export default function SearchView() {
     let field!: HTMLInputElement
     let show!: ShowRow
     const [query, setQuery] = createSignal<Query>({ text: "", isCaseSensitive: false, isWholeWord: false, isRegex: false })
+    const [patterns, setPatterns] = remembered<Patterns>(
+        `patterns ${project()?.folder}`,
+        { include: "", exclude: "", isOpen: false },
+        isPatterns,
+    )
+    const include = createMemo(() => patterns().include)
+    const exclude = createMemo(() => patterns().exclude)
+    const asked = createMemo((): Search => ({ query: query(), include: include(), exclude: exclude() }))
+    const [invalid, setInvalid] = createSignal<Invalid>()
     const [replacement, setReplacement] = createSignal("")
     const [list, setList] = createSignal<List>()
     const [isSearching, setSearching] = createSignal(false)
@@ -94,17 +118,26 @@ export default function SearchView() {
     }
     const search = async () => {
         stop()
-        const asked = query()
-        if (!asked.text) return setList(undefined)
+        const now = asked()
+        if (!now.query.text) {
+            setInvalid(undefined)
+            return setList(undefined)
+        }
 
         running = new AbortController()
         const { signal } = running
         setSearching(true)
         // The last list stays until there is something new.
-        let next: List = { query: asked, since: 0, files: [], hasMore: false, notSearched: [] }
+        let next: List = { asked: now, since: 0, files: [], hasMore: false, notSearched: [] }
         try {
-            for await (const found of requestLines<Found>("/api/search", { ...asked }, signal)) {
+            for await (const found of requestLines<Found>("/api/search", { ...now }, signal)) {
                 if (signal.aborted) return
+                const wrong = found.find((one) => one.type === "invalid")
+                setInvalid(wrong)
+                if (wrong) {
+                    setList(undefined)
+                    break
+                }
                 if (next.files.length === 0) show(0, false)
                 const end = found.find((one) => one.type === "end")
                 next = { ...next, since: performance.now(), files: [...next.files, ...found.filter((one) => one.type === "file")], ...end }
@@ -120,7 +153,7 @@ export default function SearchView() {
     }
     createEffect(
         on(
-            query,
+            asked,
             () => {
                 stop()
                 clearNotes()
@@ -139,7 +172,7 @@ export default function SearchView() {
     })
 
     /** Only a complete list for what the fields say can be replaced, so nothing else gets below the pointer in the meantime. */
-    const canReplace = () => total() > 0 && list()?.query === query() && !isSearching() && !isReplacing()
+    const canReplace = () => total() > 0 && list()?.asked === asked() && !isSearching() && !isReplacing()
     const replace = async (chosen: Row[]) => {
         const now = list()
         if (!now || !canReplace()) return
@@ -152,7 +185,7 @@ export default function SearchView() {
         setReplacing(true)
         clearNotes()
         try {
-            const input = { query: now.query, replacement: replacement(), files } satisfies Replacement
+            const input = { query: now.asked.query, replacement: replacement(), files } satisfies Replacement
             const done = await request<Replaced>("POST", "/api/replace", input)
             const changed = new Map(done.files.map((file) => [file.path, file]))
             const left = now.files.map((file) => changed.get(file.path) ?? file).filter((file) => file.matches.length > 0)
@@ -176,6 +209,34 @@ export default function SearchView() {
         if (isPreview) previewTab(tab, match)
         else goTo(tab, match)
     }
+    let includeField!: HTMLInputElement
+    const switchPatterns = () => {
+        setPatterns({ ...patterns(), isOpen: !patterns().isOpen })
+        if (patterns().isOpen) includeField.focus()
+        else if (isFocusLost()) field.focus()
+    }
+    const PatternField = (own: { name: "include" | "exclude"; title: string; placeholder?: string; ref?: HTMLInputElement }) => (
+        <div hidden={!patterns().isOpen && !invalid()?.[own.name]}>
+            <Show when={patterns().isOpen}>
+                <label>
+                    <span class="caption">{own.title}</span>
+                    <div class="field">
+                        <input
+                            ref={own.ref}
+                            placeholder={own.placeholder}
+                            spellcheck={false}
+                            value={patterns()[own.name]}
+                            onInput={(event) => setPatterns({ ...patterns(), [own.name]: event.currentTarget.value })}
+                        />
+                    </div>
+                </label>
+            </Show>
+            {/* It is also the reason for an empty list when the fields are hidden. */}
+            <Show when={invalid()?.[own.name]}>
+                <span class="invalid">✗ {invalid()?.[own.name]}</span>
+            </Show>
+        </div>
+    )
     const Entry = (own: { row: Row }) => (
         <>
             <button
@@ -217,10 +278,28 @@ export default function SearchView() {
                 replacement={replacement()}
                 setReplacement={setReplacement}
                 replaceButtons={
-                    <Button name="Replace all" icon={ReplaceAll} size={16} isOff={!canReplace()} press={() => setAsking(true)} />
+                    <>
+                        <Button name="Replace all" icon={ReplaceAll} size={16} isOff={!canReplace()} press={() => setAsking(true)} />
+                        <Button
+                            name="Files to include and exclude"
+                            icon={Ellipsis}
+                            size={16}
+                            isExpanded={patterns().isOpen}
+                            isPressed={!patterns().isOpen && (include() + exclude()).trim() !== ""}
+                            press={switchPatterns}
+                        />
+                    </>
+                }
+                more={
+                    <>
+                        <PatternField name="include" title="Files to include" placeholder="*.ts, src/**/include" ref={includeField} />
+                        <PatternField name="exclude" title="Files to exclude" />
+                    </>
                 }
                 onReady={(ready) => (field = ready)}
-                press={(event, isReplacement) => event.key === "Enter" && event.target === field && !isReplacement && searchAgain()}
+                press={(event, isReplacement) =>
+                    event.key === "Enter" && event.target instanceof HTMLInputElement && !isReplacement && searchAgain()
+                }
             />
             <Problem text={error()} close={closeNotes} />
             <Show when={summary()}>
