@@ -84,11 +84,16 @@ pub fn background() -> Option<Rgb> {
 }
 
 /// Asks the terminal for its background color, and for its colors when that is not known.
-/// Every terminal answers the last question, which ends the wait.
+/// Asks nothing when it shows only those of its palette. Otherwise, it answers the last question, which ends the wait.
 /// Returns all input until then, because the user may already be typing. The terminal has to be in raw mode.
 pub fn ask() -> String {
+    let ask_color = match named_truecolor() {
+        // The background then changes only a few characters in code, and GNU Screen gives the last answer before the others.
+        Some(false) => return String::new(),
+        Some(true) => "",
+        None => ASK_COLOR,
+    };
     let mut stdout = io::stdout();
-    let ask_color = if named_truecolor().is_none() { ASK_COLOR } else { "" };
     let _ = write!(stdout, "\x1b]11;?\x1b\\{ask_color}\x1b[c").and_then(|()| stdout.flush());
 
     let mut reply = Vec::new();
