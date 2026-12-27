@@ -1,5 +1,34 @@
 # Changelog
 
+## [2.0.0](https://github.com/steveimm/sai/compare/v1.5.1...v2.0.0) (2026-12-27)
+
+
+### Features
+
+* browse, create, rename and delete files in the browser ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* code with sai in the browser with sai serve ([#150](https://github.com/steveimm/sai/issues/150)) ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* edit a file in its diff, and take back single changes ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* edit files in the browser, and keep unsaved text over a reload ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* errors, completions, definitions, rename and fixes in the browser ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* images, videos and sounds in the browser, also in the changes ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* install language servers for Python, TypeScript, Rust and C++ ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* open files from the output of sai, and add lines to its input ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* open several folders in one sai serve, each with its own sai ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* run terminals in the browser, which go on without the page ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* search, replace and open files by name in the browser ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* see and accept changes in the browser in a folder without git ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* see in the terminal what happens in sai serve ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* see the commits of a branch and what each one has changed ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* stage, discard, commit, push and pull in the browser ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* switch and create branches in the browser ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* use the right Python environment for each part of a project ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+
+
+### Bug Fixes
+
+* a .gitignore of any size cannot use up the memory ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+* find and grep name each folder that they leave out ([6c13f48](https://github.com/steveimm/sai/commit/6c13f4846c7c8aa87d99022c3c89dbd6cd0f4ced))
+
 ## [1.5.1](https://github.com/steveimm/sai/compare/v1.5.0...v1.5.1) (2026-12-25)
 
 
