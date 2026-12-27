@@ -17,7 +17,7 @@ use crate::web::language::programs::Programs;
 use crate::web::language::{Ended, WantedServer};
 use crate::web::projects::{Close, ClosedFolder, Folder, Open, Typed, Welcome};
 use crate::web::tab::{FromPage, ToPage};
-use crate::web::terminal::{CloseTerminal, Closed};
+use crate::web::terminal::{CloseTerminal, Closed, Paste};
 
 fn files(folder: &Path) -> BTreeMap<String, String> {
     let paths = fs::read_dir(folder).into_iter().flatten().map(|entry| entry.unwrap().path());
@@ -35,7 +35,7 @@ fn the_types_of_the_page_are_up_to_date() {
     export! {
         Failure FromPage ToPage Welcome Open Close ClosedFolder Typed Folder Changes Branches Target Sides OfChange SideOfCommit Undone More
         CommitFile OfCommit Location Entry Opening TextFile Save Saved NewEntry Rename Found Replace Replaced Search Name Names Links Wanted
-        Together Ended WantedServer Programs Part Environments Choice CloseTerminal Closed
+        Together Ended WantedServer Programs Part Environments Choice CloseTerminal Closed Paste
     }
 
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/types");

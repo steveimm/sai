@@ -41,6 +41,7 @@ const MAX_LAST_READS: usize = 64;
 const END_TIME: Duration = Duration::from_secs(5);
 /// Clears a terminal and turns off its modes.
 const RESET: &[u8] = b"\x1bc";
+const CTRL_V: &[u8] = b"\x16";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -175,6 +176,13 @@ impl Pane {
         if state.user == tab {
             state.order(Order::Write(keys));
         }
+    }
+
+    /// Gives sai what was pasted in the page besides text, and the key for it.
+    pub fn paste(&self, image: Option<String>) {
+        let state = self.state();
+        state.order(Order::Tell(News::Paste { image }));
+        state.order(Order::Write(Bytes::from_static(CTRL_V)));
     }
 
     /// Ends the program for good. Returns whether one was running.

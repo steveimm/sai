@@ -20,7 +20,7 @@ use crate::web::projects::{self, Projects};
 use crate::web::work;
 use crate::web::{language, terminal};
 
-/// Several files that are saved together, as after a rename, share it.
+/// Several files that are saved together, as after a rename, share it. An image that is pasted has to fit too.
 const MAX_BODY: usize = 20_000_000;
 /// For the text of one file. In JSON, some of its characters need two bytes.
 const MAX_SAVE: usize = 2 * files::MAX_OPEN as usize;
@@ -99,6 +99,7 @@ pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming
         (&Method::GET, "/api/languages") => run_async(project, request, programs::list).await,
         (&Method::POST, "/api/languages/start") => run_async(project, request, language::start).await,
         (&Method::POST, "/api/languages/stop") => run_async(project, request, language::stop).await,
+        (&Method::POST, "/api/paste") => run_async(project, request, terminal::paste).await,
         (&Method::POST, "/api/terminals/start") => run_async(project, request, terminal::start).await,
         (&Method::POST, "/api/terminals/close") => run_async(project, request, terminal::close).await,
         _ => Err(Failure::new(StatusCode::NOT_FOUND, "There is nothing at this address.")),

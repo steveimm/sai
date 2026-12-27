@@ -220,6 +220,8 @@ pub struct App {
     last_input: Instant,
     /// Since when input waits for the clipboard.
     pasting: Option<Instant>,
+    /// What the page has pasted and when it came, until its ctrl+v is there too.
+    from_page: Option<(Instant, Result<Pasted, &'static str>)>,
     dragging: Option<(u16, u16)>,
     drag_on_panel: bool,
     /// Where the input box was in the last frame.
@@ -246,7 +248,10 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let (done, mut finished) = unbounded_channel();
 
     let mut page = Page::new(options.pipe);
-    let background = page.next().await.map(|News::Colors { is_dark }| browser::background(is_dark));
+    let background = match page.next().await {
+        Some(News::Colors { is_dark }) => Some(browser::background(is_dark)),
+        _ => None,
+    };
     let (mut terminal, typed) = Terminal::new(background)?;
     // Uses the colors that are known since then.
     highlight::warm();
@@ -399,6 +404,7 @@ impl App {
             terminal_focused: None,
             last_input: Instant::now(),
             pasting: None,
+            from_page: None,
             dragging: None,
             drag_on_panel: false,
             input_area: Rect::default(),
@@ -441,7 +447,17 @@ impl App {
         input
     }
 
-    fn hear(&mut self, News::Colors { is_dark }: News) {
+    fn hear(&mut self, news: News) {
+        match news {
+            News::Colors { is_dark } => self.recolor(is_dark),
+            News::Paste { image } => {
+                self.from_page = Some((Instant::now(), clipboard::from_page(image.as_deref())));
+                self.paste_from_page();
+            }
+        }
+    }
+
+    fn recolor(&mut self, is_dark: bool) {
         Theme::new(Some(browser::background(is_dark)), colors::has_truecolor("")).install();
         // These keep their colors between two frames.
         self.views.values_mut().for_each(|view| view.transcript.recolor());
@@ -950,8 +966,22 @@ impl App {
     pub fn paste_clipboard(&mut self) {
         let since = Instant::now();
         self.pasting = Some(since);
+        if browser::is_in_browser() {
+            return self.paste_from_page();
+        }
         let done = self.done.clone();
         tokio::task::spawn_blocking(move || done.send(Done::Pasted(since, clipboard::paste())));
+    }
+
+    /// Pastes what the page has sent once its ctrl+v is there too. The two come in any order.
+    fn paste_from_page(&mut self) {
+        // An old one has lost its ctrl+v to another program, such as an editor.
+        if self.pasting.is_some()
+            && let Some((came, pasted)) = self.from_page.take()
+            && came.elapsed() < PASTE_TIME
+        {
+            self.pasted(pasted);
+        }
     }
 
     fn pasted(&mut self, pasted: Result<Pasted, &'static str>) {

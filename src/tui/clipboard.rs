@@ -11,6 +11,13 @@ use crate::browser::is_in_browser;
 use crate::llm::message::MAX_IMAGE_BYTES;
 use crate::tui::draft::Image;
 
+/// The tools of X, which reach the clipboard of the user over SSH too when the display is forwarded.
+const X_COPY: &[&[&str]] = &[&["xclip", "-selection", "clipboard"], &["xsel", "-bi"]];
+const X_IMAGE: &[&str] = &["xclip", "-selection", "clipboard", "-t", "image/png", "-o"];
+const X_TEXT: &[&str] = &["xclip", "-selection", "clipboard", "-o"];
+
+const NOTHING: &str = "No image or text found on the clipboard.";
+
 /// Terminals ignore longer sequences.
 const MAX_OSC52: usize = 100_000;
 /// How long the interface waits for a tool that copies.
@@ -20,9 +27,14 @@ fn has(variable: &str) -> bool {
     std::env::var_os(variable).is_some_and(|value| !value.is_empty())
 }
 
-/// Over SSH, the tools would use the clipboard of the wrong computer.
+/// Over SSH, the tools use the clipboard of the wrong computer, except those of X with a forwarded display.
 fn is_remote() -> bool {
     has("SSH_CONNECTION") || has("SSH_TTY")
+}
+
+/// The name of a forwarded display starts with a host, such as `localhost:10.0`, and that of one on this computer with a colon.
+fn has_forwarded_display() -> bool {
+    std::env::var("DISPLAY").is_ok_and(|display| !display.is_empty() && !display.starts_with(':'))
 }
 
 pub enum Copied {
@@ -33,17 +45,21 @@ pub enum Copied {
 
 /// Copies text with the system's own tool, or else through the terminal.
 pub fn copy(text: &str) -> Result<Copied, &'static str> {
-    let commands: &[&[&str]] = if cfg!(target_os = "macos") {
+    let commands: &[&[&str]] = if is_in_browser() {
+        &[]
+    } else if is_remote() {
+        if has_forwarded_display() { X_COPY } else { &[] }
+    } else if cfg!(target_os = "macos") {
         // Without a locale, pbcopy and pbpaste do not use UTF-8.
         &[&["env", "LC_ALL=en_US.UTF-8", "pbcopy"]]
     } else if has("WAYLAND_DISPLAY") {
-        &[&["wl-copy", "-t", "text/plain"], &["xclip", "-selection", "clipboard"], &["xsel", "-bi"]]
+        &[&["wl-copy", "-t", "text/plain"], X_COPY[0], X_COPY[1]]
     } else if has("DISPLAY") {
-        &[&["xclip", "-selection", "clipboard"], &["xsel", "-bi"]]
+        X_COPY
     } else {
         &[]
     };
-    if !is_remote() && !is_in_browser() && commands.iter().any(|command| pipe(command, text)) {
+    if commands.iter().any(|command| pipe(command, text)) {
         return Ok(Copied::ByTool);
     }
     // By default, tmux ignores sequences for the clipboard. Versions before 3.2 do not know this option.
@@ -90,19 +106,30 @@ pub enum Pasted {
     Text(String),
 }
 
+/// None for data that is not an image.
+fn image(data: &[u8]) -> Option<Result<Pasted, &'static str>> {
+    let image = Image::new(data)?;
+    let fits = data.len() as u64 <= MAX_IMAGE_BYTES;
+    Some(if fits { Ok(Pasted::Image(image)) } else { Err("The image on the clipboard is larger than 10 MB.") })
+}
+
+/// The same for what the page has found on the clipboard of its computer, in Base64.
+pub fn from_page(data: Option<&str>) -> Result<Pasted, &'static str> {
+    let data = BASE64_STANDARD.decode(data.ok_or(NOTHING)?).unwrap_or_default();
+    image(&data).unwrap_or(Err("Only images in PNG, JPEG, GIF and WebP can be pasted."))
+}
+
 /// The image or the text on the clipboard. The error says why there is none.
 pub fn paste() -> Result<Pasted, &'static str> {
-    if is_remote() {
-        return Err("Over SSH, paste text with the key of the terminal.");
-    }
-
-    let (images, texts): (&[&[&str]], &[&[&str]]) = if cfg!(target_os = "macos") {
+    let (images, texts): (&[&[&str]], &[&[&str]]) = if is_remote() {
+        if !has_forwarded_display() {
+            return Err("Paste text with the key of the terminal. Images need ssh -X or sai serve");
+        }
+        (&[X_IMAGE], &[X_TEXT])
+    } else if cfg!(target_os = "macos") {
         (&[&["pngpaste", "-"]], &[&["env", "LC_ALL=en_US.UTF-8", "pbpaste"]])
     } else {
-        (
-            &[&["wl-paste", "-n", "-t", "image/png"], &["xclip", "-selection", "clipboard", "-t", "image/png", "-o"]],
-            &[&["wl-paste", "-n"], &["xclip", "-selection", "clipboard", "-o"]],
-        )
+        (&[&["wl-paste", "-n", "-t", "image/png"], X_IMAGE], &[&["wl-paste", "-n"], X_TEXT])
     };
     let read = |command: &&[&str]| {
         let output = Command::new(command[0]).args(&command[1..]).stdin(Stdio::null()).stderr(Stdio::null()).output();
@@ -112,16 +139,16 @@ pub fn paste() -> Result<Pasted, &'static str> {
     let mut has_image_tool = false;
     for data in images.iter().filter_map(read) {
         has_image_tool = true;
-        if let Some(image) = Image::new(&data) {
-            let fits = data.len() as u64 <= MAX_IMAGE_BYTES;
-            return if fits { Ok(Pasted::Image(image)) } else { Err("The image on the clipboard is larger than 10 MB.") };
+        if let Some(pasted) = image(&data) {
+            return pasted;
         }
     }
     if let Some(text) = texts.iter().filter_map(read).filter_map(|data| String::from_utf8(data).ok()).find(|text| !text.is_empty()) {
         return Ok(Pasted::Text(text));
     }
     Err(match has_image_tool {
-        true => "No image or text found on the clipboard.",
+        true => NOTHING,
+        false if is_remote() => "Install xclip on the computer with sai to paste with ctrl+v",
         false if cfg!(target_os = "macos") => "No text found on the clipboard. Pasting an image needs pngpaste",
         false => "Install wl-clipboard or xclip to paste with ctrl+v",
     })
@@ -130,6 +157,19 @@ pub fn paste() -> Result<Pasted, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_page_sends_is_an_image_that_a_model_takes() {
+        let error = |data: &[u8]| from_page(Some(&BASE64_STANDARD.encode(data))).err().unwrap();
+        let mut large = b"\x89PNG".to_vec();
+        large.resize(MAX_IMAGE_BYTES as usize, 0);
+        assert!(matches!(from_page(Some(&BASE64_STANDARD.encode(&large))), Ok(Pasted::Image(image)) if image.mime == "image/png"));
+        large.push(0);
+        assert!(error(&large).contains("larger than 10 MB"));
+
+        assert!(error(b"BM").contains("PNG, JPEG, GIF and WebP"));
+        assert_eq!(from_page(None).err(), Some(NOTHING));
+    }
 
     #[test]
     fn a_tool_that_fails_has_not_copied() {

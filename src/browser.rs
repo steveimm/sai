@@ -26,6 +26,9 @@ const DARK: Rgb = (28, 28, 28);
 pub enum News {
     /// The page has these colors now. Comes first.
     Colors { is_dark: bool },
+    /// The image that the user has pasted, in Base64. None when there was neither an image nor a text.
+    /// The ctrl+v for it comes through the terminal, so that it keeps its place between the keys.
+    Paste { image: Option<String> },
 }
 
 /// Whether sai runs in the page, which can be on another computer.

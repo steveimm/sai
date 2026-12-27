@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error, Message, WebSocket, client};
 
-use crate::sandbox::{Sandbox, text};
+use crate::sandbox::{Sandbox, messages, text};
 
 /// Longer than the longest pause between two looks at the disk, which a slow computer can get to.
 pub const PATIENCE: Duration = Duration::from_secs(40);
@@ -320,6 +320,32 @@ fn sai_can_be_left_and_started_again() {
     tab.turn_to(100, 30);
     tab.wait_for_sai();
     assert_eq!(tab.terminal()["progress"], "running");
+}
+
+#[test]
+fn an_image_that_is_pasted_in_the_page_goes_to_the_model() {
+    let sandbox = Sandbox::new("serve-paste", |_, _| text("Understood."));
+    sandbox.configure("images = true");
+    let server = Server::start(&sandbox);
+    let mut tab = server.tab();
+    tab.turn_to(100, 30);
+    tab.wait_for_sai();
+    let paste = |image: Value| assert_eq!(server.ask("POST", "/api/paste", json!({ "image": image })), (200, Value::Null));
+
+    paste(Value::Null);
+    tab.wait_for("clipboard.");
+
+    // The keys come through the terminal and the image does not.
+    tab.keys("before");
+    tab.wait_for("before");
+    let image = "iVBORw0K";
+    paste(json!(image));
+    tab.keys("after\r");
+    tab.wait_for("Understood.");
+    let requests = sandbox.requests();
+    let content = &messages(&requests[0]).last().unwrap()["content"];
+    let url = format!("data:image/png;base64,{image}");
+    assert_eq!((&content[0]["text"], &content[1]["image_url"]["url"]), (&json!("before[Image 1]after"), &json!(url)));
 }
 
 /// A server whose terminals have a bash without the settings of anyone.

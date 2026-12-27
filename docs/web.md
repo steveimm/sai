@@ -18,6 +18,9 @@ When a script has started it with `&`, use `kill`, because the shell turns **ctr
 - sai goes on when you close the page.
   All tabs with this address show the same sai, in the size and the colors of the tab that you have used last.
   In a tab of another size, the first click only turns to it.
+- **ctrl+v** pastes an image or text from the computer with the browser, and **ctrl+shift+v** only the text, such as that of cells in a spreadsheet.
+  On macOS, use **cmd** in place of **ctrl**.
+  While an image is on its way, what you type appears after it, or after 10 seconds.
 - After `/quit`, **enter** starts sai again, with a new session.
 - The terminal shows what happens: pages that come and go, a login with a wrong token, files, commits and branches that have changed,
   what starts and ends, and what has failed.

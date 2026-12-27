@@ -158,11 +158,18 @@ A double click selects a word and a triple click a line.
 Hold **shift** while you drag to select with the terminal itself, or **option** in iTerm2 and **fn** in macOS Terminal.
 
 Copying uses `wl-copy`, `xclip` or `xsel` on Linux.
-Over SSH, or without one of them, it depends on the terminal.
+Without one of them, it depends on the terminal.
 GNOME Terminal and macOS Terminal do not support it.
 Pasting with **ctrl+v** needs `wl-paste` or `xclip` on Linux.
 On macOS, images need `pngpaste`.
-Over SSH, **ctrl+v** cannot read the clipboard of your computer, so paste text with the key of the terminal, such as **ctrl+shift+v**.
+
+Over SSH, paste text with the key of the terminal, such as **ctrl+shift+v**, and copying depends on the terminal.
+For images, there are two ways:
+
+- Connect with `ssh -X` and install `xclip` on the other computer.
+  Then **ctrl+v** pastes images and text from your computer.
+  Copying uses `xclip` too, and can need `ssh -Y`, which gives the other computer full access to your screen and keyboard.
+- Use [sai in the browser](web.md).
 
 ## Notifications
 
