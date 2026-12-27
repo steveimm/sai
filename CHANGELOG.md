@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.0.2](https://github.com/steveimm/sai/compare/v2.0.1...v2.0.2) (2026-12-27)
+
+
+### Features
+
+* search the list of shortcuts in the browser ([aaa44f7](https://github.com/steveimm/sai/commit/aaa44f7e4fd4df30697b28c2537cb3a2b0d73383))
+* word wrap in the editor in the browser with alt+z ([#157](https://github.com/steveimm/sai/issues/157)) ([aaa44f7](https://github.com/steveimm/sai/commit/aaa44f7e4fd4df30697b28c2537cb3a2b0d73383))
+
 ## [2.0.1](https://github.com/steveimm/sai/compare/v2.0.0...v2.0.1) (2026-12-27)
 
 
