@@ -1,0 +1,7 @@
+.question {
+    flex: 1;
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 12px;
+}

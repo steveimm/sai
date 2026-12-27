@@ -12,8 +12,10 @@ import { find } from "./find.tsx"
 import { mayTakeFocus } from "./focus.ts"
 // It has to know each place that the user leaves.
 import "./jumps.ts"
+import { showsMedia } from "./media.ts"
 import { Notices } from "./notices.tsx"
 import { isOutside } from "./paths.ts"
+import { Question } from "./question.tsx"
 import { selectedTab, target } from "./tabs.ts"
 
 /** What the editor has to restore when the user comes back to a file. */
@@ -37,7 +39,7 @@ export default function Editor() {
     // While a diff is selected, this view is hidden and keeps its file.
     const current = createMemo<Document | undefined>((before) => {
         const tab = selectedTab()
-        return tab?.kind === "file" ? documentAt(tab.path) : before
+        return tab?.kind === "file" && !showsMedia(tab) ? documentAt(tab.path) : before
     })
 
     onMount(() => {
@@ -124,6 +126,7 @@ export default function Editor() {
     return (
         <div class="editor">
             <Show when={current()}>{(document) => <Notices document={document()} tab={{ kind: "file", path: document().path() }} />}</Show>
+            <Show when={current()}>{(document) => <Question text={document().question()} path={document().path()} />}</Show>
             <div class="text" ref={container} hidden={!current()?.text()} />
         </div>
     )

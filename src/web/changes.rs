@@ -6,11 +6,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
-use crate::web::api::{Failure, Nothing};
+use crate::web::api::{Failure, Nothing, Reply};
 use crate::web::commits::{self, Commit};
-use crate::web::files::{self, MAX_BYTES};
+use crate::web::files::{self, MAX_BYTES, MAX_OPEN, Opening};
 use crate::web::git::{ChangedFile, Place, failure, read, read_file, shown, state_now};
 use crate::web::hidden::Hidden;
 use crate::web::project::Project;
@@ -76,6 +77,20 @@ pub struct Side {
     staged: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct OfChange {
+    path: String,
+    staged: bool,
+    is_before: bool,
+    /// As in `Opening`.
+    #[serde(default)]
+    known: String,
+    #[serde(default)]
+    is_wanted: bool,
+}
+
 /// A file before and after its change.
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,32 +132,58 @@ pub async fn list(project: Arc<Project>, _: Nothing) -> Result<Changes, Failure>
     })
 }
 
-/// What the page shows of a file. After its last change is gone, both sides are the same.
-pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<Sides, Failure> {
+/// The change of a file, or the file without one, and where its versions are.
+async fn find(project: &Arc<Project>, path: String, staged: bool) -> Result<(Place, ChangedFile), Failure> {
     let state = project.repository.state(project.folder()).await?;
     let place = state.place(project.folder());
-    let files = state.files;
     // After `git rm --cached`, a file is in the state twice, with one letter each.
-    let file = match files.into_iter().filter(|file| file.name() == path).max_by_key(|file| file.letter(staged).is_some()) {
-        Some(file) => file,
-        None => {
-            let (project, wanted) = (project.clone(), path.clone());
-            work::on_disk(move || project.resolve(wanted)).await?;
-            ChangedFile { path: path.into(), ..ChangedFile::default() }
-        }
+    let file = state.files.into_iter().filter(|file| file.name() == path).max_by_key(|file| file.letter(staged).is_some());
+    if let Some(file) = file {
+        return Ok((place, file));
+    }
+    let (project, wanted) = (project.clone(), path.clone());
+    work::on_disk(move || project.resolve(wanted)).await?;
+    Ok((place, ChangedFile { path: path.into(), ..ChangedFile::default() }))
+}
+
+/// What git calls the version of a file, such as `HEAD:./src/main.rs`.
+pub fn version_of(name: &str, path: &Path) -> OsString {
+    let mut version = OsString::from(name);
+    version.push(":./");
+    version.push(path);
+    version
+}
+
+/// One side of a change as it is, for a picture, a video or a sound.
+pub async fn bytes(project: Arc<Project>, wanted: OfChange) -> Result<Reply, Failure> {
+    let OfChange { path, staged, is_before, known, is_wanted } = wanted;
+    if !staged && !is_before {
+        return files::bytes(project, Opening { path, known, is_wanted }).await;
+    }
+    let (place, file) = find(&project, path, staged).await?;
+    let version = match (is_before, file.letter(staged)) {
+        (true, Some('A' | 'U')) | (false, Some('D')) => return Err(no_version()),
+        (true, Some('!')) => version_of(":2", &file.path),
+        (true, Some(_)) => version_of(if staged { "HEAD" } else { "" }, file.old_path(staged).unwrap_or(&file.path)),
+        _ => version_of("", &file.path),
     };
-    let version_of = |name: &str, path: &Path| {
-        let mut version = OsString::from(name);
-        version.push(":./");
-        version.push(path);
-        version
-    };
+    let bytes = read_file(&place, &version, MAX_OPEN).await.map_err(|_| no_version())?;
+    files::bytes_of_version(&file.name(), bytes, &known, is_wanted)
+}
+
+pub fn no_version() -> Failure {
+    Failure::new(StatusCode::NOT_FOUND, "There is no such version.")
+}
+
+/// What the page shows of a file. After its last change is gone, both sides are the same.
+pub async fn file(project: Arc<Project>, Side { path, staged }: Side) -> Result<Sides, Failure> {
+    let (place, file) = find(&project, path, staged).await?;
     let version = async |name: &str, path: &Path| {
         let version = version_of(name, path);
         if file.is_submodule {
             return read(&place, [OsStr::new("rev-parse"), &version]).await.map(|commit| submodule(&commit));
         }
-        files::text(&shown(path), read_file(&place, &version, MAX_BYTES).await?)
+        files::text(&shown(path), read_file(&place, &version, MAX_BYTES).await?, MAX_BYTES)
     };
     let latest = async || {
         if staged { Ok((version("", &file.path).await?, false)) } else { on_disk(&project, &file.path).await }
@@ -230,10 +271,10 @@ async fn on_disk(project: &Arc<Project>, path: &Path) -> Result<(String, bool), 
         if metadata.is_symlink() {
             return Ok((place.read_link()?.into_os_string().into_encoded_bytes(), false));
         }
-        Ok((files::read(&place)?, is_plain))
+        Ok((files::read(&place, MAX_BYTES)?, is_plain))
     };
     match work::on_disk(look).await {
-        Ok((bytes, can_edit)) => Ok((files::text(&shown(path), bytes)?, can_edit)),
+        Ok((bytes, can_edit)) => Ok((files::text(&shown(path), bytes, MAX_BYTES)?, can_edit)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok((String::new(), false)),
         Err(error) => Err(failure(format!("Cannot read {}: {error}", shown(path)))),
     }

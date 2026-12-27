@@ -4,12 +4,10 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use futures_util::stream::poll_fn;
 use grep_matcher::{Captures, LineTerminator, Matcher};
 use grep_regex::{RegexCaptures, RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{Searcher, SearcherBuilder, Sink, SinkMatch};
-use http_body_util::{BodyExt, StreamBody};
-use hyper::body::{Bytes, Frame};
+use hyper::body::Bytes;
 use hyper::{Response, StatusCode};
 use ignore::DirEntry;
 use regex::Regex;
@@ -18,8 +16,8 @@ use tokio::sync::mpsc;
 
 use crate::find::{denied, walker};
 use crate::text::{clip, tail_str};
-use crate::web::api::{Failure, Reply};
-use crate::web::files::{self, Location, MAX_BYTES, Save, TextFile};
+use crate::web::api::{self, Failure, Reply};
+use crate::web::files::{self, MAX_BYTES, Save};
 use crate::web::patterns::{Invalid, Scope};
 use crate::web::project::Project;
 
@@ -258,7 +256,7 @@ impl Output {
 /// Answers with a line of JSON for each file while the search runs, which ends when the page closes the connection.
 pub fn search(project: Arc<Project>, Search { query, include, exclude }: Search) -> Result<Reply, Failure> {
     let matcher = query.matcher()?;
-    let (page, mut found) = mpsc::channel(1);
+    let (page, found) = mpsc::channel(1);
     let mut output = Output { page, waiting: Vec::new(), sent: Instant::now() };
     tokio::task::spawn_blocking(move || match Scope::new(project.folder(), &include, &exclude) {
         Ok(scope) => search_folder(project.folder(), scope, &matcher, output),
@@ -267,8 +265,7 @@ pub fn search(project: Arc<Project>, Search { query, include, exclude }: Search)
             output.send();
         }
     });
-    let frames = poll_fn(move |context| found.poll_recv(context).map(|bytes| bytes.map(|bytes| Ok(Frame::data(bytes)))));
-    Ok(Response::new(StreamBody::new(frames).boxed_unsync()))
+    Ok(Response::new(api::stream(found)))
 }
 
 fn search_folder(folder: &Path, scope: Scope, matcher: &RegexMatcher, mut output: Output) {
@@ -290,7 +287,7 @@ fn search_folder(folder: &Path, scope: Scope, matcher: &RegexMatcher, mut output
             }
         };
         let path = name(entry.path());
-        let bytes = match files::read(entry.path()) {
+        let bytes = match files::read(entry.path(), MAX_BYTES) {
             Ok(bytes) if files::is_binary(&bytes) => continue,
             // The page cannot name a file whose path is not UTF-8.
             Ok(bytes) if bytes.len() as u64 <= MAX_BYTES && entry.path().to_str().is_some() => bytes,
@@ -321,7 +318,7 @@ pub fn replace(project: &Project, Replace { query, replacement, files }: Replace
             Ok(()) => count += chosen.starts.len(),
             Err(failure) => problems.push(failure.error),
         }
-        let bytes = project.resolve(&chosen.path).ok().and_then(|file| files::read(&file).ok()).unwrap_or_default();
+        let bytes = project.resolve(&chosen.path).ok().and_then(|file| files::read(&file, MAX_BYTES).ok()).unwrap_or_default();
         let (matches, _) = matches_in(&matcher, &bytes, MAX_MATCHES, || true);
         now.push(FoundFile { path: chosen.path, hash: files::hash(&bytes), matches });
     }
@@ -331,7 +328,7 @@ pub fn replace(project: &Project, Replace { query, replacement, files }: Replace
 /// Holds up no save of another file while it looks for the matches, which can take long.
 fn replace_in(project: &Project, matcher: &RegexMatcher, replacement: &str, is_regex: bool, chosen: &Chosen) -> Result<(), Failure> {
     let Chosen { path, hash, starts } = chosen;
-    let TextFile { text: old, hash: found_hash } = files::open(project, Location { path: path.clone() })?;
+    let (old, found_hash) = files::small(project, path)?;
     // `write` reads the file again and compares only that, so the new text could come from another version.
     if found_hash != *hash {
         return Err(files::has_changed(path));
@@ -354,7 +351,7 @@ fn replace_in(project: &Project, matcher: &RegexMatcher, replacement: &str, is_r
     });
     new.extend_from_slice(&old[copied..]);
 
-    let save = Save { path: path.clone(), text: files::text(path, new)?, hash: hash.clone() };
+    let save = Save { path: path.clone(), text: files::text(path, new, MAX_BYTES)?, hash: hash.clone() };
     files::write(project, &save, false).map(drop)
 }
 

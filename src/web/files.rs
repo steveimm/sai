@@ -4,19 +4,32 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use http_body_util::{BodyExt, Full};
 use hyper::StatusCode;
+use hyper::body::Bytes;
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 
 use crate::files::{overwrite, regular_file};
 use crate::find::walker;
 use crate::text::{NO_HASH, clip};
 use crate::tools::read::HEAD_BYTES;
-use crate::web::api::Failure;
+use crate::web::api::{self, Failure, Reply};
 use crate::web::project::Project;
+use crate::web::work;
 
-/// The browser keeps unsaved text in a storage that has room for five million characters.
+/// What a search, a diff and a change of several files at once look at.
 pub const MAX_BYTES: u64 = 5_000_000;
+/// The user has to ask for a larger file, because it takes a while.
+const MAX_UNASKED: u64 = 10_000_000;
+/// The page gets slow with a larger text.
+pub const MAX_OPEN: u64 = 100_000_000;
+/// How much of a file is sent at once.
+const CHUNK: usize = 256 << 10;
+/// How a file starts that git-lfs has not replaced by its content.
+const POINTER: &[u8] = b"version https://git-lfs.github.com/spec/";
 /// How much of a line a list needs, in bytes.
 const MAX_LINE: usize = 10_000;
 
@@ -53,10 +66,24 @@ pub struct WantedLines {
     lines: Vec<usize>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Opening {
+    pub path: String,
+    /// The version that the page has already, which is not sent again.
+    #[serde(default)]
+    pub known: String,
+    /// Whether the user has asked for the file although it is large.
+    #[serde(default)]
+    pub is_wanted: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct TextFile {
-    pub text: String,
+    /// None when the page has this version.
+    pub text: Option<String>,
     pub hash: String,
 }
 
@@ -155,11 +182,11 @@ fn only_folder_in(place: &Path) -> Option<String> {
     is_only.then(|| first.file_name().into_string().ok())?
 }
 
-/// One byte more than the page can edit is enough for `text` to refuse it.
-pub fn read(file: &Path) -> io::Result<Vec<u8>> {
-    let size = regular_file(file)?.len().min(MAX_BYTES);
+/// One byte more than the limit is enough for `text` to refuse it.
+pub fn read(file: &Path, max: u64) -> io::Result<Vec<u8>> {
+    let size = regular_file(file)?.len().min(max);
     let mut bytes = Vec::with_capacity(size as usize + 1);
-    File::open(file)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    File::open(file)?.take(max + 1).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
@@ -168,33 +195,133 @@ pub fn is_binary(bytes: &[u8]) -> bool {
 }
 
 /// The text of a file with this name. What the page would damage by saving it again is refused.
-pub fn text(name: &str, bytes: Vec<u8>) -> Result<String, Failure> {
-    let refuse = |what: &str| Failure::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, format!("{name} is {what}."));
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(too_large(name));
+pub fn text(name: &str, bytes: Vec<u8>, max: u64) -> Result<String, Failure> {
+    if bytes.len() as u64 > max {
+        return Err(too_large(name, max));
     }
-    if is_binary(&bytes) {
-        return Err(refuse("a binary file"));
-    }
-    String::from_utf8(bytes).map_err(|_| refuse("not UTF-8"))
+    refuse_binary(name, &bytes)?;
+    String::from_utf8(bytes).map_err(|_| no_text(name, "not UTF-8"))
 }
 
-fn too_large(name: &str) -> Failure {
-    Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("{name} is larger than 5 MB."))
+fn no_text(name: &str, what: &str) -> Failure {
+    Failure::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, format!("{name} is {what}."))
+}
+
+fn refuse_binary(name: &str, bytes: &[u8]) -> Result<(), Failure> {
+    if is_binary(bytes) { Err(no_text(name, "a binary file")) } else { Ok(()) }
+}
+
+fn too_large(name: &str, max: u64) -> Failure {
+    Failure::new(StatusCode::PAYLOAD_TOO_LARGE, format!("{name} is larger than {}.", megabytes(max)))
+}
+
+fn megabytes(size: u64) -> String {
+    format!("{} MB", size / 1_000_000)
+}
+
+/// Refuses what is too large, and with another status what is so large that the user has to ask for it.
+fn check_size(name: &str, size: u64, is_wanted: bool) -> Result<(), Failure> {
+    if size > MAX_OPEN {
+        return Err(too_large(name, MAX_OPEN));
+    }
+    if size > MAX_UNASKED && !is_wanted {
+        return Err(Failure::new(StatusCode::PRECONDITION_REQUIRED, format!("{name} has {}.", megabytes(size))));
+    }
+    Ok(())
 }
 
 /// A definition can be outside of the project, such as in the standard library. The page names such a file by its whole path.
 /// It can only be read, because everything else goes through `Project::resolve`.
-pub fn open(project: &Project, Location { path }: Location) -> Result<TextFile, Failure> {
-    let file = if Path::new(&path).is_absolute() { path.clone().into() } else { project.resolve(&path)? };
-    let bytes = read(&file).map_err(|error| failed("read", &path, &error))?;
-    Ok(TextFile { hash: hash(&bytes), text: text(&path, bytes)? })
+fn readable(project: &Project, path: &str) -> Result<PathBuf, Failure> {
+    if Path::new(path).is_absolute() { Ok(path.into()) } else { project.resolve(path) }
+}
+
+pub fn open(project: &Project, Opening { path, known, is_wanted }: Opening) -> Result<TextFile, Failure> {
+    let file = readable(project, &path)?;
+    let failed = |error| failed("read", &path, &error);
+    let size = regular_file(&file).map_err(failed)?.len();
+    // Whether the page has this version is only known after it was read.
+    if let Err(question) = check_size(&path, size, is_wanted || !known.is_empty()) {
+        // Nobody has to allow what cannot be shown.
+        refuse_binary(&path, &read(&file, HEAD_BYTES).map_err(failed)?)?;
+        return Err(question);
+    }
+
+    let bytes = read(&file, MAX_OPEN).map_err(failed)?;
+    let hash = hash(&bytes);
+    if hash == known {
+        return Ok(TextFile { text: None, hash });
+    }
+    check_size(&path, bytes.len() as u64, is_wanted)?;
+    Ok(TextFile { text: Some(text(&path, bytes, MAX_OPEN)?), hash })
+}
+
+/// A file of the project with its hash, for work on many files at once.
+pub fn small(project: &Project, path: &str) -> Result<(String, String), Failure> {
+    let bytes = read(&readable(project, path)?, MAX_BYTES).map_err(|error| failed("read", path, &error))?;
+    let hash = hash(&bytes);
+    Ok((text(path, bytes, MAX_BYTES)?, hash))
+}
+
+/// Sends a file as it is, for a picture, a video or a sound. The page names its kind, because the server never does so.
+pub async fn bytes(project: Arc<Project>, Opening { path, known, is_wanted }: Opening) -> Result<Reply, Failure> {
+    let open = move || {
+        let place = project.resolve(&path)?;
+        let failed = |error| failed("read", &path, &error);
+        let metadata = regular_file(&place).map_err(failed)?;
+        let version = format!("{:x}-{:x}-{:x}", metadata.mtime(), metadata.mtime_nsec(), metadata.len());
+        if version == known {
+            return Ok(None);
+        }
+        check_size(&path, metadata.len(), is_wanted)?;
+        let mut file = File::open(&place).map_err(failed)?;
+        let mut head = Vec::new();
+        file.by_ref().take(POINTER.len() as u64).read_to_end(&mut head).map_err(failed)?;
+        check_pointer(&path, &head)?;
+        Ok(Some((file, head, metadata.len(), version)))
+    };
+    let Some((file, head, size, version)) = work::on_disk(open).await? else { return Ok(api::unchanged()) };
+
+    let (page, parts) = mpsc::channel(2);
+    tokio::task::spawn_blocking(move || {
+        // It can have grown since, and the page expects exactly this size.
+        let mut rest = head.as_slice().chain(file).take(size);
+        loop {
+            let mut part = Vec::with_capacity(CHUNK);
+            // With less than its size, the connection ends, and the page asks again.
+            let Ok(1..) = rest.by_ref().take(CHUNK as u64).read_to_end(&mut part) else { break };
+            if page.blocking_send(Bytes::from(part)).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(api::bytes(api::stream(parts), size, &version))
+}
+
+/// The same for a version that git has.
+pub fn bytes_of_version(path: &str, bytes: Vec<u8>, known: &str, is_wanted: bool) -> Result<Reply, Failure> {
+    let version = hash(&bytes);
+    if version == known {
+        return Ok(api::unchanged());
+    }
+    check_size(path, bytes.len() as u64, is_wanted)?;
+    check_pointer(path, &bytes)?;
+    let size = bytes.len() as u64;
+    Ok(api::bytes(Full::from(bytes).boxed_unsync(), size, &version))
+}
+
+fn check_pointer(path: &str, head: &[u8]) -> Result<(), Failure> {
+    if !head.starts_with(POINTER) {
+        return Ok(());
+    }
+    let error = format!("{path} is only a pointer here, because git-lfs has not loaded its content.");
+    Err(Failure::new(StatusCode::UNPROCESSABLE_ENTITY, error))
 }
 
 /// The lines of these files, which count from 0. One that is not there is empty.
 pub fn lines(project: &Project, Wanted { files }: Wanted) -> Result<Vec<Vec<String>>, Failure> {
     let read = |WantedLines { path, lines }: WantedLines| {
-        let text = open(project, Location { path }).map(|file| file.text).unwrap_or_default();
+        let (text, _) = small(project, &path).unwrap_or_default();
         let all: Vec<&str> = text.lines().collect();
         lines.iter().map(|line| clip(all.get(*line).unwrap_or(&""), MAX_LINE)).collect()
     };
@@ -212,12 +339,12 @@ pub fn save(project: &Project, input: Save) -> Result<Saved, Failure> {
 
 /// Writes a text over the version with this hash. Only with `creates`, the file can also be gone.
 pub fn write(project: &Project, Save { path, text, hash: known }: &Save, creates: bool) -> Result<Saved, Failure> {
-    if text.len() as u64 > MAX_BYTES {
-        return Err(too_large(path));
+    if text.len() as u64 > MAX_OPEN {
+        return Err(too_large(path, MAX_OPEN));
     }
     let _lock = project.lock_files();
     let file = project.resolve(path)?;
-    let old = match read(&file) {
+    let old = match read(&file, MAX_OPEN) {
         Ok(old) => Some(old),
         Err(error) if creates && error.kind() == ErrorKind::NotFound => None,
         Err(error) => return Err(failed("read", path, &error)),
@@ -238,10 +365,10 @@ pub fn save_all(project: &Project, Together { files }: Together) -> Result<(), F
     let mut places = Vec::new();
     for Save { path, text, hash: known } in &files {
         if text.len() as u64 > MAX_BYTES {
-            return Err(too_large(path));
+            return Err(too_large(path, MAX_BYTES));
         }
         let place = project.resolve(path)?;
-        let old = read(&place).map_err(|error| failed("read", path, &error))?;
+        let old = read(&place, MAX_BYTES).map_err(|error| failed("read", path, &error))?;
         if hash(&old) != *known {
             return Err(has_changed(path));
         }
@@ -331,6 +458,10 @@ mod tests {
         Location { path: path.into() }
     }
 
+    fn opening(path: &str) -> Opening {
+        Opening { path: path.into(), known: String::new(), is_wanted: false }
+    }
+
     fn change(project: &Project, path: &str, text: &str, hash: &str) -> Result<String, StatusCode> {
         let input = Save { path: path.into(), text: text.into(), hash: hash.into() };
         save(project, input).map(|saved| saved.hash).map_err(|failure| failure.status)
@@ -378,8 +509,8 @@ mod tests {
         let (root, project) = project(&[("a", "one\r\ntwo")]);
         let outside = root.path().join("other/b").to_str().unwrap().to_string();
         fs::write(&outside, "three").unwrap();
-        let file = open(&project, at(&outside)).unwrap();
-        assert_eq!(file.text, "three");
+        let file = open(&project, opening(&outside)).unwrap();
+        assert_eq!(file.text.as_deref(), Some("three"));
         assert_eq!(change(&project, &outside, "four", &file.hash), Err(StatusCode::FORBIDDEN));
         assert_eq!(move_to(&project, &outside, "b"), Err(StatusCode::FORBIDDEN));
         assert_eq!(delete(&project, at(&outside)).unwrap_err().status, StatusCode::FORBIDDEN);
@@ -452,23 +583,23 @@ mod tests {
         fs::hard_link(&file, root.path().join("other/twin")).unwrap();
         symlink("run.sh", project.folder().join("link")).unwrap();
 
-        let TextFile { text, hash } = open(&project, at("link")).unwrap();
-        assert_eq!(text, windows);
+        let TextFile { text, hash } = open(&project, opening("link")).unwrap();
+        assert_eq!(text.as_deref(), Some(windows));
         let hash = change(&project, "link", "short", &hash).unwrap();
-        assert_eq!(hash, open(&project, at("run.sh")).unwrap().hash);
+        assert_eq!(hash, open(&project, opening("run.sh")).unwrap().hash);
         assert!(project.folder().join("link").is_symlink());
         assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o750);
         assert_eq!(fs::read_to_string(root.path().join("other/twin")).unwrap(), "short");
 
-        let empty = open(&project, at("empty")).unwrap();
+        let empty = open(&project, opening("empty")).unwrap();
         change(&project, "empty", "text", &empty.hash).unwrap();
-        assert_eq!(open(&project, at("empty")).unwrap().text, "text");
+        assert_eq!(open(&project, opening("empty")).unwrap().text.as_deref(), Some("text"));
     }
 
     #[test]
     fn a_file_that_has_changed_is_not_overwritten() {
         let (_root, project) = project(&[("src/a", "one")]);
-        let known = open(&project, at("src/a")).unwrap().hash;
+        let known = open(&project, opening("src/a")).unwrap().hash;
         let file = project.folder().join("src/a");
         fs::write(&file, "of sai").unwrap();
         assert_eq!(change(&project, "src/a", "mine", &known), Err(StatusCode::CONFLICT));
@@ -483,7 +614,7 @@ mod tests {
     #[test]
     fn of_several_tabs_that_save_at_once_only_one_succeeds() {
         let (_root, project) = project(&[("a", "one")]);
-        let known = open(&project, at("a")).unwrap().hash;
+        let known = open(&project, opening("a")).unwrap().hash;
         let (project, known, barrier) = (&project, &known, &Barrier::new(8));
         let saved: Vec<&str> = std::thread::scope(|scope| {
             let tabs = ["1", "2", "3", "4", "5", "6", "7", "8"].map(|text| {
@@ -504,7 +635,7 @@ mod tests {
         write("binary", b"a\0b");
         write("latin", b"caf\xe9");
         write("large", &vec![b'a'; MAX_BYTES as usize + 1]);
-        let error = |path: &str| serde_json::to_value(open(&project, at(path)).unwrap_err()).unwrap()["error"].to_string();
+        let error = |path: &str| serde_json::to_value(open(&project, opening(path)).unwrap_err()).unwrap()["error"].to_string();
         assert_eq!(error("binary"), r#""binary is a binary file.""#);
         assert_eq!(error("latin"), r#""latin is not UTF-8.""#);
         assert_eq!(error("large"), r#""large is larger than 5 MB.""#);
@@ -512,7 +643,7 @@ mod tests {
         assert_eq!(error("gone"), r#""gone does not exist.""#);
 
         // It could not be opened again.
-        let known = open(&project, at("a/b")).unwrap().hash;
+        let known = open(&project, opening("a/b")).unwrap().hash;
         assert_eq!(change(&project, "a/b", &"a".repeat(MAX_BYTES as usize + 1), &known), Err(StatusCode::PAYLOAD_TOO_LARGE));
     }
 
@@ -524,7 +655,7 @@ mod tests {
         }
         make(&project, "new/folder/file", false).unwrap();
         make(&project, "new/empty", true).unwrap();
-        assert_eq!(open(&project, at("new/folder/file")).unwrap().text, "");
+        assert_eq!(open(&project, opening("new/folder/file")).unwrap().text.as_deref(), Some(""));
 
         for to in ["b", "src", "new/empty"] {
             assert_eq!(move_to(&project, "a", to), Err(StatusCode::CONFLICT), "{to}");
@@ -534,8 +665,8 @@ mod tests {
         assert_eq!(move_to(&project, "gone", "d"), Err(StatusCode::NOT_FOUND));
         move_to(&project, "src", "code").unwrap();
         move_to(&project, "a", "code/a").unwrap();
-        assert_eq!(open(&project, at("code/a")).unwrap().text, "a");
-        assert_eq!(open(&project, at("b")).unwrap().text, "b");
+        assert_eq!(open(&project, opening("code/a")).unwrap().text.as_deref(), Some("a"));
+        assert_eq!(open(&project, opening("b")).unwrap().text.as_deref(), Some("b"));
     }
 
     #[test]
@@ -567,7 +698,7 @@ mod tests {
         symlink("../other", project.folder().join("link")).unwrap();
         for path in ["link/file", "../other/file", "a/../../other/file"] {
             let refused = [
-                open(&project, at(path)).unwrap_err().status,
+                open(&project, opening(path)).unwrap_err().status,
                 change(&project, path, "new", "").unwrap_err(),
                 move_to(&project, path, "b").unwrap_err(),
                 move_to(&project, "a", path).unwrap_err(),
@@ -581,6 +712,6 @@ mod tests {
             assert_eq!(move_to(&project, path, "b"), Err(StatusCode::BAD_REQUEST), "{path}");
         }
         assert_eq!(fs::read_to_string(other.join("file")).unwrap(), "kept");
-        assert_eq!(open(&project, at("a")).unwrap().text, "a");
+        assert_eq!(open(&project, opening("a")).unwrap().text.as_deref(), Some("a"));
     }
 }

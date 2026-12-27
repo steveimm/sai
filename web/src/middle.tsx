@@ -9,6 +9,7 @@ import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
 import { below } from "./languages.ts"
 import { Line } from "./line.tsx"
+import { showsMedia } from "./media.ts"
 import { isCode } from "./panes.ts"
 import { Path } from "./path.tsx"
 import { nameIn } from "./paths.ts"
@@ -18,6 +19,7 @@ import { close, closing, forgetDraft, hasUnsavedText, setClosing } from "./unsav
 
 const EditorView = lazy(() => import("./editor.tsx"))
 const DiffView = lazy(() => import("./diff.tsx"))
+const MediaView = lazy(() => import("./media-view.tsx"))
 
 function TabName(props: { tab: Tab }) {
     const kind = () => {
@@ -65,7 +67,10 @@ function CloseDialog(props: { tab: Tab }) {
 
 /** The open files and changes, and below them the one that is selected. */
 export function Middle() {
-    const showsFile = () => selectedTab()?.kind === "file"
+    const shows = (view: "file" | "diff" | "media") => {
+        const tab = selectedTab()
+        return tab !== undefined && (showsMedia(tab) ? "media" : tab.kind === "file" ? "file" : "diff") === view
+    }
     let middle!: HTMLElement
     let views!: HTMLDivElement
     // The keys after enter must not go to where the user was before. The editor takes the focus from here when it has the text.
@@ -116,13 +121,16 @@ export function Middle() {
                     </For>
                 </TabBar>
             </Show>
-            <Show when={selectedTab()}>{(tab) => <Path path={tab().path} />}</Show>
+            <Show when={selectedTab()}>{(tab) => <Path tab={tab()} />}</Show>
             <div class="views" ref={views} tabIndex={-1}>
-                <Kept isShown={showsFile()}>
+                <Kept isShown={shows("file")}>
                     <EditorView />
                 </Kept>
-                <Kept isShown={!!selectedTab() && !showsFile()}>
+                <Kept isShown={shows("diff")}>
                     <DiffView />
+                </Kept>
+                <Kept isShown={shows("media")}>
+                    <MediaView />
                 </Kept>
             </div>
             <Bottom />

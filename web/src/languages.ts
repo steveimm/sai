@@ -15,6 +15,9 @@ const led = new Map<string, Owner>()
 
 export const leadTo = (path: string, owner: Owner) => led.set(path, owner)
 
+/** The open files that are too large for their language server. */
+export const [unserved, setUnserved] = createSignal<ReadonlySet<string>>(new Set())
+
 /** What is known about the parts of the project to which the open files belong. */
 const [parts, setParts] = createSignal<ReadonlyMap<string, Part>>(new Map())
 

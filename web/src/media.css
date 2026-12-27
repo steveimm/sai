@@ -1,0 +1,62 @@
+.media {
+    height: 100%;
+    container-type: inline-size;
+}
+
+.versions {
+    height: 100%;
+    display: grid;
+    grid: minmax(0, 1fr) / auto-flow minmax(0, 1fr);
+}
+
+/* As narrow as a diff of a text gets one column. */
+@container (max-width: 899px) {
+    .versions {
+        grid: auto-flow minmax(0, 1fr) / minmax(0, 1fr);
+    }
+}
+
+.medium {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.medium + .medium {
+    border: solid var(--line);
+    border-width: 0 0 0 1px;
+}
+
+.stage {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    place-content: safe center;
+    grid-template: minmax(0, 100%) / minmax(0, 100%);
+    place-items: safe center;
+    padding: 12px;
+    overflow: auto;
+}
+
+.stage img,
+.stage video {
+    max-width: 100%;
+    max-height: 100%;
+}
+
+/* Both black and white drawings can be seen on it. An image that is not transparent covers it. */
+.stage img {
+    background: repeating-conic-gradient(#8c8c8c 0 25%, #969696 0 50%) 0 0 / 16px 16px;
+}
+
+.stage img.real {
+    max-width: none;
+    max-height: none;
+}
+
+.medium .about {
+    flex: none;
+    padding: 4px 12px;
+    color: var(--dim);
+    text-align: center;
+}
