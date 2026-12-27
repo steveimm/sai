@@ -46,7 +46,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
   **Chat** has only sai.
 - The first three icons in the bar show or hide the pane on the left, that at the bottom, and sai.
   A filled part means that the pane is open.
-  The last one has a `●` when sai has finished or needs an answer while you do not see it.
+  The one of sai has a `●` when sai has finished or needs an answer while you do not see it.
 - A click on the icon of the open view closes the pane on the left.
 - The sun or the moon in the bar switches the page and sai between light and dark.
   The first time, the colors are as the system.
