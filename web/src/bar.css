@@ -2,7 +2,7 @@
 .bar {
     flex: none;
     height: var(--row);
-    padding: 0 6px 0 12px;
+    padding: 0 12px;
     display: flex;
     align-items: center;
     border-bottom: 1px solid var(--line);
@@ -34,14 +34,10 @@
     color: var(--accent);
 }
 
-.bar .panes {
+.bar .panes:not([hidden]) {
     flex: none;
     height: 100%;
     display: flex;
-}
-
-.bar .panes.unused {
-    visibility: hidden;
 }
 
 .bar .panes button {
@@ -59,7 +55,7 @@
 .bar .switch {
     flex: none;
     height: 20px;
-    margin-right: 6px;
+    margin-left: 6px;
     display: flex;
     border: 1px solid var(--line);
 }

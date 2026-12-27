@@ -166,6 +166,13 @@ async function greet(options: Options, isWanted: boolean): Promise<Welcome> {
     })
 }
 
+/** Tries a token that the user has typed, or the whole address with it at its end. Returns whether the server takes it. */
+export async function logIn(typed: string): Promise<boolean> {
+    givenToken = /\w+$/.exec(typed.trim())?.[0]
+    await connect()
+    return connection() !== "refused"
+}
+
 /** Opens the folder of this page, because the user wants it. */
 export const openAgain = () => connect(true)
 
@@ -189,8 +196,8 @@ async function connect(isWanted = false) {
             setReason(message)
             setConnection(state)
         } else if (status === 401) {
-            if (given) connect()
-            else setConnection("refused")
+            if (given) return connect()
+            setConnection("refused")
         } else {
             givenToken ??= given
             endRequests()

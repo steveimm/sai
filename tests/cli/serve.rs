@@ -1,8 +1,8 @@
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Lines, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -29,14 +29,19 @@ impl Server {
         Self::run(sandbox.command(&["serve", "--port", "0"]))
     }
 
-    pub fn run(mut command: Command) -> Self {
+    pub fn run(command: Command) -> Self {
+        Self::run_with_journal(command).0
+    }
+
+    /// The same with the lines that follow the address.
+    fn run_with_journal(mut command: Command) -> (Self, Lines<BufReader<ChildStdout>>) {
         let mut process = command.stdout(Stdio::piped()).spawn().unwrap();
-        let mut line = String::new();
-        BufReader::new(process.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
+        let line = lines.next().unwrap().unwrap();
         let (address, token) = line.trim().strip_prefix("http://").and_then(|line| line.split_once("/#token=")).unwrap();
         let mut server = Self { process, address: address.into(), token: token.into(), project: String::new() };
         server.project = server.open(json!({ "folder": null, "isWanted": false }));
-        server
+        (server, lines)
     }
 
     /// Opens a folder and returns the address of its project.
@@ -582,6 +587,40 @@ fn a_page_can_stage_and_commit() {
     assert_eq!(ask("POST", "/api/changes/commit", json!({ "message": "Start" })).0, 200);
     tab.wait("the commit", |tab| states(tab) == 3);
     assert_eq!(ask("GET", "/api/changes", json!(null)).1["commits"][0]["subject"], "Start");
+}
+
+#[test]
+fn the_terminal_shows_what_happens_and_no_file_can_control_it() {
+    let sandbox = Sandbox::new("serve-journal", |_, _| text("Hello."));
+    let git = |args: &[&str]| {
+        let own = ["-c", "user.name=a", "-c", "user.email=a@a", "-c", "commit.gpgsign=false"];
+        assert!(Command::new("git").args(own).args(args).current_dir(sandbox.path("work")).status().unwrap().success());
+    };
+    git(&["init", "-qb", "main"]);
+    git(&["commit", "-qm", "One", "--allow-empty"]);
+    sandbox.write("work/old", "changed before");
+    let (server, mut lines) = Server::run_with_journal(sandbox.command(&["serve", "--port", "0"]));
+    assert_eq!(lines.next().unwrap().unwrap(), server.token);
+    // Each line has the time, the folder and what has happened.
+    let mut next = || lines.next().unwrap().unwrap().splitn(3, "  ").skip(1).collect::<Vec<_>>().join(": ");
+
+    server.request("GET", "/api/projects", &[("authorization", "Bearer wrong")], "");
+    assert_eq!(next(), "sai serve: ✗ login with a wrong token from 127.0.0.1");
+    let mut tab = server.tab();
+    assert_eq!(next(), "work: page connected");
+    tab.say(json!({ "type": "show", "paths": [], "isVisible": true }));
+    tab.wait("the state of git", |tab| tab.heard.iter().any(|message| message["type"] == "git"));
+    assert_eq!(server.ask("POST", "/api/files/create", json!({ "path": "a\u{1b}[2Jb", "isFolder": false })).0, 200);
+    assert_eq!(next(), "work: changed ab");
+    git(&["commit", "-qm", "Two", "--allow-empty"]);
+    let commit = next();
+    assert!(commit.starts_with("work: commit ") && commit.ends_with(" Two"), "{commit}");
+    git(&["switch", "-qc", "other"]);
+    assert_eq!(next(), "work: on branch other");
+    assert_eq!(server.ask("POST", "/api/files/delete", json!({ "path": "gone" })).0, 404);
+    assert_eq!(next(), "work: ✗ gone does not exist.");
+    drop(tab);
+    assert_eq!(next(), "work: page disconnected");
 }
 
 #[test]

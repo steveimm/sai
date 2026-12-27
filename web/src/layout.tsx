@@ -2,6 +2,7 @@ import "./bar.css"
 import Blocks from "lucide-solid/icons/blocks"
 import Files from "lucide-solid/icons/files"
 import GitBranch from "lucide-solid/icons/git-branch"
+import Keyboard from "lucide-solid/icons/keyboard"
 import Moon from "lucide-solid/icons/moon"
 import Search from "lucide-solid/icons/search"
 import Sun from "lucide-solid/icons/sun"
@@ -15,12 +16,14 @@ import { actions } from "./keys.ts"
 import { Middle } from "./middle.tsx"
 import {
     isCode,
+    setShowsShortcuts,
     setWanted,
     showsBottom,
     showsBranches,
     showsLeft,
     showsNames,
     showsSai,
+    showsShortcuts,
     showsView,
     sizes,
     switchView,
@@ -38,6 +41,7 @@ const ChangesView = lazy(() => import("./changes.tsx"))
 const ServersView = lazy(() => import("./servers.tsx"))
 const Names = lazy(() => import("./names.tsx"))
 const Branches = lazy(() => import("./branches.tsx"))
+const Shortcuts = lazy(() => import("./shortcuts.tsx"))
 
 const VIEWS: { view: View; name: string; icon: typeof Files }[] = [
     { view: "files", name: "Files", icon: Files },
@@ -65,6 +69,7 @@ function Strip() {
                 )}
             </For>
             <div class="space" />
+            <Button name="Shortcuts" icon={Keyboard} size={20} press={() => setShowsShortcuts(true)} />
             <Button name={isDark() ? "Switch to light" : "Switch to dark"} icon={isDark() ? Moon : Sun} size={20} press={switchTheme} />
         </nav>
     )
@@ -106,6 +111,9 @@ export function Layout() {
                 </Show>
                 <Show when={showsBranches()}>
                     <Branches />
+                </Show>
+                <Show when={showsShortcuts()}>
+                    <Shortcuts />
                 </Show>
             </main>
         </>

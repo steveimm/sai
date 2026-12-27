@@ -558,6 +558,35 @@ dialog .choices {
     color: var(--dim);
 }
 
+.picker.shortcuts {
+    max-width: 760px;
+    padding: 4px 24px 16px;
+}
+
+.shortcuts[open] {
+    display: block;
+    outline: none;
+    overflow: auto;
+    columns: 2 280px;
+    column-gap: 40px;
+}
+
+.shortcuts section {
+    padding-top: 12px;
+    break-inside: avoid;
+}
+
+.shortcuts .line {
+    height: var(--list-row);
+    padding: 0;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.shortcuts .keys {
+    color: var(--dim);
+}
+
 .status {
     flex: none;
     height: var(--list-row);
@@ -952,6 +981,16 @@ dialog .choices {
 .middle .notice {
     border: 0;
     border-bottom: 1px solid var(--line);
+}
+
+.notice input {
+    width: 320px;
+    margin-left: 8px;
+    padding: 2px 8px;
+    border: 1px solid var(--line);
+    background: none;
+    color: var(--text);
+    font: inherit;
 }
 
 .notice .action {

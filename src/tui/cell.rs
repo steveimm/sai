@@ -12,6 +12,7 @@ use crate::agent::prompt::split_header;
 use crate::agent::subagent::Status;
 use crate::diff::{DiffLine, counts};
 use crate::llm::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
+use crate::start::LOGO;
 use crate::text::{clip, count_tokens, display_path, format_seconds, plain, plural, resolve, single_line, tokens};
 use crate::tools::read::{EMPTY_FILE, EMPTY_FOLDER};
 use crate::tools::{MAX_LINES, given};
@@ -25,14 +26,6 @@ const PREVIEW_ROWS: usize = 10;
 const DIFF_ROWS: usize = 40;
 const COMMAND_ROWS: usize = 5;
 const THINKING_ROWS: usize = 4;
-const LOGO: [&str; 6] = [
-    "███████╗  █████╗  ██╗",
-    "██╔════╝ ██╔══██╗ ██║",
-    "███████╗ ███████║ ██║",
-    "╚════██║ ██╔══██║ ██║",
-    "███████║ ██║  ██║ ██║",
-    "╚══════╝ ╚═╝  ╚═╝ ╚═╝",
-];
 /// The logo with its margins.
 const LOGO_WIDTH: usize = 26;
 /// With fewer columns next to the logo, the text of the header is below it.

@@ -17,6 +17,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::process::exec::{Group, hang_up_or_kill, name_of_group};
 use crate::start::{self, BROWSER};
+use crate::web::journal;
 use crate::web::modes::Past;
 use crate::web::pty::{self, Side, Size, set_size};
 use crate::web::tab::ToPage;
@@ -215,8 +216,16 @@ impl Pane {
         let pane = self.clone();
         tokio::select! {
             started = work::on_disk(move || pane.spawn(size)) => match started {
-                Ok((child, side)) => return self.attend(child, side, orders, size).await,
-                Err(error) => drop(self.show(&mut self.state(), format!("sai: {error:#}\r\n").as_bytes())),
+                Ok((child, side)) => {
+                    let name = if matches!(self.program, Program::Sai(_)) { "sai" } else { "terminal" };
+                    journal::tell(&self.folder, format!("{name} started"));
+                    self.clone().attend(child, side, orders, size).await;
+                    return journal::tell(&self.folder, format!("{name} ended"));
+                }
+                Err(error) => {
+                    journal::warn(Some(&self.folder), format!("{error:#}"));
+                    self.show(&mut self.state(), format!("sai: {error:#}\r\n").as_bytes());
+                }
             },
             // When it starts later, it finds its terminal closed.
             () = self.closed.cancelled() => {}

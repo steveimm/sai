@@ -1,0 +1,107 @@
+import { For, onCleanup, onMount } from "solid-js"
+import { actions, isMac } from "./keys.ts"
+import { setShowsShortcuts } from "./panes.ts"
+
+/** What it does, and its keys. */
+type Shortcut = [string, string]
+
+const keyOf = (name: keyof typeof actions) => actions[name].keys[0].replace("arrowleft", "←").replace("arrowright", "→")
+const both = (one: keyof typeof actions, other: keyof typeof actions) => `${keyOf(one)}, ${keyOf(other)}`
+
+/** The key that CodeMirror calls `Mod`. */
+const mod = isMac ? "cmd" : "ctrl"
+const isLinux = navigator.platform.startsWith("Linux")
+
+const GROUPS: { name: string; shortcuts: Shortcut[] }[] = [
+    {
+        name: "Page",
+        shortcuts: [
+            ["Files", keyOf("files")],
+            ["Search", keyOf("search")],
+            ["Changes", keyOf("changes")],
+            ["Languages", keyOf("languages")],
+            ["Open a file by its name", keyOf("names")],
+            ["Add the selected lines to sai", keyOf("mention")],
+            ["Terminal, and back", keyOf("terminal")],
+            ["Left pane", keyOf("left")],
+            ["Bottom pane", keyOf("bottom")],
+            ["sai", keyOf("sai")],
+            ["Save", keyOf("save")],
+            ["Close the tab", keyOf("close")],
+            ["Back, forward", both("back", "forward")],
+            ["Next, previous change", both("nextChange", "previousChange")],
+            ["Commit", "ctrl+enter"],
+        ],
+    },
+    {
+        name: "Tree",
+        shortcuts: [
+            ["Open, close a folder", "→, ←"],
+            ["Rename", "f2"],
+            ["Delete", "delete"],
+        ],
+    },
+    {
+        name: "sai and terminals",
+        shortcuts: [
+            ["Copy, paste in a terminal", "ctrl+shift+c, v"],
+            ["Open a path", `${mod}+click`],
+        ],
+    },
+    {
+        name: "Editor",
+        shortcuts: [
+            ["Search and replace", `${mod}+f`],
+            ["Next, previous match", "f3, shift+f3"],
+            ["Go to a line", `${mod}+alt+g`],
+            ["Cursor above, below", `${isLinux ? "shift" : mod}+alt+↑, ↓`],
+            ["Another cursor", "alt+click"],
+            ["Also select the same text", `${mod}+d`],
+            ["Move lines", "alt+↑, ↓"],
+            ["Copy lines", `${isLinux ? "ctrl+shift" : "shift"}+alt+↑, ↓`],
+            ["Comment", `${mod}+/`],
+            ["Undo, redo", isMac ? "cmd+z, cmd+shift+z" : "ctrl+z, ctrl+y"],
+        ],
+    },
+    {
+        name: "Code",
+        shortcuts: [
+            ["Definition", `f12, ${mod}+click`],
+            ["References", "shift+f12"],
+            ["Rename", "f2"],
+            ["Fixes", `${mod}+.`],
+            ["Next, previous error", "f8, shift+f8"],
+            ["Completions", "ctrl+space"],
+            ["Parameters of a call", `${mod}+shift+space`],
+        ],
+    },
+]
+
+/** Every shortcut, over the page. Like the other lists, it closes when one of the page is pressed. */
+export default function Shortcuts() {
+    let dialog!: HTMLDialogElement
+    onMount(() => dialog.showModal())
+    // This also gives the focus back.
+    onCleanup(() => dialog.close())
+    const close = () => setShowsShortcuts(false)
+    return (
+        // biome-ignore lint/a11y/useKeyWithClickEvents: esc closes it too
+        <dialog class="picker shortcuts" ref={dialog} onCancel={close} onClick={(event) => event.target === dialog && close()}>
+            <For each={GROUPS}>
+                {({ name, shortcuts }) => (
+                    <section>
+                        <b>{name}</b>
+                        <For each={shortcuts}>
+                            {([action, keys]) => (
+                                <div class="line">
+                                    <span>{action}</span>
+                                    <span class="keys">{keys}</span>
+                                </div>
+                            )}
+                        </For>
+                    </section>
+                )}
+            </For>
+        </dialog>
+    )
+}

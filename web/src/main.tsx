@@ -11,6 +11,7 @@ import { restoreTabs } from "./tabs.ts"
 import { restoreUnsaved } from "./unsaved.ts"
 
 const Folders = lazy(() => import("./folders.tsx"))
+const Login = lazy(() => import("./login.tsx"))
 
 function Page() {
     return (
@@ -30,7 +31,7 @@ function Page() {
                     <div class="notice warning">■ sai has another version now. Save your files, and the page loads itself again.</div>
                 </Match>
                 <Match when={connection() === "refused"}>
-                    <div class="notice error">✗ The login is missing or out of date. Open the address that sai serve shows.</div>
+                    <Login />
                 </Match>
                 <Match when={connection() === "closed"}>
                     <div class="notice warning">

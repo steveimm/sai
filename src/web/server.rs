@@ -18,6 +18,7 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 
 use crate::web::api::{self, Failure, Reply};
+use crate::web::journal;
 use crate::web::language::{self, Joining, kind_of};
 use crate::web::page;
 use crate::web::projects::Projects;
@@ -65,8 +66,13 @@ impl Server {
         // Keys and their echo are small and must not wait for more.
         let _ = stream.set_nodelay(true);
         let has_login = AtomicBool::new(false);
+        let address = stream.peer_addr().map(|address| address.ip().to_string()).unwrap_or_default();
         let service = service_fn(|request| {
-            has_login.fetch_or(self.has_token(&request), Ordering::Relaxed);
+            let is_right = self.has_token(&request);
+            has_login.fetch_or(is_right, Ordering::Relaxed);
+            if !is_right && token_of(&request).is_some_and(|token| !token.is_empty()) {
+                journal::warn(None, format!("login with a wrong token from {address}"));
+            }
             let server = self.clone();
             async move { Ok::<_, Infallible>(server.answer(request).await) }
         });
@@ -80,8 +86,7 @@ impl Server {
     }
 
     fn has_token(&self, request: &Request<Incoming>) -> bool {
-        let token = text(request.headers(), header::AUTHORIZATION).and_then(|value| value.strip_prefix("Bearer "));
-        token.is_some_and(|token| self.is_token(token))
+        token_of(request).is_some_and(|token| self.is_token(token))
     }
 
     async fn answer(self: Arc<Self>, request: Request<Incoming>) -> Reply {
@@ -131,7 +136,12 @@ impl Server {
             }
         }
         match own {
-            Some((id, path)) => api::answer(self.projects.find(id)?, path, request).await,
+            Some((id, path)) => {
+                let (project, method) = (self.projects.find(id)?, request.method().clone());
+                let result = api::answer(project.clone(), path, request).await;
+                journal::answered(project.folder(), &method, path, &result);
+                result
+            }
             None => api::answer_all(self.projects.clone(), request).await,
         }
     }
@@ -160,6 +170,10 @@ fn check_origin(headers: &HeaderMap) -> Result<(), Failure> {
         return Ok(());
     }
     Err(Failure::new(StatusCode::FORBIDDEN, "Another page may not do this."))
+}
+
+fn token_of(request: &Request<Incoming>) -> Option<&str> {
+    text(request.headers(), header::AUTHORIZATION)?.strip_prefix("Bearer ")
 }
 
 fn text(headers: &HeaderMap, name: HeaderName) -> Option<&str> {

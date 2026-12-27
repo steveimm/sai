@@ -17,7 +17,7 @@ function closeSelected() {
 const goBy = (by: 1 | -1) => import("./jumps.ts").then(({ go }) => go(by))
 
 /** There, alt and an arrow go to the next word. */
-const isMac = navigator.platform.startsWith("Mac")
+export const isMac = navigator.platform.startsWith("Mac")
 
 /** Every shortcut of the page. */
 export const actions = {

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::web::git::{State, in_time, output_of};
+use crate::web::journal;
 use crate::web::language::process::{Order, uri_of};
 use crate::web::language::{Kind, environment};
 use crate::web::project::Project;
@@ -92,6 +93,7 @@ pub async fn follow(project: &Project) {
     let languages = &project.languages;
     // It is kept up to date without a server too, so that the first one hears of all that changes right after its start.
     let mut known = Known::default();
+    let (mut seen, mut has_looked) = (journal::Seen::default(), false);
     loop {
         let is_look = tokio::select! {
             () = project.repository.looked.notified() => true,
@@ -116,14 +118,22 @@ pub async fn follow(project: &Project) {
             let changed = output.split(|byte| *byte == 0).filter(|path| !path.is_empty());
             paths.extend(changed.map(|path| PathBuf::from(OsStr::from_bytes(path))));
         }
+        if let Some(state) = &state {
+            seen.look(project, state).await;
+        }
         let look = move || {
-            let changes = known.update(&folder, paths, state);
+            let (changes, files) = known.update(&folder, paths, state);
             let packages: HashMap<_, _> =
                 tops.into_iter().map(|(key, kind, top, root)| (key, packages(kind, &top, &root, &folder))).collect();
-            (changes, known, packages)
+            (changes, files, known, packages)
         };
-        let (changes, mut packages);
-        (changes, known, packages) = work::on_disk(look).await;
+        let (changes, files, mut packages);
+        (changes, files, known, packages) = work::on_disk(look).await;
+        // What was changed before the first look is no news.
+        if has_looked || !is_look {
+            journal::files(project.folder(), &files);
+        }
+        has_looked |= is_look;
 
         let changes = Arc::new(changes);
         // One that has started in the meantime can have read the disk before this look, so it hears of the changes too.
@@ -142,8 +152,8 @@ pub async fn follow(project: &Project) {
 
 impl Known {
     /// Finds which of these files, and of those that git names now or has named before, are not as they were. What is unknown counts too.
-    /// A commit changes nothing on disk, so what is as before is left out.
-    fn update(&mut self, folder: &Path, mut paths: BTreeSet<PathBuf>, state: Option<State>) -> Changes {
+    /// A commit changes nothing on disk, so what is as before is left out. Returns the files alone too, with whether each one is there.
+    fn update(&mut self, folder: &Path, mut paths: BTreeSet<PathBuf>, state: Option<State>) -> (Changes, Vec<(PathBuf, bool)>) {
         let is_look = state.is_some();
         // Without a look, git still names the same files.
         let mut named: HashSet<PathBuf> = HashSet::new();
@@ -157,7 +167,7 @@ impl Known {
         }
 
         let before = if is_look { take(&mut self.files) } else { self.files.clone() };
-        let (mut changes, mut seen) = (Changes::new(), HashSet::new());
+        let (mut changes, mut files, mut seen) = (Changes::new(), Vec::new(), HashSet::new());
         let mut tell = |path: &Path, kind: u8| changes.extend(uri_of(&folder.join(path)).map(|uri| json!({ "uri": uri, "type": kind })));
         for path in paths {
             let (old, found) = (before.get(&path).copied(), stamp(&folder.join(&path)));
@@ -174,12 +184,13 @@ impl Known {
                     }
                 }
                 tell(&path, if found.is_some() { CREATED } else { DELETED });
+                files.push((path.clone(), found.is_some()));
             }
             if !is_look || named.contains(&path) {
                 self.files.insert(path, found);
             }
         }
-        changes
+        (changes, files)
     }
 }
 
@@ -195,7 +206,7 @@ mod tests {
         let state = |status: &str| Some(State::new(status.replace('|', "\0").as_bytes(), b""));
         let mut known = Known::default();
         let mut look = |paths: &[&str], state| {
-            let changes = known.update(folder.path(), paths.iter().map(PathBuf::from).collect(), state);
+            let (changes, _) = known.update(folder.path(), paths.iter().map(PathBuf::from).collect(), state);
             let name = |event: &Value| format!("{} {}", event["uri"].as_str().unwrap().rsplit('/').next().unwrap(), event["type"]);
             changes.iter().map(name).collect::<Vec<_>>()
         };

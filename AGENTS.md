@@ -103,6 +103,7 @@ src/web/project.rs     one project: its folder, its paths and what runs for it
 src/web/tab.rs         the WebSocket of one tab and its messages
 src/web/pane.rs        sai or a shell in a terminal that all tabs share, with modes.rs for what a later tab has to hear
 src/web/pty.rs         opens a pseudo-terminal, and reads and writes it
+src/web/journal.rs     what happens, for the terminal in which the server was started
 src/web/terminals.rs   the terminals of a project with a shell, and the connection of a tab to one
 src/web/watch.rs       tells a tab what has changed on disk
 src/web/work.rs        runs what waits for a drive outside of the threads of tokio
@@ -125,7 +126,7 @@ src/web/language/disk.rs     tells the language servers what has changed on disk
 src/web/language/environment.rs  finds the Python environments, and which one counts for a part of a project
 src/web/types.rs       writes the types of the page
 
-web/src/main.tsx       starts the page
+web/src/main.tsx       starts the page, with login.tsx for a token that is out of date
 web/src/layout.tsx     the strip and the panes, with kept.tsx for views that stay while they are hidden
 web/src/bar.tsx        the bar at the top, with bar.css, which also has the pane at the bottom
 web/src/folders.tsx    the list of folders, to open and close them
@@ -146,7 +147,7 @@ web/src/sai.tsx        the pane of sai, with paste.ts for what is pasted there
 web/src/links.ts       the paths in the output of sai that open a file
 web/src/mention.ts     names the selected lines in the input of sai
 web/src/server.ts      token, requests, the WebSocket and what has changed on disk
-web/src/keys.ts        every shortcut of the page
+web/src/keys.ts        every shortcut of the page, and shortcuts.tsx has the list of these and all others for the user
 web/src/codemirror.ts  colors and extensions of every view with code
 web/src/syntaxes.ts    the language of a file by its name, with own-syntaxes.ts for those that CodeMirror does not have
 web/src/name-colors.ts  colors names by the code around them, and has the kinds that tokens.ts takes from a language server

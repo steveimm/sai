@@ -44,6 +44,11 @@ export function Bar() {
                 {sessionName()}
             </span>
             <span class="space" />
+            <div class="panes" hidden={!isCode()}>
+                <PaneButton pane="left" isOpen={showsLeft()} />
+                <PaneButton pane="bottom" isOpen={showsBottom()} />
+                <PaneButton pane="sai" isOpen={showsSai()} mark={hasRung() ? "●" : undefined} />
+            </div>
             <div class="switch">
                 <For each={["code", "chat"] as const}>
                     {(name) => (
@@ -52,12 +57,6 @@ export function Bar() {
                         </button>
                     )}
                 </For>
-            </div>
-            {/* Their room stays, so that the switch does not move below the pointer. */}
-            <div class="panes" classList={{ unused: !isCode() }}>
-                <PaneButton pane="left" isOpen={showsLeft()} />
-                <PaneButton pane="bottom" isOpen={showsBottom()} />
-                <PaneButton pane="sai" isOpen={showsSai()} mark={hasRung() ? "●" : undefined} />
             </div>
         </header>
     )

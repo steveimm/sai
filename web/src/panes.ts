@@ -27,6 +27,7 @@ const [sought, setSought] = createSignal<{ path: string; isFolder: boolean }>()
 const [showsNames, setShowsNames] = createSignal(false)
 const [showsBranches, setShowsBranches] = createSignal(false)
 const [showsFolders, setShowsFolders] = createSignal(false)
+const [showsShortcuts, setShowsShortcuts] = createSignal(false)
 /** Whether sai has rung the bell and nobody has looked at it since. */
 const [hasRung, setHasRung] = createSignal(false)
 
@@ -39,11 +40,13 @@ export {
     setShowsBranches,
     setShowsFolders,
     setShowsNames,
+    setShowsShortcuts,
     setSought,
     setWanted,
     showsBranches,
     showsFolders,
     showsNames,
+    showsShortcuts,
     sought,
     view,
     wanted,

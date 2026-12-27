@@ -10,6 +10,7 @@ sai serve --host 10.0.0.5  # listen on another address than 127.0.0.1, see below
 
 Open the address that it prints.
 It has a token, which is a new one after each start, and whoever has it can run commands on this computer.
+When the token of a page is out of date, the page asks for the new one.
 **ctrl+c** ends the server, and with it sai and the terminals of all folders.
 When a script has started it with `&`, use `kill`, because the shell turns **ctrl+c** off for it.
 
@@ -18,6 +19,9 @@ When a script has started it with `&`, use `kill`, because the shell turns **ctr
   All tabs with this address show the same sai, in the size and the colors of the tab that you have used last.
   In a tab of another size, the first click only turns to it.
 - After `/quit`, **enter** starts sai again, with a new session.
+- The terminal shows what happens: pages that come and go, a login with a wrong token, files, commits and branches that have changed,
+  what starts and ends, and what has failed.
+  Changes on disk, also those of sai, appear while a page with this folder is visible.
 - `serve` is a command only when nothing but options follow.
   Everything else is a prompt, such as `sai serve the page`.
 
@@ -40,12 +44,12 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 - The bar at the top names the folder and the session of sai, when it has a name from `/rename`.
 - **Code** has a strip of icons, the pane on the left, the middle with a pane at its bottom, and sai on the right.
   **Chat** has only sai.
-- The three icons at the right of the bar show or hide the pane on the left, that at the bottom, and sai.
+- The three icons in the bar show or hide the pane on the left, that at the bottom, and sai.
   A filled part means that the pane is open.
   The last one has a `●` when sai has finished or needs an answer while you do not see it.
 - A click on the icon of the open view closes the pane on the left.
-- The icon at the bottom left switches the page and sai between light and dark.
-  The first time, they are as the system.
+- The icons at the bottom left list all shortcuts, and switch the page and sai between light and dark.
+  The first time, the colors are as the system.
 - Drag the borders between the panes, or select one with **tab** and move it with the arrow keys.
 - After a list of matches or changes has moved, its buttons do nothing for half a second.
 
@@ -172,7 +176,9 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 | **ctrl+alt+g** | Go to a line. |
 | **ctrl+z**, **ctrl+y** | Undo and redo. |
 | **ctrl+d** | Select the next place with the same text too. |
-| **alt+click**, **ctrl+alt+↑**, **ctrl+alt+↓** | Add a cursor. |
+| **alt+click** | Add a cursor. |
+| **shift+alt+↑**, **shift+alt+↓** | Add a cursor above or below. On macOS: **cmd+alt+↑**, **cmd+alt+↓**. |
+| **ctrl+shift+alt+↑**, **ctrl+shift+alt+↓** | Copy the lines. On macOS: **shift+alt+↑**, **shift+alt+↓**. |
 | **ctrl+/** | Turn the lines into a comment, or back. |
 | **alt+↑**, **alt+↓** | Move the lines. |
 

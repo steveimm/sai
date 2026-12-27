@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use crate::web::git::Git;
+use crate::web::journal::Visit;
 use crate::web::pane::Terminal;
 use crate::web::project::Project;
 use crate::web::pty::Size;
@@ -110,6 +111,7 @@ pub async fn login(server: &Server, stream: Stream) -> Result<WebSocketStream<St
 /// Talks to one tab until it is gone.
 pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) -> Result<()> {
     let (mut sink, mut source) = login(&server, stream).await?.split();
+    let _visit = Visit::new(project.folder());
     let (tab, first, mut output) = project.pane.join();
     for message in first {
         send(&mut sink, message).await?;
