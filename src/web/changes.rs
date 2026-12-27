@@ -161,13 +161,16 @@ pub async fn bytes(project: Arc<Project>, wanted: OfChange) -> Result<Reply, Fai
         return files::bytes(project, Opening { path, known, is_wanted }).await;
     }
     let (place, file) = find(&project, path, staged).await?;
-    let version = match (is_before, file.letter(staged)) {
+    let letter = file.letter(staged);
+    let version = match (is_before, letter) {
         (true, Some('A' | 'U')) | (false, Some('D')) => return Err(no_version()),
         (true, Some('!')) => version_of(":2", &file.path),
         (true, Some(_)) => version_of(if staged { "HEAD" } else { "" }, file.old_path(staged).unwrap_or(&file.path)),
         _ => version_of("", &file.path),
     };
-    let bytes = read_file(&place, &version, MAX_OPEN).await.map_err(|_| no_version())?;
+    // The own branch can have deleted a file with a conflict, and the change can be gone in the meantime.
+    let can_be_missing = matches!(letter, Some('!') | None);
+    let bytes = read_file(&place, &version, MAX_OPEN).await.map_err(|error| if can_be_missing { no_version() } else { error })?;
     files::bytes_of_version(&file.name(), bytes, &known, is_wanted)
 }
 
@@ -485,6 +488,8 @@ pub mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::process::Command;
 
+    use http_body_util::BodyExt;
+
     use super::*;
     use crate::files::TemporaryFolder;
     use crate::web::commits::{CommitId, Message, commit, undo};
@@ -631,6 +636,14 @@ pub mod tests {
 
     fn meanwhile(path: &str) -> String {
         format!("{path} has changed in the meantime, so nothing was done to it.")
+    }
+
+    /// What a request for the bytes of a version has brought, or why it has failed.
+    pub async fn sent(reply: Result<Reply, Failure>) -> String {
+        match reply {
+            Ok(reply) => String::from_utf8_lossy(&reply.into_body().collect().await.unwrap().to_bytes()).into_owned(),
+            Err(failure) => failure.error,
+        }
     }
 
     fn sides(before: &str, after: &str) -> (String, String) {
@@ -1124,5 +1137,44 @@ pub mod tests {
         assert!(!can_edit(&trial, "a", true).await && can_edit(&trial, "a", false).await);
         // Here, the state still has no change of the file.
         assert_eq!(trial.sides("a", false).await, sides("two\n", "two\n"));
+    }
+
+    #[tokio::test]
+    async fn both_versions_of_a_picture_come_from_where_its_change_is() {
+        let trial = Trial::new("work");
+        let filter = |name: &str, command: &str| trial.git(&["config", name, command]);
+        filter("filter.upper.smudge", "tr a-z A-Z");
+        filter("filter.upper.clean", "tr A-Z a-z");
+        for name in ["both", "gone", "moved", "filtered"] {
+            trial.write(name, format!("{name} \0 1\n{LONG}"));
+        }
+        trial.write(".gitattributes", "filtered filter=upper\n");
+        trial.commit_all("Start");
+        trial.write("both", "2\0");
+        trial.write("new", "3\0");
+        trial.git(&["mv", "moved", "other"]);
+        trial.stage(&["both"]).await;
+        trial.write("both", "3\0");
+        trial.write("filtered", "NEW\0");
+        fs::remove_file(trial.project.folder().join("gone")).unwrap();
+
+        let side = async |path: &str, staged: bool, is_before: bool| {
+            let wanted = OfChange { path: path.into(), staged, is_before, known: String::new(), is_wanted: false };
+            sent(bytes(trial.project.clone(), wanted).await).await
+        };
+        let old = |name: &str| format!("{name} \0 1\n{LONG}");
+        let missing = "There is no such version.";
+        assert_eq!((side("both", true, true).await, side("both", true, false).await), (old("both"), "2\0".into()));
+        assert_eq!((side("both", false, true).await, side("both", false, false).await), ("2\0".into(), "3\0".into()));
+        assert_eq!((side("new", false, true).await, side("new", false, false).await), (missing.into(), "3\0".into()));
+        assert_eq!((side("gone", false, true).await, side("gone", false, false).await), (old("gone"), "gone does not exist.".into()));
+        assert_eq!((side("other", true, true).await, side("other", true, false).await), (old("moved"), old("moved")));
+        assert_eq!(side("filtered", false, true).await, old("filtered").to_uppercase());
+
+        // A version that is there and cannot be read is not a missing one.
+        filter("filter.upper.smudge", "false");
+        filter("filter.upper.required", "true");
+        let error = side("filtered", false, true).await;
+        assert!(error != missing && error.contains("filter"), "{error}");
     }
 }

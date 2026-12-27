@@ -85,10 +85,12 @@ function MediumView(props: { medium: Medium; isShown: boolean }) {
     const kind = typeOf(props.medium.path)?.split("/")[0]
     const [pixels, setPixels] = createSignal<string>()
     const [hasFailed, setFailed] = createSignal(false)
+    const [isOnlySound, setOnlySound] = createSignal(false)
     const [isReal, setReal] = createSignal(false)
     createEffect(
         on(props.medium.url, () => {
             setFailed(false)
+            setOnlySound(false)
             setPixels(undefined)
         }),
     )
@@ -116,6 +118,9 @@ function MediumView(props: { medium: Medium; isShown: boolean }) {
             <Show when={hasFailed()}>
                 <div class="notice error">✗ The browser cannot show {nameIn(props.medium.path)}.</div>
             </Show>
+            <Show when={isOnlySound()}>
+                <div class="notice warning">■ The browser can play only the sound of {nameIn(props.medium.path)}.</div>
+            </Show>
             <div class="stage" ref={stage} onScroll={remember}>
                 <Show when={!hasFailed() && props.medium.url()}>
                     {(url) => (
@@ -130,7 +135,10 @@ function MediumView(props: { medium: Medium; isShown: boolean }) {
                                         currentTarget: { videoWidth, videoHeight },
                                     }: {
                                         currentTarget: HTMLVideoElement
-                                    }) => measure(videoWidth, videoHeight)}
+                                    }) => {
+                                        measure(videoWidth, videoHeight)
+                                        setOnlySound(kind === "video" && !videoWidth)
+                                    }}
                                     onError={() => setFailed(true)}
                                 />
                             }
@@ -186,7 +194,10 @@ function MediaTab(props: { tab: Tab; isShown: boolean }) {
     const media = sources.map((source) => createMedium({ ...source, isShown, took }))
     const question = () => media.map((medium) => medium.state()?.question).find(Boolean)
     /** A side that is not there says nothing next to the other one. */
-    const shown = () => media.filter((medium) => media.length === 1 || !medium.state()?.isMissing)
+    const shown = () => {
+        const found = media.filter((medium) => !medium.state()?.isMissing)
+        return found.length > 0 ? found : media.slice(-1)
+    }
     return (
         <Show when={!question()} fallback={<Question text={question()} path={path} />}>
             <div class="media">

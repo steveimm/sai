@@ -14,6 +14,10 @@
     .versions {
         grid: auto-flow minmax(0, 1fr) / minmax(0, 1fr);
     }
+
+    .versions .medium + .medium {
+        border-width: 1px 0 0;
+    }
 }
 
 .medium {

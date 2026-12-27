@@ -515,4 +515,28 @@ mod tests {
         trial.git(&["reset", "-q", "new"]);
         assert_eq!(all(trial.files(&["other"], false).await).await.unwrap_err(), "other has a conflict. Solve and stage it first.");
     }
+
+    #[tokio::test]
+    async fn a_commit_has_both_versions_of_a_picture() {
+        let trial = Trial::new("work");
+        trial.write("a", "one\0");
+        trial.write("gone", "gone\0");
+        trial.commit_all("First");
+        trial.write("a", "two\0");
+        trial.write("new", "new\0");
+        fs::remove_file(trial.project.folder().join("gone")).unwrap();
+        trial.commit_all("Second");
+        trial.write("a", "three\0");
+
+        let side = async |commit: &str, path: &str, is_before: bool| {
+            let id = trial.git(&["rev-parse", commit]);
+            let wanted = SideOfCommit { id, path: path.into(), is_before, known: String::new(), is_wanted: false };
+            sent(bytes(trial.project.clone(), wanted).await).await
+        };
+        let missing = "There is no such version.";
+        assert_eq!((side("HEAD", "a", true).await, side("HEAD", "a", false).await), ("one\0".into(), "two\0".into()));
+        assert_eq!((side("HEAD", "new", true).await, side("HEAD", "new", false).await), (missing.into(), "new\0".into()));
+        assert_eq!((side("HEAD", "gone", true).await, side("HEAD", "gone", false).await), ("gone\0".into(), missing.into()));
+        assert_eq!((side("HEAD~1", "a", true).await, side("HEAD~1", "a", false).await), (missing.into(), "one\0".into()));
+    }
 }

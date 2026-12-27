@@ -634,17 +634,79 @@ mod tests {
         let write = |name: &str, bytes: &[u8]| fs::write(project.folder().join(name), bytes).unwrap();
         write("binary", b"a\0b");
         write("latin", b"caf\xe9");
-        write("large", &vec![b'a'; MAX_BYTES as usize + 1]);
+        write("large", &vec![b'a'; MAX_UNASKED as usize + 1]);
+        for (name, size) in [("film", MAX_UNASKED + 1), ("huge", MAX_OPEN + 1)] {
+            File::create(project.folder().join(name)).unwrap().set_len(size).unwrap();
+        }
         let error = |path: &str| serde_json::to_value(open(&project, opening(path)).unwrap_err()).unwrap()["error"].to_string();
         assert_eq!(error("binary"), r#""binary is a binary file.""#);
         assert_eq!(error("latin"), r#""latin is not UTF-8.""#);
-        assert_eq!(error("large"), r#""large is larger than 5 MB.""#);
+        assert_eq!(error("large"), r#""large has 10 MB.""#);
+        assert_eq!(error("film"), r#""film is a binary file.""#);
+        assert_eq!(error("huge"), r#""huge is a binary file.""#);
         assert_eq!(error("a"), r#""Cannot read a: it is not a regular file""#);
         assert_eq!(error("gone"), r#""gone does not exist.""#);
 
         // It could not be opened again.
         let known = open(&project, opening("a/b")).unwrap().hash;
-        assert_eq!(change(&project, "a/b", &"a".repeat(MAX_BYTES as usize + 1), &known), Err(StatusCode::PAYLOAD_TOO_LARGE));
+        assert_eq!(change(&project, "a/b", &"a".repeat(MAX_OPEN as usize + 1), &known), Err(StatusCode::PAYLOAD_TOO_LARGE));
+    }
+
+    #[test]
+    fn a_large_file_is_sent_only_when_the_user_wants_it() {
+        let (_root, project) = project(&[("a", &"a".repeat(MAX_UNASKED as usize + 1)), ("b", &"b".repeat(MAX_OPEN as usize + 1))]);
+        let open = |path: &str, known: &str, is_wanted: bool| {
+            let file = open(&project, Opening { path: path.into(), known: known.into(), is_wanted });
+            file.map(|file| (file.text.map(|text| text.len()), file.hash)).map_err(|failure| (failure.status, failure.error))
+        };
+        let question = Err((StatusCode::PRECONDITION_REQUIRED, "a has 10 MB.".into()));
+        assert_eq!(open("a", "", false), question);
+        let (length, hash) = open("a", "", true).unwrap();
+        assert_eq!(length, Some(MAX_UNASKED as usize + 1));
+
+        // The page has this version, so nobody has to wait for it.
+        assert_eq!(open("a", &hash, false).unwrap(), (None, hash.clone()));
+        fs::write(project.folder().join("a"), "b".repeat(MAX_UNASKED as usize + 1)).unwrap();
+        assert_eq!(open("a", &hash, false), question);
+        assert_eq!(open("b", "", true), Err((StatusCode::PAYLOAD_TOO_LARGE, "b is larger than 100 MB.".into())));
+        assert_eq!(small(&project, "a").unwrap_err().error, "a is larger than 5 MB.");
+    }
+
+    #[tokio::test]
+    async fn a_picture_is_sent_as_it_is() {
+        let (root, project) = project(&[("pointer.png", "version https://git-lfs.github.com/spec/v1\noid sha256:1\nsize 1\n")]);
+        let picture: Vec<u8> = (0..CHUNK * 2 + 7).map(|index| (index % 251) as u8).collect();
+        fs::write(project.folder().join("a.png"), &picture).unwrap();
+        fs::write(root.path().join("other/secret.png"), "secret").unwrap();
+        symlink("../other/secret.png", project.folder().join("link.png")).unwrap();
+        for (name, size) in [("film.mp4", MAX_UNASKED + 1), ("huge.mp4", MAX_OPEN + 1)] {
+            File::create(project.folder().join(name)).unwrap().set_len(size).unwrap();
+        }
+        let project = Arc::new(project);
+        let send = async |path: &str, known: &str, is_wanted: bool| {
+            let reply = bytes(project.clone(), Opening { path: path.into(), known: known.into(), is_wanted }).await;
+            reply.map_err(|failure| (failure.status.as_u16(), failure.error))
+        };
+
+        let reply = send("a.png", "", false).await.unwrap();
+        // With any other type, a browser could run the file as a page.
+        assert_eq!(reply.headers()["content-type"], "application/octet-stream");
+        assert_eq!(reply.headers()["content-length"], picture.len().to_string());
+        let version = reply.headers()["etag"].to_str().unwrap().to_string();
+        assert!(reply.into_body().collect().await.unwrap().to_bytes() == picture);
+        assert_eq!(send("a.png", &version, false).await.unwrap().status(), StatusCode::NO_CONTENT);
+        fs::write(project.folder().join("a.png"), "new").unwrap();
+        assert_eq!(send("a.png", &version, false).await.unwrap().into_body().collect().await.unwrap().to_bytes(), "new");
+
+        let secret = root.path().join("other/secret.png");
+        for path in ["../other/secret.png", "link.png", secret.to_str().unwrap()] {
+            assert_eq!(send(path, "", false).await.unwrap_err().0, 403, "{path}");
+        }
+        assert_eq!(send("gone.png", "", false).await.unwrap_err(), (404, "gone.png does not exist.".into()));
+        assert_eq!(send("film.mp4", "", false).await.unwrap_err(), (428, "film.mp4 has 10 MB.".into()));
+        assert_eq!(send("film.mp4", "", true).await.unwrap().headers()["content-length"], (MAX_UNASKED + 1).to_string());
+        assert_eq!(send("huge.mp4", "", true).await.unwrap_err(), (413, "huge.mp4 is larger than 100 MB.".into()));
+        assert!(send("pointer.png", "", false).await.unwrap_err().1.contains("git-lfs has not loaded"));
     }
 
     #[test]
