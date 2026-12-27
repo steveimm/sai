@@ -10,7 +10,7 @@ export interface Row {
 }
 
 /** A part of the terminal that can name a file. Rows and columns count from 1, and the end is a part of it. */
-export interface Word {
+interface Word {
     path: string
     place?: Place
     start: { x: number; y: number }

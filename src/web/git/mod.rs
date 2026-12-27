@@ -24,7 +24,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::files::TemporaryFile;
-use crate::process::exec::{self, Group, NO_QUESTIONS, Outcome};
+use crate::process::exec::{self, ELSEWHERE, Group, NO_QUESTIONS, Outcome};
 use crate::text::{NO_HASH, clean, hash};
 use crate::web::api::Failure;
 use crate::web::files::watch::pause_after;
@@ -36,19 +36,6 @@ const MAX_TIME: Duration = Duration::from_secs(30);
 const MAX_ACTION_MINUTES: u64 = 10;
 /// The most that an error shows of what git and its hooks have printed. The reason is usually at the end.
 const MAX_OUTPUT: usize = 32 << 10;
-
-/// Those that lead git to another repository than that of the folder. They come from a terminal or a hook in which `sai serve` was started.
-const ELSEWHERE: [&str; 9] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_NAMESPACE",
-    "GIT_PREFIX",
-    "GIT_IMPLICIT_WORK_TREE",
-];
 
 /// Where a git works: in a folder with the repository that it finds there, or with the hidden one that sai has for it.
 #[derive(Clone, Debug, PartialEq)]
@@ -325,7 +312,7 @@ async fn look_at(folder: &Path) -> Result<Look, Failure> {
     Ok(Look { status: status.into(), places: places.into(), unfinished, config, has_remote: !remotes.is_empty(), hidden: None })
 }
 
-/// Whether the folder certainly has no repository. Otherwise git says why it cannot use the one that is there, such as that of another user.
+/// Whether the folder certainly has no repository. Otherwise, git says why it cannot use the one there, such as that of another user.
 pub async fn is_missing(folder: &Path) -> Result<bool, Failure> {
     let mut command = Place::from(folder).command();
     command.arg("rev-parse").env("LC_ALL", "C").stdin(Stdio::null());
@@ -359,7 +346,7 @@ const UNFINISHED: [(&str, &str); 6] = [
     ("sequencer", "cherry-picking"),
 ];
 
-pub async fn in_time<Output>(answer: impl Future<Output = Result<Output, Failure>>) -> Result<Output, Failure> {
+async fn in_time<Output>(answer: impl Future<Output = Result<Output, Failure>>) -> Result<Output, Failure> {
     let result = tokio::time::timeout(MAX_TIME, answer).await;
     result.unwrap_or_else(|_| Err(failure(format!("git has not answered in {} seconds.", MAX_TIME.as_secs()))))
 }
@@ -372,6 +359,11 @@ pub async fn read(place: impl Into<Place>, args: impl IntoIterator<Item: AsRef<O
 /// The same for paths, which do not have to be UTF-8.
 pub async fn read_bytes(place: impl Into<Place>, args: impl IntoIterator<Item: AsRef<OsStr>>) -> Result<Vec<u8>, Failure> {
     in_time(output_of(place, args, u64::MAX)).await
+}
+
+/// The paths in what git prints with `-z`.
+pub fn paths_in(output: &[u8]) -> impl Iterator<Item = &Path> {
+    output.split(|byte| *byte == 0).filter(|path| !path.is_empty()).map(|path| Path::new(OsStr::from_bytes(path)))
 }
 
 /// The same for the content of a file. One byte more than `max` says that it is larger.

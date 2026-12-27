@@ -2,14 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Text } from "@codemirror/state"
 import type * as lsp from "vscode-languageserver-protocol"
+import "./browser.ts"
 
-const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
-Object.assign(globalThis, {
-    addEventListener: () => {},
-    document: { visibilityState: "visible", documentElement: { style: {} } },
-    localStorage: storage,
-    sessionStorage: storage,
-})
 const { matchIn, placeNow } = await import("../src/language/symbols.ts")
 const { offsetOf, withoutRepeated } = await import("../src/language/errors.ts")
 

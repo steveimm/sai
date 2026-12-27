@@ -1,21 +1,14 @@
 import { createEffect, createRoot, createSignal } from "solid-js"
 import { tabs } from "../page/tabs.ts"
-import { storeItem } from "../remembered.ts"
+import { isPaths, storedItem, storeItem } from "../remembered.ts"
 import { project } from "../server.ts"
 
 const key = `large ${project()?.folder}`
 
-function stored(): string[] {
-    try {
-        const paths = JSON.parse(sessionStorage.getItem(key) ?? "[]")
-        return Array.isArray(paths) ? paths : []
-    } catch {
-        return []
-    }
-}
+const before = storedItem("sessionStorage", key)
 
 /** The large files that the user has asked for. This counts until they have no tab any more, also after a reload. */
-const [allowed, setAllowed] = createSignal<ReadonlySet<string>>(new Set(stored()))
+const [allowed, setAllowed] = createSignal<ReadonlySet<string>>(new Set(isPaths(before) ? before : []))
 
 export const isAllowed = (path: string) => allowed().has(path)
 

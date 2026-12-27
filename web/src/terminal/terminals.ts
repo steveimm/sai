@@ -3,14 +3,14 @@ import { places } from "../language/languages.ts"
 import { isFocusLost } from "../page/focus.ts"
 import { setBottomOpen, showMiddle, showsBottom } from "../page/panes.ts"
 import { createAttempt } from "../parts/attempt.ts"
-import { remembered } from "../remembered.ts"
+import { isText, remembered } from "../remembered.ts"
 import { request, terminals } from "../server.ts"
 import type { Closed } from "../types/Closed.ts"
 import type { CloseTerminal } from "../types/CloseTerminal.ts"
 import type { Shell } from "../types/Shell.ts"
 
 /** What the user has chosen in the pane at the bottom: `errors`, `places` or the ID of a terminal. */
-const [chosen, setChosen] = remembered<string>("bottom-tab", "errors", (stored) => typeof stored === "string")
+const [chosen, setChosen] = remembered<string>("bottom-tab", "errors", isText)
 /** The terminal that has to take the focus. A new one is not in the list yet. */
 const [wantsFocus, setWantsFocus] = createSignal<string>()
 /** The program for which a terminal was not closed yet. */

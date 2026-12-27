@@ -1,10 +1,10 @@
 import { createSignal } from "solid-js"
 import { closeTab, isSame, openTab, type Tab, tabs } from "../page/tabs.ts"
-import { storeItem } from "../remembered.ts"
+import { isText, storedItem, storeItem } from "../remembered.ts"
 import { checkBeforeReload } from "../server.ts"
 
 /** A text that is not saved. It is still there after a reload, but only in this tab of the browser, so no other one can replace it. */
-export interface Draft {
+interface Draft {
     text: string
     separator: string
     /** That of the file from which the text comes. */
@@ -46,13 +46,9 @@ export function forgetDraft(path: string) {
 }
 
 export function draftOf(path: string): Draft | undefined {
-    try {
-        const draft: Partial<Draft> | null = JSON.parse(sessionStorage.getItem(prefix + path) ?? "null")
-        const isValid = [draft?.text, draft?.separator, draft?.hash].every((value) => typeof value === "string")
-        return isValid ? (draft as Draft) : undefined
-    } catch {
-        return undefined
-    }
+    const draft = storedItem("sessionStorage", prefix + path) as Partial<Draft> | null
+    const isValid = [draft?.text, draft?.separator, draft?.hash].every(isText)
+    return isValid ? (draft as Draft) : undefined
 }
 
 /** Returns whether the browser had room for it. */

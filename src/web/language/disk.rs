@@ -1,8 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ffi::OsStr;
 use std::fs;
 use std::mem::take;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -11,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::web::files::watch::{Stamp, stamp};
-use crate::web::git::{State, in_time, output_of};
+use crate::web::git::{State, paths_in, read_bytes};
 use crate::web::journal;
 use crate::web::language::process::{Order, uri_of};
 use crate::web::language::{Kind, environment};
@@ -35,7 +33,7 @@ pub struct Written {
 
 impl Written {
     pub fn add(&self, path: &str) {
-        self.paths.lock().expect("a panic ends sai").insert(path.into());
+        self.paths.lock().unwrap().insert(path.into());
         self.news.notify_one();
     }
 }
@@ -88,7 +86,7 @@ struct Known {
 }
 
 /// Tells the language servers what sai and other programs change on disk.
-/// It has no look of its own at the repository, so without a visible page nothing runs, and the next look finds what has changed until then.
+/// It has no look of its own at the repository. So without a visible page nothing runs, and the next look finds what has changed.
 pub async fn follow(project: &Project) {
     let languages = &project.languages;
     // It is kept up to date without a server too, so that the first one hears of all that changes right after its start.
@@ -99,7 +97,7 @@ pub async fn follow(project: &Project) {
             () = project.repository.looked.notified() => true,
             () = languages.written.news.notified() => false,
         };
-        let mut paths = take(&mut *languages.written.paths.lock().expect("a panic ends sai"));
+        let mut paths = take(&mut *languages.written.paths.lock().unwrap());
         // It comes first, because a server that starts after this has read the disk later.
         let state = if is_look { project.repository.last() } else { None };
         let tops: Vec<_> = {
@@ -114,9 +112,8 @@ pub async fn follow(project: &Project) {
             && !tops.is_empty()
         {
             let args = ["diff", "--name-only", "--no-renames", "--relative", "-z", old, new];
-            let output = in_time(output_of(folder.as_path(), args, u64::MAX)).await.unwrap_or_default();
-            let changed = output.split(|byte| *byte == 0).filter(|path| !path.is_empty());
-            paths.extend(changed.map(|path| PathBuf::from(OsStr::from_bytes(path))));
+            let output = read_bytes(folder.as_path(), args).await.unwrap_or_default();
+            paths.extend(paths_in(&output).map(PathBuf::from));
         }
         if let Some(state) = &state {
             seen.look(project, state).await;
@@ -172,7 +169,7 @@ impl Known {
         for path in paths {
             let (old, found) = (before.get(&path).copied(), stamp(&folder.join(&path)));
             if old != Some(found) {
-                // Without a new folder, `ty` never finds the modules in it. Where the system has no time of creation, each one counts as new.
+                // `ty` finds modules only in folders that it knows. Where the system has no time of creation, each one counts as new.
                 let above = path.ancestors().skip(1).filter(|above| *above != Path::new(""));
                 for above in above.take_while(|above| seen.insert(above.to_path_buf())) {
                     match folder.join(above).metadata().map(|found| found.created().ok()) {

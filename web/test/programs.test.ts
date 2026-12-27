@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { mock, test } from "node:test"
 import type { Listed } from "../src/types/Listed.ts"
+import "./browser.ts"
 
 const ty: Listed = {
     name: "ty",
@@ -17,13 +18,7 @@ const ty: Listed = {
 let answers: (Partial<Listed> | Promise<Partial<Listed>>)[] = []
 let questions = 0
 
-const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
 Object.assign(globalThis, {
-    addEventListener: () => {},
-    document: { visibilityState: "visible", addEventListener: () => {}, removeEventListener: () => {} },
-    localStorage: storage,
-    sessionStorage: storage,
-    location: { hash: "", protocol: "http:", host: "a" },
     fetch: async (_: string, { method }: RequestInit) => {
         if (method === "POST") return Response.json(null)
         questions++

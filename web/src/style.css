@@ -200,12 +200,18 @@ dialog .choices {
     border-right: 1px solid var(--line);
 }
 
-.strip button,
-.head button,
-.fields button {
+.icon {
     display: grid;
     place-items: center;
     color: var(--dim);
+}
+
+.icon:hover {
+    color: var(--text);
+}
+
+.icon:disabled {
+    color: var(--line);
 }
 
 .strip button {
@@ -220,12 +226,6 @@ dialog .choices {
     height: 22px;
 }
 
-.strip button:hover,
-.head button:hover,
-.fields button:hover {
-    color: var(--text);
-}
-
 .strip button[aria-pressed="true"],
 .fields button[aria-pressed="true"] {
     color: var(--accent);
@@ -238,10 +238,6 @@ dialog .choices {
 .fields .invalid {
     color: var(--red);
     overflow-wrap: anywhere;
-}
-
-.fields button:disabled {
-    color: var(--line);
 }
 
 .space {
@@ -553,11 +549,6 @@ dialog .choices {
     align-items: center;
 }
 
-.picker .line button {
-    display: grid;
-    color: var(--dim);
-}
-
 .picker.shortcuts {
     max-width: 760px;
     padding: 4px 24px 16px;
@@ -729,17 +720,6 @@ dialog .choices {
 
 .row .actions button {
     width: 22px;
-    display: grid;
-    place-items: center;
-    color: var(--dim);
-}
-
-.row .actions button:hover {
-    color: var(--text);
-}
-
-.row .actions button:disabled {
-    color: var(--line);
 }
 
 .row .letter {
@@ -915,13 +895,6 @@ dialog .choices {
 .cm-merge-revert .revert {
     height: calc(1.5 * var(--size));
     margin-top: 4px;
-    display: grid;
-    place-items: center;
-    color: var(--dim);
-}
-
-.cm-merge-revert .revert:hover {
-    color: var(--text);
 }
 
 /* The terminal can have other colors than the page, because sai has those of the tab that was used last. */

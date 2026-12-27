@@ -43,8 +43,6 @@
 .bar .panes button {
     width: 28px;
     height: 100%;
-    display: grid;
-    place-items: center;
 }
 
 .bar button:hover,
@@ -100,12 +98,6 @@
 
 .bottom .title > button {
     padding: 0 8px;
-    display: grid;
-    color: var(--dim);
-}
-
-.bottom .title > button:hover {
-    color: var(--text);
 }
 
 .bottom .view {

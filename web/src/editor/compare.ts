@@ -5,7 +5,7 @@ import { ChangeSet, type ChangeSpec, Text } from "@codemirror/state"
 const TIMEOUT = 500
 /** The same for the characters of changed lines, where a time would give another result on each computer. */
 const SCAN_LIMIT = 500
-/** Two characters of UTF-16 are one, and the algorithm never cuts between them. So those that begin or end such a pair stand for no line. */
+/** The algorithm never cuts between two characters of UTF-16 that are one. So those that begin or end such a pair stand for no line. */
 const PAIRS = { from: 0xd800, count: 0x800 }
 const MAX_IDS = 0x10000 - PAIRS.count - 2
 /** A text that only follows another one needs no detail. With more characters than these, finding it could hold up the page. */

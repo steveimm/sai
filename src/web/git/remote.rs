@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::web::api::Failure;
 use crate::web::git::changes::{LITERAL, kind_of, result};
-use crate::web::git::{ShownBranch, State, failure, other_branch, read, read_bytes, shown, state_now};
+use crate::web::git::{ShownBranch, State, failure, other_branch, paths_in, read, read_bytes, shown, state_now};
 use crate::web::project::Project;
 use crate::web::work;
 
@@ -71,9 +71,8 @@ async fn ignored_in_the_way(folder: &Path, state: &State) -> Result<Option<PathB
     let look = {
         let top = top.clone();
         move || {
-            let theirs = theirs.split(|byte| *byte == 0).filter(|path| !path.is_empty()).map(|path| Path::new(OsStr::from_bytes(path)));
             // The file itself, files in a folder with its name, or a file in place of one of its folders.
-            let in_the_way = theirs.filter_map(|path| {
+            let in_the_way = paths_in(&theirs).filter_map(|path| {
                 path.ancestors()
                     .find(|above| kind_of(&top.join(above)).is_some())
                     .filter(|found| *found == path || kind_of(&top.join(found)).is_some_and(|kind| !kind.is_dir()))
@@ -85,8 +84,8 @@ async fn ignored_in_the_way(folder: &Path, state: &State) -> Result<Option<PathB
     for paths in in_the_way.chunks(MAX_ARGUMENTS) {
         let args = [LITERAL, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--"].map(OsStr::new);
         let ignored = read_bytes(&*top, args.into_iter().chain(paths.iter().map(|path| path.as_os_str()))).await?;
-        if let Some(first) = ignored.split(|byte| *byte == 0).find(|path| !path.is_empty()) {
-            return Ok(Some(OsStr::from_bytes(first).into()));
+        if let Some(first) = paths_in(&ignored).next() {
+            return Ok(Some(first.into()));
         }
     }
     Ok(None)

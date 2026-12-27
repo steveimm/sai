@@ -123,7 +123,7 @@ impl Kind {
         std::env::split_paths(&path).filter(is_outside).map(|folder| folder.join(self.name)).find(can_run)
     }
 
-    /// Puts the latest version in place of the installed one, and returns whether it is another one. Until its last step, nothing has changed.
+    /// Puts the latest version in place of the installed one, and returns whether it is another one. Only its last step changes anything.
     async fn install(&self) -> Result<bool> {
         let release = self.download.latest().await?;
         self.change(|state| (state.latest, state.warning) = (Some(release.version.clone()), None));
@@ -166,7 +166,7 @@ impl Kind {
     }
 
     fn change<Output>(&self, change: impl FnOnce(&mut State) -> Output) -> Output {
-        change(STATES.lock().expect("a panic ends sai").entry(self.name).or_default())
+        change(STATES.lock().unwrap().entry(self.name).or_default())
     }
 
     /// Asks for a new version of an installed program, unless that was done a short while ago.
@@ -240,12 +240,12 @@ async fn version_of(program: &Path) -> Result<String> {
 async fn known_version(program: &Path) -> Option<String> {
     type Answer = (Instant, Option<String>);
     static KNOWN: LazyLock<Mutex<HashMap<PathBuf, Answer>>> = LazyLock::new(Mutex::default);
-    let known = KNOWN.lock().expect("a panic ends sai").get(program).cloned();
+    let known = KNOWN.lock().unwrap().get(program).cloned();
     if let Some((_, version)) = known.filter(|(time, _)| time.elapsed() < VERSION_AGE) {
         return version;
     }
     let version = version_of(program).await.ok();
-    KNOWN.lock().expect("a panic ends sai").insert(program.into(), (Instant::now(), version.clone()));
+    KNOWN.lock().unwrap().insert(program.into(), (Instant::now(), version.clone()));
     version
 }
 

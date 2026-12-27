@@ -5,8 +5,8 @@ import { tags } from "@lezer/highlight"
 
 const languageData = { commentTokens: { line: "#" } }
 const FUNCTIONS =
-    "abspath|addprefix|addsuffix|and|basename|call|dir|error|eval|file|filter|filter-out|findstring|firstword|flavor|foreach|if|info|join|" +
-    "lastword|notdir|or|origin|patsubst|realpath|shell|sort|strip|subst|suffix|value|warning|wildcard|word|wordlist|words"
+    "abspath|addprefix|addsuffix|and|basename|call|dir|error|eval|file|filter|filter-out|findstring|firstword|flavor|foreach|if|" +
+    "info|join|lastword|notdir|or|origin|patsubst|realpath|shell|sort|strip|subst|suffix|value|warning|wildcard|word|wordlist|words"
 
 /** A line that starts with a tab is a command, so what only counts at the start of a line does not match there. */
 const makeMode = simpleMode({

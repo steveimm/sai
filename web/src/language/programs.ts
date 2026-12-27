@@ -2,6 +2,7 @@ import { batch, createSignal, untrack } from "solid-js"
 import { isEditable } from "../editor/unsaved.ts"
 import { tabs } from "../page/tabs.ts"
 import { request } from "../server.ts"
+import { sizeOf } from "../size.ts"
 import type { Loading } from "../types/Loading.ts"
 import type { Programs } from "../types/Programs.ts"
 import type { WantedServer } from "../types/WantedServer.ts"
@@ -26,10 +27,6 @@ export { problems, programs, wantedServer }
 export const programNamed = (name: string) => programs()?.servers.find((server) => server.name === name)
 
 export const setProblem = (name: string, text?: string) => setProblems({ ...problems(), [name]: text })
-
-export function sizeOf(bytes: number): string {
-    return bytes < 1e9 ? `${Math.round(bytes / 1e6)} MB` : `${(bytes / 1e9).toFixed(1)} GB`
-}
 
 export function describeLoading({ done, size }: Loading): string {
     if (done === 0) return "Downloading"
@@ -90,7 +87,7 @@ export const install = (server: string) => act(INSTALL, { server })
 export const remove = (server: string) => act("/api/programs/remove", { server })
 export const stop = (server: string, folder: string) => act("/api/languages/stop", { server, folder })
 
-/** Starts a server for each part of the project with an open file, also when its tab was not shown yet. Without one, it waits for a file. */
+/** Starts a server for each part of the project with an open file, also when its tab was not shown yet. Without one, it waits. */
 export async function start(server: string) {
     const files = untrack(tabs).filter((tab) => isEditable(tab) && serverOf(tab.path)?.name === server)
     await Promise.all(files.map(({ path }) => askPart(path)))

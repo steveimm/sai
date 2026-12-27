@@ -10,9 +10,10 @@ import { createAttempt } from "../parts/attempt.ts"
 import { Button } from "../parts/button.tsx"
 import { Dialog } from "../parts/dialog.tsx"
 import { type Item, openMenu } from "../parts/menu.tsx"
+import { Problem } from "../parts/problem.tsx"
 import { Rows, type ShowRow } from "../parts/rows.tsx"
 import { folderOf, isOutside, isWithin, join, nameIn, parentsOf } from "../paths.ts"
-import { remembered } from "../remembered.ts"
+import { isPaths, isText, remembered } from "../remembered.ts"
 import { project, RequestError, request, watch } from "../server.ts"
 import type { Entry } from "../types/Entry.ts"
 import type { Location } from "../types/Location.ts"
@@ -20,8 +21,6 @@ import type { NewEntry } from "../types/NewEntry.ts"
 import type { Rename } from "../types/Rename.ts"
 import { isIn, keyOf, type Naming, partsOf, type Row, rowsOf } from "./tree.ts"
 import { TreeField, TreeRow } from "./tree-row.tsx"
-
-const isPaths = (stored: Partial<string[]> | null) => Array.isArray(stored) && stored.every((path) => typeof path === "string")
 
 const isSameList = (one: string[], other: string[]) => one.length === other.length && one.every((path, index) => path === other[index])
 
@@ -62,7 +61,7 @@ export default function FilesView() {
     /** The path of the row that had the focus last, until another file is opened. */
     const [chosen, setChosen] = createSignal<string>()
     const rowAt = (path: string | undefined) => rows().find((row) => row.path === path && !row.isNamed)
-    /** What the user sees selected: the chosen row, or that of the open file. When sai has moved or deleted the chosen one, the nearest folder. */
+    /** What the user sees selected: the chosen row, its folder when sai has moved or deleted it, or else the row of the open file. */
     const current = createMemo(() => {
         const path = chosen()
         if (!path) return rowAt(selectedTab()?.path)
@@ -133,7 +132,7 @@ export default function FilesView() {
 
     let opened: string | undefined
     /** The file for which the folders were opened last. After a reload, those that the user has closed since then stay closed. */
-    const [followed, setFollowed] = remembered(`followed ${project()?.folder}`, "", (stored) => typeof stored === "string")
+    const [followed, setFollowed] = remembered(`followed ${project()?.folder}`, "", isText)
     let isReloaded = true
     createEffect(
         on(
@@ -366,9 +365,7 @@ export default function FilesView() {
                     </Show>
                 )}
             </Rows>
-            <Show when={problem()}>
-                <div class="notice error">✗ {problem()}</div>
-            </Show>
+            <Problem text={problem()} close={() => setProblem(undefined)} />
             <Show when={deleting()}>
                 {(path) => (
                     <Dialog question={`Delete "${path()}"?`} choices={[{ name: "Delete", run: () => remove(path()) }]} cancel={keep} />

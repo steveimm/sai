@@ -16,9 +16,8 @@ const PROJECTS = "/api/projects"
 const SHARED = [PROJECTS, "/api/programs"]
 
 /**
- * `refused` means that the token is not that of this server, which makes a new one at each start.
- * `outdated` means that sai has another version. Unsaved text keeps the page open then.
- * `closed` means that the user has closed the folder, `missing` that it cannot be opened, and `asking` that he has to allow it first.
+ * `refused`: this server has another token. `outdated`: sai has another version, and unsaved text keeps the page open.
+ * `closed`: the user has closed the folder. `missing`: it cannot be opened. `asking`: the user has to allow it first.
  */
 type Connection = "starting" | "open" | "lost" | "refused" | "outdated" | "closed" | "missing" | "asking"
 
@@ -178,7 +177,7 @@ export const openAgain = () => connect(true)
 
 let connecting: Promise<boolean> | undefined
 
-/** Returns whether the server has not refused the token. The page can ask twice, such as when enter was pressed twice, but connects only once. */
+/** Returns whether the server has not refused the token. After a second press of enter, the page still connects only once. */
 async function connect(isWanted = false): Promise<boolean> {
     if (socket) return true
     connecting ??= tryToConnect(isWanted).finally(() => {

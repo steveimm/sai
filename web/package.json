@@ -29,6 +29,9 @@
     },
     "devDependencies": {
         "@biomejs/biome": "^2.6.12",
+        "@codemirror/lang-javascript": "^6.2.5",
+        "@codemirror/lang-python": "^6.2.1",
+        "@codemirror/lang-rust": "^6.0.2",
         "@lezer/cpp": "^1.1.6",
         "@lezer/javascript": "^1.5.8",
         "@lezer/python": "^1.1.22",

@@ -16,7 +16,7 @@ import { Problem } from "../parts/problem.tsx"
 import { Rows, type ShowRow } from "../parts/rows.tsx"
 import { ignoreRepeated, Small } from "../parts/small.tsx"
 import { parentsOf } from "../paths.ts"
-import { remembered } from "../remembered.ts"
+import { isPaths, isText, remembered } from "../remembered.ts"
 import { git, isOffline, project, request } from "../server.ts"
 import type { Change } from "../types/Change.ts"
 import type { Changes } from "../types/Changes.ts"
@@ -71,8 +71,6 @@ function rowsOf(staged: boolean, changes: Change[] = [], closed: string[]): Row[
     return [{ staged, changes }, ...items.map(row)]
 }
 
-const isPaths = (stored: Partial<string[]> | null) => Array.isArray(stored) && stored.every((path) => typeof path === "string")
-
 export default function ChangesView() {
     let view!: HTMLDivElement
     let field: HTMLTextAreaElement | undefined
@@ -85,7 +83,7 @@ export default function ChangesView() {
     const changed = createMemo(() => rowsOf(false, changes()?.changed, closedChanged()))
     const rows = createMemo(() => [...staged(), ...changed()])
     let show!: ShowRow
-    const [message, setMessage] = remembered(`message ${project()?.folder}`, "", (stored) => typeof stored === "string")
+    const [message, setMessage] = remembered(`message ${project()?.folder}`, "", isText)
     const { attempt, problem, setProblem } = createAttempt()
     /** What changes at once what is staged. */
     const [running, setRunning] = createSignal<"commit" | "accept" | "init">()
@@ -221,7 +219,8 @@ export default function ChangesView() {
                 item={own.item}
                 isPressed={isSame(tab(), selectedTab())}
                 title={oldPath() ? `${oldPath()} → ${own.item.path}` : undefined}
-                onClick={() => (own.item.isFolder ? turn(own.row) : previewTab(tab()))}
+                // The keyboard makes a click without a count.
+                onClick={(event) => (own.item.isFolder ? turn(own.row) : event.detail > 0 ? previewTab(tab()) : goTo(tab()))}
                 onDblClick={() => !own.item.isFolder && goTo(tab())}
             >
                 <Actions row={own.row} />

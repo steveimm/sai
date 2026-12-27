@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use hyper::body::Bytes;
@@ -154,9 +154,7 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) ->
                 continue;
             }
             _ = signs.tick() => {
-                if !std::mem::take(&mut is_alive) {
-                    bail!("The tab does not answer");
-                }
+                ensure!(std::mem::take(&mut is_alive), "The tab does not answer");
                 send(&mut sink, Message::Ping(Bytes::new())).await?;
                 ToPage::Alive.message()
             }

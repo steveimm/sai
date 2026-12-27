@@ -1,12 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import "./browser.ts"
 
-const storage = { getItem: () => null, setItem: () => {} }
-Object.assign(globalThis, {
-    document: { querySelectorAll: () => [], documentElement: { style: {} } },
-    localStorage: storage,
-    sessionStorage: storage,
-})
 const { go } = await import("../src/page/jumps.ts")
 const { closeTab, focusTab, goTo, isPreview, openTab, previewTab, selectedTab } = await import("../src/page/tabs.ts")
 

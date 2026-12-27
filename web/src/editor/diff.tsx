@@ -6,7 +6,7 @@ import { createEffect, createMemo, createResource, createSignal, For, on, onClea
 import { mayTakeFocus } from "../page/focus.ts"
 import { codeMenu } from "./code-menu.ts"
 import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf } from "./codemirror.ts"
-import { goTo, oneColumn, type Place, placeOf, readOnly, type Shown, type Start, type Texts, twoColumns } from "./columns.tsx"
+import { oneColumn, readOnly, type Scroll, type Shown, type Start, scrollOf, scrollTo, type Texts, twoColumns } from "./columns.tsx"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
 // It has to know each place that the user leaves.
@@ -18,7 +18,7 @@ import { connection, git, isOffline, request, watch } from "../server.ts"
 import type { OfCommit } from "../types/OfCommit.ts"
 import type { Sides } from "../types/Sides.ts"
 import { Notices } from "./notices.tsx"
-import { isEditable, unsaved } from "./unsaved.ts"
+import { hasUnsavedText, isEditable } from "./unsaved.ts"
 
 /** Below this width in pixels, both sides are in one column, as in VS Code. */
 const MIN_TWO_COLUMNS = 900
@@ -69,13 +69,12 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
     const isShown = createMemo(() => props.isShown)
     const [loaded] = createResource(() => isShown() && news(), load)
 
-    const isUnsaved = () => isEditable(props.tab) && unsaved().has(props.tab.path)
     /** The document that the user edits here. Unsaved text stays in view, also when the file is gone. */
     const edited = createMemo<Document | undefined>((before) => {
         const { sides, problem } = loaded.latest ?? {}
         // A file that was gone is there again as soon as it is saved, and git says so only later.
         const isBack = sides?.canEdit === false && sides.after === "" && before?.isGone() === false
-        return isUnsaved() || (!problem && (sides?.canEdit || isBack)) ? documentAt(props.tab.path) : undefined
+        return hasUnsavedText(props.tab) || (!problem && (sides?.canEdit || isBack)) ? documentAt(props.tab.path) : undefined
     })
     // The state of git also changes with other files, and the view must not move when the texts are the same.
     const [oldString, newString] = [createMemo(() => loaded.latest?.sides?.before), createMemo(() => loaded.latest?.sides?.after)]
@@ -95,7 +94,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
     })
 
     let shown: Shown | undefined
-    let place: Place | undefined
+    let scroll: Scroll | undefined
     /** What the view was made for, and the texts that it has got last. */
     let made: { isWide: boolean; document: Document | undefined; texts: Texts } | undefined
     const destroy = () => {
@@ -109,13 +108,13 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         const observer = new ResizeObserver(() => {
             const isHidden = container.clientWidth === 0
             if (!isHidden) setWide(container.clientWidth >= MIN_TWO_COLUMNS)
-            if (!isHidden && wasHidden && shown && place) goTo(shown, place)
+            if (!isHidden && wasHidden && shown && scroll) scrollTo(shown, scroll)
             wasHidden = isHidden
         })
         observer.observe(container)
         onCleanup(() => observer.disconnect())
         const remember = () => {
-            if (shown && container.clientWidth > 0) place = placeOf(shown)
+            if (shown && container.clientWidth > 0) scroll = scrollOf(shown)
         }
         container.addEventListener("scroll", remember, { capture: true, passive: true })
     })
@@ -128,24 +127,24 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         if (goal.takesFocus && mayTakeFocus(".views")) shown.main.focus()
     }
     const follow = (shown: Shown, now: Texts) => {
-        if (container.clientWidth > 0) place = placeOf(shown)
-        const old = place
+        if (container.clientWidth > 0) scroll = scrollOf(shown)
+        const old = scroll
         const changes = shown.update(now)
         if (!old) return
-        place = { ...old, position: changes.mapPos(old.position) }
-        goTo(shown, place)
+        scroll = { ...old, position: changes.mapPos(old.position) }
+        scrollTo(shown, scroll)
     }
     const make = (isWide: boolean, document: Document | undefined, now: Texts) => {
         const old = shown?.main
         const state = made?.document === document && old?.state.doc === now.after ? old.state : undefined
         const hadFocus = old?.hasFocus
         // When the file is gone or there again, it is another text, which starts at its top.
-        if (made && made.document !== document) place = undefined
+        if (made && made.document !== document) scroll = undefined
         destroy()
 
         const listener = EditorView.updateListener.of((update) => {
             if (!update.docChanged) return
-            if (place) place = { ...place, position: update.changes.mapPos(place.position) }
+            if (scroll) scroll = { ...scroll, position: update.changes.mapPos(scroll.position) }
             document?.edit(update.state.doc)
         })
         const start: Start = {
@@ -164,7 +163,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         const first = state ? undefined : getChunks(shown.main.state)?.chunks[0]
         if (first) shown.main.dispatch({ selection: { anchor: first.fromB } })
         if (hadFocus) shown.main.focus()
-        if (place) goTo(shown, place)
+        if (scroll) scrollTo(shown, scroll)
         if (document) {
             const { main } = shown
             featuresOf(document).then((extension) => shown?.main === main && main.dispatch({ effects: features.reconfigure(extension) }))

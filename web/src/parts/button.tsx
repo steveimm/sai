@@ -19,6 +19,7 @@ export function Button(props: Props) {
     return (
         <button
             type="button"
+            class="icon"
             aria-label={props.name}
             aria-pressed={props.isPressed}
             aria-expanded={props.isExpanded}

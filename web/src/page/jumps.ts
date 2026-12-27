@@ -12,7 +12,7 @@ let at = 0
 let isMoving = false
 
 /** The editor on screen. In a diff, it is the one with the text after the change. */
-export function shownView(): EditorView | null {
+function shownView(): EditorView | null {
     const editors = [...document.querySelectorAll<HTMLElement>(".middle .cm-editor:not(.cm-merge-a)")]
     const shown = editors.find((editor) => editor.clientWidth > 0)
     return shown ? EditorView.findFromDOM(shown) : null

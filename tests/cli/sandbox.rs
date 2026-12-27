@@ -1,5 +1,6 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -71,6 +72,14 @@ impl Sandbox {
 
     pub fn write(&self, path: &str, text: &str) {
         std::fs::write(self.path(path), text).unwrap();
+    }
+
+    /// Puts a program into the folder `bin`.
+    pub fn program(&self, name: &str, text: &str) {
+        let path = self.path("bin").join(name);
+        std::fs::create_dir_all(self.path("bin")).unwrap();
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
     }
 
     /// Adds settings to the model in the config.

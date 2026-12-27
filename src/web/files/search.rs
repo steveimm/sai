@@ -304,7 +304,7 @@ fn search_folder(folder: &Path, scope: Scope, matcher: &RegexMatcher, mut output
             output.add(&Found::File(FoundFile { path, hash: files::hash(&bytes), matches }));
         }
     }
-    not_searched.extend(left_out.lock().expect("a panic ends sai").iter().map(|path| name(path)));
+    not_searched.extend(left_out.lock().unwrap().iter().map(|path| name(path)));
     output.add(&Found::End { has_more, not_searched });
     output.send();
 }
@@ -355,7 +355,7 @@ fn replace_in(project: &Project, matcher: &RegexMatcher, replacement: &str, is_r
     files::write(project, &save, false).map(drop)
 }
 
-/// Adds a replacement with the groups that it names. A number without a group stays, and of `$12` only `$1` counts when there is no group 12.
+/// Adds a replacement with the groups that it names. A number without a group stays. Of `$12`, only `$1` counts when there is no group 12.
 fn expand(replacement: &str, line: &[u8], captures: &RegexCaptures, text: &mut Vec<u8>) {
     let mut copied = 0;
     for name in GROUP.captures_iter(replacement) {
@@ -387,18 +387,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::files::TemporaryFolder;
-
-    fn project(files: &[(&str, &[u8])]) -> (TemporaryFolder, Project) {
-        let root = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
-        for (path, content) in files {
-            let path = root.path().join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, content).unwrap();
-        }
-        let project = Project::new(root.path().into()).unwrap();
-        (root, project)
-    }
+    use crate::web::files::tests::project;
 
     /// `options` has `c` for the case, `w` for whole words and `r` for a regular expression.
     fn query(text: &str, options: &str) -> Query {
@@ -445,16 +434,16 @@ mod tests {
 
     /// What becomes of a file after all matches were replaced.
     fn replaced(content: &str, text: &str, options: &str, replacement: &str) -> String {
-        let (root, project) = project(&[("a", content.as_bytes())]);
+        let (_root, project) = project(&[("a", content.as_bytes())]);
         let (files, _) = found(&project, &query(text, options));
         assert_eq!(replace_found(&project, &files, query(text, options), replacement, None), [""; 0]);
-        fs::read_to_string(root.path().join("a")).unwrap()
+        fs::read_to_string(project.folder().join("a")).unwrap()
     }
 
     #[test]
     fn a_search_shows_each_match_in_its_line() {
         let (_root, project) = project(&[
-            ("b/one.rs", b"fn one() {}\r\n    let one = \"\xf0\x9f\x98\x80 One\"; // none"),
+            ("b/one.rs", b"fn one() {}\r\n    let one = \"\xf0\x9f\x98\x80 One\"; // none".as_slice()),
             ("a.txt", "x".repeat(300).as_bytes()),
             ("latin", b"caf\xe9 one"),
         ]);
@@ -480,8 +469,8 @@ mod tests {
     #[test]
     fn what_is_ignored_binary_or_too_large_is_left_out() {
         let large = [b"one ".as_slice(), &vec![b'a'; MAX_BYTES as usize]].concat();
-        let (root, project) = project(&[
-            (".git/config", b"one"),
+        let (_root, project) = project(&[
+            (".git/config", b"one".as_slice()),
             (".gitignore", b"*.log\n"),
             ("a.log", b"one"),
             ("binary", b"one\0"),
@@ -491,7 +480,7 @@ mod tests {
             ("rules/.gitignore", &b"name\n".repeat(100_000)),
             ("rules/a", b"one"),
         ]);
-        std::os::unix::fs::symlink("src/a", root.path().join("link")).unwrap();
+        std::os::unix::fs::symlink("src/a", project.folder().join("link")).unwrap();
         assert_eq!(shown(&project, "one", ""), [".hidden:1:1 [one]", "src/a:1:1 [one]"]);
         assert_eq!(found(&project, &query("one", "")).1, json!({ "type": "end", "hasMore": false, "notSearched": ["large", "rules"] }));
     }
@@ -538,9 +527,9 @@ mod tests {
     fn a_replacement_never_mixes_two_versions_of_a_file() {
         let version = |name: &str| format!("one {name}\n") + &name.repeat(2_000_000);
         let versions = ["A", "B"].map(version);
-        let (root, project) = project(&[("a", versions[0].as_bytes())]);
+        let (_root, project) = project(&[("a", versions[0].as_bytes())]);
         let (files, _) = found(&project, &query("one", ""));
-        let (file, next) = (root.path().join("a"), root.path().join("next"));
+        let (file, next) = (project.folder().join("a"), project.folder().join("next"));
         // The listed version comes back at another moment of each replacement.
         for delay in 0..40 {
             fs::write(&file, &versions[1]).unwrap();
@@ -567,16 +556,16 @@ mod tests {
 
     #[test]
     fn only_what_was_shown_and_has_not_changed_is_replaced() {
-        let (root, project) = project(&[("a", b"one one one"), ("b", b"one"), ("c", b"one"), ("latin", b"one \xe9")]);
-        let read = |path: &str| fs::read(root.path().join(path)).unwrap();
+        let (_root, project) = project(&[("a", b"one one one".as_slice()), ("b", b"one"), ("c", b"one"), ("latin", b"one \xe9")]);
+        let read = |path: &str| fs::read(project.folder().join(path)).unwrap();
         let (files, _) = found(&project, &query("one", ""));
-        fs::write(root.path().join("b"), "one more").unwrap();
-        fs::remove_file(root.path().join("c")).unwrap();
+        fs::write(project.folder().join("b"), "one more").unwrap();
+        fs::remove_file(project.folder().join("c")).unwrap();
 
         let problems = replace_found(&project, &files, query("one", ""), "One", Some(&[0, 2]));
         assert_eq!(problems, ["b has changed on disk.", "c does not exist.", "latin is not UTF-8."]);
         assert_eq!((read("a"), read("b"), read("latin")), (b"One one One".into(), b"one more".into(), b"one \xe9".into()));
-        assert!(!root.path().join("c").exists());
+        assert!(!project.folder().join("c").exists());
 
         // The same list counts only once.
         assert_eq!(replace_found(&project, &files[..1], query("one", ""), "1", None), ["a has changed on disk."]);

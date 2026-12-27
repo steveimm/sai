@@ -13,7 +13,7 @@ use tokio::process::Command;
 
 use crate::agent::prompt::{SKILL_FILE, read_skill};
 use crate::files::TemporaryFolder;
-use crate::process::exec::{Group, NO_QUESTIONS};
+use crate::process::exec::{ELSEWHERE, Group, NO_QUESTIONS};
 use crate::text::{composed, display_path, resolve, tail_str, without_period};
 
 /// How much of the output of git an error has.
@@ -189,8 +189,7 @@ async fn clone(address: &str, folder: &Path) -> Result<()> {
     let mut git = Command::new("git");
     git.args(["clone", "--quiet", "--depth", "1", "--"]).arg(address).arg(folder);
     git.envs(NO_QUESTIONS).env("LC_ALL", "C");
-    // A hook of git has set these for its own repository.
-    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+    for name in ELSEWHERE {
         git.env_remove(name);
     }
     git.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());

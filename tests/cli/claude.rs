@@ -1,4 +1,3 @@
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -98,9 +97,7 @@ fn sandbox(name: &str) -> Sandbox {
 }
 
 fn install(sandbox: &Sandbox) {
-    std::fs::create_dir_all(sandbox.path("bin")).unwrap();
-    sandbox.write("bin/claude", CLAUDE);
-    std::fs::set_permissions(sandbox.path("bin/claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    sandbox.program("claude", CLAUDE);
 }
 
 /// What each start of Claude Code got, the first one first.

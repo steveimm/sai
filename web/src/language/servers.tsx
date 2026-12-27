@@ -8,9 +8,10 @@ import { Problem } from "../parts/problem.tsx"
 import { ignoreRepeated, Small } from "../parts/small.tsx"
 import { nameIn } from "../paths.ts"
 import { project } from "../server.ts"
+import { sizeOf } from "../size.ts"
 import type { Listed } from "../types/Listed.ts"
 import type { RunningPart } from "../types/RunningPart.ts"
-import { describeLoading, follow, install, problems, programs, remove, setProblem, sizeOf, start, stop } from "./programs.ts"
+import { describeLoading, follow, install, problems, programs, remove, setProblem, start, stop } from "./programs.ts"
 
 /** Installs, updates, removes, starts and stops the language servers. */
 export default function ServersView() {

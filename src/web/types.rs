@@ -29,50 +29,14 @@ fn files(folder: &Path) -> BTreeMap<String, String> {
 fn the_types_of_the_page_are_up_to_date() {
     let folder = TemporaryFolder::new(&std::env::temp_dir()).unwrap();
     let config = Config::new().with_out_dir(folder.path()).with_import_extension(Some("ts")).with_large_int("number");
-    Failure::export_all(&config).unwrap();
-    FromPage::export_all(&config).unwrap();
-    ToPage::export_all(&config).unwrap();
-    Welcome::export_all(&config).unwrap();
-    Open::export_all(&config).unwrap();
-    Close::export_all(&config).unwrap();
-    ClosedFolder::export_all(&config).unwrap();
-    Typed::export_all(&config).unwrap();
-    Folder::export_all(&config).unwrap();
-    Changes::export_all(&config).unwrap();
-    Branches::export_all(&config).unwrap();
-    Target::export_all(&config).unwrap();
-    Sides::export_all(&config).unwrap();
-    OfChange::export_all(&config).unwrap();
-    SideOfCommit::export_all(&config).unwrap();
-    Undone::export_all(&config).unwrap();
-    More::export_all(&config).unwrap();
-    CommitFile::export_all(&config).unwrap();
-    OfCommit::export_all(&config).unwrap();
-    Location::export_all(&config).unwrap();
-    Entry::export_all(&config).unwrap();
-    Opening::export_all(&config).unwrap();
-    TextFile::export_all(&config).unwrap();
-    Save::export_all(&config).unwrap();
-    Saved::export_all(&config).unwrap();
-    NewEntry::export_all(&config).unwrap();
-    Rename::export_all(&config).unwrap();
-    Found::export_all(&config).unwrap();
-    Replace::export_all(&config).unwrap();
-    Replaced::export_all(&config).unwrap();
-    Search::export_all(&config).unwrap();
-    Name::export_all(&config).unwrap();
-    Names::export_all(&config).unwrap();
-    Links::export_all(&config).unwrap();
-    Wanted::export_all(&config).unwrap();
-    Together::export_all(&config).unwrap();
-    Ended::export_all(&config).unwrap();
-    WantedServer::export_all(&config).unwrap();
-    Programs::export_all(&config).unwrap();
-    Part::export_all(&config).unwrap();
-    Environments::export_all(&config).unwrap();
-    Choice::export_all(&config).unwrap();
-    CloseTerminal::export_all(&config).unwrap();
-    Closed::export_all(&config).unwrap();
+    macro_rules! export {
+        ($($kind:ident)*) => { $($kind::export_all(&config).unwrap();)* };
+    }
+    export! {
+        Failure FromPage ToPage Welcome Open Close ClosedFolder Typed Folder Changes Branches Target Sides OfChange SideOfCommit Undone More
+        CommitFile OfCommit Location Entry Opening TextFile Save Saved NewEntry Rename Found Replace Replaced Search Name Names Links Wanted
+        Together Ended WantedServer Programs Part Environments Choice CloseTerminal Closed
+    }
 
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/types");
     let types = files(folder.path());

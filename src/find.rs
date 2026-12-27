@@ -50,12 +50,12 @@ pub fn walker(root: &Path, is_wanted: impl Fn(&DirEntry) -> bool + Send + Sync +
         if !has_rules || !entry.file_type().is_some_and(|kind| kind.is_dir()) {
             return true;
         }
-        let mut costs = costs.lock().expect("a panic ends sai");
+        let mut costs = costs.lock().unwrap();
         costs.truncate(entry.depth());
         let cost = rules_in(entry.path()).fold(costs[entry.depth() - 1], |sum, (cost, _)| sum.saturating_add(cost));
         costs.push(cost);
         if cost > MAX_RULES {
-            own.lock().expect("a panic ends sai").push(entry.path().into());
+            own.lock().unwrap().push(entry.path().into());
         }
         cost <= MAX_RULES
     };
@@ -199,7 +199,7 @@ impl FileIndex {
     pub fn files(&mut self) -> impl Iterator<Item = &str> {
         self.refresh();
         if let Some(pending) = self.pending.take() {
-            self.paths = pending.recv().expect("a panic ends sai");
+            self.paths = pending.recv().unwrap();
             self.built = Some(Instant::now());
         }
         self.paths.iter().map(String::as_str).filter(|path| !path.ends_with('/'))

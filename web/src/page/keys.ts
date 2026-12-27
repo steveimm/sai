@@ -18,6 +18,8 @@ const goBy = (by: 1 | -1) => import("./jumps.ts").then(({ go }) => go(by))
 
 /** There, alt and an arrow go to the next word. */
 export const isMac = navigator.platform.startsWith("Mac")
+/** The key that CodeMirror calls `Mod`. */
+export const mod = isMac ? "cmd" : "ctrl"
 
 /** Every shortcut of the page. */
 export const actions = {

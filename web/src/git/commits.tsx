@@ -152,7 +152,8 @@ export function Commits(props: { changes: Changes; since?: number; isBusy: boole
                     class="name of-commit"
                     aria-pressed={isSame(tab(), selectedTab())}
                     title={own.file.oldPath ? `${own.file.oldPath} → ${own.file.path}` : own.file.path}
-                    onClick={() => previewTab(tab())}
+                    // The keyboard makes a click without a count.
+                    onClick={(event) => (event.detail > 0 ? previewTab(tab()) : goTo(tab()))}
                     onDblClick={() => goTo(tab())}
                 >
                     <FileName path={own.file.path} />

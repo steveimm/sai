@@ -1,4 +1,5 @@
-import { For, Show } from "solid-js"
+import { For } from "solid-js"
+import { Button } from "../parts/button.tsx"
 import { project } from "../server.ts"
 import { sessionName } from "../terminal/sai.tsx"
 import { actions } from "./keys.ts"
@@ -12,25 +13,15 @@ const PLACES: Record<Pane, { name: string; area: string; line: string }> = {
 }
 
 function PaneButton(props: { pane: Pane; isOpen: boolean; mark?: string }) {
-    const place = () => PLACES[props.pane]
-    const action = () => actions[props.pane]
-    return (
-        <button
-            type="button"
-            aria-label={place().name}
-            aria-pressed={props.isOpen}
-            title={`${place().name} · ${action().keys[0]}`}
-            onClick={() => action().run()}
-        >
-            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-                <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" />
-                <path d={props.isOpen ? place().area : place().line} fill="currentColor" />
-            </svg>
-            <Show when={props.mark}>
-                <span class="mark">{props.mark}</span>
-            </Show>
-        </button>
+    const { name, area, line } = PLACES[props.pane]
+    const { keys, run } = actions[props.pane]
+    const Icon = ({ size }: { size: number }) => (
+        <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" />
+            <path d={props.isOpen ? area : line} fill="currentColor" />
+        </svg>
     )
+    return <Button name={name} shortcut={keys[0]} icon={Icon} size={16} isPressed={props.isOpen} mark={props.mark} press={run} />
 }
 
 /** The bar at the top: which folder and session the page shows, and what of it. */

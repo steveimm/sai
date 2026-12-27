@@ -132,6 +132,7 @@ web/src/main.tsx       starts the page
 web/src/server.ts      token, requests, the WebSocket and what has changed on disk
 web/src/paths.ts       the parts of a path
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
+web/src/size.ts        a size in bytes as a text
 web/src/style.css      colors, sizes and what all views share
 web/src/types/         written by src/web/types.rs
 
@@ -168,7 +169,7 @@ web/src/editor/        texts on screen
   diff.tsx             the view of a change, with columns.tsx for its editors and compare.ts, which finds what differs
   documents.ts         the open files: their text, saving and conflicts
   unsaved.ts           which files have unsaved text, and its copy in the browser
-  large.ts             the large files that the user has asked for, with question.tsx, which asks
+  large.ts             the large files that the user has asked for, with question.tsx and question.css, which ask
   codemirror.ts        colors and extensions of every view with code
   syntaxes.ts          the language of a file by its name, with own-syntaxes.ts for those that CodeMirror does not have
   name-colors.ts       colors names by the code around them, and has the kinds that tokens.ts takes from a language server
@@ -178,7 +179,7 @@ web/src/editor/        texts on screen
 
 web/src/media/         pictures, videos and sounds
   media.ts             which files these are, by their ending
-  media-view.tsx       the view of one, or of both sides of its change, with size.ts for how large it is
+  media-view.tsx       the view of one, or of both sides of its change, with media.css
   text-switch.tsx      switches between a drawing and its text
 
 web/src/language/      what the language servers do
