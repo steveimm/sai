@@ -148,7 +148,7 @@ web/src/page/          the frame around the views, and where the user is in it
   panes.ts             mode, view, and which panes are open and how large
   folders.tsx          the list of folders, to open and close them
   login.tsx            asks for the token when it is out of date
-  keys.ts              every shortcut of the page, and shortcuts.tsx has the list of these and all others for the user
+  keys.ts              every shortcut of the page, and shortcuts.tsx has the list of these and all others for the user, with words.ts to filter it
   jumps.ts             the places before each jump, to go back to them
   focus.ts             when a view may take the focus, and where a lost one goes
   theme.ts             light or dark, with public/theme.js for the first moment

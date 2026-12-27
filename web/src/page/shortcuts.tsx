@@ -1,6 +1,7 @@
-import { For, onCleanup, onMount } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { actions, isMac, mod } from "./keys.ts"
 import { setShowsShortcuts } from "./panes.ts"
+import { hasWords } from "./words.ts"
 
 /** What it does, and its keys. */
 type Shortcut = [string, string]
@@ -77,28 +78,55 @@ const GROUPS: { name: string; shortcuts: Shortcut[] }[] = [
 /** Every shortcut, over the page. Like the other lists, it closes when one of the page is pressed. */
 export default function Shortcuts() {
     let dialog!: HTMLDialogElement
+    let field!: HTMLInputElement
+    const [typed, setTyped] = createSignal("")
+    const groups = createMemo(() =>
+        GROUPS.map(({ name, shortcuts }) => ({ name, shortcuts: shortcuts.filter(([action]) => hasWords(action, typed())) })).filter(
+            ({ shortcuts }) => shortcuts.length > 0,
+        ),
+    )
     onMount(() => dialog.showModal())
     // This also gives the focus back.
     onCleanup(() => dialog.close())
     const close = () => setShowsShortcuts(false)
     return (
         // biome-ignore lint/a11y/useKeyWithClickEvents: esc closes it too
-        <dialog class="picker shortcuts" ref={dialog} onCancel={close} onClick={(event) => event.target === dialog && close()}>
-            <For each={GROUPS}>
-                {({ name, shortcuts }) => (
-                    <section>
-                        <b>{name}</b>
-                        <For each={shortcuts}>
-                            {([action, keys]) => (
-                                <div class="line">
-                                    <span>{action}</span>
-                                    <span class="keys">{keys}</span>
-                                </div>
+        <dialog
+            class="picker shortcuts"
+            ref={dialog}
+            onCancel={close}
+            onClick={(event) => (event.target === dialog ? close() : field.focus())}
+        >
+            <div class="line">
+                <input
+                    ref={field}
+                    aria-label="Search the shortcuts"
+                    placeholder="Action"
+                    spellcheck={false}
+                    onInput={(event) => setTyped(event.currentTarget.value)}
+                />
+            </div>
+            <Show when={groups().length > 0} fallback={<p class="note">No shortcuts</p>}>
+                <div class="groups">
+                    <div>
+                        <For each={groups()}>
+                            {({ name, shortcuts }) => (
+                                <section>
+                                    <b>{name}</b>
+                                    <For each={shortcuts}>
+                                        {([action, keys]) => (
+                                            <div class="line">
+                                                <span>{action}</span>
+                                                <span class="keys">{keys}</span>
+                                            </div>
+                                        )}
+                                    </For>
+                                </section>
                             )}
                         </For>
-                    </section>
-                )}
-            </For>
+                    </div>
+                </div>
+            </Show>
         </dialog>
     )
 }

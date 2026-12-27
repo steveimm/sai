@@ -54,6 +54,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 - The sun or the moon in the bar switches the page and sai between light and dark.
   The first time, the colors are as the system.
 - The icon at the bottom left lists all shortcuts.
+  Type words of an action to filter them, such as `next match`.
 - Drag the borders between the panes, or select one with **tab** and move it with the arrow keys.
 - After a list of matches or changes has moved, its buttons do nothing for half a second.
 
