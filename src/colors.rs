@@ -22,6 +22,8 @@ pub const LOGO_WIDTH: usize = 26;
 
 /// A later answer would be read as keys. Over a slow connection, it can take a second.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+/// Sets a color and asks for it. A terminal without this color names another one.
+const ASK_COLOR: &str = "\x1b[48;2;1;2;3m\x1bP$qm\x1b\\\x1b[0m";
 
 /// The characters of the logo with its margins, each with its place in the gradient, from 0 at the top left to 1 at the bottom right.
 pub fn logo_rows() -> impl Iterator<Item = Vec<(char, f32)>> {
@@ -52,14 +54,18 @@ pub fn are_off() -> bool {
     Colored::ansi_color_disabled_memoized()
 }
 
-/// Whether the terminal shows any color, and not only those of its palette.
-pub fn has_truecolor() -> bool {
+/// Whether the variables say that the terminal shows any color. SSH does not pass them on.
+fn is_truecolor_named() -> bool {
     std::env::var("COLORTERM").is_ok_and(|value| value == "truecolor" || value == "24bit")
         && !std::env::var("TERM").is_ok_and(|term| term.starts_with("screen"))
-        && !are_off()
 }
 
-/// The background for a program without an interface. None when the terminal does not name it.
+/// Whether the terminal shows any color, and not only those of its palette. `reply` is what `ask` has returned.
+pub fn has_truecolor(reply: &str) -> bool {
+    (is_truecolor_named() || reply.contains("48:2:") || reply.contains("48;2;")) && !are_off()
+}
+
+/// The background for a program without an interface. None when the terminal does not name it, or shows only the colors of its palette.
 pub fn background() -> Option<Rgb> {
     // After `&` in a shell, asking the terminal would stop the program.
     let is_in_front = unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) == libc::getpgrp() };
@@ -72,14 +78,17 @@ pub fn background() -> Option<Rgb> {
     if input.contains('\x03') {
         unsafe { libc::raise(libc::SIGINT) };
     }
-    parse(&input)
+    parse(&input).filter(|_| has_truecolor(&input))
 }
 
-/// Asks the terminal for its background color. Every terminal answers the second question, which ends the wait.
+/// Asks the terminal for its background color, and for its colors when that is not known.
+/// Every terminal answers the last question, which ends the wait.
 /// Returns all input until then, because the user may already be typing. The terminal has to be in raw mode.
 pub fn ask() -> String {
     let mut stdout = io::stdout();
-    let _ = stdout.write_all(b"\x1b]11;?\x1b\\\x1b[c").and_then(|()| stdout.flush());
+    // Some terminals would print this question.
+    let ask_color = if is_truecolor_named() { "" } else { ASK_COLOR };
+    let _ = write!(stdout, "\x1b]11;?\x1b\\{ask_color}\x1b[c").and_then(|()| stdout.flush());
 
     let mut reply = Vec::new();
     // As large as the buffer of `stdin`, which would keep the rest of a longer input.

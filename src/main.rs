@@ -1,4 +1,5 @@
 mod agent;
+mod browser;
 mod cli;
 mod colors;
 mod config;
@@ -23,6 +24,7 @@ mod web;
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::os::fd::OwnedFd;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -69,6 +71,8 @@ pub struct Options {
     pub prompt: String,
     /// The variables that sai has set, see `Config::set_env`.
     pub set_env: BTreeSet<String>,
+    /// From `sai serve`, for the sai in its page.
+    pub pipe: Option<OwnedFd>,
 }
 
 enum Command {
@@ -146,7 +150,8 @@ fn run() -> Result<ExitCode> {
     // SAFETY: sai has started no thread yet.
     let set_env = config.map(|config| unsafe { config.set_env() }).unwrap_or_default();
     let options = match command {
-        Command::Run(options) => Options { set_env, ..options },
+        // SAFETY: As above.
+        Command::Run(options) => Options { set_env, pipe: unsafe { browser::take_pipe() }, ..options },
         Command::Help => {
             let help = format!("{HELP}\n\nConfig: {}", display_path(&Config::path()));
             return print::show(&help).map(|()| ExitCode::SUCCESS);

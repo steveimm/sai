@@ -22,7 +22,7 @@ use ratatui::buffer::{Buffer, Cell, CellDiffOption};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 
-use crate::colors::{self, wait_for_input};
+use crate::colors::{self, Rgb, wait_for_input};
 use crate::text::skip_escape;
 use crate::tui::theme::Theme;
 
@@ -113,8 +113,8 @@ pub fn restore() {
 }
 
 impl Terminal {
-    /// Also returns the keys that the user has pressed so far.
-    pub fn new() -> Result<(Self, Vec<KeyEvent>)> {
+    /// Asks the terminal for its background when it is not known. Also returns the keys that the user has pressed meanwhile.
+    pub fn new(background: Option<Rgb>) -> Result<(Self, Vec<KeyEvent>)> {
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             restore();
@@ -122,22 +122,12 @@ impl Terminal {
         }));
 
         enable_raw_mode()?;
-        let input = colors::ask();
-        Theme::new(colors::parse(&input), colors::has_truecolor()).install();
+        let input = if background.is_none() { colors::ask() } else { String::new() };
+        Theme::new(background.or_else(|| colors::parse(&input)), colors::has_truecolor(&input)).install();
         enter()?;
         let output = Output::default();
         let inner = ManuallyDrop::new(blank(&output)?);
         Ok((Self { inner, output, shown: Buffer::default(), title: String::new() }, typed_keys(&input)))
-    }
-
-    /// Takes over the colors that the terminal has now, and returns the keys that the user has pressed meanwhile.
-    /// Without an answer, the colors stay.
-    pub fn recolor(&mut self) -> Vec<KeyEvent> {
-        let input = colors::ask();
-        if let Some(background) = colors::parse(&input) {
-            Theme::new(Some(background), colors::has_truecolor()).install();
-        }
-        typed_keys(&input)
     }
 
     /// Draws one frame in a single write, because some terminals ignore synchronized updates, such as GNOME Terminal.
@@ -287,6 +277,7 @@ mod tests {
         };
         assert_eq!(keys("fix\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\ thé\x1b[?62;22c b\x1b[Dug\r"), "fix thé bug");
         assert_eq!(keys("\x1b]11;rgb:f/0/8\x07\x1b[?62;c\r\r"), "");
+        assert_eq!(keys("\x1bP1$r0;48:2::1:2:3m\x1b\\\x1b[?61;22c"), "");
         assert_eq!(keys("esc\x1b\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b\x1b[?62;22c"), "esc");
         assert_eq!(keys("fixx\x7f\x15a\rb"), "fixx<backspace><ctrl+u>a<ctrl+j>b");
     }

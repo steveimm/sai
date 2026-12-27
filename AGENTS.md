@@ -50,6 +50,7 @@ src/find.rs            lists the files of a folder without the ignored ones, and
 src/http.rs            HTTP client and event streams, for models, MCP servers and web pages
 src/diff.rs            compares two texts by line
 src/colors.rs          the background color of the terminal, and the logo in colors that fit it
+src/browser.rs         what sai serve tells the sai in its page through a pipe
 src/text.rs            small text helpers, always look here first
 
 src/agent/mod.rs       the agent loop, message queue, interruption
@@ -572,8 +573,9 @@ web/src/terminal/      sai and the shells
 - The output of a program can be anything, such as a file from a cloned repository.
   So the work and the memory for it in `modes.rs` have a limit for each byte.
 - xterm.js gives its own element the class `terminal`, so no other element may have it.
-- When the colors change, the server sends SIGUSR1, and sai asks for the background again.
-  What keeps colors between two frames has to be made anew in `App::recolor`.
+- sai never asks the page for anything, because a late answer would be read as keys.
+  What it has to know comes through a pipe, see `browser.rs`: the colors before it starts, and again when they change.
+  What keeps colors between two frames has to be made anew in `App::hear`.
 - A text that nobody has typed goes to sai only through `pasteText`, also the name of a file, which can come from a cloned repository.
 - A click goes to the links of xterm.js and to the program.
   So `links.ts` only takes the link below the pointer from it, and handles the press before xterm.js does.
@@ -973,5 +975,7 @@ Ask before you change one.
 - In other terminals, sai asks for the background only at its start.
   They could report a change with mode 2031, but crossterm 0.29 takes all keys after such a report for a part of it.
   Its main branch drops the report, so it still has no event for it.
+- SSH does not pass on `COLORTERM`, so sai asks the terminal then whether it has all colors, see `colors::ask`.
+  Konsole and tmux do not say it, and sai shows only the colors of their palette there.
 - `sai serve` sets `TERM_PROGRAM`, and sai copies through the browser then.
   Its own tools would use the clipboard of the computer with the server.

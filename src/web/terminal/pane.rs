@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::env::var_os;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -15,8 +14,9 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::browser::{self, News};
 use crate::process::exec::{Group, hang_up_or_kill, name_of_group};
-use crate::start::{self, BROWSER};
+use crate::start;
 use crate::web::journal;
 use crate::web::tab::ToPage;
 use crate::web::terminal::modes::Past;
@@ -96,9 +96,7 @@ enum Order {
     Write(Bytes),
     Resize(Size),
     Redraw,
-    /// Makes sai ask for the background again.
-    /// Terminals have a report for this, `CSI ? 997 n`, but crossterm 0.29 takes all later keys for a part of it.
-    Recolor,
+    Tell(News),
     /// Asks which program runs besides the shell.
     Name(oneshot::Sender<String>),
 }
@@ -167,9 +165,8 @@ impl Pane {
     fn set_colors(&self, state: &mut State, is_dark: bool) {
         if state.terminal.is_dark != is_dark {
             state.terminal.is_dark = is_dark;
-            // The tab has to know them before sai asks.
             self.announce(state);
-            state.order(Order::Recolor);
+            state.order(Order::Tell(News::Colors { is_dark }));
         }
     }
 
@@ -208,6 +205,7 @@ impl Pane {
 
         let (orders, waiting) = mpsc::unbounded_channel();
         state.orders = Some(orders);
+        state.order(Order::Tell(News::Colors { is_dark }));
         self.running.spawn(self.clone().run(waiting, state.terminal.size));
     }
 
@@ -216,10 +214,10 @@ impl Pane {
         let pane = self.clone();
         tokio::select! {
             started = work::on_disk(move || pane.spawn(size)) => match started {
-                Ok((child, side)) => {
+                Ok((child, side, page)) => {
                     let name = if matches!(self.program, Program::Sai(_)) { "sai" } else { "terminal" };
                     journal::tell(&self.folder, format!("{name} started"));
-                    self.clone().attend(child, side, orders, size).await;
+                    self.clone().attend(child, side, page, orders, size).await;
                     return journal::tell(&self.folder, format!("{name} ended"));
                 }
                 Err(error) => {
@@ -238,34 +236,37 @@ impl Pane {
         }
     }
 
-    fn spawn(&self, size: Size) -> Result<(Child, Side)> {
+    /// What sai has to hear goes into the last value, which a shell does not have.
+    fn spawn(&self, size: Size) -> Result<(Child, Side, Option<mpsc::UnboundedSender<News>>)> {
         // Without it, the error would look as if the program did not exist.
         start::find_folder(&self.folder)?;
-        let mut command = match &self.program {
+        let (mut command, page) = match &self.program {
             Program::Sai(program) => {
                 let mut command = Command::new(program);
-                command.env("TERM_PROGRAM", BROWSER);
-                // Until sai listens to this signal, `Order::Recolor` must not end it.
-                let ignore = || match unsafe { libc::signal(libc::SIGUSR1, libc::SIG_IGN) } {
-                    libc::SIG_ERR => Err(io::Error::last_os_error()),
-                    _ => Ok(()),
-                };
-                unsafe { command.pre_exec(ignore) };
-                command
+                let page = browser::connect(&mut command).context("Cannot open a pipe to sai")?;
+                (command, Some(page))
             }
             Program::Shell(_) => {
                 let mut command = Command::new(shell());
                 // These name the terminal of the server.
                 command.env_remove("TERM_PROGRAM").env_remove("TERM_PROGRAM_VERSION");
-                command
+                (command, None)
             }
         };
         command.current_dir(&self.folder);
-        pty::spawn(command, size)
+        let (child, side) = pty::spawn(command, size)?;
+        Ok((child, side, page))
     }
 
     /// Stands between the program and the tabs until the program ends.
-    async fn attend(self: Arc<Self>, mut child: Child, side: Side, mut orders: mpsc::UnboundedReceiver<Order>, mut size: Size) {
+    async fn attend(
+        self: Arc<Self>,
+        mut child: Child,
+        side: Side,
+        page: Option<mpsc::UnboundedSender<News>>,
+        mut orders: mpsc::UnboundedReceiver<Order>,
+        mut size: Size,
+    ) {
         // sai ends what it has started itself, unless it hangs.
         let shell = match &self.program {
             Program::Shell(report) => Some((Group::of(&child), report)),
@@ -313,11 +314,7 @@ impl Pane {
                         set_size(&side, Size { rows: size.rows.saturating_sub(1), ..size });
                         smaller_until = Some(Instant::now() + REDRAW_TIME);
                     }
-                    Order::Recolor => {
-                        if let Some(id) = child.id() {
-                            unsafe { libc::kill(id as i32, libc::SIGUSR1) };
-                        }
-                    }
+                    Order::Tell(news) => drop(page.as_ref().map(|page| page.send(news))),
                     Order::Name(answer) => {
                         // One that was stopped with ctrl+z, or started with `&`, has the shell in front of it.
                         let front = pty::front(&side).filter(|group| Some(*group) != own_id);

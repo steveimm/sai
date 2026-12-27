@@ -174,10 +174,7 @@ impl Tab {
         self.output.clear();
     }
 
-    /// Answers the questions of sai at its start, as a terminal does.
-    fn answer(&mut self) {
-        self.wait_for("\x1b[c");
-        self.keys("\x1b]11;rgb:1c1c/1c1c/1c1c\x1b\\\x1b[?62;c");
+    fn wait_for_sai(&mut self) {
         self.wait_for("Ask anything");
     }
 
@@ -238,7 +235,7 @@ fn all_tabs_show_the_same_sai_until_the_server_ends() {
     let mut first = server.tab();
     assert_eq!(first.terminal()["progress"], "waiting");
     first.turn_to(100, 30);
-    first.answer();
+    first.wait_for_sai();
     let sai = server.sai().unwrap();
 
     // The second tab gets the modes that are on and then everything on the screen.
@@ -274,39 +271,39 @@ fn all_tabs_show_the_same_sai_until_the_server_ends() {
 }
 
 #[test]
-fn sai_follows_the_colors_of_the_tab_in_use_while_it_runs() {
+fn sai_has_the_colors_of_the_tab_in_use_and_never_asks_for_them() {
     let sandbox = Sandbox::new("serve-colors", |_, _| text("```rust\nfn main() {}\n```"));
     let server = Server::start(&sandbox);
     let (mut first, mut second) = (server.tab(), server.tab());
     let colors = |is_dark: bool| json!({ "type": "colors", "isDark": is_dark });
-    first.turn_to(100, 30);
-    first.answer();
-    first.paste("draft");
-    first.wait_for("draft");
-    first.keys("\x15hello\r");
-    // `fn` in the dark colors for code, and then in the light ones.
-    first.wait_for("38;2;203;166;247;49mfn");
+    // `fn` in the colors for code.
+    let (light, dark) = ("38;2;136;57;239;49mfn", "38;2;203;166;247;49mfn");
 
     first.say(colors(false));
-    first.wait_for("\x1b]11;?");
-    assert_eq!(first.terminal()["isDark"], false);
-    // What the user types meanwhile is kept.
-    first.keys("typed\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[?62;c");
-    first.wait("the light colors", |tab| tab.output.contains("38;2;136;57;239;49mfn") && tab.output.contains("typed"));
+    first.turn_to(100, 30);
+    first.wait("the input", |tab| tab.output.contains("Ask anything"));
+    first.paste("draft");
+    first.wait("draft", |tab| tab.output.contains("draft"));
+    first.keys("\x15hello\r");
+    first.wait(light, |tab| tab.output.contains(light));
+
+    first.keys("typed");
+    first.say(colors(true));
+    first.wait(dark, |tab| tab.output.contains(dark) && tab.output.contains("typed"));
+    assert_eq!(first.terminal()["isDark"], true);
+    // A slow page would answer so late that sai takes the answer for keys.
+    assert!(!first.output.contains("\x1b]11;?"), "{:?}", first.output);
 
     // The colors of another tab count when it is used.
     second.say(colors(true));
     second.say(colors(false));
-    second.say(colors(true));
-    second.output.clear();
     first.output.clear();
     first.paste("!");
     first.wait_for("!");
-    assert_eq!(first.terminal()["isDark"], false);
+    assert_eq!(first.terminal()["isDark"], true);
+    second.output.clear();
     second.turn_to(100, 30);
-    second.wait_for("\x1b]11;?");
-    second.keys("\x1b]11;rgb:1c1c/1c1c/1c1c\x1b\\\x1b[?62;c");
-    second.wait_for("38;2;203;166;247;49mfn");
+    second.wait_for(light);
 }
 
 #[test]
@@ -315,13 +312,13 @@ fn sai_can_be_left_and_started_again() {
     let server = Server::start(&sandbox);
     let mut tab = server.tab();
     tab.turn_to(100, 30);
-    tab.answer();
+    tab.wait_for_sai();
     tab.keys("\x04");
     tab.wait_for_progress("ended");
     assert_eq!((server.sai(), server.tab().terminal()["progress"].as_str()), (None, Some("ended")));
 
     tab.turn_to(100, 30);
-    tab.answer();
+    tab.wait_for_sai();
     assert_eq!(tab.terminal()["progress"], "running");
 }
 
@@ -777,10 +774,10 @@ fn each_folder_has_its_own_sai_until_it_is_closed() {
     let (sandbox, server, other) = two_folders("serve-two");
     let (mut first, mut second) = (server.tab(), server.tab_of(&other));
     first.turn_to(100, 30);
-    first.answer();
+    first.wait_for_sai();
     let sai = server.sai().unwrap();
     second.turn_to(90, 20);
-    second.answer();
+    second.wait_for_sai();
     assert_eq!(server.children("sai").len(), 2);
 
     // Both work at the same time, and no tab hears of the other project.
@@ -826,7 +823,7 @@ fn each_folder_has_its_own_sai_until_it_is_closed() {
     let mut third = server.tab_of(&again);
     assert_eq!(third.terminal()["progress"], "waiting");
     third.turn_to(90, 20);
-    third.answer();
+    third.wait_for_sai();
     let all = server.children("sai");
     assert_eq!(all.len(), 2);
     server.stop();

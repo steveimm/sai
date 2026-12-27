@@ -23,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::prompt;
 use crate::agent::subagent::{self, Status, Subagent};
 use crate::agent::{Agent, Answer, Delivery, Event, Outcome, Retry, Shared, Waiting};
+use crate::browser::{self, News, Page};
+use crate::colors;
 use crate::config::{Config, Mode};
 use crate::llm::claude::{self, Limit};
 use crate::llm::message::Part;
@@ -41,7 +43,7 @@ use crate::tui::panel::{MIN_PANEL_ROWS, Panel};
 use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, inset, truncate};
 use crate::tui::terminal::Terminal;
-use crate::tui::theme::{ALT, EDIT_KEY, accent, bold, dim, hint, hints, success, theme, warning};
+use crate::tui::theme::{ALT, EDIT_KEY, Theme, accent, bold, dim, hint, hints, success, theme, warning};
 use crate::tui::transcript::{DOUBLE_CLICK, Skills, Transcript, prompt_text};
 use crate::tui::usage;
 use crate::{Open, Options, start};
@@ -159,8 +161,6 @@ pub enum Request {
     Title(String),
     Edit,
     Suspend,
-    /// The terminal has other colors now.
-    Recolor,
 }
 
 #[derive(PartialEq)]
@@ -245,9 +245,9 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let session = start::open_session(&options.open, &cwd)?;
     let (done, mut finished) = unbounded_channel();
 
-    // Before sai asks for the colors, so that no change after that is missed.
-    let mut recolored = start::is_in_browser().then(|| signal(SignalKind::user_defined1())).transpose()?;
-    let (mut terminal, typed) = Terminal::new()?;
+    let mut page = Page::new(options.pipe);
+    let background = page.next().await.map(|News::Colors { is_dark }| browser::background(is_dark));
+    let (mut terminal, typed) = Terminal::new(background)?;
     // Uses the colors that the terminal has just reported.
     highlight::warm();
     let mut app = App::new(shared, session, done);
@@ -324,7 +324,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
             Some(done) = finished.recv() => app.work_done(done),
             _ = hangup.recv() => app.exit = Some(LOST),
             _ = terminate.recv() => app.exit = Some(143),
-            Some(()) = async { recolored.as_mut()?.recv().await } => app.requests.push(Request::Recolor),
+            Some(news) = page.next() => app.hear(news),
             () = start::panicked() => app.exit = Some(CRASHED),
             _ = tokio::time::sleep(wait) => continue,
         }
@@ -434,14 +434,6 @@ impl App {
                 input = EventStream::new();
                 stopped
             }
-            Request::Recolor => {
-                drop(input);
-                let typed = terminal.recolor();
-                input = EventStream::new();
-                self.recolor();
-                self.typed(typed);
-                Ok(())
-            }
         };
         if served.is_err() {
             self.exit = Some(LOST);
@@ -449,8 +441,9 @@ impl App {
         input
     }
 
-    /// Makes anew what keeps its colors between two frames.
-    fn recolor(&mut self) {
+    fn hear(&mut self, News::Colors { is_dark }: News) {
+        Theme::new(Some(browser::background(is_dark)), colors::has_truecolor("")).install();
+        // These keep their colors between two frames.
         self.views.values_mut().for_each(|view| view.transcript.recolor());
         self.panel.pin.iter_mut().for_each(|(_, transcript)| transcript.recolor());
         self.questions.iter_mut().for_each(Question::recolor);
