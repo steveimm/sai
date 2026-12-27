@@ -1,0 +1,232 @@
+import { historyField } from "@codemirror/commands"
+import { getChunks, goToNextChunk, goToPreviousChunk } from "@codemirror/merge"
+import { Compartment, type Extension, Text } from "@codemirror/state"
+import { EditorView } from "@codemirror/view"
+import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"
+import { mayTakeFocus } from "../page/focus.ts"
+import { codeMenu } from "./code-menu.ts"
+import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf } from "./codemirror.ts"
+import { goTo, oneColumn, type Place, placeOf, readOnly, type Shown, type Start, type Texts, twoColumns } from "./columns.tsx"
+import { type Document, documentAt } from "./documents.ts"
+import { find } from "./find.tsx"
+// It has to know each place that the user leaves.
+import "../page/jumps.ts"
+import { showsMedia } from "../media/media.ts"
+import { isSame, selectedTab, step, type Tab, tabs, target } from "../page/tabs.ts"
+import { Kept } from "../parts/kept.tsx"
+import { connection, git, isOffline, request, watch } from "../server.ts"
+import type { OfCommit } from "../types/OfCommit.ts"
+import type { Sides } from "../types/Sides.ts"
+import { Notices } from "./notices.tsx"
+import { isEditable, unsaved } from "./unsaved.ts"
+
+/** Below this width in pixels, both sides are in one column, as in VS Code. */
+const MIN_TWO_COLUMNS = 900
+
+const features = new Compartment()
+
+type DiffTab = Exclude<Tab, { kind: "file" }>
+
+const linesOf = (text: string) => Text.of(text.split(/\r\n?|\n/))
+
+interface Loaded {
+    /** What git has, and what was on disk then. */
+    sides?: Sides
+    language?: Extension
+    problem?: string
+}
+
+/** What had the focus last because of `target`, in any diff. */
+let reached: ReturnType<typeof target>
+
+function Diff(props: { tab: DiffTab; isShown: boolean }) {
+    let container!: HTMLDivElement
+    /** Undefined until the view was on screen. */
+    const [isWide, setWide] = createSignal<boolean>()
+    const [changedOnDisk, setChangedOnDisk] = createSignal({})
+    watch(
+        () => (props.isShown && isEditable(props.tab) ? [props.tab.path] : []),
+        () => setChangedOnDisk({}),
+    )
+    const load = async (_: unknown, { value }: { value: Loaded | undefined }): Promise<Loaded> => {
+        const { tab } = props
+        const read = () =>
+            tab.kind === "commit"
+                ? request<Sides>("GET", "/api/commits/file", { id: tab.id, path: tab.path } satisfies OfCommit)
+                : request<Sides>("GET", "/api/changes/file", { path: tab.path, staged: tab.staged })
+        try {
+            const [sides, language] = await Promise.all([read(), syntaxOf(tab.path)])
+            return { sides, language }
+        } catch (error) {
+            // Without a connection, the last text stays.
+            if (isOffline(error) && value) return value
+            return { ...value, problem: (error as Error).message }
+        }
+    }
+    // A commit never changes, so it is read again only after the connection was lost.
+    const news = () => (props.tab.kind === "commit" ? connection() === "open" : [git(), changedOnDisk()])
+    // Every change of the tabs would load it again.
+    const isShown = createMemo(() => props.isShown)
+    const [loaded] = createResource(() => isShown() && news(), load)
+
+    const isUnsaved = () => isEditable(props.tab) && unsaved().has(props.tab.path)
+    /** The document that the user edits here. Unsaved text stays in view, also when the file is gone. */
+    const edited = createMemo<Document | undefined>((before) => {
+        const { sides, problem } = loaded.latest ?? {}
+        // A file that was gone is there again as soon as it is saved, and git says so only later.
+        const isBack = sides?.canEdit === false && sides.after === "" && before?.isGone() === false
+        return isUnsaved() || (!problem && (sides?.canEdit || isBack)) ? documentAt(props.tab.path) : undefined
+    })
+    // The state of git also changes with other files, and the view must not move when the texts are the same.
+    const [oldString, newString] = [createMemo(() => loaded.latest?.sides?.before), createMemo(() => loaded.latest?.sides?.after)]
+    const lineEnds = createMemo(() => edited()?.lineEnds())
+    const before = createMemo(() => {
+        const [text, document] = [oldString(), edited()]
+        lineEnds()
+        return text === undefined ? undefined : untrack(() => (document?.linesOf ?? linesOf)(text))
+    })
+    const onDisk = createMemo(() => linesOf(newString() ?? ""))
+    const texts = createMemo((): Texts | undefined => {
+        const [document, old] = [edited(), before()]
+        if (!document) return loaded.latest?.problem || !old ? undefined : { before: old, after: onDisk() }
+        const after = document.text()
+        // To compare, the version on disk takes the place of the one in git.
+        return after && { before: document.compared() ?? old ?? after, after }
+    })
+
+    let shown: Shown | undefined
+    let place: Place | undefined
+    /** What the view was made for, and the texts that it has got last. */
+    let made: { isWide: boolean; document: Document | undefined; texts: Texts } | undefined
+    const destroy = () => {
+        shown?.destroy()
+        shown = made = undefined
+    }
+    onCleanup(destroy)
+    onMount(() => {
+        // A hidden view keeps its form, but the browser forgets its place.
+        let wasHidden = false
+        const observer = new ResizeObserver(() => {
+            const isHidden = container.clientWidth === 0
+            if (!isHidden) setWide(container.clientWidth >= MIN_TWO_COLUMNS)
+            if (!isHidden && wasHidden && shown && place) goTo(shown, place)
+            wasHidden = isHidden
+        })
+        observer.observe(container)
+        onCleanup(() => observer.disconnect())
+        const remember = () => {
+            if (shown && container.clientWidth > 0) place = placeOf(shown)
+        }
+        container.addEventListener("scroll", remember, { capture: true, passive: true })
+    })
+
+    /** Also when the view is made, because it can be asked for before that. */
+    const takeFocus = (goal: ReturnType<typeof target>) => {
+        if (!shown || !goal || goal === reached || !isSame(goal.tab, props.tab)) return
+        reached = goal
+        if (goal.place) goToPlace(shown.main, goal.place)
+        if (goal.takesFocus && mayTakeFocus(".views")) shown.main.focus()
+    }
+    const follow = (shown: Shown, now: Texts) => {
+        if (container.clientWidth > 0) place = placeOf(shown)
+        const old = place
+        const changes = shown.update(now)
+        if (!old) return
+        place = { ...old, position: changes.mapPos(old.position) }
+        goTo(shown, place)
+    }
+    const make = (isWide: boolean, document: Document | undefined, now: Texts) => {
+        const old = shown?.main
+        const state = made?.document === document && old?.state.doc === now.after ? old.state : undefined
+        const hadFocus = old?.hasFocus
+        // When the file is gone or there again, it is another text, which starts at its top.
+        if (made && made.document !== document) place = undefined
+        destroy()
+
+        const listener = EditorView.updateListener.of((update) => {
+            if (!update.docChanged) return
+            if (place) place = { ...place, position: update.changes.mapPos(place.position) }
+            document?.edit(update.state.doc)
+        })
+        const start: Start = {
+            extensions: [common, find, codeMenu, loaded.latest?.language ?? []],
+            main: [
+                document ? [indentationOf(now.after), listener, features.of(none)] : readOnly,
+                // The same text goes on with its undo history and its cursors.
+                state ? historyField.init(() => state.field(historyField)) : [],
+            ],
+            selection: state?.selection,
+            canEdit: document !== undefined,
+        }
+        shown = (isWide ? twoColumns : oneColumn)(container, now, start)
+        made = { isWide, document, texts: now }
+        // At the start of the text, the cursor would be in folded lines.
+        const first = state ? undefined : getChunks(shown.main.state)?.chunks[0]
+        if (first) shown.main.dispatch({ selection: { anchor: first.fromB } })
+        if (hadFocus) shown.main.focus()
+        if (place) goTo(shown, place)
+        if (document) {
+            const { main } = shown
+            featuresOf(document).then((extension) => shown?.main === main && main.dispatch({ effects: features.reconfigure(extension) }))
+        }
+        takeFocus(untrack(target))
+    }
+    createEffect(() => {
+        // While it is hidden, the file can change with each key in another tab.
+        if (!props.isShown) return
+        const [form, document, now] = [isWide(), edited(), texts()]
+        if (form === undefined) return
+        if (!now) {
+            // A document that is still being read replaces the view later.
+            if (!document) destroy()
+            return
+        }
+        if (!shown || made?.isWide !== form || made.document !== document) return make(form, document, now)
+        const last = made.texts
+        made.texts = now
+        // What the user types is in the view already.
+        const isThere = now.after === last.after || now.after === shown.main.state.doc
+        if (now.before !== last.before || !isThere) follow(shown, now)
+    })
+
+    createEffect(() => takeFocus(target()))
+    createEffect(
+        on(
+            step,
+            (step) => {
+                if (!step || !shown || !props.isShown) return
+                shown.main.focus()
+                ;(step.by > 0 ? goToNextChunk : goToPreviousChunk)(shown.main)
+            },
+            { defer: true },
+        ),
+    )
+
+    const note = () => {
+        const { problem, sides } = loaded.latest ?? {}
+        // The document has the same problem when it was read at the same time.
+        return (problem !== edited()?.error() && problem) || sides?.note
+    }
+    return (
+        <div class="diff">
+            <Show when={edited()}>{(document) => <Notices document={document()} tab={props.tab} />}</Show>
+            <Show when={note()}>
+                <p class="note">{note()}</p>
+            </Show>
+            <div class="text" ref={container} />
+        </div>
+    )
+}
+
+export default function DiffView() {
+    const diffs = () => tabs().filter((tab): tab is DiffTab => tab.kind !== "file" && !showsMedia(tab))
+    return (
+        <For each={diffs()}>
+            {(tab) => (
+                <Kept isShown={isSame(tab, selectedTab())}>
+                    <Diff tab={tab} isShown={isSame(tab, selectedTab())} />
+                </Kept>
+            )}
+        </For>
+    )
+}

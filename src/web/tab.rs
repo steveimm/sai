@@ -13,14 +13,14 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
+use crate::web::files::watch::{self as disk, Shown};
 use crate::web::git::Git;
 use crate::web::journal::Visit;
-use crate::web::pane::Terminal;
 use crate::web::project::Project;
-use crate::web::pty::Size;
 use crate::web::server::Server;
-use crate::web::terminals::Shell;
-use crate::web::watch::{self as disk, Shown};
+use crate::web::terminal::Shell;
+use crate::web::terminal::pane::Terminal;
+use crate::web::terminal::pty::Size;
 
 /// Before the login, anyone can send something.
 const LOGIN_TIME: Duration = Duration::from_secs(5);

@@ -10,8 +10,8 @@ Object.assign(globalThis, {
     localStorage: storage,
     sessionStorage: storage,
 })
-const { matchIn, placeNow } = await import("../src/symbols.ts")
-const { offsetOf, withoutRepeated } = await import("../src/errors.ts")
+const { matchIn, placeNow } = await import("../src/language/symbols.ts")
+const { offsetOf, withoutRepeated } = await import("../src/language/errors.ts")
 
 const range = (line: number, from: number, to: number, end = line): lsp.Range => {
     return { start: { line, character: from }, end: { line: end, character: to } }

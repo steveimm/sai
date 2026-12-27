@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { wordsIn } from "../src/links.ts"
+import { wordsIn } from "../src/terminal/links.ts"
 
 const WIDTH = 24
 

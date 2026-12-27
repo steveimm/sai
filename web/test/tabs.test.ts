@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
-import { oneOf, remembered } from "../src/remembered.ts"
 import {
     closeTab,
     focusTab,
@@ -15,7 +14,8 @@ import {
     type Tab,
     tabs,
     target,
-} from "../src/tabs.ts"
+} from "../src/page/tabs.ts"
+import { oneOf, remembered } from "../src/remembered.ts"
 
 const stored = new Map<string, string>()
 /** That of all tabs of the browser. */

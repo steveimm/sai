@@ -13,8 +13,8 @@ use crate::text::new_id;
 use crate::web::api::Failure;
 use crate::web::git::Repository;
 use crate::web::language::{Languages, disk};
-use crate::web::pane::Pane;
-use crate::web::terminals::Terminals;
+use crate::web::terminal::Terminals;
+use crate::web::terminal::pane::Pane;
 
 /// The folders in which a request changes files.
 static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());

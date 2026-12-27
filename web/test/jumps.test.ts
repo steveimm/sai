@@ -7,8 +7,8 @@ Object.assign(globalThis, {
     localStorage: storage,
     sessionStorage: storage,
 })
-const { go } = await import("../src/jumps.ts")
-const { closeTab, focusTab, goTo, isPreview, openTab, previewTab, selectedTab } = await import("../src/tabs.ts")
+const { go } = await import("../src/page/jumps.ts")
+const { closeTab, focusTab, goTo, isPreview, openTab, previewTab, selectedTab } = await import("../src/page/tabs.ts")
 
 const file = (path: string) => ({ kind: "file" as const, path })
 const selected = () => selectedTab()?.path

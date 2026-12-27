@@ -7,8 +7,8 @@ import { parser as javascript } from "@lezer/javascript"
 import { parser as python } from "@lezer/python"
 import { parser as rust } from "@lezer/rust"
 
-const { kindOf } = await import("../src/name-colors.ts")
-const { read, setTokens, tokens } = await import("../src/tokens.ts")
+const { kindOf } = await import("../src/editor/name-colors.ts")
+const { read, setTokens, tokens } = await import("../src/language/tokens.ts")
 
 /** All names with a kind, such as `self:keyword`. */
 function kindsIn(parser: typeof python, text: string): string {

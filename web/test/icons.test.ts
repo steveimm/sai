@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { iconOf } from "../src/icons.ts"
+import { iconOf } from "../src/parts/icons.ts"
 
 test("the whole name of a file counts more than its ending, and a long ending more than a short one", () => {
     const table = {

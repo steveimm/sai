@@ -3,7 +3,7 @@ import { test } from "node:test"
 import type { LanguageSupport } from "@codemirror/language"
 import { highlightTree, tagHighlighter, tags } from "@lezer/highlight"
 
-const { descriptionOf } = await import("../src/syntaxes.ts")
+const { descriptionOf } = await import("../src/editor/syntaxes.ts")
 
 test("each file has the language that its name stands for", () => {
     const names = {

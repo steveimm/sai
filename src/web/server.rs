@@ -23,7 +23,7 @@ use crate::web::language::{self, Joining, kind_of};
 use crate::web::page;
 use crate::web::projects::Projects;
 use crate::web::tab::{self, Stream};
-use crate::web::terminals::{self, Named};
+use crate::web::terminal::{self, Named};
 
 /// How long a connection may take to say what it wants.
 const REQUEST_TIME: Duration = Duration::from_secs(10);
@@ -116,7 +116,7 @@ impl Server {
                 "/socket" => open_socket(request, |stream| tab::talk(self, project, stream)),
                 "/terminal" => {
                     let Named { id } = api::query(&request)?;
-                    open_socket(request, |stream| terminals::talk(self, project, id, stream))
+                    open_socket(request, |stream| terminal::talk(self, project, id, stream))
                 }
                 _ => {
                     let joining: Joining = api::query(&request)?;

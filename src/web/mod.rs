@@ -1,29 +1,16 @@
 mod api;
-mod branches;
-mod changes;
-mod commits;
 mod files;
 mod git;
-mod hidden;
 mod journal;
 mod language;
-mod modes;
-mod names;
 mod page;
-mod pane;
-mod patterns;
 mod project;
 mod projects;
-mod pty;
-mod remote;
-mod search;
 mod server;
 mod tab;
-mod terminals;
-mod trash;
+mod terminal;
 #[cfg(test)]
 mod types;
-mod watch;
 mod work;
 
 use std::ffi::OsString;
@@ -95,7 +82,7 @@ pub async fn run(command: Command) -> Result<ExitCode> {
         warn("The connection is not encrypted. Whoever can read it can run commands on this computer.");
     }
 
-    tokio::task::spawn_blocking(hidden::remove_unused);
+    tokio::task::spawn_blocking(git::hidden::remove_unused);
     let end = tokio::select! {
         () = accept(&listener, &server) => Ok(ExitCode::SUCCESS),
         code = stopped() => Ok(ExitCode::from(code)),

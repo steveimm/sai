@@ -6,18 +6,18 @@ use ts_rs::{Config, TS};
 
 use crate::files::TemporaryFolder;
 use crate::web::api::Failure;
-use crate::web::branches::{Branches, Target};
-use crate::web::changes::{Changes, OfChange, Sides};
-use crate::web::commits::{CommitFile, More, OfCommit, SideOfCommit, Undone};
+use crate::web::files::names::{Links, Name, Names};
+use crate::web::files::search::{Found, Replace, Replaced, Search};
 use crate::web::files::{Entry, Location, NewEntry, Opening, Rename, Save, Saved, TextFile, Together, Wanted};
+use crate::web::git::branches::{Branches, Target};
+use crate::web::git::changes::{Changes, OfChange, Sides};
+use crate::web::git::commits::{CommitFile, More, OfCommit, SideOfCommit, Undone};
 use crate::web::language::environment::{Choice, Environments, Part};
 use crate::web::language::programs::Programs;
 use crate::web::language::{Ended, WantedServer};
-use crate::web::names::{Links, Name, Names};
 use crate::web::projects::{Close, ClosedFolder, Folder, Open, Typed, Welcome};
-use crate::web::search::{Found, Replace, Replaced, Search};
 use crate::web::tab::{FromPage, ToPage};
-use crate::web::terminals::{CloseTerminal, Closed};
+use crate::web::terminal::{CloseTerminal, Closed};
 
 fn files(folder: &Path) -> BTreeMap<String, String> {
     let paths = fs::read_dir(folder).into_iter().flatten().map(|entry| entry.unwrap().path());

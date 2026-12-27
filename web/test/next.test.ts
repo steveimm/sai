@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { countsOf, exchangeOf, nextOf } from "../src/next.ts"
+import { countsOf, exchangeOf, nextOf } from "../src/git/next.ts"
 import type { Change } from "../src/types/Change.ts"
 import type { Commit } from "../src/types/Commit.ts"
 

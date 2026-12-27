@@ -4,12 +4,12 @@ import { Text } from "@codemirror/state"
 import { createEffect, createRoot } from "solid-js"
 import { answer, connections, latest, listeners, open, pass, posted, reset, server, settle, text } from "./fake-server.ts"
 
-const { featuresOf, none } = await import("../src/codemirror.ts")
-const { unserved } = await import("../src/languages.ts")
-const { pathOf, uriOf } = await import("../src/language.ts")
-const { moveDocuments } = await import("../src/documents.ts")
-const programs = await import("../src/programs.ts")
-const { closeTab, openTab } = await import("../src/tabs.ts")
+const { featuresOf, none } = await import("../src/editor/codemirror.ts")
+const { unserved } = await import("../src/language/languages.ts")
+const { pathOf, uriOf } = await import("../src/language/language.ts")
+const { moveDocuments } = await import("../src/editor/documents.ts")
+const programs = await import("../src/language/programs.ts")
+const { closeTab, openTab } = await import("../src/page/tabs.ts")
 
 const publish = (path: string, version: number | undefined, message: string) => {
     const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }

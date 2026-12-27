@@ -1,17 +1,17 @@
 import "./style.css"
 import { lazy, Match, Show, Switch } from "solid-js"
 import { render } from "solid-js/web"
-import { Dialog } from "./dialog.tsx"
-import { listenForPresses } from "./focus.ts"
-import { listenForKeys } from "./keys.ts"
-import { Layout } from "./layout.tsx"
-import { setShowsFolders, showsFolders } from "./panes.ts"
+import { restoreUnsaved } from "./editor/unsaved.ts"
+import { listenForPresses } from "./page/focus.ts"
+import { listenForKeys } from "./page/keys.ts"
+import { Layout } from "./page/layout.tsx"
+import { setShowsFolders, showsFolders } from "./page/panes.ts"
+import { restoreTabs } from "./page/tabs.ts"
+import { Dialog } from "./parts/dialog.tsx"
 import { connection, exists, openAgain, project, reason, start } from "./server.ts"
-import { restoreTabs } from "./tabs.ts"
-import { restoreUnsaved } from "./unsaved.ts"
 
-const Folders = lazy(() => import("./folders.tsx"))
-const Login = lazy(() => import("./login.tsx"))
+const Folders = lazy(() => import("./page/folders.tsx"))
+const Login = lazy(() => import("./page/login.tsx"))
 
 function Page() {
     return (

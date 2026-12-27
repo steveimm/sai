@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { isIn, keyOf, type Naming, partsOf, type Row, rowsOf, rowsOfPaths } from "../src/tree.ts"
+import { isIn, keyOf, type Naming, partsOf, type Row, rowsOf, rowsOfPaths } from "../src/files/tree.ts"
 
 /** The lists of the folders. A name with a slash at its end is a folder. */
 const lists = (folders: Record<string, string[]>) =>

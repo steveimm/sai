@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { actionFor, actions, nameOf } from "../src/keys.ts"
+import { actionFor, actions, nameOf } from "../src/page/keys.ts"
 
 const press = (key: string, code: string, ...held: string[]) =>
     nameOf({ key, code, ctrlKey: held.includes("ctrl"), altKey: held.includes("alt"), shiftKey: held.includes("shift") })
