@@ -1,4 +1,5 @@
 import { close } from "../editor/unsaved.ts"
+import { switchWrapping } from "../editor/wrapping.ts"
 import { switchTerminal } from "../terminal/terminals.ts"
 import { setShowsNames, showsNames, showView, switchBottom, switchLeft, switchSai } from "./panes.ts"
 import { goToChange, selectedTab } from "./tabs.ts"
@@ -40,6 +41,7 @@ export const actions = {
     // VS Code has alt+f5, which many Linux desktops keep for themselves.
     nextChange: { keys: ["f7"], run: () => goToChange(1) },
     previousChange: { keys: ["shift+f7"], run: () => goToChange(-1) },
+    wrap: { keys: ["alt+z"], run: switchWrapping },
     back: { keys: isMac ? ["ctrl+-"] : ["alt+arrowleft"], run: () => goBy(-1) },
     forward: { keys: isMac ? ["ctrl+shift+_"] : ["alt+arrowright"], run: () => goBy(1) },
 } satisfies Record<string, Action>

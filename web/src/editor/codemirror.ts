@@ -18,7 +18,7 @@ import {
     syntaxHighlighting,
 } from "@codemirror/language"
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search"
-import { EditorState, type Extension, type Text } from "@codemirror/state"
+import { Compartment, EditorState, type Extension, type Text } from "@codemirror/state"
 import {
     type Command,
     drawSelection,
@@ -33,6 +33,7 @@ import { tags } from "@lezer/highlight"
 import { askPart, serverOf, setServed } from "../language/languages.ts"
 import type { Place } from "../page/tabs.ts"
 import type { Document } from "./documents.ts"
+import { isWrapping } from "./wrapping.ts"
 
 /** The colors come from style.css, so they change between light and dark without a change here. */
 const theme = EditorView.theme({
@@ -44,6 +45,7 @@ const theme = EditorView.theme({
     // Firefox works for each frame of an animation, so the cursor stands still when nothing has happened for a while.
     "&.cm-focused > .cm-scroller > .cm-cursorLayer": { animationIterationCount: "10" },
     ".cm-gutters": { color: "var(--dim)", backgroundColor: "var(--background)", border: "none" },
+    ".cm-mergeView & .cm-lineNumbers .cm-gutterElement": { minWidth: "max(20px, calc(var(--digits, 0) * 1ch + 8px))" },
     ".cm-activeLineGutter": { color: "var(--text)", backgroundColor: "transparent" },
     ".cm-foldPlaceholder": { color: "var(--dim)", backgroundColor: "var(--hover)", border: "none" },
     "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground": {
@@ -128,8 +130,17 @@ const lineKeys: KeyBinding[] = [
     { key: "Ctrl-Shift-Alt-ArrowDown", mac: "Shift-Alt-ArrowDown", run: only(copyLineDown) },
 ]
 
+const wrapping = new Compartment()
+
+/** Wraps long lines or not, as the user has chosen. */
+export function wrap(view: EditorView) {
+    const extension = isWrapping() ? EditorView.lineWrapping : none
+    if (wrapping.get(view.state) !== extension) view.dispatch({ effects: wrapping.reconfigure(extension) })
+}
+
 /** What every view with code has in common. */
 export const common: Extension = [
+    wrapping.of(none),
     lineNumbers(),
     foldGutter(),
     highlightActiveLineGutter(),

@@ -54,6 +54,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 - The sun or the moon in the bar switches the page and sai between light and dark.
   The first time, the colors are as the system.
 - The icon at the bottom left lists all shortcuts.
+  Type words of an action to filter them, such as `next match`.
 - Drag the borders between the panes, or select one with **tab** and move it with the arrow keys.
 - After a list of matches or changes has moved, its buttons do nothing for half a second.
 
@@ -192,6 +193,7 @@ The changes and the commits show such files before and after.
 | **ctrl+f** | Search and replace in the file, and **esc** to close it. |
 | **f3**, **shift+f3** | Go to the next or the previous match. |
 | **ctrl+alt+g** | Go to a line. |
+| **alt+z** | Switch word wrap on or off, in all files. A diff in one column always wraps long lines. |
 | **ctrl+z**, **ctrl+y** | Undo and redo. |
 | **ctrl+d** | Select the next place with the same text too. |
 | **alt+click** | Add a cursor. |

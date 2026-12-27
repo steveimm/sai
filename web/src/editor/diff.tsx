@@ -6,7 +6,18 @@ import { createEffect, createMemo, createResource, createSignal, For, on, onClea
 import { mayTakeFocus } from "../page/focus.ts"
 import { codeMenu } from "./code-menu.ts"
 import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf } from "./codemirror.ts"
-import { oneColumn, readOnly, type Scroll, type Shown, type Start, scrollOf, scrollTo, type Texts, twoColumns } from "./columns.tsx"
+import {
+    oneColumn,
+    readOnly,
+    type Scroll,
+    type Shown,
+    type Start,
+    scrollOf,
+    scrollTo,
+    type Texts,
+    twoColumns,
+    wrapInPlace,
+} from "./columns.tsx"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
 // It has to know each place that the user leaves.
@@ -19,6 +30,7 @@ import type { OfCommit } from "../types/OfCommit.ts"
 import type { Sides } from "../types/Sides.ts"
 import { Notices } from "./notices.tsx"
 import { hasUnsavedText, isEditable } from "./unsaved.ts"
+import { isWrapping } from "./wrapping.ts"
 
 /** Below this width in pixels, both sides are in one column, as in VS Code. */
 const MIN_TWO_COLUMNS = 900
@@ -159,6 +171,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         }
         shown = (isWide ? twoColumns : oneColumn)(container, now, start)
         made = { isWide, document, texts: now }
+        shown.wrap?.()
         // At the start of the text, the cursor would be in folded lines.
         const first = state ? undefined : getChunks(shown.main.state)?.chunks[0]
         if (first) shown.main.dispatch({ selection: { anchor: first.fromB } })
@@ -188,6 +201,15 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         if (now.before !== last.before || !isThere) follow(shown, now)
     })
 
+    createEffect(
+        on([isWrapping, isShown], ([_, isShown], before) => {
+            // The columns of a hidden view cannot be aligned, so it follows when it is shown.
+            if (!isShown || !shown?.wrap) return
+            if (before?.[1]) wrapInPlace(shown, shown.wrap)
+            else shown.wrap()
+        }),
+    )
+
     createEffect(() => takeFocus(target()))
     createEffect(
         on(
@@ -196,6 +218,8 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
                 if (!step || !shown || !props.isShown) return
                 shown.main.focus()
                 ;(step.by > 0 ? goToNextChunk : goToPreviousChunk)(shown.main)
+                // The lines above can get the space that aligns them only after the jump.
+                scrollTo(shown, scrollOf(shown))
             },
             { defer: true },
         ),

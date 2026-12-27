@@ -551,13 +551,14 @@ dialog .choices {
 
 .picker.shortcuts {
     max-width: 760px;
-    padding: 4px 24px 16px;
 }
 
-.shortcuts[open] {
-    display: block;
-    outline: none;
-    overflow: auto;
+.shortcuts .groups {
+    padding: 0 12px 16px;
+}
+
+/* In the element that scrolls, columns that do not fit would go on at the right. */
+.shortcuts .groups > div {
     columns: 2 280px;
     column-gap: 40px;
 }
@@ -567,7 +568,7 @@ dialog .choices {
     break-inside: avoid;
 }
 
-.shortcuts .line {
+.shortcuts section .line {
     height: var(--list-row);
     padding: 0;
     justify-content: space-between;
@@ -614,7 +615,8 @@ dialog .choices {
     vertical-align: -2px;
 }
 
-.picker [role="listbox"] {
+.picker [role="listbox"],
+.shortcuts .groups {
     overflow: auto;
     border-top: 1px solid var(--line);
 }
