@@ -31,7 +31,7 @@ import {
 } from "@codemirror/view"
 import { tags } from "@lezer/highlight"
 import type { Document } from "./documents.ts"
-import { askPart, serverOf, setUnserved, unserved } from "./languages.ts"
+import { askPart, serverOf, setServed } from "./languages.ts"
 import type { Place } from "./tabs.ts"
 
 /** The colors come from style.css, so they change between light and dark without a change here. */
@@ -159,16 +159,12 @@ export async function syntaxOf(path: string): Promise<Extension> {
     return (await import("./syntaxes.ts")).syntaxOf(path)
 }
 
-/** A server says something about each word again and again, and with a larger text, the user would have to wait for it at each key. */
-const MAX_SERVED = 500_000
-
 /** What a language server does for a file. */
 export async function featuresOf(document: Document): Promise<Extension> {
     const path = document.path()
     if (!serverOf(path)) return none
-    const isTooLarge = (document.text()?.length ?? 0) > MAX_SERVED
-    const others = new Set([...unserved()].filter((other) => other !== path))
-    setUnserved(isTooLarge ? others.add(path) : others)
+    const isTooLarge = document.isTooLarge()
+    setServed(path, !isTooLarge)
     if (isTooLarge) return none
     const [{ featuresOf }] = await Promise.all([import("./features.ts"), askPart(path)])
     return featuresOf(document)

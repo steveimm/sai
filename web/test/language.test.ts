@@ -1,8 +1,11 @@
 import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
 import { Text } from "@codemirror/state"
+import { createEffect, createRoot } from "solid-js"
 import { answer, connections, latest, listeners, open, pass, posted, reset, server, settle, text } from "./fake-server.ts"
 
+const { featuresOf, none } = await import("../src/codemirror.ts")
+const { unserved } = await import("../src/languages.ts")
 const { pathOf, uriOf } = await import("../src/language.ts")
 const { moveDocuments } = await import("../src/documents.ts")
 const programs = await import("../src/programs.ts")
@@ -26,6 +29,34 @@ test("an address is a path of the project, also with characters that each server
     assert.equal(pathOf("file:///usr/include/c++/15/vector"), "/usr/include/c++/15/vector")
     assert.equal(pathOf("file:///work-old/a.py"), "/work-old/a.py")
     assert.equal(pathOf("untitled:a"), undefined)
+})
+
+test("a key does not connect a file with its server again, and one that gets too large has none", async () => {
+    const document = await open("a.py", "one\n")
+    /** Whether each run has found nothing to connect. Node cannot load what it finds. */
+    const found: Promise<boolean>[] = []
+    const stop = createRoot((dispose) => {
+        createEffect(() => {
+            const run = featuresOf(document)
+            found.push(
+                run.then(
+                    (extension) => extension === none,
+                    () => false,
+                ),
+            )
+        })
+        return dispose
+    })
+    for (const text of ["one two\n", "one two three\n"]) document.edit(Text.of([text]))
+    assert.deepEqual(await Promise.all(found), [false])
+
+    const large = Text.of(["#".repeat(500_001)])
+    document.edit(large)
+    document.edit(large.replace(0, 0, Text.of(["#"])))
+    assert.deepEqual([await Promise.all(found), [...unserved()]], [[false, true], ["a.py"]])
+    document.edit(Text.of(["one"]))
+    assert.deepEqual([found.length, [...unserved()]], [3, []])
+    stop()
 })
 
 test("the server gets the unsaved text, and all of it again after the connection was lost", async () => {

@@ -1,5 +1,5 @@
 import { Text } from "@codemirror/state"
-import { batch, createEffect, createRoot, createSignal, untrack } from "solid-js"
+import { batch, createEffect, createMemo, createRoot, createSignal, untrack } from "solid-js"
 import { isAllowed } from "./large.ts"
 import { showsMedia } from "./media.ts"
 import { isWithin } from "./paths.ts"
@@ -18,6 +18,9 @@ const MAX_DRAFT = 5_000_000
 /** How long the server can take to read or save a file, also over a slow connection, and a large one. */
 const MAX_WAIT = 60_000
 const MAX_WAIT_LARGE = 600_000
+
+/** A language server says something about each word again and again, and with a larger text, the user would wait for it at each key. */
+const MAX_SERVED = 500_000
 
 /** The lines of a text, what separates them in the file, and its byte order mark, which is not a part of the text. */
 interface Content {
@@ -60,6 +63,8 @@ function createDocument(firstPath: string) {
     const draft = draftOf(firstPath)
     const [path, setPath] = createSignal(firstPath)
     const [content, setContent] = createSignal(draft && contentOf(draft.text, draft.separator))
+    /** It changes only at the limit, and not with each key. */
+    const isTooLarge = createRoot(() => createMemo(() => (content()?.text.length ?? 0) > MAX_SERVED))
     /** The version from which the text comes. For a draft, only its hash is known until the file was read. */
     const [base, setBase] = createSignal<Partial<Version> & { hash: string }>({ hash: draft?.hash ?? "" })
     /** What is on disk instead, when the text does not follow it. A large file is not read again before the user wants it. */
@@ -218,6 +223,8 @@ function createDocument(firstPath: string) {
         /** Why the last request has failed. */
         error: () => error() ?? (isUnanswered() ? "The file was not saved, because there was no connection." : undefined),
         question,
+        /** Whether the text is too large for a language server. */
+        isTooLarge,
         isGone: () => disk() === "gone",
         /** Whether the file has another version than the one from which the unsaved text comes. It is saved only after `compare`. */
         hasChanged,

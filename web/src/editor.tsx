@@ -2,7 +2,7 @@ import { isolateHistory } from "@codemirror/commands"
 import { goToNextChunk, unifiedMergeView } from "@codemirror/merge"
 import { Compartment, EditorState, type Extension, type StateEffect, type Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
-import { createEffect, createMemo, onMount, Show, untrack } from "solid-js"
+import { createEffect, createMemo, onCleanup, onMount, Show } from "solid-js"
 import { codeMenu } from "./code-menu.ts"
 import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf } from "./codemirror.ts"
 import { readOnly, revertWith } from "./columns.tsx"
@@ -94,10 +94,10 @@ export default function Editor() {
             createEffect(() => {
                 const document = current()
                 if (!document || !isRead()) return
-                const path = document.path()
-                extensionFor(document).then((extension) => {
-                    if (shown === document && untrack(document.path) === path) configure(part, extension)
-                })
+                // Another one can take its place in the meantime, such as after a new name.
+                let isLatest = true
+                onCleanup(() => (isLatest = false))
+                extensionFor(document).then((extension) => isLatest && shown === document && configure(part, extension))
             })
         }
         load(language, (document) => syntaxOf(document.path()))
