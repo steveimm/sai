@@ -62,8 +62,13 @@ export default function FilesView() {
     /** The path of the row that had the focus last, until another file is opened. */
     const [chosen, setChosen] = createSignal<string>()
     const rowAt = (path: string | undefined) => rows().find((row) => row.path === path && !row.isNamed)
-    /** What the user sees selected: the chosen row, or else that of the open file. */
-    const current = createMemo(() => rowAt(chosen()) ?? rowAt(selectedTab()?.path))
+    /** What the user sees selected: the chosen row, or that of the open file. When sai has moved or deleted the chosen one, the nearest folder. */
+    const current = createMemo(() => {
+        const path = chosen()
+        if (!path) return rowAt(selectedTab()?.path)
+        const folderAt = (folder: string) => rows().find((row) => isIn(row, folder) && !row.isNamed)
+        return rowAt(path) ?? parentsOf(path).reverse().map(folderAt).find(Boolean)
+    })
     const indexOf = (path: string) => rows().findIndex((row) => isIn(row, path))
     let show!: ShowRow
     /** Whether the user has gone to no other row and to no other part of the page while he had to wait. */
@@ -266,9 +271,11 @@ export default function FilesView() {
     /** The buttons above the tree take no focus, so they end a field themselves. As everywhere else, its name counts. */
     const leaveField = () => view.querySelector("input")?.blur()
     const createHere = (isFolder: boolean) => {
-        leaveField()
         const row = current()
-        startNaming({ folder: (row?.isFolder ? row.path : row?.folder) ?? "", isFolder })
+        // A row with a field is not selected.
+        const folder = naming()?.folder ?? (row?.isFolder ? row.path : row?.folder) ?? ""
+        leaveField()
+        startNaming({ folder, isFolder })
     }
     const collapse = () => {
         leaveField()

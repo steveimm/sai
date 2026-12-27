@@ -11,14 +11,15 @@ use chrono::Local;
 use hyper::Method;
 
 use crate::start::LOGO;
-use crate::text::{display_path, first_names, plain};
+use crate::text::{clip, display_path, first_names, plain, single_line};
 use crate::web::api::Failure;
 use crate::web::git::{State, read, shown};
 use crate::web::project::Project;
 
 /// How many lines can wait while the terminal takes none, such as after ctrl+s. More are lost.
 const MAX_WAITING: usize = 1000;
-const MAX_COMMITS: &str = "100";
+/// The bytes of a line. A commit can have a subject without an end.
+const MAX_LINE: usize = 300;
 const DIM: &str = "\x1b[2m";
 const RED: &str = "\x1b[31m";
 const BLUE: &str = "\x1b[34m";
@@ -72,13 +73,16 @@ pub fn warn(folder: Option<&Path>, text: impl Display) {
 
 fn add(folder: Option<&Path>, mark: &str, text: impl Display) {
     let Some(lines) = LINES.get() else { return };
-    // Names of files and the output of git cannot control the terminal, and one line is enough.
-    let text = plain(&text.to_string());
-    let text = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+    let text = clip(&harmless(&text.to_string()), MAX_LINE);
     let name = folder.map_or("sai serve".into(), |folder| plain(&folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy()));
     let time = Local::now().format("%H:%M:%S");
     let (dim, red, end) = if stdout().is_terminal() { (DIM, if mark.is_empty() { "" } else { RED }, END) } else { ("", "", "") };
     let _ = lines.try_send(format!("{dim}{time}  {name}{end}  {red}{mark}{text}{end}"));
+}
+
+/// Names of files and commits come from anybody. In one line they can neither control the terminal nor hide what stands before them.
+fn harmless(text: &str) -> String {
+    single_line(&text.replace(['\r', '\u{8}'], " "))
 }
 
 /// A page, from its login until it is gone.
@@ -101,7 +105,15 @@ impl Drop for Visit {
 pub fn answered<Reply>(folder: &Path, method: &Method, path: &str, result: &Result<Reply, Failure>) {
     let done = match (path, result) {
         // The page asks for some things again and again.
-        (_, Err(failure)) if method != Method::GET => return warn(Some(folder), &failure.error),
+        (_, Err(failure)) if method != Method::GET => {
+            let action = path.rsplit('/').next().unwrap_or(path);
+            // The output of a hook can name what has worked first.
+            let is_long = failure.error.trim().contains('\n');
+            return warn(
+                Some(folder),
+                if is_long { format!("{action} has failed, and the page shows why") } else { failure.error.clone() },
+            );
+        }
         ("/api/changes/push", Ok(_)) => "pushed",
         ("/api/changes/pull", Ok(_)) => "pulled",
         ("/api/changes/sync", Ok(_)) => "pulled and pushed",
@@ -140,12 +152,27 @@ impl Seen {
 
         let Some(latest) = &state.commit else { return };
         let range = commit.map_or(latest.clone(), |before| format!("{before}..{latest}"));
-        let log = async |range: &str, count: &str| read(folder, ["log", "--no-show-signature", "--format=%h %s", "-n", count, range]).await;
-        let new = log(&range, MAX_COMMITS).await.unwrap_or_default();
-        match new.lines().collect::<Vec<_>>()[..] {
-            [] => tell(folder, format!("back at commit {}", log(latest, "1").await.unwrap_or_default())),
-            [one] => tell(folder, format!("commit {one}")),
-            [first, ..] => tell(folder, format!("{} commits, the latest is {first}", new.lines().count())),
-        }
+        let count = read(folder, ["rev-list", "--count", &range]).await.unwrap_or_default();
+        let subject = read(folder, ["log", "--no-show-signature", "--format=%h %s", "-n", "1", latest]).await.unwrap_or_default();
+        tell(
+            folder,
+            match count.trim_end() {
+                "0" => format!("back at commit {subject}"),
+                "1" => format!("commit {subject}"),
+                count => format!("{count} commits, the latest is {subject}"),
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_hides_nothing_of_its_line() {
+        let line = |name: &str| harmless(&format!("changed {name}"));
+        assert_eq!(line("a\rREADME.md"), "changed a README.md");
+        assert_eq!(line("\u{1b}[2Ja\nb\u{8}\u{8}\u{7}c"), "changed a b c");
     }
 }

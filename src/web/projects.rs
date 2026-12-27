@@ -131,7 +131,7 @@ impl Projects {
         }
         ensure!(!state.is_ending, "sai serve is ending");
         tokio::spawn(project.clone().run());
-        journal::tell(project.folder(), "folder opened");
+        journal::tell(project.folder(), format!("folder opened: {}", display_path(project.folder())));
         state.open.push(project.clone());
         Ok(project)
     }

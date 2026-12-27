@@ -5,6 +5,7 @@ import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "sol
 import { Button } from "./button.tsx"
 import { Dialog } from "./dialog.tsx"
 import { Fields } from "./fields.tsx"
+import { isFocusLost } from "./focus.ts"
 import { FileName, MatchText } from "./found.tsx"
 import { searched, setWanted, wanted } from "./panes.ts"
 import { Problem } from "./problem.tsx"
@@ -212,6 +213,7 @@ export default function SearchView() {
     const switchPatterns = () => {
         setPatterns({ ...patterns(), isOpen: !patterns().isOpen })
         if (patterns().isOpen) includeField.focus()
+        else if (isFocusLost()) field.focus()
     }
     const PatternField = (own: { name: "include" | "exclude"; title: string; placeholder?: string; ref?: HTMLInputElement }) => (
         <div hidden={!patterns().isOpen && !invalid()?.[own.name]}>
