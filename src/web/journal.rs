@@ -41,7 +41,7 @@ pub fn start(folder: &Path, address: &str, token: &str) {
 
 /// It looks like the start of sai in a terminal.
 fn banner(folder: &Path, link: &str, token: &str) -> String {
-    let is_dark = colors::background().filter(|_| colors::has_truecolor()).map(colors::is_dark);
+    let is_dark = colors::background().map(colors::is_dark);
     let letter = |(c, at): (char, f32)| {
         let color = match is_dark {
             _ if colors::are_off() => String::new(),

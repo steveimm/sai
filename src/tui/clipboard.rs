@@ -7,8 +7,8 @@ use std::time::Duration;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 
+use crate::browser::is_in_browser;
 use crate::llm::message::MAX_IMAGE_BYTES;
-use crate::start::is_in_browser;
 use crate::tui::draft::Image;
 
 /// Terminals ignore longer sequences.

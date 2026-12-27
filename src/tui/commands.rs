@@ -14,6 +14,7 @@ use crate::agent::memory;
 use crate::agent::prompt::{self, SKILL_COMMAND};
 use crate::agent::subagent::{self, Subagent};
 use crate::agent::{Choice, Role};
+use crate::browser;
 use crate::config::{Config, Mode, Model, State};
 use crate::files::read_text;
 use crate::llm::message::Message;
@@ -609,7 +610,7 @@ impl App {
         let folder = || cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
         let name = self.agent.session().name().map(String::from);
         // The page shows the folder itself, and could not tell the two apart.
-        let name = if start::is_in_browser() { name } else { name.or_else(|| Some(folder())) };
+        let name = if browser::is_in_browser() { name } else { name.or_else(|| Some(folder())) };
         let title = name.map_or("sai".into(), |name| format!("sai · {}", name.replace(char::is_control, " ")));
         self.requests.push(Request::Title(title));
     }
