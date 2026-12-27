@@ -45,6 +45,7 @@ const theme = EditorView.theme({
     // Firefox works for each frame of an animation, so the cursor stands still when nothing has happened for a while.
     "&.cm-focused > .cm-scroller > .cm-cursorLayer": { animationIterationCount: "10" },
     ".cm-gutters": { color: "var(--dim)", backgroundColor: "var(--background)", border: "none" },
+    ".cm-mergeView & .cm-lineNumbers .cm-gutterElement": { minWidth: "max(20px, calc(var(--digits, 0) * 1ch + 8px))" },
     ".cm-activeLineGutter": { color: "var(--text)", backgroundColor: "transparent" },
     ".cm-foldPlaceholder": { color: "var(--dim)", backgroundColor: "var(--hover)", border: "none" },
     "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground": {

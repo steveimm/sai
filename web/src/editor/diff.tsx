@@ -218,6 +218,8 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
                 if (!step || !shown || !props.isShown) return
                 shown.main.focus()
                 ;(step.by > 0 ? goToNextChunk : goToPreviousChunk)(shown.main)
+                // The lines above can get the space that aligns them only after the jump.
+                scrollTo(shown, scrollOf(shown))
             },
             { defer: true },
         ),

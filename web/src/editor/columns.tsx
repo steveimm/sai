@@ -14,6 +14,7 @@ import { BlockType, Decoration, type DecorationSet, EditorView, WidgetType } fro
 import Undo2 from "lucide-solid/icons/undo-2"
 import { wrap } from "./codemirror.ts"
 import { changesTo, compare, takeBack } from "./compare.ts"
+import { isWrapping } from "./wrapping.ts"
 
 /** Of a new or a deleted file, everything has changed, so nothing in its lines stands out. */
 const optionsFor = ({ before, after }: Texts) => ({
@@ -145,7 +146,13 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
     // The package misses changes of the height that come while it waits for the next frame. Then both sides would not be aligned.
     const align = EditorView.updateListener.of((update) => {
         if (update.heightChanged || update.viewportChanged) view.reconfigure({})
+        if (update.docChanged) alignNumbers()
     })
+    // With line numbers of another width, the same line would be wrapped at another place.
+    const alignNumbers = () => {
+        const lines = Math.max(view.a.state.doc.lines, view.b.state.doc.lines)
+        view.dom.style.setProperty("--digits", isWrapping() ? `${String(lines).length}` : null)
+    }
     const scrollBoth = EditorView.domEventHandlers({
         scroll: (_, { scrollDOM }) => {
             const { scrollLeft } = scrollDOM
@@ -184,7 +191,10 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
             update(view.a, before)
             return update(view.b, after)
         },
-        wrap: () => [view.a, view.b].forEach(wrap),
+        wrap: () => {
+            alignNumbers()
+            for (const side of [view.a, view.b]) wrap(side)
+        },
         destroy: () => view.destroy(),
     }
 }
@@ -212,20 +222,25 @@ export interface Scroll {
     margin: number
 }
 
-export function scrollOf({ main, scroller }: Scrolled): Scroll {
+/** With `isExact`, the first character on screen counts, and not the start of its line. */
+export function scrollOf({ main, scroller }: Scrolled, isExact = false): Scroll {
     const { top, bottom } = scroller.getBoundingClientRect()
     const { head } = main.state.selection.main
     const cursor = main.hasFocus && main.coordsAtPos(head)
     if (cursor && cursor.top >= top && cursor.bottom <= bottom) return { position: head, margin: cursor.top - top }
-    const position = main.lineBlockAtHeight(top - main.documentTop).from
+    const left = main.scrollDOM.querySelector(".cm-gutters")?.getBoundingClientRect().right ?? 0
+    const position = isExact ? main.posAtCoords({ x: left, y: top + 1 }, false) : main.lineBlockAtHeight(top - main.documentTop).from
     return { position, margin: (main.coordsAtPos(position)?.top ?? top) - top }
 }
 
 /** What unfolds or grows above this place does not move it. */
 export function scrollTo({ main }: Scrolled, { position, margin }: Scroll) {
+    const { doc } = main.state
     const go = () => {
-        const target = Math.min(position, main.state.doc.length)
-        if (main.dom.isConnected) main.dispatch({ effects: EditorView.scrollIntoView(target, { y: "start", yMargin: margin }) })
+        const target = Math.min(position, doc.length)
+        // In the next frame, the editor can have another file.
+        if (main.dom.isConnected && main.state.doc === doc)
+            main.dispatch({ effects: EditorView.scrollIntoView(target, { y: "start", yMargin: margin }) })
     }
     go()
     // Two columns get the space that aligns their lines only in the next frame.
@@ -235,8 +250,7 @@ export function scrollTo({ main }: Scrolled, { position, margin }: Scroll) {
 /** Wraps lines or not, and what is on screen stays there. A hidden view gets its place back when it is shown. */
 export function wrapInPlace(view: Scrolled, wrap: () => void) {
     if (view.scroller.clientWidth === 0) return wrap()
-    const { position, margin } = scrollOf(view)
+    const place = scrollOf(view, true)
     wrap()
-    // A line that began above the screen can have fewer rows now.
-    scrollTo(view, { position, margin: Math.max(0, margin) })
+    scrollTo(view, place)
 }
