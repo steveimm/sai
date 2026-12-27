@@ -2,9 +2,11 @@ use std::collections::VecDeque;
 use std::env::var_os;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use hyper::body::Bytes;
 use serde::Serialize;
 use tokio::process::{Child, Command};
@@ -41,6 +43,7 @@ const MAX_LAST_READS: usize = 64;
 const END_TIME: Duration = Duration::from_secs(5);
 /// Clears a terminal and turns off its modes.
 const RESET: &[u8] = b"\x1bc";
+const CTRL_V: &[u8] = b"\x16";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -175,6 +178,14 @@ impl Pane {
         if state.user == tab {
             state.order(Order::Write(keys));
         }
+    }
+
+    /// Gives sai what was pasted besides text, and the key for it. An image that is too large has only its size.
+    pub fn paste(&self, bytes: usize, data: &[u8]) {
+        let news = News::Paste { bytes, data: BASE64_STANDARD.encode(data), at: SystemTime::now() };
+        let state = self.state();
+        state.order(Order::Tell(news));
+        state.order(Order::Write(Bytes::from_static(CTRL_V)));
     }
 
     /// Ends the program for good. Returns whether one was running.

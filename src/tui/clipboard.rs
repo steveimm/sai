@@ -1,6 +1,6 @@
 use std::io::Write;
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -10,6 +10,18 @@ use base64::prelude::BASE64_STANDARD;
 use crate::browser::is_in_browser;
 use crate::llm::message::MAX_IMAGE_BYTES;
 use crate::tui::draft::Image;
+
+/// Over SSH, this reaches the clipboard of the user when the display is forwarded.
+const X_IMAGE: &[&str] = &["xclip", "-selection", "clipboard", "-t", "image/png", "-o"];
+const X_TEXT: &[&str] = &["xclip", "-selection", "clipboard", "-o"];
+
+const NOTHING: &str = "No image or text found on the clipboard.";
+const TOO_LARGE: &str = "The image on the clipboard is larger than 10 MB.";
+
+/// How long what the user types waits for the clipboard. A tool that hangs may not block it for longer.
+pub const PASTE_TIME: Duration = Duration::from_secs(3);
+/// The same over SSH, where a large image is on its way for a while.
+const REMOTE_PASTE_TIME: Duration = Duration::from_secs(10);
 
 /// Terminals ignore longer sequences.
 const MAX_OSC52: usize = 100_000;
@@ -23,6 +35,15 @@ fn has(variable: &str) -> bool {
 /// Over SSH, the tools would use the clipboard of the wrong computer.
 fn is_remote() -> bool {
     has("SSH_CONNECTION") || has("SSH_TTY")
+}
+
+/// The name of a forwarded display starts with a host, such as `localhost:10.0`, and that of one on this computer with a colon.
+fn has_forwarded_display() -> bool {
+    std::env::var("DISPLAY").is_ok_and(|display| !display.is_empty() && !display.starts_with(':'))
+}
+
+pub fn paste_time() -> Duration {
+    if is_remote() && !is_in_browser() { REMOTE_PASTE_TIME } else { PASTE_TIME }
 }
 
 pub enum Copied {
@@ -90,38 +111,47 @@ pub enum Pasted {
     Text(String),
 }
 
+/// What the page has found on the clipboard of its computer, see `News::Paste`.
+pub fn from_page(bytes: usize, data: &str) -> Result<Pasted, &'static str> {
+    if bytes as u64 > MAX_IMAGE_BYTES {
+        return Err(TOO_LARGE);
+    }
+    BASE64_STANDARD.decode(data).ok().and_then(|data| Image::new(&data)).map(Pasted::Image).ok_or(NOTHING)
+}
+
 /// The image or the text on the clipboard. The error says why there is none.
 pub fn paste() -> Result<Pasted, &'static str> {
-    if is_remote() {
-        return Err("Over SSH, paste text with the key of the terminal.");
-    }
-
-    let (images, texts): (&[&[&str]], &[&[&str]]) = if cfg!(target_os = "macos") {
+    let (images, texts): (&[&[&str]], &[&[&str]]) = if is_remote() {
+        if !has_forwarded_display() {
+            return Err("Paste text with the key of the terminal. Images need ssh -X or sai serve");
+        }
+        (&[X_IMAGE], &[X_TEXT])
+    } else if cfg!(target_os = "macos") {
         (&[&["pngpaste", "-"]], &[&["env", "LC_ALL=en_US.UTF-8", "pbpaste"]])
     } else {
-        (
-            &[&["wl-paste", "-n", "-t", "image/png"], &["xclip", "-selection", "clipboard", "-t", "image/png", "-o"]],
-            &[&["wl-paste", "-n"], &["xclip", "-selection", "clipboard", "-o"]],
-        )
+        (&[&["wl-paste", "-n", "-t", "image/png"], X_IMAGE], &[&["wl-paste", "-n"], X_TEXT])
     };
-    let read = |command: &&[&str]| {
-        let output = Command::new(command[0]).args(&command[1..]).stdin(Stdio::null()).stderr(Stdio::null()).output();
-        output.ok().map(|output| output.stdout)
-    };
+    let read = |command: &&[&str]| Command::new(command[0]).args(&command[1..]).stdin(Stdio::null()).output().ok();
 
     let mut has_image_tool = false;
-    for data in images.iter().filter_map(read) {
+    for Output { stdout: data, stderr, .. } in images.iter().filter_map(read) {
         has_image_tool = true;
         if let Some(image) = Image::new(&data) {
-            let fits = data.len() as u64 <= MAX_IMAGE_BYTES;
-            return if fits { Ok(Pasted::Image(image)) } else { Err("The image on the clipboard is larger than 10 MB.") };
+            return if data.len() as u64 <= MAX_IMAGE_BYTES { Ok(Pasted::Image(image)) } else { Err(TOO_LARGE) };
+        }
+        // An empty clipboard makes xclip fail too.
+        if is_remote() && String::from_utf8_lossy(&stderr).contains("open display") {
+            return Err("The forwarded display does not answer. Connect again with ssh -X");
         }
     }
-    if let Some(text) = texts.iter().filter_map(read).filter_map(|data| String::from_utf8(data).ok()).find(|text| !text.is_empty()) {
+    if let Some(text) =
+        texts.iter().filter_map(read).filter_map(|output| String::from_utf8(output.stdout).ok()).find(|text| !text.is_empty())
+    {
         return Ok(Pasted::Text(text));
     }
     Err(match has_image_tool {
-        true => "No image or text found on the clipboard.",
+        true => NOTHING,
+        false if is_remote() => "Install xclip on the computer with sai to paste with ctrl+v",
         false if cfg!(target_os = "macos") => "No text found on the clipboard. Pasting an image needs pngpaste",
         false => "Install wl-clipboard or xclip to paste with ctrl+v",
     })

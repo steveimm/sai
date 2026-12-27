@@ -13,6 +13,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
+use crate::llm::message::MAX_IMAGE_BYTES;
 use crate::web::files::watch::{self as disk, Shown};
 use crate::web::git::Git;
 use crate::web::journal::Visit;
@@ -45,6 +46,9 @@ pub enum FromPage {
     Use { size: Size },
     /// The colors of the page. Comes before the first `Use`, and when they change.
     Colors { is_dark: bool },
+    /// The user has pasted an image of this size, which follows as binary messages, unless it is too large.
+    /// 0 stands for neither an image nor a text.
+    Image { bytes: usize },
     /// Starts sai for the first time or after its end, or the shell of a new terminal.
     Start,
     /// The page has shown so much more of the output of a terminal.
@@ -76,6 +80,8 @@ pub enum ToPage {
     },
     /// The user has closed the folder. This is the last message.
     Closed,
+    /// An image that the page has announced is there. The page cannot see when what it sends has left its computer.
+    Received,
     /// Comes regularly, because a page cannot see a ping.
     Alive,
 }
@@ -108,6 +114,25 @@ pub async fn login(server: &Server, stream: Stream) -> Result<WebSocketStream<St
     }
 }
 
+/// An image that is on its way from a page.
+struct Image {
+    bytes: usize,
+    data: Vec<u8>,
+}
+
+impl Image {
+    fn add(&mut self, data: &[u8]) -> Result<()> {
+        ensure!(data.len() <= self.bytes - self.data.len(), "The image is larger than announced");
+        self.data.extend_from_slice(data);
+        Ok(())
+    }
+
+    /// The page does not send one that is too large.
+    fn is_complete(&self) -> bool {
+        self.data.len() == self.bytes || self.bytes as u64 > MAX_IMAGE_BYTES
+    }
+}
+
 /// Talks to one tab until it is gone.
 pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) -> Result<()> {
     let (mut sink, mut source) = login(&server, stream).await?.split();
@@ -124,6 +149,7 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) ->
     terminals.mark_changed();
     let mut signs = tokio::time::interval(SIGN_OF_LIFE);
     let (mut is_alive, mut has_dark) = (true, true);
+    let mut image: Option<Image> = None;
     loop {
         let message = tokio::select! {
             // A tab that is too slow has missed something. It connects again and then gets a full picture.
@@ -135,8 +161,14 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) ->
             Some(news) = news.recv() => news.message(),
             Ok(()) = terminals.changed() => ToPage::Terminals { terminals: terminals.borrow_and_update().shells.clone() }.message(),
             message = source.next() => {
-                match message.context("The tab is gone")?? {
-                    Message::Binary(keys) => project.pane.write(tab, keys),
+                let message = message.context("The tab is gone")??;
+                // A pong waits behind an image that is on its way.
+                is_alive = true;
+                match message {
+                    Message::Binary(data) => match &mut image {
+                        Some(image) => image.add(&data)?,
+                        None => project.pane.write(tab, data),
+                    },
                     Message::Text(text) => match serde_json::from_str(&text)? {
                         FromPage::Show { paths, is_visible } => drop(shown.send_replace(Shown { paths, is_visible })),
                         FromPage::Use { size } => project.pane.give_to(tab, size, has_dark),
@@ -144,14 +176,19 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) ->
                             has_dark = is_dark;
                             project.pane.recolor(tab, is_dark);
                         }
+                        FromPage::Image { bytes } => {
+                            ensure!(image.is_none(), "The image before this one is not complete");
+                            image = Some(Image { bytes, data: Vec::new() });
+                        }
                         FromPage::Start => project.pane.start(tab, has_dark),
                         FromPage::Login { .. } | FromPage::Read { .. } => bail!("This is not for sai"),
                     },
-                    Message::Pong(_) => is_alive = true,
                     Message::Close(_) => return Ok(()),
                     _ => {}
                 }
-                continue;
+                let Some(image) = image.take_if(|image| image.is_complete()) else { continue };
+                project.pane.paste(image.bytes, &image.data);
+                ToPage::Received.message()
             }
             _ = signs.tick() => {
                 ensure!(std::mem::take(&mut is_alive), "The tab does not answer");

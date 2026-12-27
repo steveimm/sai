@@ -162,7 +162,15 @@ Over SSH, or without one of them, it depends on the terminal.
 GNOME Terminal and macOS Terminal do not support it.
 Pasting with **ctrl+v** needs `wl-paste` or `xclip` on Linux.
 On macOS, images need `pngpaste`.
-Over SSH, **ctrl+v** cannot read the clipboard of your computer, so paste text with the key of the terminal, such as **ctrl+shift+v**.
+
+Over SSH, paste text with the key of the terminal, such as **ctrl+shift+v**.
+For images, there are two ways:
+
+- Connect with `ssh -X` and install `xclip` on the computer with sai.
+  Then **ctrl+v** pastes images and text from your computer.
+  On some systems, this ends after 20 minutes.
+  Then connect with `ssh -X -o ForwardX11Timeout=0`.
+- Use `sai serve`, see [Web support](web.md).
 
 ## Notifications
 

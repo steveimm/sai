@@ -940,6 +940,17 @@ dialog .choices {
     bottom: 0;
 }
 
+/* It would only flash for what is soon over. */
+.notice.late {
+    animation: late 0s 0.5s backwards;
+}
+
+@keyframes late {
+    from {
+        visibility: hidden;
+    }
+}
+
 .red,
 .notice.error {
     color: var(--red);

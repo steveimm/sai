@@ -248,6 +248,36 @@ fn the_status_line_starts_with_the_name_of_the_session() {
 }
 
 #[test]
+fn over_ssh_only_a_forwarded_display_has_the_clipboard_of_the_user() {
+    let sandbox = Sandbox::new("ssh", |_, _| text("Hello."));
+    let xclip = r#"#!/bin/sh
+        case $DISPLAY in
+            localhost:10.0) printf '\211PNG\r\n' ;;
+            localhost:11.0) echo "Error: target image/png not available" >&2; exit 1 ;;
+            *) echo "Error: Can't open display: $DISPLAY" >&2; exit 1 ;;
+        esac"#;
+    sandbox.program("xclip", xclip);
+    // They would use the clipboard of the computer with sai.
+    for program in ["wl-paste", "pngpaste"] {
+        sandbox.program(program, "#!/bin/sh\nprintf 'GIF89a'\n");
+    }
+    let path = format!("{}:{}", sandbox.path("bin").display(), std::env::var("PATH").unwrap());
+    for (display, shown) in [
+        ("localhost:10.0", "[Image 1]"),
+        ("localhost:11.0", "No image or text found"),
+        ("localhost:12.0", "The forwarded display does not answer."),
+        (":0", "Images need ssh -X or sai serve"),
+    ] {
+        let mut command = sandbox.command(&[]);
+        command.env("PATH", &path).env("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22").env("DISPLAY", display);
+        let mut terminal = Terminal::start(command, "");
+        terminal.write("\x16");
+        terminal.wait_for(shown);
+        terminal.close();
+    }
+}
+
+#[test]
 fn text_is_still_bold_without_colors() {
     let sandbox = Sandbox::new("colors", |_, _| text("Hello."));
     let mut command = sandbox.command(&[]);

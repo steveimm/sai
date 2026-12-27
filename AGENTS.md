@@ -574,8 +574,13 @@ web/src/terminal/      sai and the shells
   So the work and the memory for it in `modes.rs` have a limit for each byte.
 - xterm.js gives its own element the class `terminal`, so no other element may have it.
 - sai never asks the page for anything, because a late answer would be read as keys.
-  What it has to know comes through a pipe, see `browser.rs`: the colors before it starts, and again when they change.
+  What it has to know comes through a pipe, see `browser.rs`: the colors before it starts and when they change, and pasted images.
   What keeps colors between two frames has to be made anew in `App::hear`.
+- An image that is pasted goes through the same WebSocket as the keys, in small parts, and never with a request.
+  Only so an `enter` behind it can neither send the message without it nor answer a question that has opened meanwhile.
+  The server gives it to the pipe and writes ctrl+v into the terminal, so sai does what it does in any other terminal.
+  The two arrive in any order, see `App::paste_from_page`.
+- `bufferedAmount` of a WebSocket does not count what waits in the system or in a tunnel, so the server says when an image has arrived.
 - A text that nobody has typed goes to sai only through `pasteText`, also the name of a file, which can come from a cloned repository.
 - A click goes to the links of xterm.js and to the program.
   So `links.ts` only takes the link below the pointer from it, and handles the press before xterm.js does.
@@ -977,5 +982,10 @@ Ask before you change one.
   Its main branch drops the report, so it still has no event for it.
 - SSH does not pass on `COLORTERM`, so sai asks the terminal then whether it has all colors, see `colors::ask`.
   Konsole and tmux do not say it, and sai shows only the colors of their palette there.
-- `sai serve` sets `TERM_PROGRAM`, and sai copies through the browser then.
+- `sai serve` sets `TERM_PROGRAM`, and sai copies and pastes through the browser then.
   Its own tools would use the clipboard of the computer with the server.
+- An image counts before a text on the clipboard, in the page as in a terminal.
+  File managers add the path of a copied image, which means nothing on another computer.
+  Spreadsheets add an image of the cells, and in the page **ctrl+shift+v** pastes their text.
+- Over SSH, only `xclip` with a forwarded display reaches the clipboard of the user, see `has_forwarded_display`.
+  sai uses it to paste and not to copy, because without `ForwardX11Trusted`, no other program could paste what it has copied.

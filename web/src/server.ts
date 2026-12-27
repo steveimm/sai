@@ -262,7 +262,7 @@ export function openSocket(path: string, hear: (data: Data, isFirst: boolean) =>
         hear(data, isFirst)
     }
     socket.onclose = lose
-    const sendData = (data: string | Uint8Array<ArrayBuffer>) => isOpen && socket.send(data)
+    const sendData = (data: string | Blob | Uint8Array<ArrayBuffer>) => isOpen && socket.send(data)
     return {
         send: sendData,
         say: (message: FromPage) => sendData(JSON.stringify(message)),
@@ -311,6 +311,7 @@ function hear(message: ToPage, isFirst: boolean) {
     if (message.type === "git") setGit(message.state)
     else if (message.type === "terminals") setTerminals(message.terminals)
     else if (message.type === "folder") setExists(message.exists)
+    else if (message.type === "received") listener?.received()
     else if (message.type === "terminal") listener?.terminal(message, isFirst)
     else if (message.type === "changed") {
         const changed = new Set(message.paths)
@@ -327,11 +328,16 @@ export const say = (message: FromPage) => socket?.say(message)
 /** Keys for sai. */
 export const write = (keys: string) => socket?.write(keys)
 
+/** A part of an image, which was announced before. */
+export const sendPart = (part: Blob) => socket?.send(part)
+
 /** The pane of sai. */
 interface Listener {
     /** Each connection starts with this, and a full picture follows. */
     terminal: (terminal: Terminal, isFirst: boolean) => void
     output: (bytes: Uint8Array) => void
+    /** An announced image has arrived. */
+    received: () => void
 }
 
 let listener: Listener | undefined
