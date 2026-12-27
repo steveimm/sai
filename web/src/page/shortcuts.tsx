@@ -10,7 +10,6 @@ const both = (one: keyof typeof actions, other: keyof typeof actions) => `${keyO
 
 /** The key that CodeMirror calls `Mod`. */
 const mod = isMac ? "cmd" : "ctrl"
-const isLinux = navigator.platform.startsWith("Linux")
 
 const GROUPS: { name: string; shortcuts: Shortcut[] }[] = [
     {
@@ -54,11 +53,11 @@ const GROUPS: { name: string; shortcuts: Shortcut[] }[] = [
             ["Search and replace", `${mod}+f`],
             ["Next, previous match", "f3, shift+f3"],
             ["Go to a line", `${mod}+alt+g`],
-            ["Cursor above, below", `${isLinux ? "shift" : mod}+alt+↑, ↓`],
+            ["Cursor above, below", `${isMac ? "cmd" : "shift"}+alt+↑, ↓`],
             ["Another cursor", "alt+click"],
             ["Also select the same text", `${mod}+d`],
             ["Move lines", "alt+↑, ↓"],
-            ["Copy lines", `${isLinux ? "ctrl+shift" : "shift"}+alt+↑, ↓`],
+            ["Copy lines", `${isMac ? "shift" : "ctrl+shift"}+alt+↑, ↓`],
             ["Comment", `${mod}+/`],
             ["Undo, redo", isMac ? "cmd+z, cmd+shift+z" : "ctrl+z, ctrl+y"],
         ],

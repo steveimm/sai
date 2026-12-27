@@ -117,12 +117,15 @@ const only =
     (view) =>
         command(view) || true
 
-/** As in VS Code on Linux, where many desktops take ctrl+alt with an arrow for themselves. */
-const linuxKeys: KeyBinding[] = [
-    { linux: "Shift-Alt-ArrowUp", run: only(addCursorAbove) },
-    { linux: "Shift-Alt-ArrowDown", run: only(addCursorBelow) },
-    { linux: "Ctrl-Shift-Alt-ArrowUp", run: only(copyLineUp) },
-    { linux: "Ctrl-Shift-Alt-ArrowDown", run: only(copyLineDown) },
+/**
+ * As in VS Code on Linux, where many desktops take ctrl+alt with an arrow for themselves, and on macOS.
+ * No key is only for Linux, because Firefox can be set to name another system.
+ */
+const lineKeys: KeyBinding[] = [
+    { key: "Shift-Alt-ArrowUp", mac: "Cmd-Alt-ArrowUp", run: only(addCursorAbove) },
+    { key: "Shift-Alt-ArrowDown", mac: "Cmd-Alt-ArrowDown", run: only(addCursorBelow) },
+    { key: "Ctrl-Shift-Alt-ArrowUp", mac: "Shift-Alt-ArrowUp", run: only(copyLineUp) },
+    { key: "Ctrl-Shift-Alt-ArrowDown", mac: "Shift-Alt-ArrowDown", run: only(copyLineDown) },
 ]
 
 /** What every view with code has in common. */
@@ -140,7 +143,7 @@ export const common: Extension = [
     indentOnInput(),
     bracketMatching(),
     EditorState.phrases.of(phrases),
-    keymap.of([...linuxKeys, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
+    keymap.of([...lineKeys, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
     theme,
     syntaxHighlighting(highlighting),
 ]
