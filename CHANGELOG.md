@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.0.1](https://github.com/steveimm/sai/compare/v2.0.0...v2.0.1) (2026-12-27)
+
+
+### Features
+
+* paste images into sai in the browser ([#156](https://github.com/steveimm/sai/issues/156)) ([2bf9ef0](https://github.com/steveimm/sai/commit/2bf9ef034e0baf4002d94b4797713baebbe50c80))
+* paste images over SSH with ssh -X ([2bf9ef0](https://github.com/steveimm/sai/commit/2bf9ef034e0baf4002d94b4797713baebbe50c80))
+
+
+### Bug Fixes
+
+* give sai in the browser the colors of the page ([#152](https://github.com/steveimm/sai/issues/152)) ([5fe2d12](https://github.com/steveimm/sai/commit/5fe2d1262b23eb060f49c905191ec6c25813cc0a))
+* no answer of the terminal in the input box in GNU Screen ([#155](https://github.com/steveimm/sai/issues/155)) ([87f3bdc](https://github.com/steveimm/sai/commit/87f3bdc8dad08172269bdb7adddafd19ca63ba16))
+* put the cross of the lower pane at its edge ([#153](https://github.com/steveimm/sai/issues/153)) ([42ff61a](https://github.com/steveimm/sai/commit/42ff61a974245bfbf83b336f4f2ea86ccfe831c9))
+* say that the latest version is already installed ([42ff61a](https://github.com/steveimm/sai/commit/42ff61a974245bfbf83b336f4f2ea86ccfe831c9))
+* show all colors over SSH when the terminal has them ([5fe2d12](https://github.com/steveimm/sai/commit/5fe2d1262b23eb060f49c905191ec6c25813cc0a))
+* switch between light and dark in Chat too, from the bar at the top ([42ff61a](https://github.com/steveimm/sai/commit/42ff61a974245bfbf83b336f4f2ea86ccfe831c9))
+
 ## [2.0.0](https://github.com/steveimm/sai/compare/v1.5.1...v2.0.0) (2026-12-27)
 
 
