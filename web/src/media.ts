@@ -46,3 +46,6 @@ export function showsMedia({ path }: Tab): boolean {
 }
 
 export const setText = ({ path }: Tab, isText: boolean) => setAsText(new Map(asText()).set(path, isText))
+
+/** Shows the text of a drawing, because what is said about it is above the text. */
+export const showText = (tab: Tab) => isTextToo(tab.path) && setText(tab, true)

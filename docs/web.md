@@ -165,6 +165,7 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
 - When it changes one with unsaved text, a line says so, and the file cannot be saved at first.
   **Compare** shows both versions, and **Save** overwrites the one on disk after that.
   **Load** takes the version on disk, for the whole file or for one place.
+  Above 5 MB, **Keep my text** takes the place of **Compare**, so that **Save** overwrites the version on disk.
 - A right click on selected text has **Add to sai**, which does the same as **ctrl+l**.
   **shift** and a right click opens the menu of the browser.
 - A file above 10 MB opens after a click on **Open anyway**, and one above 100 MB cannot be opened.

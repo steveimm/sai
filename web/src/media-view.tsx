@@ -3,7 +3,7 @@ import { createEffect, createMemo, createResource, createSignal, For, on, onClea
 import { Dynamic } from "solid-js/web"
 import { Kept } from "./kept.tsx"
 import { isAllowed } from "./large.ts"
-import { showsMedia, typeOf } from "./media.ts"
+import { isTextToo, showsMedia, typeOf } from "./media.ts"
 import { nameIn } from "./paths.ts"
 import { Question } from "./question.tsx"
 import { connection, fail, git, isOffline, RequestError, send, watch } from "./server.ts"
@@ -24,8 +24,18 @@ async function requestBytes(path: string, input: Record<string, unknown>, signal
     return { blob: await reply.blob().catch(fail), version: reply.headers.get("etag") ?? "" }
 }
 
+/** An address without an origin. When the user opens the one of a drawing in a tab, its scripts run, and in a `blob:` they could read the token. */
+const addressOfDrawing = (blob: Blob) =>
+    new Promise<string>((done, fail) => {
+        const reader = new FileReader()
+        reader.onload = () => done(reader.result as string)
+        reader.onerror = () => fail(reader.error)
+        reader.readAsDataURL(blob)
+    })
+
 interface Loaded {
     blob?: Blob
+    drawing?: string
     version?: string
     question?: string
     problem?: string
@@ -54,7 +64,8 @@ function createMedium({ isShown, path, address, input, news, took }: Source) {
         try {
             const found = await requestBytes(address, { ...input, known, isWanted: isAllowed(path) }, end.signal)
             if (!found) return { ...value, problem: undefined }
-            return { blob: found.blob.slice(0, found.blob.size, typeOf(path)), version: found.version }
+            const blob = found.blob.slice(0, found.blob.size, typeOf(path))
+            return { blob, drawing: isTextToo(path) ? await addressOfDrawing(blob) : undefined, version: found.version }
         } catch (error) {
             // Without a connection, the page says so itself.
             if (isOffline(error) || !(error instanceof RequestError)) return value ?? {}
@@ -68,7 +79,7 @@ function createMedium({ isShown, path, address, input, news, took }: Source) {
     const blob = createMemo(() => loaded.latest?.blob)
     const url = createMemo(() => {
         const now = blob()
-        if (!now) return undefined
+        if (!now || isTextToo(path)) return loaded.latest?.drawing
         const url = URL.createObjectURL(now)
         // The next one takes its place, or the tab is closed.
         onCleanup(() => URL.revokeObjectURL(url))

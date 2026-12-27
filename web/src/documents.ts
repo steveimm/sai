@@ -1,7 +1,7 @@
 import { Text } from "@codemirror/state"
 import { batch, createEffect, createMemo, createRoot, createSignal, untrack } from "solid-js"
 import { isAllowed } from "./large.ts"
-import { showsMedia } from "./media.ts"
+import { showsMedia, showText } from "./media.ts"
 import { isWithin } from "./paths.ts"
 import { RequestError, request, watch } from "./server.ts"
 import { isPreview, keepTab, renameTab, selectedTab, tabs } from "./tabs.ts"
@@ -15,6 +15,8 @@ import { draftOf, forgetDraft, hasUnsavedText, isEditable, markUnsaved, storeDra
 const STORE_AFTER = 500
 /** The storage of the browser has no room for more. Trying it would hold up each key. */
 const MAX_DRAFT = 5_000_000
+/** With a larger text, a comparison can take a minute, and the page stands still. */
+const MAX_COMPARED = 5_000_000
 /** How long the server can take to read or save a file, also over a slow connection, and a large one. */
 const MAX_WAIT = 60_000
 const MAX_WAIT_LARGE = 600_000
@@ -204,10 +206,18 @@ function createDocument(firstPath: string) {
         return now?.keepsReturns ? contentOf(version, "\n").text : text
     }
 
-    /** Does something with the version on disk, which may have to be read first. */
+    /** Does something with the version on disk, which may have to be read first. Without it, the text of the user stays. */
     const withDisk = async (use: () => void) => {
-        if (disk() === "unread") await inOrder(() => read(true))
+        if (disk() === "unread") {
+            await inOrder(() => read(true))
+            if (disk() === "unread" || disk() === "gone") return
+        }
         use()
+    }
+    const canCompare = () => {
+        const other = disk()
+        const lengths = [content(), typeof other === "object" ? other.content : undefined].map((found) => found?.text.length ?? 0)
+        return Math.max(...lengths) <= MAX_COMPARED
     }
 
     let waiting: Promise<boolean> | undefined
@@ -249,18 +259,22 @@ function createDocument(firstPath: string) {
         },
         /** Reads the file again. */
         refresh: () => inOrder(() => read()),
-        /** Shows the user what has changed on disk, so the next save may overwrite it. */
-        compare: () =>
-            withDisk(() => {
+        canCompare,
+        /** Shows the user what has changed on disk, so the next save may overwrite it. With a large text, the user can only choose that. */
+        compare() {
+            const isShown = canCompare()
+            return withDisk(() => {
                 const version = disk()
-                if (typeof version !== "object") return
+                // How large the other one is can be new to the user.
+                if (typeof version !== "object" || isShown !== canCompare()) return
                 batch(() => {
                     setBase(version)
                     setDisk(undefined)
-                    setCompared(linesOf(stringOf(version.content)))
+                    setCompared(isShown ? linesOf(stringOf(version.content)) : undefined)
                     mark()
                 })
-            }),
+            })
+        },
         /** Takes the version on disk instead of the unsaved text. */
         load: () =>
             withDisk(() => {
@@ -305,10 +319,11 @@ export function documentAt(path: string): Document {
 }
 
 /** Saves the file of the selected tab. */
-export function saveSelected() {
+export async function saveSelected() {
     const tab = selectedTab()
     // A picture shows no text, and neither does a diff of a file that is gone, so saving must not bring that back.
-    if (tab && !showsMedia(tab) && (tab.kind === "file" || hasUnsavedText(tab))) documentAt(tab.path).save()
+    const hasText = tab && (hasUnsavedText(tab) || (tab.kind === "file" && !showsMedia(tab)))
+    if (hasText && !(await documentAt(tab.path).save())) showText(tab)
 }
 
 /** Follows a file or a folder to its new name. What has a tab there already stays behind, because both can have unsaved text. */

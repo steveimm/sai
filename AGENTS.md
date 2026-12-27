@@ -509,7 +509,8 @@ web/src/compare.ts     finds what differs between two texts
   It goes out as JSON or as `application/octet-stream`, and never with a type that a browser runs.
   Texts of a language server go through `clean`.
 - The page loads the bytes of a picture with the token and makes a `blob:` of them, so no address works without it.
-  An SVG is only shown in `<img>`, where its scripts never run.
+  An SVG is only shown in `<img>`, where its scripts never run, and from a `data:` address.
+  The user can open the address of a picture in a tab, where the scripts of an SVG run, and those of a `blob:` could read the token.
 - Paths of the page go through `Project::resolve`, which follows links and refuses what is outside of the project.
   Renaming and deleting use `Project::place`, which does not follow them, or they would act on what the link leads to.
   Only `files::open` and `files::lines` also read outside, because a definition can be in a library.

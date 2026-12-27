@@ -92,7 +92,7 @@ const { connection, start } = await import("../src/server.ts")
 restoreTabs("/work")
 const { documentAt, moveDocuments, saveSelected } = await import("../src/documents.ts")
 const { allow, isAllowed } = await import("../src/large.ts")
-const { setText } = await import("../src/media.ts")
+const { setText, showsMedia } = await import("../src/media.ts")
 
 const settle = () => new Promise((done) => setImmediate(done))
 const file = (path: string) => ({ kind: "file", path }) as const
@@ -388,26 +388,44 @@ test("a large file that changes on disk is read when the user wants its new vers
     await document.load()
     assert.deepEqual([document.text()?.toString(), document.hasChanged()], ["large two", false])
 
-    // Unsaved text does not replace what nobody has seen.
+    // Without the version on disk, the text stays.
     document.edit(Text.of(["large mine"]))
     await change("a", "large three")
+    isConnected = false
+    await document.load()
+    isConnected = true
+    assert.deepEqual([document.text()?.toString(), document.isUnsaved(), document.hasChanged()], ["large mine", true, true])
+
+    // Unsaved text does not replace what nobody has seen.
     assert.deepEqual([await document.save(), files.get("a")], [false, "large three"])
     await document.compare()
     assert.equal(document.compared()?.toString(), "large three")
     assert.deepEqual([await document.save(), files.get("a")], [true, "large mine"])
 })
 
-test("saving does nothing while a drawing is shown as a picture", async () => {
-    const document = await open("a.svg", "<svg/>")
+test("a text that is too long to be compared can still be kept", async () => {
+    const document = await open("a", "one")
+    document.edit(Text.of(["mine"]))
+    const large = "two\n".repeat(1_250_001)
+    await change("a", large)
+    assert.equal(document.canCompare(), false)
+    await document.compare()
+    assert.deepEqual([document.hasChanged(), document.compared(), files.get("a") === large], [false, undefined, true])
+    assert.deepEqual([await document.save(), files.get("a")], [true, "mine"])
+})
+
+test("a drawing that is shown as a picture is saved, and its text is shown when that has failed", async () => {
+    const tab = file("a.svg")
+    const document = await open(tab.path, "<svg/>")
     document.edit(Text.of(["<svg></svg>"]))
-    setText(file("a.svg"), false)
-    saveSelected()
-    await settle()
-    assert.equal(files.get("a.svg"), "<svg/>")
-    setText(file("a.svg"), true)
-    saveSelected()
-    await settle()
-    assert.equal(files.get("a.svg"), "<svg></svg>")
+    setText(tab, false)
+    await saveSelected()
+    assert.deepEqual([files.get(tab.path), showsMedia(tab)], ["<svg></svg>", true])
+
+    document.edit(Text.of(["mine"]))
+    await change(tab.path, "other")
+    await saveSelected()
+    assert.deepEqual([files.get(tab.path), showsMedia(tab)], ["other", false])
 })
 
 test("a tab with unsaved text asks before it is closed, also next to its staged version", async () => {

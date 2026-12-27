@@ -9,7 +9,7 @@ import { Kept } from "./kept.tsx"
 import { actions } from "./keys.ts"
 import { below } from "./languages.ts"
 import { Line } from "./line.tsx"
-import { showsMedia } from "./media.ts"
+import { showsMedia, showText } from "./media.ts"
 import { isCode } from "./panes.ts"
 import { Path } from "./path.tsx"
 import { nameIn } from "./paths.ts"
@@ -43,9 +43,10 @@ function CloseDialog(props: { tab: Tab }) {
         const { tab } = props
         setClosing(undefined)
         const { documentAt } = await import("./documents.ts")
-        if (await documentAt(tab.path).save()) closeTab(tab)
-        // Its view says why.
-        else selectTab(tab)
+        if (await documentAt(tab.path).save()) return closeTab(tab)
+        // Its text says why.
+        selectTab(tab)
+        showText(tab)
     }
     const drop = () => {
         const { tab } = props
