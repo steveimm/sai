@@ -21,15 +21,17 @@ export function remembered<Value>(key: string, initial: Value, isValid: Check<Va
 }
 
 function read<Value>(key: string, initial: Value, isValid: Check<Value>): Value {
-    for (const storage of STORAGES) {
-        try {
-            const stored = JSON.parse(globalThis[storage].getItem(key) ?? "null")
-            if (isValid(stored)) return stored
-        } catch {
-            // It is not JSON.
-        }
+    const stored = STORAGES.map((storage) => storedItem(storage, key) as Value | null)
+    return stored.find((value): value is Value => isValid(value)) ?? initial
+}
+
+/** Null when there is none, or when it is not JSON. */
+export function storedItem(storage: (typeof STORAGES)[number], key: string): unknown {
+    try {
+        return JSON.parse(globalThis[storage].getItem(key) ?? "null")
+    } catch {
+        return null
     }
-    return initial
 }
 
 /** Returns whether the browser had room for it. */
@@ -45,3 +47,7 @@ export function storeItem(storage: (typeof STORAGES)[number], key: string, text:
 export function oneOf(...values: unknown[]) {
     return (stored: unknown) => values.includes(stored)
 }
+
+export const isText = (stored: unknown) => typeof stored === "string"
+
+export const isPaths = (stored: unknown): stored is string[] => Array.isArray(stored) && stored.every(isText)

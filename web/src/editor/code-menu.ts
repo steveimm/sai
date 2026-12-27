@@ -1,5 +1,6 @@
 import { Facet } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
+import { mod } from "../page/keys.ts"
 import { type Item, openMenu, type Point } from "../parts/menu.tsx"
 import { mention } from "./mention.ts"
 
@@ -22,9 +23,9 @@ function itemsFor(view: EditorView, at: Point): Item[] {
     return [
         ...(isSelected ? [{ name: "Add to sai", shortcut: "ctrl+l", run: () => mention(view) }] : []),
         ...view.state.facet(menuItems).flatMap((itemsAt) => itemsAt(view, at)),
-        ...(isSelected && !readOnly ? [{ name: "Cut", shortcut: "ctrl+x", run: edit("cut") }] : []),
-        ...(isSelected ? [{ name: "Copy", shortcut: "ctrl+c", run: edit("copy") }] : []),
-        ...(canPaste ? [{ name: "Paste", shortcut: "ctrl+v", run: paste }] : []),
+        ...(isSelected && !readOnly ? [{ name: "Cut", shortcut: `${mod}+x`, run: edit("cut") }] : []),
+        ...(isSelected ? [{ name: "Copy", shortcut: `${mod}+c`, run: edit("copy") }] : []),
+        ...(canPaste ? [{ name: "Paste", shortcut: `${mod}+v`, run: paste }] : []),
     ]
 }
 

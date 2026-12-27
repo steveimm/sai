@@ -38,8 +38,8 @@ const [INVOKED, BY_CHARACTER] = [1, 2] as const
 const SNIPPET = 2
 /** The names of the kinds of the protocol, which start with 1. */
 const KINDS =
-    " text method function class property variable class interface namespace property keyword constant constant keyword text constant text " +
-    "text text constant constant class function keyword type"
+    " text method function class property variable class interface namespace property keyword constant constant keyword text constant " +
+    "text text text constant constant class function keyword type"
 
 /** What the server has said about an option, and for which text. */
 interface Item {
@@ -251,9 +251,8 @@ export function isMatch(name: string, typed: string): boolean {
 }
 
 /**
- * What can be shown for a word: names that fit, then those that need an import, and then those that only have its letters somewhere.
- * A name from elsewhere has to start with the word, because some name somewhere always contains its letters.
- * Where the user gives a new name, both of the latter would only be in the way.
+ * What can be shown for a word: names that fit, then those that need an import and start with it, then those that only have its letters.
+ * Where the user gives a new name, the last two are left out.
  */
 export function fitting<One extends Completion & { of: { source?: string } }>(
     options: readonly One[],

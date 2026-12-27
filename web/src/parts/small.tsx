@@ -32,6 +32,7 @@ export function Small<Kind extends Item>(props: SmallProps<Kind>) {
     return (
         <button
             type="button"
+            class="icon"
             aria-label={props.name}
             title={props.name}
             disabled={props.isOff}

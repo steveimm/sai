@@ -132,7 +132,7 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
             if (change) revertChange(view.b, change, view.a.state.doc)
         })
         button.title = button.ariaLabel = "Revert"
-        button.className = "revert"
+        button.className = "icon revert"
         button.append(icon.cloneNode(true))
         return button
     }
@@ -176,12 +176,12 @@ export function oneColumn(parent: HTMLElement, texts: Texts, start: Start): Show
 }
 
 /** The line of the cursor or else the first one on screen, and how far its text is from the top. */
-export interface Place {
+export interface Scroll {
     position: number
     margin: number
 }
 
-export function placeOf({ main, scroller }: Shown): Place {
+export function scrollOf({ main, scroller }: Shown): Scroll {
     const { top, bottom } = scroller.getBoundingClientRect()
     const { head } = main.state.selection.main
     const cursor = main.hasFocus && main.coordsAtPos(head)
@@ -191,7 +191,7 @@ export function placeOf({ main, scroller }: Shown): Place {
 }
 
 /** What unfolds or grows above this place does not move it. */
-export function goTo({ main }: Shown, { position, margin }: Place) {
+export function scrollTo({ main }: Shown, { position, margin }: Scroll) {
     const go = () => {
         const target = Math.min(position, main.state.doc.length)
         if (main.dom.isConnected) main.dispatch({ effects: EditorView.scrollIntoView(target, { y: "start", yMargin: margin }) })

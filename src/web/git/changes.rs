@@ -14,7 +14,7 @@ use crate::web::files::{self, MAX_BYTES, MAX_OPEN, Opening};
 use crate::web::git::commits::{self, Commit};
 use crate::web::git::hidden::Hidden;
 use crate::web::git::trash;
-use crate::web::git::{ChangedFile, Place, failure, read, read_bytes, read_file, shown, state_now};
+use crate::web::git::{ChangedFile, Place, failure, paths_in, read, read_bytes, read_file, shown, state_now};
 use crate::web::project::Project;
 use crate::web::work;
 
@@ -255,7 +255,7 @@ pub fn submodule(commit: &str) -> String {
     format!("Subproject commit {commit}")
 }
 
-/// The file as git sees it, and whether the page can edit it: of a link the text is where it leads, and a folder is a repository of its own.
+/// The file as git sees it, and whether the page can edit it. The text of a link is where it leads, and a folder is a repository.
 async fn on_disk(project: &Arc<Project>, path: &Path) -> Result<(String, bool), Failure> {
     let (project, wanted) = (project.clone(), path.to_path_buf());
     let find = move || {
@@ -358,10 +358,10 @@ pub async fn stage_all(project: &Project, files: Files) -> Result<(), Failure> {
     result(chosen.files.iter().find_map(only_inside))?;
     // A commit takes what is staged in the whole repository, and the list has only this folder.
     let staged = read_bytes(&chosen.place, ["diff", "--cached", "--no-ext-diff", "--no-relative", "--name-only", "-z"]).await?;
-    if let Some(path) = staged.split(|byte| *byte == 0).find(|path| !path.is_empty()) {
-        let path = shown(Path::new(OsStr::from_bytes(path)));
+    if let Some(path) = paths_in(&staged).next() {
         return Err(failure(format!(
-            "{path} outside of this folder is staged, so nothing was committed. Stage the changes to commit it too."
+            "{} outside of this folder is staged, so nothing was committed. Stage the changes to commit it too.",
+            shown(path)
         )));
     }
 
@@ -491,7 +491,7 @@ pub fn has_other_parent(top: &Path, path: &Path) -> bool {
     path.ancestors().skip(1).any(|folder| kind_of(&top.join(folder)).is_some_and(|kind| !kind.is_dir()))
 }
 
-/// Whether git would have to delete something else to bring this file back: files in a folder with its name, or a file in place of its folder.
+/// Whether git would have to delete something else to bring this file back: files in a folder with its name, or one in place of its folder.
 fn is_taken(top: &Path, path: &Path) -> bool {
     fn has_files(folder: &Path) -> bool {
         // What cannot be read counts as a file.

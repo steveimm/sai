@@ -1,8 +1,7 @@
 use std::env::consts::{ARCH, OS};
-use std::fs::{Permissions, create_dir, read_dir, set_permissions};
+use std::fs::{create_dir, read_dir};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -156,9 +155,7 @@ fn wait_for_versions(sandbox: &Sandbox, expected: &[&str]) {
 #[test]
 fn a_language_server_that_runs_survives_its_update_and_its_removal() {
     let (sandbox, downloads) = (Sandbox::new("programs", |_, _| text("Hello.")), Downloads::new("1.0.0"));
-    create_dir(sandbox.path("bin")).unwrap();
-    sandbox.write("bin/ty", LANGUAGE_SERVER);
-    set_permissions(sandbox.path("bin/ty"), Permissions::from_mode(0o755)).unwrap();
+    sandbox.program("ty", LANGUAGE_SERVER);
     let (server, other) = (serve(&sandbox, &downloads.address), serve(&sandbox, &downloads.address));
 
     let found = listed(&server);

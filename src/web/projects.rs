@@ -105,7 +105,7 @@ impl Projects {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().expect("a panic ends sai")
+        self.state.lock().unwrap()
     }
 
     /// The project that is open with an ID.
@@ -193,7 +193,7 @@ pub fn open(projects: &Projects, Open { folder, is_wanted }: Open) -> Result<Wel
     Ok(welcome(&project))
 }
 
-pub fn welcome(project: &Project) -> Welcome {
+fn welcome(project: &Project) -> Welcome {
     Welcome {
         id: project.id().into(),
         folder: project.folder().display().to_string(),

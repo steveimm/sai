@@ -1,5 +1,5 @@
 import { For, onCleanup, onMount } from "solid-js"
-import { actions, isMac } from "./keys.ts"
+import { actions, isMac, mod } from "./keys.ts"
 import { setShowsShortcuts } from "./panes.ts"
 
 /** What it does, and its keys. */
@@ -7,9 +7,6 @@ type Shortcut = [string, string]
 
 const keyOf = (name: keyof typeof actions) => actions[name].keys[0].replace("arrowleft", "←").replace("arrowright", "→")
 const both = (one: keyof typeof actions, other: keyof typeof actions) => `${keyOf(one)}, ${keyOf(other)}`
-
-/** The key that CodeMirror calls `Mod`. */
-const mod = isMac ? "cmd" : "ctrl"
 
 const GROUPS: { name: string; shortcuts: Shortcut[] }[] = [
     {

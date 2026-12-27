@@ -41,6 +41,19 @@ const NO_TERMINAL: [(&str, &str); 5] =
 /// Lets git and ssh fail when they need a password. Without a terminal, they would open a window on the screen of this computer.
 pub const NO_QUESTIONS: [(&str, &str); 3] = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""), ("SSH_ASKPASS_REQUIRE", "never")];
 
+/// Those that lead git to another repository than that of the folder. They come from a hook in which sai was started.
+pub const ELSEWHERE: [&str; 9] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_IMPLICIT_WORK_TREE",
+];
+
 /// How a command ended.
 pub struct End {
     pub outcome: Outcome,

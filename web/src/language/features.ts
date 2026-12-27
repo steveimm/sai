@@ -5,6 +5,7 @@ import { type Command, keymap } from "@codemirror/view"
 import { menuItems } from "../editor/code-menu.ts"
 import { none } from "../editor/codemirror.ts"
 import type { Document } from "../editor/documents.ts"
+import { mod } from "../page/keys.ts"
 import { isOutside } from "../paths.ts"
 import { List, Over, State } from "./below.tsx"
 import { completion } from "./completion.ts"
@@ -43,7 +44,7 @@ const items = menuItems.of((view, at) => {
     ]
     const change = [
         { name: "Rename", shortcut: "f2", run: () => renameSymbol(view) },
-        { name: "Fix", shortcut: "ctrl+.", run: () => showFixes(view) },
+        { name: "Fix", shortcut: `${mod}+.`, run: () => showFixes(view) },
     ]
     return view.state.readOnly ? symbol : [...symbol, ...change]
 })

@@ -8,11 +8,11 @@ import { isSame, selectedTab, type Tab, tabs } from "../page/tabs.ts"
 import { Kept } from "../parts/kept.tsx"
 import { nameIn } from "../paths.ts"
 import { connection, fail, git, isOffline, RequestError, send, watch } from "../server.ts"
+import { sizeOf } from "../size.ts"
 import type { OfChange } from "../types/OfChange.ts"
 import type { Opening } from "../types/Opening.ts"
 import type { SideOfCommit } from "../types/SideOfCommit.ts"
 import { isTextToo, showsMedia, typeOf } from "./media.ts"
-import { sizeOf } from "./size.ts"
 
 /** How many times its own duration a load is followed by a pause, for a file that is written all the time. */
 const PAUSE_FACTOR = 20
@@ -24,7 +24,7 @@ async function requestBytes(path: string, input: Record<string, unknown>, signal
     return { blob: await reply.blob().catch(fail), version: reply.headers.get("etag") ?? "" }
 }
 
-/** An address without an origin. When the user opens the one of a drawing in a tab, its scripts run, and in a `blob:` they could read the token. */
+/** An address without an origin. In a tab of its own, the scripts of a drawing run, and in a `blob:` they could read the token. */
 const addressOfDrawing = (blob: Blob) =>
     new Promise<string>((done, fail) => {
         const reader = new FileReader()

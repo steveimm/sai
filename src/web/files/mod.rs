@@ -164,7 +164,7 @@ fn not_ignored(folder: &Path) -> HashSet<OsString> {
     let (mut walker, left_out) = walker(folder, |_| true);
     let found = walker.max_depth(Some(1)).build().flatten().filter(|entry| entry.depth() == 1);
     let mut names: HashSet<_> = found.map(|entry| entry.file_name().to_owned()).collect();
-    names.extend(left_out.lock().expect("a panic ends sai").iter().filter_map(|path| Some(path.file_name()?.to_owned())));
+    names.extend(left_out.lock().unwrap().iter().filter_map(|path| Some(path.file_name()?.to_owned())));
     names
 }
 
@@ -440,7 +440,7 @@ pub fn delete(project: &Project, Location { path }: Location) -> Result<(), Fail
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::sync::Barrier;
 
@@ -448,7 +448,8 @@ mod tests {
     use crate::files::TemporaryFolder;
 
     /// A project in the folder `work`, and the folder `other` next to it.
-    fn project(files: &[(&str, &str)]) -> (TemporaryFolder, Project) {
+    /// A project in the folder `work`, next to one with the name `other`.
+    pub fn project(files: &[(&str, impl AsRef<[u8]>)]) -> (TemporaryFolder, Project) {
         let root = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
         fs::create_dir_all(root.path().join("other")).unwrap();
         for (path, text) in files {

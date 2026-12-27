@@ -61,11 +61,8 @@ export async function openUnsaved(server: Server) {
 }
 
 /**
- * Applies the changes for which `ask` asks a server: to the documents that are open, where they can be undone, and to all other files
- * on disk. When one of them cannot be changed, none is, and the error names it.
- *
- * A place in a file counts only for the text for which it was made, and nobody knows what a server has read from the disk, or when.
- * So it gets the text of each file that it wants to change, and is asked again. Its answer counts when none has changed since then.
+ * Applies the changes for which `ask` asks a server, to all files or to none. In open documents, they can be undone.
+ * The server gets the text of each other file and is asked again, because nobody knows what it has read from the disk, or when.
  */
 export async function applyEdit(server: Server, ask: () => Promise<lsp.WorkspaceEdit | null | undefined>, refusal: string) {
     const closed = new Map<string, Version>()

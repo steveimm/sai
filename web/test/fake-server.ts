@@ -1,5 +1,6 @@
 /** The page without a browser, connected to a language server whose answers a test gives. */
 import { mock } from "node:test"
+import "./browser.ts"
 import type { Text } from "@codemirror/state"
 import type * as lsp from "vscode-languageserver-protocol"
 import type { Ended } from "../src/types/Ended.ts"
@@ -73,16 +74,9 @@ function save(input: Save | Together): Response {
     return Response.json("files" in input ? null : { hash: hashOf(input.text) })
 }
 
-const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
 Object.assign(globalThis, {
     WebSocket: Socket,
     addEventListener: (name: string, listener: () => void) => listeners.set(name, listener),
-    // CodeMirror looks at the styles.
-    document: { visibilityState: "visible", addEventListener: () => {}, documentElement: { style: {} } },
-    localStorage: storage,
-    sessionStorage: storage,
-    history: { replaceState: () => {} },
-    location: { hash: "", search: "", protocol: "http:", host: "a" },
     fetch: async (address: string, init?: RequestInit) => {
         const path = new URL(address, "http://a").searchParams.get("path") ?? ""
         if (address.includes("/api/languages/")) {

@@ -1,17 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-
-Object.assign(globalThis, {
-    addEventListener: () => {},
-    document: { visibilityState: "visible", addEventListener: () => {} },
-    localStorage: { getItem: () => null, setItem: () => {} },
-    sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-    history: { replaceState: () => {} },
-    location: { hash: "", search: "", protocol: "http:", host: "a" },
-})
+import "./browser.ts"
 
 const { setText, showsMedia, typeOf } = await import("../src/media/media.ts")
-const { sizeOf } = await import("../src/media/size.ts")
+const { sizeOf } = await import("../src/size.ts")
 
 const file = (path: string) => ({ kind: "file", path }) as const
 

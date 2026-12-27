@@ -276,7 +276,7 @@ impl Languages {
     }
 
     fn stopped(&self) -> MutexGuard<'_, BTreeSet<Key>> {
-        self.stopped.lock().expect("a panic ends sai")
+        self.stopped.lock().unwrap()
     }
 
     /// Starts a server without a page, which then waits for one.

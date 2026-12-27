@@ -24,7 +24,7 @@ pub struct FilesLock(PathBuf);
 
 impl Drop for FilesLock {
     fn drop(&mut self) {
-        HELD.lock().expect("a panic ends sai").retain(|folder| *folder != self.0);
+        HELD.lock().unwrap().retain(|folder| *folder != self.0);
         FREED.notify_all();
     }
 }
@@ -89,8 +89,8 @@ impl Project {
     /// It counts for projects inside of this one too, and not for others, because the drive can hang.
     pub fn lock_files(&self) -> FilesLock {
         let is_held = |held: &mut Vec<PathBuf>| held.iter().any(|one| one.starts_with(&self.folder) || self.folder.starts_with(one));
-        let held = HELD.lock().expect("a panic ends sai");
-        FREED.wait_while(held, is_held).expect("a panic ends sai").push(self.folder.clone());
+        let held = HELD.lock().unwrap();
+        FREED.wait_while(held, is_held).unwrap().push(self.folder.clone());
         FilesLock(self.folder.clone())
     }
 

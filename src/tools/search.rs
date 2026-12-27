@@ -172,7 +172,7 @@ fn add_missing(text: &mut String, denied: &[String], left_out: &LeftOut, cwd: &P
     if !denied.is_empty() {
         text.push_str(&format!("\n\n[No permission to read: {}]", first_names(denied)));
     }
-    let left_out: Vec<_> = left_out.lock().expect("a panic ends sai").iter().map(|path| relative(path, cwd)).collect();
+    let left_out: Vec<_> = left_out.lock().unwrap().iter().map(|path| relative(path, cwd)).collect();
     if !left_out.is_empty() {
         text.push_str(&format!("\n\n[Left out, because the rules for ignored files are too large: {}]", first_names(&left_out)));
     }

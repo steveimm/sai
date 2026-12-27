@@ -1,5 +1,4 @@
-use std::fs::{Permissions, read_to_string, set_permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::fs::read_to_string;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -39,9 +38,7 @@ done
 
 fn sandbox(name: &str) -> Sandbox {
     let sandbox = Sandbox::new(name, |_, _| text("Hello."));
-    std::fs::create_dir(sandbox.path("bin")).unwrap();
-    sandbox.write("bin/clangd", LANGUAGE_SERVER);
-    set_permissions(sandbox.path("bin/clangd"), Permissions::from_mode(0o755)).unwrap();
+    sandbox.program("clangd", LANGUAGE_SERVER);
     sandbox
 }
 

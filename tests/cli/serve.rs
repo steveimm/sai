@@ -1,6 +1,5 @@
 use std::io::{BufRead, BufReader, ErrorKind, Lines, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -703,9 +702,7 @@ fn a_search_streams_its_matches_and_replaces_them() {
 #[test]
 fn a_git_that_hangs_does_not_hold_up_the_files() {
     let sandbox = Sandbox::new("serve-hang", |_, _| text("Hello."));
-    std::fs::create_dir(sandbox.path("bin")).unwrap();
-    sandbox.write("bin/git", "#!/bin/sh\nexec sleep 60\n");
-    std::fs::set_permissions(sandbox.path("bin/git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    sandbox.program("git", "#!/bin/sh\nexec sleep 60\n");
     let mut command = sandbox.command(&["serve", "--port", "0"]);
     command.env("PATH", format!("{}:{}", sandbox.path("bin").display(), std::env::var("PATH").unwrap()));
     let server = Server::run(command);

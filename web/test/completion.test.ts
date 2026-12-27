@@ -5,15 +5,8 @@ import { python } from "@codemirror/lang-python"
 import { rust } from "@codemirror/lang-rust"
 import { EditorState, type Extension } from "@codemirror/state"
 import type * as lsp from "vscode-languageserver-protocol"
+import "./browser.ts"
 
-const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
-Object.assign(globalThis, {
-    addEventListener: () => {},
-    document: { visibilityState: "visible", addEventListener: () => {}, documentElement: { style: {} } },
-    localStorage: storage,
-    sessionStorage: storage,
-    location: { protocol: "http:", host: "a" },
-})
 const { fitting, isBegun, isMatch, isNewName, sourceOf } = await import("../src/language/completion.ts")
 
 test("no name of another file is offered where the user gives a new name", () => {

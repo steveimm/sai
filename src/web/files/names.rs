@@ -29,7 +29,7 @@ pub struct Names {
 
 /// The files whose paths fit best to a part of a name.
 pub fn list(project: &Project, Name { query }: Name) -> Result<Names, Failure> {
-    let mut index = project.names.lock().expect("a panic ends sai");
+    let mut index = project.names.lock().unwrap();
     let files: Vec<&str> = index.files().collect();
     let ranked = rank(&query, Config::DEFAULT.match_paths(), files.iter().copied());
     let paths = ranked.into_iter().map(|(at, _)| files[at].to_string()).collect();
