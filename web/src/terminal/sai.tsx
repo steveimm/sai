@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onMount, Show } from "solid-js"
+import { nameOf } from "../page/keys.ts"
 import { hasRung, setHasRung, showSai, showsSai } from "../page/panes.ts"
 import { isDark } from "../page/theme.ts"
 import { nameIn } from "../paths.ts"
@@ -87,7 +88,7 @@ export function Sai() {
                 return false
             }
             // The browser pastes, because sai would take the clipboard of its own computer.
-            return !(event.ctrlKey && !event.altKey && event.key === "v")
+            return nameOf(event) !== "ctrl+v"
         })
         container.addEventListener("paste", (event) => takePaste(event, paste, (images) => sendImages(images, announce, sendPart)), {
             capture: true,

@@ -180,11 +180,6 @@ impl Pane {
         }
     }
 
-    /// Whether the input of this tab counts.
-    pub fn is_used_by(&self, tab: usize) -> bool {
-        self.state().user == tab
-    }
-
     /// Gives sai what was pasted besides text, and the key for it. An image that is too large has only its size.
     pub fn paste(&self, bytes: usize, data: &[u8]) {
         let news = News::Paste { bytes, data: BASE64_STANDARD.encode(data), at: SystemTime::now() };

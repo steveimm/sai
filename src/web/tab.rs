@@ -118,8 +118,6 @@ pub async fn login(server: &Server, stream: Stream) -> Result<WebSocketStream<St
 struct Image {
     bytes: usize,
     data: Vec<u8>,
-    /// Whether the tab was the one in use at the start. If its end decided, the keys behind it could count without it.
-    is_wanted: bool,
 }
 
 impl Image {
@@ -180,7 +178,7 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) ->
                         }
                         FromPage::Image { bytes } => {
                             ensure!(image.is_none(), "The image before this one is not complete");
-                            image = Some(Image { bytes, data: Vec::new(), is_wanted: project.pane.is_used_by(tab) });
+                            image = Some(Image { bytes, data: Vec::new() });
                         }
                         FromPage::Start => project.pane.start(tab, has_dark),
                         FromPage::Login { .. } | FromPage::Read { .. } => bail!("This is not for sai"),
@@ -189,9 +187,7 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) ->
                     _ => {}
                 }
                 let Some(image) = image.take_if(|image| image.is_complete()) else { continue };
-                if image.is_wanted {
-                    project.pane.paste(image.bytes, &image.data);
-                }
+                project.pane.paste(image.bytes, &image.data);
                 ToPage::Received.message()
             }
             _ = signs.tick() => {

@@ -348,25 +348,16 @@ fn an_image_that_is_pasted_in_the_page_goes_to_the_model() {
     announce(&mut tab, (10 << 20) + 1);
     tab.wait_for("larger");
 
-    // The image of a tab that nobody uses is dropped, and that of the other one stays when the user leaves the tab meanwhile.
-    let mut other = server.tab();
     let image = [b"\x89PNG".as_slice(), &[7; 200_000]].concat();
-    announce(&mut other, 3);
-    other.send(b"GIF");
     tab.keys("before");
     announce(&mut tab, image.len());
-    tab.send(&image[..100_000]);
-    other.turn_to(100, 30);
-    other.paste("other");
-    tab.wait_for("other");
-    tab.send(&image[100_000..]);
-    tab.turn_to(100, 30);
+    image.chunks(64 << 10).for_each(|part| tab.send(part));
     tab.keys("after\r");
     tab.wait_for("Understood.");
     let requests = sandbox.requests();
     let content = messages(&requests[0]).last().unwrap()["content"].as_array().unwrap();
     let url = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&image));
-    assert_eq!((content.len(), &content[0]["text"]), (2, &json!("beforeother[Image 1]after")));
+    assert_eq!((content.len(), &content[0]["text"]), (2, &json!("before[Image 1]after")));
     assert!(content[1]["image_url"]["url"] == url);
 
     // More than announced, and an image within another one. The keys behind it do not count either.

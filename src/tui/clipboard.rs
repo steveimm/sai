@@ -43,7 +43,7 @@ fn has_forwarded_display() -> bool {
 }
 
 pub fn paste_time() -> Duration {
-    if is_remote() { REMOTE_PASTE_TIME } else { PASTE_TIME }
+    if is_remote() && !is_in_browser() { REMOTE_PASTE_TIME } else { PASTE_TIME }
 }
 
 pub enum Copied {
