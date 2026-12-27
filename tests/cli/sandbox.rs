@@ -1,5 +1,6 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -73,6 +74,14 @@ impl Sandbox {
         std::fs::write(self.path(path), text).unwrap();
     }
 
+    /// Puts a program into the folder `bin`.
+    pub fn program(&self, name: &str, text: &str) {
+        let path = self.path("bin").join(name);
+        std::fs::create_dir_all(self.path("bin")).unwrap();
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
     /// Adds settings to the model in the config.
     pub fn configure(&self, settings: &str) {
         let config = std::fs::read_to_string(self.path("home/config.toml")).unwrap();
@@ -81,7 +90,12 @@ impl Sandbox {
 
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sai"));
-        command.args(args).current_dir(self.path("work")).env("SAI_HOME", self.path("home")).env("HOME", self.path("home"));
+        command
+            .args(args)
+            .current_dir(self.path("work"))
+            .env("SAI_HOME", self.path("home"))
+            .env("HOME", self.path("home"))
+            .env_remove("XDG_DATA_HOME");
         // Without a display, no test can replace the clipboard of the user.
         command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").stdin(Stdio::null());
         command

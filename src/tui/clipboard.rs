@@ -8,6 +8,7 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 
 use crate::llm::message::MAX_IMAGE_BYTES;
+use crate::start::is_in_browser;
 use crate::tui::draft::Image;
 
 /// Terminals ignore longer sequences.
@@ -42,7 +43,7 @@ pub fn copy(text: &str) -> Result<Copied, &'static str> {
     } else {
         &[]
     };
-    if !is_remote() && commands.iter().any(|command| pipe(command, text)) {
+    if !is_remote() && !is_in_browser() && commands.iter().any(|command| pipe(command, text)) {
         return Ok(Copied::ByTool);
     }
     // By default, tmux ignores sequences for the clipboard. Versions before 3.2 do not know this option.

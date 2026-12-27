@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::agent::prompt::split_header;
 use crate::agent::subagent::Status;
+use crate::colors::{self, LOGO, LOGO_WIDTH};
 use crate::diff::{DiffLine, counts};
 use crate::llm::message::{Part, SHELL, ToolResult, ToolStatus, text_of};
 use crate::text::{clip, count_tokens, display_path, format_seconds, plain, plural, resolve, single_line, tokens};
@@ -25,16 +26,6 @@ const PREVIEW_ROWS: usize = 10;
 const DIFF_ROWS: usize = 40;
 const COMMAND_ROWS: usize = 5;
 const THINKING_ROWS: usize = 4;
-const LOGO: [&str; 6] = [
-    "███████╗  █████╗  ██╗",
-    "██╔════╝ ██╔══██╗ ██║",
-    "███████╗ ███████║ ██║",
-    "╚════██║ ██╔══██║ ██║",
-    "███████║ ██║  ██║ ██║",
-    "╚══════╝ ╚═╝  ╚═╝ ╚═╝",
-];
-/// The logo with its margins.
-const LOGO_WIDTH: usize = 26;
 /// With fewer columns next to the logo, the text of the header is below it.
 const MIN_BESIDE: usize = 30;
 /// How many columns of a row the lines of a text fill on average, because many are short.
@@ -582,16 +573,13 @@ fn tail_rows(text: &str, width: usize, limit: usize, style: Style) -> Vec<Row> {
     rows
 }
 
-/// The logo with its margins. The color changes from the top left to the bottom right, and the shadow of the letters is fainter.
+/// The logo with its margins. The shadow of its letters is fainter.
 fn logo_rows() -> impl Iterator<Item = Vec<Span<'static>>> {
-    let letter = |row: usize, column: usize, c: char| {
-        let style = Style::new().fg(theme().logo((row + column) as f32 / (LOGO.len() + LOGO_WIDTH) as f32));
+    let letter = |(c, at): (char, f32)| {
+        let style = Style::new().fg(theme().logo(at));
         Span::styled(c.to_string(), if c == '█' { style } else { style.patch(dim()) })
     };
-    LOGO.iter().enumerate().map(move |(row, text)| {
-        let text = format!("  {text}   ");
-        text.chars().enumerate().map(|(column, c)| letter(row, column, c)).collect()
-    })
+    colors::logo_rows().map(move |row| row.into_iter().map(letter).collect())
 }
 
 fn header_rows(lines: &[Line<'static>], width: usize) -> Vec<Row> {
@@ -673,6 +661,12 @@ impl Cell {
             Self::Thinking { .. } | Self::Event { .. } | Self::Timing(_) => 1,
             Self::Tool(tool) => tool.estimate(width, expanded),
             Self::Header(lines) => lines.len().max(LOGO.len()),
+        }
+    }
+
+    pub fn recolor(&mut self) {
+        if let Self::Answer { live: Some(stream), .. } = self {
+            stream.recolor();
         }
     }
 

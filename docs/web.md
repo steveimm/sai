@@ -1,0 +1,422 @@
+# sai in the browser
+
+How to use sai in a browser next to the files of a project, also from another computer, and its keys.
+
+```bash
+sai serve                  # show sai for this folder in the browser
+sai serve --port 7241      # listen on another port than 7240
+sai serve --host 10.0.0.5  # listen on another address than 127.0.0.1, see below
+```
+
+Open the address that it prints.
+It has a token, which is a new one after each start, and whoever has it can run commands on this computer.
+When the token of a page is out of date, the page asks for the new one.
+**ctrl+c** ends the server, and with it sai and the terminals of all folders.
+When a script has started it with `&`, use `kill`, because the shell turns **ctrl+c** off for it.
+
+- The page shows the same interface as sai in a terminal, with its [keys and commands](interface.md).
+- sai goes on when you close the page.
+  All tabs with this address show the same sai, in the size and the colors of the tab that you have used last.
+  In a tab of another size, the first click only turns to it.
+- After `/quit`, **enter** starts sai again, with a new session.
+- The terminal shows what happens: pages that come and go, a login with a wrong token, files, commits and branches that have changed,
+  what starts and ends, and what has failed.
+  Changes on disk, also those of sai, appear while a page with this folder is visible.
+- `serve` is a command only when nothing but options follow.
+  Everything else is a prompt, such as `sai serve the page`.
+
+## Folders
+
+One `sai serve` can have several folders open, each with its own sai.
+Each tab of the browser shows one, which its address names, so you can bookmark it.
+
+- A click on the folder in the bar at the top lists the open folders with `●`, and below them those in which sai has worked before.
+  Type a part of the name, or a path such as `~/projects/`, which also lists the folders below it.
+- **enter** opens a folder in this tab, and **ctrl+enter** or the middle button in a new one.
+  The sai of the folder before goes on.
+- The `✕` of an open folder closes it and ends its sai and its terminals, after a question when a program runs in one of them.
+  Its tabs stay with their unsaved text, and **Open again** goes on there.
+- The commands of sai and the terminals have the environment in which you have started `sai serve`, in all folders.
+  The variables of `[env]` in `config.toml` are only for sai and its commands.
+
+## Page
+
+- The bar at the top names the folder and the session of sai, when it has a name from `/rename`.
+- **Code** has a strip of icons, the pane on the left, the middle with a pane at its bottom, and sai on the right.
+  **Chat** has only sai.
+- The three icons in the bar show or hide the pane on the left, that at the bottom, and sai.
+  A filled part means that the pane is open.
+  The last one has a `●` when sai has finished or needs an answer while you do not see it.
+- A click on the icon of the open view closes the pane on the left.
+- The icons at the bottom left list all shortcuts, and switch the page and sai between light and dark.
+  The first time, the colors are as the system.
+- Drag the borders between the panes, or select one with **tab** and move it with the arrow keys.
+- After a list of matches or changes has moved, its buttons do nothing for half a second.
+
+| Key | Action |
+| --- | --- |
+| **ctrl+shift+e** | Show the files. |
+| **ctrl+shift+f** | Show the search, for the selected text of the editor. |
+| **ctrl+shift+g** | Show the changes. |
+| **ctrl+shift+x** | Show the language servers. |
+| **ctrl+p** | Open a file by its name, see below. |
+| **ctrl+l** | Put the selected file and lines into the input of sai, such as `@src/main.rs#10-20`. |
+| **ctrl+b** | Show or hide the pane on the left. |
+| **ctrl+j** | Show or hide the pane at the bottom, with the errors and the terminals. |
+| **ctrl+`** | Go to the terminal, and back. |
+| **ctrl+alt+b** | Show or hide sai. |
+| **ctrl+s** | Save the selected file. |
+| **alt+w** | Close the selected tab of the middle. |
+| **ctrl+enter** | In the message of the changes: commit, but never push. |
+| **f7**, **shift+f7** | Go to the next or the previous change of the selected file. |
+| **alt+←**, **alt+→** | Go back to the place before the last jump, or forward again. On macOS: **ctrl+-**, **ctrl+shift+-**. |
+
+While sai or a terminal has the focus, it gets every key, except **ctrl+`**, **ctrl+alt+b** and those with **ctrl+shift**.
+So **ctrl+p** and **ctrl+l** open a file and name one only when the focus is elsewhere.
+
+**ctrl+click** on a path in sai or in a terminal, such as `src/main.rs:12`, opens the file at this line.
+While **ctrl** is held, a path of an existing file in this folder is underlined.
+On macOS, **cmd** does the same.
+
+Firefox uses **ctrl+w**, **ctrl+t** and **ctrl+n** itself.
+To use them in sai, and **ctrl+w** to close a tab of the middle, open `about:keyboard` and clear them there.
+This counts for all pages.
+
+## Terminals
+
+**ctrl+`** opens the pane at the bottom with a terminal in this folder, and goes back when you press it again.
+It runs your shell, which is the program in `SHELL`.
+
+- `+` starts another one, and each tab has the name of the program that runs in it.
+- A terminal goes on when you close the pane or the page, and all tabs of the browser with this folder show it.
+  After a reload, you see the end of its output.
+- `exit` or the `✕` of a tab ends the terminal, and the `✕` asks first when a program runs in it.
+  What the shell has started in the background and what you have stopped with **ctrl+z** count too, and end with it, also with `nohup`.
+- **ctrl+shift+c** copies the selected text, and **ctrl+shift+v** pastes.
+  A right click has both in the menu of the browser.
+- After an output that is faster than the page can show, only its end is there.
+
+## Files
+
+- A click on a file shows it in a tab with an italic name, which the next click on a file takes again.
+  It becomes a normal tab when you edit the file, double-click the file or the tab, or open the file with **enter**.
+- The list opens the folders of a file and scrolls to it when you open the file in another way, such as with **ctrl+p**.
+- The icons above the list create a file or a folder and close all folders.
+  The new one goes into the selected folder, or next to the selected file.
+- Folders that each have only the next one share a row, such as `src/main`.
+  A right click there is about the one below the pointer, and the keys are about the last one.
+- The path of the selected file is above its text, and a click on a folder in it shows this folder in the list.
+- A right click has **New file**, **New folder**, **Rename** and **Delete**.
+  The name of a new one can have a `/`, which creates the folders too.
+  A deleted file cannot be brought back here, and a folder is deleted with its content.
+- Files that git ignores are dim, and `.git` is not shown.
+- The page changes only files in this folder.
+  A link that leads out of it can only be renamed or deleted.
+
+| Key | Action |
+| --- | --- |
+| **↑**, **↓**, **home**, **end** | Go to another file. |
+| **→**, **←** | Open or close a folder, or go into it or out of it. |
+| **enter** | Open the file and go to the editor. |
+| **f2** | Rename. |
+| **delete** | Delete, after a question. |
+
+**ctrl+p** finds a file by any letters of its path in their order, such as `wsrs` for `src/web/files/search.rs`.
+Add a line with `search.rs:12`.
+It leaves out what git ignores, and in a very large folder, it knows the first 50,000 files and folders.
+
+## Search
+
+- The search looks in all files of this folder.
+  It leaves out what git ignores, `.git`, links and binary files.
+  It names files that are larger than 5 MB or that it cannot read, and folders that it cannot open.
+  It also names a folder whose `.gitignore` is far too large and leaves it out, or the file itself when it is at the top: then no rules count.
+  It looks at what is on disk, so not at unsaved text.
+- The three switches are for upper and lower case, whole words and [regular expressions](https://docs.rs/regex/latest/regex/#syntax).
+  A match is always in one line.
+- `…` shows the fields for the files to include and to exclude.
+  When they are hidden and have a text, `…` is blue, because they still count.
+  Write several patterns with commas between them:
+  - `*.py` counts in every folder.
+  - `apps` or `apps/one` counts for each folder with this name with all that is in it, and for each file with this name.
+  - `./apps` counts only for the one at the top of the project.
+  - `src/**/test` has any number of folders in its middle, and `*.{ts,tsx}` has two ends.
+
+  A file that git ignores is never searched, also when a pattern names it.
+- The list ends after 10,000 matches.
+- A click on a match shows it in the tab with the italic name.
+  **enter** or a double-click opens it in a normal tab.
+- The list does not follow later changes on disk.
+  **enter** in the field searches again.
+- The buttons to replace are in the rows for one match and for one file, and next to the second field for all.
+  They replace only what the list shows, and nothing brings the old text back, except **ctrl+z** in a file that is open.
+- A file that has changed since the search is not replaced, and neither is one with unsaved text.
+  The page names both.
+  Save the file, search again and replace the rest.
+- Without a regular expression, `\n` in the first field is a backslash and an n, and in the second field it always is.
+- With a regular expression, `$1` in the replacement stands for the first group, `$&` for the whole match and `$$` for a dollar sign.
+
+## Editor
+
+- A `●` in a tab marks unsaved text.
+  It is still there after the page is loaded again, unless a line above the text says that there is no room.
+  It belongs to this tab of the browser: another one shows the version on disk, and closing the tab loses it, after a question.
+- When sai or another program changes a file without unsaved text, the editor shows the new version, and **ctrl+z** goes back.
+- When it changes one with unsaved text, a line says so, and the file cannot be saved at first.
+  **Compare** shows both versions, and **Save** overwrites the one on disk after that.
+  **Load** takes the version on disk, for the whole file or for one place.
+  Above 5 MB, **Keep my text** takes the place of **Compare**, so that **Save** overwrites the version on disk.
+- A right click on selected text has **Add to sai**, which does the same as **ctrl+l**.
+  **shift** and a right click opens the menu of the browser.
+- A file above 10 MB opens after a click on **Open anyway**, and one above 100 MB cannot be opened.
+  When a large file changes on disk, a line says so, and **Load** reads it again.
+- Unsaved text above 5 MB is lost when the page is loaded again, and a line says so.
+- Binary files and text that is not UTF-8 cannot be opened, apart from these:
+
+| Files | Endings |
+| --- | --- |
+| Images | png, jpg, jpeg, gif, webp, avif, bmp, ico, svg |
+| Videos | mp4, webm, mov, m4v, ogv, mkv |
+| Sounds | mp3, wav, ogg, oga, opus, flac, m4a, aac |
+
+A click on an image shows it at its real size, and a second one fits it into the pane.
+The button at the right of the path switches between an SVG and its text.
+The changes and the commits show such files before and after.
+
+| Key | Action |
+| --- | --- |
+| **ctrl+f** | Search and replace in the file, and **esc** to close it. |
+| **f3**, **shift+f3** | Go to the next or the previous match. |
+| **ctrl+alt+g** | Go to a line. |
+| **ctrl+z**, **ctrl+y** | Undo and redo. |
+| **ctrl+d** | Select the next place with the same text too. |
+| **alt+click** | Add a cursor. |
+| **shift+alt+↑**, **shift+alt+↓** | Add a cursor above or below. On macOS: **cmd+alt+↑**, **cmd+alt+↓**. |
+| **ctrl+shift+alt+↑**, **ctrl+shift+alt+↓** | Copy the lines. On macOS: **shift+alt+↑**, **shift+alt+↓**. |
+| **ctrl+/** | Turn the lines into a comment, or back. |
+| **alt+↑**, **alt+↓** | Move the lines. |
+
+## Language servers
+
+With the language server of a language, the editor shows errors, documentation and completions, finds definitions and references,
+renames, and fixes errors.
+It also colors names by what they stand for, such as a parameter wherever it is used.
+This works in the diff too.
+A file above 500 KB gets nothing of this, and the line at the bottom says so.
+The server starts with the first file of its language.
+When it is missing, the line at the bottom offers to install it.
+
+| Language | Program | Comes from |
+| --- | --- | --- |
+| Rust | `rust-analyzer` | [GitHub](https://github.com/rust-lang/rust-analyzer/releases) |
+| Python | `ty` | [GitHub](https://github.com/astral-sh/ty/releases) |
+| TypeScript, JavaScript | `tsc` | [npm](https://www.npmjs.com/package/typescript) |
+| C, C++ | `clangd` | [GitHub](https://github.com/clangd/clangd/releases), not for Linux on ARM |
+
+The view "Languages" lists them, with the parts of this project for which each one runs and the memory that it uses there.
+
+- **Install** downloads the latest version to `~/.sai/servers` and checks it.
+  It goes on when you close the page.
+- **Update** appears when there is a newer version.
+  sai looks for one only while the view is open.
+- **Start** and **Stop** count for this project.
+  A server that you have stopped stays off until you start it or load the page again.
+- **Remove** deletes an installed one.
+  Like **Install** and **Update**, it counts for all folders.
+- One that is in `PATH` when you start `sai serve` works too, and the list shows where it is.
+  An installed one is used before it.
+  `tsc` has to be that of TypeScript 7 or later.
+
+**rust-analyzer runs code of the project**: its build scripts and macros, as `cargo build` does.
+So open Rust files only in a project that you trust.
+
+| Key | Action |
+| --- | --- |
+| **f12**, **ctrl+click** | Go to the definition. |
+| **shift+f12** | List the references. **enter** or a double-click opens one. **esc** closes the pane, and in the text it brings back what the pane had before. |
+| **f8**, **shift+f8** | Go to the next or the previous error or warning in the file. |
+| **f2** | Rename, in all files of the project. **enter** takes the new name, and **esc** gives up. |
+| **ctrl+.** | Show the fixes for the place of the cursor. A `◆` next to the line marks that there are some for an error. |
+| **ctrl+space** | Show the completions. They also open while you type, and **enter** or **tab** takes one. |
+| **ctrl+shift+space** | Show the parameters of a call. |
+
+A right click has most of them too.
+
+A completion with the name of a module or a file at the right also adds the import, and **ctrl+z** takes back both.
+These come after the names that are there already.
+When you have typed such a name in full, **enter** ends the line, and only **tab** adds the import.
+They are left out where you give something a new name and at the start of a line, unless you press **ctrl+space** there.
+
+A rename changes the open files in the editor and all others on disk, and so does a fix.
+When several files change, those that were saved before are saved again, and one with other unsaved text stays unsaved.
+**ctrl+z** takes it back only in the file in which you press it.
+When one of the files cannot be changed, or changes in the meantime, none is changed, and the page names it.
+Only an open file that cannot be saved keeps the change as unsaved text.
+
+The line at the bottom counts the errors and warnings of the open files, and those that `cargo` finds in all others.
+A click lists them in the pane at the bottom.
+It also has the server:
+
+- `○` means that it starts or works on the project, or that another tab uses it.
+  Click into this tab to get it back.
+- `●` means that it is ready.
+- `✗` means that it does not run, and the tooltip has the reason.
+  The button next to it installs or starts it.
+- `■` means that you have stopped it.
+
+### Python environments
+
+The line at the bottom has the Python environment of the selected file, such as `.venv 3.13`.
+It is the `.venv` in the nearest folder above the file, or else in the project, or else the one of the terminal in which `sai serve` was started.
+So the parts of a project can have different ones, and each one that is in use gets a `ty` of its own.
+**f2** and **shift+f12** in such a part leave out the files outside of it.
+
+A click opens a list to choose another one: those in the project, those of conda, or any path that you type.
+The choice counts for this part of the project, and is kept in `~/.sai/state.json`.
+Commands that sai runs do not use it.
+
+### What to know
+
+- A definition outside of this folder, such as in the standard library, opens in a file that can only be read.
+- A language server in this folder is never used, such as one in `node_modules` or `.venv`.
+- `cargo` finds more errors than `rust-analyzer` itself, but only looks at saved files.
+  It builds in a folder of its own below `target`, so it needs more space on the disk.
+- `clangd` needs a `compile_commands.json` to find references in files that are not open.
+  `cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` writes one.
+  It keeps its index in `.cache`, so add that to `.gitignore`.
+  After closed files have changed, also by a rename, **f2** and **shift+f12** can miss places in them until you press **Stop** and **Start**.
+- What sai changes on disk reaches the servers after about a second while the page is visible, except for files that git ignores and those in submodules.
+- `tsc` loads no types from the network.
+  When a package has none, install them, such as `npm install -D @types/lodash`.
+- `ty` and `tsc` start again when the packages of the Python environment or of `node_modules` change.
+- A server ends 10 minutes after its last file was closed.
+  `rust-analyzer` can need several GB of memory in a large project.
+- The log of each one is in `~/.sai/logs`, such as `language-ty-sai.log` for the folder `sai`, or `language-ty-sai-apps-one.log` for its part `apps/one`.
+
+## Changes
+
+The changes show what git says about this folder.
+For a folder without a repository, see the end of this section.
+
+- A click on a file shows it before and after its change.
+  When there are fewer than 900 pixels for them, both are in one column, so hide sai to see them side by side.
+  A click on "unchanged lines" shows these lines.
+- You can edit the text after the change and save it, as in the editor.
+  The button **Revert** at a change takes back this one, and **ctrl+z** undoes that.
+  Staged and deleted files, links and submodules can only be read.
+- The buttons of a file, of a folder with all changes in it, and of a whole list are there when the pointer is on its row.
+  **Stage** takes the file into the next commit, and **Unstage** takes it out again.
+  When a staged file changes again, it is in both lists, and "Changes" has only what is new.
+- **Discard** brings a file back to its staged version, or to that of the last commit, and moves an untracked one to the trash.
+  There is no question before, and what was changed in a file that git has is gone.
+  The trash is on the computer with `sai serve`: `~/.local/share/Trash/files` on Linux, or `.Trash-<user ID>/files` at the top of another drive.
+  Before the first commit, it deletes nothing.
+  A conflict, a submodule and another repository stay as they are,
+  and so does a deleted file when something else is at its place now.
+  A file such as `.env` stays too when a `.gitignore` that comes back ignores it again.
+- A file that sai has changed in another way since the list was shown stays as it is, and the page says so.
+- **Undo** at the latest commit removes the commit, keeps its changes staged, and puts its message below your draft.
+  A merge cannot be undone here, and nothing can while a merge or a rebase is not finished.
+- A conflict has a `!`.
+  Solve it in the file or let sai do it, then stage the file.
+- A click on a commit below the changes shows its files, and a click on one of them shows it before and after this commit.
+  A merge is compared with its first parent.
+  `○` marks a commit that is not pushed.
+
+The button below the message does what comes next:
+
+| Button | What it does |
+| --- | --- |
+| **Commit** | Commits what is staged. |
+| **Commit all** | Nothing is staged: stages all changes of the list and commits them, with the text that the files have at this moment. When the kind of a change is another one by now, or something outside of this folder is staged, it does nothing and says so. |
+| **Publish branch** | Creates the branch in the remote repository. |
+| **Push ↑2** | Pushes your 2 commits. |
+| **Pull ↓1** | Runs `git pull` with your settings. |
+| **Sync ↓1 ↑2** | Pulls and then pushes, but only when the pull has worked. |
+
+When sai has switched to another branch since the page has shown it, the button does nothing and says so.
+
+The line at the bottom has the same for the remote repository behind the branch, also while there are changes.
+When nothing is known to be new, its button asks the remote repository.
+
+Without a setting such as `git config pull.rebase false`, git refuses a pull when both sides have new commits.
+A pull does not start when it would replace a file that git ignores, such as `.env`.
+
+| Letter | Meaning |
+| --- | --- |
+| `M` | Modified |
+| `A` | Added |
+| `U` | Untracked |
+| `D` | Deleted |
+| `R` | Renamed |
+| `C` | Copied |
+| `T` | Another type of file, such as a link |
+| `!` | Conflict |
+
+A commit runs the hooks of the repository, and a push, a pull and a fetch use your credentials.
+None of them can ask for a password, so set up a credential helper or an SSH agent.
+Only for a signed commit, `gpg` can ask for the passphrase on the computer with `sai serve`.
+Each is stopped after 10 minutes, and when `sai serve` ends.
+
+When this folder is only a part of a repository, changes outside of it are not shown.
+A commit takes them too when they are staged.
+
+### Without a git repository
+
+The changes then count from the state that the folder had when the page was opened there first.
+sai keeps this state in `~/.sai/changes`, with a copy of the files, and writes nothing into the folder.
+
+- **Accept** at a file or a folder and **Accept all** make the present state the new start.
+  **Discard** and **Revert** go back to the last accepted state.
+- **Create repository** runs `git init`, and then everything works as in any repository.
+  All files are untracked in it, so it does not show any more what had changed before.
+- The changes leave out what a `.gitignore` names, folders such as `.venv`, `node_modules`, `target` and `__pycache__`,
+  repositories below this folder, and files that are larger than 5 MB or cannot be read.
+- With more than 1 GB of files, the largest size is 1 MB or 100 KB, and a line says so.
+  With more than 100,000 files, there are no changes until a `.gitignore` in this folder names enough of them.
+- A folder that was moved or renamed starts anew.
+  When `sai serve` starts, it deletes the states of folders that have a repository now or are gone for 60 days.
+
+## Branches
+
+The line at the bottom has the current branch, and what git has not finished, such as `main · merging`.
+A click on it opens the list of branches.
+
+- The local ones come first, with those that were used last at the top.
+  Those behind them have the name of a remote repository, and get a local branch when you switch to them.
+- Type to filter, and press **enter** to switch.
+- For a name that does not exist, the last entry creates it from the current commit.
+- **Fetch** next to the field asks the remote repository for new branches and commits.
+- git refuses a switch that would overwrite something, also an ignored file such as `.env`, and the list shows what it says.
+- When no branch is checked out and the latest commit is on none, create one for it before you switch.
+- Unsaved text stays, as with any change on disk.
+
+To delete, rename or merge a branch, ask sai or use git.
+
+## From another computer
+
+With SSH, start `sai serve` on the other computer, run this on yours, and open the address that `sai serve` has printed:
+
+```bash
+ssh -L 7240:127.0.0.1:7240 user@computer
+```
+
+With Tailscale, run `tailscale serve 7240` next to `sai serve`.
+Open the address that it prints, with `/#token=` and the token of `sai serve` at its end.
+
+With `--host`, other computers reach the server directly.
+With `--host 0.0.0.0`, it listens on all addresses of this computer, so replace `0.0.0.0` in the printed address by its name.
+The connection is not encrypted, so anyone who can read it gets the token.
+Use it only in a network that encrypts itself, such as with the address of this computer in Tailscale.
+Browsers do not let such a page copy to the clipboard.
+
+## Build it yourself
+
+`cargo install` gives a sai whose `sai serve` has no page.
+To have it, build the page with [Node](https://nodejs.org) 22.18 or later and then sai:
+
+```bash
+git clone https://github.com/steveimm/sai && cd sai
+(cd web && npm ci --ignore-scripts && npm run build)
+cargo install --locked --path .
+```

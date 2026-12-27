@@ -1,19 +1,31 @@
 use std::fs::{self, File, Metadata, Permissions, TryLockError};
 use std::io::{Read, Write};
+use std::os::fd::IntoRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::text::new_id;
+use anyhow::{Context, Result};
+
+use crate::text::{NO_HASH, composed, hash, head_str, new_id};
 
 /// More than any instructions, skill or mcp.json has.
 const MAX_TEXT_BYTES: u64 = 10_000_000;
+/// Bytes of the name of a project in that of its folder. Most drives allow 255 for the whole.
+const MAX_NAME: usize = 60;
 /// Links that `follow_links` follows, as many as Linux. More are a circle.
 const MAX_LINKS: usize = 40;
 
 /// Creates a folder that other users cannot read.
 pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+pub fn folder_name(project: &Path) -> String {
+    let name = project.file_name().unwrap_or_default().to_string_lossy();
+    let name = composed(&name).replace(|c: char| c.is_whitespace() || c.is_control(), "-");
+    format!("{}-{:08x}", head_str(&name, MAX_NAME), hash(NO_HASH, project.as_os_str().as_bytes()) as u32)
 }
 
 /// Makes other sai processes wait before they change files in this folder, until the result is dropped.
@@ -52,15 +64,44 @@ pub fn replace_file_with_mode(path: &Path, data: impl AsRef<[u8]>, mode: Option<
     replaced
 }
 
+/// Writes a file in place, because a new one with the same name would break hard links and files that are mounted into a container.
+/// `old` is its content until then, which comes back after an error. None creates the file, and its folder too.
+pub fn overwrite(path: &Path, name: &str, old: Option<&[u8]>, data: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|_| old.is_none()) {
+        fs::create_dir_all(parent).with_context(|| format!("Cannot create the folder of {name}"))?;
+    }
+
+    if let Err(error) = write_in_place(path, data) {
+        let _ = match old {
+            Some(old) => write_in_place(path, old),
+            // The path can be a link, which stays.
+            None => fs::canonicalize(path).and_then(fs::remove_file),
+        };
+        let state = if fs::read(path).ok().as_deref() == old { "" } else { ", which is incomplete now" };
+        return Err(error).with_context(|| format!("Cannot write {name}{state}"));
+    }
+    Ok(())
+}
+
+/// Does not empty the file first, so that on a full disk the old content still has its place.
+fn write_in_place(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut file = File::options().write(true).create(true).truncate(false).open(path)?;
+    file.write_all(data)?;
+    file.set_len(data.len() as u64)?;
+
+    // Network drives can report a full disk only here.
+    if unsafe { libc::close(file.into_raw_fd()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
 /// A new file that only the user can read. It is deleted when this is dropped.
 pub struct TemporaryFile(PathBuf);
 
 impl TemporaryFile {
-    pub fn new(text: &str) -> std::io::Result<Self> {
+    pub fn new(text: impl AsRef<[u8]>) -> std::io::Result<Self> {
         let path = std::env::temp_dir().join(format!("sai-{}.md", new_id()));
         let mut file = File::options().write(true).create_new(true).mode(0o600).open(&path)?;
         let created = Self(path);
-        file.write_all(text.as_bytes())?;
+        file.write_all(text.as_ref())?;
         Ok(created)
     }
 

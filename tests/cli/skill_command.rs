@@ -129,8 +129,7 @@ fn a_change_that_is_made_while_the_source_is_fetched_stays() {
     commit(&repository);
 
     // The user writes while git works.
-    write(&sandbox, "bin/git", "#!/bin/sh\nPATH=\"$REAL_PATH\" git \"$@\" && echo Mine. >> \"$HOME/skills/a/SKILL.md\"\n");
-    std::fs::set_permissions(sandbox.path("bin/git"), PermissionsExt::from_mode(0o755)).unwrap();
+    sandbox.program("git", "#!/bin/sh\nPATH=\"$REAL_PATH\" git \"$@\" && echo Mine. >> \"$HOME/skills/a/SKILL.md\"\n");
     let path = std::env::var("PATH").unwrap();
     let mut update = sandbox.command(&["skill", "update"]);
     update.env("PATH", format!("{}:{path}", sandbox.path("bin").display())).env("REAL_PATH", &path);
@@ -309,8 +308,7 @@ fn a_clone_that_fails_or_is_stopped_leaves_nothing() {
     assert!(failed(without_git).starts_with("sai: git is not installed or not in PATH"));
 
     // A git that waits forever.
-    write(&sandbox, "bin/git", "#!/bin/sh\necho $$ > \"$TMPDIR/../started\"\nfor last; do :; done\nmkdir -p \"$last\"\nsleep 300\n");
-    std::fs::set_permissions(sandbox.path("bin/git"), PermissionsExt::from_mode(0o755)).unwrap();
+    sandbox.program("git", "#!/bin/sh\necho $$ > \"$TMPDIR/../started\"\nfor last; do :; done\nmkdir -p \"$last\"\nsleep 300\n");
     let mut slow = command(&["skill", "install", "owner/repo"]);
     slow.env("PATH", format!("{}:{}", sandbox.path("bin").display(), std::env::var("PATH").unwrap()));
     let is_cloning = || std::fs::read_dir(sandbox.path("tmp")).unwrap().flatten().any(|folder| folder.path().join("repo").exists());

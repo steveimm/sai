@@ -576,6 +576,11 @@ impl Question {
         Self { approval, pager, width: None, allow, has_typed: false, fits: false, quiet_since: None, waiting_since: None }
     }
 
+    /// Describes the call again, for other colors.
+    pub fn recolor(&mut self) {
+        self.width = None;
+    }
+
     /// Makes the user choose before enter answers.
     pub fn deselect(&mut self) {
         self.allow = None;

@@ -1,6 +1,6 @@
 # sai
 
-A lean coding agent for the terminal.
+A lean coding agent for the terminal and the browser.
 It works with any OpenAI-compatible endpoint, and with a Claude subscription through Claude Code.
 Subagents, background tasks, side questions, MCP servers, skills, memory, web search and permissions are built in.
 
@@ -17,6 +17,8 @@ Or build it with [Rust](https://rustup.rs):
 ```bash
 cargo install --locked --git https://github.com/steveimm/sai
 ```
+
+This sai has no page for `sai serve`, see [sai in the browser](docs/web.md).
 
 `sai update` installs the latest version.
 To uninstall, delete `~/.local/bin/sai`, or run `cargo uninstall sai` if you built it.
@@ -35,6 +37,7 @@ sai "fix the failing test" # new session with a prompt
 sai -c                     # continue the latest session of this folder
 sai --resume               # choose a session
 sai -p "explain main.rs"   # print the answer and exit
+sai serve                  # show sai in the browser
 ```
 
 Add [MCP servers](docs/mcp.md) and [skills](docs/skills.md) from the command line:
@@ -52,6 +55,7 @@ By default, sai runs every tool call without asking.
 - [Configuration](docs/configuration.md) and an [example with every option](docs/config.example.toml)
 - [Models](docs/models.md)
 - [Interface](docs/interface.md)
+- [sai in the browser](docs/web.md)
 - [Sessions](docs/sessions.md)
 - [Permissions](docs/permissions.md)
 - [Tools](docs/tools.md)

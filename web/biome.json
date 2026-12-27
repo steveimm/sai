@@ -1,0 +1,7 @@
+{
+    "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+    "files": { "includes": ["**", "!dist", "!src/types"] },
+    "formatter": { "indentStyle": "space", "indentWidth": 4, "lineWidth": 140 },
+    "javascript": { "formatter": { "semicolons": "asNeeded" } },
+    "linter": { "domains": { "solid": "recommended" } }
+}

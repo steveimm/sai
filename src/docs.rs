@@ -8,7 +8,7 @@ use crate::files::{create_private_dir, replace_file};
 use crate::text;
 
 /// The documentation of this version. In each guide, the line below the title says what it is about.
-const GUIDES: [(&str, &str); 10] = [
+const GUIDES: [(&str, &str); 11] = [
     ("configuration.md", include_str!("../docs/configuration.md")),
     ("models.md", include_str!("../docs/models.md")),
     ("mcp.md", include_str!("../docs/mcp.md")),
@@ -16,6 +16,7 @@ const GUIDES: [(&str, &str); 10] = [
     ("memory.md", include_str!("../docs/memory.md")),
     ("permissions.md", include_str!("../docs/permissions.md")),
     ("interface.md", include_str!("../docs/interface.md")),
+    ("web.md", include_str!("../docs/web.md")),
     ("sessions.md", include_str!("../docs/sessions.md")),
     ("tools.md", include_str!("../docs/tools.md")),
     ("scripts.md", include_str!("../docs/scripts.md")),

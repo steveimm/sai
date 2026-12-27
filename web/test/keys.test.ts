@@ -1,0 +1,27 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { actionFor, actions, nameOf } from "../src/page/keys.ts"
+
+const press = (key: string, code: string, ...held: string[]) =>
+    nameOf({ key, code, ctrlKey: held.includes("ctrl"), altKey: held.includes("alt"), shiftKey: held.includes("shift") })
+
+test("a shortcut works with every layout", () => {
+    assert.equal(press("E", "KeyE", "ctrl", "shift"), "ctrl+shift+e")
+    // The key of a letter is where the layout puts it.
+    assert.equal(press("w", "KeyZ", "alt"), "alt+w")
+    // Korean, Russian, and alt on macOS.
+    for (const key of ["ㅈ", "ц", "∑"]) assert.equal(press(key, "KeyW", "alt"), "alt+w")
+    assert.equal(press("Enter", "Enter", "ctrl"), "ctrl+enter")
+})
+
+test("sai and a shell get the keys that a program in a terminal can use", () => {
+    for (const name of ["ctrl+b", "ctrl+l", "ctrl+p", "ctrl+w", "alt+w"]) {
+        assert.equal(actionFor(name, true), undefined)
+        assert.ok(actionFor(name, false))
+    }
+    assert.equal(actionFor("ctrl+alt+b", true), actions.sai)
+    assert.equal(actionFor("ctrl+shift+f", true), actions.search)
+    assert.equal(actionFor("ctrl+shift+v", true), undefined)
+    // This key has an accent in German, and another character in many layouts.
+    for (const key of ["`", "Dead", "§"]) assert.equal(actionFor(press(key, "Backquote", "ctrl"), true), actions.terminal)
+})

@@ -1,6 +1,6 @@
 # Working on sai
 
-sai is a lean, opinionated coding agent for the terminal, written in Rust.
+sai is a lean, opinionated coding agent for the terminal and the browser, written in Rust.
 It follows the philosophy of [pi](https://github.com/earendil-works/pi) and the look of [codex](https://github.com/openai/codex).
 This file holds the rules and the reasons behind the structure.
 Read it before you change anything.
@@ -10,6 +10,7 @@ Read it before you change anything.
 - **Few features, each finished.**
   Add only what the user of this repository asks for.
   No plugins, themes, telemetry or settings for taste.
+  The one exception is the choice between light and dark in the browser.
 - **Any OpenAI-compatible endpoint.**
   Never require a feature that only one server has.
   What a server may lack has a fallback.
@@ -28,7 +29,7 @@ Read it before you change anything.
 ## Structure
 
 ```text
-src/main.rs            command line, chooses between interface, print mode, update, sai mcp and sai skill
+src/main.rs            command line, chooses between interface, print mode, update, sai mcp, sai skill and sai serve
 src/start.rs           what both modes need to start: shared state, session, model, a watch for panics
 src/print.rs           sai -p
 src/update.rs          sai update, runs the embedded install.sh
@@ -45,8 +46,10 @@ src/variables.rs       what /env does: changes one variable in the text of confi
 src/session.rs         session files
 src/docs.rs            puts the guides of docs/ into ~/.sai/docs and the skills of skills/ into ~/.sai/skills
 src/files.rs           private folders and files, and safe ways to read and replace a file
+src/find.rs            lists the files of a folder without the ignored ones, and finds them by name
 src/http.rs            HTTP client and event streams, for models, MCP servers and web pages
 src/diff.rs            compares two texts by line
+src/colors.rs          the background color of the terminal, and the logo in colors that fit it
 src/text.rs            small text helpers, always look here first
 
 src/agent/mod.rs       the agent loop, message queue, interruption
@@ -70,6 +73,7 @@ src/llm/claude/reply.rs    reads an answer from its events
 src/llm/claude/limits.rs   how much of the limits of the plan is used up
 src/process/exec.rs    runs shell commands in their own session
 src/process/background.rs  background processes and watchers
+src/process/log.rs     the logs of MCP and language servers
 src/mcp/mod.rs         MCP client for stdio and HTTP, with files.rs for the mcp.json files
 src/tools/             one file per tool, or per group of similar tools
 
@@ -90,18 +94,140 @@ src/tui/history.rs     what the user typed, for later sessions
 src/tui/editor.rs      edits a text in $EDITOR
 src/tui/markdown/      markdown, with table.rs for tables and stream.rs for unfinished text
 src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
+
+src/web/mod.rs         sai serve
+src/web/server.rs      connections, the login and the rules of security
+src/web/page.rs        the files of the page, which build.rs embeds
+src/web/api.rs         the requests of the page and their handlers
+src/web/projects.rs    all open projects: opens, lists and closes them
+src/web/project.rs     one project: its folder, its paths and what runs for it
+src/web/tab.rs         the WebSocket of one tab and its messages
+src/web/journal.rs     what happens, for the terminal in which the server was started
+src/web/work.rs        runs what waits for a drive outside of the threads of tokio
+src/web/types.rs       writes the types of the page
+src/web/terminal/mod.rs   the terminals of a project with a shell, and the connection of a tab to one
+src/web/terminal/pane.rs  sai or a shell in a terminal that all tabs share, with modes.rs for what a later tab has to hear
+src/web/terminal/pty.rs   opens a pseudo-terminal, and reads and writes it
+src/web/git/mod.rs       runs git, and its state for all tabs
+src/web/git/hidden.rs    the repository below ~/.sai for a folder that has none
+src/web/git/changes.rs   lists, compares, stages and discards changes
+src/web/git/commits.rs   lists commits and their files, commits, and takes the latest one back
+src/web/git/remote.rs    pushes, pulls, and does both
+src/web/git/branches.rs  lists, switches and creates branches
+src/web/git/trash.rs     moves files to the trash of the system
+src/web/files/mod.rs       lists, reads, saves, creates, renames and deletes files
+src/web/files/search.rs    searches in all files, and replaces what the page has shown
+src/web/files/patterns.rs  which files a search includes and excludes
+src/web/files/names.rs     finds a file by a part of its name, or by a path in the output of sai
+src/web/files/watch.rs     tells a tab what has changed on disk
+src/web/language/mod.rs          the language servers that sai knows, and the connection of a tab to one
+src/web/language/process.rs      a running language server, which stays while its pages come and go
+src/web/language/programs.rs     finds, installs, updates and removes their programs, and what the view shows of them
+src/web/language/download.rs     where each program comes from, its checksum and its archive
+src/web/language/disk.rs         tells the language servers what has changed on disk
+src/web/language/environment.rs  finds the Python environments, and which one counts for a part of a project
+
+web/file-icons.ts      the chosen icons, read from their package during the build
+web/src/main.tsx       starts the page
+web/src/server.ts      token, requests, the WebSocket and what has changed on disk
+web/src/paths.ts       the parts of a path
+web/src/remembered.ts  signals that survive a reload, with a check of what was stored
+web/src/size.ts        a size in bytes as a text
+web/src/style.css      colors, sizes and what all views share
+web/src/types/         written by src/web/types.rs
+
+web/src/page/          the frame around the views, and where the user is in it
+  layout.tsx           the strip and the panes
+  bar.tsx              the bar at the top, with bar.css, which also has the pane at the bottom
+  border.tsx           the line between two panes, which changes their size
+  middle.tsx           the tabs in the middle and the view of the selected one, with path.tsx for its path
+  bottom.tsx           the pane at the bottom and its tabs
+  line.tsx             the line at the bottom, with the branch and the state of a language server
+  tabs.ts              the open tabs, one of which can be the preview, with tab-bar.tsx for each row of tabs
+  panes.ts             mode, view, and which panes are open and how large
+  folders.tsx          the list of folders, to open and close them
+  login.tsx            asks for the token when it is out of date
+  keys.ts              every shortcut of the page, and shortcuts.tsx has the list of these and all others for the user
+  jumps.ts             the places before each jump, to go back to them
+  focus.ts             when a view may take the focus, and where a lost one goes
+  theme.ts             light or dark, with public/theme.js for the first moment
+
+web/src/parts/         what several views are made of
+  button.tsx           a button that is only an icon
+  small.tsx            such a button in a list that moves, which acts only on what the user has seen, see press.ts
+  rows.tsx             a long list of which only the rows on screen exist, with found.tsx for names and matches in it
+  picker.tsx           a list with a field, over the page
+  fields.tsx           the fields and switches of a search, in the project or in one file
+  menu.tsx             the menu of a right click
+  dialog.tsx           a question
+  problem.tsx          says why something was not done, with attempt.ts for actions that can fail
+  icons.ts             which icon a file has, with file-icon.tsx to show it
+  kept.tsx             a view that stays while it is hidden
+
+web/src/editor/        texts on screen
+  editor.tsx           the view of a file, with notices.tsx for what is said about it, such as a conflict
+  diff.tsx             the view of a change, with columns.tsx for its editors and compare.ts, which finds what differs
+  documents.ts         the open files: their text, saving and conflicts
+  unsaved.ts           which files have unsaved text, and its copy in the browser
+  large.ts             the large files that the user has asked for, with question.tsx and question.css, which ask
+  codemirror.ts        colors and extensions of every view with code
+  syntaxes.ts          the language of a file by its name, with own-syntaxes.ts for those that CodeMirror does not have
+  name-colors.ts       colors names by the code around them, and has the kinds that tokens.ts takes from a language server
+  find.tsx             searches in one file
+  code-menu.ts         the menu of a right click in the code
+  mention.ts           names the selected lines in the input of sai
+
+web/src/media/         pictures, videos and sounds
+  media.ts             which files these are, by their ending
+  media-view.tsx       the view of one, or of both sides of its change, with media.css
+  text-switch.tsx      switches between a drawing and its text
+
+web/src/language/      what the language servers do
+  language.ts          the connection to one, its state and the documents that it has open
+  languages.ts         which one knows a file, and to which part of the project it belongs
+  features.ts          all that one adds to a view, which is loaded with its first file
+  errors.ts, completion.ts, symbols.ts  what it finds, completes, and where names are defined and used
+  edits.ts             applies the changes that it proposes, for rename.ts, fixes.ts and an import
+  tokens.ts            colors names by what they stand for
+  documentation.ts     cleans and colors its texts
+  note.ts, tooltips.ts  a short text in the code, and the look of everything above it
+  below.tsx            what one shows in the line at the bottom, and its list in the pane there
+  environments.tsx     chooses the Python environment
+  servers.tsx          the view on the left, with programs.ts for what is installed and runs
+
+web/src/files/         finding files
+  files.tsx            the view on the left
+  tree.ts              the rows of a tree, from what the server lists or from the paths of some files, with tree-row.tsx for their look
+  names.tsx            opens a file by its name
+  search.tsx           the view of the search in all files
+
+web/src/git/           changes and commits
+  changes.tsx          the view on the left, with commits.tsx for the commits below the changes and their files
+  next.ts              what the one button for commits and the remote repository does next, with remote.ts for what runs
+  branches.tsx         switches to a branch
+  letter.tsx           the kind of a change
+
+web/src/terminal/      sai and the shells
+  sai.tsx              the pane of sai, with paste.ts for what is pasted there
+  links.ts             the paths in the output of sai that open a file
+  shell.tsx            a terminal with a shell
+  terminal.ts          what this one and the pane of sai have in common
+  terminals.ts         which terminal is shown at the bottom, and starts and closes them
 ```
 
 ### Where code belongs
 
 - `src` has the ways to start sai, the files on disk and helpers that several folders use.
   Everything else is in the folder of its topic, whose main file is `mod.rs`.
+  `src/web` and `web/src` are built in the same way, and a topic that both have has the same name.
 - A file is named after its one job.
   Code goes where a reader looks for that job, not where it was first needed.
 - Every tool of the model has its definition, arguments and `run` in `src/tools`.
   What also works without the tool, such as background processes, is a module of the engine.
 - The engine never uses `crate::tui`.
   Print mode runs without the interface.
+- The engine and `src/tui` never use `crate::web`, and `src/web` never uses `crate::tui`.
+  The browser shows sai as a program in a terminal.
 
 ### How the parts talk
 
@@ -395,6 +521,156 @@ src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 - Restore the terminal on every way out.
   `Terminal` does this when it is dropped and on panic.
 
+### Web
+
+#### Security and projects
+
+- Every route but the files of the page needs the token, and every request that changes something an `Origin` that equals `Host`.
+  `Server::route` checks both before any handler runs.
+- The token is never a cookie, and never in the page, a log or the arguments of a program.
+  `Host` is not checked, because a page that comes through DNS rebinding has no token, and a check would break `tailscale serve`.
+- Any page can open the address of sai with a wrong token or a folder of its choice.
+  So the page stores a token only after the server has accepted it, and opens an unknown folder only after a question.
+- What is in the project is data.
+  It goes out as JSON or as `application/octet-stream`, and never with a type that a browser runs.
+  Texts of a language server go through `clean`.
+- The page loads the bytes of a picture with the token and makes a `blob:` of them, so no address works without it.
+  An SVG is only shown in `<img>`, where its scripts never run, and from a `data:` address.
+  The user can open the address of a picture in a tab, where the scripts of an SVG run, and those of a `blob:` could read the token.
+- Paths of the page go through `Project::resolve`, which follows links and refuses what is outside of the project.
+  Renaming and deleting use `Project::place`, which does not follow them, or they would act on what the link leads to.
+  Only `files::open` and `files::lines` also read outside, because a definition can be in a library.
+- A cloned repository can have a link to `/dev/zero` or to a file of `/proc` anywhere, which has no end.
+  So every file of the project is read with a limit, as in `files::read` and `read_text`, and `walker` looks at the files with rules first.
+  A short rule can need 1,000 times its size in memory, so `cost_of` counts wildcards, from the top down to each folder.
+  Whoever uses `walker` for a search has to name what is in its `LeftOut`, or the agent takes a folder for searched.
+- Each request and each WebSocket names its project by the ID in front of its path, and a handler gets only this project.
+  A folder has a new ID each time it is opened, so a late request of an old page reaches nothing: 410 after closing, 421 on another server.
+  428 asks the user about a folder that sai does not know, and 403 is always an error.
+- A page shows one folder until it is loaded again, so none of its state can belong to another one.
+  The storage of the browser is for all of them, so what belongs to a folder has the folder in its key.
+- What goes on without a request belongs in `Project::run`, and a loop for a tab has to wait for `Project::closed` too.
+- The drive of a folder can hang, and one thread of tokio that waits for it stops all other folders.
+  So everything that touches the disk of a project goes through `work::on_disk`, and never holds a lock that another folder needs.
+  To start a program there counts too, because it starts only after it is in its folder. git goes there itself with `-C`.
+- One open folder can be inside of another one, so `Project::lock_files` counts for both, and for no other folder.
+  The lock of the index is not, because a hook can hold it for minutes, so two folders in one repository can get the error of git.
+- A type that the page uses too has `ts_rs::TS` in tests and is listed in `types.rs`.
+  That test writes `web/src/types` and fails when they were out of date, so run it twice.
+- What a tab sends behind its token is lost, so it waits for an answer first, also at `/language`.
+- `sai serve` does not set the variables of `[env]`.
+  sai would take them for those of the shell, and a change in the config would have no effect.
+
+#### sai and the terminals
+
+- The terminal has the size and the colors of the tab that was used last, and only the input of this tab counts.
+  Every xterm.js answers the questions of a program, so sai would get each answer several times.
+- `pane.rs` runs both sai and a shell.
+  sai draws everything again for a tab that joins, and a shell does not, so the end of its output stays, see `Past`.
+- No program waits for a slow page, which misses some of the output then and gets the end of it again.
+- What runs in a pane is in `Project::running`, and the end of the server waits for that, also for a folder that was closed.
+- The output of a program can be anything, such as a file from a cloned repository.
+  So the work and the memory for it in `modes.rs` have a limit for each byte.
+- xterm.js gives its own element the class `terminal`, so no other element may have it.
+- When the colors change, the server sends SIGUSR1, and sai asks for the background again.
+  What keeps colors between two frames has to be made anew in `App::recolor`.
+- A text that nobody has typed goes to sai only through `pasteText`, also the name of a file, which can come from a cloned repository.
+- A click goes to the links of xterm.js and to the program.
+  So `links.ts` only takes the link below the pointer from it, and handles the press before xterm.js does.
+
+#### Changes and git
+
+- Every git of the page starts with `Place::command`.
+  It removes variables that lead to another repository, and for a hidden one also the settings of the user, whose filters and hooks would run.
+- A folder without a repository has a hidden one, whose index is the accepted state.
+  Each look and each action finds out anew which one counts, and the hidden one does so only when there is certainly no other.
+  Staging, committing and branches refuse a hidden place, and accepting refuses a real one.
+- One loop looks at git for all tabs, and nothing runs while no page is visible.
+  The list of changes and both sides of a diff come from the last `Look`, so they fit together.
+  What `changes::list` shows has to be in it, or the page does not hear of its change.
+- An action applies to a change that the page has shown, and not to a path.
+  The page sends its `ChangedFile::id`, and `changes::chosen` takes only changes that still have it.
+  So what sai has changed in the meantime stays.
+- An action must not lose what the user has not chosen, and git does not protect that.
+  For it, a path is also a folder with this name, `switch` replaces ignored files, and a `.gitignore` that sai has changed counts at once.
+  So a discard moves what git does not have to the trash, see `trash::send`, and a pull looks first, see `remote::ignored_in_the_way`.
+- An action of git has no terminal, so it fails when it needs a password.
+  It goes on when the tab or the project is closed, and stops when the server ends, see `git::end`.
+  So a git that writes always runs through `git::run`, and `read` is for all others.
+- A list moves while the agent works.
+  So a button in it is a `Small`, which acts on what it had when it was pressed, and does nothing right after it got something else.
+  The one button for commits and the remote repository is like that too, see `createPress`, or a double click would commit and push.
+
+#### Files, editor and diff
+
+- Unsaved text is never lost, and saving never replaces a version that the user has not seen.
+  The page sends the hash of the version from which its text comes, and the server compares it under the lock.
+- `documents.ts` has the text of a file, and no view does.
+  A view passes each change to `edit`, and follows when `text` changes by itself.
+  A view that can change the text has to be in `isEditable`, and one that cannot must not, or unsaved text is closed or saved unseen.
+- The reads and saves of a document run one after the other, so one that never ends would block it.
+  Each request has a limit and ends with a dead connection, see `endRequests`.
+- A file is saved with the bytes that it had, apart from what the user has changed, see `contentOf`.
+  Text from another version goes through `linesOf` and is put in with `takeBack`, or saving writes `\r\r\n`.
+- Files come and go while the user is in the tree, and a key there is only ever for the file that was selected.
+  So its rows have keys, and when one is gone, also because it now shares its row, the list has the focus and no other file.
+  Those of the changes have no keys, so the focus stays at its place on the screen, see `Rows`.
+
+#### Search
+
+- A replacement names each match by its first byte and the hash of the file, and needs the query of the list, not that of the fields.
+  The server searches the file again for them and writes with `files::write`, which refuses another hash.
+- Only the page knows about unsaved text, so it leaves such a file out of a replacement itself.
+- A file above `MAX_UNASKED` is answered with 428 until the user wants it, and is read again only when he loads it, see `large.ts`.
+  Above `MAX_OPEN`, Firefox stands still for seconds and a save does not arrive.
+  Above `MAX_SERVED`, each key would wait for the language server.
+- A large text is never written to the storage of the browser, because each try would hold up the keys, see `MAX_DRAFT`.
+- The buttons to replace are off until the list is complete and fits the fields.
+  Nothing above the list changes its height after a replacement, or another match gets below the pointer.
+- The patterns for files mean what they mean in VS Code, and not in a `.gitignore`: `apps/one` counts in every folder.
+  A pattern with a place, such as `./apps`, keeps the walker out of all other folders, see `Pattern::folders`.
+- `Matches` looks at each line without its end, or `\s+$` would change the line ends of Windows.
+- Columns and lengths for the page count as JavaScript does, and `start` counts bytes.
+
+#### Language servers
+
+- A language server knows one client and starts slowly, so `process.rs` stands between it and the pages.
+  It answers `initialize` of each page with the first answer, closes the documents of the last page and tells the next one all errors again.
+  A server that waits for its page does not read, so it never waits for both sides at once.
+- The addresses of the programs are made only in `download.rs`, and an answer decides only about the version and the checksum.
+  Nothing is unpacked before the checksum was compared, and an archive with a link or with a path that leads out of it is refused.
+- The programs belong to all projects, so the paths below `/api/programs` name none, and what runs belongs to one.
+  After an update or a removal, the servers of all open projects end as outdated, see `Projects::renew`.
+- A server that has ended starts only with a new connection.
+  The page makes one by itself when the server was outdated or the network was gone, and never after a crash.
+  A tab that only gets the focus says so, because it must not start what the user has stopped in another one, see `Joining`.
+- A Python file belongs to the part of the project with the nearest `.venv`, which only the server knows.
+  So the page asks for it each time it shows such a file, and moves the document to another server when it has changed.
+- What writes a file for the page adds it to `Languages::written`, so the servers hear of it at once and only one time.
+  All other changes come from the looks at git, see `disk::follow`.
+- The servers hear only of created and deleted files, see `CREATED`, and of one saved file, also when it is gone.
+  They hear of a new folder too, or `ty` never finds the package in it, but not of a known one, which costs `tsc` a second each time.
+  To check a change of this, switch between two branches with the real servers, because each one understands the events in its own way.
+- `@codemirror/lsp-client` has gaps: errors of closed files, errors that have to be asked for, references in closed files,
+  requests without a connection, and what a completion brings besides its name.
+  So of its features only the documentation and the parameters are used, and `request` is replaced in `language.ts`.
+- Completion must never take what the user does not want.
+  To check a change of `completion.ts`, type whole functions without wanting any completion: the result has to be exactly that.
+- An edit of a server is applied only to exactly the text for which it was made, or nothing at all is changed, see `applyEdit`.
+
+#### The page
+
+- The build fails above the sizes in `vite.config.ts`, so a view that is not needed at the start is loaded with `lazy`.
+  What the page loads at the start may import `documents.ts` only with `import()`, and an editor nothing of the language servers.
+- What the user asks for gets the focus at once: the left pane, the middle or the pane at the bottom.
+  What is in it takes the focus when it is ready, and only from there, see `mayTakeFocus`.
+- A click on a button or a border takes no focus, except on a name in a list, see `listenForPresses`.
+  So a button that leads to another place gives it the focus itself.
+- Colors, sizes and fonts are variables in `style.css`.
+  xterm.js and CodeMirror take theirs from there.
+- The page connects again for as long as it is open.
+  So a test that calls `start` needs mocked timers, or it never ends.
+
 ## Style
 
 ### Interface text
@@ -479,6 +755,9 @@ It comes from the skills in no-slop-101.
 - Do not add a dependency for something small.
   Add one with `cargo add`, never by editing `Cargo.toml` or `Cargo.lock`.
 - `cargo fmt` and `cargo clippy --all-targets` leave nothing to change.
+- The page follows the same rules, and `npm run check` in `web` checks it.
+  `npx biome check --write` formats it.
+  Install its packages with `npm ci --ignore-scripts`.
 
 ## Tests
 
@@ -488,7 +767,10 @@ It comes from the skills in no-slop-101.
   `tests/cli` runs the real program against a mock server and a mock `claude`, and needs no model.
   It has a file for each topic, and they are one program, because each file directly in `tests` is built and linked on its own.
 - Check changes of the interface in a real terminal, for example with tmux, at a normal and a narrow size, on a dark and a light background.
-- `SAI_TEST_ANSWER_SECONDS` shortens the time to answer the question about a flagged call, only in debug builds.
+- Check changes of the page in a real Firefox, at a normal and a narrow size, light and dark.
+  `web/test` has tests only for logic that can break, and `ci` has no browser.
+- `SAI_TEST_ANSWER_SECONDS` shortens the time to answer the question about a flagged call,
+  and `SAI_TEST_DOWNLOADS` is an address in place of GitHub and npm for the language servers, both only in debug builds.
 - Tests must not touch `~/.sai`.
   `sai_dir` gives unit tests a folder of their own, and `Sandbox::command` sets `SAI_HOME`, as everything else that starts sai has to.
   The temporary folder must not be below the home folder, or sai takes the real `~/.sai` for that of a project.
@@ -648,3 +930,48 @@ Ask before you change one.
 - `/cd` keeps the session and its files where they are and records the new folder.
 - One lock for all file changes instead of the lock per file of pi.
   Only subagents change files at the same time, and a change is quick.
+- The page shows sai's own interface in xterm.js, and no second chat.
+  So all of sai works there, and the engine needs no protocol for a page.
+- One `sai serve` has all folders, each with its own sai, terminals and language servers, because the owner works in several at once.
+  Their commands share the environment of the server, and its end or a crash ends all of them.
+- What `sai serve` sets for sai is not set in a terminal, and no environment of Python is activated there.
+  So a command does the same as in the terminal in which the server was started.
+- `sai serve` never takes another port by itself and opens no browser.
+  Other users can read the arguments of a program, and the address has the token.
+- The first state of a folder without a repository is taken when the page looks at it first, and nothing in the folder shows that.
+  A folder that was moved starts anew, because nothing says for certain that it is the same one.
+- No axum, no git library, no file watcher, and no crate for the pseudo-terminal or the trash.
+  They would add more to the program than the own code that replaces them.
+  git runs as a program, so hooks, credentials and the config of the user count.
+- The built page is not in git.
+  Without it, `build.rs` embeds a page that says how to build it, so `cargo build` needs no Node.
+- Deleting a file asks first, because no git brings an untracked one back, and the key for it is easy to hit.
+- The language servers are in a table in `web/language`, and there is no setting for them and no way to add one.
+  The program is the one that the user has installed in the view, or else that in `PATH`.
+  It never comes from the project, because a cloned repository can have any program.
+  Even `--version` runs outside of it, because a `rust-toolchain.toml` could make rustup run one.
+- sai downloads a program only after a click and never updates one by itself.
+  It takes the official releases and no package of `uv`, `npm` or `rustup`, because these programs can be missing.
+  The settings of `tsc` turn off that it runs `npm` to load types for the packages of a project.
+- `tar`, `zip` and `flate2` unpack them, because not every Linux has `unzip`.
+  `aws-lc-rs` makes the checksums, which TLS needs anyway.
+- One language server for each language and part of a project, see `Key` in `web/language`, and only one tab has it at a time.
+  One for each tab would need the memory several times, and sharing it would need most of a second language server.
+- sai never starts conda, which takes seconds.
+  Its own list of environments has only some of them, so `environment.rs` also looks into the folder `envs` of each base.
+- The code has the colors of Catppuccin, as in sai, but darker ones on white, and few kinds of names share them.
+  Types are teal on white, where the yellow of sai is too weak, and yellow on black, where teal is too close to the strings.
+- No package is added for a single kind of file.
+  Those that CodeMirror does not know get the language that is closest, or a few rules in `own-syntaxes.ts`.
+- A click with ctrl goes to the definition and one with alt adds a cursor, as in VS Code.
+- Replacing everything asks first, because it can change hundreds of files, some of which no git brings back.
+  Replacing in one file or one match does not ask.
+- git decides whether a branch can be switched.
+  The page asks nothing, stashes nothing, and cannot delete, rename or merge a branch.
+- A discard asks no question, and a commit without a staged file is not offered instead of staging everything.
+- xterm.js has no way to give its styles a nonce, so the CSP allows `unsafe-inline` for styles, and only for them.
+- In other terminals, sai asks for the background only at its start.
+  They could report a change with mode 2031, but crossterm 0.29 takes all keys after such a report for a part of it.
+  Its main branch drops the report, so it still has no event for it.
+- `sai serve` sets `TERM_PROGRAM`, and sai copies through the browser then.
+  Its own tools would use the clipboard of the computer with the server.
