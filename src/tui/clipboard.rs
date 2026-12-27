@@ -11,8 +11,7 @@ use crate::browser::is_in_browser;
 use crate::llm::message::MAX_IMAGE_BYTES;
 use crate::tui::draft::Image;
 
-/// The tools of X, which reach the clipboard of the user over SSH too when the display is forwarded.
-const X_COPY: &[&[&str]] = &[&["xclip", "-selection", "clipboard"], &["xsel", "-bi"]];
+/// Over SSH, this reaches the clipboard of the user when the display is forwarded.
 const X_IMAGE: &[&str] = &["xclip", "-selection", "clipboard", "-t", "image/png", "-o"];
 const X_TEXT: &[&str] = &["xclip", "-selection", "clipboard", "-o"];
 
@@ -27,7 +26,7 @@ fn has(variable: &str) -> bool {
     std::env::var_os(variable).is_some_and(|value| !value.is_empty())
 }
 
-/// Over SSH, the tools use the clipboard of the wrong computer, except those of X with a forwarded display.
+/// Over SSH, the tools would use the clipboard of the wrong computer.
 fn is_remote() -> bool {
     has("SSH_CONNECTION") || has("SSH_TTY")
 }
@@ -45,21 +44,17 @@ pub enum Copied {
 
 /// Copies text with the system's own tool, or else through the terminal.
 pub fn copy(text: &str) -> Result<Copied, &'static str> {
-    let commands: &[&[&str]] = if is_in_browser() {
-        &[]
-    } else if is_remote() {
-        if has_forwarded_display() { X_COPY } else { &[] }
-    } else if cfg!(target_os = "macos") {
+    let commands: &[&[&str]] = if cfg!(target_os = "macos") {
         // Without a locale, pbcopy and pbpaste do not use UTF-8.
         &[&["env", "LC_ALL=en_US.UTF-8", "pbcopy"]]
     } else if has("WAYLAND_DISPLAY") {
-        &[&["wl-copy", "-t", "text/plain"], X_COPY[0], X_COPY[1]]
+        &[&["wl-copy", "-t", "text/plain"], &["xclip", "-selection", "clipboard"], &["xsel", "-bi"]]
     } else if has("DISPLAY") {
-        X_COPY
+        &[&["xclip", "-selection", "clipboard"], &["xsel", "-bi"]]
     } else {
         &[]
     };
-    if commands.iter().any(|command| pipe(command, text)) {
+    if !is_remote() && !is_in_browser() && commands.iter().any(|command| pipe(command, text)) {
         return Ok(Copied::ByTool);
     }
     // By default, tmux ignores sequences for the clipboard. Versions before 3.2 do not know this option.

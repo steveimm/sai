@@ -221,7 +221,7 @@ pub struct App {
     /// Since when input waits for the clipboard.
     pasting: Option<Instant>,
     /// What the page has pasted and when it came, until its ctrl+v is there too.
-    from_page: Option<(Instant, Result<Pasted, &'static str>)>,
+    from_page: VecDeque<(Instant, Result<Pasted, &'static str>)>,
     dragging: Option<(u16, u16)>,
     drag_on_panel: bool,
     /// Where the input box was in the last frame.
@@ -404,7 +404,7 @@ impl App {
             terminal_focused: None,
             last_input: Instant::now(),
             pasting: None,
-            from_page: None,
+            from_page: VecDeque::new(),
             dragging: None,
             drag_on_panel: false,
             input_area: Rect::default(),
@@ -451,7 +451,7 @@ impl App {
         match news {
             News::Colors { is_dark } => self.recolor(is_dark),
             News::Paste { image } => {
-                self.from_page = Some((Instant::now(), clipboard::from_page(image.as_deref())));
+                self.from_page.push_back((Instant::now(), clipboard::from_page(image.as_deref())));
                 self.paste_from_page();
             }
         }
@@ -976,9 +976,9 @@ impl App {
     /// Pastes what the page has sent once its ctrl+v is there too. The two come in any order.
     fn paste_from_page(&mut self) {
         // An old one has lost its ctrl+v to another program, such as an editor.
+        self.from_page.retain(|(came, _)| came.elapsed() < PASTE_TIME);
         if self.pasting.is_some()
-            && let Some((came, pasted)) = self.from_page.take()
-            && came.elapsed() < PASTE_TIME
+            && let Some((_, pasted)) = self.from_page.pop_front()
         {
             self.pasted(pasted);
         }

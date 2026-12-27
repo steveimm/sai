@@ -985,6 +985,5 @@ Ask before you change one.
 - An image counts before a text on the clipboard, in the page as in a terminal.
   File managers add the path of a copied image, which means nothing on another computer.
   Spreadsheets add an image of the cells, and in the page **ctrl+shift+v** pastes their text.
-- Over SSH, only `xclip` and `xsel` with a forwarded display reach the clipboard of the user, see `has_forwarded_display`.
-  Without `ForwardX11Trusted`, `ssh -X` lets `xclip` paste, but no other program can paste what it copies.
-  sai does not notice that, so the guide names `ssh -Y`.
+- Over SSH, only `xclip` with a forwarded display reaches the clipboard of the user, see `has_forwarded_display`.
+  sai uses it to paste and not to copy, because without `ForwardX11Trusted`, no other program could paste what it has copied.
