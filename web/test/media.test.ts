@@ -10,8 +10,8 @@ Object.assign(globalThis, {
     location: { hash: "", search: "", protocol: "http:", host: "a" },
 })
 
-const { setText, showsMedia, typeOf } = await import("../src/media.ts")
-const { sizeOf } = await import("../src/size.ts")
+const { setText, showsMedia, typeOf } = await import("../src/media/media.ts")
+const { sizeOf } = await import("../src/media/size.ts")
 
 const file = (path: string) => ({ kind: "file", path }) as const
 

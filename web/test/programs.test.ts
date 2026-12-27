@@ -33,7 +33,7 @@ Object.assign(globalThis, {
 })
 mock.timers.enable({ apis: ["setTimeout"] })
 
-const { follow, install, problems, programNamed, wantedServer } = await import("../src/programs.ts")
+const { follow, install, problems, programNamed, wantedServer } = await import("../src/language/programs.ts")
 
 /** Lets the page ask once more. */
 async function pass() {

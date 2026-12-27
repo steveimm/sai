@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { getIndentUnit, indentUnit } from "@codemirror/language"
 import { EditorState, Text } from "@codemirror/state"
-import { indentationOf } from "../src/codemirror.ts"
+import { indentationOf } from "../src/editor/codemirror.ts"
 
 test("tab adds what the file itself uses", () => {
     const unitOf = (text: string) => {

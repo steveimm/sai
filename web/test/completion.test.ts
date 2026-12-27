@@ -14,7 +14,7 @@ Object.assign(globalThis, {
     sessionStorage: storage,
     location: { protocol: "http:", host: "a" },
 })
-const { fitting, isBegun, isMatch, isNewName, sourceOf } = await import("../src/completion.ts")
+const { fitting, isBegun, isMatch, isNewName, sourceOf } = await import("../src/language/completion.ts")
 
 test("no name of another file is offered where the user gives a new name", () => {
     // The word starts at the `|`.

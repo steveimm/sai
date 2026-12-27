@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { beforeEach, mock, test } from "node:test"
 import { Chunk } from "@codemirror/merge"
 import { ChangeSet, Text } from "@codemirror/state"
-import { compare, takeBack } from "../src/compare.ts"
+import { compare, takeBack } from "../src/editor/compare.ts"
 import type { ToPage } from "../src/types/ToPage.ts"
 
 /** The disk of the server. */
@@ -86,13 +86,13 @@ Object.assign(globalThis, {
     fetch: answer,
 })
 
-const { closeTab, openTab, restoreTabs, selectedTab, tabs } = await import("../src/tabs.ts")
-const { close, closing, restoreUnsaved, setClosing, unsaved } = await import("../src/unsaved.ts")
+const { closeTab, openTab, restoreTabs, selectedTab, tabs } = await import("../src/page/tabs.ts")
+const { close, closing, restoreUnsaved, setClosing, unsaved } = await import("../src/editor/unsaved.ts")
 const { connection, start } = await import("../src/server.ts")
 restoreTabs("/work")
-const { documentAt, moveDocuments, saveSelected } = await import("../src/documents.ts")
-const { allow, isAllowed } = await import("../src/large.ts")
-const { setText, showsMedia } = await import("../src/media.ts")
+const { documentAt, moveDocuments, saveSelected } = await import("../src/editor/documents.ts")
+const { allow, isAllowed } = await import("../src/editor/large.ts")
+const { setText, showsMedia } = await import("../src/media/media.ts")
 
 const settle = () => new Promise((done) => setImmediate(done))
 const file = (path: string) => ({ kind: "file", path }) as const

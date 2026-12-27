@@ -4,10 +4,10 @@ import { Text } from "@codemirror/state"
 import type * as lsp from "vscode-languageserver-protocol"
 import { answer, files, latest, locked, open, pass, reset, server, settle, text } from "./fake-server.ts"
 
-const { applyEdit, changesOf, editsOf } = await import("../src/edits.ts")
-const { uriOf } = await import("../src/language.ts")
-const { isName } = await import("../src/rename.ts")
-const { openTab } = await import("../src/tabs.ts")
+const { applyEdit, changesOf, editsOf } = await import("../src/language/edits.ts")
+const { uriOf } = await import("../src/language/language.ts")
+const { isName } = await import("../src/language/rename.ts")
+const { openTab } = await import("../src/page/tabs.ts")
 
 beforeEach(reset)
 
@@ -201,14 +201,14 @@ async function isRefused(reason: RegExp, meddle: (tools: Awaited<ReturnType<type
 
 test("nothing changes when the text of a file is no longer the one that the server has", async () => {
     const type = async () => {
-        const { documentAt } = await import("../src/documents.ts")
+        const { documentAt } = await import("../src/editor/documents.ts")
         documentAt("a.py").edit(Text.of(["import os", "old = 1", ""]))
         // The server knows the new text by now, but the answer is about the old one.
         await pass(300)
     }
     await isRefused(/^a.py has changed in the meantime/, () => {}, type)
     await reset()
-    const { documentAt } = await import("../src/documents.ts")
+    const { documentAt } = await import("../src/editor/documents.ts")
     const change = async () => {
         files.set("open.py", "# from sai\nold\n")
         await documentAt("open.py").refresh()

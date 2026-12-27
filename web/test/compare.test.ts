@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Chunk } from "@codemirror/merge"
 import { Text } from "@codemirror/state"
-import { changesTo, compare, takeBack } from "../src/compare.ts"
+import { changesTo, compare, takeBack } from "../src/editor/compare.ts"
 
 const lines = (count: number, line: (index: number) => string) => Array.from({ length: count }, (_, index) => `${line(index)}\n`).join("")
 

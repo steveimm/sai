@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { mock, test } from "node:test"
 import { createRoot, createSignal } from "solid-js"
-import { createPress } from "../src/press.ts"
+import { createPress } from "../src/parts/press.ts"
 
 test("a button does only what it said when it was pressed, and nothing right after it says something else", () => {
     let time = 10_000

@@ -101,99 +101,123 @@ src/web/api.rs         the requests of the page and their handlers
 src/web/projects.rs    all open projects: opens, lists and closes them
 src/web/project.rs     one project: its folder, its paths and what runs for it
 src/web/tab.rs         the WebSocket of one tab and its messages
-src/web/pane.rs        sai or a shell in a terminal that all tabs share, with modes.rs for what a later tab has to hear
-src/web/pty.rs         opens a pseudo-terminal, and reads and writes it
 src/web/journal.rs     what happens, for the terminal in which the server was started
-src/web/terminals.rs   the terminals of a project with a shell, and the connection of a tab to one
-src/web/watch.rs       tells a tab what has changed on disk
 src/web/work.rs        runs what waits for a drive outside of the threads of tokio
-src/web/git.rs         runs git, and its state for all tabs
-src/web/hidden.rs      the repository below ~/.sai for a folder that has none
-src/web/changes.rs     lists, compares, stages and discards changes
-src/web/commits.rs     lists commits and their files, commits, and takes the latest one back
-src/web/remote.rs      pushes, pulls, and does both
-src/web/trash.rs       moves files to the trash of the system
-src/web/branches.rs    lists, switches and creates branches
-src/web/files.rs       lists, reads, saves, creates, renames and deletes files
-src/web/search.rs      searches in all files, and replaces what the page has shown
-src/web/patterns.rs    which files a search includes and excludes
-src/web/names.rs       finds a file by a part of its name, or by a path in the output of sai
-src/web/language/mod.rs      the language servers that sai knows, and the connection of a tab to one
-src/web/language/process.rs  a running language server, which stays while its pages come and go
-src/web/language/programs.rs  finds, installs, updates and removes their programs, and what the view shows of them
-src/web/language/download.rs  where each program comes from, its checksum and its archive
-src/web/language/disk.rs     tells the language servers what has changed on disk
-src/web/language/environment.rs  finds the Python environments, and which one counts for a part of a project
 src/web/types.rs       writes the types of the page
+src/web/terminal/mod.rs   the terminals of a project with a shell, and the connection of a tab to one
+src/web/terminal/pane.rs  sai or a shell in a terminal that all tabs share, with modes.rs for what a later tab has to hear
+src/web/terminal/pty.rs   opens a pseudo-terminal, and reads and writes it
+src/web/git/mod.rs       runs git, and its state for all tabs
+src/web/git/hidden.rs    the repository below ~/.sai for a folder that has none
+src/web/git/changes.rs   lists, compares, stages and discards changes
+src/web/git/commits.rs   lists commits and their files, commits, and takes the latest one back
+src/web/git/remote.rs    pushes, pulls, and does both
+src/web/git/branches.rs  lists, switches and creates branches
+src/web/git/trash.rs     moves files to the trash of the system
+src/web/files/mod.rs       lists, reads, saves, creates, renames and deletes files
+src/web/files/search.rs    searches in all files, and replaces what the page has shown
+src/web/files/patterns.rs  which files a search includes and excludes
+src/web/files/names.rs     finds a file by a part of its name, or by a path in the output of sai
+src/web/files/watch.rs     tells a tab what has changed on disk
+src/web/language/mod.rs          the language servers that sai knows, and the connection of a tab to one
+src/web/language/process.rs      a running language server, which stays while its pages come and go
+src/web/language/programs.rs     finds, installs, updates and removes their programs, and what the view shows of them
+src/web/language/download.rs     where each program comes from, its checksum and its archive
+src/web/language/disk.rs         tells the language servers what has changed on disk
+src/web/language/environment.rs  finds the Python environments, and which one counts for a part of a project
 
-web/src/main.tsx       starts the page, with login.tsx for a token that is out of date
-web/src/layout.tsx     the strip and the panes, with kept.tsx for views that stay while they are hidden
-web/src/bar.tsx        the bar at the top, with bar.css, which also has the pane at the bottom
-web/src/folders.tsx    the list of folders, to open and close them
-web/src/border.tsx     the line between two panes, which changes their size
-web/src/focus.ts       when a view may take the focus, and where a lost one goes
-web/src/bottom.tsx     the pane at the bottom and its tabs
-web/src/terminals.ts   which of these tabs is shown, and starts and closes terminals
-web/src/shell.tsx      a terminal with a shell
-web/src/terminal.ts    what this one and the pane of sai have in common
-web/src/panes.ts       mode, view, and which panes are open and how large
-web/src/theme.ts       light or dark, with public/theme.js for the first moment
-web/src/middle.tsx     the tabs in the middle and the view of the selected one, with tab-bar.tsx for each row of tabs
-web/src/path.tsx       the path of the selected file, above its view
-web/src/tabs.ts        the open tabs, one of which can be the preview
-web/src/documents.ts   the open files: their text, saving and conflicts
-web/src/unsaved.ts     which files have unsaved text, and its copy in the browser
-web/src/sai.tsx        the pane of sai, with paste.ts for what is pasted there
-web/src/links.ts       the paths in the output of sai that open a file
-web/src/mention.ts     names the selected lines in the input of sai
+web/file-icons.ts      the chosen icons, read from their package during the build
+web/src/main.tsx       starts the page
 web/src/server.ts      token, requests, the WebSocket and what has changed on disk
-web/src/keys.ts        every shortcut of the page, and shortcuts.tsx has the list of these and all others for the user
-web/src/codemirror.ts  colors and extensions of every view with code
-web/src/syntaxes.ts    the language of a file by its name, with own-syntaxes.ts for those that CodeMirror does not have
-web/src/name-colors.ts  colors names by the code around them, and has the kinds that tokens.ts takes from a language server
-web/src/jumps.ts       the places before each jump, to go back to them
-web/src/languages.ts   which language server knows a file, and to which part of the project it belongs
-web/src/features.ts    all that a language server adds to a view, which is loaded with its first file
-web/src/language.ts    the connection to a language server, its state and the documents that it has open
-web/src/errors.ts, completion.ts, symbols.ts  what it finds, completes, and where names are defined and used
-web/src/edits.ts       applies the changes that a server proposes, for rename.ts, fixes.ts and an import
-web/src/code-menu.ts   the menu of a right click in the code
-web/src/documentation.ts  cleans and colors its texts
-web/src/note.ts, tooltips.ts  a short text in the code, and the look of everything above it
-web/src/line.tsx       the line at the bottom, with the branch and the state of a language server
-web/src/environments.tsx  chooses the Python environment
-web/src/below.tsx      what a language server shows there, and its list in the pane at the bottom
 web/src/paths.ts       the parts of a path
 web/src/remembered.ts  signals that survive a reload, with a check of what was stored
-web/src/files.tsx, search.tsx, changes.tsx, servers.tsx  the views on the left
-web/src/commits.tsx    the commits below the changes and their files
-web/src/next.ts        what the one button for commits and the remote repository does next, with remote.ts for what runs
-web/src/tree.ts        the rows of a tree, from what the server lists or from the paths of some files, with tree-row.tsx for their look
-web/src/programs.ts    which language servers are installed and run, for servers.tsx and below.tsx
-web/src/names.tsx      opens a file by its name
-web/src/branches.tsx   switches to a branch
-web/src/picker.tsx     the list with a field that both have
-web/src/fields.tsx     the fields and switches of a search, for the project and for find.tsx, which searches in one file
-web/src/button.tsx     a button that is only an icon
-web/src/small.tsx      such a button in a list that moves, which acts only on what the user has seen, see press.ts
-web/src/problem.tsx    says why something was not done, with attempt.ts for actions that can fail
-web/src/rows.tsx       a long list of which only the rows on screen exist
-web/src/found.tsx      the names and matches in such a list
-web/src/icons.ts       which icon a file has, with file-icon.tsx to show it
-web/file-icons.ts      the chosen icons, read from their package during the build
-web/src/menu.tsx, dialog.tsx                the menu of a right click, and a question
-web/src/notices.tsx    what the views in the middle say about a file, such as a conflict
-web/src/editor.tsx, diff.tsx, media-view.tsx  the views in the middle
-web/src/media.ts       which files are pictures, videos or sounds, by their ending
-web/src/large.ts       the large files that the user has asked for
-web/src/columns.tsx    two texts in one or two editors, with the buttons to take back a change
-web/src/compare.ts     finds what differs between two texts
+web/src/style.css      colors, sizes and what all views share
+web/src/types/         written by src/web/types.rs
+
+web/src/page/          the frame around the views, and where the user is in it
+  layout.tsx           the strip and the panes
+  bar.tsx              the bar at the top, with bar.css, which also has the pane at the bottom
+  border.tsx           the line between two panes, which changes their size
+  middle.tsx           the tabs in the middle and the view of the selected one, with path.tsx for its path
+  bottom.tsx           the pane at the bottom and its tabs
+  line.tsx             the line at the bottom, with the branch and the state of a language server
+  tabs.ts              the open tabs, one of which can be the preview, with tab-bar.tsx for each row of tabs
+  panes.ts             mode, view, and which panes are open and how large
+  folders.tsx          the list of folders, to open and close them
+  login.tsx            asks for the token when it is out of date
+  keys.ts              every shortcut of the page, and shortcuts.tsx has the list of these and all others for the user
+  jumps.ts             the places before each jump, to go back to them
+  focus.ts             when a view may take the focus, and where a lost one goes
+  theme.ts             light or dark, with public/theme.js for the first moment
+
+web/src/parts/         what several views are made of
+  button.tsx           a button that is only an icon
+  small.tsx            such a button in a list that moves, which acts only on what the user has seen, see press.ts
+  rows.tsx             a long list of which only the rows on screen exist, with found.tsx for names and matches in it
+  picker.tsx           a list with a field, over the page
+  fields.tsx           the fields and switches of a search, in the project or in one file
+  menu.tsx             the menu of a right click
+  dialog.tsx           a question
+  problem.tsx          says why something was not done, with attempt.ts for actions that can fail
+  icons.ts             which icon a file has, with file-icon.tsx to show it
+  kept.tsx             a view that stays while it is hidden
+
+web/src/editor/        texts on screen
+  editor.tsx           the view of a file, with notices.tsx for what is said about it, such as a conflict
+  diff.tsx             the view of a change, with columns.tsx for its editors and compare.ts, which finds what differs
+  documents.ts         the open files: their text, saving and conflicts
+  unsaved.ts           which files have unsaved text, and its copy in the browser
+  large.ts             the large files that the user has asked for, with question.tsx, which asks
+  codemirror.ts        colors and extensions of every view with code
+  syntaxes.ts          the language of a file by its name, with own-syntaxes.ts for those that CodeMirror does not have
+  name-colors.ts       colors names by the code around them, and has the kinds that tokens.ts takes from a language server
+  find.tsx             searches in one file
+  code-menu.ts         the menu of a right click in the code
+  mention.ts           names the selected lines in the input of sai
+
+web/src/media/         pictures, videos and sounds
+  media.ts             which files these are, by their ending
+  media-view.tsx       the view of one, or of both sides of its change, with size.ts for how large it is
+  text-switch.tsx      switches between a drawing and its text
+
+web/src/language/      what the language servers do
+  language.ts          the connection to one, its state and the documents that it has open
+  languages.ts         which one knows a file, and to which part of the project it belongs
+  features.ts          all that one adds to a view, which is loaded with its first file
+  errors.ts, completion.ts, symbols.ts  what it finds, completes, and where names are defined and used
+  edits.ts             applies the changes that it proposes, for rename.ts, fixes.ts and an import
+  tokens.ts            colors names by what they stand for
+  documentation.ts     cleans and colors its texts
+  note.ts, tooltips.ts  a short text in the code, and the look of everything above it
+  below.tsx            what one shows in the line at the bottom, and its list in the pane there
+  environments.tsx     chooses the Python environment
+  servers.tsx          the view on the left, with programs.ts for what is installed and runs
+
+web/src/files/         finding files
+  files.tsx            the view on the left
+  tree.ts              the rows of a tree, from what the server lists or from the paths of some files, with tree-row.tsx for their look
+  names.tsx            opens a file by its name
+  search.tsx           the view of the search in all files
+
+web/src/git/           changes and commits
+  changes.tsx          the view on the left, with commits.tsx for the commits below the changes and their files
+  next.ts              what the one button for commits and the remote repository does next, with remote.ts for what runs
+  branches.tsx         switches to a branch
+  letter.tsx           the kind of a change
+
+web/src/terminal/      sai and the shells
+  sai.tsx              the pane of sai, with paste.ts for what is pasted there
+  links.ts             the paths in the output of sai that open a file
+  shell.tsx            a terminal with a shell
+  terminal.ts          what this one and the pane of sai have in common
+  terminals.ts         which terminal is shown at the bottom, and starts and closes them
 ```
 
 ### Where code belongs
 
 - `src` has the ways to start sai, the files on disk and helpers that several folders use.
   Everything else is in the folder of its topic, whose main file is `mod.rs`.
+  `src/web` and `web/src` are built in the same way, and a topic that both have has the same name.
 - A file is named after its one job.
   Code goes where a reader looks for that job, not where it was first needed.
 - Every tool of the model has its definition, arguments and `run` in `src/tools`.

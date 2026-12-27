@@ -121,7 +121,7 @@ It runs your shell, which is the program in `SHELL`.
 | **f2** | Rename. |
 | **delete** | Delete, after a question. |
 
-**ctrl+p** finds a file by any letters of its path in their order, such as `wsrs` for `src/web/search.rs`.
+**ctrl+p** finds a file by any letters of its path in their order, such as `wsrs` for `src/web/files/search.rs`.
 Add a line with `search.rs:12`.
 It leaves out what git ignores, and in a very large folder, it knows the first 50,000 files and folders.
 

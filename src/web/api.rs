@@ -12,11 +12,13 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::web::files::{self, names, search};
+use crate::web::git::{branches, changes, commits, hidden, remote};
 use crate::web::language::{environment, programs};
 use crate::web::project::Project;
 use crate::web::projects::{self, Projects};
 use crate::web::work;
-use crate::web::{branches, changes, commits, files, hidden, language, names, remote, search, terminals};
+use crate::web::{language, terminal};
 
 /// Several files that are saved together, as after a rename, share it.
 const MAX_BODY: usize = 20_000_000;
@@ -93,8 +95,8 @@ pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming
         (&Method::POST, "/api/languages/start") => run_async(project, request, language::start).await,
         (&Method::POST, "/api/languages/stop") => run_async(project, request, language::stop).await,
         (&Method::POST, "/api/files/save") => run(project, request, files::save_all).await,
-        (&Method::POST, "/api/terminals/start") => run_async(project, request, terminals::start).await,
-        (&Method::POST, "/api/terminals/close") => run_async(project, request, terminals::close).await,
+        (&Method::POST, "/api/terminals/start") => run_async(project, request, terminal::start).await,
+        (&Method::POST, "/api/terminals/close") => run_async(project, request, terminal::close).await,
         (&Method::GET, "/api/names") => run(project, request, names::list).await,
         (&Method::POST, "/api/links") => run(project, request, names::follow).await,
         (&Method::POST, "/api/search") => search::search(project, read(request).await?),

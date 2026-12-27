@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import type { Plugin } from "vite"
-import type { Icons } from "./src/icons.ts"
+import type { Icons } from "./src/parts/icons.ts"
 
 /** The icons of material-icon-theme that the page has. A file of any other kind gets the one for a file. */
 const CHOSEN = `

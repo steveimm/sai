@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { pasteText, takePaste } from "../src/paste.ts"
+import { pasteText, takePaste } from "../src/terminal/paste.ts"
 
 function paste(text: string) {
     const got = { text: "", keys: "", stopped: 0 }

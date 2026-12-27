@@ -96,10 +96,10 @@ Object.assign(globalThis, {
     },
 })
 
-const { documentAt } = await import("../src/documents.ts")
-const { serverFor } = await import("../src/language.ts")
+const { documentAt } = await import("../src/editor/documents.ts")
+const { serverFor } = await import("../src/language/language.ts")
 const { start } = await import("../src/server.ts")
-const { closeTab, openTab, tabs } = await import("../src/tabs.ts")
+const { closeTab, openTab, tabs } = await import("../src/page/tabs.ts")
 
 export const settle = async () => {
     for (let index = 0; index < 5; index++) await new Promise((done) => setImmediate(done))
