@@ -1,9 +1,12 @@
+import Moon from "lucide-solid/icons/moon"
+import Sun from "lucide-solid/icons/sun"
 import { For } from "solid-js"
 import { Button } from "../parts/button.tsx"
 import { project } from "../server.ts"
 import { sessionName } from "../terminal/sai.tsx"
 import { actions } from "./keys.ts"
 import { hasRung, isCode, mode, type Pane, setMode, setShowsFolders, showsBottom, showsLeft, showsSai } from "./panes.ts"
+import { isDark, switchTheme } from "./theme.ts"
 
 /** Where each pane is in its icon, on whole pixels: the area that is filled while it is open, and the line in front of it. */
 const PLACES: Record<Pane, { name: string; area: string; line: string }> = {
@@ -40,6 +43,7 @@ export function Bar() {
                 <PaneButton pane="bottom" isOpen={showsBottom()} />
                 <PaneButton pane="sai" isOpen={showsSai()} mark={hasRung() ? "●" : undefined} />
             </div>
+            <Button name={isDark() ? "Switch to light" : "Switch to dark"} icon={isDark() ? Moon : Sun} size={16} press={switchTheme} />
             <div class="switch">
                 <For each={["code", "chat"] as const}>
                     {(name) => (

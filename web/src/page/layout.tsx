@@ -3,9 +3,7 @@ import Blocks from "lucide-solid/icons/blocks"
 import Files from "lucide-solid/icons/files"
 import GitBranch from "lucide-solid/icons/git-branch"
 import Keyboard from "lucide-solid/icons/keyboard"
-import Moon from "lucide-solid/icons/moon"
 import Search from "lucide-solid/icons/search"
-import Sun from "lucide-solid/icons/sun"
 import { createEffect, For, lazy, on, Show } from "solid-js"
 import { Button } from "../parts/button.tsx"
 import { Kept } from "../parts/kept.tsx"
@@ -33,7 +31,6 @@ import {
     wanted,
 } from "./panes.ts"
 import { selectedTab } from "./tabs.ts"
-import { isDark, switchTheme } from "./theme.ts"
 
 const FilesView = lazy(() => import("../files/files.tsx"))
 const SearchView = lazy(() => import("../files/search.tsx"))
@@ -70,7 +67,6 @@ function Strip() {
             </For>
             <div class="space" />
             <Button name="Shortcuts" icon={Keyboard} size={20} press={() => setShowsShortcuts(true)} />
-            <Button name={isDark() ? "Switch to light" : "Switch to dark"} icon={isDark() ? Moon : Sun} size={20} press={switchTheme} />
         </nav>
     )
 }
