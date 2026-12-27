@@ -137,19 +137,6 @@ pub async fn close(project: Arc<Project>, CloseTerminal { id, is_sure }: CloseTe
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct Paste {
-    /// In Base64. None when there was neither an image nor a text on the clipboard.
-    image: Option<String>,
-}
-
-/// Pastes into sai. It checks the image itself, as one from the clipboard of its own computer.
-pub async fn paste(project: Arc<Project>, Paste { image }: Paste) -> Result<(), Failure> {
-    project.pane.paste(image);
-    Ok(())
-}
-
-#[derive(Deserialize)]
 pub struct Named {
     pub id: String,
 }

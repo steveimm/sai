@@ -166,8 +166,9 @@ On macOS, images need `pngpaste`.
 Over SSH, paste text with the key of the terminal, such as **ctrl+shift+v**.
 For images, there are two ways:
 
-- Connect with `ssh -X` and install `xclip` on the other computer.
+- Connect with `ssh -X` and install `xclip` on the computer with sai.
   Then **ctrl+v** pastes images and text from your computer.
+  Outside of Debian and Ubuntu, this ends after 20 minutes, unless you connect with `ssh -X -o ForwardX11Timeout=0`.
 - Use `sai serve`, see [Web support](web.md).
 
 ## Notifications

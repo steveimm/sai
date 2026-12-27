@@ -1,68 +1,48 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { inOrder, pasteText, takePaste } from "../src/terminal/paste.ts"
+import { pasteText, sendImages, takePaste } from "../src/terminal/paste.ts"
+import type { FromPage } from "../src/types/FromPage.ts"
 
-const screenshot = new File(["pixels"], "image.png", { type: "image/png" })
+const png = new File(["pixels"], "image.png", { type: "image/png" })
 
+/** What a paste puts into the WebSocket, in this order: the text or the sizes that were announced and sent. */
 function paste(text: string, files: File[] = [], takesImages = true) {
-    const got = { text: "", sent: [] as (File | undefined)[], stopped: 0 }
-    const stop = () => got.stopped++
+    const got: unknown[] = []
+    const stop = () => stopped++
+    let stopped = 0
     const event = { clipboardData: { files, getData: () => text }, preventDefault: stop, stopPropagation: stop }
-    const xterm = { paste: (text: string) => (got.text = text) }
-    const send = (image?: File) => got.sent.push(image)
+    const xterm = { paste: (text: string) => got.push(text) }
+    const say = (message: FromPage) => got.push(message)
+    const send = (images: File[]) => sendImages(images, say, (part) => got.push(part.size))
     takePaste(event as unknown as ClipboardEvent, (text) => pasteText(xterm, text), takesImages ? send : undefined)
+    // xterm.js would paste the text a second time if the event went on.
+    assert.equal(stopped, 2)
     return got
 }
 
 test("a text cannot end its own paste and type keys", () => {
-    // xterm.js would paste the text a second time if the event went on.
-    assert.deepEqual(paste("one\n\x1b[201~\x15!rm\r"), { text: "one\n[201~!rm\r", sent: [], stopped: 2 })
+    assert.deepEqual(paste("one\n\x1b[201~\x15!rm\r"), ["one\n[201~!rm\r"])
     // This character starts a sequence too.
-    assert.equal(paste("@a\x9b201~\x7fb ").text, "@a201~b ")
-    assert.equal(paste("a\tb\r\n한국 é 😀").text, "a\tb\r\n한국 é 😀")
+    assert.deepEqual(paste("@a\x9b201~\x7fb "), ["@a201~b "])
+    assert.deepEqual(paste("a\tb\r\n한국 é 😀"), ["a\tb\r\n한국 é 😀"])
 })
 
-test("an image goes to sai before its text, and a shell gets only the text", () => {
-    assert.deepEqual(paste("", [screenshot]), { text: "", sent: [screenshot], stopped: 2 })
-    // As a file manager copies it.
-    assert.deepEqual(paste("/home/me/image.png", [screenshot]), { text: "", sent: [screenshot], stopped: 2 })
-    assert.deepEqual(paste("/home/me/image.png", [screenshot], false), { text: "/home/me/image.png", sent: [], stopped: 2 })
+test("images go to sai one after the other and before a text, and a shell gets only the text", () => {
+    const announced = (bytes: number) => ({ type: "image", bytes })
+    const photo = new File([new Uint8Array(150_000)], "photo.jpg", { type: "image/jpeg" })
+    assert.deepEqual(paste("", [photo]), [announced(150_000), 65_536, 65_536, 18_928])
+    // As a file manager copies them.
+    assert.deepEqual(paste("/home/me/image.png", [png, photo]), [announced(6), 6, announced(150_000), 65_536, 65_536, 18_928])
+    assert.deepEqual(paste("/home/me/image.png", [png], false), ["/home/me/image.png"])
 
-    const document = new File(["text"], "notes.pdf", { type: "application/pdf" })
-    assert.deepEqual(paste("notes.pdf", [document]), { text: "notes.pdf", sent: [], stopped: 2 })
-    // sai says that there is nothing.
-    assert.deepEqual(paste(""), { text: "", sent: [undefined], stopped: 2 })
-    assert.deepEqual(paste("", [], false), { text: "", sent: [], stopped: 2 })
-})
+    // sai says that it is too large.
+    const large = new File([new Uint8Array((10 << 20) + 1)], "large.png", { type: "image/png" })
+    assert.deepEqual(paste("", [large, png]), [announced(large.size), announced(6), 6])
 
-test("keys wait for an image before them, but not forever", async (context) => {
-    context.mock.timers.enable({ apis: ["setTimeout"] })
-    const settle = () => new Promise((resolve) => setImmediate(resolve))
-    let sai = ""
-    const arrivals: (() => void)[] = []
-    const send = () =>
-        new Promise<void>((resolve) =>
-            arrivals.push(() => {
-                sai += "[Image]"
-                resolve()
-            }),
-        )
-    const input = inOrder((keys) => {
-        sai += keys
-    }, send)
-
-    input.write("a")
-    input.send(screenshot)
-    input.write("b")
-    await settle()
-    assert.equal(sai, "a")
-    arrivals[0]()
-    await settle()
-    assert.equal(sai, "a[Image]b")
-
-    input.send(screenshot)
-    input.write("c")
-    context.mock.timers.tick(60_000)
-    await settle()
-    assert.equal(sai, "a[Image]bc")
+    // No model takes it.
+    const drawing = new File(["<svg/>"], "drawing.svg", { type: "image/svg+xml" })
+    assert.deepEqual(paste("/home/me/drawing.svg", [drawing]), ["/home/me/drawing.svg"])
+    assert.deepEqual(paste("", [drawing]), [announced(0)])
+    assert.deepEqual(paste(""), [announced(0)])
+    assert.deepEqual(paste("", [], false), [])
 })

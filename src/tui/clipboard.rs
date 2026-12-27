@@ -1,6 +1,6 @@
 use std::io::Write;
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -16,6 +16,12 @@ const X_IMAGE: &[&str] = &["xclip", "-selection", "clipboard", "-t", "image/png"
 const X_TEXT: &[&str] = &["xclip", "-selection", "clipboard", "-o"];
 
 const NOTHING: &str = "No image or text found on the clipboard.";
+const TOO_LARGE: &str = "The image on the clipboard is larger than 10 MB.";
+
+/// How long what the user types waits for the clipboard. A tool that hangs may not block it for longer.
+pub const PASTE_TIME: Duration = Duration::from_secs(3);
+/// The same over SSH, where a large image is on its way for a while.
+const REMOTE_PASTE_TIME: Duration = Duration::from_secs(10);
 
 /// Terminals ignore longer sequences.
 const MAX_OSC52: usize = 100_000;
@@ -34,6 +40,10 @@ fn is_remote() -> bool {
 /// The name of a forwarded display starts with a host, such as `localhost:10.0`, and that of one on this computer with a colon.
 fn has_forwarded_display() -> bool {
     std::env::var("DISPLAY").is_ok_and(|display| !display.is_empty() && !display.starts_with(':'))
+}
+
+pub fn paste_time() -> Duration {
+    if is_remote() { REMOTE_PASTE_TIME } else { PASTE_TIME }
 }
 
 pub enum Copied {
@@ -101,17 +111,12 @@ pub enum Pasted {
     Text(String),
 }
 
-/// None for data that is not an image.
-fn image(data: &[u8]) -> Option<Result<Pasted, &'static str>> {
-    let image = Image::new(data)?;
-    let fits = data.len() as u64 <= MAX_IMAGE_BYTES;
-    Some(if fits { Ok(Pasted::Image(image)) } else { Err("The image on the clipboard is larger than 10 MB.") })
-}
-
-/// The same for what the page has found on the clipboard of its computer, in Base64.
-pub fn from_page(data: Option<&str>) -> Result<Pasted, &'static str> {
-    let data = BASE64_STANDARD.decode(data.ok_or(NOTHING)?).unwrap_or_default();
-    image(&data).unwrap_or(Err("Only images in PNG, JPEG, GIF and WebP can be pasted."))
+/// What the page has found on the clipboard of its computer, see `News::Paste`.
+pub fn from_page(bytes: usize, data: &str) -> Result<Pasted, &'static str> {
+    if bytes as u64 > MAX_IMAGE_BYTES {
+        return Err(TOO_LARGE);
+    }
+    BASE64_STANDARD.decode(data).ok().and_then(|data| Image::new(&data)).map(Pasted::Image).ok_or(NOTHING)
 }
 
 /// The image or the text on the clipboard. The error says why there is none.
@@ -126,19 +131,22 @@ pub fn paste() -> Result<Pasted, &'static str> {
     } else {
         (&[&["wl-paste", "-n", "-t", "image/png"], X_IMAGE], &[&["wl-paste", "-n"], X_TEXT])
     };
-    let read = |command: &&[&str]| {
-        let output = Command::new(command[0]).args(&command[1..]).stdin(Stdio::null()).stderr(Stdio::null()).output();
-        output.ok().map(|output| output.stdout)
-    };
+    let read = |command: &&[&str]| Command::new(command[0]).args(&command[1..]).stdin(Stdio::null()).output().ok();
 
     let mut has_image_tool = false;
-    for data in images.iter().filter_map(read) {
+    for Output { stdout: data, stderr, .. } in images.iter().filter_map(read) {
         has_image_tool = true;
-        if let Some(pasted) = image(&data) {
-            return pasted;
+        if let Some(image) = Image::new(&data) {
+            return if data.len() as u64 <= MAX_IMAGE_BYTES { Ok(Pasted::Image(image)) } else { Err(TOO_LARGE) };
+        }
+        // An empty clipboard makes xclip fail too.
+        if is_remote() && String::from_utf8_lossy(&stderr).contains("open display") {
+            return Err("The forwarded display does not answer. Connect again with ssh -X");
         }
     }
-    if let Some(text) = texts.iter().filter_map(read).filter_map(|data| String::from_utf8(data).ok()).find(|text| !text.is_empty()) {
+    if let Some(text) =
+        texts.iter().filter_map(read).filter_map(|output| String::from_utf8(output.stdout).ok()).find(|text| !text.is_empty())
+    {
         return Ok(Pasted::Text(text));
     }
     Err(match has_image_tool {
@@ -152,19 +160,6 @@ pub fn paste() -> Result<Pasted, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn what_the_page_sends_is_an_image_that_a_model_takes() {
-        let error = |data: &[u8]| from_page(Some(&BASE64_STANDARD.encode(data))).err().unwrap();
-        let mut large = b"\x89PNG".to_vec();
-        large.resize(MAX_IMAGE_BYTES as usize, 0);
-        assert!(matches!(from_page(Some(&BASE64_STANDARD.encode(&large))), Ok(Pasted::Image(image)) if image.mime == "image/png"));
-        large.push(0);
-        assert!(error(&large).contains("larger than 10 MB"));
-
-        assert!(error(b"BM").contains("PNG, JPEG, GIF and WebP"));
-        assert_eq!(from_page(None).err(), Some(NOTHING));
-    }
 
     #[test]
     fn a_tool_that_fails_has_not_copied() {

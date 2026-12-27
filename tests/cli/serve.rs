@@ -4,6 +4,8 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error, Message, WebSocket, client};
@@ -141,7 +143,12 @@ impl Tab {
     }
 
     fn keys(&mut self, keys: &str) {
-        self.socket.send(Message::binary(keys.as_bytes().to_vec())).unwrap();
+        self.send(keys.as_bytes());
+    }
+
+    fn send(&mut self, bytes: &[u8]) {
+        // The server can have ended the connection.
+        let _ = self.socket.send(Message::binary(bytes.to_vec()));
     }
 
     /// Pastes a text, which sai draws in one piece.
@@ -187,6 +194,13 @@ impl Tab {
     }
 }
 
+fn wait_for_end(socket: &mut WebSocket<TcpStream>) {
+    let started = Instant::now();
+    while !matches!(socket.read(), Err(error) if !matches!(&error, Error::Io(error) if error.kind() == ErrorKind::WouldBlock)) {
+        assert!(started.elapsed() < Duration::from_secs(4), "The connection is still open.");
+    }
+}
+
 #[test]
 fn only_the_page_itself_needs_no_login() {
     let sandbox = Sandbox::new("serve-login", |_, _| text("Hello."));
@@ -220,10 +234,7 @@ fn only_the_page_itself_needs_no_login() {
     for first in [json!({ "type": "login", "token": "1234" }), json!({ "type": "start" }), json!("a".repeat(2000))] {
         let mut socket = server.socket(&format!("{}/socket", server.project), &own).unwrap();
         socket.send(Message::text(first.to_string())).unwrap();
-        let started = Instant::now();
-        while !matches!(socket.read(), Err(error) if !matches!(&error, Error::Io(error) if error.kind() == ErrorKind::WouldBlock)) {
-            assert!(started.elapsed() < Duration::from_secs(4), "The connection is still open.");
-        }
+        wait_for_end(&mut socket);
     }
     assert_eq!(server.sai(), None);
 }
@@ -330,22 +341,46 @@ fn an_image_that_is_pasted_in_the_page_goes_to_the_model() {
     let mut tab = server.tab();
     tab.turn_to(100, 30);
     tab.wait_for_sai();
-    let paste = |image: Value| assert_eq!(server.ask("POST", "/api/paste", json!({ "image": image })), (200, Value::Null));
+    let announce = |tab: &mut Tab, bytes: usize| tab.say(json!({ "type": "image", "bytes": bytes }));
 
-    paste(Value::Null);
-    tab.wait_for("clipboard.");
+    announce(&mut tab, 0);
+    tab.wait_for("found");
+    announce(&mut tab, (10 << 20) + 1);
+    tab.wait_for("larger");
 
-    // The keys come through the terminal and the image does not.
+    // The image of a tab that nobody uses is dropped, and that of the other one stays when the user leaves the tab meanwhile.
+    let mut other = server.tab();
+    let image = [b"\x89PNG".as_slice(), &[7; 200_000]].concat();
+    announce(&mut other, 3);
+    other.send(b"GIF");
     tab.keys("before");
-    tab.wait_for("before");
-    let image = "iVBORw0K";
-    paste(json!(image));
+    announce(&mut tab, image.len());
+    tab.send(&image[..100_000]);
+    other.turn_to(100, 30);
+    other.paste("other");
+    tab.wait_for("other");
+    tab.send(&image[100_000..]);
+    tab.turn_to(100, 30);
     tab.keys("after\r");
     tab.wait_for("Understood.");
     let requests = sandbox.requests();
-    let content = &messages(&requests[0]).last().unwrap()["content"];
-    let url = format!("data:image/png;base64,{image}");
-    assert_eq!((&content[0]["text"], &content[1]["image_url"]["url"]), (&json!("before[Image 1]after"), &json!(url)));
+    let content = messages(&requests[0]).last().unwrap()["content"].as_array().unwrap();
+    let url = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&image));
+    assert_eq!((content.len(), &content[0]["text"]), (2, &json!("beforeother[Image 1]after")));
+    assert!(content[1]["image_url"]["url"] == url);
+
+    // More than announced, and an image within another one. The keys behind it do not count either.
+    for parts in [&[11][..], &[9, 9]] {
+        let mut tab = server.tab();
+        tab.turn_to(100, 30);
+        for bytes in parts {
+            announce(&mut tab, 10);
+            tab.send(&image[..*bytes]);
+        }
+        tab.keys("lost\r");
+        wait_for_end(&mut tab.socket);
+    }
+    assert_eq!(sandbox.requests().len(), 1);
 }
 
 /// A server whose terminals have a bash without the settings of anyone.

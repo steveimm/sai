@@ -31,7 +31,7 @@ use crate::llm::message::Part;
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, new_id, plural, single_line};
 use crate::tui::cell::{Cell, FROM_MAIN, Icon};
-use crate::tui::clipboard::{self, Copied, Pasted};
+use crate::tui::clipboard::{self, Copied, PASTE_TIME, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Item, LEAST_ROWS, Pager, Question, Reply, SETTLE, item_line};
@@ -62,8 +62,6 @@ const REST_OF_KEY: Duration = Duration::from_millis(1);
 const TWICE: Duration = Duration::from_secs(2);
 /// A second tab this soon after one that has sent a message is an accident.
 const DOUBLE_TAB: Duration = Duration::from_millis(500);
-/// How long what the user types waits for the clipboard. A tool that hangs may not block it for longer.
-const PASTE_TIME: Duration = Duration::from_secs(3);
 /// Without input for this long, the user may be elsewhere.
 const AWAY: Duration = Duration::from_secs(20);
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -220,8 +218,8 @@ pub struct App {
     last_input: Instant,
     /// Since when input waits for the clipboard.
     pasting: Option<Instant>,
-    /// What the page has pasted and when it came, until its ctrl+v is there too.
-    from_page: VecDeque<(Instant, Result<Pasted, &'static str>)>,
+    /// What was pasted in the page and when, until its ctrl+v is there too.
+    from_page: VecDeque<(SystemTime, Result<Pasted, &'static str>)>,
     dragging: Option<(u16, u16)>,
     drag_on_panel: bool,
     /// Where the input box was in the last frame.
@@ -450,8 +448,8 @@ impl App {
     fn hear(&mut self, news: News) {
         match news {
             News::Colors { is_dark } => self.recolor(is_dark),
-            News::Paste { image } => {
-                self.from_page.push_back((Instant::now(), clipboard::from_page(image.as_deref())));
+            News::Paste { bytes, data, at } => {
+                self.from_page.push_back((at, clipboard::from_page(bytes, &data)));
                 self.paste_from_page();
             }
         }
@@ -749,7 +747,7 @@ impl App {
         self.panel.tick();
         self.notice.take_if(|(_, shown)| shown.elapsed() > NOTICE);
         self.pressed.take_if(|(_, pressed)| pressed.elapsed() > TWICE);
-        if self.pasting.is_some_and(|since| since.elapsed() > PASTE_TIME) {
+        if self.pasting.is_some_and(|since| since.elapsed() > clipboard::paste_time()) {
             self.pasted(Err("Nothing was pasted, because the clipboard did not answer in time."));
         }
         if let Some((x, y)) = self.dragging {
@@ -976,7 +974,7 @@ impl App {
     /// Pastes what the page has sent once its ctrl+v is there too. The two come in any order.
     fn paste_from_page(&mut self) {
         // An old one has lost its ctrl+v to another program, such as an editor.
-        self.from_page.retain(|(came, _)| came.elapsed() < PASTE_TIME);
+        self.from_page.retain(|(at, _)| at.elapsed().unwrap_or_default() < PASTE_TIME);
         if self.pasting.is_some()
             && let Some((_, pasted)) = self.from_page.pop_front()
         {

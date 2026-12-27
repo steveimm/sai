@@ -935,11 +935,20 @@ dialog .choices {
     text-align: left;
 }
 
-.sai .notice,
-.sai .problem {
+.sai .notice {
     position: absolute;
-    inset: auto 0 0;
-    background: var(--background);
+    bottom: 0;
+}
+
+/* It would only flash for what is soon over. */
+.notice.late {
+    animation: late 0s 0.5s backwards;
+}
+
+@keyframes late {
+    from {
+        visibility: hidden;
+    }
 }
 
 .red,

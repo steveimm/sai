@@ -3,6 +3,7 @@
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -26,9 +27,9 @@ const DARK: Rgb = (28, 28, 28);
 pub enum News {
     /// The page has these colors now. Comes first.
     Colors { is_dark: bool },
-    /// The image that the user has pasted, in Base64. None when there was neither an image nor a text.
-    /// The ctrl+v for it comes through the terminal, so that it keeps its place between the keys.
-    Paste { image: Option<String> },
+    /// The user has pasted an image of this size, or 0 when there was neither an image nor a text.
+    /// The data is in Base64, and empty for one that is too large. ctrl+v comes through the terminal, between the keys.
+    Paste { bytes: usize, data: String, at: SystemTime },
 }
 
 /// Whether sai runs in the page, which can be on another computer.
