@@ -9,9 +9,10 @@ const { attempt, problem, setProblem } = createAttempt()
 
 export { exchanging, problem, setProblem }
 
-export async function exchange(step: Exchange) {
+/** `branch` is the one that the user has seen. The server refuses it when another one is checked out by now. */
+export async function exchange(step: Exchange, branch: string | null) {
     if (exchanging()) return
     setExchanging(step)
-    await attempt(() => request("POST", `/api/changes/${step}`))
+    await attempt(() => request("POST", `/api/changes/${step}`, { branch }))
     setExchanging(undefined)
 }

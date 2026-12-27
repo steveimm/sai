@@ -118,22 +118,31 @@ export default function ChangesView() {
         if (!now || running() || exchanging()) return false
         return !isCommit() || (message().trim() !== "" && (now.staged.length > 0 || now.changed.length > 0 || now.isMerging))
     }
-    const commit = async (files?: Change[]) => {
+    const commit = async (branch: string | null, files?: Change[]) => {
         const sent = message()
-        const isDone = (await run("commit", { message: sent, files })) !== undefined
+        const isDone = (await run("commit", { message: sent, branch, files })) !== undefined
         if (isDone && message() === sent) setMessage("")
     }
     // A click for a commit must not push, also not the second one of a double click.
     const { hold, release } = createPress(
-        () => ({ step: next()?.step, changed: changes()?.changed }),
-        () => next()?.name,
+        () => ({ step: next()?.step, branch: changes()?.branch ?? null, changed: changes()?.changed }),
+        () => {
+            const files = next()?.step === "commit all" ? changes()?.changed.map(({ id }) => id) : []
+            return [changes()?.branch, next()?.name, ...(files ?? [])].join(" ")
+        },
     )
     const goOn = () => {
-        const { step, changed } = release() ?? {}
+        const { step, branch = null, changed } = release() ?? {}
         if (!step || !canGoOn()) return
         setProblem(undefined)
-        if (step === "commit" || step === "commit all") commit(step === "commit all" ? changed : undefined)
-        else exchange(step)
+        if (step === "commit" || step === "commit all") commit(branch, step === "commit all" ? changed : undefined)
+        else exchange(step, branch)
+    }
+    const pressKey = (event: KeyboardEvent) => {
+        if (nameOf(event) !== "ctrl+enter" || event.repeat || !isCommit()) return
+        // The button can still stand for an earlier press, which the user has not finished.
+        hold()
+        goOn()
     }
     const run = async (name: "commit" | "accept" | "init", input = {}) => {
         setRunning(name)
@@ -238,7 +247,7 @@ export default function ChangesView() {
                 placeholder="Message"
                 value={message()}
                 onInput={(event) => setMessage(event.currentTarget.value)}
-                onKeyDown={(event) => nameOf(event) === "ctrl+enter" && !event.repeat && isCommit() && goOn()}
+                onKeyDown={pressKey}
             />
             <button
                 type="button"

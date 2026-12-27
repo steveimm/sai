@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use hyper::StatusCode;
 use hyper::body::Bytes;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, RwLock, watch};
@@ -177,6 +177,17 @@ impl Repository {
         if let Some(last) = last { last } else { state_now(folder).await }
     }
 
+    /// Refuses what the user has started for another branch. sai can switch at any time, and the page hears of it later.
+    pub async fn check_branch(&self, folder: &Path, shown: &ShownBranch) -> Result<(), Failure> {
+        // Without a branch, git ends with an error.
+        let head = read(folder, ["symbolic-ref", "--quiet", "HEAD"]).await.unwrap_or_default();
+        if head.trim_end().strip_prefix("refs/heads/") == shown.branch.as_deref() {
+            return Ok(());
+        }
+        self.look();
+        Err(other_branch())
+    }
+
     /// Runs a git that changes something, with the hooks and the credentials of the user. What it needs from a user makes it fail.
     pub async fn change(
         &self,
@@ -272,6 +283,16 @@ impl Look {
 /// The state at this moment. What the tabs show can be some seconds old.
 pub async fn state_now(folder: &Path) -> Result<State, Failure> {
     in_time(look_at(folder)).await.map(|look| look.state())
+}
+
+/// The branch that the page has shown when the user started an action. None when no branch was checked out.
+#[derive(Deserialize)]
+pub struct ShownBranch {
+    pub branch: Option<String>,
+}
+
+pub fn other_branch() -> Failure {
+    failure("Another branch is checked out now, so nothing was done.".into())
 }
 
 /// Asks git about the branch, its commit and the changed files in this folder. It can start a filter that the config names.

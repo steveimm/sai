@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::web::api::{Failure, Nothing};
 use crate::web::commits::{self, Commit};
 use crate::web::files::{self, MAX_BYTES};
-use crate::web::git::{ChangedFile, Place, failure, read, read_file, shown, state_now};
+use crate::web::git::{ChangedFile, Place, failure, read, read_bytes, read_file, shown, state_now};
 use crate::web::hidden::Hidden;
 use crate::web::project::Project;
 use crate::web::trash;
@@ -21,6 +21,7 @@ use crate::web::work;
 pub const LITERAL: &str = "--literal-pathspecs";
 /// Paths come from the standard input, because there can be more than fit into the arguments of a program.
 const PATHS: [&str; 2] = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+const RESET: [&[&str]; 2] = [&[LITERAL, "reset", "--quiet"], &PATHS];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -311,7 +312,23 @@ pub async fn stage_all(project: &Project, files: Files) -> Result<(), Failure> {
         return Err(failure(format!("{} has a conflict. Solve and stage it first.", file.name())));
     }
     result(chosen.files.iter().find_map(only_inside))?;
-    add(project, chosen).await
+    // A commit takes what is staged in the whole repository, and the list has only this folder.
+    let staged = read_bytes(&chosen.place, ["diff", "--cached", "--no-ext-diff", "--no-relative", "--name-only", "-z"]).await?;
+    if let Some(path) = staged.split(|byte| *byte == 0).find(|path| !path.is_empty()) {
+        let path = shown(Path::new(OsStr::from_bytes(path)));
+        return Err(failure(format!(
+            "{path} outside of this folder is staged, so nothing was committed. Stage the changes to commit it too."
+        )));
+    }
+
+    let place = chosen.place.clone();
+    let removed: Vec<_> = chosen.files.iter().filter_map(removed_first).map(Path::to_path_buf).collect();
+    let added = add(project, chosen).await;
+    if added.is_err() {
+        // Else the next commit would have only these.
+        change(project, &place, &RESET.concat(), removed.iter().map(PathBuf::as_path)).await?;
+    }
+    added
 }
 
 /// What to say about a submodule with changes that git cannot stage here.
@@ -320,9 +337,13 @@ fn only_inside(file: &ChangedFile) -> Option<String> {
     is_inside.then(|| format!("{} is a repository of its own, so its changes have to be committed there.", file.name()))
 }
 
+/// What leaves the index before anything is added. A link or a file can be in place of its folder, or a repository in place of a file.
+fn removed_first(file: &ChangedFile) -> Option<&Path> {
+    if file.changed == Some('T') { Some(&file.path) } else { file.gone_path(false) }
+}
+
 async fn add(project: &Project, Chosen { place, files, problem, .. }: Chosen) -> Result<(), Failure> {
-    // They go first, because a link or a file can be in place of their folder.
-    forget(project, &place, files.iter().filter_map(|file| file.gone_path(false))).await?;
+    forget(project, &place, files.iter().filter_map(removed_first)).await?;
     // `git add` would compare each path with each file, which takes long for thousands of them.
     let there = files.iter().filter(|file| file.changed != Some('D')).map(|file| &*file.path);
     change(project, &place, &["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], there).await?;
@@ -350,7 +371,7 @@ pub async fn unstage(project: Arc<Project>, files: Files) -> Result<(), Failure>
 
     forget(&project, &place, files.iter().filter(|file| is_new(file)).map(|file| &*file.path)).await?;
     let back = files.iter().filter_map(|file| if is_new(file) { file.gone_path(true) } else { Some(&file.path) });
-    change(&project, &place, &[&[LITERAL, "reset", "--quiet"], &PATHS[..]].concat(), back).await?;
+    change(&project, &place, &RESET.concat(), back).await?;
     result(problem)
 }
 
@@ -447,6 +468,7 @@ pub mod tests {
     use super::*;
     use crate::files::TemporaryFolder;
     use crate::web::commits::{CommitId, Message, commit, undo};
+    use crate::web::git::ShownBranch;
     use crate::web::remote::push;
 
     pub fn git_in(folder: &Path, args: &[&str]) -> String {
@@ -557,8 +579,16 @@ pub mod tests {
             discard(self.project.clone(), files).await.map_err(|failure| failure.error)
         }
 
+        /// The branch as the page shows it now.
+        pub fn here(&self) -> ShownBranch {
+            let branch = self.git(&["branch", "--show-current"]);
+            ShownBranch { branch: (!branch.is_empty()).then_some(branch) }
+        }
+
         pub async fn commit(&self, message: &str) -> Result<(), String> {
-            commit(self.project.clone(), Message { message: message.into(), files: None }).await.map_err(|failure| failure.error)
+            commit(self.project.clone(), Message { message: message.into(), shown: self.here(), files: None })
+                .await
+                .map_err(|failure| failure.error)
         }
 
         pub async fn undo(&self) -> Result<String, String> {
@@ -567,7 +597,7 @@ pub mod tests {
         }
 
         pub async fn push(&self) -> Result<(), String> {
-            push(self.project.clone(), Nothing {}).await.map_err(|failure| failure.error)
+            push(self.project.clone(), self.here()).await.map_err(|failure| failure.error)
         }
 
         /// The text before and after a change, or why there is none.

@@ -4,9 +4,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::web::api::{Failure, Nothing};
+use crate::web::api::Failure;
 use crate::web::changes::{LITERAL, kind_of, result};
-use crate::web::git::{State, failure, read, read_bytes, shown, state_now};
+use crate::web::git::{ShownBranch, State, failure, other_branch, read, read_bytes, shown, state_now};
 use crate::web::project::Project;
 use crate::web::work;
 
@@ -14,20 +14,22 @@ use crate::web::work;
 const MAX_ARGUMENTS: usize = 1000;
 
 /// The first push of a branch sets its upstream.
-pub async fn push(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
+pub async fn push(project: Arc<Project>, wanted: ShownBranch) -> Result<(), Failure> {
+    project.repository.check_branch(project.folder(), &wanted).await?;
     project.repository.change(project.folder(), ["-c", "push.autoSetupRemote=true", "push"], "").await.map(drop)
 }
 
 /// Does what the config says about a pull. A conflict is left to the user, as an error and in the list of changes.
-pub async fn pull(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
+pub async fn pull(project: Arc<Project>, wanted: ShownBranch) -> Result<(), Failure> {
     let (folder, repository) = (project.folder(), &project.repository);
+    repository.check_branch(folder, &wanted).await?;
     let started = state_now(folder).await?;
     // The remote repository can take long to answer, and all other actions would wait for that.
     repository.change(folder, ["fetch"], "").await?;
     let _index = repository.index.lock().await;
     let state = state_now(folder).await?;
     if (&state.branch, &state.upstream) != (&started.branch, &started.upstream) {
-        return Err(failure("Another branch is checked out now, so nothing was pulled.".into()));
+        return Err(other_branch());
     }
     if let Some(path) = ignored_in_the_way(folder, &state).await? {
         return Err(failure(format!("The pull would replace {}, which git ignores here, so nothing was pulled.", shown(&path))));
@@ -45,11 +47,11 @@ pub async fn pull(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
 }
 
 /// A pull and then a push. What the pull has not finished is not pushed.
-pub async fn sync(project: Arc<Project>, _: Nothing) -> Result<(), Failure> {
-    pull(project.clone(), Nothing {}).await?;
+pub async fn sync(project: Arc<Project>, ShownBranch { branch }: ShownBranch) -> Result<(), Failure> {
+    pull(project.clone(), ShownBranch { branch: branch.clone() }).await?;
     // Without anything to push, git would only ask for the credentials once more.
     let is_done = state_now(project.folder()).await?.ahead_behind.is_some_and(|(ahead, _)| ahead == 0);
-    if is_done { Ok(()) } else { push(project, Nothing {}).await }
+    if is_done { Ok(()) } else { push(project, ShownBranch { branch }).await }
 }
 
 /// An ignored file that a pull would replace or delete. git has no option against it, as it has for a switch.
@@ -96,6 +98,9 @@ mod tests {
 
     use super::*;
     use crate::web::changes::tests::*;
+    use crate::web::commits::{Message, commit};
+
+    const OTHER_BRANCH: &str = "Another branch is checked out now, so nothing was done.";
 
     /// A trial with a remote repository, and a clone of that for the commits of somebody else.
     async fn shared() -> (Trial, PathBuf) {
@@ -170,7 +175,7 @@ mod tests {
     #[tokio::test]
     async fn a_pull_does_what_the_config_says() {
         let trial = Trial::new("work");
-        let pull = async || pull(trial.project.clone(), Nothing {}).await.map_err(|failure| failure.error);
+        let pull = async || pull(trial.project.clone(), trial.here()).await.map_err(|failure| failure.error);
         trial.write("a", "one\n");
         trial.commit_all("One");
         assert!(pull().await.is_err());
@@ -227,7 +232,7 @@ mod tests {
             // The file itself, a file in place of a folder, a folder in place of a file, and all of it above the project.
             for (added, mine) in [("part/.env", "part/.env"), ("data", "data/big"), ("part/out/x", "part/out")] {
                 let (trial, other) = shared().await;
-                let pull = async || pull(trial.project.clone(), Nothing {}).await.map_err(|failure| failure.error);
+                let pull = async || pull(trial.project.clone(), trial.here()).await.map_err(|failure| failure.error);
                 trial.git(&["config", "pull.rebase", rebase]);
                 let mine_on_disk = format!("../{mine}");
                 trial.write(&mine_on_disk, "mine\n");
@@ -252,20 +257,20 @@ mod tests {
             // It was in git until now. A merge leaves it alone, and a rebase would delete it.
             let (trial, other) = shared().await;
             theirs(&other, "part/.env");
-            pull(trial.project.clone(), Nothing {}).await.unwrap();
+            pull(trial.project.clone(), trial.here()).await.unwrap();
             trial.git(&["config", "pull.rebase", if rebase == "true" { "false" } else { "true" }]);
             trial.git(&["config", "branch.main.rebase", rebase]);
             trial.git(&["rm", "-q", "--cached", ".env"]);
             trial.git(&["commit", "-qm", "Out of git"]);
             trial.write(".env", "mine\n");
-            pull(trial.project.clone(), Nothing {}).await.unwrap();
+            pull(trial.project.clone(), trial.here()).await.unwrap();
             theirs(&other, "part/b");
-            let result = pull(trial.project.clone(), Nothing {}).await.map_err(|failure| failure.error);
+            let result = pull(trial.project.clone(), trial.here()).await.map_err(|failure| failure.error);
             assert_eq!(result, if rebase == "true" { refused("part/.env") } else { Ok(()) });
             fs::write(other.join("part/.env"), "changed\n").unwrap();
             git_in(&other, &["commit", "-qam", "Changed"]);
             git_in(&other, &["push", "-q"]);
-            let result = pull(trial.project.clone(), Nothing {}).await.map_err(|failure| failure.error);
+            let result = pull(trial.project.clone(), trial.here()).await.map_err(|failure| failure.error);
             assert_eq!(result, refused("part/.env"));
             assert_eq!(fs::read_to_string(trial.project.folder().join(".env")).unwrap(), "mine\n");
         }
@@ -284,19 +289,19 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
         };
-        let pulling = tokio::spawn(pull(trial.project.clone(), Nothing {}));
+        let pulling = tokio::spawn(pull(trial.project.clone(), trial.here()));
         is_asked().await;
         trial.git(&["switch", "-q", "feature"]);
         fs::write(&go_on, "").unwrap();
         let error = pulling.await.unwrap().unwrap_err().error;
-        assert_eq!(error, "Another branch is checked out now, so nothing was pulled.");
+        assert_eq!(error, OTHER_BRANCH);
         assert_eq!((trial.git(&["rev-list", "--count", "feature"]), trial.git(&["rev-list", "--count", "main"])), ("1".into(), "1".into()));
 
         // A commit that sai makes meanwhile is on the same branch.
         trial.git(&["switch", "-q", "main"]);
         trial.git(&["config", "pull.rebase", "true"]);
         [&asked, &go_on].iter().for_each(|path| fs::remove_file(path).unwrap());
-        let pulling = tokio::spawn(pull(trial.project.clone(), Nothing {}));
+        let pulling = tokio::spawn(pull(trial.project.clone(), trial.here()));
         is_asked().await;
         trial.git(&["commit", "-q", "--allow-empty", "-m", "By sai"]);
         fs::write(&go_on, "").unwrap();
@@ -305,10 +310,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nothing_happens_on_a_branch_that_the_page_has_not_shown() {
+        let (trial, other) = shared().await;
+        trial.write("own", "");
+        trial.commit_all("Own");
+        let shown = || ShownBranch { branch: Some("main".into()) };
+        let files = trial.files(&[], false).await.files;
+        // sai has just switched, and the branch is not meant for others.
+        trial.git(&["switch", "-qc", "wip/private"]);
+        let before = trial.git(&["rev-parse", "HEAD"]);
+        let project = || trial.project.clone();
+        let message = Message { message: "Mine".into(), shown: shown(), files: Some(files) };
+        let results = [
+            push(project(), shown()).await,
+            pull(project(), shown()).await,
+            sync(project(), shown()).await,
+            commit(project(), message).await,
+        ];
+        assert!(results.into_iter().all(|result| result.is_err_and(|failure| failure.error == OTHER_BRANCH)));
+        assert_eq!(trial.git(&["rev-parse", "HEAD"]), before);
+        assert!(!git_in(&other, &["ls-remote", "origin"]).contains("private"));
+        trial.git(&["checkout", "-q", "--detach"]);
+        assert_eq!(push(project(), shown()).await.unwrap_err().error, OTHER_BRANCH);
+    }
+
+    #[tokio::test]
     async fn a_conflict_is_not_pushed() {
         let (trial, other) = shared().await;
         trial.git(&["config", "pull.rebase", "false"]);
-        let sync = async || sync(trial.project.clone(), Nothing {}).await.map_err(|failure| failure.error);
+        let sync = async || sync(trial.project.clone(), trial.here()).await.map_err(|failure| failure.error);
         let pushed = || git_in(&other, &["ls-remote", "origin", "refs/heads/team/main"])[..40].to_string();
         let head = || trial.git(&["rev-parse", "HEAD"]);
         sync().await.unwrap();
@@ -339,7 +369,7 @@ mod tests {
         trial.push().await.unwrap();
         let asked = trial.root.path().join("asked");
         trial.git(&["config", "remote.origin.uploadpack", &format!("touch '{}'; sleep 300; false", asked.display())]);
-        let pulling = tokio::spawn(pull(trial.project.clone(), Nothing {}));
+        let pulling = tokio::spawn(pull(trial.project.clone(), trial.here()));
         while !asked.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }

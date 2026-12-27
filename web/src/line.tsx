@@ -30,12 +30,12 @@ export function Line() {
     }
     const isPublished = () => repository()?.ahead !== null
     const { hold, release } = createPress(
-        () => remote()?.step,
-        () => remote()?.name,
+        () => ({ step: remote()?.step, branch: git()?.branch ?? null }),
+        () => `${git()?.branch} ${remote()?.name}`,
     )
     const start = () => {
-        const step = release()
-        if (step) exchange(step)
+        const { step, branch = null } = release() ?? {}
+        if (step) exchange(step, branch)
     }
     return (
         <Show when={repository() || server()}>

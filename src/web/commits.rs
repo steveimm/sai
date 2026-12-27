@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::web::api::Failure;
 use crate::web::changes::{self, Files, Sides, note, submodule};
 use crate::web::files::{self, MAX_BYTES};
-use crate::web::git::{State, read, read_bytes, read_file, shown, state_now};
+use crate::web::git::{ShownBranch, State, read, read_bytes, read_file, shown, state_now};
 use crate::web::project::Project;
 
 /// How many of the latest commits the page gets with the changes, and how many with each request for more.
@@ -36,6 +36,8 @@ pub struct Commit {
 #[derive(Deserialize)]
 pub struct Message {
     pub message: String,
+    #[serde(flatten)]
+    pub shown: ShownBranch,
     /// Changes that are staged first, when the page shows no staged ones.
     pub files: Option<Vec<changes::Shown>>,
 }
@@ -187,8 +189,9 @@ pub async fn file(project: Arc<Project>, OfCommit { id, path }: OfCommit) -> Res
 }
 
 /// Commits what is staged, or else all changes that the page has shown.
-pub async fn commit(project: Arc<Project>, Message { message, files }: Message) -> Result<(), Failure> {
+pub async fn commit(project: Arc<Project>, Message { message, shown, files }: Message) -> Result<(), Failure> {
     let _index = project.repository.index.lock().await;
+    project.repository.check_branch(project.folder(), &shown).await?;
     if let Some(files) = files {
         changes::stage_all(&project, Files { files }).await?;
     }
@@ -453,12 +456,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_commit_of_all_takes_nothing_else_and_leaves_nothing_half_staged() {
+        let trial = Trial::new("work/part");
+        let all = async |paths: &[&str]| {
+            let files = Some(trial.files(paths, false).await.files);
+            let message = Message { message: "All".into(), shown: trial.here(), files };
+            commit(trial.project.clone(), message).await.map_err(|failure| failure.error)
+        };
+        for path in ["a", "gone", "../other"] {
+            trial.write(path, "one\n");
+        }
+        trial.git(&["add", "--all", ".."]);
+        trial.git(&["commit", "-qm", "One"]);
+
+        trial.write("a", "two\n");
+        trial.write("../other", "two\n");
+        trial.git(&["add", "../other"]);
+        let error = all(&["a"]).await.unwrap_err();
+        assert!(error.starts_with("other outside of this folder is staged, so nothing was committed."), "{error}");
+        assert_eq!(trial.shown().await, " | M a");
+        trial.git(&["reset", "-q"]);
+
+        // git cannot stage one of them.
+        fs::remove_file(trial.project.folder().join("gone")).unwrap();
+        trial.write("locked", "new\n");
+        let locked = trial.project.folder().join("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(all(&["a", "gone", "locked"]).await.unwrap_err().contains("Permission denied"));
+        assert_eq!(trial.shown().await, " | M a, D gone, U locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+        all(&["a", "gone", "locked"]).await.unwrap();
+        assert_eq!(trial.git(&["log", "-1", "--name-only", "--format="]), "part/a\npart/gone\npart/locked");
+
+        // A repository in place of a file.
+        fs::remove_file(trial.project.folder().join("a")).unwrap();
+        init(&trial.project.folder().join("a"));
+        git_in(&trial.project.folder().join("a"), &["commit", "-q", "--allow-empty", "-m", "Own"]);
+        assert_eq!(trial.shown().await, " | T a");
+        all(&["a"]).await.unwrap();
+        assert!(trial.git(&["ls-files", "--stage", "a"]).starts_with("160000 "));
+        assert_eq!(trial.shown().await, " | ");
+    }
+
+    #[tokio::test]
     async fn a_commit_of_all_takes_exactly_what_was_shown() {
         let trial = Trial::new("work");
         ["a", "gone", "other"].iter().for_each(|path| trial.write(path, "one\n"));
         trial.commit_all("One");
         let all = async |files: Files| {
-            let message = Message { message: "All".into(), files: Some(files.files) };
+            let message = Message { message: "All".into(), shown: trial.here(), files: Some(files.files) };
             commit(trial.project.clone(), message).await.map_err(|failure| failure.error)
         };
         trial.write("a", "two\n");
