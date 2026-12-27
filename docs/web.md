@@ -1,4 +1,4 @@
-# sai in the browser
+# Web support
 
 How to use sai in a browser next to the files of a project, also from another computer, and its keys.
 
@@ -44,12 +44,13 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 - The bar at the top names the folder and the session of sai, when it has a name from `/rename`.
 - **Code** has a strip of icons, the pane on the left, the middle with a pane at its bottom, and sai on the right.
   **Chat** has only sai.
-- The three icons in the bar show or hide the pane on the left, that at the bottom, and sai.
+- The first three icons in the bar show or hide the pane on the left, that at the bottom, and sai.
   A filled part means that the pane is open.
-  The last one has a `●` when sai has finished or needs an answer while you do not see it.
+  The one of sai has a `●` when sai has finished or needs an answer while you do not see it.
 - A click on the icon of the open view closes the pane on the left.
-- The icons at the bottom left list all shortcuts, and switch the page and sai between light and dark.
+- The sun or the moon in the bar switches the page and sai between light and dark.
   The first time, the colors are as the system.
+- The icon at the bottom left lists all shortcuts.
 - Drag the borders between the panes, or select one with **tab** and move it with the arrow keys.
 - After a list of matches or changes has moved, its buttons do nothing for half a second.
 

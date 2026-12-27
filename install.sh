@@ -50,7 +50,7 @@ main() {
 	version=${version#v}
 	[ -n "$version" ] || fail "No release was found. Build it instead: $SOURCE"
 	if [ "$version" = "${SAI_CURRENT:-}" ]; then
-		echo "sai $version is already installed."
+		if [ -n "${SAI_VERSION:-}" ]; then echo "sai $version is already installed."; else echo "The latest version ($version) is already installed."; fi
 		return
 	fi
 

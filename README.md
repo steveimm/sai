@@ -18,7 +18,8 @@ Or build it with [Rust](https://rustup.rs):
 cargo install --locked --git https://github.com/steveimm/sai
 ```
 
-This sai has no page for `sai serve`, see [sai in the browser](docs/web.md).
+This leaves out the page for the browser.
+To build it too, see [Web support](docs/web.md#build-it-yourself).
 
 `sai update` installs the latest version.
 To uninstall, delete `~/.local/bin/sai`, or run `cargo uninstall sai` if you built it.
@@ -55,7 +56,7 @@ By default, sai runs every tool call without asking.
 - [Configuration](docs/configuration.md) and an [example with every option](docs/config.example.toml)
 - [Models](docs/models.md)
 - [Interface](docs/interface.md)
-- [sai in the browser](docs/web.md)
+- [Web support](docs/web.md)
 - [Sessions](docs/sessions.md)
 - [Permissions](docs/permissions.md)
 - [Tools](docs/tools.md)
