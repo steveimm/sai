@@ -225,7 +225,8 @@ fn check_size(name: &str, size: u64, is_wanted: bool) -> Result<(), Failure> {
         return Err(too_large(name, MAX_OPEN));
     }
     if size > MAX_UNASKED && !is_wanted {
-        return Err(Failure::new(StatusCode::PRECONDITION_REQUIRED, format!("{name} has {}.", megabytes(size))));
+        let question = format!("{name} is larger than {}. It has {}.", megabytes(MAX_UNASKED), megabytes(size));
+        return Err(Failure::new(StatusCode::PRECONDITION_REQUIRED, question));
     }
     Ok(())
 }
@@ -641,7 +642,7 @@ mod tests {
         let error = |path: &str| serde_json::to_value(open(&project, opening(path)).unwrap_err()).unwrap()["error"].to_string();
         assert_eq!(error("binary"), r#""binary is a binary file.""#);
         assert_eq!(error("latin"), r#""latin is not UTF-8.""#);
-        assert_eq!(error("large"), r#""large has 10 MB.""#);
+        assert_eq!(error("large"), r#""large is larger than 10 MB. It has 10 MB.""#);
         assert_eq!(error("film"), r#""film is a binary file.""#);
         assert_eq!(error("huge"), r#""huge is a binary file.""#);
         assert_eq!(error("a"), r#""Cannot read a: it is not a regular file""#);
@@ -659,7 +660,7 @@ mod tests {
             let file = open(&project, Opening { path: path.into(), known: known.into(), is_wanted });
             file.map(|file| (file.text.map(|text| text.len()), file.hash)).map_err(|failure| (failure.status, failure.error))
         };
-        let question = Err((StatusCode::PRECONDITION_REQUIRED, "a has 10 MB.".into()));
+        let question = Err((StatusCode::PRECONDITION_REQUIRED, "a is larger than 10 MB. It has 10 MB.".into()));
         assert_eq!(open("a", "", false), question);
         let (length, hash) = open("a", "", true).unwrap();
         assert_eq!(length, Some(MAX_UNASKED as usize + 1));
@@ -703,7 +704,7 @@ mod tests {
             assert_eq!(send(path, "", false).await.unwrap_err().0, 403, "{path}");
         }
         assert_eq!(send("gone.png", "", false).await.unwrap_err(), (404, "gone.png does not exist.".into()));
-        assert_eq!(send("film.mp4", "", false).await.unwrap_err(), (428, "film.mp4 has 10 MB.".into()));
+        assert_eq!(send("film.mp4", "", false).await.unwrap_err(), (428, "film.mp4 is larger than 10 MB. It has 10 MB.".into()));
         assert_eq!(send("film.mp4", "", true).await.unwrap().headers()["content-length"], (MAX_UNASKED + 1).to_string());
         assert_eq!(send("huge.mp4", "", true).await.unwrap_err(), (413, "huge.mp4 is larger than 100 MB.".into()));
         assert!(send("pointer.png", "", false).await.unwrap_err().1.contains("git-lfs has not loaded"));
