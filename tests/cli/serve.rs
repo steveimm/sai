@@ -299,7 +299,8 @@ fn sai_has_the_colors_of_the_tab_in_use_and_never_asks_for_them() {
     first.keys("\x15hello\r");
     first.wait(light, |tab| tab.output.contains(light));
 
-    first.keys("typed");
+    // As keys, it could be drawn in two frames, and never as one word.
+    first.paste("typed");
     first.say(colors(true));
     first.wait(dark, |tab| tab.output.contains(dark) && tab.output.contains("typed"));
     assert_eq!(first.terminal()["isDark"], true);
