@@ -933,7 +933,7 @@ dialog .choices {
 
 .scroll-marks .found {
     transform: translateX(4px);
-    fill: var(--accent);
+    fill: var(--dim);
 }
 
 .scroll-marks .added {

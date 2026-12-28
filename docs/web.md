@@ -209,7 +209,7 @@ The changes and the commits show such files before and after.
 
 | Key | Action |
 | --- | --- |
-| **ctrl+f** | Search and replace in the file, and **esc** to close it. Blue marks on the scroll bar show where the matches are. |
+| **ctrl+f** | Search and replace in the file, and **esc** to close it. Gray marks on the scroll bar show where the matches are. |
 | **f3**, **shift+f3** | Go to the next or the previous match. |
 | **ctrl+alt+g** | Go to a line. |
 | **alt+z** | Switch word wrap on or off, in all files. A diff in one column always wraps long lines. |
