@@ -29,6 +29,13 @@ pub struct Shown {
     pub is_visible: bool,
 }
 
+impl Shown {
+    /// The paths of the project, or the whole ones of files outside.
+    fn of(&self, is_outside: bool) -> Vec<String> {
+        self.paths.iter().filter(|path| path.starts_with('/') == is_outside).cloned().collect()
+    }
+}
+
 /// The time and the size of a file or a folder. None when there is none.
 pub type Stamp = Option<(SystemTime, u64)>;
 
@@ -41,20 +48,27 @@ pub fn stamp(path: &Path) -> Stamp {
 pub async fn run(project: Arc<Project>, shown: watch::Receiver<Shown>, news: mpsc::Sender<ToPage>) {
     // Each one ends when the tab is gone.
     tokio::select! {
-        _ = follow_paths(&project, shown.clone(), &news) => {}
+        _ = follow_paths(&project, shown.clone(), &news, false) => {}
+        _ = follow_paths(&project, shown.clone(), &news, true) => {}
         _ = follow_repository(&project, shown, &news) => {}
         () = news.closed() => {}
     }
 }
 
 /// A path that is new here counts as changed, because it can have changed since the page has read it.
-async fn follow_paths(project: &Arc<Project>, mut shown: watch::Receiver<Shown>, news: &mpsc::Sender<ToPage>) -> Result<()> {
+/// The files outside have a loop of their own, because their drive can hang, and that must not hold up those of the project.
+async fn follow_paths(
+    project: &Arc<Project>,
+    mut shown: watch::Receiver<Shown>,
+    news: &mpsc::Sender<ToPage>,
+    is_outside: bool,
+) -> Result<()> {
     let (mut stamps, mut exists): (HashMap<String, Stamp>, bool) = (HashMap::new(), true);
     loop {
-        let paths = shown.wait_for(|shown| shown.is_visible).await?.paths.clone();
+        let paths = shown.wait_for(|shown| shown.is_visible).await?.of(is_outside);
         let started = Instant::now();
         let project = project.clone();
-        let (look, is_there) = work::on_disk(move || (look(&project, paths), project.folder().is_dir())).await;
+        let (look, is_there) = work::on_disk(move || (look(&project, paths), is_outside || project.folder().is_dir())).await;
         let duration = started.elapsed();
 
         let changed: Vec<String> =
@@ -95,7 +109,7 @@ async fn follow_repository(project: &Project, mut shown: watch::Receiver<Shown>,
 
 fn look(project: &Project, paths: Vec<String>) -> HashMap<String, Stamp> {
     let look = |path: String| {
-        let stamp = project.resolve(&path).ok().and_then(|path| stamp(&path));
+        let stamp = project.reach(&path).ok().and_then(|path| stamp(&path));
         (path, stamp)
     };
     paths.into_iter().map(look).collect()

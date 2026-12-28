@@ -18,6 +18,8 @@ interface Props<Item> {
     choose: (item: Item, isElsewhere: boolean) => void
     /** The text for an item that the tab key puts into the field. Without it, the key does nothing special. */
     complete?: (item: Item) => string
+    /** Whether an item only leads to others, so that choosing it does what the tab key does. */
+    isStep?: (item: Item) => boolean
     close: () => void
     /** Next to the field. */
     beside?: JSX.Element
@@ -64,7 +66,6 @@ export function Picker<Item>(props: Props<Item>) {
         const item = props.items?.[selected()]
         if (item !== undefined) now.run(item)
     })
-    const choose = (isElsewhere: boolean) => setWanted({ run: (item) => props.choose(item, isElsewhere) })
     const complete = () => {
         const { value } = field
         const run = (item: Item) => {
@@ -74,7 +75,11 @@ export function Picker<Item>(props: Props<Item>) {
             field.value = text
             type(text)
         }
-        setWanted({ run })
+        return { run }
+    }
+    const choose = (isElsewhere: boolean) => {
+        const { run } = complete()
+        setWanted({ run: (item) => (props.isStep?.(item) ? run(item) : props.choose(item, isElsewhere)) })
     }
 
     const press = (event: MouseEvent, index: number) => {
@@ -88,7 +93,7 @@ export function Picker<Item>(props: Props<Item>) {
         const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
         if (step && count > 0) select((selected() + step + count) % count)
         else if (event.key === "Enter" && !event.isComposing && !event.repeat) choose(holdsMod(event))
-        else if (event.key === "Tab" && !event.shiftKey && !event.isComposing && props.complete) complete()
+        else if (event.key === "Tab" && !event.shiftKey && !event.isComposing && props.complete) setWanted(complete())
         else return
         event.preventDefault()
     }

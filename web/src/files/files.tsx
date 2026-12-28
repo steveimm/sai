@@ -1,11 +1,8 @@
 import CopyMinus from "lucide-solid/icons/copy-minus"
 import FilePlus from "lucide-solid/icons/file-plus"
 import FolderPlus from "lucide-solid/icons/folder-plus"
-import { type ComponentProps, createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack } from "solid-js"
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack } from "solid-js"
 import { unsaved } from "../editor/unsaved.ts"
-import { marks } from "../git/changed.ts"
-import { Letter } from "../git/letter.tsx"
-import { markOf } from "../git/marks.ts"
 import { isFocusLost, mayTakeFocus } from "../page/focus.ts"
 import { deleteKey } from "../page/keys.ts"
 import { setSought, setWanted, showsView, sought, wanted } from "../page/panes.ts"
@@ -26,7 +23,8 @@ import type { Location } from "../types/Location.ts"
 import type { NewEntry } from "../types/NewEntry.ts"
 import type { Rename } from "../types/Rename.ts"
 import { isIn, keyOf, type Naming, partsOf, type Row, rowsOf } from "./tree.ts"
-import { TreeField, TreeRow } from "./tree-row.tsx"
+import { pressIn, rowOf } from "./tree-keys.ts"
+import { FileRow, TreeField } from "./tree-row.tsx"
 
 const isSameList = (one: string[], other: string[]) => one.length === other.length && one.every((path, index) => path === other[index])
 
@@ -52,16 +50,6 @@ function NameField(props: { name: string; isFolder: boolean; finish: (name: stri
     // Another window can take the focus for a moment.
     const leave = () => !isGone && document.hasFocus() && props.finish(field.value, true)
     return <input ref={field} aria-label="Name" spellcheck={false} onKeyDown={press} onBlur={leave} />
-}
-
-/** A row with what has changed in it. */
-function FileRow(props: ComponentProps<typeof TreeRow>) {
-    const mark = createMemo(() => markOf(props.item, marks()))
-    return (
-        <TreeRow {...props} color={mark().color}>
-            <Show when={mark().letter}>{(letter) => <Letter letter={letter()} />}</Show>
-        </TreeRow>
-    )
 }
 
 /** The files of the project. A folder is read when it is opened. */
@@ -161,22 +149,20 @@ export default function FilesView() {
                 isReloaded = false
                 setFollowed(path ?? "")
                 setChosen(undefined)
-                setSought(!path || isKnown || isOutside(path) ? undefined : { path, isFolder: false })
+                setSought(!path || isKnown || isOutside(path) ? undefined : path)
             },
         ),
     )
-    const seek = async (goal: NonNullable<ReturnType<typeof sought>>) => {
-        const folders = parentsOf(goal.path)
+    const seek = async (goal: string) => {
+        const folders = parentsOf(goal)
         openFolders(folders)
         // The lists can be older than the file.
-        if (indexOf(goal.path) < 0) await load(["", ...folders])
+        if (indexOf(goal) < 0) await load(["", ...folders])
         // The user has done something else in the meantime, or a hidden tree cannot scroll.
         if (sought() !== goal || !showsView("files")) return
         setSought(undefined)
-        const index = indexOf(goal.path)
-        if (index < 0) return
-        if (goal.isFolder) openFolders(partsOf(rows()[index]))
-        show(index, goal.isFolder && mayTakeFocus(".files"))
+        const index = indexOf(goal)
+        if (index >= 0) show(index, false)
     }
     createEffect(() => {
         const goal = sought()
@@ -259,14 +245,10 @@ export default function FilesView() {
         if (isFocusLost()) show(undefined, true)
     }
 
-    const rowOf = (event: Event) => {
-        const element = (event.target as Element).closest<HTMLElement>("[data-index]")
-        return element ? rows()[Number(element.dataset.index)] : undefined
-    }
     const showMenu = (event: MouseEvent) => {
         if (event.target instanceof HTMLInputElement) return
         event.preventDefault()
-        const row = rowOf(event)
+        const row = rowOf(event, rows())
         // In a row with several folders, it is about the one below the pointer.
         const path = (event.target as Element).closest<HTMLElement>("[data-path]")?.dataset.path ?? row?.path ?? ""
         const folder = row?.isFolder ? path : folderOf(path)
@@ -304,7 +286,7 @@ export default function FilesView() {
         show(0, false)
     }
     const choose = (event: FocusEvent) => {
-        const row = rowOf(event)
+        const row = rowOf(event, rows())
         if (row && !row.isNamed) setChosen(row.path)
     }
     const rename = (path: string, isFolder: boolean) => startNaming({ folder: folderOf(path), isFolder, path })
@@ -312,28 +294,8 @@ export default function FilesView() {
 
     const press = (event: KeyboardEvent) => {
         setSought(undefined)
-        if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
-        const row = rowOf(event)
-        const index = row ? rows().indexOf(row) : -1
-        const run = {
-            Home: () => show(0, true),
-            End: () => show(rows().length - 1, true),
-            ...(row && {
-                F2: () => rename(row.path, row.isFolder),
-                Delete: () => setDeleting(row.path),
-                ArrowRight: () => {
-                    if (row.isOpen) show(Math.min(index + 1, rows().length - 1), true)
-                    else if (row.isFolder) switchFolder(row)
-                },
-                ArrowLeft: () => {
-                    if (row.isOpen) switchFolder(row)
-                    else if (row.depth > 0) show(indexOf(row.folder), true)
-                },
-            }),
-        }[event.key]
-        if (!run) return
-        event.preventDefault()
-        run()
+        const others = (row: Row) => ({ F2: () => rename(row.path, row.isFolder), Delete: () => setDeleting(row.path) })
+        pressIn({ rows: rows(), show, switchFolder, others }, event)
     }
     const click = (event: MouseEvent, row: Row) => {
         leaveField()

@@ -1,7 +1,7 @@
 import type { ILink, Terminal } from "@xterm/xterm"
 import { holdsMod } from "../page/keys.ts"
 import { goTo, type Place } from "../page/tabs.ts"
-import { request } from "../server.ts"
+import { latestOnly } from "../server.ts"
 import type { Links } from "../types/Links.ts"
 
 /** The text of a row, and the column of each of its characters. */
@@ -59,11 +59,8 @@ function rowOf(xterm: Terminal, y: number): Row | undefined {
     return row
 }
 
-/**
- * Opens the files that a program names, with ctrl and a click. The program can use all other clicks itself.
- * When it is not in the folder of the page, `isHere` is false, and only whole paths count.
- */
-export function followLinks(xterm: Terminal, container: HTMLElement, signal: AbortSignal, isHere: () => boolean) {
+/** Opens the files that a program in a folder names, with ctrl and a click. The program can use all other clicks itself. */
+export function followLinks(xterm: Terminal, container: HTMLElement, signal: AbortSignal, folderNow: () => string | undefined) {
     let hovered: (ILink & { open: () => void }) | undefined
     let isHeld = false
     const mark = () => {
@@ -93,12 +90,13 @@ export function followLinks(xterm: Terminal, container: HTMLElement, signal: Abo
         }
         return link
     }
+    const ask = latestOnly<(string | null)[]>("POST", "/api/links")
     xterm.registerLinkProvider({
         provideLinks: async (y, callback) => {
-            const words = wordsIn((y) => rowOf(xterm, y), y, xterm.cols).filter(({ path }) => isHere() || /^[/~]/.test(path))
-            if (words.length === 0) return callback(undefined)
+            const [words, folder] = [wordsIn((y) => rowOf(xterm, y), y, xterm.cols), folderNow()]
+            if (words.length === 0 || !folder) return callback(undefined)
             const texts = words.map((word) => word.path)
-            const paths = await request<(string | null)[]>("POST", "/api/links", { texts } satisfies Links).catch(() => [])
+            const paths = await ask({ texts, folder } satisfies Links, true).catch(() => [])
             callback(paths.flatMap((path, index) => (path ? [linkOf(path, words[index])] : [])))
         },
     })

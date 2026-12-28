@@ -1,4 +1,4 @@
-use std::fs::{self, File, Metadata, Permissions, TryLockError};
+use std::fs::{self, DirEntry, File, Metadata, Permissions, TryLockError};
 use std::io::{Read, Write};
 use std::os::fd::IntoRawFd;
 use std::os::unix::ffi::OsStrExt;
@@ -147,6 +147,11 @@ impl Drop for TemporaryFolder {
 pub fn regular_file(path: &Path) -> std::io::Result<Metadata> {
     let metadata = std::fs::metadata(path)?;
     if metadata.is_file() { Ok(metadata) } else { Err(std::io::Error::other("it is not a regular file")) }
+}
+
+/// Whether an entry is a folder or a link to one. A folder itself is not touched, because it can be a drive that hangs.
+pub fn is_folder(entry: &DirEntry) -> bool {
+    entry.file_type().is_ok_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()))
 }
 
 /// Where the links in a path lead, also when nothing is there yet. None for a path without links.

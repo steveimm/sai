@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -12,8 +11,9 @@ use tokio_util::task::TaskTracker;
 
 use crate::session;
 use crate::start;
-use crate::text::{display_path, expand_home};
+use crate::text::{display_path, expand_home, home};
 use crate::web::api::{Failure, Nothing};
+use crate::web::files::names;
 use crate::web::git;
 use crate::web::journal;
 use crate::web::language::{self, Kind, LanguageServer};
@@ -59,6 +59,8 @@ pub struct Welcome {
     folder: String,
     /// The folder with `~` for that of the user.
     name: String,
+    /// That of the user.
+    home: String,
     /// A page of another version loads itself again.
     version: &'static str,
     /// Those that sai knows, also when they are not installed.
@@ -198,6 +200,7 @@ fn welcome(project: &Project) -> Welcome {
         id: project.id().into(),
         folder: project.folder().display().to_string(),
         name: display_path(project.folder()),
+        home: home().display().to_string(),
         version: env!("CARGO_PKG_VERSION"),
         language_servers: language::list(),
     }
@@ -240,16 +243,9 @@ pub fn list(projects: &Projects, Typed { text }: Typed) -> Result<Vec<Folder>, F
 
 /// The folder at a path, and those whose paths go on like it.
 fn below(path: &Path) -> Vec<PathBuf> {
-    let is_open = path.to_string_lossy().ends_with('/');
     let whole: PathBuf = path.components().collect();
-    let (parent, start) = match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) if !is_open => (parent, name.to_string_lossy().to_lowercase()),
-        _ => (&*whole, String::new()),
-    };
-    let entries = fs::read_dir(parent).into_iter().flatten().flatten();
-    let fits = |name: &str| name.to_lowercase().starts_with(&start) && (!name.starts_with('.') || start.starts_with('.'));
-    let mut found: Vec<PathBuf> = entries.filter(|entry| entry.file_name().to_str().is_some_and(fits)).map(|entry| entry.path()).collect();
-    found.retain(|folder| folder.is_dir() && *folder != whole);
+    let folders = names::below(path).into_iter().filter(|(place, is_folder)| *is_folder && *place != whole);
+    let mut found: Vec<PathBuf> = folders.map(|(folder, _)| folder).collect();
     found.sort();
     if whole.is_dir() {
         found.insert(0, whole);
@@ -264,6 +260,8 @@ pub fn again(project: &Project, _: Nothing) -> Result<Welcome, Failure> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::files::TemporaryFolder;
 

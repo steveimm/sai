@@ -1,5 +1,5 @@
 import { createMemo, createResource, createRoot } from "solid-js"
-import { showsView } from "../page/panes.ts"
+import { around, showsView } from "../page/panes.ts"
 import { git, isOffline, request } from "../server.ts"
 import type { Changes } from "../types/Changes.ts"
 import type { Git } from "../types/Git.ts"
@@ -25,9 +25,9 @@ async function load(source: { git?: Git | null }, { value }: { value: Loaded | u
     }
 }
 
-/** The changes of the project, for the list of them and the tree of files. They are asked for only while one of both is on screen. */
+/** The changes of the project, for the list of them and all trees of files. They are asked for only while one of these is on screen. */
 export const { loaded, marks } = createRoot(() => {
-    const isShown = createMemo(() => showsView("changes") || showsView("files"))
+    const isShown = createMemo(() => showsView("changes") || showsView("files") || around() !== undefined)
     const [answer] = createResource(() => isShown() && git() !== undefined && { git: git() }, load)
     // Read from here, no view waits for the answer.
     const loaded = createMemo(() => answer.latest)

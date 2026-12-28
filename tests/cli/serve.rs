@@ -747,7 +747,9 @@ fn a_search_streams_its_matches_and_replaces_them() {
     assert_eq!((read("work/a.txt"), read("work/b.txt")), ("one! two\r\n".into(), "one more\n".into()));
 
     assert!(send("GET", "/api/names?query=btx", json!({})).1.ends_with(r#"{"paths":["b.txt"],"hasMore":false}"#));
-    assert!(send("POST", "/api/links", json!({ "texts": ["a.txt", "gone"] })).1.ends_with(r#"["a.txt",null]"#));
+    assert!(
+        send("POST", "/api/links", json!({ "texts": ["a.txt", "gone"], "folder": sandbox.path("work") })).1.ends_with(r#"["a.txt",null]"#)
+    );
 }
 
 #[test]
@@ -797,8 +799,8 @@ fn a_request_reaches_only_its_own_project() {
     };
     assert_eq!(save(&work, "a"), 409);
     let inside = sandbox.path("other/a").canonicalize().unwrap();
+    assert_eq!(save(&work, "../other/a"), 403);
     for path in ["../other/a", inside.to_str().unwrap()] {
-        assert_eq!(save(&work, path), 403, "{path}");
         for (action, input) in [
             ("create", json!({ "path": path, "isFolder": false })),
             ("delete", json!({ "path": path })),
@@ -814,6 +816,13 @@ fn a_request_reaches_only_its_own_project() {
     assert_eq!(save(&other, "a"), 200);
     let text = |path: &str| std::fs::read_to_string(sandbox.path(path)).unwrap();
     assert_eq!((text("work/a"), text("other/a")), ("of work".into(), "new".into()));
+    // By its whole path, a page of another folder can open and save it too, but never over a version that it has not seen.
+    let whole = inside.to_str().unwrap();
+    assert_eq!(save(&work, whole), 409);
+    let hash = read(&work, whole).1["hash"].clone();
+    let input = json!({ "path": whole, "text": "of work too", "hash": hash });
+    assert_eq!(ask("PUT", format!("{work}/api/file"), input).0, 200);
+    assert_eq!((text("work/a"), text("other/a")), ("of work".into(), "of work too".into()));
 
     // Without the ID of a project, or with a wrong one, there is none.
     assert_eq!(ask("GET", "/api/file?path=a".into(), json!({})).0, 404);

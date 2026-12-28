@@ -5,7 +5,7 @@ import { createEffect, createRoot } from "solid-js"
 import { answer, connections, latest, listeners, open, pass, posted, reset, server, settle, text } from "./fake-server.ts"
 
 const { featuresOf, none } = await import("../src/editor/codemirror.ts")
-const { unserved } = await import("../src/language/languages.ts")
+const { leadTo, serverOf, unserved } = await import("../src/language/languages.ts")
 const { pathOf, uriOf } = await import("../src/language/language.ts")
 const { moveDocuments } = await import("../src/editor/documents.ts")
 const programs = await import("../src/language/programs.ts")
@@ -228,6 +228,19 @@ test("errors come from both ways in which a server gives them, and only for the 
     publish("closed.py", undefined, "in a closed file")
     publish("/usr/lib/python/a.py", undefined, "in a library")
     assert.deepEqual([...server.errors().keys()], ["e.py", "f.py", "closed.py"])
+})
+
+test("a file outside has only the server that has led to it, which hears of each change", async () => {
+    await open("a.py", "")
+    await answer()
+    assert.equal(serverOf("/lib/b.py"), undefined)
+    leadTo("/lib/b.py", server)
+    assert.equal(serverOf("/lib/b.py")?.name, "ty")
+    const document = await open("/lib/b.py", "one")
+    document.edit(Text.of(["one two"]))
+    await pass(300)
+    const [{ textDocument, contentChanges }] = latest().got("textDocument/didChange")
+    assert.deepEqual([textDocument.uri, contentChanges.length], ["file:///lib/b.py", 1])
 })
 
 test("a file that is closed or gets another name takes its errors with it", async () => {

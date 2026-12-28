@@ -29,25 +29,16 @@ const closeParameters: Command = (view) => {
     return true
 }
 
+/** The entries of the menu for the word below the pointer. */
+const itemsOfWord = (items: { name: string; shortcut: string; run: Command }[]) =>
+    menuItems.of((view, at) => (wordAt(view, at) ? items.map(({ run, ...item }) => ({ ...item, run: () => run(view) })) : []))
+
+const symbolItems = itemsOfWord([
+    { name: "Go to definition", shortcut: "f12", run: goToDefinition },
+    { name: "Find references", shortcut: "shift+f12", run: findReferences },
+])
 // Otherwise esc would only end the selection of the place that was opened from the list.
-const changeKeys = [
-    { key: "F2", run: renameSymbol },
-    { key: "Mod-.", run: showFixes },
-    { key: "Escape", run: closeParameters },
-]
-const keys = Prec.high(keymap.of([...errorKeys, ...changeKeys, ...symbolKeys]))
-const items = menuItems.of((view, at) => {
-    if (!wordAt(view, at)) return []
-    const symbol = [
-        { name: "Go to definition", shortcut: "f12", run: () => goToDefinition(view) },
-        { name: "Find references", shortcut: "shift+f12", run: () => findReferences(view) },
-    ]
-    const change = [
-        { name: "Rename", shortcut: "f2", run: () => renameSymbol(view) },
-        { name: "Fix", shortcut: `${mod}+.`, run: () => showFixes(view) },
-    ]
-    return view.state.readOnly ? symbol : [...symbol, ...change]
-})
+const keys = Prec.high(keymap.of([...errorKeys, { key: "Escape", run: closeParameters }, ...symbolKeys]))
 // The errors stand above the documentation, because their tooltip comes first.
 const common = [
     linter(null),
@@ -56,11 +47,24 @@ const common = [
     parameters.of(signatureHelp()),
     notes,
     pointer,
-    fixes,
-    items,
+    symbolItems,
     keys,
     tokens,
     tooltips,
+]
+/** What a server changes by itself, which can be in several files. */
+const changes = [
+    fixes,
+    itemsOfWord([
+        { name: "Rename", shortcut: "f2", run: renameSymbol },
+        { name: "Fix", shortcut: `${mod}+.`, run: showFixes },
+    ]),
+    Prec.high(
+        keymap.of([
+            { key: "F2", run: renameSymbol },
+            { key: "Mod-.", run: showFixes },
+        ]),
+    ),
 ]
 
 const extensions = new WeakMap<OpenFile, Extension>()
@@ -70,11 +74,12 @@ export function featuresOf(document: Document): Extension {
     const owner = ownerOf(document.path())
     if (!owner) return none
     const server = serverFor(owner.known, owner.folder)
-    // A file of a library belongs to the server that has led there, and starts none.
-    if (isOutside(document.path()) && server.state().type !== "ready") return none
+    // A file outside starts no server, and no rename or fix reaches it.
+    const isOwn = !isOutside(document.path())
+    if (!isOwn && server.state().type !== "ready") return none
     if (!below()) setBelow({ List, State, Over })
     const file = server.open(document)
-    const extension = extensions.get(file) ?? [server.client.plugin(file.uri, file.languageId), common]
+    const extension = extensions.get(file) ?? [server.client.plugin(file.uri, file.languageId), common, isOwn ? changes : none]
     extensions.set(file, extension)
     return extension
 }
