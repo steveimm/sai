@@ -78,6 +78,7 @@ export default function Editor() {
             if (part.get(view.state) !== extension) view.dispatch({ effects: part.reconfigure(extension) })
         }
 
+        let reached: ReturnType<typeof target>
         createEffect(() => {
             // While the user types in the diff of the same file, this view is hidden and does not follow each key.
             if (selectedTab()?.kind !== "file") return
@@ -85,9 +86,14 @@ export default function Editor() {
             const text = document?.text()
             if (!document || !text) return
             if (document !== shown) show(document, text)
-            if (view.state.doc === text) return
             // This is a step of its own, so the user can undo it.
-            view.dispatch({ changes: changesTo(view.state.doc, text), annotations: isolateHistory.of("full") })
+            if (view.state.doc !== text) view.dispatch({ changes: changesTo(view.state.doc, text), annotations: isolateHistory.of("full") })
+            // An effect of its own could run before this one, and go to the place in the file that was shown before.
+            const goal = target()
+            if (!goal || goal === reached || goal.tab.kind !== "file" || goal.tab.path !== document.path()) return
+            reached = goal
+            if (goal.place) scroll = goToPlace(view, goal.place)
+            if (goal.takesFocus && mayTakeFocus(".views")) view.focus()
         })
         const rewrap = () => wrapInPlace({ main: view, scroller: view.scrollDOM }, () => wrap(view))
         createEffect(on(isWrapping, rewrap, { defer: true }))
@@ -114,15 +120,6 @@ export default function Editor() {
             if (comparison.get(view.state) !== none) return
             configure(comparison, compareWith(original))
             goToNextChunk(view)
-        })
-
-        let reached: ReturnType<typeof target>
-        createEffect(() => {
-            const [goal, document] = [target(), current()]
-            if (!goal || goal === reached || goal.tab.kind !== "file" || goal.tab.path !== document?.path() || !document.text()) return
-            reached = goal
-            if (goal.place) scroll = goToPlace(view, goal.place)
-            if (goal.takesFocus && mayTakeFocus(".views")) view.focus()
         })
     })
 
