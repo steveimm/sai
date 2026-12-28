@@ -37,7 +37,8 @@ pub async fn blame(project: Arc<Project>, Location { path }: Location) -> Result
     let file = work::on_disk(move || project.resolve(&path)).await?;
     let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else { return Ok(Blame::default()) };
     // From the folder of the file, git finds the repository that has it, such as a submodule.
-    let args = ["blame", "--porcelain", "--encoding=UTF-8", "HEAD", "--"].map(OsStr::new).into_iter().chain([name]);
+    // A converter in its config would run a program and give another text.
+    let args = ["blame", "--no-textconv", "--porcelain", "--encoding=UTF-8", "HEAD", "--"].map(OsStr::new).into_iter().chain([name]);
     let output = in_time(output_of(Place::from(folder), args, MAX_OUTPUT)).await;
     Ok(output.ok().filter(|output| (output.len() as u64) < MAX_OUTPUT).map(|output| parse(&output)).unwrap_or_default())
 }
