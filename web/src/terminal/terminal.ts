@@ -6,6 +6,7 @@ import { onCleanup } from "solid-js"
 import type { Size } from "../types/Size.ts"
 import { followLinks } from "./links.ts"
 import { pasteText } from "./paste.ts"
+import { saiWidths } from "./widths.ts"
 
 const COLORS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const
 
@@ -60,7 +61,11 @@ export function createTerminal({ pane, container, scrollback, isShown, use: say,
         theme: themeOf(pane),
         scrollback,
         macOptionIsMeta: true,
+        // For `unicode`.
+        allowProposedApi: true,
     })
+    xterm.unicode.register(saiWidths)
+    xterm.unicode.activeVersion = saiWidths.version
     const fit = new FitAddon()
     xterm.loadAddon(fit)
     // A program may copy, but not read what the user has copied elsewhere.

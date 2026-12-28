@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use ratatui::buffer::CellWidth;
 use ts_rs::{Config, TS};
 
 use crate::files::TemporaryFolder;
@@ -24,6 +25,14 @@ fn files(folder: &Path) -> BTreeMap<String, String> {
     paths.map(|path| (path.file_name().unwrap().to_str().unwrap().into(), fs::read_to_string(path).unwrap())).collect()
 }
 
+/// How many characters in a row have the same width in sai, and this width.
+fn widths() -> String {
+    let width = |c: char| if c.is_control() { 0 } else { c.to_string().cell_width() };
+    let widths: Vec<u16> = (0..=u32::from(char::MAX)).map(|code| char::from_u32(code).map_or(0, width)).collect();
+    let runs: Vec<_> = widths.chunk_by(|one, next| one == next).map(|run| [run.len(), run[0].into()]).collect();
+    format!("export const WIDTHS = {}\n", serde_json::to_string(&runs).unwrap())
+}
+
 /// Each type comes with those that it contains.
 #[test]
 fn the_types_of_the_page_are_up_to_date() {
@@ -37,6 +46,7 @@ fn the_types_of_the_page_are_up_to_date() {
         CommitFile OfCommit Location Entry Opening TextFile Save Saved NewEntry Rename Found Replace Replaced Search Name Names Links Wanted
         Together Ended WantedServer Programs Part Environments Choice CloseTerminal Closed
     }
+    fs::write(folder.path().join("widths.ts"), widths()).unwrap();
 
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/types");
     let types = files(folder.path());

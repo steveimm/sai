@@ -105,7 +105,7 @@ src/web/project.rs     one project: its folder, its paths and what runs for it
 src/web/tab.rs         the WebSocket of one tab and its messages
 src/web/journal.rs     what happens, for the terminal in which the server was started
 src/web/work.rs        runs what waits for a drive outside of the threads of tokio
-src/web/types.rs       writes the types of the page
+src/web/types.rs       writes the types of the page, and the width of each character
 src/web/terminal/mod.rs   the terminals of a project with a shell, and the connection of a tab to one
 src/web/terminal/pane.rs  sai or a shell in a terminal that all tabs share, with modes.rs for what a later tab has to hear
 src/web/terminal/pty.rs   opens a pseudo-terminal, and reads and writes it
@@ -213,7 +213,7 @@ web/src/terminal/      sai and the shells
   sai.tsx              the pane of sai, with paste.ts for what is pasted there
   links.ts             the paths in the output of sai that open a file
   shell.tsx            a terminal with a shell
-  terminal.ts          what this one and the pane of sai have in common
+  terminal.ts          what this one and the pane of sai have in common, with widths.ts for the columns of each character
   terminals.ts         which terminal is shown at the bottom, and starts and closes them
 ```
 
@@ -573,6 +573,8 @@ web/src/terminal/      sai and the shells
 - What runs in a pane is in `Project::running`, and the end of the server waits for that, also for a folder that was closed.
 - The output of a program can be anything, such as a file from a cloned repository.
   So the work and the memory for it in `modes.rs` have a limit for each byte.
+- xterm.js has to count the columns of each character as sai does, or letters stay behind a wide one, see `widths.ts`.
+  The table comes from the crate that ratatui uses, because the addons of xterm.js differ from it for thousands of characters.
 - xterm.js gives its own element the class `terminal`, so no other element may have it.
 - sai never asks the page for anything, because a late answer would be read as keys.
   What it has to know comes through a pipe, see `browser.rs`: the colors before it starts and when they change, and pasted images.
