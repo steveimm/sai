@@ -57,7 +57,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
   The first time, the colors are as the system.
 - The icon at the bottom left lists all shortcuts.
   Type words of an action to filter them, such as `next match`.
-- Drag the borders between the panes, or select one with **tab** and move it with the arrow keys.
+- Drag the borders between the panes and between both columns of a diff, or select one with **tab** and move it with the arrow keys.
 - After a list of matches or changes has moved, its buttons do nothing for half a second.
 
 On macOS, use **cmd** in place of **ctrl** for the shortcuts of the page and the editor, such as **cmd+s**.

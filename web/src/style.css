@@ -54,6 +54,7 @@
     --min-left: 160px;
     --min-middle: 200px;
     --min-sai: 320px;
+    --min-column: 120px;
     --min-views: 96px;
     --min-bottom: 72px;
     --min-list: 72px;
@@ -940,8 +941,23 @@ dialog .choices {
     fill: var(--green);
 }
 
-.diff .cm-mergeViewEditor:last-child {
-    border-left: 1px solid var(--line);
+/* The border needs both columns next to it, so the buttons between them come later in the page. */
+.diff .cm-mergeViewEditor {
+    flex-grow: var(--before);
+    min-width: var(--min-column);
+}
+
+.diff .cm-merge-revert {
+    order: 1;
+}
+
+.diff .border {
+    order: 2;
+}
+
+.diff .border + .cm-mergeViewEditor {
+    flex-grow: calc(100 - var(--before));
+    order: 3;
 }
 
 /* As high as a line, and as far from the top as the first one. */

@@ -1,8 +1,12 @@
 import { isolateHistory } from "@codemirror/commands"
 import { type Chunk, getChunks, getOriginalDoc, MergeView, originalDocChangeEffect, unifiedMergeView } from "@codemirror/merge"
-import { type ChangeSet, type EditorSelection, EditorState, type Extension, StateField, type Text } from "@codemirror/state"
-import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view"
+import { type ChangeSet, type EditorSelection, EditorState, type Extension, type Text } from "@codemirror/state"
+import { EditorView } from "@codemirror/view"
 import Undo2 from "lucide-solid/icons/undo-2"
+import { createComputed, createRoot, on } from "solid-js"
+import { Border } from "../page/border.tsx"
+import { sizes } from "../page/panes.ts"
+import { alignLines, borders, spaces } from "./aligned-lines.ts"
 import { wrap } from "./codemirror.ts"
 import { changesTo, compare, takeBack } from "./compare.ts"
 import { inOneColumn, marksInLines } from "./marks-in-lines.ts"
@@ -87,36 +91,19 @@ export const revertWith = (name: string) => (kind: "accept" | "reject") => {
     return button
 }
 
-class Border extends WidgetType {
-    toDOM() {
-        return document.createElement("div")
-    }
-    get estimatedHeight() {
-        return 0
-    }
-}
-
-const border = Decoration.widget({ widget: new Border(), block: true, side: -1 })
-
-/**
- * An empty block after each change. Off the screen, CodeMirror estimates the height of all lines between two blocks together.
- * Without these, each space that aligns wrapped lines would change the estimate, and aligning them would never end.
- */
-const borders = StateField.define<DecorationSet>({
-    create: () => Decoration.none,
-    update: (borders, { state, startState, changes }) => {
-        const now = getChunks(state)
-        if (!now || now.chunks === getChunks(startState)?.chunks) return borders.map(changes)
-        const ends = now.chunks.map(({ toA, toB }) => (now.side === "a" ? toA : toB))
-        return Decoration.set(ends.filter((end) => end <= state.doc.length).map((end) => border.range(end)))
-    },
-    provide: (field) => EditorView.decorations.from(field),
-})
-
 export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main, selection, canEdit }: Start): Shown {
+    let [frame, widths] = [0, ""]
     // The package misses changes of the height that come while it waits for the next frame. Then both sides would not be aligned.
     const align = EditorView.updateListener.of((update) => {
-        if (update.heightChanged || update.viewportChanged) view.reconfigure({})
+        if (update.heightChanged || update.viewportChanged) {
+            view.reconfigure({})
+            cancelAnimationFrame(frame)
+            frame = requestAnimationFrame(() => {
+                const now = [view.a, view.b].map(({ contentDOM }) => contentDOM.clientWidth).join(" ")
+                alignLines(view.a, view.b, now !== widths)
+                widths = now
+            })
+        }
         if (update.docChanged) alignNumbers()
     })
     // With line numbers of another width, the same line would be wrapped at another place.
@@ -142,7 +129,7 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
         button.append(icon.cloneNode(true))
         return button
     }
-    const shared = [extensions, borders, align, scrollBoth]
+    const shared = [extensions, borders, spaces, align, scrollBoth]
     const view: MergeView = new MergeView({
         parent,
         a: { doc: texts.before, extensions: [shared, readOnly, marksInLines("a")] },
@@ -150,14 +137,28 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
         diffConfig,
         ...(canEdit && { revertControls: "a-to-b", renderRevertControl: revert }),
     })
+    const [before, after] = [view.a, view.b].map(({ dom }) => dom.parentElement as HTMLElement)
+    const scrolled: Scrolled = { main: view.b, scroller: view.dom }
+    const removeBorder = createRoot((dispose) => {
+        before.after((<Border pane="before" isShown />) as Element)
+        // This runs before the page has the new width. A hidden view gets its place back when it is shown.
+        const hold = () => {
+            if (view.dom.clientWidth === 0) return
+            const place = scrollOf(scrolled, true)
+            queueMicrotask(() => scrollTo(scrolled, place))
+        }
+        createComputed(on(() => sizes().before, hold, { defer: true }))
+        return dispose
+    })
+    // The buttons for the changes, which are there when the user can edit.
+    after.parentElement?.append(...view.dom.querySelectorAll(".cm-merge-revert"))
     const update = (editor: EditorView, text: Text) => {
         const changes = changesTo(editor.state.doc, text)
         if (!changes.empty) editor.dispatch({ changes, annotations: ownStep })
         return changes
     }
     return {
-        main: view.b,
-        scroller: view.dom,
+        ...scrolled,
         update: ({ before, after }) => {
             update(view.a, before)
             return update(view.b, after)
@@ -166,7 +167,11 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
             alignNumbers()
             for (const side of [view.a, view.b]) wrap(side)
         },
-        destroy: () => view.destroy(),
+        destroy: () => {
+            cancelAnimationFrame(frame)
+            removeBorder()
+            view.destroy()
+        },
     }
 }
 

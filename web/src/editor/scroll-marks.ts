@@ -1,7 +1,8 @@
 import { type Chunk, getChunks } from "@codemirror/merge"
 import { getSearchQuery, SearchQuery, searchPanelOpen } from "@codemirror/search"
 import type { EditorState } from "@codemirror/state"
-import { type BlockInfo, BlockType, type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view"
+import { type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view"
+import { textOf } from "./aligned-lines.ts"
 
 /** From the left to the right, so that a changed line with a match shows both. */
 const KINDS = ["removed", "found", "added"] as const
@@ -56,10 +57,6 @@ function indexAt(ranges: Range[], position: number, start: number): number {
     }
     return start
 }
-
-/** What stands above a line, such as deleted lines, belongs to its block too. */
-const textOf = (block: BlockInfo) =>
-    (Array.isArray(block.type) ? block.type.find(({ type }) => type === BlockType.Text) : undefined) ?? block
 
 /** Shows on the scroll bar where the changes and the matches are. They are at the places to which the bar scrolls. */
 class ScrollMarks {
