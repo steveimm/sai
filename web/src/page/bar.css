@@ -24,6 +24,12 @@
     min-width: 12px;
 }
 
+.bar .version {
+    flex: none;
+    margin: 0 6px;
+    color: var(--dim);
+}
+
 .bar button {
     position: relative;
     flex: none;
