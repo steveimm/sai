@@ -8,6 +8,7 @@ import { setSought, setWanted, showsView, sought, wanted } from "../page/panes.t
 import { closeTab, goTo, openTab, previewTab, selectedTab, type Tab, tabs } from "../page/tabs.ts"
 import { createAttempt } from "../parts/attempt.ts"
 import { Button } from "../parts/button.tsx"
+import { copyItems } from "../parts/copy.ts"
 import { Dialog } from "../parts/dialog.tsx"
 import { type Item, openMenu } from "../parts/menu.tsx"
 import { Problem } from "../parts/problem.tsx"
@@ -15,6 +16,7 @@ import { Rows, type ShowRow } from "../parts/rows.tsx"
 import { folderOf, isOutside, isWithin, join, nameIn, parentsOf } from "../paths.ts"
 import { isPaths, isText, remembered } from "../remembered.ts"
 import { project, RequestError, request, watch } from "../server.ts"
+import { addToSai } from "../terminal/sai.tsx"
 import type { Entry } from "../types/Entry.ts"
 import type { Location } from "../types/Location.ts"
 import type { NewEntry } from "../types/NewEntry.ts"
@@ -263,6 +265,8 @@ export default function FilesView() {
             items.push(
                 { name: "Rename", shortcut: "f2", run: () => rename(path, row.isFolder) },
                 { name: "Delete", shortcut: "delete", run: () => setDeleting(path) },
+                { name: "Add to sai", run: () => addToSai(row.isFolder ? `${path}/` : path) },
+                ...copyItems(path, attempt),
             )
         }
         openMenu({ x: event.clientX, y: event.clientY }, items)

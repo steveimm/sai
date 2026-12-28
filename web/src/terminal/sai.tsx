@@ -14,10 +14,10 @@ export const [sessionName, setSessionName] = createSignal("")
 
 let paste = (_: string) => {}
 
-/** Shows sai and puts a text into its input, as if the user had pasted it. */
-export function insert(text: string) {
+/** Shows sai and names a file or a folder in its input, as if the user had pasted it. `lines` are such as `#10-20`. */
+export function addToSai(path: string, lines = "") {
     showSai()
-    paste(text)
+    paste(`@${/\s/.test(path) ? `"${path}"` : path}${lines} `)
 }
 
 /** The terminal of sai. The server runs sai, and all tabs show the same one. */

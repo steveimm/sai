@@ -160,7 +160,7 @@ web/src/parts/         what several views are made of
   rows.tsx             a long list of which only the rows on screen exist, with found.tsx for names and matches in it
   picker.tsx           a list with a field, over the page
   fields.tsx           the fields and switches of a search, in the project or in one file
-  menu.tsx             the menu of a right click
+  menu.tsx             the menu of a right click, with copy.ts for the entries that copy a path
   dialog.tsx           a question
   problem.tsx          says why something was not done, with attempt.ts for actions that can fail
   icons.ts             which icon a file has, with file-icon.tsx to show it
@@ -630,6 +630,7 @@ web/src/terminal/      sai and the shells
 - Files come and go while the user is in the tree, and a key there is only ever for the file that was selected.
   So its rows have keys, and when one is gone, also because it now shares its row, the list has the focus and no other file.
   Those of the changes have no keys, so the focus stays at its place on the screen, see `Rows`.
+- A page without an encrypted connection has no `navigator.clipboard`, so what a click copies goes through `parts/copy.ts`.
 
 #### Search
 

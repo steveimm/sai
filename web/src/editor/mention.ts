@@ -1,6 +1,6 @@
 import { EditorView } from "@codemirror/view"
 import { selectedTab } from "../page/tabs.ts"
-import { insert } from "../terminal/sai.tsx"
+import { addToSai } from "../terminal/sai.tsx"
 
 function focusedView(): EditorView | null {
     const editor = document.activeElement?.closest<HTMLElement>(".cm-editor")
@@ -20,5 +20,5 @@ function selectedLines({ dom, state }: EditorView): string {
 /** Names the selected file and its selected lines in the input of sai. */
 export function mention(view = focusedView()) {
     const path = selectedTab()?.path
-    if (path) insert(`@${/\s/.test(path) ? `"${path}"` : path}${view ? selectedLines(view) : ""} `)
+    if (path) addToSai(path, view ? selectedLines(view) : "")
 }

@@ -115,6 +115,9 @@ It runs your shell, which is the program in `SHELL`.
 - A right click has **New file**, **New folder**, **Rename** and **Delete**.
   The name of a new one can have a `/`, which creates the folders too.
   A deleted file cannot be brought back here, and a folder is deleted with its content.
+- **Add to sai** in this menu puts the file or the folder into the input of sai, such as `@src/main.rs` or `@src/`.
+- **Copy path** copies the whole path, and **Copy relative path** the one in this folder.
+  A right click on a tab of the middle has both too.
 - Files that git ignores are dim, and `.git` is not shown.
 - The page changes only files in this folder.
   A link that leads out of it can only be renamed or deleted.
@@ -415,7 +418,7 @@ With `--host`, other computers reach the server directly.
 With `--host 0.0.0.0`, it listens on all addresses of this computer, so replace `0.0.0.0` in the printed address by its name.
 The connection is not encrypted, so anyone who can read it gets the token.
 Use it only in a network that encrypts itself, such as with the address of this computer in Tailscale.
-Browsers do not let such a page copy to the clipboard.
+Browsers do not let sai and the programs in a terminal copy to the clipboard in such a page.
 
 ## Build it yourself
 

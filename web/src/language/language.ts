@@ -5,8 +5,8 @@ import { createEffect, createRoot, createSignal, untrack } from "solid-js"
 import type * as lsp from "vscode-languageserver-protocol"
 import { changesTo } from "../editor/compare.ts"
 import { type Document, documents } from "../editor/documents.ts"
-import { isOutside, join } from "../paths.ts"
-import { connection, openSocket, project, RETRY, type Socket } from "../server.ts"
+import { isOutside } from "../paths.ts"
+import { connection, openSocket, project, RETRY, type Socket, wholePath } from "../server.ts"
 import type { Ended } from "../types/Ended.ts"
 import type { LanguageServer } from "../types/LanguageServer.ts"
 import { clean, highlightLanguage } from "./documentation.ts"
@@ -60,8 +60,7 @@ export function pathOf(uri: string): string | undefined {
 }
 
 export function uriOf(path: string): string {
-    const whole = isOutside(path) ? path : join(project()?.folder ?? "", path)
-    return `file://${whole.split("/").map(encodeURIComponent).join("/")}`
+    return `file://${wholePath(path).split("/").map(encodeURIComponent).join("/")}`
 }
 
 /** A document that the server has open. It stays that until its last tab is closed, also while nothing shows it. */

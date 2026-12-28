@@ -1,4 +1,5 @@
 import { type Accessor, createEffect, createSignal, onCleanup, untrack } from "solid-js"
+import { isOutside } from "./paths.ts"
 import type { Failure } from "./types/Failure.ts"
 import type { FromPage } from "./types/FromPage.ts"
 import type { Git } from "./types/Git.ts"
@@ -35,6 +36,9 @@ const [reason, setReason] = createSignal("")
 let mayReload = () => true
 
 export { connection, exists, git, project, reason, terminals }
+
+/** The whole path of a file. One outside of the project has it already. */
+export const wholePath = (path: string) => (isOutside(path) ? path : `${project()?.folder.replace(/\/$/, "")}/${path}`)
 
 /** The address of the page for a folder. */
 export const addressOf = (folder: string) => `/?folder=${encodeURIComponent(folder).replaceAll("%2F", "/")}`
