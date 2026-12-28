@@ -23,6 +23,11 @@ pub async fn push(project: Arc<Project>, wanted: ShownBranch) -> Result<(), Fail
 pub async fn publish(project: Arc<Project>, wanted: ShownBranch) -> Result<(), Failure> {
     let (folder, repository) = (project.folder(), &project.repository);
     repository.check_branch(folder, &wanted).await?;
+    let is_published = async || state_now(folder).await.map(|state| state.ahead_behind.is_some());
+    // The page can still show the button for a moment, and what waits for a push must not go with a second click.
+    if is_published().await? {
+        return Ok(());
+    }
     let base = match &wanted.branch {
         Some(branch) => base_of(folder, branch).await?.map(|(remote, commit)| (branch, remote, commit)),
         None => None,
@@ -33,7 +38,9 @@ pub async fn publish(project: Arc<Project>, wanted: ShownBranch) -> Result<(), F
     repository.change(folder, ["push", &remote, &format!("{commit}:{place}")], "").await?;
     // git sets the upstream only for a push of the branch itself.
     repository.change(folder, ["config", &format!("branch.{branch}.remote"), &remote], "").await?;
-    repository.change(folder, ["config", &format!("branch.{branch}.merge"), &place], "").await.map(drop)
+    repository.change(folder, ["config", &format!("branch.{branch}.merge"), &place], "").await?;
+    // A clone of a single branch keeps nothing about others, so git could never say what is new.
+    if is_published().await? { Ok(()) } else { push(project, wanted).await }
 }
 
 /// The remote repository for a new branch, and the last commit of the branch that is there.
@@ -52,6 +59,10 @@ async fn base_of(folder: &Path, branch: &str) -> Result<Option<(String, String)>
         ("", _) => "origin",
         (chosen, _) => chosen,
     };
+    // A push goes to a branch with another name then.
+    if read(folder, ["config", &format!("remote.{remote}.push")]).await.is_ok() {
+        return Ok(None);
+    }
 
     let known = format!("--remotes={remote}");
     let new = read(folder, ["rev-list", "--first-parent", "--parents", &place, "--not", &known]).await?;
@@ -236,8 +247,11 @@ mod tests {
         trial.git(&["switch", "-qc", "team/new"]);
         commit("Two");
         commit("Three");
-        publish().await.unwrap();
-        assert_eq!(state().await, ("elsewhere/team/new".into(), Some(2)));
+        // The second click of a double click changes nothing.
+        for _ in 0..2 {
+            publish().await.unwrap();
+            assert_eq!(state().await, ("elsewhere/team/new".into(), Some(2)));
+        }
         assert_eq!(trial.git(&["log", "--format=%s", "elsewhere/team/new"]), "One");
         trial.push().await.unwrap();
         assert_eq!(state().await, ("elsewhere/team/new".into(), Some(0)));
@@ -253,6 +267,16 @@ mod tests {
         trial.git(&["switch", "-qc", "forked"]);
         publish().await.unwrap();
         assert_eq!(state().await, ("fork/forked".into(), Some(0)));
+
+        // Without the names of other branches, git does not know what is there.
+        trial.git(&["config", "remote.fork.fetch", "+refs/heads/main:refs/remotes/fork/main"]);
+        trial.git(&["push", "-q", "fork", "main"]);
+        trial.git(&["switch", "-qc", "unknown", "main"]);
+        commit("Five");
+        publish().await.unwrap();
+        assert_eq!(git_in(&trial.root.path().join("fork"), &["log", "-1", "--format=%s", "unknown"]), "Five");
+        trial.git(&["config", "remote.fork.fetch", "+refs/heads/*:refs/remotes/fork/*"]);
+        trial.git(&["switch", "-q", "forked"]);
 
         // Somebody has deleted the branch, whose name stays in the config.
         commit("Four");
@@ -412,6 +436,7 @@ mod tests {
         let project = || trial.project.clone();
         let message = Message { message: "Mine".into(), shown: shown(), files: Some(files) };
         let results = [
+            publish(project(), shown()).await,
             push(project(), shown()).await,
             pull(project(), shown()).await,
             sync(project(), shown()).await,

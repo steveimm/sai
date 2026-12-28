@@ -87,7 +87,7 @@ export function Picker<Item>(props: Props<Item>) {
         const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
         if (step && count > 0) select((selected() + step + count) % count)
         else if (event.key === "Enter" && !event.isComposing && !event.repeat) choose(event.ctrlKey)
-        else if (event.key === "Tab" && !event.shiftKey && props.complete) complete()
+        else if (event.key === "Tab" && !event.shiftKey && !event.isComposing && props.complete) complete()
         else return
         event.preventDefault()
     }
