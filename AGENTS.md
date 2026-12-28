@@ -84,6 +84,7 @@ src/tui/usage.rs       content of /usage
 src/tui/tree.rs        content of /tree, and where the conversation continues from each row
 src/tui/transcript.rs  list of cells with scrolling, selection and the live response
 src/tui/cell.rs        how each kind of cell looks
+src/tui/click.rs       counts double and triple clicks, for the transcript and the input box
 src/tui/panel.rs       the column on the right with the side chat or the pinned message
 src/tui/dialog.rs      dialog frame, list, pager, approval question
 src/tui/form.rs        fields to fill in
@@ -716,6 +717,8 @@ web/src/terminal/      sai and the shells
   A command that was moved to the background keeps a still `●`, because its end gets a line of its own.
 - A row below the input box keeps the focus after enter and while the user scrolls.
   Any key that is not for the list goes to the input box, so a letter cannot be a key of that list.
+- The mouse selects text in an input box to copy it, as in the transcript, and never moves the cursor.
+  The selection is a range of the draft, so the copy has no breaks of wrapped rows, and each change of the draft or the cursor ends it.
 - Tab completes, moves between fields or switches something in many places, and only then sends a follow-up, see `Composer::tab`.
   It sends nothing where the user can expect a completion, also when there is none, and nothing right after one.
   Otherwise, pressing it once too often would send half a message.

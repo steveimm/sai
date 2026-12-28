@@ -192,6 +192,11 @@ pub fn glyph_start(line: &Line<'_>, column: usize) -> usize {
     column
 }
 
+/// Whether a double click takes this character as a part of a word. Accents and vowel signs belong to the letter in front of them.
+pub fn is_word(text: &str) -> bool {
+    text.chars().next().is_some_and(|c| c.is_alphanumeric() || "_-./~:@+%#=?&".contains(c))
+}
+
 /// The part of a line between two columns, for copying.
 pub fn slice(line: &Line<'_>, from: usize, to: usize) -> String {
     let mut column = 0;

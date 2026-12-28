@@ -31,6 +31,7 @@ use crate::llm::message::Part;
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, new_id, plural, single_line};
 use crate::tui::cell::{Cell, FROM_MAIN, Icon};
+use crate::tui::click::DOUBLE_CLICK;
 use crate::tui::clipboard::{self, Copied, PASTE_TIME, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
@@ -44,7 +45,7 @@ use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, MARGIN, inset, truncate};
 use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, EDIT_KEY, Theme, accent, bold, dim, hint, hints, success, theme, warning};
-use crate::tui::transcript::{DOUBLE_CLICK, Skills, Transcript, prompt_text};
+use crate::tui::transcript::{Skills, Transcript, prompt_text};
 use crate::tui::usage;
 use crate::{Open, Options, start};
 
@@ -222,6 +223,8 @@ pub struct App {
     from_page: VecDeque<(SystemTime, Result<Pasted, &'static str>)>,
     dragging: Option<(u16, u16)>,
     drag_on_panel: bool,
+    /// Whether it began in the input box there.
+    drag_in_input: bool,
     /// Where the input box was in the last frame.
     input_area: Rect,
     /// Where the list above an input was in the last frame. Empty when there was none.
@@ -405,6 +408,7 @@ impl App {
             from_page: VecDeque::new(),
             dragging: None,
             drag_on_panel: false,
+            drag_in_input: false,
             input_area: Rect::default(),
             popup_area: Rect::default(),
             below: Vec::new(),
@@ -750,8 +754,8 @@ impl App {
         if self.pasting.is_some_and(|since| since.elapsed() > clipboard::paste_time()) {
             self.pasted(Err("Nothing was pasted, because the clipboard did not answer in time."));
         }
-        if let Some((x, y)) = self.dragging {
-            self.pane(None).drag(x, y);
+        if let Some(at) = self.dragging {
+            self.drag(at);
         }
         let ticked = std::mem::replace(&mut self.ticked, SystemTime::now());
         if ticked.elapsed().is_ok_and(|elapsed| elapsed > PAUSE) {
@@ -1479,6 +1483,23 @@ impl App {
         if on_panel { self.panel_transcript().expect("the panel shows one") } else { self.current() }
     }
 
+    /// The input box that a drag began in.
+    fn held_input(&mut self) -> Option<&mut Composer> {
+        match &mut self.panel.side {
+            _ if !self.drag_in_input => None,
+            Some(side) if self.drag_on_panel => Some(&mut side.composer),
+            _ => Some(&mut self.composer),
+        }
+    }
+
+    fn drag(&mut self, at: (u16, u16)) {
+        self.dragging = Some(at);
+        match self.held_input() {
+            Some(input) => input.drag(at),
+            None => self.pane(None).drag(at.0, at.1),
+        }
+    }
+
     fn wheel(&mut self, at: (u16, u16), direction: isize) {
         let rows = direction * WHEEL_ROWS;
         if let Some(list) = self.dialog.as_mut().and_then(Dialog::list) {
@@ -1516,10 +1537,11 @@ impl App {
         })
     }
 
-    /// Removes the selection in the conversation or the panel. Returns whether there was one.
-    fn clear_selections(&mut self) -> bool {
+    /// Removes the selection in the conversation, the panel or an input box. Returns whether there was one.
+    pub fn clear_selections(&mut self) -> bool {
         let on_panel = self.panel_transcript().is_some_and(Transcript::clear_selection);
-        self.current().clear_selection() || on_panel
+        let in_side = self.panel.side.as_mut().is_some_and(|side| side.composer.clear_selection());
+        self.current().clear_selection() | self.composer.clear_selection() | on_panel | in_side
     }
 
     /// Ends what the mouse button holds. Returns whether there was something.
@@ -1527,11 +1549,17 @@ impl App {
         if self.pager().is_some_and(Pager::release) || self.release_panel() {
             return true;
         }
-        let was_dragging = self.dragging.take().is_some();
-        if was_dragging && let Some(text) = self.pane(None).release() {
+        if self.dragging.take().is_none() {
+            return false;
+        }
+        let selected = match self.held_input() {
+            Some(input) => input.release(),
+            None => self.pane(None).release(),
+        };
+        if let Some(text) = selected {
             self.copy(&text);
         }
-        was_dragging
+        true
     }
 
     /// Does what enter does on an item in a dialog or below the input box. Returns whether the click was on one.
@@ -1581,16 +1609,16 @@ impl App {
                 } else if self.drag_on_panel && self.panel.shows_side() {
                     self.focus = Focus::Side;
                 }
-                let pane = self.pane(None);
-                if pane.contains(at.0, at.1) {
-                    pane.press(at.0, at.1);
+                self.drag_in_input = self.input_area.contains(at.into()) || self.panel.input.contains(at.into());
+                if let Some(input) = self.held_input() {
+                    input.press(at);
+                    self.dragging = Some(at);
+                } else if self.pane(None).contains(at.0, at.1) {
+                    self.pane(None).press(at.0, at.1);
                     self.dragging = Some(at);
                 }
             }
-            MouseEventKind::Drag(MouseButton::Left) if self.dragging.is_some() => {
-                self.dragging = Some(at);
-                self.pane(None).drag(at.0, at.1);
-            }
+            MouseEventKind::Drag(MouseButton::Left) if self.dragging.is_some() => self.drag(at),
             MouseEventKind::Up(MouseButton::Left) => drop(self.release()),
             _ => {}
         }

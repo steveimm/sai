@@ -153,8 +153,9 @@ In windows with less than 90 columns, the side chat takes the place of the conve
 
 ## Copy and paste
 
-Selected text is copied when the mouse button is released.
+Selected text is copied when the mouse button is released, in the conversation, in the panel and in the input.
 A double click selects a word and a triple click a line.
+A large paste in the input is copied as its text, and not as its label.
 Hold **shift** while you drag to select with the terminal itself, or **option** in iTerm2 and **fn** in macOS Terminal.
 
 Copying uses `wl-copy`, `xclip` or `xsel` on Linux.
