@@ -107,18 +107,21 @@ impl App {
         }
     }
 
-    /// The columns that the panel takes next to the conversation.
-    pub fn width_beside(&self, window: u16) -> u16 {
+    /// The widths of the conversation and of the panel next to it. None when the panel is not there or has no room.
+    pub fn split(&self, window: u16) -> Option<(u16, u16)> {
         let is_shown = window >= SPLIT_WIDTH && (self.panel.is_side_open || self.panel.pin.is_some());
-        if is_shown { width_at(self.shared.state.read().unwrap().panel.unwrap_or(SHARE), window) } else { 0 }
+        let width = is_shown.then(|| width_at(self.shared.state.read().unwrap().panel.unwrap_or(SHARE), window))?;
+        // One column stays empty in front of the line.
+        Some((window - width - 1, width))
     }
 
     /// Draws the panel and returns the room that is left for the conversation.
     pub fn draw_panel(&mut self, frame: &mut Frame, area: Rect) -> Rect {
         (self.panel.area, self.panel.line, self.panel.close, self.panel.input) = Default::default();
         let is_split = area.width >= SPLIT_WIDTH;
-        let width = if !is_split && self.reads_side() { area.width } else { self.width_beside(area.width) };
-        if width == 0 || usize::from(area.height) < MIN_PANEL_ROWS {
+        let alone = (!is_split && self.reads_side()).then_some((0, area.width));
+        let Some((conversation, width)) = self.split(area.width).or(alone) else { return area };
+        if usize::from(area.height) < MIN_PANEL_ROWS {
             return area;
         }
         let panel = &mut self.panel;
@@ -148,8 +151,7 @@ impl App {
         } else {
             self.draw_pin(frame, body);
         }
-        // One column stays empty in front of the line.
-        Rect { width: (area.width - width).saturating_sub(1), ..area }
+        Rect { width: conversation, ..area }
     }
 
     /// Handles a click on the frame of the panel. Returns whether it was one.

@@ -475,6 +475,7 @@ impl Composer {
         self.last = Change::Other;
         self.column = None;
         self.clear_selection();
+        self.click = None;
         let to = to.max(self.start());
         if to == self.cursor {
             return Key::Ignored;
@@ -563,7 +564,11 @@ impl Composer {
     /// The character or label at a place on screen. It is empty at the edges of a row.
     fn character_at(&self, (x, y): (u16, u16)) -> Range<usize> {
         let area = self.text_area;
-        let index = self.scroll + usize::from(y.saturating_sub(area.y));
+        let mut index = self.scroll + usize::from(y.saturating_sub(area.y));
+        // Below the box, only rows that the user has seen are selected.
+        if self.scroll < self.lowest_scroll() {
+            index = index.min((self.scroll + usize::from(area.height)).saturating_sub(1));
+        }
         let Some(row) = self.rows.get(index) else {
             let end = self.draft.text.len();
             return end..end;
@@ -1122,6 +1127,14 @@ mod tests {
         assert!(screen(&mut composer, 20, 7).0[1].contains("› 0"));
         // The text stays below the pointer when the next selection starts.
         assert_eq!(select(&mut composer, (0, 1), (0, 2)).unwrap(), "1\n2");
+        // Below the box, each step takes one more row, however far away the pointer is.
+        assert_eq!(select(&mut composer, (0, 4), (5, 40)).unwrap(), "4\n5");
+
+        // A key ends it also while the button is held.
+        composer.press((2 + GUTTER, 2));
+        press(&mut composer, "left");
+        composer.drag((2 + GUTTER, 4));
+        assert_eq!(composer.release(), None);
 
         press(&mut composer, "x");
         assert_eq!(composer.release(), None);

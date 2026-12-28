@@ -1657,9 +1657,9 @@ impl App {
         self.draw_agents(frame, inset(agents), &listed);
 
         // What is said about the conversation is only below it, so that it does not move the text in the panel.
-        let width_beside = self.width_beside(width);
+        let split = self.split(width);
         let queue = self.queue_lines();
-        let status = self.status_lines((width - width_beside).saturating_sub(MARGIN).into());
+        let status = self.status_lines(split.map_or(width, |(conversation, _)| conversation).saturating_sub(MARGIN).into());
         let status_rows = if status.is_empty() { 1 } else { status.len() + 2 };
 
         let most = height.saturating_sub(4);
@@ -1679,7 +1679,7 @@ impl App {
             (None, false) => {
                 let area = take(self.composer.height(width, (height / 2).max(3)).into());
                 // Otherwise the user would type into a side chat that is not on screen.
-                let other_rows = if width_beside > 0 { 1 } else { queue.len() + status_rows };
+                let other_rows = if split.is_some() { 1 } else { queue.len() + status_rows };
                 if self.focus == Focus::Side && usize::from(area.y) < MIN_PANEL_ROWS + other_rows {
                     self.focus = Focus::Input;
                     self.tell(Icon::Stopped, "The window is too low for the side chat.");
@@ -1691,7 +1691,7 @@ impl App {
             }
         };
 
-        if width_beside > 0 {
+        if split.is_some() {
             // The last row is for notices.
             let conversation = self.draw_panel(frame, Rect { height: rest.height.saturating_sub(1), ..rest });
             rest = Rect { height: rest.height, ..conversation };
@@ -1707,7 +1707,7 @@ impl App {
             frame.buffer_mut().set_line(text.x, y, &truncate(&line, text.width.into()), text.width);
         }
 
-        if width_beside == 0 {
+        if split.is_none() {
             rest = self.draw_panel(frame, rest);
         }
         if !rest.is_empty() {
@@ -2133,6 +2133,14 @@ mod tests {
         // A draft of several rows takes some from the panel, and the end is still in view.
         app.composer.set(Prompt { text: "\n".repeat(5), images: Vec::new() });
         assert_eq!(pinned(&mut app).last(), Some(&59));
+
+        // A long text in the narrower column leaves room for the key.
+        let retry = Some((1, Instant::now() + Duration::from_secs(9), "The server does not answer. ".repeat(9)));
+        let id = app.agent.id.clone();
+        app.views.get_mut(&id).unwrap().run = Some(Run { started: Instant::now(), generated: 0, activity: None, retry });
+        for width in [90, 120] {
+            assert!(draw_at(&mut app, width).contains("esc interrupt"));
+        }
     }
 
     #[tokio::test]
