@@ -93,7 +93,12 @@ export const isOffline = (error: unknown) => error instanceof RequestError && er
 interface Options {
     token?: string
     signal?: AbortSignal
+    /** Whether it looks at places outside of the project. One that reads a file or a folder there does not need this. */
+    isAnywhere?: boolean
 }
+
+/** How long the server can take to answer about a place outside. Its drive can hang, and the browser has only a few connections. */
+const MAX_OUTSIDE = 5000
 
 export const fail = () => {
     throw new RequestError(0, "There is no connection to sai serve.")
@@ -109,6 +114,16 @@ export async function request<Output>(
     return (await send(method, path, input, options)).json().catch(fail)
 }
 
+/** Makes requests of which only the latest one counts, so each one ends the one before. */
+export function latestOnly<Output>(method: string, path: string) {
+    let last = new AbortController()
+    return (input: Record<string, unknown>, isAnywhere: boolean) => {
+        last.abort()
+        last = new AbortController()
+        return request<Output>(method, path, input, { signal: last.signal, isAnywhere })
+    }
+}
+
 /** Yields the values of an answer that has each one in a line of its own, together with all others that have arrived by then. */
 export async function* requestLines<Output>(path: string, input: Record<string, unknown>, signal: AbortSignal): AsyncGenerator<Output[]> {
     const { body } = await send("POST", path, input, { signal })
@@ -121,14 +136,23 @@ export async function* requestLines<Output>(path: string, input: Record<string, 
     }
 }
 
-export async function send(method: string, path: string, input: Record<string, unknown>, { token, signal }: Options): Promise<Response> {
+export async function send(method: string, path: string, input: Record<string, unknown>, options: Options): Promise<Response> {
+    const { token, signal } = options
     const isGet = method === "GET"
+    // A large file takes a while, and the user has asked for it.
+    const isLimited = options.isAnywhere || (isGet && !input.isWanted && isOutside(String(input.path)))
+    const late = new AbortController()
+    const timer = isLimited ? setTimeout(() => late.abort(), MAX_OUTSIDE) : undefined
     const query = isGet ? `?${new URLSearchParams(Object.entries(input).map(([name, value]) => [name, String(value)]))}` : ""
     const headers: Record<string, string> = { authorization: `Bearer ${token ?? ownToken}` }
     if (!isGet) headers["content-type"] = "application/json"
     const body = isGet ? null : JSON.stringify(input)
-    const either = AbortSignal.any([alive.signal, ...(signal ? [signal] : [])])
-    const reply = await fetch(addressIn(path) + query, { method, headers, body, signal: either }).catch(fail)
+    const either = AbortSignal.any([alive.signal, late.signal, ...(signal ? [signal] : [])])
+    const reply = await fetch(addressIn(path) + query, { method, headers, body, signal: either }).catch(() => {
+        if (late.signal.aborted) throw new RequestError(504, "The drive does not answer.")
+        return fail()
+    })
+    clearTimeout(timer)
     // Another server has this address now, or the folder was closed, and only `connect` may ask for it again.
     if (token === undefined && [401, 410, 421].includes(reply.status)) fail()
     if (!reply.ok) throw new RequestError(reply.status, ((await reply.json().catch(fail)) as Failure).error)

@@ -70,6 +70,7 @@ pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming
         (&Method::POST, "/api/lines") => run(project, request, files::lines).await,
         (&Method::GET, "/api/names") => run(project, request, names::list).await,
         (&Method::POST, "/api/links") => run(project, request, names::follow).await,
+        (&Method::POST, "/api/paths") => run(project, request, names::locate).await,
         (&Method::POST, "/api/search") => search::search(project, read(request).await?),
         (&Method::POST, "/api/replace") => run(project, request, search::replace).await,
         (&Method::GET, "/api/changes") => run_async(project, request, changes::list).await,

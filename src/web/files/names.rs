@@ -20,7 +20,7 @@ pub struct Name {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Links {
     texts: Vec<String>,
-    /// The one in which the program runs that has written them.
+    /// Where a relative one starts, such as at the folder of the program that has written it.
     folder: String,
 }
 
@@ -55,8 +55,7 @@ fn list_disk(project: &Project, typed: &str) -> Vec<String> {
         found.filter_map(|(place, is_folder)| Some((place.file_name()?.to_str()?.to_string(), place, is_folder))).collect();
     found.sort_by_cached_key(|(name, _, is_folder)| (name != start, !is_folder, name.to_lowercase(), name.clone()));
 
-    let can_open = |place: &Path| place.is_file() && project.path_of(place).is_some();
-    let shown = found.into_iter().filter(|(_, place, is_folder)| *is_folder || can_open(place)).take(MAX_ITEMS);
+    let shown = found.into_iter().filter(|(_, place, is_folder)| *is_folder || file_at(project, place).is_some()).take(MAX_ITEMS);
     shown.map(|(name, _, is_folder)| format!("{folder}{name}{}", if is_folder { "/" } else { "" })).collect()
 }
 
@@ -71,13 +70,21 @@ pub fn below(path: &Path) -> Vec<(PathBuf, bool)> {
     entries.filter(|entry| entry.file_name().to_str().is_some_and(fits)).map(|entry| (entry.path(), is_folder(&entry))).collect()
 }
 
+/// The path for the page of a file that it can open.
+fn file_at(project: &Project, place: &Path) -> Option<String> {
+    let path = project.path_of(place).filter(|_| place.is_file())?;
+    project.reach(&path).ok().map(|_| path)
+}
+
 /// The file that each text names, if there is one, as a path of the page.
 pub fn follow(project: &Project, Links { texts, folder }: Links) -> Result<Vec<Option<String>>, Failure> {
-    let file = |text: &String| {
-        let place = resolve(text, Path::new(&folder));
-        place.is_file().then(|| project.path_of(&place))?
-    };
-    Ok(texts.iter().map(file).collect())
+    Ok(texts.iter().map(|text| file_at(project, &resolve(text, Path::new(&folder)))).collect())
+}
+
+/// The path of the page for each file that is about to be opened. It can be gone by now, which the page says then.
+pub fn locate(project: &Project, Links { texts, folder }: Links) -> Result<Vec<String>, Failure> {
+    let path = |text: String| project.path_of(&resolve(&text, Path::new(&folder))).unwrap_or(text);
+    Ok(texts.into_iter().map(path).collect())
 }
 
 #[cfg(test)]
@@ -118,6 +125,17 @@ mod tests {
         {
             assert_eq!(found(text, folder), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_file_is_opened_by_its_one_name_also_when_it_is_gone() {
+        let (root, project) = project();
+        let at = |path: &str| root.path().join(path).to_str().unwrap().to_string();
+        symlink("other", root.path().join("way")).unwrap();
+        let texts = ["src/a.rs", &at("work/src/a.rs"), "../way/only.rs", "../way/gone", "link.rs", "~/no-such-folder/a"].map(String::from);
+        let found = locate(&project, Links { texts: texts.into(), folder: at("work") }).unwrap();
+        let home = crate::text::home().join("no-such-folder/a").to_str().unwrap().to_string();
+        assert_eq!(found, ["src/a.rs".into(), "src/a.rs".into(), at("other/only.rs"), at("other/gone"), "link.rs".into(), home]);
     }
 
     #[test]

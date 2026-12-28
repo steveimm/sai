@@ -158,6 +158,7 @@ You can open, edit and save any text file that you may write on this computer, a
   **tab** completes the selected one, and **enter** opens a file or goes into a folder.
 - **ctrl+click** opens one from sai or a terminal, and a definition can lead to one.
 - The tab has the folder of the file behind its name.
+  A link opens the file to which it leads.
 - The page does not create, rename or delete files there.
   The list on the left, the search in all files and the changes leave them out.
 

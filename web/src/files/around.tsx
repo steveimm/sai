@@ -8,6 +8,7 @@ import { folderOf } from "../paths.ts"
 import { request } from "../server.ts"
 import type { Entry } from "../types/Entry.ts"
 import type { Location } from "../types/Location.ts"
+import { locate } from "./locate.ts"
 import { isIn, keyOf, partsOf, type Row, rowsOf } from "./tree.ts"
 import { pressIn, rowOf } from "./tree-keys.ts"
 import { FileRow } from "./tree-row.tsx"
@@ -33,10 +34,13 @@ export default function Around(props: { path: string; left: number; close: () =>
         setOpen(row.isOpen ? open().filter((path) => !parts.includes(path)) : [...open(), ...parts])
         if (!row.isOpen) load(row.path)
     }
-    const click = (event: MouseEvent, row: Row) => {
+    let isGone = false
+    const click = async (event: MouseEvent, row: Row) => {
         if (row.isFolder) return switchFolder(row)
+        const [path] = (await attempt(() => locate([row.path]))) ?? []
+        if (!path || isGone) return
         // The keyboard makes a click without a count.
-        goTo({ kind: "file", path: row.path }, undefined, event.detail === 0 ? openTab : previewTab)
+        goTo({ kind: "file", path }, undefined, event.detail === 0 ? openTab : previewTab)
         props.close()
     }
 
@@ -52,7 +56,6 @@ export default function Around(props: { path: string; left: number; close: () =>
         if (!list.contains(target as Node) && !(target as Element).closest(".crumbs button")) props.close()
     }
     addEventListener("pointerdown", pressOutside, { capture: true })
-    let isGone = false
     onCleanup(() => {
         isGone = true
         removeEventListener("pointerdown", pressOutside, { capture: true })

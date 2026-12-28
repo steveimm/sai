@@ -73,9 +73,8 @@ Object.assign(globalThis, {
     },
 })
 
-const { checkBeforeReload, connection, git, logIn, openAgain, reason, RequestError, request, requestLines, start, watch } = await import(
-    "../src/server.ts"
-)
+const { checkBeforeReload, connection, git, logIn, openAgain, reason, RequestError, request, latestOnly, requestLines, start, watch } =
+    await import("../src/server.ts")
 const settle = () => new Promise((done) => setImmediate(done))
 const terminal: ToPage = { type: "terminal", size: { columns: 80, rows: 24 }, isDark: true, progress: "running" }
 
@@ -209,4 +208,35 @@ test("values that arrive in parts are read as a whole", async (context) => {
     const found: unknown[] = []
     for await (const values of requestLines("/api/search", {}, new AbortController().signal)) found.push(values)
     assert.deepEqual(found, [[{ a: "é" }], [{ a: 2 }, { a: 3 }]])
+})
+
+test("a drive that hangs keeps no connection of the browser", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout"] })
+    /** What the browser still waits for. */
+    const waiting = new Set<string>()
+    context.mock.method(globalThis, "fetch", (address: string, { signal }: RequestInit) => {
+        waiting.add(address)
+        return new Promise((_, fail) => {
+            signal?.addEventListener("abort", () => {
+                waiting.delete(address)
+                fail(new TypeError())
+            })
+        })
+    })
+    const result = (asked: Promise<unknown>) => asked.catch((error) => error.status)
+
+    // Each key and each row below the pointer asks again.
+    const ask = latestOnly("POST", "/api/links")
+    const asked = [1, 2, 3].map(() => result(ask({}, true)))
+    await Promise.resolve()
+    assert.equal(waiting.size, 1)
+    assert.deepEqual(await Promise.all(asked.slice(0, 2)), [0, 0])
+
+    const files = ["/mnt/a", "src/a"].map((path) => result(request("GET", "/api/file", { path })))
+    context.mock.timers.tick(5000)
+    assert.deepEqual(await Promise.all([asked[2], files[0]]), [504, 504])
+    assert.deepEqual(
+        [...waiting].map((address) => address.split("?")[1]),
+        ["path=src%2Fa"],
+    )
 })

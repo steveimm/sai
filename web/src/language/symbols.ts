@@ -4,6 +4,7 @@ import { type Command, Decoration, type DecorationSet, type EditorView, type Key
 import type * as lsp from "vscode-languageserver-protocol"
 import { documents } from "../editor/documents.ts"
 import { isEditable } from "../editor/unsaved.ts"
+import { locate } from "../files/locate.ts"
 import { holdsMod } from "../page/keys.ts"
 import { setBottomOpen, showsBottom } from "../page/panes.ts"
 import { goTo, previewTab, selectedTab, type Tab } from "../page/tabs.ts"
@@ -124,13 +125,15 @@ function find(method: "definition" | "references", name: string): Command {
                 `textDocument/${method}`,
                 params,
             )
+            const named = [answer ?? []].flat().flatMap(({ uri, range }) => ({ path: pathOf(uri) ?? "", range }))
+            const places = named.filter(({ path }) => path)
+            const paths = await locate(places.map(({ path }) => path))
             // The user has gone on.
             if (view.state.doc !== doc || !view.state.selection.eq(selection)) return
 
             const found = new Map<string, lsp.Range[]>()
-            for (const { uri, range } of [answer ?? []].flat()) {
-                const path = pathOf(uri)
-                if (!path) continue
+            for (const [index, { range }] of places.entries()) {
+                const path = paths[index]
                 const ranges = found.get(path) ?? []
                 const isKnown = ranges.some(({ start }) => start.line === range.start.line && start.character === range.start.character)
                 if (!isKnown) found.set(path, [...ranges, range])

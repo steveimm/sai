@@ -204,6 +204,7 @@ web/src/files/         finding files
   tree.ts              the rows of a tree, from what the server lists or from the paths of some files,
                        with tree-row.tsx for their look and tree-keys.ts for their keys
   around.tsx           the list behind each part of the path above the text
+  locate.ts            the one path of the page for a file that is about to be opened
   names.tsx            opens a file by its name or its path
   search.tsx           the view of the search in all files
 
@@ -551,8 +552,13 @@ web/src/terminal/      sai and the shells
 - A whole path is that of a file outside, which only the user opens: with **ctrl+p**, a click on a path, or a definition.
   Whoever has the token can run commands in a terminal, so this gives no new power, but no address and nothing in a project may open one.
   Reading, listing, following and saving one file take both through `Project::reach`, and all else refuses a whole path.
-- `Project::path_of` gives each file its path for the page, so one of the project never has a second document by its whole path.
-  It gives none for a link in the project that leads out, because a cloned repository can have one with a harmless name.
+- A file with two paths would have two documents, each with unsaved text of its own.
+  So `Project::path_of` gives each one its path for the page: that in the project, or else the real one.
+  Whatever opens a file by a whole path asks for it first, see `locate.ts`.
+  A link in the project that leads out keeps its name and is refused, because a cloned repository can have one with a harmless name.
+- A drive outside can hang, and the browser has only a few connections, which saving needs too.
+  So `send` gives up a request that reads a place outside, see `MAX_OUTSIDE`, and `latestOnly` ends the one before.
+  The server follows the files outside in a loop of its own, see `follow_paths`.
 - A folder outside is listed without a look into its folders, because one can be a drive that hangs, or one for which macOS asks the user.
 - A cloned repository can have a link to `/dev/zero` or to a file of `/proc` anywhere, which has no end.
   So every file of the project is read with a limit, as in `files::read` and `read_text`, and `walker` looks at the files with rules first.

@@ -126,17 +126,15 @@ impl Project {
         if place.is_absolute() { Ok(follow_links(place).unwrap_or_else(|| place.into())) } else { self.resolve(path) }
     }
 
-    /// How the page names what is at a place: relative to the project, also when a link from outside leads into it, or else by its whole path.
-    /// None when nothing is there, and for a link in the project that leads out of it.
+    /// How the page names the file at a place, which can be gone: relative to the project, also when a link from outside leads into it,
+    /// or else by its real path. So one outside has only one name. A link in the project keeps its own, which `resolve` refuses if it leads out.
     pub fn path_of(&self, place: &Path) -> Option<String> {
-        let real = place.canonicalize().ok()?;
+        let folder = place.parent().and_then(|folder| folder.canonicalize().ok());
+        let in_folder = folder.zip(place.file_name()).map_or_else(|| place.to_path_buf(), |(folder, name)| folder.join(name));
+        let real = place.canonicalize().unwrap_or_else(|_| in_folder.clone());
         let has_dots = place.components().any(|part| part == Component::ParentDir);
-        let place = if has_dots { &place.parent()?.canonicalize().ok()?.join(place.file_name()?) } else { place };
-        let path = match place.strip_prefix(&self.folder) {
-            Ok(path) => real.starts_with(&self.folder).then_some(path)?,
-            Err(_) => real.strip_prefix(&self.folder).unwrap_or(place),
-        };
-        path.to_str().map(String::from)
+        let own = if has_dots { &in_folder } else { place }.strip_prefix(&self.folder);
+        own.or_else(|_| real.strip_prefix(&self.folder)).unwrap_or(&real).to_str().map(String::from)
     }
 
     /// The place of a path itself, also when it is a link, which `resolve` would follow. The project itself has none.
@@ -186,19 +184,24 @@ mod tests {
         for path in ["work/src/a", "secret"] {
             fs::write(at(path), "").unwrap();
         }
-        for (target, link) in [("src", "work/code"), ("../secret", "work/out"), ("work", "way"), ("secret", "other")] {
+        for (target, link) in [("src", "work/code"), ("../secret", "work/out"), ("work", "way"), ("secret", "other"), (".", "around")] {
             symlink(target, at(link)).unwrap();
         }
         let project = Project::new(at("work")).unwrap();
         let name = |path: &str| project.path_of(&at(path));
-        for (path, expected) in [("work/src/a", "src/a"), ("work/code/a", "code/a"), ("way/src/a", "src/a"), ("work/../way/src/a", "src/a")]
-        {
+        let own = [("work/src/a", "src/a"), ("work/code/a", "code/a"), ("way/src/a", "src/a"), ("work/../way/src/a", "src/a")];
+        for (path, expected) in own.into_iter().chain([("way/src/gone", "src/gone")]) {
             assert_eq!(name(path).as_deref(), Some(expected), "{path}");
         }
-        for (path, expected) in [("secret", "secret"), ("other", "other"), ("work/../secret", "secret")] {
-            assert_eq!(name(path).as_deref(), at(expected).to_str(), "{path}");
+        for path in ["secret", "other", "work/../secret", "work/../other", "around/secret", "around/other"] {
+            assert_eq!(name(path).as_deref(), at("secret").to_str(), "{path}");
         }
-        assert_eq!((name("work/out"), name("gone")), (None, None));
+        assert_eq!(name("around/gone").as_deref(), at("gone").to_str());
+        // Under its own name, it is refused.
+        for path in ["work/out", "work/../work/out"] {
+            assert_eq!(name(path).as_deref(), Some("out"), "{path}");
+        }
+        assert!(project.reach("out").is_err());
     }
 
     #[test]

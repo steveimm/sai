@@ -2,6 +2,6 @@
 
 export type Links = { texts: Array<string>, 
 /**
- * The one in which the program runs that has written them.
+ * Where a relative one starts, such as at the folder of the program that has written it.
  */
 folder: string, };
