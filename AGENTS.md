@@ -175,9 +175,9 @@ web/src/editor/        texts on screen
   marks-in-lines.ts    marks what has changed in a line, but not a line that is new or gone as a whole
   committed.ts         the version of a file in the latest commit, and what differs from it now
   blame.ts             says behind the line with the cursor which commit has changed it last
-  changed-lines.ts     marks the changed lines next to their numbers
+  changed-lines.ts     marks the changed lines next to their numbers and on the scroll bar
   scroll-bar.ts        the scroll bar of the editor and of a diff
-  scroll-marks.ts      shows on it where the changes and the matches are
+  scroll-marks.ts      shows on it where the changes, the matches and the errors are
   documents.ts         the open files: their text, saving and conflicts
   unsaved.ts           which files have unsaved text, and its copy in the browser
   wrapping.ts          whether long lines are wrapped
@@ -668,6 +668,8 @@ web/src/terminal/      sai and the shells
 - A mark on the scroll bar is where scrolling brings its line into view, so it comes from the heights that CodeMirror knows.
   These get better while the user scrolls, so a mark can move a little.
   `draw` goes from mark to mark and never through all matches, and the search for them runs in small steps, see `ScrollMarks`.
+- What else has marks there, such as the errors, says so with `marked`, because the editor loads nothing of the language servers.
+  A diff shows none of these, because red is the color of its removed lines.
 - The selection is drawn behind the text, so a background in the text hides it.
   That of a changed line lies below the selection, and all others in the text let it through, such as `--added-text`.
   To check a color, select it, search for it and look at it on a normal, a new and a deleted line, light and dark.

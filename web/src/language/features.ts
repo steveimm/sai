@@ -9,7 +9,7 @@ import { mod } from "../page/keys.ts"
 import { isOutside } from "../paths.ts"
 import { List, Over, State } from "./below.tsx"
 import { completion } from "./completion.ts"
-import { errorKeys } from "./errors.ts"
+import { errorKeys, problems } from "./errors.ts"
 import { fixes, showFixes } from "./fixes.ts"
 import { type OpenFile, serverFor } from "./language.ts"
 import { below, ownerOf, setBelow } from "./languages.ts"
@@ -42,6 +42,7 @@ const keys = Prec.high(keymap.of([...errorKeys, { key: "Escape", run: closeParam
 // The errors stand above the documentation, because their tooltip comes first.
 const common = [
     linter(null),
+    problems,
     completion,
     hoverTooltips(),
     parameters.of(signatureHelp()),
