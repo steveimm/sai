@@ -35,6 +35,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 
 - A click on the folder in the bar at the top lists the open folders with `●`, and below them those in which sai has worked before.
   Type a part of the name, or a path such as `~/projects/`, which also lists the folders below it.
+  **tab** puts the selected folder into the field.
 - **enter** opens a folder in this tab, and **ctrl+enter** or the middle button in a new one.
   The sai of the folder before goes on.
 - The `✕` of an open folder closes it and ends its sai and its terminals, after a question when a program runs in one of them.

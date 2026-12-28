@@ -87,6 +87,8 @@ export default function Folders() {
                 id={({ folder }) => folder}
                 type={setTyped}
                 choose={choose}
+                // The next list has the folders in this one.
+                complete={({ name }) => (name.endsWith("/") ? name : `${name}/`)}
                 close={close}
                 above={<Problem text={problem()} close={() => setProblem(undefined)} />}
             >

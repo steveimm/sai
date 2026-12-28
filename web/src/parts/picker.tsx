@@ -15,6 +15,8 @@ interface Props<Item> {
     type: (text: string) => void
     /** With ctrl or the middle button, in another tab of the browser. */
     choose: (item: Item, isElsewhere: boolean) => void
+    /** The text for an item that the tab key puts into the field. Without it, the key does nothing special. */
+    complete?: (item: Item) => string
     close: () => void
     /** Next to the field. */
     beside?: JSX.Element
@@ -30,7 +32,8 @@ export function Picker<Item>(props: Props<Item>) {
     let dialog!: HTMLDialogElement
     let field!: HTMLInputElement
     const [selected, setSelected] = createSignal(0)
-    const [chosen, setChosen] = createSignal<{ isElsewhere: boolean }>()
+    /** What happens to the selected item when the list is that of the text in the field. */
+    const [wanted, setWanted] = createSignal<{ run: (item: Item) => void }>()
     /** The one to which the user has gone. It stays selected when the list changes by itself. */
     let kept: string | undefined
     createEffect(
@@ -54,24 +57,37 @@ export function Picker<Item>(props: Props<Item>) {
     onCleanup(() => dialog.close())
     // The list can still be that of an earlier text when enter is pressed.
     createEffect(() => {
-        const how = chosen()
-        if (!how || props.isLoading) return
-        setChosen(undefined)
+        const now = wanted()
+        if (!now || props.isLoading) return
+        setWanted(undefined)
         const item = props.items?.[selected()]
-        if (item !== undefined) props.choose(item, how.isElsewhere)
+        if (item !== undefined) now.run(item)
     })
+    const choose = (isElsewhere: boolean) => setWanted({ run: (item) => props.choose(item, isElsewhere) })
+    const complete = () => {
+        const { value } = field
+        const run = (item: Item) => {
+            const text = props.complete?.(item)
+            // The user can have typed more in the meantime.
+            if (text === undefined || text === value || field.value !== value) return
+            field.value = text
+            type(text)
+        }
+        setWanted({ run })
+    }
 
     const press = (event: MouseEvent, index: number) => {
         // A button in the row has its own action.
         if ((event.target as Element).closest("button")) return
         select(index)
-        setChosen({ isElsewhere: event.ctrlKey || event.button === 1 })
+        choose(event.ctrlKey || event.button === 1)
     }
     const move = (event: KeyboardEvent) => {
         const count = props.items?.length ?? 0
         const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
         if (step && count > 0) select((selected() + step + count) % count)
-        else if (event.key === "Enter" && !event.isComposing && !event.repeat) setChosen({ isElsewhere: event.ctrlKey })
+        else if (event.key === "Enter" && !event.isComposing && !event.repeat) choose(event.ctrlKey)
+        else if (event.key === "Tab" && !event.shiftKey && props.complete) complete()
         else return
         event.preventDefault()
     }
