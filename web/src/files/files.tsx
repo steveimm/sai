@@ -256,7 +256,11 @@ export default function FilesView() {
         // In a row with several folders, it is about the one below the pointer.
         const path = (event.target as Element).closest<HTMLElement>("[data-path]")?.dataset.path ?? row?.path ?? ""
         const folder = row?.isFolder ? path : folderOf(path)
-        if (row) show(indexOf(row.path), true)
+        if (row && (event.target as Element).closest(".sticky")) {
+            // The list stays where it is, and no key acts on a row that is not marked.
+            show(undefined, true)
+            setChosen(row.path)
+        } else if (row) show(indexOf(row.path), true)
         const items: Item[] = [
             { name: "New file", run: () => startNaming({ folder, isFolder: false }) },
             { name: "New folder", run: () => startNaming({ folder, isFolder: true }) },
@@ -344,15 +348,16 @@ export default function FilesView() {
                 <Button name="New folder" icon={FolderPlus} size={16} press={() => createHere(true)} />
                 <Button name="Collapse folders" icon={CopyMinus} size={16} press={collapse} />
             </div>
-            <Rows rows={rows()} keyOf={keyOf} onReady={(ready) => (show = ready)}>
-                {(row) => (
+            <Rows rows={rows()} keyOf={keyOf} parentOf={(row) => row.parent} onReady={(ready) => (show = ready)}>
+                {(row, isCopy) => (
                     <Show
                         // Another name gets a new field, and the same one keeps its field when its row changes.
-                        when={row().isNamed && naming()}
+                        when={!isCopy && row().isNamed && naming()}
                         keyed
                         fallback={
                             <TreeRow
                                 item={row()}
+                                isCopy={isCopy}
                                 isPressed={row().path === selectedTab()?.path}
                                 isChosen={row() === current()}
                                 isDim={row().isIgnored}

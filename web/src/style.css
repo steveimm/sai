@@ -641,6 +641,22 @@ dialog .choices {
     width: 100%;
 }
 
+/* The browser scrolls to a name with the focus, and it must not end below the folders at the top. */
+.rows .name {
+    scroll-margin-top: var(--above);
+}
+
+.sticky {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    height: 0;
+}
+
+.sticky .row {
+    background: var(--background);
+}
+
 .row:hover {
     background: var(--hover);
 }
@@ -652,6 +668,11 @@ dialog .choices {
 .row:has(.name[aria-pressed="true"]),
 .row[aria-selected="true"] {
     background: var(--selected);
+}
+
+/* The innermost folder. */
+.sticky .row:first-child {
+    box-shadow: 0 1px var(--line);
 }
 
 .row .name {

@@ -21,6 +21,8 @@ export interface TreeItem {
 }
 
 export interface Row extends TreeItem {
+    /** The index of the row with its folder, or -1 at the top. */
+    parent: number
     isIgnored: boolean
     isNamed: boolean
 }
@@ -37,13 +39,13 @@ export const keyOf = (row: Row) => (row.isNamed ? "" : row.path)
 /** The rows of the tree, from the lists of the folders that were read. */
 export function rowsOf(entries: ReadonlyMap<string, Entry[]>, open: string[], naming?: Naming): Row[] {
     const [isOpen, found] = [new Set(open), [] as Row[]]
-    const addNew = (folder: string, depth: number) => {
+    const addNew = (folder: string, depth: number, parent: number) => {
         if (!naming || naming.path || naming.folder !== folder) return
         const { isFolder } = naming
-        found.push({ folder, path: "", name: "", depth, isFolder, isIgnored: false, isOpen: false, isNamed: true })
+        found.push({ folder, path: "", name: "", depth, parent, isFolder, isIgnored: false, isOpen: false, isNamed: true })
     }
-    const add = (folder: string, depth: number, isIgnored: boolean) => {
-        addNew(folder, depth)
+    const add = (folder: string, depth: number, parent: number, isIgnored: boolean) => {
+        addNew(folder, depth, parent)
         for (const entry of entries.get(folder) ?? []) {
             const path = join(folder, entry.name)
             const row = {
@@ -51,18 +53,19 @@ export function rowsOf(entries: ReadonlyMap<string, Entry[]>, open: string[], na
                 folder,
                 path,
                 depth,
+                parent,
                 isIgnored: isIgnored || entry.isIgnored,
                 isOpen: entry.isFolder && isOpen.has(path),
                 isNamed: false,
             }
             row.isNamed = !!naming?.path && isIn(row, naming.path)
-            found.push(row)
+            const index = found.push(row) - 1
             // They get a row of their own as soon as there is something else in them.
-            for (const part of partsOf(row).slice(0, -1)) addNew(part, depth + 1)
-            if (row.isOpen) add(path, depth + 1, row.isIgnored)
+            for (const part of partsOf(row).slice(0, -1)) addNew(part, depth + 1, index)
+            if (row.isOpen) add(path, depth + 1, index, row.isIgnored)
         }
     }
-    add("", 0, false)
+    add("", 0, -1, false)
     return found
 }
 

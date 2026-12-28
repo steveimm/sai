@@ -112,6 +112,9 @@ It runs your shell, which is the program in `SHELL`.
 - Folders that each have only the next one share a row, such as `src/main`.
   A right click there is about the one below the pointer, and the keys are about the last one.
 - The path of the selected file is above its text, and a click on a folder in it shows this folder in the list.
+- While you scroll through an open folder, its row and those of the folders around it stay at the top.
+  A click on one closes it.
+  They take at most 7 rows and less than half of the list, and the outermost ones come first.
 - A right click has **New file**, **New folder**, **Rename** and **Delete**.
   The name of a new one can have a `/`, which creates the folders too.
   A deleted file cannot be brought back here, and a folder is deleted with its content.

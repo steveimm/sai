@@ -158,6 +158,7 @@ web/src/parts/         what several views are made of
   button.tsx           a button that is only an icon
   small.tsx            such a button in a list that moves, which acts only on what the user has seen, see press.ts
   rows.tsx             a long list of which only the rows on screen exist, with found.tsx for names and matches in it
+  sticky.ts            which folders of a tree stay at the top of such a list
   picker.tsx           a list with a field, over the page
   fields.tsx           the fields and switches of a search, in the project or in one file
   menu.tsx             the menu of a right click, with copy.ts for the entries that copy a path
@@ -630,6 +631,8 @@ web/src/terminal/      sai and the shells
 - Files come and go while the user is in the tree, and a key there is only ever for the file that was selected.
   So its rows have keys, and when one is gone, also because it now shares its row, the list has the focus and no other file.
   Those of the changes have no keys, so the focus stays at its place on the screen, see `Rows`.
+- The folders at the top of the tree are copies of their rows, which lie over the list and never have the focus or a field.
+  What scrolls to a row or looks for the first one on the screen has to leave room for them, see `reveal` and `stickyEnd`.
 - A page without an encrypted connection has no `navigator.clipboard`, so what a click copies goes through `parts/copy.ts`.
 
 #### Search
