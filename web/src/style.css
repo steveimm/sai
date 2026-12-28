@@ -49,6 +49,7 @@
     --small-size: 11px;
 
     --strip: 44px;
+    --scroll-bar: 15px;
     --row: 32px;
     --list-row: 24px;
     --min-left: 160px;
@@ -919,26 +920,63 @@ dialog .choices {
     height: 100%;
 }
 
-/* On the scroll bar, which gets all clicks. Some browsers show the bar only while it is used, and then the marks are above the text. */
-.scroll-marks {
+/* The one of the browser is hidden, or below this one, because it cannot be hidden without the horizontal one. */
+.scroll-bar {
     position: absolute;
     right: 0;
-    width: 12px;
-    pointer-events: none;
+    width: var(--scroll-bar);
+    border-left: 1px solid var(--line);
+    background: var(--background);
+    touch-action: none;
+}
+
+.scroll-marks,
+.scroll-slider {
+    position: absolute;
+    width: 100%;
+}
+
+.scroll-marks {
+    height: 100%;
+}
+
+.scroll-slider {
+    background: var(--text);
+    opacity: 0.2;
+}
+
+.scroll-slider:hover,
+.scroll-slider:active {
+    opacity: 0.35;
 }
 
 .scroll-marks .removed {
+    transform: scaleX(7);
     fill: var(--red);
 }
 
+.scroll-marks .added {
+    transform: translateX(7px) scaleX(7);
+    fill: var(--green);
+}
+
 .scroll-marks .found {
-    transform: translateX(4px);
+    transform: translateX(4px) scaleX(6);
     fill: var(--dim);
 }
 
-.scroll-marks .added {
-    transform: translateX(8px);
-    fill: var(--green);
+.editor .cm-scroller {
+    scrollbar-width: thin;
+    scrollbar-gutter: stable;
+}
+
+.diff .cm-mergeView,
+.diff .text > .cm-editor > .cm-scroller {
+    scrollbar-width: none;
+}
+
+.cm-mergeViewEditors {
+    margin-right: var(--scroll-bar);
 }
 
 /* The border needs both columns next to it, so the buttons between them come later in the page. */

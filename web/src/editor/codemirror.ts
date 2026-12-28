@@ -41,7 +41,8 @@ const theme = EditorView.theme({
     "&": { height: "100%", color: "var(--text)", backgroundColor: "var(--background)", fontSize: "var(--size)" },
     "&.cm-focused": { outline: "none" },
     ".cm-scroller": { fontFamily: "var(--code-font)", lineHeight: "1.5" },
-    ".cm-content": { caretColor: "var(--text)" },
+    ".cm-content": { marginRight: "var(--scroll-bar)", caretColor: "var(--text)" },
+    ".cm-mergeView & .cm-content": { marginRight: 0 },
     ".cm-cursor": { borderLeftColor: "var(--text)" },
     // Firefox works for each frame of an animation, so the cursor stands still when nothing has happened for a while.
     "&.cm-focused > .cm-scroller > .cm-cursorLayer": { animationIterationCount: "10" },
@@ -157,6 +158,8 @@ export const common: Extension = [
     indentOnInput(),
     bracketMatching(),
     scrollMarks,
+    // Below the scroll bar, nobody would see the cursor.
+    EditorView.scrollMargins.of(() => ({ right: 15 })),
     EditorState.phrases.of(phrases),
     keymap.of([...lineKeys, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
     theme,

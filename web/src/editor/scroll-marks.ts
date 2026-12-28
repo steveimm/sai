@@ -4,9 +4,8 @@ import type { EditorState } from "@codemirror/state"
 import { type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view"
 import { textOf } from "./aligned-lines.ts"
 
-/** From the left to the right, so that a changed line with a match shows both. */
-const KINDS = ["removed", "found", "added"] as const
-const LANE = 4
+/** The last one is above the others. */
+const KINDS = ["removed", "added", "found"] as const
 const MIN_HEIGHT = 3
 
 /** The search waits so long for the next key, in milliseconds, and never holds up the page for much longer than a step. */
@@ -79,7 +78,6 @@ class ScrollMarks {
         this.view = view
         this.chunks = getChunks(view.state)?.chunks
         this.dom.classList.add("scroll-marks")
-        this.dom.setAttribute("aria-hidden", "true")
         this.dom.append(...this.paths)
         this.search(view.state)
         this.redraw()
@@ -142,8 +140,8 @@ class ScrollMarks {
         const added = now.map(({ fromB, endB }) => ({ from: fromB, to: endB }))
         return [
             side === "a" || isAbove ? this.draw(removed, isAbove) : "",
-            this.matches.map((matches) => this.draw(matches)).join(""),
             side === "b" ? this.draw(added) : "",
+            this.matches.map((matches) => this.draw(matches)).join(""),
         ]
     }
 
@@ -161,7 +159,7 @@ class ScrollMarks {
             const [first, last] = isAbove ? this.above(ranges[index]) : this.rowsOf(ranges[index])
             const top = Math.min(Math.max(bottom, Math.round((start + first) * scale)), clientHeight - MIN_HEIGHT)
             bottom = Math.max(top + MIN_HEIGHT, Math.round((start + last) * scale))
-            path += `M0 ${top}h${LANE}V${bottom}h-${LANE}z`
+            path += `M0 ${top}h1V${bottom}h-1z`
             index = indexAt(ranges, this.positionAt(bottom / scale - start), index + 1)
         }
         return path
@@ -195,13 +193,10 @@ class ScrollMarks {
 
     private write(paths: string[]) {
         const { scroller } = this
-        if (!scroller) return
-        if (!this.dom.parentNode) {
-            scroller.after(this.dom)
+        if (scroller && !this.dom.parentNode) {
+            scroller.nextElementSibling?.prepend(this.dom)
             this.observer.observe(scroller)
         }
-        this.dom.style.top = `${scroller.offsetTop}px`
-        this.dom.style.height = `${scroller.clientHeight}px`
         for (const [index, path] of paths.entries()) this.paths[index].setAttribute("d", path)
     }
 }

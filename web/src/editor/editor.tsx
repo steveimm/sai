@@ -21,6 +21,7 @@ import { isOutside } from "../paths.ts"
 import { inOneColumn } from "./marks-in-lines.ts"
 import { Notices } from "./notices.tsx"
 import { Question } from "./question.tsx"
+import { addScrollBar } from "./scroll-bar.ts"
 import { isWrapping } from "./wrapping.ts"
 
 /** What the editor has to restore when the user comes back to a file. */
@@ -50,6 +51,7 @@ export default function Editor() {
 
     onMount(() => {
         const view = new EditorView({ parent: container })
+        addScrollBar(view.scrollDOM)
         const places = new WeakMap<Document, Place>()
         let shown: Document | undefined
         let scroll: Place["scroll"] = atTop

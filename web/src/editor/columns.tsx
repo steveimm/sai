@@ -10,6 +10,7 @@ import { alignLines, borders, spaces } from "./aligned-lines.ts"
 import { wrap } from "./codemirror.ts"
 import { changesTo, diffConfig, takeBack } from "./compare.ts"
 import { inOneColumn, marksInLines } from "./marks-in-lines.ts"
+import { addScrollBar } from "./scroll-bar.ts"
 import { isWrapping } from "./wrapping.ts"
 
 export interface Texts {
@@ -136,6 +137,7 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
     })
     const [before, after] = [view.a, view.b].map(({ dom }) => dom.parentElement as HTMLElement)
     const scrolled: Scrolled = { main: view.b, scroller: view.dom }
+    const removeBar = addScrollBar(view.dom)
     const removeBorder = createRoot((dispose) => {
         before.after((<Border pane="before" isShown />) as Element)
         // This runs before the page has the new width. A hidden view gets its place back when it is shown.
@@ -167,6 +169,7 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
         destroy: () => {
             cancelAnimationFrame(frame)
             removeBorder()
+            removeBar()
             view.destroy()
         },
     }
@@ -184,6 +187,7 @@ export function oneColumn(parent: HTMLElement, texts: Texts, start: Start): Show
         if (!original.empty || !changes.empty) main.dispatch({ changes, effects, annotations: ownStep })
         return changes
     }
+    addScrollBar(main.scrollDOM)
     return { main, scroller: main.scrollDOM, update, destroy: () => main.destroy() }
 }
 

@@ -176,7 +176,8 @@ web/src/editor/        texts on screen
   committed.ts         the version of a file in the latest commit, and what differs from it now
   blame.ts             says behind the line with the cursor which commit has changed it last
   changed-lines.ts     marks the changed lines next to their numbers
-  scroll-marks.ts      shows on the scroll bar where the changes and the matches are
+  scroll-bar.ts        the scroll bar of the editor and of a diff
+  scroll-marks.ts      shows on it where the changes and the matches are
   documents.ts         the open files: their text, saving and conflicts
   unsaved.ts           which files have unsaved text, and its copy in the browser
   wrapping.ts          whether long lines are wrapped
@@ -644,6 +645,9 @@ web/src/terminal/      sai and the shells
   In columns of different widths, a line has more rows on one side, and the package knows nothing of that, see `alignLines`.
   To check a change of this, scroll through a diff with thousands of long lines, also with another share of the columns:
   afterwards, both sides are aligned and nothing is drawn any more, and a line on screen has moved only as far as the user has scrolled.
+- The editor and a diff have a scroll bar of their own, because Firefox lets a page choose only between two widths,
+  and the one of macOS is above the text and hides itself.
+  The one of the browser is still below it in the editor, or the horizontal one would be hidden too.
 - A mark on the scroll bar is where scrolling brings its line into view, so it comes from the heights that CodeMirror knows.
   These get better while the user scrolls, so a mark can move a little.
   `draw` goes from mark to mark and never through all matches, and the search for them runs in small steps, see `ScrollMarks`.
