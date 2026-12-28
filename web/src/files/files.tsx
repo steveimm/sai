@@ -288,7 +288,7 @@ export default function FilesView() {
         }
         openMenu({ x: event.clientX, y: event.clientY }, items)
     }
-    /** The buttons above the tree take no focus, so they end a field themselves. As everywhere else, its name counts. */
+    /** The buttons above the tree and the folders at its top take no focus, so they end a field themselves. Its name counts. */
     const leaveField = () => view.querySelector("input")?.blur()
     const createHere = (isFolder: boolean) => {
         const row = current()
@@ -335,6 +335,7 @@ export default function FilesView() {
         run()
     }
     const click = (event: MouseEvent, row: Row) => {
+        leaveField()
         setProblem(undefined)
         if (!row.isFolder) opened = row.path
         // The keyboard makes a click without a count.

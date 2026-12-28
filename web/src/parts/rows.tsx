@@ -161,8 +161,11 @@ export function Rows<Row>(props: {
     /** The folder at the top that is clicked. */
     let clicked: { key: string | number; place: number } | undefined
     const holdSticky = (event: MouseEvent) => {
+        clicked = undefined
+        // A press on one of them and a release on another is a click on neither.
         const row = (event.target as Element).closest<HTMLElement>("[data-index]")
-        const key = keyAt(Number(row?.dataset.index))
+        if (!row) return
+        const key = keyAt(Number(row.dataset.index))
         // One that is on its way out comes back as a whole.
         clicked = { key, place: Math.ceil(sticky().get(key)?.y ?? 0) }
     }

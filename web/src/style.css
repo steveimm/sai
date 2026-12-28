@@ -641,8 +641,8 @@ dialog .choices {
     width: 100%;
 }
 
-/* The browser scrolls to a name with the focus, and it must not end below the folders at the top. */
-.rows .name {
+/* The browser scrolls to a name or a field with the focus, and it must not end below the folders at the top. */
+.rows :is(.name, input) {
     scroll-margin-top: var(--above);
 }
 
