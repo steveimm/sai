@@ -33,6 +33,7 @@ import { tags } from "@lezer/highlight"
 import { askPart, serverOf, setServed } from "../language/languages.ts"
 import type { Place } from "../page/tabs.ts"
 import type { Document } from "./documents.ts"
+import { scrollMarks } from "./scroll-marks.ts"
 import { isWrapping } from "./wrapping.ts"
 
 /** The colors come from style.css, so they change between light and dark without a change here. */
@@ -79,7 +80,7 @@ const theme = EditorView.theme({
         background: "var(--background)",
         font: "var(--size) var(--font)",
     },
-    // The package counts on this height until it can measure it.
+    // In one column, the middle of a very long deletion.
     ".cm-collapsedLines": {
         height: "27px",
         padding: "0 12px",
@@ -155,6 +156,7 @@ export const common: Extension = [
     history(),
     indentOnInput(),
     bracketMatching(),
+    scrollMarks,
     EditorState.phrases.of(phrases),
     keymap.of([...lineKeys, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
     theme,

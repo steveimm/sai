@@ -6,8 +6,8 @@ import { createEffect, createMemo, on, onCleanup, onMount, Show } from "solid-js
 import { mayTakeFocus } from "../page/focus.ts"
 import { codeMenu } from "./code-menu.ts"
 import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf, wrap } from "./codemirror.ts"
-import { readOnly, revertWith, wrapInPlace } from "./columns.tsx"
-import { changesTo, compare } from "./compare.ts"
+import { diffConfig, readOnly, revertWith, wrapInPlace } from "./columns.tsx"
+import { changesTo } from "./compare.ts"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
 // It has to know each place that the user leaves.
@@ -33,10 +33,7 @@ const comparison = new Compartment()
 const features = new Compartment()
 
 /** Shows what is on disk above each place where the text differs. */
-const compareWith = (original: Text) => [
-    unifiedMergeView({ original, mergeControls: revertWith("Load"), diffConfig: { override: compare } }),
-    inOneColumn,
-]
+const compareWith = (original: Text) => [unifiedMergeView({ original, mergeControls: revertWith("Load"), diffConfig }), inOneColumn]
 
 /** Shows the file of the selected tab. One editor serves all of them, with a state for each. */
 export default function Editor() {

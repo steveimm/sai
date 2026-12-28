@@ -910,8 +910,34 @@ dialog .choices {
     min-height: 0;
 }
 
+.diff .text {
+    position: relative;
+}
+
 .diff .cm-mergeView {
     height: 100%;
+}
+
+/* On the scroll bar, which gets all clicks. Some browsers show the bar only while it is used, and then the marks are above the text. */
+.scroll-marks {
+    position: absolute;
+    right: 0;
+    width: 12px;
+    pointer-events: none;
+}
+
+.scroll-marks .removed {
+    fill: var(--red);
+}
+
+.scroll-marks .found {
+    transform: translateX(4px);
+    fill: var(--accent);
+}
+
+.scroll-marks .added {
+    transform: translateX(8px);
+    fill: var(--green);
 }
 
 .diff .cm-mergeViewEditor:last-child {

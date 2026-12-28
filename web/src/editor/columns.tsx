@@ -1,23 +1,15 @@
 import { isolateHistory } from "@codemirror/commands"
-import {
-    type Chunk,
-    getChunks,
-    getOriginalDoc,
-    MergeView,
-    mergeViewSiblings,
-    originalDocChangeEffect,
-    uncollapseUnchanged,
-    unifiedMergeView,
-} from "@codemirror/merge"
+import { type Chunk, getChunks, getOriginalDoc, MergeView, originalDocChangeEffect, unifiedMergeView } from "@codemirror/merge"
 import { type ChangeSet, type EditorSelection, EditorState, type Extension, StateField, type Text } from "@codemirror/state"
-import { BlockType, Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view"
+import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view"
 import Undo2 from "lucide-solid/icons/undo-2"
 import { wrap } from "./codemirror.ts"
 import { changesTo, compare, takeBack } from "./compare.ts"
 import { inOneColumn, marksInLines } from "./marks-in-lines.ts"
 import { isWrapping } from "./wrapping.ts"
 
-const options = { diffConfig: { override: compare }, collapseUnchanged: {} }
+/** How the package compares two texts. */
+export const diffConfig = { override: compare }
 
 export interface Texts {
     before: Text
@@ -95,23 +87,6 @@ export const revertWith = (name: string) => (kind: "accept" | "reject") => {
     return button
 }
 
-/** Shows unchanged lines again when the cursor gets there, such as by a search, or what the user types would land out of sight. */
-const unfoldAtCursor = EditorView.updateListener.of(({ view, selectionSet, docChanged, focusChanged }) => {
-    if (!selectionSet && !docChanged && !(focusChanged && view.hasFocus)) return
-    const { head, from: start, to: end } = view.state.selection.main
-    const { type, from } = view.lineBlockAt(head)
-    // What is typed over everything is in view.
-    const isEverything = start === 0 && end === view.state.doc.length && end > 0
-    if (type !== BlockType.WidgetRange || isEverything) return
-    view.dispatch({ effects: [uncollapseUnchanged.of(from), EditorView.scrollIntoView(head, { y: "center" })] })
-
-    const other = mergeViewSiblings(view)?.a
-    if (!other) return
-    // The lines are the same on both sides, so they are as far from the change above them.
-    const above = getChunks(view.state)?.chunks.findLast(({ toB }) => toB <= from)
-    other.dispatch({ effects: uncollapseUnchanged.of(above ? from - above.toB + above.toA : from) })
-})
-
 class Border extends WidgetType {
     toDOM() {
         return document.createElement("div")
@@ -171,8 +146,8 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
     const view: MergeView = new MergeView({
         parent,
         a: { doc: texts.before, extensions: [shared, readOnly, marksInLines("a")] },
-        b: { doc: texts.after, extensions: [shared, main, unfoldAtCursor, marksInLines("b")], selection },
-        ...options,
+        b: { doc: texts.after, extensions: [shared, main, marksInLines("b")], selection },
+        diffConfig,
         ...(canEdit && { revertControls: "a-to-b", renderRevertControl: revert }),
     })
     const update = (editor: EditorView, text: Text) => {
@@ -197,8 +172,8 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
 
 export function oneColumn(parent: HTMLElement, texts: Texts, start: Start): Shown {
     const mergeControls = start.canEdit && revertWith("Revert")
-    const merge = unifiedMergeView({ original: texts.before, mergeControls, ...options })
-    const extensions = [start.extensions, start.main, unfoldAtCursor, EditorView.lineWrapping, merge, inOneColumn]
+    const merge = unifiedMergeView({ original: texts.before, mergeControls, diffConfig })
+    const extensions = [start.extensions, start.main, EditorView.lineWrapping, merge, inOneColumn]
     const main = new EditorView({ parent, doc: texts.after, selection: start.selection, extensions })
     const update = ({ before, after }: Texts) => {
         const original = changesTo(getOriginalDoc(main.state), before)
@@ -229,18 +204,20 @@ export function scrollOf({ main, scroller }: Scrolled, isExact = false): Scroll 
     return { position, margin: (main.coordsAtPos(position)?.top ?? top) - top }
 }
 
-/** What unfolds or grows above this place does not move it. */
+/** Two columns get the space that aligns their lines in the next frame, and again when the lines that are drawn then have another height. */
+const SETTLING_FRAMES = 4
+
+/** What grows above this place does not move it. */
 export function scrollTo({ main }: Scrolled, { position, margin }: Scroll) {
     const { doc } = main.state
-    const go = () => {
+    const go = (frames: number) => {
         const target = Math.min(position, doc.length)
         // In the next frame, the editor can have another file.
-        if (main.dom.isConnected && main.state.doc === doc)
-            main.dispatch({ effects: EditorView.scrollIntoView(target, { y: "start", yMargin: margin }) })
+        if (!main.dom.isConnected || main.state.doc !== doc) return
+        main.dispatch({ effects: EditorView.scrollIntoView(target, { y: "start", yMargin: margin }) })
+        if (frames > 0) requestAnimationFrame(() => go(frames - 1))
     }
-    go()
-    // Two columns get the space that aligns their lines only in the next frame.
-    requestAnimationFrame(go)
+    go(SETTLING_FRAMES)
 }
 
 /** Wraps lines or not, and what is on screen stays there. A hidden view gets its place back when it is shown. */

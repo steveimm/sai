@@ -131,11 +131,16 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         container.addEventListener("scroll", remember, { capture: true, passive: true })
     })
 
+    /** The lines above can get the space that aligns them only after a jump. */
+    const settle = (shown: Shown) => scrollTo(shown, scrollOf(shown))
     /** Also when the view is made, because it can be asked for before that. */
     const takeFocus = (goal: ReturnType<typeof target>) => {
         if (!shown || !goal || goal === reached || !isSame(goal.tab, props.tab)) return
         reached = goal
-        if (goal.place) goToPlace(shown.main, goal.place)
+        if (goal.place) {
+            goToPlace(shown.main, goal.place)
+            settle(shown)
+        }
         if (goal.takesFocus && mayTakeFocus(".views")) shown.main.focus()
     }
     const follow = (shown: Shown, now: Texts) => {
@@ -172,9 +177,11 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         shown = (isWide ? twoColumns : oneColumn)(container, now, start)
         made = { isWide, document, texts: now }
         shown.wrap?.()
-        // At the start of the text, the cursor would be in folded lines.
         const first = state ? undefined : getChunks(shown.main.state)?.chunks[0]
-        if (first) shown.main.dispatch({ selection: { anchor: first.fromB } })
+        if (first) {
+            shown.main.dispatch({ selection: { anchor: first.fromB } })
+            scroll ??= { position: first.fromB, margin: shown.scroller.clientHeight / 3 }
+        }
         if (hadFocus) shown.main.focus()
         if (scroll) scrollTo(shown, scroll)
         if (document) {
@@ -218,8 +225,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
                 if (!step || !shown || !props.isShown) return
                 shown.main.focus()
                 ;(step.by > 0 ? goToNextChunk : goToPreviousChunk)(shown.main)
-                // The lines above can get the space that aligns them only after the jump.
-                scrollTo(shown, scrollOf(shown))
+                settle(shown)
             },
             { defer: true },
         ),
