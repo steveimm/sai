@@ -232,11 +232,13 @@ test("a drive that hangs keeps no connection of the browser", async (context) =>
     assert.equal(waiting.size, 1)
     assert.deepEqual(await Promise.all(asked.slice(0, 2)), [0, 0])
 
-    const files = ["/mnt/a", "src/a"].map((path) => result(request("GET", "/api/file", { path })))
+    const folder = result(request("GET", "/api/files", { path: "/mnt/a" }, { isAnywhere: true }))
+    // Reading a file can take longer on a slow drive.
+    result(request("GET", "/api/file", { path: "/mnt/a/b" }))
     context.mock.timers.tick(5000)
-    assert.deepEqual(await Promise.all([asked[2], files[0]]), [504, 504])
+    assert.deepEqual(await Promise.all([asked[2], folder]), [504, 504])
     assert.deepEqual(
         [...waiting].map((address) => address.split("?")[1]),
-        ["path=src%2Fa"],
+        ["path=%2Fmnt%2Fa%2Fb"],
     )
 })

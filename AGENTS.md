@@ -554,10 +554,12 @@ web/src/terminal/      sai and the shells
   Reading, listing, following and saving one file take both through `Project::reach`, and all else refuses a whole path.
 - A file with two paths would have two documents, each with unsaved text of its own.
   So `Project::path_of` gives each one its path for the page: that in the project, or else the real one.
-  Whatever opens a file by a whole path asks for it first, see `locate.ts`.
+  The lists ask for it before they open a whole path, see `locate.ts`.
+  A definition does not, because the language server knows a package that is linked into the environment only by the path of the link.
   A link in the project that leads out keeps its name and is refused, because a cloned repository can have one with a harmless name.
 - A drive outside can hang, and the browser has only a few connections, which saving needs too.
-  So `send` gives up a request that reads a place outside, see `MAX_OUTSIDE`, and `latestOnly` ends the one before.
+  So `send` gives up a request for a name or a list outside, see `isAnywhere`, and `latestOnly` ends the one before.
+  Reading a file has only its usual limit, because a slow drive can need longer.
   The server follows the files outside in a loop of its own, see `follow_paths`.
 - A folder outside is listed without a look into its folders, because one can be a drive that hangs, or one for which macOS asks the user.
 - A cloned repository can have a link to `/dev/zero` or to a file of `/proc` anywhere, which has no end.

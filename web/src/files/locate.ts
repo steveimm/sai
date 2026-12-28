@@ -5,11 +5,11 @@ import type { Links } from "../types/Links.ts"
 export const isOnDisk = (path: string) => /^(\/|~\/|\.\.\/)/.test(path)
 
 /**
- * The path of the page for each file that is about to be opened, by which it has only one document.
- * A path from outside can lead to a file of the project, and through a link.
+ * The path of the page for a place on the disk that is about to be opened, by which it has only one document.
+ * It can lead to a file of the project, and through a link. A path of the project must not come here, because a folder there can be named `~`.
  */
-export async function locate(paths: string[]): Promise<string[]> {
-    if (!paths.some(isOnDisk)) return paths
-    const input = { texts: paths, folder: project()?.folder ?? "" } satisfies Links
-    return request<string[]>("POST", "/api/paths", input, { isAnywhere: true })
+export async function locate(place: string): Promise<string> {
+    const input = { texts: [place], folder: project()?.folder ?? "" } satisfies Links
+    const [path] = await request<string[]>("POST", "/api/paths", input, { isAnywhere: true })
+    return path
 }

@@ -1,4 +1,4 @@
-import { createMemo, createResource, createSignal, Show } from "solid-js"
+import { createMemo, createResource, createSignal, onCleanup, Show } from "solid-js"
 import { setShowsNames } from "../page/panes.ts"
 import { goTo } from "../page/tabs.ts"
 import { FileName } from "../parts/found.tsx"
@@ -22,12 +22,16 @@ export default function Names() {
     }
     const [found] = createResource<Found, Name>(() => ({ query: query() }), load)
 
+    let isGone = false
+    onCleanup(() => {
+        isGone = true
+    })
     const close = () => setShowsNames(false)
     const choose = async (item: string) => {
         const [line, column] = [Number(parts()[2]), Number(parts()[3])]
         // Without an answer, the list stays.
-        const [path] = await locate([item]).catch(() => [])
-        if (!path) return
+        const path = isOnDisk(query()) ? await locate(item).catch(() => undefined) : item
+        if (!path || isGone) return
         close()
         goTo({ kind: "file", path }, line ? { line, column: column || 1 } : undefined)
     }

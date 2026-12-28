@@ -139,10 +139,8 @@ export async function* requestLines<Output>(path: string, input: Record<string, 
 export async function send(method: string, path: string, input: Record<string, unknown>, options: Options): Promise<Response> {
     const { token, signal } = options
     const isGet = method === "GET"
-    // A large file takes a while, and the user has asked for it.
-    const isLimited = options.isAnywhere || (isGet && !input.isWanted && isOutside(String(input.path)))
     const late = new AbortController()
-    const timer = isLimited ? setTimeout(() => late.abort(), MAX_OUTSIDE) : undefined
+    const timer = options.isAnywhere ? setTimeout(() => late.abort(), MAX_OUTSIDE) : undefined
     const query = isGet ? `?${new URLSearchParams(Object.entries(input).map(([name, value]) => [name, String(value)]))}` : ""
     const headers: Record<string, string> = { authorization: `Bearer ${token ?? ownToken}` }
     if (!isGet) headers["content-type"] = "application/json"

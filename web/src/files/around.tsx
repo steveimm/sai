@@ -4,7 +4,7 @@ import { goTo, openTab, previewTab, selectedTab } from "../page/tabs.ts"
 import { createAttempt } from "../parts/attempt.ts"
 import { Problem } from "../parts/problem.tsx"
 import { Rows, type ShowRow } from "../parts/rows.tsx"
-import { folderOf } from "../paths.ts"
+import { folderOf, isOutside } from "../paths.ts"
 import { request } from "../server.ts"
 import type { Entry } from "../types/Entry.ts"
 import type { Location } from "../types/Location.ts"
@@ -26,7 +26,9 @@ export default function Around(props: { path: string; left: number; close: () =>
     const rows = createMemo(() => rowsOf(entries(), open(), undefined, top))
 
     const load = async (path: string) => {
-        const found = await attempt(() => request<Entry[]>("GET", "/api/files", { path } satisfies Location))
+        const found = await attempt(() =>
+            request<Entry[]>("GET", "/api/files", { path } satisfies Location, { isAnywhere: isOutside(path) }),
+        )
         if (found) setEntries(new Map(entries()).set(path, found))
     }
     const switchFolder = (row: Row) => {
@@ -37,7 +39,7 @@ export default function Around(props: { path: string; left: number; close: () =>
     let isGone = false
     const click = async (event: MouseEvent, row: Row) => {
         if (row.isFolder) return switchFolder(row)
-        const [path] = (await attempt(() => locate([row.path]))) ?? []
+        const path = isOutside(row.path) ? await attempt(() => locate(row.path)) : row.path
         if (!path || isGone) return
         // The keyboard makes a click without a count.
         goTo({ kind: "file", path }, undefined, event.detail === 0 ? openTab : previewTab)
