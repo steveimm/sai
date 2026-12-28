@@ -88,6 +88,8 @@ export function Sai() {
         xterm.attachCustomKeyEventHandler((event) => {
             if (event.type !== "keydown") return true
             if (event.key === "Enter" && terminal()?.progress === "ended") {
+                // Otherwise, the new sai gets this key too.
+                event.preventDefault()
                 startAgain()
                 return false
             }

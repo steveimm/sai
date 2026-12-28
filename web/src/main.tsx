@@ -35,7 +35,7 @@ function Page() {
                 </Match>
                 <Match when={connection() === "closed"}>
                     <div class="notice warning">
-                        ■ {project()?.name ?? "The folder"} was closed, and its sai has ended.
+                        ■ {project()?.name ?? "The folder"} was closed.
                         <button type="button" class="action" onClick={openAgain}>
                             Open again
                         </button>
