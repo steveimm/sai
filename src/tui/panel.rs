@@ -106,15 +106,20 @@ impl App {
         }
     }
 
+    /// The columns that the panel takes next to the conversation.
+    pub fn width_beside(&self, window: u16) -> u16 {
+        let is_shown = window >= SPLIT_WIDTH && (self.panel.is_side_open || self.panel.pin.is_some());
+        if is_shown { width_at(self.shared.state.read().unwrap().panel.unwrap_or(SHARE), window) } else { 0 }
+    }
+
     /// Draws the panel and returns the room that is left for the conversation.
     pub fn draw_panel(&mut self, frame: &mut Frame, area: Rect) -> Rect {
         (self.panel.area, self.panel.line, self.panel.close) = Default::default();
         let is_split = area.width >= SPLIT_WIDTH;
-        let is_shown = if is_split { self.panel.is_side_open || self.panel.pin.is_some() } else { self.reads_side() };
-        if !is_shown || usize::from(area.height) < MIN_PANEL_ROWS {
+        let width = if !is_split && self.reads_side() { area.width } else { self.width_beside(area.width) };
+        if width == 0 || usize::from(area.height) < MIN_PANEL_ROWS {
             return area;
         }
-        let width = if is_split { width_at(self.shared.state.read().unwrap().panel.unwrap_or(SHARE), area.width) } else { area.width };
         let panel = &mut self.panel;
         panel.area = Rect { x: area.right() - width, width, ..area };
 

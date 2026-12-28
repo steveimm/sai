@@ -505,6 +505,8 @@ web/src/terminal/      sai and the shells
   A loaded session shows it above, where its entry is.
 - What the user opened or closed stays like that until ctrl+o, or ctrl+t for thoughts.
   A block that takes the place of another one keeps its state, see `Transcript::replace_live`.
+- The rows about the conversation, such as "back to the end" and the queue, take nothing from the panel next to it.
+  Otherwise its text would move with the conversation.
 - Draw only on events.
   The animation tick runs only while something runs, so an idle sai uses no CPU.
 - Lay out only what is on screen.

@@ -820,7 +820,12 @@ impl Transcript {
         // The column of the scroll bar is always reserved, so that nothing is laid out again when it appears.
         let column = Rect { x: area.right().saturating_sub(1), width: area.width.min(1), ..area };
         let text = row::inset(Rect { width: area.width - column.width, ..area });
+        // A pinned message whose end is in view keeps it there when the window or the input box changes.
+        let was_at_end = self.fixed && self.area != text && self.top > Some(Position::default()) && Some(self.last_top()) == self.top;
         self.resize(text);
+        if was_at_end {
+            self.top = Some(self.last_top());
+        }
         // The time in these cells changes. Once per frame is enough, because their output can be long.
         self.blocks.iter_mut().filter(|block| block.cell.is_running()).for_each(|block| block.layout = None);
         // What the user reads or selects stays as it is, and so does what a second click may take back.

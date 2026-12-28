@@ -41,7 +41,7 @@ use crate::tui::highlight;
 use crate::tui::history;
 use crate::tui::panel::{MIN_PANEL_ROWS, Panel};
 use crate::tui::provider::{Found, Setup};
-use crate::tui::row::{self, inset, truncate};
+use crate::tui::row::{self, MARGIN, inset, truncate};
 use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, EDIT_KEY, Theme, accent, bold, dim, hint, hints, success, theme, warning};
 use crate::tui::transcript::{DOUBLE_CLICK, Skills, Transcript, prompt_text};
@@ -1606,7 +1606,6 @@ impl App {
         let mut take = |height: usize| take_rows(&mut rest, height);
         let width = frame.area().width;
         let height = frame.area().height;
-        let text = inset(frame.area());
 
         self.below.clear();
         self.more_area = Rect::default();
@@ -1624,12 +1623,15 @@ impl App {
         if is_gone {
             self.focus = Focus::Input;
         }
+        self.prepare_transcripts();
         self.draw_footer(frame, inset(footer));
         let agents = take(listed.len().min(AGENT_ROWS));
         self.draw_agents(frame, inset(agents), &listed);
 
+        // What is said about the conversation is only below it, so that it does not move the text in the panel.
+        let width_beside = self.width_beside(width);
         let queue = self.queue_lines();
-        let status = self.status_lines(text.width.into());
+        let status = self.status_lines((width - width_beside).saturating_sub(MARGIN).into());
         let status_rows = if status.is_empty() { 1 } else { status.len() + 2 };
 
         let most = height.saturating_sub(4);
@@ -1649,7 +1651,8 @@ impl App {
             (None, false) => {
                 let area = take(self.composer.height(width, (height / 2).max(3)).into());
                 // Otherwise the user would type into a side chat that is not on screen.
-                if self.focus == Focus::Side && usize::from(area.y) < MIN_PANEL_ROWS + queue.len() + status_rows {
+                let other_rows = if width_beside > 0 { 1 } else { queue.len() + status_rows };
+                if self.focus == Focus::Side && usize::from(area.y) < MIN_PANEL_ROWS + other_rows {
                     self.focus = Focus::Input;
                     self.tell(Icon::Stopped, "The window is too low for the side chat.");
                 }
@@ -1660,24 +1663,36 @@ impl App {
             }
         };
 
-        let queue_area = take(queue.len());
+        if width_beside > 0 {
+            // The last row is for notices.
+            let conversation = self.draw_panel(frame, Rect { height: rest.height.saturating_sub(1), ..rest });
+            rest = Rect { height: rest.height, ..conversation };
+        }
+        let text = inset(rest);
+        let queue_area = take_rows(&mut rest, queue.len());
         for (y, line) in (queue_area.y..queue_area.bottom()).zip(queue) {
             frame.buffer_mut().set_line(text.x, y, &truncate(&line, text.width.into()), text.width);
         }
         // A blank row stays above and below them.
-        let status_area = take(status_rows);
+        let status_area = take_rows(&mut rest, status_rows);
         for (y, line) in (status_area.y + 1..status_area.bottom().saturating_sub(1)).zip(status) {
             frame.buffer_mut().set_line(text.x, y, &truncate(&line, text.width.into()), text.width);
         }
 
-        self.draw_transcripts(frame, rest);
+        if width_beside == 0 {
+            rest = self.draw_panel(frame, rest);
+        }
+        if !rest.is_empty() {
+            self.current().draw(frame.buffer_mut(), rest);
+        }
         self.draw_notice(frame, input);
         if !has_dialog && self.focus == Focus::Input {
             self.popup_area = self.composer.draw_popup(frame, Rect { y: 0, height: input.y, ..input });
         }
     }
 
-    fn draw_transcripts(&mut self, frame: &mut Frame, area: Rect) {
+    /// Tells all transcripts what this frame shows.
+    fn prepare_transcripts(&mut self) {
         let movable = !self.is_covered() && self.typing().is_empty() && self.agent.background.latest_foreground().is_some();
         self.main().set_movable(movable);
         let titles = self.agent.subagents.list().iter().map(|child| (child.id().into(), child.title.clone())).collect();
@@ -1688,11 +1703,6 @@ impl App {
             view.transcript.set_blink(is_icon_off);
             view.transcript.set_thoughts(shows_thoughts);
             view.transcript.set_skills(&self.skill_files);
-        }
-
-        let conversation = self.draw_panel(frame, area);
-        if !conversation.is_empty() {
-            self.current().draw(frame.buffer_mut(), conversation);
         }
     }
 
@@ -2033,7 +2043,11 @@ mod tests {
     }
 
     fn draw(app: &mut App) -> String {
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        draw_at(app, 80)
+    }
+
+    fn draw_at(app: &mut App, width: u16) -> String {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap().buffer.content.iter().map(|cell| cell.symbol()).collect()
     }
 
@@ -2067,6 +2081,30 @@ mod tests {
         assert_eq!(line(&app), before);
         app.tick();
         assert_ne!(line(&app), before);
+    }
+
+    #[tokio::test]
+    async fn a_pinned_message_stays_where_it_is() {
+        let mut app = app("pin");
+        let lines = |name: &str| Cell::answer((0..60).map(|n| format!("{name} {n}\n\n")).collect::<String>());
+        app.main().push(lines("answer"));
+        app.panel.pin = Some((0, Transcript::of_cell(lines("pinned"))));
+        let pinned = |app: &mut App| {
+            let screen = draw_at(app, 120);
+            screen.split("pinned ").skip(1).map(|text| text.split_whitespace().next().unwrap().parse().unwrap()).collect::<Vec<u8>>()
+        };
+        for rows in [0, 4, 200] {
+            app.panel_transcript().unwrap().scroll(rows);
+            let before = pinned(&mut app);
+            app.main().scroll(-10);
+            assert_eq!(pinned(&mut app), before);
+            app.main().start_shell("a", "sleep 9");
+            app.main().follow();
+        }
+
+        // A draft of several rows takes some from the panel, and the end is still in view.
+        app.composer.set(Prompt { text: "\n".repeat(5), images: Vec::new() });
+        assert_eq!(pinned(&mut app).last(), Some(&59));
     }
 
     #[tokio::test]
