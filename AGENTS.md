@@ -113,6 +113,7 @@ src/web/terminal/pty.rs   opens a pseudo-terminal, and reads and writes it
 src/web/git/mod.rs       runs git, and its state for all tabs
 src/web/git/hidden.rs    the repository below ~/.sai for a folder that has none
 src/web/git/changes.rs   lists, compares, stages and discards changes
+src/web/git/blame.rs     finds the commit that has changed each line of a file last
 src/web/git/commits.rs   lists commits and their files, commits, and takes the latest one back
 src/web/git/remote.rs    pushes, pulls, and does both
 src/web/git/branches.rs  lists, switches and creates branches
@@ -170,6 +171,13 @@ web/src/parts/         what several views are made of
 web/src/editor/        texts on screen
   editor.tsx           the view of a file, with notices.tsx for what is said about it, such as a conflict
   diff.tsx             the view of a change, with columns.tsx for its editors and compare.ts, which finds what differs
+  aligned-lines.ts     keeps the lines of both columns next to each other
+  marks-in-lines.ts    marks what has changed in a line, but not a line that is new or gone as a whole
+  committed.ts         the version of a file in the latest commit, and what differs from it now
+  blame.ts             says behind the line with the cursor which commit has changed it last
+  changed-lines.ts     marks the changed lines next to their numbers
+  scroll-bar.ts        the scroll bar of the editor and of a diff
+  scroll-marks.ts      shows on it where the changes and the matches are
   documents.ts         the open files: their text, saving and conflicts
   unsaved.ts           which files have unsaved text, and its copy in the browser
   wrapping.ts          whether long lines are wrapped
@@ -633,6 +641,9 @@ web/src/terminal/      sai and the shells
 - An action of git has no terminal, so it fails when it needs a password.
   It goes on when the tab or the project is closed, and stops when the server ends, see `git::end`.
   So a git that writes always runs through `git::run`, and `read` is for all others.
+- With a long history, a blame takes seconds, so git is asked once for each file and commit, and always about the whole file.
+  The answer is about the version in the commit, and the page finds the lines that are different now, also in unsaved text, see `committed.ts`.
+  It is drawn in a layer at the end of its line, because nothing in the text may move for it, and an empty line would put it into the next row.
 - A list moves while the agent works.
   So a button in it is a `Small`, which acts on what it had when it was pressed, and does nothing right after it got something else.
   The one button for commits and the remote repository is like that too, see `createPress`, or a double click would commit and push.
@@ -647,7 +658,19 @@ web/src/terminal/      sai and the shells
 - The reads and saves of a document run one after the other, so one that never ends would block it.
   Each request has a limit and ends with a dead connection, see `endRequests`.
 - With wrapped lines, the two columns of a diff are aligned with estimates of what is off the screen, see `borders`.
-  To check a change of this, scroll through a diff with thousands of long lines: afterwards, both sides are aligned and nothing is drawn any more.
+  In columns of different widths, a line has more rows on one side, and the package knows nothing of that, see `alignLines`.
+  Only there, each line has a block, because a key costs twice as much with them, see `borders`.
+  To check a change of this, scroll through a diff with thousands of long lines, also with another share of the columns:
+  afterwards, both sides are aligned and nothing is drawn any more, and a line on screen has moved only as far as the user has scrolled.
+- The editor and a diff have a scroll bar of their own, because Firefox lets a page choose only between two widths,
+  and the one of macOS is above the text and hides itself.
+  The one of the browser is still below it in the editor, or the horizontal one would be hidden too.
+- A mark on the scroll bar is where scrolling brings its line into view, so it comes from the heights that CodeMirror knows.
+  These get better while the user scrolls, so a mark can move a little.
+  `draw` goes from mark to mark and never through all matches, and the search for them runs in small steps, see `ScrollMarks`.
+- The selection is drawn behind the text, so a background in the text hides it.
+  That of a changed line lies below the selection, and all others in the text let it through, such as `--added-text`.
+  To check a color, select it, search for it and look at it on a normal, a new and a deleted line, light and dark.
 - A file is saved with the bytes that it had, apart from what the user has changed, see `contentOf`.
   Text from another version goes through `linesOf` and is put in with `takeBack`, or saving writes `\r\r\n`.
 - Files come and go while the user is in the tree, and a key there is only ever for the file that was selected.

@@ -4,18 +4,23 @@ import { Compartment, EditorState, type Extension, type StateEffect, type Text }
 import { EditorView } from "@codemirror/view"
 import { createEffect, createMemo, on, onCleanup, onMount, Show } from "solid-js"
 import { mayTakeFocus } from "../page/focus.ts"
+import { blame } from "./blame.ts"
+import { changedLines } from "./changed-lines.ts"
 import { codeMenu } from "./code-menu.ts"
 import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf, wrap } from "./codemirror.ts"
 import { revertWith, wrapInPlace } from "./columns.tsx"
-import { changesTo, compare } from "./compare.ts"
+import { committedOf } from "./committed.ts"
+import { changesTo, diffConfig } from "./compare.ts"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
 // It has to know each place that the user leaves.
 import "../page/jumps.ts"
 import { showsMedia } from "../media/media.ts"
 import { selectedTab, target } from "../page/tabs.ts"
+import { inOneColumn } from "./marks-in-lines.ts"
 import { Notices } from "./notices.tsx"
 import { Question } from "./question.tsx"
+import { addScrollBar } from "./scroll-bar.ts"
 import { isWrapping } from "./wrapping.ts"
 
 /** What the editor has to restore when the user comes back to a file. */
@@ -29,9 +34,10 @@ const atTop = EditorView.scrollIntoView(0, { y: "start" })
 const language = new Compartment()
 const comparison = new Compartment()
 const features = new Compartment()
+const version = new Compartment()
 
 /** Shows what is on disk above each place where the text differs. */
-const compareWith = (original: Text) => unifiedMergeView({ original, mergeControls: revertWith("Load"), diffConfig: { override: compare } })
+const compareWith = (original: Text) => [unifiedMergeView({ original, mergeControls: revertWith("Load"), diffConfig }), inOneColumn]
 
 /** Shows the file of the selected tab. One editor serves all of them, with a state for each. */
 export default function Editor() {
@@ -44,6 +50,7 @@ export default function Editor() {
 
     onMount(() => {
         const view = new EditorView({ parent: container })
+        addScrollBar(view.scrollDOM)
         const places = new WeakMap<Document, Place>()
         let shown: Document | undefined
         let scroll: Place["scroll"] = atTop
@@ -66,8 +73,8 @@ export default function Editor() {
         const show = (document: Document, text: Text) => {
             if (shown) places.set(shown, { state: view.state, scroll })
             shown = document
-            const parts = [language, comparison, features].map((part) => part.of(none))
-            const extensions = [common, find, codeMenu, indentationOf(text), parts, listener]
+            const parts = [language, comparison, features, version].map((part) => part.of(none))
+            const extensions = [common, changedLines, blame, find, codeMenu, indentationOf(text), parts, listener]
             const place: Place = places.get(document) ?? { state: EditorState.create({ doc: text, extensions }), scroll: atTop }
             view.setState(place.state)
             wrap(view)
@@ -111,6 +118,7 @@ export default function Editor() {
         }
         load(language, (document) => syntaxOf(document.path()))
         load(features, featuresOf)
+        load(version, committedOf)
         createEffect(() => {
             const [document, original] = [current(), current()?.compared()]
             // Until a file is read, the view has the one before it.

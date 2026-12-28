@@ -4,7 +4,7 @@ import { oneOf, remembered } from "../remembered.ts"
 export type View = "files" | "search" | "changes" | "languages"
 export type Pane = "left" | "bottom" | "sai"
 /** What a border can resize. */
-export type Part = Pane | "commits"
+export type Part = Pane | "commits" | "before"
 
 const [mode, setMode] = remembered<"code" | "chat">("mode", "code", oneOf("code", "chat"))
 const [view, setView] = remembered<View>("view", "files", oneOf("files", "search", "changes", "languages"))
@@ -17,8 +17,11 @@ const [lengths, setLengths] = remembered<Record<"left" | "bottom", number>>("siz
 )
 /** The height of the commits below the changes, in pixels. */
 const [commits, setCommits] = remembered<number>("commits", 320, Number.isFinite)
+const isPercent = (stored: unknown) => typeof stored === "number" && stored > 0 && stored <= 100
 /** The width of sai in percent of the window, so that both the text and sai get narrower with it. */
-const [share, setShare] = remembered<number>("share", 33, (stored) => typeof stored === "number" && stored > 0 && stored <= 100)
+const [share, setShare] = remembered<number>("share", 33, isPercent)
+/** The width of the text before a change in percent of both columns of a diff. */
+const [before, setBefore] = remembered<number>("before", 50, isPercent)
 /** The view that the user has asked for, until it has taken the focus or the user has gone elsewhere. */
 const [wanted, setWanted] = createSignal<View>()
 /** The file that the tree has to show, until its row is there. */
@@ -100,11 +103,14 @@ export function switchBottom() {
     if (isCode()) setBottomOpen(!isBottomOpen())
 }
 
-export const sizes = (): Record<Part, number> => ({ ...lengths(), sai: share(), commits: commits() })
+export const sizes = (): Record<Part, number> => ({ ...lengths(), sai: share(), commits: commits(), before: before() })
 
-/** Takes a size in pixels. */
-export function setSize(pane: Part, size: number) {
-    if (pane === "sai") setShare(Math.round((size / innerWidth) * 10_000) / 100)
+const percentOf = (size: number, whole: number) => Math.round((size / whole) * 10_000) / 100
+
+/** Takes sizes in pixels: that of the pane, and that of it with its neighbor. */
+export function setSize(pane: Part, size: number, both: number) {
+    if (pane === "sai") setShare(percentOf(size, innerWidth))
+    else if (pane === "before") setBefore(percentOf(size, both))
     else if (pane === "commits") setCommits(Math.round(size))
     else setLengths({ ...lengths(), [pane]: Math.round(size) })
 }

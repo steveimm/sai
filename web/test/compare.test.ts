@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Chunk } from "@codemirror/merge"
 import { Text } from "@codemirror/state"
-import { changesTo, compare, takeBack } from "../src/editor/compare.ts"
+import { changesTo, compare, diffConfig, takeBack } from "../src/editor/compare.ts"
 
 const lines = (count: number, line: (index: number) => string) => Array.from({ length: count }, (_, index) => `${line(index)}\n`).join("")
 
@@ -29,6 +29,11 @@ test("each changed line of a long text is a change of its own", () => {
         [...Array(30).keys()].map((index) => index * 100 + 50),
     )
     assert.ok(changes.every((change) => lineOf(change.fromA) === lineOf(change.toA)))
+})
+
+test("thousands of changes are all found, also on a slow computer", () => {
+    const text = (changed: string) => Text.of([...Array(20_000).keys()].map((index) => `${index % 4 === 2 ? changed : "value"}(${index})`))
+    assert.equal(Chunk.build(text("value"), text("call"), diffConfig).length, 5000)
 })
 
 test("a very long text follows another one without looking for each changed line", () => {

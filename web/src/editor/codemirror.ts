@@ -33,6 +33,7 @@ import { tags } from "@lezer/highlight"
 import { askPart, serverOf, setServed } from "../language/languages.ts"
 import type { Place } from "../page/tabs.ts"
 import type { Document } from "./documents.ts"
+import { scrollMarks } from "./scroll-marks.ts"
 import { isWrapping } from "./wrapping.ts"
 
 /** The colors come from style.css, so they change between light and dark without a change here. */
@@ -40,7 +41,8 @@ const theme = EditorView.theme({
     "&": { height: "100%", color: "var(--text)", backgroundColor: "var(--background)", fontSize: "var(--size)" },
     "&.cm-focused": { outline: "none" },
     ".cm-scroller": { fontFamily: "var(--code-font)", lineHeight: "1.5" },
-    ".cm-content": { caretColor: "var(--text)" },
+    ".cm-content": { marginRight: "var(--scroll-bar)", caretColor: "var(--text)" },
+    ".cm-mergeView & .cm-content": { marginRight: 0 },
     ".cm-cursor": { borderLeftColor: "var(--text)" },
     // Firefox works for each frame of an animation, so the cursor stands still when nothing has happened for a while.
     "&.cm-focused > .cm-scroller > .cm-cursorLayer": { animationIterationCount: "10" },
@@ -49,11 +51,10 @@ const theme = EditorView.theme({
     ".cm-activeLineGutter": { color: "var(--text)", backgroundColor: "transparent" },
     ".cm-foldPlaceholder": { color: "var(--dim)", backgroundColor: "var(--hover)", border: "none" },
     "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground": {
-        backgroundColor: "var(--selected)",
+        backgroundColor: "var(--selection)",
     },
-    ".cm-selectionMatch, &.cm-focused .cm-matchingBracket": { backgroundColor: "var(--hover)", outline: "1px solid var(--line)" },
-    ".cm-searchMatch": { backgroundColor: "transparent", outline: "1px solid var(--accent)" },
-    ".cm-searchMatch-selected": { backgroundColor: "var(--selected)" },
+    ".cm-selectionMatch, &.cm-focused .cm-matchingBracket": { backgroundColor: "var(--same)", outline: "1px solid var(--same)" },
+    ".cm-searchMatch, .cm-searchMatch-selected": { backgroundColor: "transparent", outline: "1px solid var(--accent)" },
     ".cm-panels": { color: "var(--text)", backgroundColor: "var(--background)", fontFamily: "var(--font)" },
     ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--line)" },
     ".cm-panels.cm-panels-bottom": { borderTop: "1px solid var(--line)" },
@@ -63,8 +64,11 @@ const theme = EditorView.theme({
     ".cm-button:hover": { background: "var(--hover)" },
     ".cm-dialog": { padding: "4px 28px 4px 12px", "& label": { fontSize: "inherit" } },
     ".cm-dialog-close": { top: "4px", right: "12px", color: "var(--dim)", fontSize: "18px", lineHeight: 1 },
-    "&.cm-merge-a .cm-changedLine, .cm-deletedChunk": { backgroundColor: "var(--removed)" },
-    "&.cm-merge-b .cm-changedLine": { backgroundColor: "var(--added)" },
+    // Below the selection, which is drawn behind the text and would be covered by a line with a color.
+    "&.cm-merge-a .cm-changedLine, &.cm-merge-b .cm-changedLine": { position: "relative", backgroundColor: "transparent" },
+    ".cm-changedLine::before": { content: "''", position: "absolute", zIndex: -10, inset: 0 },
+    "&.cm-merge-a .cm-changedLine::before, .cm-deletedChunk": { backgroundColor: "var(--removed)" },
+    "&.cm-merge-b .cm-changedLine::before": { backgroundColor: "var(--added)" },
     "&.cm-merge-a .cm-changedText, .cm-deletedChunk .cm-deletedText": { background: "var(--removed-text)" },
     "&.cm-merge-b .cm-changedText": { background: "var(--added-text)" },
     "&.cm-merge-a .cm-changedLineGutter, .cm-deletedLineGutter": { background: "var(--red)" },
@@ -77,7 +81,7 @@ const theme = EditorView.theme({
         background: "var(--background)",
         font: "var(--size) var(--font)",
     },
-    // The package counts on this height until it can measure it.
+    // In one column, the middle of a very long deletion.
     ".cm-collapsedLines": {
         height: "27px",
         padding: "0 12px",
@@ -153,6 +157,9 @@ export const common: Extension = [
     history(),
     indentOnInput(),
     bracketMatching(),
+    scrollMarks,
+    // Below the scroll bar, nobody would see the cursor.
+    EditorView.scrollMargins.of(() => ({ right: 15 })),
     EditorState.phrases.of(phrases),
     keymap.of([...lineKeys, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
     theme,

@@ -57,7 +57,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
   The first time, the colors are as the system.
 - The icon at the bottom left lists all shortcuts.
   Type words of an action to filter them, such as `next match`.
-- Drag the borders between the panes, or select one with **tab** and move it with the arrow keys.
+- Drag the borders between the panes and between both columns of a diff, or select one with **tab** and move it with the arrow keys.
 - After a list of matches or changes has moved, its buttons do nothing for half a second.
 
 On macOS, use **cmd** in place of **ctrl** for the shortcuts of the page and the editor, such as **cmd+s**.
@@ -203,6 +203,9 @@ You can open, edit and save any text file that you may write on this computer, a
   **Compare** shows both versions, and **Save** overwrites the one on disk after that.
   **Load** takes the version on disk, for the whole file or for one place.
   Above 5 MB, **Keep my text** takes the place of **Compare**, so that **Save** overwrites the version on disk.
+- Behind the line with the cursor stands the commit that has changed it last, with its author and its age.
+  Next to the line numbers, a green bar marks new lines, a blue one edited lines, and a red triangle a place where lines were removed.
+  Files above 500 KB and new files have neither.
 - A right click on selected text has **Add to sai**, which does the same as **ctrl+l**.
   **shift** and a right click opens the menu of the browser.
 - A file above 10 MB opens after a click on **Open anyway**, and one above 100 MB cannot be opened.
@@ -222,12 +225,12 @@ The changes and the commits show such files before and after.
 
 | Key | Action |
 | --- | --- |
-| **ctrl+f** | Search and replace in the file, and **esc** to close it. |
+| **ctrl+f** | Search and replace in the file, and **esc** to close it. Gray marks on the scroll bar show where the matches are. |
 | **f3**, **shift+f3** | Go to the next or the previous match. |
 | **ctrl+alt+g** | Go to a line. |
 | **alt+z** | Switch word wrap on or off, in all files. A diff in one column always wraps long lines. |
 | **ctrl+z**, **ctrl+y** | Undo and redo. On macOS: **cmd+z**, **cmd+shift+z**. |
-| **ctrl+d** | Select the next place with the same text too. |
+| **ctrl+d** | Select the next place with the same text too. The scroll bar has a mark for each place with the selected text. |
 | **alt+click** | Add a cursor. |
 | **shift+alt+↑**, **shift+alt+↓** | Add a cursor above or below. On macOS: **cmd+alt+↑**, **cmd+alt+↓**. |
 | **ctrl+shift+alt+↑**, **ctrl+shift+alt+↓** | Copy the lines. On macOS: **shift+alt+↑**, **shift+alt+↓**. |
@@ -340,7 +343,7 @@ For a folder without a repository, see the end of this section.
 
 - A click on a file shows it before and after its change.
   When there are fewer than 900 pixels for them, both are in one column, so hide sai to see them side by side.
-  A click on "unchanged lines" shows these lines.
+  Marks on the scroll bar show where the changes are: red for deleted lines and green for new ones.
 - You can edit the text after the change and save it, as in the editor.
   The button **Revert** at a change takes back this one, and **ctrl+z** undoes that.
   Staged and deleted files, links and submodules can only be read.

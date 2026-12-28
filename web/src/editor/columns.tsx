@@ -1,27 +1,17 @@
 import { isolateHistory } from "@codemirror/commands"
-import {
-    type Chunk,
-    getChunks,
-    getOriginalDoc,
-    MergeView,
-    mergeViewSiblings,
-    originalDocChangeEffect,
-    uncollapseUnchanged,
-    unifiedMergeView,
-} from "@codemirror/merge"
-import { type ChangeSet, type EditorSelection, EditorState, type Extension, StateField, type Text } from "@codemirror/state"
-import { BlockType, Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view"
+import { type Chunk, getChunks, getOriginalDoc, MergeView, originalDocChangeEffect, unifiedMergeView } from "@codemirror/merge"
+import { type ChangeSet, type EditorSelection, EditorState, type Extension, type Text } from "@codemirror/state"
+import { EditorView } from "@codemirror/view"
 import Undo2 from "lucide-solid/icons/undo-2"
+import { createComputed, createRoot, on } from "solid-js"
+import { Border } from "../page/border.tsx"
+import { sizes } from "../page/panes.ts"
+import { alignLines, borders, spaces } from "./aligned-lines.ts"
 import { wrap } from "./codemirror.ts"
-import { changesTo, compare, takeBack } from "./compare.ts"
+import { changesTo, diffConfig, takeBack } from "./compare.ts"
+import { inOneColumn, marksInLines } from "./marks-in-lines.ts"
+import { addScrollBar } from "./scroll-bar.ts"
 import { isWrapping } from "./wrapping.ts"
-
-/** Of a new or a deleted file, everything has changed, so nothing in its lines stands out. */
-const optionsFor = ({ before, after }: Texts) => ({
-    diffConfig: { override: compare },
-    collapseUnchanged: {},
-    highlightChanges: before.length > 0 && after.length > 0,
-})
 
 export interface Texts {
     before: Text
@@ -99,53 +89,26 @@ export const revertWith = (name: string) => (kind: "accept" | "reject") => {
     return button
 }
 
-/** Shows unchanged lines again when the cursor gets there, such as by a search, or what the user types would land out of sight. */
-const unfoldAtCursor = EditorView.updateListener.of(({ view, selectionSet, docChanged, focusChanged }) => {
-    if (!selectionSet && !docChanged && !(focusChanged && view.hasFocus)) return
-    const { head, from: start, to: end } = view.state.selection.main
-    const { type, from } = view.lineBlockAt(head)
-    // What is typed over everything is in view.
-    const isEverything = start === 0 && end === view.state.doc.length && end > 0
-    if (type !== BlockType.WidgetRange || isEverything) return
-    view.dispatch({ effects: [uncollapseUnchanged.of(from), EditorView.scrollIntoView(head, { y: "center" })] })
-
-    const other = mergeViewSiblings(view)?.a
-    if (!other) return
-    // The lines are the same on both sides, so they are as far from the change above them.
-    const above = getChunks(view.state)?.chunks.findLast(({ toB }) => toB <= from)
-    other.dispatch({ effects: uncollapseUnchanged.of(above ? from - above.toB + above.toA : from) })
-})
-
-class Border extends WidgetType {
-    toDOM() {
-        return document.createElement("div")
-    }
-    get estimatedHeight() {
-        return 0
-    }
-}
-
-const border = Decoration.widget({ widget: new Border(), block: true, side: -1 })
-
-/**
- * An empty block after each change. Off the screen, CodeMirror estimates the height of all lines between two blocks together.
- * Without these, each space that aligns wrapped lines would change the estimate, and aligning them would never end.
- */
-const borders = StateField.define<DecorationSet>({
-    create: () => Decoration.none,
-    update: (borders, { state, startState, changes }) => {
-        const now = getChunks(state)
-        if (!now || now.chunks === getChunks(startState)?.chunks) return borders.map(changes)
-        const ends = now.chunks.map(({ toA, toB }) => (now.side === "a" ? toA : toB))
-        return Decoration.set(ends.filter((end) => end <= state.doc.length).map((end) => border.range(end)))
-    },
-    provide: (field) => EditorView.decorations.from(field),
-})
-
 export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main, selection, canEdit }: Start): Shown {
+    /** What decides about the height of each line. */
+    let measures = ""
+    let frame = 0
     // The package misses changes of the height that come while it waits for the next frame. Then both sides would not be aligned.
     const align = EditorView.updateListener.of((update) => {
-        if (update.heightChanged || update.viewportChanged) view.reconfigure({})
+        if (update.heightChanged || update.viewportChanged) {
+            view.reconfigure({})
+            cancelAnimationFrame(frame)
+            frame = requestAnimationFrame(() => {
+                const now = [view.a, view.b].map((side) => [
+                    side.lineWrapping,
+                    side.contentDOM.clientWidth,
+                    side.defaultCharacterWidth,
+                    side.defaultLineHeight,
+                ])
+                alignLines(view.a, view.b, `${now}` !== measures)
+                measures = `${now}`
+            })
+        }
         if (update.docChanged) alignNumbers()
     })
     // With line numbers of another width, the same line would be wrapped at another place.
@@ -171,23 +134,39 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
         button.append(icon.cloneNode(true))
         return button
     }
-    const shared = [extensions, borders, align, scrollBoth]
+    const shared = [extensions, borders, spaces, align, scrollBoth]
     const view: MergeView = new MergeView({
         parent,
-        a: { doc: texts.before, extensions: [shared, readOnly] },
-        b: { doc: texts.after, extensions: [shared, main, unfoldAtCursor], selection },
-        ...optionsFor(texts),
+        a: { doc: texts.before, extensions: [shared, readOnly, marksInLines("a")] },
+        b: { doc: texts.after, extensions: [shared, main, marksInLines("b")], selection },
+        diffConfig,
         ...(canEdit && { revertControls: "a-to-b", renderRevertControl: revert }),
     })
+    const [before, after] = [view.a, view.b].map(({ dom }) => dom.parentElement as HTMLElement)
+    const scrolled: Scrolled = { main: view.b, scroller: view.dom }
+    const removeBar = addScrollBar(view.dom)
+    const removeBorder = createRoot((dispose) => {
+        before.after((<Border pane="before" isShown />) as Element)
+        // This runs before the page has the new width. A hidden view gets its place back when it is shown.
+        const hold = () => {
+            if (view.dom.clientWidth === 0) return
+            const place = scrollOf(scrolled, true)
+            queueMicrotask(() => scrollTo(scrolled, place))
+        }
+        createComputed(on(() => sizes().before, hold, { defer: true }))
+        return dispose
+    })
+    // The buttons for the changes, which are there when the user can edit.
+    after.parentElement?.append(...view.dom.querySelectorAll(".cm-merge-revert"))
     const update = (editor: EditorView, text: Text) => {
         const changes = changesTo(editor.state.doc, text)
         if (!changes.empty) editor.dispatch({ changes, annotations: ownStep })
         return changes
     }
     return {
-        main: view.b,
-        scroller: view.dom,
+        ...scrolled,
         update: ({ before, after }) => {
+            measures = ""
             update(view.a, before)
             return update(view.b, after)
         },
@@ -195,14 +174,19 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
             alignNumbers()
             for (const side of [view.a, view.b]) wrap(side)
         },
-        destroy: () => view.destroy(),
+        destroy: () => {
+            cancelAnimationFrame(frame)
+            removeBorder()
+            removeBar()
+            view.destroy()
+        },
     }
 }
 
 export function oneColumn(parent: HTMLElement, texts: Texts, start: Start): Shown {
     const mergeControls = start.canEdit && revertWith("Revert")
-    const merge = unifiedMergeView({ original: texts.before, mergeControls, ...optionsFor(texts) })
-    const extensions = [start.extensions, start.main, unfoldAtCursor, EditorView.lineWrapping, merge]
+    const merge = unifiedMergeView({ original: texts.before, mergeControls, diffConfig })
+    const extensions = [start.extensions, start.main, EditorView.lineWrapping, merge, inOneColumn]
     const main = new EditorView({ parent, doc: texts.after, selection: start.selection, extensions })
     const update = ({ before, after }: Texts) => {
         const original = changesTo(getOriginalDoc(main.state), before)
@@ -211,6 +195,7 @@ export function oneColumn(parent: HTMLElement, texts: Texts, start: Start): Show
         if (!original.empty || !changes.empty) main.dispatch({ changes, effects, annotations: ownStep })
         return changes
     }
+    addScrollBar(main.scrollDOM)
     return { main, scroller: main.scrollDOM, update, destroy: () => main.destroy() }
 }
 
@@ -233,18 +218,29 @@ export function scrollOf({ main, scroller }: Scrolled, isExact = false): Scroll 
     return { position, margin: (main.coordsAtPos(position)?.top ?? top) - top }
 }
 
-/** What unfolds or grows above this place does not move it. */
+/** Two columns get the space that aligns their lines in the next frame, and again when the lines that are drawn then have another height. */
+const SETTLED_FRAMES = 4
+
+/** Only the last call goes on. */
+let latest = {}
+
+/** What grows above this place does not move it, until nothing has grown for some frames. */
 export function scrollTo({ main }: Scrolled, { position, margin }: Scroll) {
     const { doc } = main.state
+    const target = Math.min(position, doc.length)
+    const own = {}
+    latest = own
+    let [top, left] = [-1, SETTLED_FRAMES]
     const go = () => {
-        const target = Math.min(position, doc.length)
         // In the next frame, the editor can have another file.
-        if (main.dom.isConnected && main.state.doc === doc)
-            main.dispatch({ effects: EditorView.scrollIntoView(target, { y: "start", yMargin: margin }) })
+        if (latest !== own || !main.dom.isConnected || main.state.doc !== doc) return
+        main.dispatch({ effects: EditorView.scrollIntoView(target, { y: "start", yMargin: margin }) })
+        const now = main.lineBlockAt(target).top
+        left = now === top ? left - 1 : SETTLED_FRAMES
+        top = now
+        if (left > 0) requestAnimationFrame(go)
     }
     go()
-    // Two columns get the space that aligns their lines only in the next frame.
-    requestAnimationFrame(go)
 }
 
 /** Wraps lines or not, and what is on screen stays there. A hidden view gets its place back when it is shown. */

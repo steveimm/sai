@@ -82,7 +82,15 @@ export function Layout() {
     return (
         <>
             <Bar />
-            <main class="layout" style={{ "--left": `${sizes().left}px`, "--sai": `${sizes().sai}vw`, "--bottom": `${sizes().bottom}px` }}>
+            <main
+                class="layout"
+                style={{
+                    "--left": `${sizes().left}px`,
+                    "--sai": `${sizes().sai}vw`,
+                    "--bottom": `${sizes().bottom}px`,
+                    "--before": sizes().before,
+                }}
+            >
                 <Strip />
                 <section class="left" ref={left} tabIndex={-1} hidden={!showsLeft()} onFocusOut={leave}>
                     <Kept isShown={showsView("files")}>
