@@ -4,9 +4,13 @@ import { Dynamic } from "solid-js/web"
 import { close, closing, forgetDraft, hasUnsavedText, setClosing } from "../editor/unsaved.ts"
 import { below } from "../language/languages.ts"
 import { showsMedia, showText } from "../media/media.ts"
+import { createAttempt } from "../parts/attempt.ts"
+import { copyItems } from "../parts/copy.ts"
 import { Dialog } from "../parts/dialog.tsx"
 import { FileIcon } from "../parts/file-icon.tsx"
 import { Kept } from "../parts/kept.tsx"
+import { openMenu } from "../parts/menu.tsx"
+import { Problem } from "../parts/problem.tsx"
 import { nameIn } from "../paths.ts"
 import { Bottom } from "./bottom.tsx"
 import { isFocusLost } from "./focus.ts"
@@ -82,14 +86,21 @@ export function Middle() {
         reveal()
     })
     onMount(() => new ResizeObserver(reveal).observe(middle))
+    const { attempt, problem, setProblem } = createAttempt()
+    const showMenu = (event: MouseEvent, tab: Tab) => {
+        event.preventDefault()
+        openMenu({ x: event.clientX, y: event.clientY }, copyItems(tab.path, attempt))
+    }
     return (
         <section class="middle" ref={middle} hidden={!isCode()}>
             <Show when={tabs().length > 0}>
                 <TabBar>
                     <For each={tabs()}>
                         {(tab) => (
+                            // biome-ignore lint/a11y/noStaticElementInteractions: the buttons in it have the focus
                             <div
                                 class="tab"
+                                onContextMenu={(event) => showMenu(event, tab)}
                                 classList={{ selected: isSame(tab, selectedTab()), preview: isPreview(tab), unsaved: hasUnsavedText(tab) }}
                             >
                                 <button
@@ -122,6 +133,7 @@ export function Middle() {
                     </For>
                 </TabBar>
             </Show>
+            <Problem text={problem()} close={() => setProblem(undefined)} />
             <Show when={selectedTab()}>{(tab) => <Path tab={tab()} />}</Show>
             <div class="views" ref={views} tabIndex={-1}>
                 <Kept isShown={shows("file")}>

@@ -1,7 +1,10 @@
 import { type Accessor, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show } from "solid-js"
+import { chainOf, stickyAt } from "./sticky.ts"
 
 /** How many rows there are above and below the ones on screen, so that the keyboard can go on to them. */
 const MARGIN = 10
+/** As in VS Code: how many folders stay at the top, and which part of the height they take at most. */
+const [MAX_STICKY, MAX_STICKY_PART] = [7, 0.4]
 
 /** Scrolls to a row and can give the focus to its name. Without an index, the list itself gets it, and no row is selected. */
 export type ShowRow = (index: number | undefined, takesFocus: boolean) => void
@@ -9,23 +12,41 @@ export type ShowRow = (index: number | undefined, takesFocus: boolean) => void
 /** A list with rows of the same height. Only those on screen exist, so it can have many thousands. The arrow keys go from name to name. */
 export function Rows<Row>(props: {
     rows: Row[]
-    children: (row: Accessor<NonNullable<Row>>) => JSX.Element
+    /** `isCopy` is true for a folder at the top, whose own row is above the screen. */
+    children: (row: Accessor<NonNullable<Row>>, isCopy: boolean) => JSX.Element
     /**
      * With it, a row keeps its element and its focus when it moves, and no other one gets the focus when it is gone.
      * Without it, both stay at their place on the screen.
      */
     keyOf?: (row: Row) => string
+    /** With it, the folders around the first row on the screen stay at the top. Returns the index of the one around a row, or -1. */
+    parentOf?: (row: Row) => number
     onReady?: (show: ShowRow) => void
 }) {
     let list!: HTMLDivElement
     const [height, setHeight] = createSignal(0)
     const [screen, setScreen] = createSignal({ top: 0, height: 0 })
-    /** The first row on the screen, and how much of it is above. */
+    const parentAt = (index: number) => (props.rows[index] ? (props.parentOf?.(props.rows[index]) ?? -1) : undefined)
+    const maxSticky = createMemo(() => Math.floor(Math.min(MAX_STICKY, (MAX_STICKY_PART * screen().height) / height())))
+    /** The folders at the top, with the innermost one first, so that it is drawn below the others when it leaves. */
+    const sticky = createMemo(() => {
+        const found = props.parentOf ? stickyAt(screen().top / height(), maxSticky(), parentAt) : []
+        return new Map(found.reverse().map((folder) => [keyAt(folder.index), folder]))
+    })
+    /** How much of the list is below the folders at the top. */
+    const stickyEnd = () => {
+        const [last] = sticky().values()
+        return last ? (last.y + 1) * height() : 0
+    }
+    /** How much is below them once this row is the first one that is not. */
+    const stickyAbove = (index: number) =>
+        props.parentOf ? Math.min(chainOf(index, (at) => parentAt(at) ?? -1).length - 1, maxSticky()) * height() : 0
+    /** The first row that is not below a folder at the top, and how much of it is above the screen. */
     let anchor: { key: string | number; above: number } | undefined
     const look = () => {
         const { scrollTop: top, clientHeight } = list
         setScreen({ top, height: clientHeight })
-        const index = Math.floor(top / height())
+        const index = Math.floor((top + stickyEnd()) / height())
         anchor = props.rows[index] && { key: keyAt(index), above: top - index * height() }
     }
     onMount(() => {
@@ -55,13 +76,17 @@ export function Rows<Row>(props: {
         return top > 0 && all > top ? Math.max(all, top + seen) : all
     })
 
-    const nameAt = (index: number) => list.querySelector<HTMLElement>(`[data-index="${index}"] :is(button.name, input)`)
-    const firstOnScreen = () => Math.min(Math.ceil(list.scrollTop / height()), props.rows.length - 1)
+    const nameAt = (index: number) => list.querySelector<HTMLElement>(`:not(.sticky) > [data-index="${index}"] :is(button.name, input)`)
+    const firstOnScreen = () => Math.min(Math.ceil((list.scrollTop + stickyEnd()) / height()), props.rows.length - 1)
+    /** Scrolls only as far as needed to see the whole row. */
+    const reveal = (index: number) => {
+        const top = index * height()
+        list.scrollTop = Math.max(top + height() - list.clientHeight, Math.min(top - stickyAbove(index), list.scrollTop))
+    }
     props.onReady?.((index, takesFocus) => {
-        if (index !== undefined) {
-            const top = index * height()
-            list.scrollTop = Math.max(top + height() - list.clientHeight, Math.min(top, list.scrollTop))
-        }
+        // The height can be new, such as right after the list was hidden.
+        look()
+        if (index !== undefined) reveal(index)
         look()
         if (!takesFocus) return
         const goal = index ?? -1
@@ -127,7 +152,34 @@ export function Rows<Row>(props: {
         const from = focused ?? firstOnScreen()
         const next = isBetween && step > 0 ? from : from + step
         // A title between two files has no name to press.
-        ;(nameAt(next) ?? nameAt(next + step))?.focus()
+        const goal = nameAt(next) ? next : next + step
+        if (!nameAt(goal)) return
+        if (props.parentOf) reveal(goal)
+        nameAt(goal)?.focus()
+    }
+
+    /** The folder at the top that is clicked. */
+    let clicked: { key: string | number; place: number } | undefined
+    const holdSticky = (event: MouseEvent) => {
+        clicked = undefined
+        // A press on one of them and a release on another is a click on neither.
+        const row = (event.target as Element).closest<HTMLElement>("[data-index]")
+        if (!row) return
+        const key = keyAt(Number(row.dataset.index))
+        // One that is on its way out comes back as a whole.
+        clicked = { key, place: Math.ceil(sticky().get(key)?.y ?? 0) }
+    }
+    /** Puts the row of the folder below the pointer, so that a second click hits nothing else. */
+    const leaveSticky = () => {
+        const index = props.rows.findIndex((_, index) => keyAt(index) === clicked?.key)
+        if (!clicked || index < 0) return
+        const top = (index - clicked.place) * height()
+        clicked = undefined
+        // The end of the list has to make room first.
+        setScreen({ top, height: list.clientHeight })
+        list.scrollTop = top
+        look()
+        nameAt(index)?.focus({ preventScroll: true })
     }
     return (
         // biome-ignore lint/a11y/noStaticElementInteractions: the buttons in the rows have the focus
@@ -141,6 +193,24 @@ export function Rows<Row>(props: {
             onKeyDown={move}
             onClick={leaveButton}
         >
+            <Show when={props.parentOf}>
+                <div class="sticky" aria-hidden="true" on:click={{ handleEvent: holdSticky, capture: true }} onClick={leaveSticky}>
+                    <For each={[...sticky().keys()]}>
+                        {(key) => {
+                            const folder = () => sticky().get(key)
+                            return (
+                                <Show when={props.rows[folder()?.index ?? -1]}>
+                                    {(row) => (
+                                        <div class="row" data-index={folder()?.index} style={{ top: `${(folder()?.y ?? 0) * height()}px` }}>
+                                            {props.children(row, true)}
+                                        </div>
+                                    )}
+                                </Show>
+                            )
+                        }}
+                    </For>
+                </div>
+            </Show>
             <div style={{ height: `${length()}px` }}>
                 <For each={[...places().keys()]}>
                     {(key) => {
@@ -148,8 +218,12 @@ export function Rows<Row>(props: {
                         return (
                             <Show when={props.rows[index()]}>
                                 {(row) => (
-                                    <div class="row" data-index={index()} style={{ top: `${index() * height()}px` }}>
-                                        {props.children(row)}
+                                    <div
+                                        class="row"
+                                        data-index={index()}
+                                        style={{ top: `${index() * height()}px`, "--above": `${stickyAbove(index())}px` }}
+                                    >
+                                        {props.children(row, false)}
                                     </div>
                                 )}
                             </Show>

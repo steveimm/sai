@@ -1,13 +1,17 @@
 import CopyMinus from "lucide-solid/icons/copy-minus"
 import FilePlus from "lucide-solid/icons/file-plus"
 import FolderPlus from "lucide-solid/icons/folder-plus"
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack } from "solid-js"
+import { type ComponentProps, createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack } from "solid-js"
 import { unsaved } from "../editor/unsaved.ts"
+import { marks } from "../git/changed.ts"
+import { Letter } from "../git/letter.tsx"
+import { markOf } from "../git/marks.ts"
 import { isFocusLost, mayTakeFocus } from "../page/focus.ts"
 import { setSought, setWanted, showsView, sought, wanted } from "../page/panes.ts"
 import { closeTab, goTo, openTab, previewTab, selectedTab, type Tab, tabs } from "../page/tabs.ts"
 import { createAttempt } from "../parts/attempt.ts"
 import { Button } from "../parts/button.tsx"
+import { copyItems } from "../parts/copy.ts"
 import { Dialog } from "../parts/dialog.tsx"
 import { type Item, openMenu } from "../parts/menu.tsx"
 import { Problem } from "../parts/problem.tsx"
@@ -15,6 +19,7 @@ import { Rows, type ShowRow } from "../parts/rows.tsx"
 import { folderOf, isOutside, isWithin, join, nameIn, parentsOf } from "../paths.ts"
 import { isPaths, isText, remembered } from "../remembered.ts"
 import { project, RequestError, request, watch } from "../server.ts"
+import { addToSai } from "../terminal/sai.tsx"
 import type { Entry } from "../types/Entry.ts"
 import type { Location } from "../types/Location.ts"
 import type { NewEntry } from "../types/NewEntry.ts"
@@ -46,6 +51,16 @@ function NameField(props: { name: string; isFolder: boolean; finish: (name: stri
     // Another window can take the focus for a moment.
     const leave = () => !isGone && document.hasFocus() && props.finish(field.value, true)
     return <input ref={field} aria-label="Name" spellcheck={false} onKeyDown={press} onBlur={leave} />
+}
+
+/** A row with what has changed in it. */
+function FileRow(props: ComponentProps<typeof TreeRow>) {
+    const mark = createMemo(() => markOf(props.item, marks()))
+    return (
+        <TreeRow {...props} color={mark().color}>
+            <Show when={mark().letter}>{(letter) => <Letter letter={letter()} />}</Show>
+        </TreeRow>
+    )
 }
 
 /** The files of the project. A folder is read when it is opened. */
@@ -254,7 +269,11 @@ export default function FilesView() {
         // In a row with several folders, it is about the one below the pointer.
         const path = (event.target as Element).closest<HTMLElement>("[data-path]")?.dataset.path ?? row?.path ?? ""
         const folder = row?.isFolder ? path : folderOf(path)
-        if (row) show(indexOf(row.path), true)
+        if (row && (event.target as Element).closest(".sticky")) {
+            // The list stays where it is, and no key acts on a row that is not marked.
+            show(undefined, true)
+            setChosen(row.path)
+        } else if (row) show(indexOf(row.path), true)
         const items: Item[] = [
             { name: "New file", run: () => startNaming({ folder, isFolder: false }) },
             { name: "New folder", run: () => startNaming({ folder, isFolder: true }) },
@@ -263,11 +282,13 @@ export default function FilesView() {
             items.push(
                 { name: "Rename", shortcut: "f2", run: () => rename(path, row.isFolder) },
                 { name: "Delete", shortcut: "delete", run: () => setDeleting(path) },
+                { name: "Add to sai", run: () => addToSai(row.isFolder ? `${path}/` : path) },
+                ...copyItems(path, attempt),
             )
         }
         openMenu({ x: event.clientX, y: event.clientY }, items)
     }
-    /** The buttons above the tree take no focus, so they end a field themselves. As everywhere else, its name counts. */
+    /** The buttons above the tree and the folders at its top take no focus, so they end a field themselves. Its name counts. */
     const leaveField = () => view.querySelector("input")?.blur()
     const createHere = (isFolder: boolean) => {
         const row = current()
@@ -314,6 +335,7 @@ export default function FilesView() {
         run()
     }
     const click = (event: MouseEvent, row: Row) => {
+        leaveField()
         setProblem(undefined)
         if (!row.isFolder) opened = row.path
         // The keyboard makes a click without a count.
@@ -340,15 +362,16 @@ export default function FilesView() {
                 <Button name="New folder" icon={FolderPlus} size={16} press={() => createHere(true)} />
                 <Button name="Collapse folders" icon={CopyMinus} size={16} press={collapse} />
             </div>
-            <Rows rows={rows()} keyOf={keyOf} onReady={(ready) => (show = ready)}>
-                {(row) => (
+            <Rows rows={rows()} keyOf={keyOf} parentOf={(row) => row.parent} onReady={(ready) => (show = ready)}>
+                {(row, isCopy) => (
                     <Show
                         // Another name gets a new field, and the same one keeps its field when its row changes.
-                        when={row().isNamed && naming()}
+                        when={!isCopy && row().isNamed && naming()}
                         keyed
                         fallback={
-                            <TreeRow
+                            <FileRow
                                 item={row()}
+                                isCopy={isCopy}
                                 isPressed={row().path === selectedTab()?.path}
                                 isChosen={row() === current()}
                                 isDim={row().isIgnored}

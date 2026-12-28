@@ -10,7 +10,7 @@
     --selected: light-dark(#e6eefa, #263449);
     --accent: light-dark(#1c64c8, #63a8f8);
 
-    /* What these mean is the same everywhere: an error, success and a warning. */
+    /* What these mean is the same everywhere: an error, success and a warning, or the kind of a change. */
     --red: light-dark(#c62828, #f2777a);
     --green: light-dark(#1a7f37, #7ec384);
     --yellow: light-dark(#8a6100, #e0b95b);
@@ -641,6 +641,22 @@ dialog .choices {
     width: 100%;
 }
 
+/* The browser scrolls to a name or a field with the focus, and it must not end below the folders at the top. */
+.rows :is(.name, input) {
+    scroll-margin-top: var(--above);
+}
+
+.sticky {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    height: 0;
+}
+
+.sticky .row {
+    background: var(--background);
+}
+
 .row:hover {
     background: var(--hover);
 }
@@ -652,6 +668,11 @@ dialog .choices {
 .row:has(.name[aria-pressed="true"]),
 .row[aria-selected="true"] {
     background: var(--selected);
+}
+
+/* The innermost folder. */
+.sticky .row:first-child {
+    box-shadow: 0 1px var(--line);
 }
 
 .row .name {

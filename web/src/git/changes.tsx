@@ -2,13 +2,13 @@ import Check from "lucide-solid/icons/check"
 import Minus from "lucide-solid/icons/minus"
 import Plus from "lucide-solid/icons/plus"
 import Undo2 from "lucide-solid/icons/undo-2"
-import { type Component, createEffect, createMemo, createResource, createSignal, Show } from "solid-js"
+import { type Component, createEffect, createMemo, createSignal, Show } from "solid-js"
 import { partsOf, rowsOfPaths, type TreeItem } from "../files/tree.ts"
 import { TreeRow } from "../files/tree-row.tsx"
 import { Border } from "../page/border.tsx"
 import { mayTakeFocus } from "../page/focus.ts"
 import { nameOf } from "../page/keys.ts"
-import { setWanted, showsView, sizes, wanted } from "../page/panes.ts"
+import { setWanted, sizes, wanted } from "../page/panes.ts"
 import { goTo, isSame, previewTab, selectedTab, type Tab } from "../page/tabs.ts"
 import { createAttempt } from "../parts/attempt.ts"
 import { createPress } from "../parts/press.ts"
@@ -17,31 +17,15 @@ import { Rows, type ShowRow } from "../parts/rows.tsx"
 import { ignoreRepeated, Small } from "../parts/small.tsx"
 import { parentsOf } from "../paths.ts"
 import { isPaths, isText, remembered } from "../remembered.ts"
-import { git, isOffline, project, request } from "../server.ts"
+import { project, request } from "../server.ts"
 import type { Change } from "../types/Change.ts"
-import type { Changes } from "../types/Changes.ts"
 import type { Hidden } from "../types/Hidden.ts"
 import type { Undone } from "../types/Undone.ts"
+import { loaded } from "./changed.ts"
 import { Commits } from "./commits.tsx"
 import { Letter } from "./letter.tsx"
 import { nextOf } from "./next.ts"
 import { exchange, problem as exchangeProblem, exchanging, setProblem as setExchangeProblem } from "./remote.ts"
-
-interface Loaded {
-    changes?: Changes
-    /** When the changes have arrived. */
-    since?: number
-    problem?: string
-}
-
-async function load(_: unknown, { value }: { value: Loaded | undefined }): Promise<Loaded> {
-    try {
-        return { changes: await request<Changes>("GET", "/api/changes"), since: performance.now() }
-    } catch (error) {
-        // Without a connection, the last state stays.
-        return isOffline(error) && value ? value : { problem: (error as Error).message }
-    }
-}
 
 /** What stands above a tree, or one of its files and folders, with the changes on which its buttons act. */
 interface Row {
@@ -74,8 +58,7 @@ function rowsOf(staged: boolean, changes: Change[] = [], closed: string[]): Row[
 export default function ChangesView() {
     let view!: HTMLDivElement
     let field: HTMLTextAreaElement | undefined
-    const [loaded] = createResource(() => showsView("changes") && git() !== undefined && { git: git() }, load)
-    const changes = () => loaded.latest?.changes
+    const changes = () => loaded()?.changes
     /** The folders that the user has closed in each tree. */
     const [closedStaged, setClosedStaged] = remembered<string[]>(`closed staged ${project()?.folder}`, [], isPaths)
     const [closedChanged, setClosedChanged] = remembered<string[]>(`closed changed ${project()?.folder}`, [], isPaths)
@@ -166,7 +149,7 @@ export default function ChangesView() {
                 name={own.row.item ? name : `${name} all`}
                 icon={icon}
                 on={on()}
-                since={loaded.latest?.since}
+                since={loaded()?.since}
                 isOff={running() !== undefined}
                 press={(files) => act(name.toLowerCase(), { files })}
             />
@@ -296,7 +279,7 @@ export default function ChangesView() {
     return (
         // biome-ignore lint/a11y/noStaticElementInteractions: it only looks at the keys of its buttons
         <div class="changes" tabIndex={-1} ref={view} onKeyDown={press} style={{ "--commits": `${sizes().commits}px` }}>
-            <Show when={loaded.latest?.problem}>{(problem) => <p class="note">{problem()}</p>}</Show>
+            <Show when={loaded()?.problem}>{(problem) => <p class="note">{problem()}</p>}</Show>
             <Show when={changes()}>
                 {(changes) => (
                     <>
@@ -317,7 +300,7 @@ export default function ChangesView() {
                         </Rows>
                         <Show when={!changes().hidden}>
                             <Border pane="commits" isShown />
-                            <Commits changes={changes()} since={loaded.latest?.since} isBusy={running() !== undefined} undo={undo} />
+                            <Commits changes={changes()} since={loaded()?.since} isBusy={running() !== undefined} undo={undo} />
                         </Show>
                     </>
                 )}

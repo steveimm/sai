@@ -10,10 +10,13 @@ export function isFocusLost(): boolean {
 /** Whether a view that had to wait may take the focus now: only while the user has not gone from this part of the page to another one. */
 export const mayTakeFocus = (part: string) => isFocusLost() || document.activeElement?.closest(part) != null
 
-/** A click on a button or a border does not take the keys away from where they went before. Only a name in a list gets the focus. */
+/**
+ * A click on a button or a border does not take the keys away from where they went before.
+ * Only a name in a list gets the focus, and no copy of one at its top.
+ */
 export function listenForPresses() {
     const press = (event: MouseEvent) => {
-        if ((event.target as Element).closest("button:not(.rows .name), .border")) event.preventDefault()
+        if ((event.target as Element).closest("button:not(.rows .name), .sticky, .border")) event.preventDefault()
     }
     addEventListener("mousedown", press, { capture: true })
 }
