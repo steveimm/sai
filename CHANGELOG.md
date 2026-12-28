@@ -1,5 +1,38 @@
 # Changelog
 
+## [2.1.0](https://github.com/steveimm/sai/compare/v2.0.2...v2.1.0) (2026-12-28)
+
+
+### Features
+
+* a list of files behind each part of the path above the text ([ef114b8](https://github.com/steveimm/sai/commit/ef114b852d2ac21d90bc50d46ee626def0c8ed11))
+* add files and folders to sai and copy paths with a right click ([d9e9260](https://github.com/steveimm/sai/commit/d9e92606d08904cb9e7e8e8c034bab30bbe63714))
+* complete a folder with tab in the list of folders in the browser ([9aee99c](https://github.com/steveimm/sai/commit/9aee99cf01d804353d2b2ed3f93072636ad39790))
+* keep open folders at the top of the file tree in the browser ([d9e9260](https://github.com/steveimm/sai/commit/d9e92606d08904cb9e7e8e8c034bab30bbe63714))
+* keep sai when you open another folder in the browser ([#163](https://github.com/steveimm/sai/issues/163)) ([2833dab](https://github.com/steveimm/sai/commit/2833dab89cc50226261a1b89f2e97613813e1ab6))
+* mark changes in the file tree in the browser ([#162](https://github.com/steveimm/sai/issues/162)) ([d9e9260](https://github.com/steveimm/sai/commit/d9e92606d08904cb9e7e8e8c034bab30bbe63714))
+* marks for changes and matches on a wider scroll bar in the browser ([f935468](https://github.com/steveimm/sai/commit/f9354682f7686de3302e58d8be22beccd55e0175))
+* open and edit files outside of the folder in the browser ([#165](https://github.com/steveimm/sai/issues/165)) ([ef114b8](https://github.com/steveimm/sai/commit/ef114b852d2ac21d90bc50d46ee626def0c8ed11))
+* resize both columns of a diff in the browser ([f935468](https://github.com/steveimm/sai/commit/f9354682f7686de3302e58d8be22beccd55e0175))
+* select and copy the text in the input box with the mouse ([b27548a](https://github.com/steveimm/sai/commit/b27548a5c12e9017a0826031ab4b0830977e5554))
+* show all lines in a diff in the browser ([#166](https://github.com/steveimm/sai/issues/166)) ([f935468](https://github.com/steveimm/sai/commit/f9354682f7686de3302e58d8be22beccd55e0175))
+* show who has changed a line, and mark changed lines in the editor ([f935468](https://github.com/steveimm/sai/commit/f9354682f7686de3302e58d8be22beccd55e0175))
+
+
+### Bug Fixes
+
+* a pinned message stays in place while the conversation scrolls ([b27548a](https://github.com/steveimm/sai/commit/b27548a5c12e9017a0826031ab4b0830977e5554))
+* clear highlights on changed lines in a diff ([f935468](https://github.com/steveimm/sai/commit/f9354682f7686de3302e58d8be22beccd55e0175))
+* go to the right line after a file is opened with ctrl+p ([ef114b8](https://github.com/steveimm/sai/commit/ef114b852d2ac21d90bc50d46ee626def0c8ed11))
+* no stray letters next to emoji in the browser ([#161](https://github.com/steveimm/sai/issues/161)) ([b27548a](https://github.com/steveimm/sai/commit/b27548a5c12e9017a0826031ab4b0830977e5554))
+* publish a branch in the browser without pushing its new commits ([#159](https://github.com/steveimm/sai/issues/159)) ([9aee99c](https://github.com/steveimm/sai/commit/9aee99cf01d804353d2b2ed3f93072636ad39790))
+* use cmd in place of ctrl on macOS for all shortcuts in the browser ([#164](https://github.com/steveimm/sai/issues/164)) ([4d0d8df](https://github.com/steveimm/sai/commit/4d0d8dfa9d5231fbf78af8a6ef531c6cb41c9373))
+
+
+### Performance Improvements
+
+* compare large files with many changes much faster in the browser ([f935468](https://github.com/steveimm/sai/commit/f9354682f7686de3302e58d8be22beccd55e0175))
+
 ## [2.0.2](https://github.com/steveimm/sai/compare/v2.0.1...v2.0.2) (2026-12-27)
 
 
