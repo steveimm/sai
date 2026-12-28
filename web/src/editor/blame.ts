@@ -49,6 +49,8 @@ class Note extends RectangleMarker {
     }
     override update(note: HTMLElement, before: Note) {
         note.textContent = this.text
+        // The package keeps the width of a wrapped text otherwise.
+        note.style.width = ""
         return super.update(note, before)
     }
 }

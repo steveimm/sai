@@ -25,8 +25,49 @@ function read(text: string): Lines {
     return { texts, starts }
 }
 
-/** The numbers of the lines that are the same on both sides, in order. */
+/** The lines that both sides have exactly once, as many as are in the same order, as in `git diff --patience`. */
+function uniquePairs(a: string[], b: string[]): [number, number][] {
+    const [inA, inB] = [a, b].map((lines) => {
+        const places = new Map<string, number>()
+        for (const [index, line] of lines.entries()) places.set(line, places.has(line) ? -1 : index)
+        return places
+    })
+    /** For each length, the end of the row of pairs that leaves most room behind it. */
+    const ends: { pair: [number, number]; before?: (typeof ends)[number] }[] = []
+    for (const [line, index] of inA) {
+        const other = inB.get(line) ?? -1
+        if (index < 0 || other < 0) continue
+        let [from, to] = [0, ends.length]
+        while (from < to) {
+            const middle = (from + to) >> 1
+            if (ends[middle].pair[1] < other) from = middle + 1
+            else to = middle
+        }
+        ends[from] = { pair: [index, other], before: ends[from - 1] }
+    }
+    const found: [number, number][] = []
+    for (let end = ends.at(-1); end; end = end.before) found.push(end.pair)
+    return found.reverse()
+}
+
+/** The numbers of the lines that are the same on both sides, in order. Between unique lines, little is left to compare. */
 function pairs(a: string[], b: string[]): [number, number][] {
+    const end = performance.now() + TIMEOUT
+    const found: [number, number][] = []
+    let [nextA, nextB] = [0, 0]
+    for (const [lineA, lineB] of [...uniquePairs(a, b), [a.length, b.length]]) {
+        if (lineA > nextA && lineB > nextB) {
+            const between = commonPairs(a.slice(nextA, lineA), b.slice(nextB, lineB), Math.max(1, end - performance.now()))
+            for (const [one, other] of between) found.push([one + nextA, other + nextB])
+        }
+        if (lineA < a.length) found.push([lineA, lineB])
+        ;[nextA, nextB] = [lineA + 1, lineB + 1]
+    }
+    return found
+}
+
+/** The same with the algorithm of CodeMirror, which finds fewer after the time is over. */
+function commonPairs(a: string[], b: string[], timeout: number): [number, number][] {
     const known = new Set(a)
     const ids = new Map([...new Set(b)].filter((line) => known.has(line)).map((line, index) => [line, 2 + (index % MAX_IDS)]))
     // Lines without a partner are one character for all that follow each other. So a text that has changed everywhere takes no time.
@@ -48,7 +89,7 @@ function pairs(a: string[], b: string[]): [number, number][] {
     const found: [number, number][] = []
     let [nextA, nextB] = [0, 0]
     const end = new Change(first.text.length, first.text.length, second.text.length, second.text.length)
-    for (const { fromA, toA, toB } of [...diff(first.text, second.text, { timeout: TIMEOUT }), end]) {
+    for (const { fromA, toA, toB } of [...diff(first.text, second.text, { timeout }), end]) {
         for (; nextA < fromA; nextA++, nextB++) {
             const [lineA, lineB] = [first.indexes[nextA], second.indexes[nextB]]
             // With very many lines, different ones have the same character.
