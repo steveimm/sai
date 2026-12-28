@@ -119,7 +119,9 @@ It runs your shell, which is the program in `SHELL`.
   The new one goes into the selected folder, or next to the selected file.
 - Folders that each have only the next one share a row, such as `src/main`.
   A right click there is about the one below the pointer, and the keys are about the last one.
-- The path of the selected file is above its text, and a click on a folder in it shows this folder in the list.
+- The path of the selected file is above its text.
+  A click on a part of it lists what is next to this part, with the keys of the list on the left, and **esc** closes it.
+  A click on a folder there opens it in its place, and one on a file shows this file.
 - While you scroll through an open folder, its row and those of the folders around it stay at the top.
   A click on one closes it.
   They take at most 7 rows and less than half of the list, and the outermost ones come first.

@@ -201,7 +201,9 @@ web/src/language/      what the language servers do
 
 web/src/files/         finding files
   files.tsx            the view on the left
-  tree.ts              the rows of a tree, from what the server lists or from the paths of some files, with tree-row.tsx for their look
+  tree.ts              the rows of a tree, from what the server lists or from the paths of some files,
+                       with tree-row.tsx for their look and tree-keys.ts for their keys
+  around.tsx           the list behind each part of the path above the text
   names.tsx            opens a file by its name or its path
   search.tsx           the view of the search in all files
 
@@ -697,6 +699,7 @@ web/src/terminal/      sai and the shells
 
 - The build fails above the sizes in `vite.config.ts`, so a view that is not needed at the start is loaded with `lazy`.
   What the page loads at the start may import `documents.ts` only with `import()`, and an editor nothing of the language servers.
+- A list that gives the focus back when it is closed must not close itself by that, or the next one closes with it, see `around.tsx`.
 - What the user asks for gets the focus at once: the left pane, the middle or the pane at the bottom.
   What is in it takes the focus when it is ready, and only from there, see `mayTakeFocus`.
 - On macOS, the shortcuts of the page have cmd, as those of CodeMirror do.

@@ -1,7 +1,7 @@
 import { close } from "../editor/unsaved.ts"
 import { switchWrapping } from "../editor/wrapping.ts"
 import { switchTerminal } from "../terminal/terminals.ts"
-import { setShowsNames, showsNames, showView, switchBottom, switchLeft, switchSai } from "./panes.ts"
+import { setAround, setShowsNames, showsNames, showView, switchBottom, switchLeft, switchSai } from "./panes.ts"
 import { goToChange, selectedTab } from "./tabs.ts"
 
 interface Action {
@@ -86,6 +86,8 @@ export function listenForKeys() {
         event.stopPropagation()
         // The same key again must not take what was typed.
         if (action === actions.names && showsNames()) return
+        // It gives the focus back, which the action can need.
+        setAround(undefined)
         const list = document.querySelector<HTMLDialogElement>(".picker")
         if (!list) return action.run()
         list.requestClose()

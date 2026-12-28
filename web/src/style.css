@@ -100,16 +100,20 @@ dialog .choices {
     gap: 8px;
 }
 
-.menu {
-    position: fixed;
-    z-index: 2;
-    min-width: 160px;
-    padding: 4px 0;
+.menu,
+.around {
     display: flex;
     flex-direction: column;
     border: 1px solid var(--line);
     background: var(--background);
     box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
+}
+
+.menu {
+    position: fixed;
+    z-index: 2;
+    min-width: 160px;
+    padding: 4px 0;
 }
 
 .menu .item {
@@ -791,6 +795,7 @@ dialog .choices {
 }
 
 .above {
+    position: relative;
     flex: none;
     height: var(--list-row);
     padding: 0 12px;
@@ -805,7 +810,8 @@ dialog .choices {
     text-align: left;
 }
 
-.crumbs button:enabled:hover {
+.crumbs button:hover,
+.crumbs button[aria-expanded="true"] {
     color: var(--text);
 }
 
@@ -816,6 +822,20 @@ dialog .choices {
 
 .crumbs .file-icon {
     margin-right: 4px;
+}
+
+/* It lies over the text, and also over the search in it. */
+.around {
+    position: absolute;
+    z-index: 400;
+    top: 100%;
+    left: max(0px, min(var(--start), 100% - 400px));
+    width: min(400px, 100%);
+    max-height: min(320px, 100vh - 100px);
+}
+
+.around:focus {
+    outline: none;
 }
 
 .head {
@@ -832,6 +852,10 @@ dialog .choices {
 
 .files .rows {
     flex: 1;
+}
+
+.files .rows,
+.around .rows {
     border: 0;
 }
 
