@@ -643,6 +643,7 @@ web/src/terminal/      sai and the shells
   Each request has a limit and ends with a dead connection, see `endRequests`.
 - With wrapped lines, the two columns of a diff are aligned with estimates of what is off the screen, see `borders`.
   In columns of different widths, a line has more rows on one side, and the package knows nothing of that, see `alignLines`.
+  Only there, each line has a block, because a key costs twice as much with them, see `borders`.
   To check a change of this, scroll through a diff with thousands of long lines, also with another share of the columns:
   afterwards, both sides are aligned and nothing is drawn any more, and a line on screen has moved only as far as the user has scrolled.
 - The editor and a diff have a scroll bar of their own, because Firefox lets a page choose only between two widths,

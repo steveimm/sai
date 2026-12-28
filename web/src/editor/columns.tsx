@@ -90,16 +90,23 @@ export const revertWith = (name: string) => (kind: "accept" | "reject") => {
 }
 
 export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main, selection, canEdit }: Start): Shown {
-    let [frame, widths] = [0, ""]
+    /** What decides about the height of each line. */
+    let measures = ""
+    let frame = 0
     // The package misses changes of the height that come while it waits for the next frame. Then both sides would not be aligned.
     const align = EditorView.updateListener.of((update) => {
         if (update.heightChanged || update.viewportChanged) {
             view.reconfigure({})
             cancelAnimationFrame(frame)
             frame = requestAnimationFrame(() => {
-                const now = [view.a, view.b].map(({ contentDOM }) => contentDOM.clientWidth).join(" ")
-                alignLines(view.a, view.b, now !== widths)
-                widths = now
+                const now = [view.a, view.b].map((side) => [
+                    side.lineWrapping,
+                    side.contentDOM.clientWidth,
+                    side.defaultCharacterWidth,
+                    side.defaultLineHeight,
+                ])
+                alignLines(view.a, view.b, `${now}` !== measures)
+                measures = `${now}`
             })
         }
         if (update.docChanged) alignNumbers()
@@ -159,6 +166,7 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
     return {
         ...scrolled,
         update: ({ before, after }) => {
+            measures = ""
             update(view.a, before)
             return update(view.b, after)
         },
@@ -211,19 +219,28 @@ export function scrollOf({ main, scroller }: Scrolled, isExact = false): Scroll 
 }
 
 /** Two columns get the space that aligns their lines in the next frame, and again when the lines that are drawn then have another height. */
-const SETTLING_FRAMES = 4
+const SETTLED_FRAMES = 4
 
-/** What grows above this place does not move it. */
+/** Only the last call goes on. */
+let latest = {}
+
+/** What grows above this place does not move it, until nothing has grown for some frames. */
 export function scrollTo({ main }: Scrolled, { position, margin }: Scroll) {
     const { doc } = main.state
-    const go = (frames: number) => {
-        const target = Math.min(position, doc.length)
+    const target = Math.min(position, doc.length)
+    const own = {}
+    latest = own
+    let [top, left] = [-1, SETTLED_FRAMES]
+    const go = () => {
         // In the next frame, the editor can have another file.
-        if (!main.dom.isConnected || main.state.doc !== doc) return
+        if (latest !== own || !main.dom.isConnected || main.state.doc !== doc) return
         main.dispatch({ effects: EditorView.scrollIntoView(target, { y: "start", yMargin: margin }) })
-        if (frames > 0) requestAnimationFrame(() => go(frames - 1))
+        const now = main.lineBlockAt(target).top
+        left = now === top ? left - 1 : SETTLED_FRAMES
+        top = now
+        if (left > 0) requestAnimationFrame(go)
     }
-    go(SETTLING_FRAMES)
+    go()
 }
 
 /** Wraps lines or not, and what is on screen stays there. A hidden view gets its place back when it is shown. */
