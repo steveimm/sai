@@ -1,20 +1,19 @@
 import "./browser.ts"
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { Text } from "@codemirror/state"
+import { EditorState, Text } from "@codemirror/state"
 
-const { ageOf, blameIn } = await import("../src/editor/blame.ts")
+const { ageOf, blameAt, committedAs } = await import("../src/editor/blame.ts")
 
 test("each line has its commit, wherever it is now", () => {
     const now = Date.now() / 1000
     const commits = ["First", "Second"].map((subject) => ({ subject, author: "Ann", time: now }))
     const textOf = (text: string) => Text.of(text.split("\n"))
     const before = "one\ntwo\n\nfour\n"
-    const blame = blameIn({ text: before, commits, lines: [0, 1, 0, 1] }, textOf(before))
+    const blame = { text: before, commits, lines: [0, 1, 0, 1] }
     const shown = (text: string) => {
-        const doc = textOf(text)
-        blame.compare(doc)
-        return Array.from({ length: doc.lines }, (_, index) => blame.of(doc.line(index + 1).from)?.split(/[, ]/)[0])
+        const state = EditorState.create({ doc: textOf(text), extensions: committedAs(blame, textOf(before)) })
+        return Array.from({ length: state.doc.lines }, (_, index) => blameAt(state, state.doc.line(index + 1).from)?.split(/[, ]/)[0])
     }
     assert.deepEqual(shown(before), ["First", "Second", "First", "Second", undefined])
     assert.deepEqual(shown("one\ntwo\n\nfour"), ["First", "Second", "First", "Second"])

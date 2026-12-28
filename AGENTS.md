@@ -623,7 +623,8 @@ web/src/terminal/      sai and the shells
   It goes on when the tab or the project is closed, and stops when the server ends, see `git::end`.
   So a git that writes always runs through `git::run`, and `read` is for all others.
 - With a long history, a blame takes seconds, so git is asked once for each file and commit, and always about the whole file.
-  The answer is about the version in the commit, and the page finds the lines that are different now, also in unsaved text, see `blameIn`.
+  The answer is about the version in the commit, and the page finds the lines that are different now, also in unsaved text, see `blameAt`.
+  It is drawn in a layer at the end of its line, because nothing in the text may move for it, and an empty line would put it into the next row.
 - A list moves while the agent works.
   So a button in it is a `Small`, which acts on what it had when it was pressed, and does nothing right after it got something else.
   The one button for commits and the remote repository is like that too, see `createPress`, or a double click would commit and push.
