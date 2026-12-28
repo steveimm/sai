@@ -889,6 +889,52 @@ fn each_folder_has_its_own_sai_until_it_is_closed() {
 }
 
 #[test]
+fn a_page_in_another_folder_keeps_the_sai_that_was_used() {
+    let (_sandbox, server, other) = two_folders("serve-keep");
+    let id = |project: &str| project.trim_start_matches("/project/").to_string();
+    let (own, there) = (id(&server.project), id(&other));
+    // The page in the other folder, which has shown the sai of this project before.
+    let keep = |sai: &str| {
+        let mut tab = server.connect(&other, &format!("/socket?sai={sai}"));
+        let owner = |tab: &Tab| tab.heard.iter().find(|message| message["type"] == "sai").map(|message| message["id"].clone());
+        tab.wait("the owner of sai", |tab| owner(tab).is_some());
+        (owner(&tab).unwrap(), tab)
+    };
+
+    let mut first = server.tab();
+    first.turn_to(100, 30);
+    first.wait_for_sai();
+    // The focus, the mouse and an answer to a question of a program are no use of it.
+    ["\x1b[I", "\x1b[<35;5;5M", "\x1b[?1;2c"].iter().for_each(|keys| first.keys(keys));
+    assert_eq!(keep(&own).0, *there);
+    first.paste("draft");
+    first.wait_for("draft");
+
+    let (owner, mut tab) = keep(&own);
+    assert_eq!((owner, tab.terminal()["progress"].as_str()), (json!(own), Some("running")));
+    tab.wait_for("draft");
+    tab.turn_to(90, 20);
+    tab.paste("-there");
+    first.wait_for("-there");
+    assert_eq!(keep("none").0, *there);
+
+    // Its folder is closed, and then the tab gets the sai of the folder that it shows.
+    assert_eq!(server.ask_all("POST", "/api/projects/close", json!({ "id": own, "isSure": false })).0, 200);
+    tab.wait_for_progress("ended");
+    let (owner, mut tab) = keep(&own);
+    assert_eq!((owner, tab.terminal()["progress"].as_str()), (json!(there), Some("waiting")));
+
+    // One that has ended was used for nothing that goes on.
+    tab.turn_to(100, 30);
+    tab.wait_for_sai();
+    tab.keys("\x04");
+    tab.wait_for_progress("ended");
+    let again = server.open(json!({ "folder": null, "isWanted": true }));
+    let mut tab = server.connect(&again, &format!("/socket?sai={there}"));
+    tab.wait("its own sai", |tab| tab.heard.iter().any(|message| message["type"] == "sai" && message["id"] == id(&again)));
+}
+
+#[test]
 fn the_end_of_the_server_leaves_no_lock_behind() {
     let sandbox = Sandbox::new("serve-lock", |_, _| text("Hello."));
     let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(sandbox.path("work")).status().unwrap().success());

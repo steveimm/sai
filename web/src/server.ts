@@ -1,5 +1,6 @@
 import { type Accessor, createEffect, createSignal, onCleanup, untrack } from "solid-js"
 import { isOutside } from "./paths.ts"
+import { storedItem, storeItem } from "./remembered.ts"
 import type { Failure } from "./types/Failure.ts"
 import type { FromPage } from "./types/FromPage.ts"
 import type { Git } from "./types/Git.ts"
@@ -36,6 +37,22 @@ const [reason, setReason] = createSignal("")
 let mayReload = () => true
 
 export { connection, exists, git, project, reason, terminals }
+
+/** The project whose sai this page shows. It is another one when the user has opened this folder while he used that sai. */
+const [sai, setSai] = createSignal<{ id: string; folder: string }>()
+export const isOwnSai = () => sai()?.folder === project()?.folder
+
+const saiKey = (folder?: string) => `sai ${folder}`
+
+/** Goes on with the present sai in another folder that the user opens in this tab. An address alone never does that. */
+export const keepSai = (folder: string) => storeItem("sessionStorage", saiKey(folder), JSON.stringify(sai()?.id ?? null))
+
+/** Connects again, with the sai of this folder. */
+export function takeOwnSai() {
+    sessionStorage.removeItem(saiKey(project()?.folder))
+    disconnect()
+    connect()
+}
 
 /** The whole path of a file. One outside of the project has it already. */
 export const wholePath = (path: string) => (isOutside(path) ? path : `${project()?.folder.replace(/\/$/, "")}/${path}`)
@@ -278,12 +295,15 @@ export function openSocket(path: string, hear: (data: Data, isFirst: boolean) =>
     }
 }
 
+let disconnect = () => {}
+
 function open() {
     const end = () => {
         clearTimeout(silence)
         socket?.close()
         socket = undefined
     }
+    disconnect = end
     const lose = () => {
         end()
         retry()
@@ -308,7 +328,8 @@ function open() {
         endRequests()
         setConnection("closed")
     }
-    socket = openSocket("/socket", hearAny, lose)
+    const kept = storedItem("sessionStorage", saiKey(project()?.folder))
+    socket = openSocket(kept ? `/socket?sai=${kept}` : "/socket", hearAny, lose)
 }
 
 function hear(message: ToPage, isFirst: boolean) {
@@ -316,7 +337,10 @@ function hear(message: ToPage, isFirst: boolean) {
     else if (message.type === "terminals") setTerminals(message.terminals)
     else if (message.type === "folder") setExists(message.exists)
     else if (message.type === "received") listener?.received()
-    else if (message.type === "terminal") listener?.terminal(message, isFirst)
+    else if (message.type === "sai") {
+        setSai(message)
+        if (isOwnSai()) sessionStorage.removeItem(saiKey(message.folder))
+    } else if (message.type === "terminal") listener?.terminal(message, isFirst)
     else if (message.type === "changed") {
         const changed = new Set(message.paths)
         for (const watcher of watchers) {

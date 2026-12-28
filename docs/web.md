@@ -37,7 +37,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
   Type a part of the name, or a path such as `~/projects/`, which also lists the folders below it.
   **tab** puts the selected folder into the field.
 - **enter** opens a folder in this tab, and **ctrl+enter** or the middle button in a new one.
-  The sai of the folder before goes on.
+  In this tab, the sai that you have used stays as it is, in its own folder, and **enter** starts the one of the new folder after its end.
 - The `✕` of an open folder closes it and ends its sai and its terminals, after a question when a program runs in one of them.
   Its tabs stay with their unsaved text, and **Open again** goes on there.
 - The commands of sai and the terminals have the environment in which you have started `sai serve`, in all folders.

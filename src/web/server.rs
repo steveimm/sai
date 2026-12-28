@@ -36,7 +36,7 @@ const CONTENT_POLICY: &str = "default-src 'none'; script-src 'self'; style-src '
 /// Everything that lives as long as `sai serve`.
 pub struct Server {
     token: String,
-    projects: Arc<Projects>,
+    pub projects: Arc<Projects>,
 }
 
 impl Server {
@@ -113,7 +113,10 @@ impl Server {
             check_origin(headers)?;
             let project = self.projects.find(id)?;
             return match path {
-                "/socket" => open_socket(request, |stream| tab::talk(self, project, stream)),
+                "/socket" => {
+                    let kept = api::query(&request)?;
+                    open_socket(request, |stream| tab::talk(self, project, kept, stream))
+                }
                 "/terminal" => {
                     let Named { id } = api::query(&request)?;
                     open_socket(request, |stream| terminal::talk(self, project, id, stream))

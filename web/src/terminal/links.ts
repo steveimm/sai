@@ -58,8 +58,11 @@ function rowOf(xterm: Terminal, y: number): Row | undefined {
     return row
 }
 
-/** Opens the files that a program names, with ctrl and a click. The program can use all other clicks itself. */
-export function followLinks(xterm: Terminal, container: HTMLElement, signal: AbortSignal) {
+/**
+ * Opens the files that a program names, with ctrl and a click. The program can use all other clicks itself.
+ * When it is not in the folder of the page, `isHere` is false, and only whole paths count.
+ */
+export function followLinks(xterm: Terminal, container: HTMLElement, signal: AbortSignal, isHere: () => boolean) {
     let hovered: (ILink & { open: () => void }) | undefined
     let isHeld = false
     const mark = () => {
@@ -91,7 +94,7 @@ export function followLinks(xterm: Terminal, container: HTMLElement, signal: Abo
     }
     xterm.registerLinkProvider({
         provideLinks: async (y, callback) => {
-            const words = wordsIn((y) => rowOf(xterm, y), y, xterm.cols)
+            const words = wordsIn((y) => rowOf(xterm, y), y, xterm.cols).filter(({ path }) => isHere() || /^[/~]/.test(path))
             if (words.length === 0) return callback(undefined)
             const texts = words.map((word) => word.path)
             const paths = await request<(string | null)[]>("POST", "/api/links", { texts } satisfies Links).catch(() => [])
