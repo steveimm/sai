@@ -79,6 +79,7 @@ pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming
         (&Method::POST, "/api/changes/discard") => run_async(project, request, changes::discard).await,
         (&Method::POST, "/api/changes/commit") => run_async(project, request, commits::commit).await,
         (&Method::POST, "/api/changes/undo") => run_async(project, request, commits::undo).await,
+        (&Method::POST, "/api/changes/publish") => run_async(project, request, remote::publish).await,
         (&Method::POST, "/api/changes/push") => run_async(project, request, remote::push).await,
         (&Method::POST, "/api/changes/sync") => run_async(project, request, remote::sync).await,
         (&Method::POST, "/api/changes/pull") => run_async(project, request, remote::pull).await,

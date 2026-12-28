@@ -336,7 +336,7 @@ The button below the message does what comes next:
 | --- | --- |
 | **Commit** | Commits what is staged. |
 | **Commit all** | Nothing is staged: stages all changes of the list and commits them, with the text that the files have at this moment. When the kind of a change is another one by now, or something outside of this folder is staged, it does nothing and says so. |
-| **Publish branch** | Creates the branch in the remote repository. |
+| **Publish branch** | Creates the branch in the remote repository, without the commits that are new there. They come with the next push, unless the remote repository is still empty. |
 | **Push ↑2** | Pushes your 2 commits. |
 | **Pull ↓1** | Runs `git pull` with your settings. |
 | **Sync ↓1 ↑2** | Pulls and then pushes, but only when the pull has worked. |

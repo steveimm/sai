@@ -31,7 +31,7 @@ pub struct Changes {
     /// Null when no branch is checked out.
     pub branch: Option<String>,
     pub upstream: Option<String>,
-    /// How many commits are not pushed. Null when the branch is not in its upstream yet, so its next push publishes it.
+    /// How many commits are not pushed. Null when the branch is not in its upstream yet, so it has to be published.
     pub ahead: Option<usize>,
     pub behind: usize,
     /// Whether there is a remote repository to push to.

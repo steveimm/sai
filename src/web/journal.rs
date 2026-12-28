@@ -127,6 +127,7 @@ pub fn answered<Reply>(folder: &Path, method: &Method, path: &str, result: &Resu
                 if is_long { format!("{action} has failed, and the page shows why") } else { failure.error.clone() },
             );
         }
+        ("/api/changes/publish", Ok(_)) => "branch published",
         ("/api/changes/push", Ok(_)) => "pushed",
         ("/api/changes/pull", Ok(_)) => "pulled",
         ("/api/changes/sync", Ok(_)) => "pulled and pushed",

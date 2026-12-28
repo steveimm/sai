@@ -1,7 +1,7 @@
 import type { Changes } from "../types/Changes.ts"
 
-/** What sai asks of a remote repository. A push also publishes a branch that is not there yet. */
-export type Exchange = "push" | "pull" | "sync"
+/** What sai asks of a remote repository. */
+export type Exchange = "publish" | "push" | "pull" | "sync"
 
 /** What the one button above the changes does next, and what it says. */
 export type Next = { step: "commit" | "commit all"; name: string } | { step: Exchange; name: string }
@@ -15,7 +15,7 @@ export const countsOf = ({ ahead, behind }: State) => [behind && `↓${behind}`,
 export function exchangeOf(state: State, hasCommit: boolean): { step: Exchange; name: string } | undefined {
     const { branch, hasRemote, ahead, behind } = state
     if (!branch || !hasRemote || !hasCommit) return undefined
-    if (ahead === null) return { step: "push", name: "Publish branch" }
+    if (ahead === null) return { step: "publish", name: "Publish branch" }
     if (ahead > 0 && behind > 0) return { step: "sync", name: "Sync" }
     if (ahead > 0) return { step: "push", name: "Push" }
     // git knows new commits only after it has asked.

@@ -19,6 +19,46 @@ pub async fn push(project: Arc<Project>, wanted: ShownBranch) -> Result<(), Fail
     project.repository.change(project.folder(), ["-c", "push.autoSetupRemote=true", "push"], "").await.map(drop)
 }
 
+/// Creates the branch in the remote repository at its last commit that is there already, so the new ones wait for a push.
+pub async fn publish(project: Arc<Project>, wanted: ShownBranch) -> Result<(), Failure> {
+    let (folder, repository) = (project.folder(), &project.repository);
+    repository.check_branch(folder, &wanted).await?;
+    let base = match &wanted.branch {
+        Some(branch) => base_of(folder, branch).await?.map(|(remote, commit)| (branch, remote, commit)),
+        None => None,
+    };
+    let Some((branch, remote, commit)) = base else { return push(project, wanted).await };
+
+    let place = format!("refs/heads/{branch}");
+    repository.change(folder, ["push", &remote, &format!("{commit}:{place}")], "").await?;
+    // git sets the upstream only for a push of the branch itself.
+    repository.change(folder, ["config", &format!("branch.{branch}.remote"), &remote], "").await?;
+    repository.change(folder, ["config", &format!("branch.{branch}.merge"), &place], "").await.map(drop)
+}
+
+/// The remote repository for a new branch, and the last commit of the branch that is there.
+/// None when all of it has to be pushed at once, or nothing is new.
+async fn base_of(folder: &Path, branch: &str) -> Result<Option<(String, String)>, Failure> {
+    // It has an upstream, which git does not know yet or any more.
+    if read(folder, ["config", &format!("branch.{branch}.merge")]).await.is_ok() {
+        return Ok(None);
+    }
+    let place = format!("refs/heads/{branch}");
+    let chosen = read(folder, ["for-each-ref", "--format=%(push:remotename)", &place]).await?;
+    let all = read(folder, ["remote"]).await?;
+    // Without a choice in the config, git takes the only one, or else this name.
+    let remote = match (chosen.trim(), all.trim()) {
+        ("", only) if only.lines().count() == 1 => only,
+        ("", _) => "origin",
+        (chosen, _) => chosen,
+    };
+
+    let known = format!("--remotes={remote}");
+    let new = read(folder, ["rev-list", "--first-parent", "--parents", &place, "--not", &known]).await?;
+    let base = new.lines().last().and_then(|oldest| oldest.split(' ').nth(1));
+    Ok(base.map(|commit| (remote.into(), commit.into())))
+}
+
 /// Does what the config says about a pull. A conflict is left to the user, as an error and in the list of changes.
 pub async fn pull(project: Arc<Project>, wanted: ShownBranch) -> Result<(), Failure> {
     let (folder, repository) = (project.folder(), &project.repository);
@@ -169,6 +209,57 @@ mod tests {
         trial.git(&["checkout", "-q", "--detach"]);
         assert_eq!(trial.list().await.branch, None);
         assert!(trial.push().await.unwrap_err().contains("not currently on a branch"));
+    }
+
+    #[tokio::test]
+    async fn a_published_branch_keeps_its_new_commits_for_the_next_push() {
+        let trial = Trial::new("work");
+        for name in ["remote", "fork"] {
+            git_in(trial.root.path(), &["init", "-q", "--bare", "-b", "main", name]);
+        }
+        trial.git(&["remote", "add", "elsewhere", &trial.root.path().join("remote").display().to_string()]);
+        let publish = async || publish(trial.project.clone(), trial.here()).await.map_err(|failure| failure.error);
+        let state = async || {
+            let changes = trial.list().await;
+            (changes.upstream.unwrap_or_default(), changes.ahead)
+        };
+        let commit = |name: &str| {
+            trial.write("a", name);
+            trial.commit_all(name);
+        };
+
+        // A branch needs a commit, and nothing is there yet.
+        commit("One");
+        publish().await.unwrap();
+        assert_eq!(state().await, ("elsewhere/main".into(), Some(0)));
+
+        trial.git(&["switch", "-qc", "team/new"]);
+        commit("Two");
+        commit("Three");
+        publish().await.unwrap();
+        assert_eq!(state().await, ("elsewhere/team/new".into(), Some(2)));
+        assert_eq!(trial.git(&["log", "--format=%s", "elsewhere/team/new"]), "One");
+        trial.push().await.unwrap();
+        assert_eq!(state().await, ("elsewhere/team/new".into(), Some(0)));
+
+        // Without anything new, it is there as a whole.
+        trial.git(&["switch", "-qc", "same"]);
+        publish().await.unwrap();
+        assert_eq!(state().await, ("elsewhere/same".into(), Some(0)));
+
+        // Another repository that the user has chosen has none of the commits.
+        trial.git(&["remote", "add", "fork", &trial.root.path().join("fork").display().to_string()]);
+        trial.git(&["config", "remote.pushDefault", "fork"]);
+        trial.git(&["switch", "-qc", "forked"]);
+        publish().await.unwrap();
+        assert_eq!(state().await, ("fork/forked".into(), Some(0)));
+
+        // Somebody has deleted the branch, whose name stays in the config.
+        commit("Four");
+        trial.git(&["push", "-q", "fork", ":forked"]);
+        assert_eq!(state().await, ("fork/forked".into(), None));
+        publish().await.unwrap();
+        assert_eq!(state().await, ("fork/forked".into(), Some(0)));
     }
 
     #[tokio::test]
