@@ -188,7 +188,8 @@ It leaves out what git ignores, and in a very large folder, it knows the first 5
   **Load** takes the version on disk, for the whole file or for one place.
   Above 5 MB, **Keep my text** takes the place of **Compare**, so that **Save** overwrites the version on disk.
 - Behind the line with the cursor stands the commit that has changed it last, with its author and its age.
-  Files above 500 KB have none.
+  Next to the line numbers, a green bar marks new lines, a blue one edited lines, and a red triangle a place where lines were removed.
+  Files above 500 KB and new files have neither.
 - A right click on selected text has **Add to sai**, which does the same as **ctrl+l**.
   **shift** and a right click opens the menu of the browser.
 - A file above 10 MB opens after a click on **Open anyway**, and one above 100 MB cannot be opened.

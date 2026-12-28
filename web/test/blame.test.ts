@@ -3,7 +3,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { EditorState, Text } from "@codemirror/state"
 
-const { ageOf, blameAt, committedAs } = await import("../src/editor/blame.ts")
+const { ageOf, blameAt } = await import("../src/editor/blame.ts")
+const { committedAs } = await import("../src/editor/committed.ts")
 
 test("each line has its commit, wherever it is now", () => {
     const now = Date.now() / 1000

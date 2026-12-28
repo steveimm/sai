@@ -173,7 +173,9 @@ web/src/editor/        texts on screen
   diff.tsx             the view of a change, with columns.tsx for its editors and compare.ts, which finds what differs
   aligned-lines.ts     keeps the lines of both columns next to each other
   marks-in-lines.ts    marks what has changed in a line, but not a line that is new or gone as a whole
+  committed.ts         the version of a file in the latest commit, and what differs from it now
   blame.ts             says behind the line with the cursor which commit has changed it last
+  changed-lines.ts     marks the changed lines next to their numbers
   scroll-marks.ts      shows on the scroll bar where the changes and the matches are
   documents.ts         the open files: their text, saving and conflicts
   unsaved.ts           which files have unsaved text, and its copy in the browser
@@ -623,7 +625,7 @@ web/src/terminal/      sai and the shells
   It goes on when the tab or the project is closed, and stops when the server ends, see `git::end`.
   So a git that writes always runs through `git::run`, and `read` is for all others.
 - With a long history, a blame takes seconds, so git is asked once for each file and commit, and always about the whole file.
-  The answer is about the version in the commit, and the page finds the lines that are different now, also in unsaved text, see `blameAt`.
+  The answer is about the version in the commit, and the page finds the lines that are different now, also in unsaved text, see `committed.ts`.
   It is drawn in a layer at the end of its line, because nothing in the text may move for it, and an empty line would put it into the next row.
 - A list moves while the agent works.
   So a button in it is a `Small`, which acts on what it had when it was pressed, and does nothing right after it got something else.
