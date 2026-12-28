@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, type JSX, on, onCleanup, onMount, Show } from "solid-js"
+import { holdsMod } from "../page/keys.ts"
 
 interface Props<Item> {
     /** What the user chooses, for screen readers. */
@@ -13,7 +14,7 @@ interface Props<Item> {
     /** What an item is called, to find it again in another list. */
     id: (item: Item) => string
     type: (text: string) => void
-    /** With ctrl or the middle button, in another tab of the browser. */
+    /** With ctrl, or cmd on macOS, or the middle button, in another tab of the browser. */
     choose: (item: Item, isElsewhere: boolean) => void
     /** The text for an item that the tab key puts into the field. Without it, the key does nothing special. */
     complete?: (item: Item) => string
@@ -80,13 +81,13 @@ export function Picker<Item>(props: Props<Item>) {
         // A button in the row has its own action.
         if ((event.target as Element).closest("button")) return
         select(index)
-        choose(event.ctrlKey || event.button === 1)
+        choose(holdsMod(event) || event.button === 1)
     }
     const move = (event: KeyboardEvent) => {
         const count = props.items?.length ?? 0
         const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]
         if (step && count > 0) select((selected() + step + count) % count)
-        else if (event.key === "Enter" && !event.isComposing && !event.repeat) choose(event.ctrlKey)
+        else if (event.key === "Enter" && !event.isComposing && !event.repeat) choose(holdsMod(event))
         else if (event.key === "Tab" && !event.shiftKey && !event.isComposing && props.complete) complete()
         else return
         event.preventDefault()

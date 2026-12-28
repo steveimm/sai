@@ -60,6 +60,9 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 - Drag the borders between the panes, or select one with **tab** and move it with the arrow keys.
 - After a list of matches or changes has moved, its buttons do nothing for half a second.
 
+On macOS, use **cmd** in place of **ctrl** for all shortcuts of the page and the editor, such as **cmd+s**.
+Only **ctrl+`**, **ctrl+space** and the keys that programs in a terminal have themselves, such as **ctrl+c**, stay as they are.
+
 | Key | Action |
 | --- | --- |
 | **ctrl+shift+e** | Show the files. |
@@ -80,10 +83,10 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 
 While sai or a terminal has the focus, it gets every key, except **ctrl+`**, **ctrl+alt+b** and those with **ctrl+shift**.
 So **ctrl+p** and **ctrl+l** open a file and name one only when the focus is elsewhere.
+On macOS, all shortcuts with **cmd** work there too.
 
 **ctrl+click** on a path in sai or in a terminal, such as `src/main.rs:12`, opens the file at this line.
 While **ctrl** is held, a path of an existing file in this folder is underlined.
-On macOS, **cmd** does the same.
 
 Firefox uses **ctrl+w**, **ctrl+t** and **ctrl+n** itself.
 To use them in sai, and **ctrl+w** to close a tab of the middle, open `about:keyboard` and clear them there.
@@ -99,7 +102,7 @@ It runs your shell, which is the program in `SHELL`.
   After a reload, you see the end of its output.
 - `exit` or the `✕` of a tab ends the terminal, and the `✕` asks first when a program runs in it.
   What the shell has started in the background and what you have stopped with **ctrl+z** count too, and end with it, also with `nohup`.
-- **ctrl+shift+c** copies the selected text, and **ctrl+shift+v** pastes.
+- **ctrl+shift+c** copies the selected text, and **ctrl+shift+v** pastes, on macOS **cmd+c** and **cmd+v**.
   A right click has both in the menu of the browser.
 - After an output that is faster than the page can show, only its end is there.
 

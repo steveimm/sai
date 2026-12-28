@@ -689,6 +689,9 @@ web/src/terminal/      sai and the shells
   What the page loads at the start may import `documents.ts` only with `import()`, and an editor nothing of the language servers.
 - What the user asks for gets the focus at once: the left pane, the middle or the pane at the bottom.
   What is in it takes the focus when it is ready, and only from there, see `mayTakeFocus`.
+- On macOS, the shortcuts of the page have cmd, as those of CodeMirror do.
+  So a new one is written with `mod`, and a click or a key is compared with `holdsMod` and never with `ctrlKey`.
+  There, ctrl moves the cursor or deletes in a text, and only programs in a terminal use it.
 - A click on a button or a border takes no focus, except on a name in a list, see `listenForPresses`.
   So a button that leads to another place gives it the focus itself.
 - Colors, sizes and fonts are variables in `style.css`.
