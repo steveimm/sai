@@ -11,7 +11,8 @@ import { FileIcon } from "../parts/file-icon.tsx"
 import { Kept } from "../parts/kept.tsx"
 import { openMenu } from "../parts/menu.tsx"
 import { Problem } from "../parts/problem.tsx"
-import { nameIn } from "../paths.ts"
+import { folderOf, isOutside, nameIn } from "../paths.ts"
+import { shortPath } from "../server.ts"
 import { Bottom } from "./bottom.tsx"
 import { isFocusLost } from "./focus.ts"
 import { actions } from "./keys.ts"
@@ -37,6 +38,11 @@ function TabName(props: { tab: Tab }) {
             {nameIn(props.tab.path)}
             <Show when={kind()}>
                 <span class="kind">{kind()}</span>
+            </Show>
+            <Show when={isOutside(props.tab.path)}>
+                <span class="kind path">
+                    <bdi>{shortPath(folderOf(props.tab.path))}</bdi>
+                </span>
             </Show>
         </>
     )

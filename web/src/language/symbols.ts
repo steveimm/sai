@@ -124,13 +124,13 @@ function find(method: "definition" | "references", name: string): Command {
                 `textDocument/${method}`,
                 params,
             )
+            const named = [answer ?? []].flat().flatMap(({ uri, range }) => ({ path: pathOf(uri) ?? "", range }))
+            const places = named.filter(({ path }) => path)
             // The user has gone on.
             if (view.state.doc !== doc || !view.state.selection.eq(selection)) return
 
             const found = new Map<string, lsp.Range[]>()
-            for (const { uri, range } of [answer ?? []].flat()) {
-                const path = pathOf(uri)
-                if (!path) continue
+            for (const { path, range } of places) {
                 const ranges = found.get(path) ?? []
                 const isKnown = ranges.some(({ start }) => start.line === range.start.line && start.character === range.start.character)
                 if (!isKnown) found.set(path, [...ranges, range])

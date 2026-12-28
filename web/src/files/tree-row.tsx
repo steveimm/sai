@@ -1,7 +1,10 @@
 import ChevronDown from "lucide-solid/icons/chevron-down"
 import ChevronRight from "lucide-solid/icons/chevron-right"
-import { For, type JSX, Show } from "solid-js"
+import { type ComponentProps, createMemo, For, type JSX, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
+import { marks } from "../git/changed.ts"
+import { Letter } from "../git/letter.tsx"
+import { markOf } from "../git/marks.ts"
 import { FileIcon } from "../parts/file-icon.tsx"
 import { nameIn } from "../paths.ts"
 import { partsOf, type TreeItem } from "./tree.ts"
@@ -62,6 +65,16 @@ export function TreeRow(props: Props) {
             </button>
             {props.children}
         </div>
+    )
+}
+
+/** The same row with what has changed in it. */
+export function FileRow(props: ComponentProps<typeof TreeRow>) {
+    const mark = createMemo(() => markOf(props.item, marks()))
+    return (
+        <TreeRow {...props} color={mark().color}>
+            <Show when={mark().letter}>{(letter) => <Letter letter={letter()} />}</Show>
+        </TreeRow>
     )
 }
 

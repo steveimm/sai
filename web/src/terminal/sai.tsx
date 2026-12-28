@@ -3,7 +3,7 @@ import { nameOf } from "../page/keys.ts"
 import { hasRung, setHasRung, showSai, showsSai } from "../page/panes.ts"
 import { isDark } from "../page/theme.ts"
 import { nameIn } from "../paths.ts"
-import { connection, isOwnSai, listen, project, say, sendPart, takeOwnSai, wholePath, write } from "../server.ts"
+import { connection, isOwnSai, listen, project, sai, say, sendPart, takeOwnSai, wholePath, write } from "../server.ts"
 import type { FromPage } from "../types/FromPage.ts"
 import type { Terminal } from "../types/Terminal.ts"
 import { sendImages, takePaste } from "./paste.ts"
@@ -51,7 +51,7 @@ export function Sai() {
             container,
             scrollback: 0,
             isShown: showsSai,
-            isHere: isOwnSai,
+            folder: () => sai()?.folder,
             use: (size) => say({ type: "use", size }),
         })
         const { xterm } = shared

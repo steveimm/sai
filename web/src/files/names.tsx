@@ -1,26 +1,37 @@
-import { createMemo, createResource, createSignal, Show } from "solid-js"
+import { createMemo, createResource, createSignal, onCleanup, Show } from "solid-js"
 import { setShowsNames } from "../page/panes.ts"
 import { goTo } from "../page/tabs.ts"
 import { FileName } from "../parts/found.tsx"
 import { Picker } from "../parts/picker.tsx"
-import { request } from "../server.ts"
+import { latestOnly } from "../server.ts"
 import type { Name } from "../types/Name.ts"
 import type { Names as Found } from "../types/Names.ts"
+import { isOnDisk, locate } from "./locate.ts"
 
-/** Opens a file by a part of its path, and at a line with `path:line`. */
+const isFolder = (path: string) => path.endsWith("/")
+
+/** Opens a file by a part of its path, or any file on the disk by its whole one, and at a line with `path:line`. */
 export default function Names() {
     const [typed, setTyped] = createSignal("")
     const parts = createMemo(() => /^(.*?)(?::(\d*))?(?::(\d*))?$/.exec(typed().trim()) ?? [])
     const query = createMemo(() => parts()[1] ?? "")
+    const ask = latestOnly<Found>("GET", "/api/names")
     const load = async ({ query }: Name, { value }: { value: Found | undefined }) => {
         // Without a connection, the page says so itself.
-        return request<Found>("GET", "/api/names", { query }).catch(() => value ?? { paths: [], hasMore: false })
+        return ask({ query }, isOnDisk(query)).catch(() => value ?? { paths: [], hasMore: false })
     }
     const [found] = createResource<Found, Name>(() => ({ query: query() }), load)
 
+    let isGone = false
+    onCleanup(() => {
+        isGone = true
+    })
     const close = () => setShowsNames(false)
-    const choose = (path: string) => {
+    const choose = async (item: string) => {
         const [line, column] = [Number(parts()[2]), Number(parts()[3])]
+        // Without an answer, the list stays.
+        const path = isOnDisk(query()) ? await locate(item).catch(() => undefined) : item
+        if (!path || isGone) return
         close()
         goTo({ kind: "file", path }, line ? { line, column: column || 1 } : undefined)
     }
@@ -34,6 +45,8 @@ export default function Names() {
             id={(path) => path}
             type={setTyped}
             choose={choose}
+            complete={(path) => path}
+            isStep={isFolder}
             close={close}
             below={
                 <Show when={found.latest?.hasMore}>
@@ -43,7 +56,7 @@ export default function Names() {
         >
             {(path) => (
                 <span class="name">
-                    <FileName path={path} />
+                    <FileName path={path.replace(/\/$/, "")} isFolder={isFolder(path)} />
                 </span>
             )}
         </Picker>

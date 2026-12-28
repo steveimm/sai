@@ -70,7 +70,7 @@ When Firefox is in full screen there, **cmd+shift+f** ends that.
 | **ctrl+shift+f** | Show the search, for the selected text of the editor. |
 | **ctrl+shift+g** | Show the changes. |
 | **ctrl+shift+x** | Show the language servers. |
-| **ctrl+p** | Open a file by its name, see below. |
+| **ctrl+p** | Open a file by its name or its path, see below. |
 | **ctrl+l** | Put the selected file and lines into the input of sai, such as `@src/main.rs#10-20`. |
 | **ctrl+b** | Show or hide the pane on the left. |
 | **ctrl+j** | Show or hide the pane at the bottom, with the errors and the terminals. |
@@ -87,7 +87,9 @@ So **ctrl+p** and **ctrl+l** open a file and name one only when the focus is els
 On macOS, all shortcuts with **cmd** work there too.
 
 **ctrl+click** on a path in sai or in a terminal, such as `src/main.rs:12`, opens the file at this line.
-While **ctrl** is held, a path of an existing file in this folder is underlined.
+While **ctrl** is held, a path of an existing file is underlined.
+It can be anywhere on the disk, see "Files outside of the folder" below.
+A path without a folder at its start counts from the folder of that sai, or from the one in which the terminal has started.
 
 Firefox uses **ctrl+w**, **ctrl+t** and **ctrl+n** itself.
 To use them in sai, and **ctrl+w** to close a tab of the middle, open `about:keyboard` and clear them there.
@@ -117,7 +119,9 @@ It runs your shell, which is the program in `SHELL`.
   The new one goes into the selected folder, or next to the selected file.
 - Folders that each have only the next one share a row, such as `src/main`.
   A right click there is about the one below the pointer, and the keys are about the last one.
-- The path of the selected file is above its text, and a click on a folder in it shows this folder in the list.
+- The path of the selected file is above its text.
+  A click on a part of it lists what is next to this part, with the keys of the list on the left, and **esc** closes it.
+  A click on a folder there opens it in its place, and one on a file shows this file.
 - While you scroll through an open folder, its row and those of the folders around it stay at the top.
   A click on one closes it.
   They take at most 7 rows and less than half of the list, and the outermost ones come first.
@@ -131,8 +135,7 @@ It runs your shell, which is the program in `SHELL`.
   A folder with several kinds of changes has the color of a conflict, or else that of a modified file.
   A deleted file is only in the list of changes.
 - Files that git ignores are dim, and `.git` is not shown.
-- The page changes only files in this folder.
-  A link that leads out of it can only be renamed or deleted.
+- A link that leads out of this folder can only be renamed or deleted.
 
 | Key | Action |
 | --- | --- |
@@ -145,6 +148,19 @@ It runs your shell, which is the program in `SHELL`.
 **ctrl+p** finds a file by any letters of its path in their order, such as `wsrs` for `src/web/files/search.rs`.
 Add a line with `search.rs:12`.
 It leaves out what git ignores, and in a very large folder, it knows the first 50,000 files and folders.
+
+### Files outside of the folder
+
+You can open, edit and save any text file that you may write on this computer, and look at images, videos and sounds.
+
+- In **ctrl+p**, type a path that starts with `/`, `~/` or `../`, such as `~/.sai/config.toml:12`.
+  The list then has the files and folders at this place, and hidden ones after a dot.
+  **tab** completes the selected one, and **enter** opens a file or goes into a folder.
+- **ctrl+click** opens one from sai or a terminal, and a definition can lead to one.
+- The tab has the folder of the file behind its name.
+  A link opens the file to which it leads.
+- The page does not create, rename or delete files there.
+  The list on the left, the search in all files and the changes leave them out.
 
 ## Search
 
@@ -302,7 +318,9 @@ Commands that sai runs do not use it.
 
 ### What to know
 
-- A definition outside of this folder, such as in the standard library, opens in a file that can only be read.
+- A file outside of this folder, such as one of the standard library, has a language server only after a definition or a reference has led there,
+  until the page is loaded again.
+  It shows no errors, and **f2** and **ctrl+.** do nothing in it.
 - A language server in this folder is never used, such as one in `node_modules` or `.venv`.
 - `cargo` finds more errors than `rust-analyzer` itself, but only looks at saved files.
   It builds in a folder of its own below `target`, so it needs more space on the disk.

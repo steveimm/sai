@@ -60,7 +60,7 @@ async function fixesFor({ client }: Server, params: lsp.CodeActionParams | undef
 /** Shows what the server can change at the cursor. */
 export const showFixes: Command = (view) => {
     const server = serverOfView(view)
-    if (!server || view.state.readOnly) return false
+    if (!server) return false
     const { doc, selection } = view.state
     const { head } = selection.main
     const refuse = (reason: string, kind?: string) => showNote(view, Math.min(head, view.state.doc.length), reason, kind)
@@ -130,7 +130,7 @@ const look = ViewPlugin.fromClass(
             this.timer = setTimeout(async () => {
                 const { state } = view
                 const line = state.doc.lineAt(state.selection.main.head)
-                const server = !state.readOnly && hasError(state, line) && serverOfView(view)
+                const server = hasError(state, line) && serverOfView(view)
                 const isThere = server && (await fixesFor(server, questionAt(view, ["quickfix"])).catch(() => [])).length > 0
                 if (view.state.doc !== state.doc || !view.state.selection.eq(state.selection)) return
                 const now = view.state.field(lamps)

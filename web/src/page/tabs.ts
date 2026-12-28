@@ -2,7 +2,7 @@ import { createSignal } from "solid-js"
 import { remembered } from "../remembered.ts"
 import { showMiddle } from "./panes.ts"
 
-/** Paths are relative to the folder of the project. */
+/** Paths are relative to the folder of the project, and whole ones for files outside of it. */
 export type Tab =
     | { kind: "file"; path: string }
     | { kind: "diff"; path: string; staged: boolean }

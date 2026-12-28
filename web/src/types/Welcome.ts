@@ -10,6 +10,10 @@ export type Welcome = { id: string, folder: string,
  */
 name: string, 
 /**
+ * That of the user.
+ */
+home: string, 
+/**
  * A page of another version loads itself again.
  */
 version: string, 

@@ -170,7 +170,8 @@ impl Known {
             let (old, found) = (before.get(&path).copied(), stamp(&folder.join(&path)));
             if old != Some(found) {
                 // `ty` finds modules only in folders that it knows. Where the system has no time of creation, each one counts as new.
-                let above = path.ancestors().skip(1).filter(|above| *above != Path::new(""));
+                // Those around a file outside of the project are not told, or a server could read the whole disk.
+                let above = path.ancestors().skip(1).filter(|above| path.is_relative() && *above != Path::new(""));
                 for above in above.take_while(|above| seen.insert(above.to_path_buf())) {
                     match folder.join(above).metadata().map(|found| found.created().ok()) {
                         Ok(created) if created.is_none_or(|time| self.folders.insert(above.into(), time) != Some(time)) => {
@@ -226,6 +227,10 @@ mod tests {
         assert_eq!(look(&["a", "b", "c"], state("# branch.oid 2")), ["c 1"]);
         fs::remove_file(folder.path().join("b")).unwrap();
         assert_eq!(look(&[], state("# branch.oid 2|1 .D N... 100644 100644 000000 1 1 b")), ["b 3"]);
+
+        let outside = TemporaryFolder::new(&std::env::temp_dir()).unwrap();
+        fs::write(outside.path().join("lib"), "").unwrap();
+        assert_eq!(look(&[outside.path().join("lib").to_str().unwrap()], None), ["lib 1"]);
 
         // A new folder is told with its first file, and again when it is another one or was gone.
         let make = |path: &str| fs::create_dir_all(folder.path().join(path)).unwrap();

@@ -55,7 +55,7 @@ function askForName(view: EditorView, from: number, name: string, rename: (name:
 /** Gives the symbol at the cursor another name, in all files of the project. */
 export const renameSymbol: Command = (view) => {
     const [plugin, server] = [LSPPlugin.get(view), serverOfView(view)]
-    if (!plugin || !server || view.state.readOnly) return false
+    if (!plugin || !server) return false
     const { state } = view
     const { head } = state.selection.main
     const word = state.wordAt(head)

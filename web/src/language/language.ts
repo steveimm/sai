@@ -196,7 +196,7 @@ function createServer(known: LanguageServer, folder: string) {
     /** What the server sends by itself, and what it answers when it is asked. Both count, such as cargo and rust-analyzer itself. */
     const [sent, answered] = [new Map<string, lsp.Diagnostic[]>(), new Map<string, lsp.Diagnostic[]>()]
     const take = (from: typeof sent, path: string, found: lsp.Diagnostic[]) => {
-        // Nobody can correct a file of a library, and some have errors when they are looked at alone.
+        // Many files of a library have errors when they are looked at alone.
         if (isOutside(path)) return
         from.set(path, found)
         const all = withoutRepeated([...(answered.get(path) ?? []), ...(sent.get(path) ?? [])])

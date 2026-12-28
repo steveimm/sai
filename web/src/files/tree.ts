@@ -36,8 +36,8 @@ export const isIn = (row: TreeItem, path: string) => isWithin(row.path, path) &&
 /** The row with the field for a name stays the same one when it joins or leaves others, so the field keeps what was typed. */
 export const keyOf = (row: Row) => (row.isNamed ? "" : row.path)
 
-/** The rows of the tree, from the lists of the folders that were read. */
-export function rowsOf(entries: ReadonlyMap<string, Entry[]>, open: string[], naming?: Naming): Row[] {
+/** The rows of the tree below a folder, from the lists of the folders that were read. */
+export function rowsOf(entries: ReadonlyMap<string, Entry[]>, open: string[], naming?: Naming, top = ""): Row[] {
     const [isOpen, found] = [new Set(open), [] as Row[]]
     const addNew = (folder: string, depth: number, parent: number) => {
         if (!naming || naming.path || naming.folder !== folder) return
@@ -65,7 +65,7 @@ export function rowsOf(entries: ReadonlyMap<string, Entry[]>, open: string[], na
             if (row.isOpen) add(path, depth + 1, index, row.isIgnored)
         }
     }
-    add("", 0, -1, false)
+    add(top, 0, -1, false)
     return found
 }
 

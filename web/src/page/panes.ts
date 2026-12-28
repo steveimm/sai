@@ -24,8 +24,10 @@ const [share, setShare] = remembered<number>("share", 33, isPercent)
 const [before, setBefore] = remembered<number>("before", 50, isPercent)
 /** The view that the user has asked for, until it has taken the focus or the user has gone elsewhere. */
 const [wanted, setWanted] = createSignal<View>()
-/** The file that the tree has to show, or the folder that the user wants to see there, until its row is there. */
-const [sought, setSought] = createSignal<{ path: string; isFolder: boolean }>()
+/** The file that the tree has to show, until its row is there. */
+const [sought, setSought] = createSignal<string>()
+/** The part of the path above the text next to which a list is open, and how far it is from the left. */
+const [around, setAround] = createSignal<{ path: string; left: number }>()
 /** Whether the user is opening a file by its name. */
 const [showsNames, setShowsNames] = createSignal(false)
 const [showsBranches, setShowsBranches] = createSignal(false)
@@ -35,8 +37,10 @@ const [showsShortcuts, setShowsShortcuts] = createSignal(false)
 const [hasRung, setHasRung] = createSignal(false)
 
 export {
+    around,
     hasRung,
     mode,
+    setAround,
     setBottomOpen,
     setHasRung,
     setMode,
@@ -76,11 +80,6 @@ export function showView(name: View, isByKey = true) {
     searched = text.includes("\n") ? "" : text
     openView(name)
     setWanted(name)
-}
-
-export function showFolder(path: string) {
-    showView("files")
-    setSought({ path, isFolder: true })
 }
 
 /** What a click on its icon does. The icon of the view on screen closes the pane. */

@@ -5,7 +5,7 @@ pub mod watch;
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, Metadata};
+use std::fs::{self, DirEntry, File, Metadata};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use hyper::body::Bytes;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::files::{overwrite, regular_file};
+use crate::files::{is_folder, overwrite, regular_file};
 use crate::find::walker;
 use crate::text::{NO_HASH, clip};
 use crate::tools::read::HEAD_BYTES;
@@ -139,23 +139,28 @@ fn failed(action: &str, path: &str, error: &io::Error) -> Failure {
     }
 }
 
-/// The entries of a folder without `.git`, folders first. A name that is not UTF-8 cannot be a path of the page and is left out.
+/// The entries of a folder without `.git`, folders first. The folder can be outside of the project.
+/// A name that is not UTF-8 cannot be a path of the page and is left out.
 pub fn list(project: &Project, Location { path }: Location) -> Result<Vec<Entry>, Failure> {
-    let folder = project.resolve(&path)?;
-    let names: Vec<_> = fs::read_dir(&folder)
-        .and_then(|entries| entries.map(|entry| Ok(entry?.file_name())).collect::<io::Result<_>>())
-        .map_err(|error| failed("read", &path, &error))?;
+    let folder = project.reach(&path)?;
+    let found: Vec<DirEntry> =
+        fs::read_dir(&folder).and_then(|entries| entries.collect::<io::Result<_>>()).map_err(|error| failed("read", &path, &error))?;
     let not_ignored = not_ignored(&folder);
 
-    let names = names.into_iter().filter(|name| name != ".git");
-    let mut entries: Vec<Entry> = names
-        .filter_map(|name| {
-            let (is_folder, is_ignored) = (folder.join(&name).is_dir(), !not_ignored.contains(&name));
+    let mut entries: Vec<Entry> = found
+        .into_iter()
+        .filter(|entry| entry.file_name() != ".git")
+        .filter_map(|entry| {
+            let (name, is_folder) = (entry.file_name(), is_folder(&entry));
+            let is_ignored = !not_ignored.contains(&name);
             Some(Entry { name: name.into_string().ok()?, is_folder, is_ignored })
         })
         .collect();
     entries.sort_by_cached_key(|entry| (!entry.is_folder, entry.name.to_lowercase(), entry.name.clone()));
-    entries.iter_mut().for_each(|entry| add_inner(entry, folder.join(&entry.name)));
+    // Outside, a folder can be a drive that hangs, or one for which macOS asks the user, so nothing looks into it by itself.
+    if folder.starts_with(project.folder()) {
+        entries.iter_mut().for_each(|entry| add_inner(entry, folder.join(&entry.name)));
+    }
     Ok(entries)
 }
 
@@ -236,14 +241,8 @@ fn check_size(name: &str, size: u64, is_wanted: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-/// A definition can be outside of the project, such as in the standard library. The page names such a file by its whole path.
-/// It can only be read, because everything else goes through `Project::resolve`.
-fn readable(project: &Project, path: &str) -> Result<PathBuf, Failure> {
-    if Path::new(path).is_absolute() { Ok(path.into()) } else { project.resolve(path) }
-}
-
 pub fn open(project: &Project, Opening { path, known, is_wanted }: Opening) -> Result<TextFile, Failure> {
-    let file = readable(project, &path)?;
+    let file = project.reach(&path)?;
     let failed = |error| failed("read", &path, &error);
     let size = regular_file(&file).map_err(failed)?.len();
     // Whether the page has this version is only known after it was read.
@@ -262,9 +261,9 @@ pub fn open(project: &Project, Opening { path, known, is_wanted }: Opening) -> R
     Ok(TextFile { text: Some(text(&path, bytes, MAX_OPEN)?), hash })
 }
 
-/// A file of the project with its hash, for work on many files at once.
+/// A file with its hash, for work on many files at once.
 pub fn small(project: &Project, path: &str) -> Result<(String, String), Failure> {
-    let bytes = read(&readable(project, path)?, MAX_BYTES).map_err(|error| failed("read", path, &error))?;
+    let bytes = read(&project.reach(path)?, MAX_BYTES).map_err(|error| failed("read", path, &error))?;
     let hash = hash(&bytes);
     Ok((text(path, bytes, MAX_BYTES)?, hash))
 }
@@ -272,7 +271,7 @@ pub fn small(project: &Project, path: &str) -> Result<(String, String), Failure>
 /// Sends a file as it is, for a picture, a video or a sound. The page names its kind, because the server never does so.
 pub async fn bytes(project: Arc<Project>, Opening { path, known, is_wanted }: Opening) -> Result<Reply, Failure> {
     let open = move || {
-        let place = project.resolve(&path)?;
+        let place = project.reach(&path)?;
         let failed = |error| failed("read", &path, &error);
         let metadata = regular_file(&place).map_err(failed)?;
         let version = format!("{:x}-{:x}-{:x}", metadata.mtime(), metadata.mtime_nsec(), metadata.len());
@@ -348,8 +347,8 @@ pub fn write(project: &Project, Save { path, text, hash: known }: &Save, creates
     if text.len() as u64 > MAX_OPEN {
         return Err(too_large(path, MAX_OPEN));
     }
-    let _lock = project.lock_files();
-    let file = project.resolve(path)?;
+    let file = project.reach(path)?;
+    let _lock = project.lock_file(&file);
     let old = match read(&file, MAX_OPEN) {
         Ok(old) => Some(old),
         Err(error) if creates && error.kind() == ErrorKind::NotFound => None,
@@ -447,7 +446,6 @@ pub mod tests {
     use super::*;
     use crate::files::TemporaryFolder;
 
-    /// A project in the folder `work`, and the folder `other` next to it.
     /// A project in the folder `work`, next to one with the name `other`.
     pub fn project(files: &[(&str, impl AsRef<[u8]>)]) -> (TemporaryFolder, Project) {
         let root = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
@@ -512,19 +510,28 @@ pub mod tests {
     }
 
     #[test]
-    fn a_file_outside_of_the_project_can_only_be_read() {
+    fn a_file_outside_of_the_project_can_be_changed_but_not_renamed_or_deleted() {
         let (root, project) = project(&[("a", "one\r\ntwo")]);
         let outside = root.path().join("other/b").to_str().unwrap().to_string();
         fs::write(&outside, "three").unwrap();
         let file = open(&project, opening(&outside)).unwrap();
         assert_eq!(file.text.as_deref(), Some("three"));
-        assert_eq!(change(&project, &outside, "four", &file.hash), Err(StatusCode::FORBIDDEN));
+        fs::write(&outside, "of sai").unwrap();
+        assert_eq!(change(&project, &outside, "four", &file.hash), Err(StatusCode::CONFLICT));
+        let link = root.path().join("other/link");
+        symlink("b", &link).unwrap();
+        change(&project, link.to_str().unwrap(), "four", &hash(b"of sai")).unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "four");
+        let together = Together { files: vec![Save { path: outside.clone(), text: "five".into(), hash: hash(b"four") }] };
+        assert_eq!(save_all(&project, together).unwrap_err().status, StatusCode::FORBIDDEN);
+        assert_eq!(make(&project, &format!("{outside}/new"), false), Err(StatusCode::FORBIDDEN));
         assert_eq!(move_to(&project, &outside, "b"), Err(StatusCode::FORBIDDEN));
         assert_eq!(delete(&project, at(&outside)).unwrap_err().status, StatusCode::FORBIDDEN);
 
         let files = [("a", vec![1, 0, 7]), (&*outside, vec![0]), ("gone", vec![0])];
         let files = files.map(|(path, lines)| WantedLines { path: path.into(), lines }).into();
-        assert_eq!(lines(&project, Wanted { files }).unwrap(), [vec!["two", "one", ""], vec!["three"], vec![""]]);
+        assert_eq!(lines(&project, Wanted { files }).unwrap(), [vec!["two", "one", ""], vec!["four"], vec![""]]);
     }
 
     #[test]
@@ -553,6 +560,18 @@ pub mod tests {
         // The rules of the folders above count too.
         assert_eq!(shown("src"), ["a.log ignored"]);
         assert_eq!(list(&project, at("gone")).unwrap_err().status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn a_folder_outside_is_listed_without_a_look_into_its_folders() {
+        let (root, project) = project(&[("src/main/a", "")]);
+        fs::create_dir_all(root.path().join("other/one/two")).unwrap();
+        symlink("one", root.path().join("other/link")).unwrap();
+        fs::write(root.path().join("other/.hidden"), "").unwrap();
+        let entries = list(&project, at(root.path().join("other").to_str().unwrap())).unwrap();
+        let shown: Vec<_> = entries.iter().map(|entry| (&*entry.name, entry.is_folder)).collect();
+        assert_eq!(shown, [("link", true), ("one", true), (".hidden", false)]);
+        assert_eq!(list(&project, at("../other")).unwrap_err().status, StatusCode::FORBIDDEN);
     }
 
     #[test]
@@ -705,10 +724,11 @@ pub mod tests {
         fs::write(project.folder().join("a.png"), "new").unwrap();
         assert_eq!(send("a.png", &version, false).await.unwrap().into_body().collect().await.unwrap().to_bytes(), "new");
 
-        let secret = root.path().join("other/secret.png");
-        for path in ["../other/secret.png", "link.png", secret.to_str().unwrap()] {
+        for path in ["../other/secret.png", "link.png"] {
             assert_eq!(send(path, "", false).await.unwrap_err().0, 403, "{path}");
         }
+        let secret = root.path().join("other/secret.png");
+        assert_eq!(send(secret.to_str().unwrap(), "", false).await.unwrap().status(), 200);
         assert_eq!(send("gone.png", "", false).await.unwrap_err(), (404, "gone.png does not exist.".into()));
         assert_eq!(send("film.mp4", "", false).await.unwrap_err(), (428, "film.mp4 is larger than 10 MB. It has 10 MB.".into()));
         assert_eq!(send("film.mp4", "", true).await.unwrap().headers()["content-length"], (MAX_UNASKED + 1).to_string());

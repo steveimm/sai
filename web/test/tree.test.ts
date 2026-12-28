@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { isIn, keyOf, type Naming, partsOf, type Row, rowsOf, rowsOfPaths } from "../src/files/tree.ts"
+import { folderOf, parentsOf } from "../src/paths.ts"
 
 /** The lists of the folders. A name with a slash at its end is a folder. */
 const lists = (folders: Record<string, string[]>) =>
@@ -21,6 +22,15 @@ test("folders share a row only when each one has only the next one", () => {
     assert.deepEqual([isIn(row, "mysite/mysite/urls.py"), isIn(row, "main.txt"), isIn(row, "")], [false, false, false])
     assert.deepEqual(shown(rowsOf(split, ["mysite"])), ["mysite", "  mysite/mysite", "  mysite/manage.py", "main.txt"])
     assert.deepEqual(shown(rowsOf(split, [])), ["mysite", "main.txt"])
+})
+
+test("a tree can start at any folder of the disk, also at the top", () => {
+    assert.deepEqual([parentsOf("/etc/ssh/config"), parentsOf("src/a"), folderOf("/")], [["/", "/etc", "/etc/ssh"], ["src"], ""])
+    const disk = lists({ "/": ["etc/", "swap"], "/etc": ["hosts"] })
+    const rows = rowsOf(disk, ["/etc"], undefined, "/")
+    assert.deepEqual(shown(rows), ["/etc", "  /etc/hosts", "/swap"])
+    assert.deepEqual([partsOf(rows[0]), isIn(rows[0], "/etc"), rows[1].parent], [["/etc"], true, 0])
+    assert.deepEqual(shown(rowsOf(disk, [], undefined, "/etc")), ["/etc/hosts"])
 })
 
 test("a row that splits or joins another one is not the same row, so it does not keep the focus for another folder", () => {

@@ -8,7 +8,7 @@ import { blame } from "./blame.ts"
 import { changedLines } from "./changed-lines.ts"
 import { codeMenu } from "./code-menu.ts"
 import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf, wrap } from "./codemirror.ts"
-import { readOnly, revertWith, wrapInPlace } from "./columns.tsx"
+import { revertWith, wrapInPlace } from "./columns.tsx"
 import { committedOf } from "./committed.ts"
 import { changesTo, diffConfig } from "./compare.ts"
 import { type Document, documentAt } from "./documents.ts"
@@ -17,7 +17,6 @@ import { find } from "./find.tsx"
 import "../page/jumps.ts"
 import { showsMedia } from "../media/media.ts"
 import { selectedTab, target } from "../page/tabs.ts"
-import { isOutside } from "../paths.ts"
 import { inOneColumn } from "./marks-in-lines.ts"
 import { Notices } from "./notices.tsx"
 import { Question } from "./question.tsx"
@@ -75,17 +74,7 @@ export default function Editor() {
             if (shown) places.set(shown, { state: view.state, scroll })
             shown = document
             const parts = [language, comparison, features, version].map((part) => part.of(none))
-            const extensions = [
-                common,
-                changedLines,
-                blame,
-                find,
-                codeMenu,
-                indentationOf(text),
-                parts,
-                listener,
-                isOutside(document.path()) ? readOnly : [],
-            ]
+            const extensions = [common, changedLines, blame, find, codeMenu, indentationOf(text), parts, listener]
             const place: Place = places.get(document) ?? { state: EditorState.create({ doc: text, extensions }), scroll: atTop }
             view.setState(place.state)
             wrap(view)
@@ -96,6 +85,7 @@ export default function Editor() {
             if (part.get(view.state) !== extension) view.dispatch({ effects: part.reconfigure(extension) })
         }
 
+        let reached: ReturnType<typeof target>
         createEffect(() => {
             // While the user types in the diff of the same file, this view is hidden and does not follow each key.
             if (selectedTab()?.kind !== "file") return
@@ -103,9 +93,14 @@ export default function Editor() {
             const text = document?.text()
             if (!document || !text) return
             if (document !== shown) show(document, text)
-            if (view.state.doc === text) return
             // This is a step of its own, so the user can undo it.
-            view.dispatch({ changes: changesTo(view.state.doc, text), annotations: isolateHistory.of("full") })
+            if (view.state.doc !== text) view.dispatch({ changes: changesTo(view.state.doc, text), annotations: isolateHistory.of("full") })
+            // An effect of its own could run before this one, and go to the place in the file that was shown before.
+            const goal = target()
+            if (!goal || goal === reached || goal.tab.kind !== "file" || goal.tab.path !== document.path()) return
+            reached = goal
+            if (goal.place) scroll = goToPlace(view, goal.place)
+            if (goal.takesFocus && mayTakeFocus(".views")) view.focus()
         })
         const rewrap = () => wrapInPlace({ main: view, scroller: view.scrollDOM }, () => wrap(view))
         createEffect(on(isWrapping, rewrap, { defer: true }))
@@ -133,15 +128,6 @@ export default function Editor() {
             if (comparison.get(view.state) !== none) return
             configure(comparison, compareWith(original))
             goToNextChunk(view)
-        })
-
-        let reached: ReturnType<typeof target>
-        createEffect(() => {
-            const [goal, document] = [target(), current()]
-            if (!goal || goal === reached || goal.tab.kind !== "file" || goal.tab.path !== document?.path() || !document.text()) return
-            reached = goal
-            if (goal.place) scroll = goToPlace(view, goal.place)
-            if (goal.takesFocus && mayTakeFocus(".views")) view.focus()
         })
     })
 

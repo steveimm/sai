@@ -121,7 +121,7 @@ src/web/git/trash.rs     moves files to the trash of the system
 src/web/files/mod.rs       lists, reads, saves, creates, renames and deletes files
 src/web/files/search.rs    searches in all files, and replaces what the page has shown
 src/web/files/patterns.rs  which files a search includes and excludes
-src/web/files/names.rs     finds a file by a part of its name, or by a path in the output of sai
+src/web/files/names.rs     finds a file by a part of its name, by a path that is typed, or by one in the output of sai
 src/web/files/watch.rs     tells a tab what has changed on disk
 src/web/language/mod.rs          the language servers that sai knows, and the connection of a tab to one
 src/web/language/process.rs      a running language server, which stays while its pages come and go
@@ -209,8 +209,11 @@ web/src/language/      what the language servers do
 
 web/src/files/         finding files
   files.tsx            the view on the left
-  tree.ts              the rows of a tree, from what the server lists or from the paths of some files, with tree-row.tsx for their look
-  names.tsx            opens a file by its name
+  tree.ts              the rows of a tree, from what the server lists or from the paths of some files,
+                       with tree-row.tsx for their look and tree-keys.ts for their keys
+  around.tsx           the list behind each part of the path above the text
+  locate.ts            the one path of the page for a file that is about to be opened
+  names.tsx            opens a file by its name or its path
   search.tsx           the view of the search in all files
 
 web/src/git/           changes and commits
@@ -552,9 +555,21 @@ web/src/terminal/      sai and the shells
 - The page loads the bytes of a picture with the token and makes a `blob:` of them, so no address works without it.
   An SVG is only shown in `<img>`, where its scripts never run, and from a `data:` address.
   The user can open the address of a picture in a tab, where the scripts of an SVG run, and those of a `blob:` could read the token.
-- Paths of the page go through `Project::resolve`, which follows links and refuses what is outside of the project.
+- A relative path of the page goes through `Project::resolve`, which follows links and refuses what is outside of the project.
   Renaming and deleting use `Project::place`, which does not follow them, or they would act on what the link leads to.
-  Only `files::open` and `files::lines` also read outside, because a definition can be in a library.
+- A whole path is that of a file outside, which only the user opens: with **ctrl+p**, a click on a path, or a definition.
+  Whoever has the token can run commands in a terminal, so this gives no new power, but no address and nothing in a project may open one.
+  Reading, listing, following and saving one file take both through `Project::reach`, and all else refuses a whole path.
+- A file with two paths would have two documents, each with unsaved text of its own.
+  So `Project::path_of` gives each one its path for the page: that in the project, or else the real one.
+  The lists ask for it before they open a whole path, see `locate.ts`.
+  A definition does not, because the language server knows a package that is linked into the environment only by the path of the link.
+  A link in the project that leads out keeps its name and is refused, because a cloned repository can have one with a harmless name.
+- A drive outside can hang, and the browser has only a few connections, which saving needs too.
+  So `send` gives up a request for a name or a list outside, see `isAnywhere`, and `latestOnly` ends the one before.
+  Reading a file has only its usual limit, because a slow drive can need longer.
+  The server follows the files outside in a loop of its own, see `follow_paths`.
+- A folder outside is listed without a look into its folders, because one can be a drive that hangs, or one for which macOS asks the user.
 - A cloned repository can have a link to `/dev/zero` or to a file of `/proc` anywhere, which has no end.
   So every file of the project is read with a limit, as in `files::read` and `read_text`, and `walker` looks at the files with rules first.
   A short rule can need 1,000 times its size in memory, so `cost_of` counts wildcards, from the top down to each folder.
@@ -569,6 +584,7 @@ web/src/terminal/      sai and the shells
   So everything that touches the disk of a project goes through `work::on_disk`, and never holds a lock that another folder needs.
   To start a program there counts too, because it starts only after it is in its folder. git goes there itself with `-C`.
 - One open folder can be inside of another one, so `Project::lock_files` counts for both, and for no other folder.
+  A file outside is held alone, see `Project::lock_file`.
   The lock of the index is not, because a hook can hold it for minutes, so two folders in one repository can get the error of git.
 - A type that the page uses too has `ts_rs::TS` in tests and is listed in `types.rs`.
   That test writes `web/src/types` and fails when they were out of date, so run it twice.
@@ -585,8 +601,8 @@ web/src/terminal/      sai and the shells
 - A tab can show the sai of another folder than its own, because the user goes on with the one that he has used, see `Pane::is_used`.
   Nothing moves then: only the tab remembers the ID of that project, and all else on its connection belongs to its own folder.
   The ID gives nothing that the token does not give, and only a choice in the list stores it, never an address.
-- What the pane of sai does with a path has to ask `isOwnSai`.
-  The same relative path can be another file there, such as in two worktrees, so only whole paths count then.
+- What the pane of sai does with a path has to respect the folder of that sai, see `sai` and `isOwnSai` in `server.ts`.
+  The same relative path can be another file in the folder of the page, such as in two worktrees.
 - No program waits for a slow page, which misses some of the output then and gets the end of it again.
 - What runs in a pane is in `Project::running`, and the end of the server waits for that, also for a folder that was closed.
 - The output of a program can be anything, such as a file from a cloned repository.
@@ -702,6 +718,10 @@ web/src/terminal/      sai and the shells
 - `@codemirror/lsp-client` has gaps: errors of closed files, errors that have to be asked for, references in closed files,
   requests without a connection, and what a completion brings besides its name.
   So of its features only the documentation and the parameters are used, and `request` is replaced in `language.ts`.
+- A file outside belongs to the server that has led there, which gets each change of its text like that of any other file.
+  Other files outside have none, because a server would look at them as a part of the project.
+  Their errors are not shown, and `applyEdit` changes none of them.
+- The servers hear of a saved file outside, but never of the folders around it, or one could read the whole disk.
 - Completion must never take what the user does not want.
   To check a change of `completion.ts`, type whole functions without wanting any completion: the result has to be exactly that.
 - An edit of a server is applied only to exactly the text for which it was made, or nothing at all is changed, see `applyEdit`.
@@ -710,6 +730,7 @@ web/src/terminal/      sai and the shells
 
 - The build fails above the sizes in `vite.config.ts`, so a view that is not needed at the start is loaded with `lazy`.
   What the page loads at the start may import `documents.ts` only with `import()`, and an editor nothing of the language servers.
+- A list that gives the focus back when it is closed must not close itself by that, or the next one closes with it, see `around.tsx`.
 - What the user asks for gets the focus at once: the left pane, the middle or the pane at the bottom.
   What is in it takes the focus when it is ready, and only from there, see `mayTakeFocus`.
 - On macOS, the shortcuts of the page have cmd, as those of CodeMirror do.
