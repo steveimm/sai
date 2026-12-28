@@ -21,7 +21,7 @@ function itemsFor(view: EditorView, at: Point): Item[] {
     }
     const canPaste = !readOnly && navigator.clipboard?.readText
     return [
-        ...(isSelected ? [{ name: "Add to sai", shortcut: "ctrl+l", run: () => mention(view) }] : []),
+        ...(isSelected ? [{ name: "Add to sai", shortcut: `${mod}+l`, run: () => mention(view) }] : []),
         ...view.state.facet(menuItems).flatMap((itemsAt) => itemsAt(view, at)),
         ...(isSelected && !readOnly ? [{ name: "Cut", shortcut: `${mod}+x`, run: edit("cut") }] : []),
         ...(isSelected ? [{ name: "Copy", shortcut: `${mod}+c`, run: edit("copy") }] : []),

@@ -1,4 +1,5 @@
 import type { ILink, Terminal } from "@xterm/xterm"
+import { holdsMod } from "../page/keys.ts"
 import { goTo, type Place } from "../page/tabs.ts"
 import { request } from "../server.ts"
 import type { Links } from "../types/Links.ts"
@@ -69,7 +70,7 @@ export function followLinks(xterm: Terminal, container: HTMLElement, signal: Abo
         if (hovered?.decorations) Object.assign(hovered.decorations, { underline: isHeld, pointerCursor: isHeld })
     }
     const look = (event: KeyboardEvent | MouseEvent) => {
-        isHeld = event.ctrlKey || event.metaKey
+        isHeld = holdsMod(event)
         mark()
     }
     for (const name of ["keydown", "keyup", "mousemove"] as const) addEventListener(name, look, { capture: true, signal })
@@ -102,7 +103,8 @@ export function followLinks(xterm: Terminal, container: HTMLElement, signal: Abo
         },
     })
     const press = (event: MouseEvent) => {
-        if (!hovered || !isHeld || event.button !== 0) return
+        // The key can have been let go in another program.
+        if (!hovered || !holdsMod(event) || event.button !== 0) return
         event.preventDefault()
         event.stopImmediatePropagation()
         hovered.open()

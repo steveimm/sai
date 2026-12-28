@@ -17,31 +17,36 @@ function closeSelected() {
 
 const goBy = (by: 1 | -1) => import("./jumps.ts").then(({ go }) => go(by))
 
-/** There, alt and an arrow go to the next word. */
 export const isMac = navigator.platform.startsWith("Mac")
-/** The key that CodeMirror calls `Mod`. */
+/** The key for shortcuts, which CodeMirror calls `Mod`. On macOS, ctrl moves the cursor and deletes in a text. */
 export const mod = isMac ? "cmd" : "ctrl"
+/** The key with this label on a Mac deletes to the left. */
+export const deleteKey = isMac ? "fn+delete" : "delete"
+export const holdsMod = (event: Pick<KeyboardEvent | MouseEvent, "ctrlKey" | "metaKey">) => (isMac ? event.metaKey : event.ctrlKey)
 
 /** Every shortcut of the page. */
 export const actions = {
-    files: { keys: ["ctrl+shift+e"], run: () => showView("files") },
-    search: { keys: ["ctrl+shift+f"], run: () => showView("search") },
+    files: { keys: [`${mod}+shift+e`], run: () => showView("files") },
+    search: { keys: [`${mod}+shift+f`], run: () => showView("search") },
+    // On macOS too, as in VS Code, because cmd goes to the match before with this key there.
     changes: { keys: ["ctrl+shift+g"], run: () => showView("changes") },
-    languages: { keys: ["ctrl+shift+x"], run: () => showView("languages") },
-    names: { keys: ["ctrl+p"], run: () => setShowsNames(true) },
-    left: { keys: ["ctrl+b"], run: switchLeft },
-    bottom: { keys: ["ctrl+j"], run: switchBottom },
-    sai: { keys: ["ctrl+alt+b"], run: switchSai },
+    languages: { keys: [`${mod}+shift+x`], run: () => showView("languages") },
+    names: { keys: [`${mod}+p`], run: () => setShowsNames(true) },
+    left: { keys: [`${mod}+b`], run: switchLeft },
+    bottom: { keys: [`${mod}+j`], run: switchBottom },
+    sai: { keys: [`${mod}+alt+b`], run: switchSai },
+    // On macOS too, where cmd with this key switches between windows.
     terminal: { keys: ["ctrl+`"], run: switchTerminal },
     // The documents need the text of CodeMirror, which the page does not load at the start.
-    save: { keys: ["ctrl+s"], run: () => import("../editor/documents.ts").then(({ saveSelected }) => saveSelected()) },
-    mention: { keys: ["ctrl+l"], run: () => import("../editor/mention.ts").then(({ mention }) => mention()) },
-    // Firefox closes its own tab with ctrl+w, unless the user has cleared that.
-    close: { keys: ["alt+w", "ctrl+w"], run: closeSelected },
+    save: { keys: [`${mod}+s`], run: () => import("../editor/documents.ts").then(({ saveSelected }) => saveSelected()) },
+    mention: { keys: [`${mod}+l`], run: () => import("../editor/mention.ts").then(({ mention }) => mention()) },
+    // Firefox closes its own tab with the second one, unless the user has cleared that.
+    close: { keys: ["alt+w", `${mod}+w`], run: closeSelected },
     // VS Code has alt+f5, which many Linux desktops keep for themselves.
     nextChange: { keys: ["f7"], run: () => goToChange(1) },
     previousChange: { keys: ["shift+f7"], run: () => goToChange(-1) },
     wrap: { keys: ["alt+z"], run: switchWrapping },
+    // On macOS, alt and an arrow go to the next word.
     back: { keys: isMac ? ["ctrl+-"] : ["alt+arrowleft"], run: () => goBy(-1) },
     forward: { keys: isMac ? ["ctrl+shift+_"] : ["alt+arrowright"], run: () => goBy(1) },
 } satisfies Record<string, Action>
@@ -50,18 +55,19 @@ export const actions = {
 const BELOW_ESCAPE = "Backquote"
 
 /** The name of a pressed key, such as `ctrl+shift+e`. */
-export function nameOf(event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "altKey" | "shiftKey">): string {
+export function nameOf(event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">): string {
     // Other layouts, input methods and alt on macOS give another character for a letter.
     const letter = /^Key([A-Z])$/.exec(event.code)?.[1]
     const other = event.code === BELOW_ESCAPE ? "`" : event.key
     const key = letter && !/^[a-z]$/i.test(event.key) ? letter : other
-    const held = [event.ctrlKey && "ctrl", event.altKey && "alt", event.shiftKey && "shift"]
+    const held = [event.metaKey && "cmd", event.ctrlKey && "ctrl", event.altKey && "alt", event.shiftKey && "shift"]
     return [...held.filter(Boolean), key.toLowerCase()].join("+")
 }
 
-/** sai and other programs use many keys, so only those that no program in a terminal can get are for the page there. */
+/** sai and other programs use many keys, so only those that no program in a terminal can get are for the page there, such as all with cmd. */
 export function actionFor(name: string, isInTerminal: boolean): Action | undefined {
-    const isForPage = name.startsWith("ctrl+shift+") || [actions.sai, actions.terminal].some(({ keys }) => keys.includes(name))
+    const own: Action[] = [actions.sai, actions.terminal, actions.changes]
+    const isForPage = name.startsWith(isMac ? "cmd+" : "ctrl+shift+") || own.some(({ keys }) => keys.includes(name))
     if (isInTerminal && !isForPage) return undefined
     return Object.values<Action>(actions).find((action) => action.keys.includes(name))
 }

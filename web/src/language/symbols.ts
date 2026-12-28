@@ -4,6 +4,7 @@ import { type Command, Decoration, type DecorationSet, type EditorView, type Key
 import type * as lsp from "vscode-languageserver-protocol"
 import { documents } from "../editor/documents.ts"
 import { isEditable } from "../editor/unsaved.ts"
+import { holdsMod } from "../page/keys.ts"
 import { setBottomOpen, showsBottom } from "../page/panes.ts"
 import { goTo, previewTab, selectedTab, type Tab } from "../page/tabs.ts"
 import type { Point } from "../parts/menu.tsx"
@@ -186,8 +187,7 @@ export const pointer = ViewPlugin.fromClass(
         }
 
         look = (event: KeyboardEvent | MouseEvent) => {
-            const isHeld = event.ctrlKey || event.metaKey
-            const word = isHeld && this.point ? wordAt(this.view, this.point) : null
+            const word = holdsMod(event) && this.point ? wordAt(this.view, this.point) : null
             if (word?.from === this.word?.from && word?.to === this.word?.to) return
             this.word = word
             this.decorations = word ? Decoration.set(link.range(word.from, word.to)) : Decoration.none
@@ -217,8 +217,7 @@ export const pointer = ViewPlugin.fromClass(
                 this.look(event)
             },
             mousedown(event, view) {
-                const word =
-                    event.button === 0 && (event.ctrlKey || event.metaKey) ? wordAt(view, { x: event.clientX, y: event.clientY }) : null
+                const word = event.button === 0 && holdsMod(event) ? wordAt(view, { x: event.clientX, y: event.clientY }) : null
                 if (!word) return false
                 event.preventDefault()
                 view.dispatch({ selection: { anchor: view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? word.from } })

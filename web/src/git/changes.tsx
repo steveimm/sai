@@ -7,7 +7,7 @@ import { partsOf, rowsOfPaths, type TreeItem } from "../files/tree.ts"
 import { TreeRow } from "../files/tree-row.tsx"
 import { Border } from "../page/border.tsx"
 import { mayTakeFocus } from "../page/focus.ts"
-import { nameOf } from "../page/keys.ts"
+import { mod, nameOf } from "../page/keys.ts"
 import { setWanted, sizes, wanted } from "../page/panes.ts"
 import { goTo, isSame, previewTab, selectedTab, type Tab } from "../page/tabs.ts"
 import { createAttempt } from "../parts/attempt.ts"
@@ -120,7 +120,7 @@ export default function ChangesView() {
         else exchange(step, branch)
     }
     const pressKey = (event: KeyboardEvent) => {
-        if (nameOf(event) !== "ctrl+enter" || event.repeat || !isCommit()) return
+        if (nameOf(event) !== `${mod}+enter` || event.repeat || !isCommit()) return
         // The button can still stand for an earlier press, which the user has not finished.
         hold()
         goOn()
@@ -235,7 +235,7 @@ export default function ChangesView() {
                 type="button"
                 class="action wide"
                 disabled={!canGoOn()}
-                title={isCommit() ? "ctrl+enter" : undefined}
+                title={isCommit() ? `${mod}+enter` : undefined}
                 onPointerDown={hold}
                 onKeyDown={hold}
                 onClick={goOn}

@@ -392,7 +392,8 @@ mod tests {
             output.extend_from_slice(data);
             cancel.cancel();
         };
-        let command = "trap 'echo saved; exit' TERM; echo ready; sleep 300 & wait";
+        // A slow computer needs a while to start another program, and the shell has only `TERM_GRACE` for its last words.
+        let command = "trap 'echo saved; exit' TERM; sleep 300 & echo ready; wait";
         let end = run(command, Path::new("/"), None, &cancel, || false, on_data).await.unwrap();
         assert_eq!((end.outcome, String::from_utf8(output).unwrap().as_str()), (Outcome::Cancelled, "ready\nsaved\n"));
     }

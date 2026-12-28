@@ -1,12 +1,12 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
-import { actions, isMac, mod } from "./keys.ts"
+import { actions, deleteKey, isMac, mod } from "./keys.ts"
 import { setShowsShortcuts } from "./panes.ts"
 import { hasWords } from "./words.ts"
 
 /** What it does, and its keys. */
 type Shortcut = [string, string]
 
-const keyOf = (name: keyof typeof actions) => actions[name].keys[0].replace("arrowleft", "←").replace("arrowright", "→")
+const keyOf = (name: keyof typeof actions) => actions[name].keys[0].replace("arrowleft", "←").replace("arrowright", "→").replace("_", "-")
 const both = (one: keyof typeof actions, other: keyof typeof actions) => `${keyOf(one)}, ${keyOf(other)}`
 
 const GROUPS: { name: string; shortcuts: Shortcut[] }[] = [
@@ -27,7 +27,7 @@ const GROUPS: { name: string; shortcuts: Shortcut[] }[] = [
             ["Close the tab", keyOf("close")],
             ["Back, forward", both("back", "forward")],
             ["Next, previous change", both("nextChange", "previousChange")],
-            ["Commit", "ctrl+enter"],
+            ["Commit", `${mod}+enter`],
         ],
     },
     {
@@ -35,13 +35,13 @@ const GROUPS: { name: string; shortcuts: Shortcut[] }[] = [
         shortcuts: [
             ["Open, close a folder", "→, ←"],
             ["Rename", "f2"],
-            ["Delete", "delete"],
+            ["Delete", deleteKey],
         ],
     },
     {
         name: "sai and terminals",
         shortcuts: [
-            ["Copy, paste in a terminal", "ctrl+shift+c, v"],
+            ["Copy, paste in a terminal", `${isMac ? "cmd" : "ctrl+shift"}+c, v`],
             ["Open a path", `${mod}+click`],
         ],
     },

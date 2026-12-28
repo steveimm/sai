@@ -60,6 +60,10 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 - Drag the borders between the panes, or select one with **tab** and move it with the arrow keys.
 - After a list of matches or changes has moved, its buttons do nothing for half a second.
 
+On macOS, use **cmd** in place of **ctrl** for the shortcuts of the page and the editor, such as **cmd+s**.
+Only **ctrl+shift+g**, **ctrl+`**, **ctrl+space** and the keys that programs in a terminal have themselves, such as **ctrl+c**, stay as they are.
+When Firefox is in full screen there, **cmd+shift+f** ends that.
+
 | Key | Action |
 | --- | --- |
 | **ctrl+shift+e** | Show the files. |
@@ -80,13 +84,14 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 
 While sai or a terminal has the focus, it gets every key, except **ctrl+`**, **ctrl+alt+b** and those with **ctrl+shift**.
 So **ctrl+p** and **ctrl+l** open a file and name one only when the focus is elsewhere.
+On macOS, all shortcuts with **cmd** work there too.
 
 **ctrl+click** on a path in sai or in a terminal, such as `src/main.rs:12`, opens the file at this line.
 While **ctrl** is held, a path of an existing file in this folder is underlined.
-On macOS, **cmd** does the same.
 
 Firefox uses **ctrl+w**, **ctrl+t** and **ctrl+n** itself.
 To use them in sai, and **ctrl+w** to close a tab of the middle, open `about:keyboard` and clear them there.
+On macOS, sai gets them anyway, and only **cmd+w** for a tab of the middle needs this.
 This counts for all pages.
 
 ## Terminals
@@ -99,7 +104,7 @@ It runs your shell, which is the program in `SHELL`.
   After a reload, you see the end of its output.
 - `exit` or the `✕` of a tab ends the terminal, and the `✕` asks first when a program runs in it.
   What the shell has started in the background and what you have stopped with **ctrl+z** count too, and end with it, also with `nohup`.
-- **ctrl+shift+c** copies the selected text, and **ctrl+shift+v** pastes.
+- **ctrl+shift+c** copies the selected text, and **ctrl+shift+v** pastes, on macOS **cmd+c** and **cmd+v**.
   A right click has both in the menu of the browser.
 - After an output that is faster than the page can show, only its end is there.
 
@@ -135,7 +140,7 @@ It runs your shell, which is the program in `SHELL`.
 | **→**, **←** | Open or close a folder, or go into it or out of it. |
 | **enter** | Open the file and go to the editor. |
 | **f2** | Rename. |
-| **delete** | Delete, after a question. |
+| **delete** | Delete, after a question. On macOS: **fn+delete**. |
 
 **ctrl+p** finds a file by any letters of its path in their order, such as `wsrs` for `src/web/files/search.rs`.
 Add a line with `search.rs:12`.
@@ -205,7 +210,7 @@ The changes and the commits show such files before and after.
 | **f3**, **shift+f3** | Go to the next or the previous match. |
 | **ctrl+alt+g** | Go to a line. |
 | **alt+z** | Switch word wrap on or off, in all files. A diff in one column always wraps long lines. |
-| **ctrl+z**, **ctrl+y** | Undo and redo. |
+| **ctrl+z**, **ctrl+y** | Undo and redo. On macOS: **cmd+z**, **cmd+shift+z**. |
 | **ctrl+d** | Select the next place with the same text too. |
 | **alt+click** | Add a cursor. |
 | **shift+alt+↑**, **shift+alt+↓** | Add a cursor above or below. On macOS: **cmd+alt+↑**, **cmd+alt+↓**. |
