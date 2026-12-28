@@ -84,6 +84,7 @@ src/tui/usage.rs       content of /usage
 src/tui/tree.rs        content of /tree, and where the conversation continues from each row
 src/tui/transcript.rs  list of cells with scrolling, selection and the live response
 src/tui/cell.rs        how each kind of cell looks
+src/tui/click.rs       counts double and triple clicks, for the transcript and the input box
 src/tui/panel.rs       the column on the right with the side chat or the pinned message
 src/tui/dialog.rs      dialog frame, list, pager, approval question
 src/tui/form.rs        fields to fill in
@@ -105,7 +106,7 @@ src/web/project.rs     one project: its folder, its paths and what runs for it
 src/web/tab.rs         the WebSocket of one tab and its messages
 src/web/journal.rs     what happens, for the terminal in which the server was started
 src/web/work.rs        runs what waits for a drive outside of the threads of tokio
-src/web/types.rs       writes the types of the page
+src/web/types.rs       writes the types of the page, and the width of each character
 src/web/terminal/mod.rs   the terminals of a project with a shell, and the connection of a tab to one
 src/web/terminal/pane.rs  sai or a shell in a terminal that all tabs share, with modes.rs for what a later tab has to hear
 src/web/terminal/pty.rs   opens a pseudo-terminal, and reads and writes it
@@ -213,7 +214,7 @@ web/src/terminal/      sai and the shells
   sai.tsx              the pane of sai, with paste.ts for what is pasted there
   links.ts             the paths in the output of sai that open a file
   shell.tsx            a terminal with a shell
-  terminal.ts          what this one and the pane of sai have in common
+  terminal.ts          what this one and the pane of sai have in common, with widths.ts for the columns of each character
   terminals.ts         which terminal is shown at the bottom, and starts and closes them
 ```
 
@@ -505,6 +506,8 @@ web/src/terminal/      sai and the shells
   A loaded session shows it above, where its entry is.
 - What the user opened or closed stays like that until ctrl+o, or ctrl+t for thoughts.
   A block that takes the place of another one keeps its state, see `Transcript::replace_live`.
+- The rows about the conversation, such as "back to the end" and the queue, take nothing from the panel next to it.
+  Otherwise its text would move with the conversation.
 - Draw only on events.
   The animation tick runs only while something runs, so an idle sai uses no CPU.
 - Lay out only what is on screen.
@@ -573,6 +576,8 @@ web/src/terminal/      sai and the shells
 - What runs in a pane is in `Project::running`, and the end of the server waits for that, also for a folder that was closed.
 - The output of a program can be anything, such as a file from a cloned repository.
   So the work and the memory for it in `modes.rs` have a limit for each byte.
+- xterm.js has to count the columns of each character as sai does, or letters stay behind a wide one, see `widths.ts`.
+  The table comes from the crate that ratatui uses, because the addons of xterm.js differ from it for thousands of characters.
 - xterm.js gives its own element the class `terminal`, so no other element may have it.
 - sai never asks the page for anything, because a late answer would be read as keys.
   What it has to know comes through a pipe, see `browser.rs`: the colors before it starts and when they change, and pasted images.
@@ -712,6 +717,8 @@ web/src/terminal/      sai and the shells
   A command that was moved to the background keeps a still `●`, because its end gets a line of its own.
 - A row below the input box keeps the focus after enter and while the user scrolls.
   Any key that is not for the list goes to the input box, so a letter cannot be a key of that list.
+- The mouse selects text in an input box to copy it, as in the transcript, and never moves the cursor.
+  The selection is a range of the draft, so the copy has no breaks of wrapped rows, and each change of the draft or the cursor ends it.
 - Tab completes, moves between fields or switches something in many places, and only then sends a follow-up, see `Composer::tab`.
   It sends nothing where the user can expect a completion, also when there is none, and nothing right after one.
   Otherwise, pressing it once too often would send half a message.

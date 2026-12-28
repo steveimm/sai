@@ -330,6 +330,25 @@ impl Draft {
         }
     }
 
+    /// The word that this character is in, or the label. None between words.
+    pub fn word_around(&self, character: Range<usize>) -> Option<Range<usize>> {
+        if self.class(character.clone()) == 3 {
+            return Some(character);
+        }
+        let is_word = |range: Range<usize>| row::is_word(&self.text[range]);
+        if !is_word(character.clone()) {
+            return None;
+        }
+        let Range { mut start, mut end } = character;
+        while is_word(self.previous(start)..start) {
+            start = self.previous(start);
+        }
+        while is_word(end..self.next(end)) {
+            end = self.next(end);
+        }
+        Some(start..end)
+    }
+
     pub fn line_start(&self, at: usize) -> usize {
         self.text[..at].rfind('\n').map_or(0, |index| index + 1)
     }

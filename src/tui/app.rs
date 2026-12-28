@@ -31,6 +31,7 @@ use crate::llm::message::Part;
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, new_id, plural, single_line};
 use crate::tui::cell::{Cell, FROM_MAIN, Icon};
+use crate::tui::click::DOUBLE_CLICK;
 use crate::tui::clipboard::{self, Copied, PASTE_TIME, Pasted};
 use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
@@ -41,10 +42,10 @@ use crate::tui::highlight;
 use crate::tui::history;
 use crate::tui::panel::{MIN_PANEL_ROWS, Panel};
 use crate::tui::provider::{Found, Setup};
-use crate::tui::row::{self, inset, truncate};
+use crate::tui::row::{self, MARGIN, inset, truncate};
 use crate::tui::terminal::Terminal;
 use crate::tui::theme::{ALT, EDIT_KEY, Theme, accent, bold, dim, hint, hints, success, theme, warning};
-use crate::tui::transcript::{DOUBLE_CLICK, Skills, Transcript, prompt_text};
+use crate::tui::transcript::{Skills, Transcript, prompt_text};
 use crate::tui::usage;
 use crate::{Open, Options, start};
 
@@ -222,6 +223,8 @@ pub struct App {
     from_page: VecDeque<(SystemTime, Result<Pasted, &'static str>)>,
     dragging: Option<(u16, u16)>,
     drag_on_panel: bool,
+    /// Whether it began in the input box there.
+    drag_in_input: bool,
     /// Where the input box was in the last frame.
     input_area: Rect,
     /// Where the list above an input was in the last frame. Empty when there was none.
@@ -405,6 +408,7 @@ impl App {
             from_page: VecDeque::new(),
             dragging: None,
             drag_on_panel: false,
+            drag_in_input: false,
             input_area: Rect::default(),
             popup_area: Rect::default(),
             below: Vec::new(),
@@ -750,8 +754,8 @@ impl App {
         if self.pasting.is_some_and(|since| since.elapsed() > clipboard::paste_time()) {
             self.pasted(Err("Nothing was pasted, because the clipboard did not answer in time."));
         }
-        if let Some((x, y)) = self.dragging {
-            self.pane(None).drag(x, y);
+        if let Some(at) = self.dragging {
+            self.drag(at);
         }
         let ticked = std::mem::replace(&mut self.ticked, SystemTime::now());
         if ticked.elapsed().is_ok_and(|elapsed| elapsed > PAUSE) {
@@ -1479,6 +1483,23 @@ impl App {
         if on_panel { self.panel_transcript().expect("the panel shows one") } else { self.current() }
     }
 
+    /// The input box that a drag began in.
+    fn held_input(&mut self) -> Option<&mut Composer> {
+        match &mut self.panel.side {
+            _ if !self.drag_in_input => None,
+            Some(side) if self.drag_on_panel => Some(&mut side.composer),
+            _ => Some(&mut self.composer),
+        }
+    }
+
+    fn drag(&mut self, at: (u16, u16)) {
+        self.dragging = Some(at);
+        match self.held_input() {
+            Some(input) => input.drag(at),
+            None => self.pane(None).drag(at.0, at.1),
+        }
+    }
+
     fn wheel(&mut self, at: (u16, u16), direction: isize) {
         let rows = direction * WHEEL_ROWS;
         if let Some(list) = self.dialog.as_mut().and_then(Dialog::list) {
@@ -1516,10 +1537,11 @@ impl App {
         })
     }
 
-    /// Removes the selection in the conversation or the panel. Returns whether there was one.
-    fn clear_selections(&mut self) -> bool {
+    /// Removes the selection in the conversation, the panel or an input box. Returns whether there was one.
+    pub fn clear_selections(&mut self) -> bool {
         let on_panel = self.panel_transcript().is_some_and(Transcript::clear_selection);
-        self.current().clear_selection() || on_panel
+        let in_side = self.panel.side.as_mut().is_some_and(|side| side.composer.clear_selection());
+        self.current().clear_selection() | self.composer.clear_selection() | on_panel | in_side
     }
 
     /// Ends what the mouse button holds. Returns whether there was something.
@@ -1527,11 +1549,17 @@ impl App {
         if self.pager().is_some_and(Pager::release) || self.release_panel() {
             return true;
         }
-        let was_dragging = self.dragging.take().is_some();
-        if was_dragging && let Some(text) = self.pane(None).release() {
+        if self.dragging.take().is_none() {
+            return false;
+        }
+        let selected = match self.held_input() {
+            Some(input) => input.release(),
+            None => self.pane(None).release(),
+        };
+        if let Some(text) = selected {
             self.copy(&text);
         }
-        was_dragging
+        true
     }
 
     /// Does what enter does on an item in a dialog or below the input box. Returns whether the click was on one.
@@ -1581,16 +1609,16 @@ impl App {
                 } else if self.drag_on_panel && self.panel.shows_side() {
                     self.focus = Focus::Side;
                 }
-                let pane = self.pane(None);
-                if pane.contains(at.0, at.1) {
-                    pane.press(at.0, at.1);
+                self.drag_in_input = self.input_area.contains(at.into()) || self.panel.input.contains(at.into());
+                if let Some(input) = self.held_input() {
+                    input.press(at);
+                    self.dragging = Some(at);
+                } else if self.pane(None).contains(at.0, at.1) {
+                    self.pane(None).press(at.0, at.1);
                     self.dragging = Some(at);
                 }
             }
-            MouseEventKind::Drag(MouseButton::Left) if self.dragging.is_some() => {
-                self.dragging = Some(at);
-                self.pane(None).drag(at.0, at.1);
-            }
+            MouseEventKind::Drag(MouseButton::Left) if self.dragging.is_some() => self.drag(at),
             MouseEventKind::Up(MouseButton::Left) => drop(self.release()),
             _ => {}
         }
@@ -1606,7 +1634,6 @@ impl App {
         let mut take = |height: usize| take_rows(&mut rest, height);
         let width = frame.area().width;
         let height = frame.area().height;
-        let text = inset(frame.area());
 
         self.below.clear();
         self.more_area = Rect::default();
@@ -1624,12 +1651,15 @@ impl App {
         if is_gone {
             self.focus = Focus::Input;
         }
+        self.prepare_transcripts();
         self.draw_footer(frame, inset(footer));
         let agents = take(listed.len().min(AGENT_ROWS));
         self.draw_agents(frame, inset(agents), &listed);
 
+        // What is said about the conversation is only below it, so that it does not move the text in the panel.
+        let split = self.split(width);
         let queue = self.queue_lines();
-        let status = self.status_lines(text.width.into());
+        let status = self.status_lines(split.map_or(width, |(conversation, _)| conversation).saturating_sub(MARGIN).into());
         let status_rows = if status.is_empty() { 1 } else { status.len() + 2 };
 
         let most = height.saturating_sub(4);
@@ -1649,7 +1679,8 @@ impl App {
             (None, false) => {
                 let area = take(self.composer.height(width, (height / 2).max(3)).into());
                 // Otherwise the user would type into a side chat that is not on screen.
-                if self.focus == Focus::Side && usize::from(area.y) < MIN_PANEL_ROWS + queue.len() + status_rows {
+                let other_rows = if split.is_some() { 1 } else { queue.len() + status_rows };
+                if self.focus == Focus::Side && usize::from(area.y) < MIN_PANEL_ROWS + other_rows {
                     self.focus = Focus::Input;
                     self.tell(Icon::Stopped, "The window is too low for the side chat.");
                 }
@@ -1660,24 +1691,36 @@ impl App {
             }
         };
 
-        let queue_area = take(queue.len());
+        if split.is_some() {
+            // The last row is for notices.
+            let conversation = self.draw_panel(frame, Rect { height: rest.height.saturating_sub(1), ..rest });
+            rest = Rect { height: rest.height, ..conversation };
+        }
+        let text = inset(rest);
+        let queue_area = take_rows(&mut rest, queue.len());
         for (y, line) in (queue_area.y..queue_area.bottom()).zip(queue) {
             frame.buffer_mut().set_line(text.x, y, &truncate(&line, text.width.into()), text.width);
         }
         // A blank row stays above and below them.
-        let status_area = take(status_rows);
+        let status_area = take_rows(&mut rest, status_rows);
         for (y, line) in (status_area.y + 1..status_area.bottom().saturating_sub(1)).zip(status) {
             frame.buffer_mut().set_line(text.x, y, &truncate(&line, text.width.into()), text.width);
         }
 
-        self.draw_transcripts(frame, rest);
+        if split.is_none() {
+            rest = self.draw_panel(frame, rest);
+        }
+        if !rest.is_empty() {
+            self.current().draw(frame.buffer_mut(), rest);
+        }
         self.draw_notice(frame, input);
         if !has_dialog && self.focus == Focus::Input {
             self.popup_area = self.composer.draw_popup(frame, Rect { y: 0, height: input.y, ..input });
         }
     }
 
-    fn draw_transcripts(&mut self, frame: &mut Frame, area: Rect) {
+    /// Tells all transcripts what this frame shows.
+    fn prepare_transcripts(&mut self) {
         let movable = !self.is_covered() && self.typing().is_empty() && self.agent.background.latest_foreground().is_some();
         self.main().set_movable(movable);
         let titles = self.agent.subagents.list().iter().map(|child| (child.id().into(), child.title.clone())).collect();
@@ -1688,11 +1731,6 @@ impl App {
             view.transcript.set_blink(is_icon_off);
             view.transcript.set_thoughts(shows_thoughts);
             view.transcript.set_skills(&self.skill_files);
-        }
-
-        let conversation = self.draw_panel(frame, area);
-        if !conversation.is_empty() {
-            self.current().draw(frame.buffer_mut(), conversation);
         }
     }
 
@@ -2033,7 +2071,11 @@ mod tests {
     }
 
     fn draw(app: &mut App) -> String {
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        draw_at(app, 80)
+    }
+
+    fn draw_at(app: &mut App, width: u16) -> String {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap().buffer.content.iter().map(|cell| cell.symbol()).collect()
     }
 
@@ -2067,6 +2109,38 @@ mod tests {
         assert_eq!(line(&app), before);
         app.tick();
         assert_ne!(line(&app), before);
+    }
+
+    #[tokio::test]
+    async fn a_pinned_message_stays_where_it_is() {
+        let mut app = app("pin");
+        let lines = |name: &str| Cell::answer((0..60).map(|n| format!("{name} {n}\n\n")).collect::<String>());
+        app.main().push(lines("answer"));
+        app.panel.pin = Some((0, Transcript::of_cell(lines("pinned"))));
+        let pinned = |app: &mut App| {
+            let screen = draw_at(app, 120);
+            screen.split("pinned ").skip(1).map(|text| text.split_whitespace().next().unwrap().parse().unwrap()).collect::<Vec<u8>>()
+        };
+        for rows in [0, 4, 200] {
+            app.panel_transcript().unwrap().scroll(rows);
+            let before = pinned(&mut app);
+            app.main().scroll(-10);
+            assert_eq!(pinned(&mut app), before);
+            app.main().start_shell("a", "sleep 9");
+            app.main().follow();
+        }
+
+        // A draft of several rows takes some from the panel, and the end is still in view.
+        app.composer.set(Prompt { text: "\n".repeat(5), images: Vec::new() });
+        assert_eq!(pinned(&mut app).last(), Some(&59));
+
+        // A long text in the narrower column leaves room for the key.
+        let retry = Some((1, Instant::now() + Duration::from_secs(9), "The server does not answer. ".repeat(9)));
+        let id = app.agent.id.clone();
+        app.views.get_mut(&id).unwrap().run = Some(Run { started: Instant::now(), generated: 0, activity: None, retry });
+        for width in [90, 120] {
+            assert!(draw_at(&mut app, width).contains("esc interrupt"));
+        }
     }
 
     #[tokio::test]

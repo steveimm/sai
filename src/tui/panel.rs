@@ -5,7 +5,6 @@ use anyhow::{Result, bail};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::Modifier;
 use ratatui::text::Line;
 use tokio::task::JoinHandle;
 
@@ -17,7 +16,7 @@ use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::Question;
 use crate::tui::draft::Prompt;
 use crate::tui::row::{MARGIN, inset, truncate};
-use crate::tui::theme::{accent, bold, dim, hints};
+use crate::tui::theme::{accent, bold, dim, hints, reversed};
 use crate::tui::transcript::Transcript;
 
 /// Narrower windows have no room for two columns.
@@ -42,6 +41,8 @@ pub struct Panel {
     area: Rect,
     line: Rect,
     close: Rect,
+    /// The input of the side chat.
+    pub input: Rect,
     pointer: Position,
     /// Set while the line is dragged: how far right of it the drag began.
     resizing: Option<u16>,
@@ -106,15 +107,23 @@ impl App {
         }
     }
 
+    /// The widths of the conversation and of the panel next to it. None when the panel is not there or has no room.
+    pub fn split(&self, window: u16) -> Option<(u16, u16)> {
+        let is_shown = window >= SPLIT_WIDTH && (self.panel.is_side_open || self.panel.pin.is_some());
+        let width = is_shown.then(|| width_at(self.shared.state.read().unwrap().panel.unwrap_or(SHARE), window))?;
+        // One column stays empty in front of the line.
+        Some((window - width - 1, width))
+    }
+
     /// Draws the panel and returns the room that is left for the conversation.
     pub fn draw_panel(&mut self, frame: &mut Frame, area: Rect) -> Rect {
-        (self.panel.area, self.panel.line, self.panel.close) = Default::default();
+        (self.panel.area, self.panel.line, self.panel.close, self.panel.input) = Default::default();
         let is_split = area.width >= SPLIT_WIDTH;
-        let is_shown = if is_split { self.panel.is_side_open || self.panel.pin.is_some() } else { self.reads_side() };
-        if !is_shown || usize::from(area.height) < MIN_PANEL_ROWS {
+        let alone = (!is_split && self.reads_side()).then_some((0, area.width));
+        let Some((conversation, width)) = self.split(area.width).or(alone) else { return area };
+        if usize::from(area.height) < MIN_PANEL_ROWS {
             return area;
         }
-        let width = if is_split { width_at(self.shared.state.read().unwrap().panel.unwrap_or(SHARE), area.width) } else { area.width };
         let panel = &mut self.panel;
         panel.area = Rect { x: area.right() - width, width, ..area };
 
@@ -133,7 +142,7 @@ impl App {
         let title = if panel.is_side_open { "Side chat" } else { "Pinned" };
         let text = inset(inner);
         buffer.set_line(text.x, text.y, &Line::styled(title, accent().patch(bold())), text.width);
-        let close = if panel.close.contains(panel.pointer) { accent().add_modifier(Modifier::REVERSED) } else { bold() };
+        let close = if panel.close.contains(panel.pointer) { accent().patch(reversed()) } else { bold() };
         buffer.set_stringn(panel.close.x, panel.close.y, " x ", panel.close.width.into(), close);
 
         let body = Rect { y: inner.y + 2, height: inner.height - 2, ..inner };
@@ -142,8 +151,7 @@ impl App {
         } else {
             self.draw_pin(frame, body);
         }
-        // One column stays empty in front of the line.
-        Rect { width: (area.width - width).saturating_sub(1), ..area }
+        Rect { width: conversation, ..area }
     }
 
     /// Handles a click on the frame of the panel. Returns whether it was one.
@@ -298,7 +306,7 @@ impl App {
 
     pub fn side_key(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Esc {
-            self.reading().clear_selection();
+            self.clear_selections();
             if !self.typing().close_popup() && !self.interrupt_side() {
                 self.focus = Focus::Input;
             }
@@ -412,6 +420,7 @@ impl App {
         let keys_area = take_rows(&mut rest, usize::from(body.height > 3));
         let input = take_rows(&mut rest, side.composer.height(body.width, (body.height / 2).max(3)).into());
         side.composer.draw(frame, input, has_keys, "Ask a side question");
+        self.panel.input = input;
 
         let waiting_area = take_rows(&mut rest, waiting.len());
         let status_area = take_rows(&mut rest, if is_busy { 3 } else { 1 });

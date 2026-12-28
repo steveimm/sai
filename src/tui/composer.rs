@@ -13,11 +13,12 @@ use crate::agent::Delivery;
 use crate::agent::prompt::SKILL_COMMAND;
 use crate::find::{FileIndex, background};
 use crate::text::composed;
+use crate::tui::click::Click;
 use crate::tui::commands::{is_alias, is_builtin};
 use crate::tui::complete::{self, Command, Folders, Popup, Source};
 use crate::tui::draft::{Draft, Image, Prompt, TAB, TextRow, clean_paste, pasted_image};
 use crate::tui::row;
-use crate::tui::theme::{accent, bold, dim, theme};
+use crate::tui::theme::{accent, bold, dim, reversed, theme};
 
 pub const HISTORY_LIMIT: usize = 100;
 const UNDO_LIMIT: usize = 100;
@@ -57,6 +58,14 @@ pub struct Composer {
     room: usize,
     rows: Vec<TextRow>,
     scroll: usize,
+    /// Whether the mouse has scrolled, so that the cursor can be out of view until the next key for it.
+    is_away: bool,
+    /// Where the text was drawn, without the marker.
+    text_area: Rect,
+    /// The bytes that the mouse has selected. It ends with any change of the draft or the cursor.
+    selection: Option<Range<usize>>,
+    /// The last press of the mouse button, on a character or the end of a row.
+    click: Option<Click<Range<usize>>>,
 
     commands: Vec<Command>,
     files: FileIndex,
@@ -88,6 +97,10 @@ impl Composer {
             room,
             rows: Draft::default().rows(0, room),
             scroll: 0,
+            is_away: false,
+            text_area: Rect::default(),
+            selection: None,
+            click: None,
             commands: Vec::new(),
             files: FileIndex::new(PathBuf::from(".")),
             shell_cwd: PathBuf::from("."),
@@ -357,6 +370,8 @@ impl Composer {
         self.cursor = cursor;
         self.column = None;
         self.last = Change::Other;
+        self.clear_selection();
+        self.click = None;
         self.wrap();
     }
 
@@ -459,6 +474,8 @@ impl Composer {
     fn go(&mut self, to: usize) -> Key {
         self.last = Change::Other;
         self.column = None;
+        self.clear_selection();
+        self.click = None;
         let to = to.max(self.start());
         if to == self.cursor {
             return Key::Ignored;
@@ -540,6 +557,85 @@ impl Composer {
         self.go(at);
         self.column = Some(column);
         Key::Handled
+    }
+
+    // Mouse. It selects text to copy as in the conversation, and leaves the cursor where it is.
+
+    /// The character or label at a place on screen. It is empty at the edges of a row.
+    fn character_at(&self, (x, y): (u16, u16)) -> Range<usize> {
+        let area = self.text_area;
+        let mut index = self.scroll + usize::from(y.saturating_sub(area.y));
+        // Below the box, only rows that the user has seen are selected.
+        if self.scroll < self.lowest_scroll() {
+            index = index.min((self.scroll + usize::from(area.height)).saturating_sub(1));
+        }
+        let Some(row) = self.rows.get(index) else {
+            let end = self.draft.text.len();
+            return end..end;
+        };
+        if x < area.x || y < area.y {
+            return row.start..row.start;
+        }
+        let (mut at, mut left) = (row.start, usize::from(x - area.x));
+        for glyph in self.draft.glyphs(row.start..row.end) {
+            let end = at + glyph.text.len();
+            if left < glyph.width {
+                return at..end;
+            }
+            left -= glyph.width;
+            at = end;
+        }
+        at..at
+    }
+
+    pub fn press(&mut self, place: (u16, u16)) {
+        let click = Click::after(self.click.take(), place, self.character_at(place));
+        let start = click.point.start;
+        let selection = match click.count {
+            2 => self.draft.word_around(click.point.clone()),
+            3 => Some(self.draft.line_start(start).max(self.start())..self.draft.line_end(start)),
+            _ => None,
+        };
+        self.selection = selection.filter(|selection| !selection.is_empty());
+        self.click = Some(click);
+        // The text below the pointer stays there.
+        self.is_away = !self.is_in_view(self.row());
+    }
+
+    pub fn drag(&mut self, place: (u16, u16)) {
+        let Some(click) = &self.click else { return };
+        if !click.selects_to(place, self.selection.is_some()) {
+            return;
+        }
+        if place.1 < self.text_area.y {
+            self.scroll = self.scroll.saturating_sub(1);
+            self.is_away = true;
+        } else if place.1 >= self.text_area.bottom() {
+            self.scroll = (self.scroll + 1).min(self.lowest_scroll());
+            self.is_away = true;
+        }
+        // The character under the pointer is part of the selection in both directions.
+        let (from, to) = (&click.point, self.character_at(place));
+        self.selection = Some(from.start.min(to.start)..from.end.max(to.end)).filter(|selection| !selection.is_empty());
+    }
+
+    /// Ends a click or drag and returns the selected text, with the pastes in place of their labels.
+    pub fn release(&mut self) -> Option<String> {
+        let selected = self.draft.clone().cut(self.selection.clone()?).expand().text;
+        Some(selected.trim_end().to_string()).filter(|text| !text.is_empty())
+    }
+
+    pub fn clear_selection(&mut self) -> bool {
+        self.is_away = false;
+        self.selection.take().is_some()
+    }
+
+    fn is_in_view(&self, row: usize) -> bool {
+        (self.scroll..self.scroll + usize::from(self.text_area.height)).contains(&row)
+    }
+
+    fn lowest_scroll(&self) -> usize {
+        self.rows.len().saturating_sub(self.text_area.height.into())
     }
 
     pub fn completing(&self) -> bool {
@@ -806,10 +902,16 @@ impl Composer {
         self.resize(area.width);
         let padding = u16::from(area.height > 2);
         let body = Rect { y: area.y + padding, height: area.height - 2 * padding, ..area };
+        let left = area.x + GUTTER.min(area.width - 1);
+        let room = (area.right() - left).min(self.room as u16);
+        self.text_area = Rect { x: left, width: room, ..body };
         let view = usize::from(body.height);
         let current = self.row();
-        let lowest = self.rows.len().saturating_sub(view);
-        self.scroll = self.scroll.min(lowest).clamp((current + 1).saturating_sub(view), current);
+        let lowest = self.lowest_scroll();
+        self.scroll = self.scroll.min(lowest);
+        if !self.is_away {
+            self.scroll = self.scroll.clamp((current + 1).saturating_sub(view), current);
+        }
 
         let buffer = frame.buffer_mut();
         match theme().input_bg {
@@ -825,14 +927,22 @@ impl Composer {
         let (marker, style) = if self.is_shell() { ("! ", accent().patch(bold())) } else { ("› ", bold()) };
         let start = row::inset(body);
         buffer.set_stringn(start.x, body.y, marker, start.width.into(), if focused { style } else { dim() });
-        let left = area.x + GUTTER.min(area.width - 1);
-        let room = (area.right() - left).min(self.room as u16);
         if self.is_empty() {
             let line = row::truncate(&Line::styled(placeholder, dim()), room.into());
             buffer.set_line(left, body.y, &line, room);
         }
         for (y, row) in (body.y..body.bottom()).zip(&self.rows[self.scroll..]) {
-            let mut spans = row::collect(&self.draft.glyphs(row.start..row.end));
+            let mut glyphs = self.draft.glyphs(row.start..row.end);
+            if let Some(selection) = &self.selection {
+                let mut at = row.start;
+                for glyph in &mut glyphs {
+                    if selection.contains(&at) {
+                        glyph.style = glyph.style.patch(reversed());
+                    }
+                    at += glyph.text.len();
+                }
+            }
+            let mut spans = row::collect(&glyphs);
             for span in &mut spans {
                 span.content = span.content.replace('\t', TAB).into();
             }
@@ -856,7 +966,7 @@ impl Composer {
         if !focused {
             buffer.set_style(body, dim());
         }
-        if focused {
+        if focused && self.is_in_view(current) {
             let x = (left + self.cursor_column() as u16).min(area.right() - 1);
             frame.set_cursor_position((x, body.y + (current - self.scroll) as u16));
         }
@@ -949,9 +1059,86 @@ mod tests {
                 assert_eq!(buffer[(x, y)].symbol(), "#", "wrote outside at {x},{y} with size {width}x{height}");
             }
         }
-        assert!(area.is_empty() || area.contains(cursor), "cursor outside at size {width}x{height}");
+        assert!(area.is_empty() || composer.is_away || area.contains(cursor), "cursor outside at size {width}x{height}");
         let row = |y| (1..=width).map(|x| buffer[(x, y)].symbol()).collect::<String>().trim_end().to_string();
         ((1..=height).map(row).collect(), (cursor.x.saturating_sub(1), cursor.y.saturating_sub(1)))
+    }
+
+    /// Selects from one place in the box to another one, and returns what is copied.
+    fn select(composer: &mut Composer, from: (u16, u16), to: (u16, u16)) -> Option<String> {
+        // The box of `screen` starts one column and row further, and its text behind the marker and below a line.
+        let place = |(x, y): (u16, u16)| (x + 1 + GUTTER, y + 2);
+        composer.clear_selection();
+        composer.press(place(from));
+        composer.drag(place(to));
+        composer.release()
+    }
+
+    #[test]
+    fn selected_text_is_copied_as_it_was_typed() {
+        let mut composer = typed("one two three 한국어\n\tend");
+        // Wraps behind "three".
+        screen(&mut composer, 20, 8);
+        assert_eq!(select(&mut composer, (4, 0), (1, 1)).unwrap(), "two three 한");
+        assert_eq!(select(&mut composer, (1, 1), (8, 0)).unwrap(), "three 한");
+        assert_eq!(select(&mut composer, (4, 0), (0, 9)).unwrap(), "two three 한국어\n\tend");
+        assert_eq!(select(&mut composer, (15, 0), (15, 0)), None);
+
+        let mut composer = typed("!cat a.txt");
+        composer.set_commands(vec![Command { name: "/new".into(), description: String::new(), argument: "", needs_argument: false }]);
+        screen(&mut composer, 30, 3);
+        assert_eq!(select(&mut composer, (6, 0), (0, 0)).unwrap(), "cat a.t");
+    }
+
+    #[test]
+    fn a_label_is_selected_as_a_whole_and_copied_as_what_it_stands_for() {
+        let mut composer = typed("see ");
+        let pasted = "line\n".repeat(20);
+        composer.paste(&pasted, true);
+        composer.attach(image("a"));
+        composer.type_text(" src/main.rs:10, done");
+        screen(&mut composer, 78, 3);
+        assert_eq!(select(&mut composer, (0, 0), (6, 0)).unwrap(), format!("see {}", pasted.trim_end()));
+
+        let mut click = |x, count| {
+            composer.click = None;
+            for _ in 0..count {
+                composer.press((x + 1 + GUTTER, 2));
+            }
+            composer.release()
+        };
+        let width = "see [Pasted 20 lines][Image 1] ".len() as u16;
+        assert_eq!(click(width - 3, 2).unwrap(), "[Image 1]");
+        assert_eq!(click(width + 5, 2).unwrap(), "src/main.rs:10");
+        assert_eq!(click(width + 14, 2), None);
+        assert_eq!(click(width, 3).unwrap(), format!("see {pasted}[Image 1] src/main.rs:10, done"));
+        assert_eq!(click(width, 1), None);
+    }
+
+    #[test]
+    fn a_selection_can_leave_the_cursor_and_ends_with_the_next_change() {
+        let mut composer = typed(&(0..20).map(|n| format!("{n}\n")).collect::<String>());
+        screen(&mut composer, 20, 7);
+        composer.press((2 + GUTTER, 2));
+        for _ in 0..30 {
+            composer.drag((1 + GUTTER, 0));
+        }
+        assert_eq!(composer.release().unwrap(), (0..=16).map(|n| n.to_string()).collect::<Vec<_>>().join("\n"));
+        assert!(screen(&mut composer, 20, 7).0[1].contains("› 0"));
+        // The text stays below the pointer when the next selection starts.
+        assert_eq!(select(&mut composer, (0, 1), (0, 2)).unwrap(), "1\n2");
+        // Below the box, each step takes one more row, however far away the pointer is.
+        assert_eq!(select(&mut composer, (0, 4), (5, 40)).unwrap(), "4\n5");
+
+        // A key ends it also while the button is held.
+        composer.press((2 + GUTTER, 2));
+        press(&mut composer, "left");
+        composer.drag((2 + GUTTER, 4));
+        assert_eq!(composer.release(), None);
+
+        press(&mut composer, "x");
+        assert_eq!(composer.release(), None);
+        assert!(screen(&mut composer, 20, 7).0[5].contains("x"));
     }
 
     /// Ticks until the background scan is done.

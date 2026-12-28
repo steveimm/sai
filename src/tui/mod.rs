@@ -1,5 +1,6 @@
 pub mod app;
 mod cell;
+mod click;
 mod clipboard;
 mod commands;
 mod complete;

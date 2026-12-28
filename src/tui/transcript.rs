@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -18,12 +18,11 @@ use crate::process::background::Update;
 use crate::session::{Entry, Session};
 use crate::text::{count_freed, format_duration, plain, plural, single_line};
 use crate::tui::cell::{self, Cell, FROM_MAIN, Icon, Tool, skill_title};
+use crate::tui::click::Click;
 use crate::tui::markdown::Stream;
 use crate::tui::row::{self, Join, Row};
 use crate::tui::scrollbar::ScrollBar;
-use crate::tui::theme::{bold, dim, theme};
-
-pub const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+use crate::tui::theme::{bold, dim, reversed, theme};
 
 /// A row of the transcript, counted inside its block so that it stays valid while other blocks change.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -46,19 +45,6 @@ const BELOW: usize = usize::MAX;
 struct Selection {
     anchor: Point,
     head: Point,
-}
-
-/// The last press of the mouse button.
-#[derive(Debug, Clone, Copy)]
-struct Click {
-    time: Instant,
-    /// Where the pointer was on screen.
-    place: (u16, u16),
-    point: Point,
-    /// 2 for a double click and 3 for a triple click.
-    count: u8,
-    /// Set when it showed or hid details.
-    before: Option<Before>,
 }
 
 /// What was there before a click on details. The second click of a double click brings it back.
@@ -164,7 +150,9 @@ pub struct Transcript {
     /// Whether the prompt that stays in view covers the first of these rows.
     is_covered: bool,
     selection: Option<Selection>,
-    click: Option<Click>,
+    click: Option<Click<Point>>,
+    /// Set when this click showed or hid details.
+    before: Option<Before>,
 }
 
 impl Transcript {
@@ -820,11 +808,16 @@ impl Transcript {
         // The column of the scroll bar is always reserved, so that nothing is laid out again when it appears.
         let column = Rect { x: area.right().saturating_sub(1), width: area.width.min(1), ..area };
         let text = row::inset(Rect { width: area.width - column.width, ..area });
+        // A pinned message whose end is in view keeps it there when the window or the input box changes.
+        let was_at_end = self.fixed && self.area != text && self.top > Some(Position::default()) && Some(self.last_top()) == self.top;
         self.resize(text);
+        if was_at_end {
+            self.top = Some(self.last_top());
+        }
         // The time in these cells changes. Once per frame is enough, because their output can be long.
         self.blocks.iter_mut().filter(|block| block.cell.is_running()).for_each(|block| block.layout = None);
         // What the user reads or selects stays as it is, and so does what a second click may take back.
-        let is_clicking = self.click.is_some_and(|click| click.before.is_some() && click.time.elapsed() < DOUBLE_CLICK);
+        let is_clicking = self.before.is_some() && self.click.as_ref().is_some_and(Click::is_recent);
         if self.top.is_none() && self.selection.is_none() && !is_clicking {
             self.fold();
         }
@@ -847,7 +840,7 @@ impl Transcript {
                 let to = to.min(row::line_width(&row.line)).min(text.width.into()) as u16;
                 let from = (from as u16).min(to);
                 let marked = Rect { x: text.x + from, y, width: to - from, height: 1 };
-                buffer.set_style(marked, Style::new().add_modifier(Modifier::REVERSED));
+                buffer.set_style(marked, reversed());
             }
             // Only on screen, so that the rows and the text copied from them stay the same.
             if self.is_icon_off && at.row == self.title_row(at.block) && self.blocks[at.block].cell.blinks() {
@@ -922,10 +915,11 @@ impl Transcript {
         if self.bar.press(x, y) {
             return self.drag(x, y);
         }
-        let last = self.click.take().filter(|last| last.place == (x, y) && last.time.elapsed() < DOUBLE_CLICK);
-        let count = last.map_or(1, |last| last.count % 3 + 1);
-        let point = match last {
-            Some(Click { point, before: Some(before), .. }) if point.at.block < self.blocks.len() => {
+        let last = self.click.take();
+        let before = self.before.take();
+        let repeated = last.filter(|last| last.is_followed_by((x, y)));
+        let point = match (repeated, before) {
+            (Some(Click { point, .. }), Some(before)) if point.at.block < self.blocks.len() => {
                 self.toggle(point.at);
                 self.blocks[point.at.block].open = before.open;
                 self.top = before.top;
@@ -938,8 +932,9 @@ impl Transcript {
             _ => self.point(x, y),
         };
         let Some(point) = point else { return };
-        self.click = Some(Click { time: Instant::now(), place: (x, y), point, count, before: None });
-        self.selection = match count {
+        let click = Click::after(last, (x, y), point);
+        self.click = Some(click);
+        self.selection = match click.count {
             _ if point.column == BELOW => None,
             2 => self.word_at(point),
             3 => self.line_at(point),
@@ -954,7 +949,8 @@ impl Transcript {
             }
             return;
         }
-        let Some(Click { place, point: anchor, count, .. }) = self.click else { return };
+        let Some(click) = self.click else { return };
+        let anchor = click.point;
         // The transcript can start at the top of the window, where the pointer cannot go above it.
         let began_below = self.visible.first().is_some_and(|first| anchor.at > *first);
         if y < self.area.y || (y == self.area.y && began_below) {
@@ -963,8 +959,7 @@ impl Transcript {
             self.scroll(1);
         }
         let Some(head) = self.point(x, y) else { return };
-        // While the pointer stays, a selected word or line does too, also when new text moves the rows.
-        if place != (x, y) || (count == 1 && self.selection.is_some()) {
+        if click.selects_to((x, y), self.selection.is_some()) {
             // The character under the pointer is part of the selection in both directions.
             let after = |point: Point| Point { column: point.column.saturating_add(1), ..point };
             let (anchor, head) = if head < anchor { (after(anchor), head) } else { (anchor, after(head)) };
@@ -986,7 +981,7 @@ impl Transcript {
             return None;
         }
         let before = Before { top: self.top, open: self.blocks[at.block].open };
-        self.click.as_mut()?.before = Some(before);
+        self.before = Some(before);
         self.toggle(at);
 
         // The clicked cell stays in place, but the title of a long one that closes can be above the screen.
@@ -1061,8 +1056,6 @@ impl Transcript {
     fn word_at(&mut self, point: Point) -> Option<Selection> {
         self.row(point.at)?;
         let rows = self.rows(point.at.block);
-        // Accents and vowel signs belong to the letter in front of them.
-        let is_word = |letter: &str| letter.chars().next().is_some_and(|c| c.is_alphanumeric() || "_-./~:@+%#=?&".contains(c));
         let first = (0..=point.at.row).rev().find(|&row| rows[row].join != Join::Nothing)?;
         let end = (point.at.row + 1..rows.len()).find(|&row| rows[row].join != Join::Nothing).unwrap_or(rows.len());
 
@@ -1078,7 +1071,7 @@ impl Transcript {
                 if start.column < row.gutter {
                     continue;
                 }
-                if is_word(letter) {
+                if row::is_word(letter) {
                     word.get_or_insert(Selection { anchor: start, head: end }).head = end;
                     is_hit |= (start..end).contains(&point);
                 } else if is_hit {
