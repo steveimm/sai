@@ -60,8 +60,9 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 - Drag the borders between the panes, or select one with **tab** and move it with the arrow keys.
 - After a list of matches or changes has moved, its buttons do nothing for half a second.
 
-On macOS, use **cmd** in place of **ctrl** for all shortcuts of the page and the editor, such as **cmd+s**.
-Only **ctrl+`**, **ctrl+space** and the keys that programs in a terminal have themselves, such as **ctrl+c**, stay as they are.
+On macOS, use **cmd** in place of **ctrl** for the shortcuts of the page and the editor, such as **cmd+s**.
+Only **ctrl+shift+g**, **ctrl+`**, **ctrl+space** and the keys that programs in a terminal have themselves, such as **ctrl+c**, stay as they are.
+When Firefox is in full screen there, **cmd+shift+f** ends that.
 
 | Key | Action |
 | --- | --- |
@@ -90,6 +91,7 @@ While **ctrl** is held, a path of an existing file in this folder is underlined.
 
 Firefox uses **ctrl+w**, **ctrl+t** and **ctrl+n** itself.
 To use them in sai, and **ctrl+w** to close a tab of the middle, open `about:keyboard` and clear them there.
+On macOS, sai gets them anyway, and only **cmd+w** for a tab of the middle needs this.
 This counts for all pages.
 
 ## Terminals
@@ -138,7 +140,7 @@ It runs your shell, which is the program in `SHELL`.
 | **→**, **←** | Open or close a folder, or go into it or out of it. |
 | **enter** | Open the file and go to the editor. |
 | **f2** | Rename. |
-| **delete** | Delete, after a question. |
+| **delete** | Delete, after a question. On macOS: **fn+delete**. |
 
 **ctrl+p** finds a file by any letters of its path in their order, such as `wsrs` for `src/web/files/search.rs`.
 Add a line with `search.rs:12`.
@@ -208,7 +210,7 @@ The changes and the commits show such files before and after.
 | **f3**, **shift+f3** | Go to the next or the previous match. |
 | **ctrl+alt+g** | Go to a line. |
 | **alt+z** | Switch word wrap on or off, in all files. A diff in one column always wraps long lines. |
-| **ctrl+z**, **ctrl+y** | Undo and redo. |
+| **ctrl+z**, **ctrl+y** | Undo and redo. On macOS: **cmd+z**, **cmd+shift+z**. |
 | **ctrl+d** | Select the next place with the same text too. |
 | **alt+click** | Add a cursor. |
 | **shift+alt+↑**, **shift+alt+↓** | Add a cursor above or below. On macOS: **cmd+alt+↑**, **cmd+alt+↓**. |

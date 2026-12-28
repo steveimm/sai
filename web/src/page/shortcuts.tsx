@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
-import { actions, isMac, mod } from "./keys.ts"
+import { actions, deleteKey, isMac, mod } from "./keys.ts"
 import { setShowsShortcuts } from "./panes.ts"
 import { hasWords } from "./words.ts"
 
@@ -35,7 +35,7 @@ const GROUPS: { name: string; shortcuts: Shortcut[] }[] = [
         shortcuts: [
             ["Open, close a folder", "→, ←"],
             ["Rename", "f2"],
-            ["Delete", "delete"],
+            ["Delete", deleteKey],
         ],
     },
     {

@@ -20,19 +20,22 @@ const goBy = (by: 1 | -1) => import("./jumps.ts").then(({ go }) => go(by))
 export const isMac = navigator.platform.startsWith("Mac")
 /** The key for shortcuts, which CodeMirror calls `Mod`. On macOS, ctrl moves the cursor and deletes in a text. */
 export const mod = isMac ? "cmd" : "ctrl"
+/** The key with this label on a Mac deletes to the left. */
+export const deleteKey = isMac ? "fn+delete" : "delete"
 export const holdsMod = (event: Pick<KeyboardEvent | MouseEvent, "ctrlKey" | "metaKey">) => (isMac ? event.metaKey : event.ctrlKey)
 
 /** Every shortcut of the page. */
 export const actions = {
     files: { keys: [`${mod}+shift+e`], run: () => showView("files") },
     search: { keys: [`${mod}+shift+f`], run: () => showView("search") },
-    changes: { keys: [`${mod}+shift+g`], run: () => showView("changes") },
+    // On macOS too, as in VS Code, because cmd goes to the match before with this key there.
+    changes: { keys: ["ctrl+shift+g"], run: () => showView("changes") },
     languages: { keys: [`${mod}+shift+x`], run: () => showView("languages") },
     names: { keys: [`${mod}+p`], run: () => setShowsNames(true) },
     left: { keys: [`${mod}+b`], run: switchLeft },
     bottom: { keys: [`${mod}+j`], run: switchBottom },
     sai: { keys: [`${mod}+alt+b`], run: switchSai },
-    // On macOS too, because cmd and this key switch between windows there.
+    // On macOS too, where cmd with this key switches between windows.
     terminal: { keys: ["ctrl+`"], run: switchTerminal },
     // The documents need the text of CodeMirror, which the page does not load at the start.
     save: { keys: [`${mod}+s`], run: () => import("../editor/documents.ts").then(({ saveSelected }) => saveSelected()) },
@@ -63,7 +66,8 @@ export function nameOf(event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "
 
 /** sai and other programs use many keys, so only those that no program in a terminal can get are for the page there, such as all with cmd. */
 export function actionFor(name: string, isInTerminal: boolean): Action | undefined {
-    const isForPage = /^(cmd|ctrl\+shift)\+/.test(name) || [actions.sai, actions.terminal].some(({ keys }) => keys.includes(name))
+    const own: Action[] = [actions.sai, actions.terminal, actions.changes]
+    const isForPage = name.startsWith(isMac ? "cmd+" : "ctrl+shift+") || own.some(({ keys }) => keys.includes(name))
     if (isInTerminal && !isForPage) return undefined
     return Object.values<Action>(actions).find((action) => action.keys.includes(name))
 }

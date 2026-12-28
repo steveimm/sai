@@ -7,6 +7,7 @@ import { marks } from "../git/changed.ts"
 import { Letter } from "../git/letter.tsx"
 import { markOf } from "../git/marks.ts"
 import { isFocusLost, mayTakeFocus } from "../page/focus.ts"
+import { deleteKey } from "../page/keys.ts"
 import { setSought, setWanted, showsView, sought, wanted } from "../page/panes.ts"
 import { closeTab, goTo, openTab, previewTab, selectedTab, type Tab, tabs } from "../page/tabs.ts"
 import { createAttempt } from "../parts/attempt.ts"
@@ -281,7 +282,7 @@ export default function FilesView() {
         if (row) {
             items.push(
                 { name: "Rename", shortcut: "f2", run: () => rename(path, row.isFolder) },
-                { name: "Delete", shortcut: "delete", run: () => setDeleting(path) },
+                { name: "Delete", shortcut: deleteKey, run: () => setDeleting(path) },
                 { name: "Add to sai", run: () => addToSai(row.isFolder ? `${path}/` : path) },
                 ...copyItems(path, attempt),
             )

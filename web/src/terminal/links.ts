@@ -103,7 +103,8 @@ export function followLinks(xterm: Terminal, container: HTMLElement, signal: Abo
         },
     })
     const press = (event: MouseEvent) => {
-        if (!hovered || !isHeld || event.button !== 0) return
+        // The key can have been let go in another program.
+        if (!hovered || !holdsMod(event) || event.button !== 0) return
         event.preventDefault()
         event.stopImmediatePropagation()
         hovered.open()

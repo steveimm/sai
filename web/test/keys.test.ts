@@ -31,7 +31,9 @@ test("sai and a shell get the keys that a program in a terminal can use", () => 
     }
     assert.equal(actionFor(`${mod}+alt+b`, true), actions.sai)
     assert.equal(actionFor(`${mod}+shift+f`, true), actions.search)
-    assert.equal(actionFor("ctrl+shift+v", true), undefined)
+    assert.equal(actionFor("ctrl+shift+g", true), actions.changes)
+    // A shell undoes with the second one on macOS, where it is Forward elsewhere on the page.
+    for (const name of ["ctrl+shift+v", "ctrl+shift+_"]) assert.equal(actionFor(name, true), undefined)
     // This key has an accent in German, and another character in many layouts.
     for (const key of ["`", "Dead", "§"]) assert.equal(actionFor(press(key, "Backquote", "ctrl"), true), actions.terminal)
 })
