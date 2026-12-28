@@ -61,6 +61,11 @@ pub enum FromPage {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub enum ToPage {
     Terminal(Terminal),
+    /// Whose sai this tab shows: the ID of the project and its folder.
+    Sai {
+        id: String,
+        folder: String,
+    },
     /// The terminal starts anew with the next output, which is an old one. Nobody waits for answers to the questions in it.
     Again,
     /// All terminals of the project besides that of sai. Comes at the start and when they change.
@@ -133,12 +138,22 @@ impl Image {
     }
 }
 
+#[derive(Deserialize)]
+pub struct Kept {
+    /// The project whose sai the tab has shown before the user has opened this folder.
+    sai: Option<String>,
+}
+
 /// Talks to one tab until it is gone.
-pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) -> Result<()> {
+pub async fn talk(server: Arc<Server>, project: Arc<Project>, Kept { sai }: Kept, stream: Stream) -> Result<()> {
     let (mut sink, mut source) = login(&server, stream).await?.split();
     let _visit = Visit::new(project.folder());
-    let (tab, first, mut output) = project.pane.join();
-    for message in first {
+    let before = sai.and_then(|id| server.projects.find(&id).ok()).filter(|before| before.pane.is_used());
+    let owner = before.unwrap_or_else(|| project.clone());
+    let pane = &owner.pane;
+    let (tab, first, mut output) = pane.join();
+    let sai = ToPage::Sai { id: owner.id().into(), folder: owner.folder().display().to_string() };
+    for message in first.into_iter().chain([sai.message()]) {
         send(&mut sink, message).await?;
     }
     let (shown, on_shown) = watch::channel(Shown::default());
@@ -167,27 +182,27 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, stream: Stream) ->
                 match message {
                     Message::Binary(data) => match &mut image {
                         Some(image) => image.add(&data)?,
-                        None => project.pane.write(tab, data),
+                        None => pane.write(tab, data),
                     },
                     Message::Text(text) => match serde_json::from_str(&text)? {
                         FromPage::Show { paths, is_visible } => drop(shown.send_replace(Shown { paths, is_visible })),
-                        FromPage::Use { size } => project.pane.give_to(tab, size, has_dark),
+                        FromPage::Use { size } => pane.give_to(tab, size, has_dark),
                         FromPage::Colors { is_dark } => {
                             has_dark = is_dark;
-                            project.pane.recolor(tab, is_dark);
+                            pane.recolor(tab, is_dark);
                         }
                         FromPage::Image { bytes } => {
                             ensure!(image.is_none(), "The image before this one is not complete");
                             image = Some(Image { bytes, data: Vec::new() });
                         }
-                        FromPage::Start => project.pane.start(tab, has_dark),
+                        FromPage::Start => pane.start(tab, has_dark),
                         FromPage::Login { .. } | FromPage::Read { .. } => bail!("This is not for sai"),
                     },
                     Message::Close(_) => return Ok(()),
                     _ => {}
                 }
                 let Some(image) = image.take_if(|image| image.is_complete()) else { continue };
-                project.pane.paste(image.bytes, &image.data);
+                pane.paste(image.bytes, &image.data);
                 ToPage::Received.message()
             }
             _ = signs.tick() => {

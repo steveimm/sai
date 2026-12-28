@@ -6,4 +6,4 @@ import type { Terminal } from "./Terminal.ts";
 /**
  * What a tab hears, also from a terminal. The output comes as binary messages.
  */
-export type ToPage = { "type": "terminal" } & Terminal | { "type": "again" } | { "type": "terminals", terminals: Array<Shell>, } | { "type": "changed", paths: Array<string>, } | { "type": "git", state: Git | null, } | { "type": "folder", exists: boolean, } | { "type": "closed" } | { "type": "received" } | { "type": "alive" };
+export type ToPage = { "type": "terminal" } & Terminal | { "type": "sai", id: string, folder: string, } | { "type": "again" } | { "type": "terminals", terminals: Array<Shell>, } | { "type": "changed", paths: Array<string>, } | { "type": "git", state: Git | null, } | { "type": "folder", exists: boolean, } | { "type": "closed" } | { "type": "received" } | { "type": "alive" };

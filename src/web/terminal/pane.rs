@@ -44,6 +44,8 @@ const END_TIME: Duration = Duration::from_secs(5);
 /// Clears a terminal and turns off its modes.
 const RESET: &[u8] = b"\x1bc";
 const CTRL_V: &[u8] = b"\x16";
+/// Comes before a pasted text.
+const PASTE: &[u8] = b"\x1b[200~";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,6 +95,8 @@ struct State {
     /// The tab that was used last. Only its input counts, or each tab would answer the questions of the program.
     user: usize,
     tabs: usize,
+    /// Whether the user has typed or pasted something since the program was started.
+    is_used: bool,
 }
 
 enum Order {
@@ -116,7 +120,7 @@ impl Pane {
             Program::Shell(_) => (MAX_LINES_WAITING, MAX_PAST),
         };
         let past = Past::new(max_past);
-        let state = Mutex::new(State { terminal, past, orders: None, user: 0, tabs: 0 });
+        let state = Mutex::new(State { terminal, past, orders: None, user: 0, tabs: 0, is_used: false });
         Self { program, folder: folder.into(), running, output: broadcast::channel(max_waiting).0, state, closed: CancellationToken::new() }
     }
 
@@ -173,9 +177,17 @@ impl Pane {
         }
     }
 
-    pub fn write(&self, tab: usize, keys: Bytes) {
+    /// Whether the user has begun something here that goes on.
+    pub fn is_used(&self) -> bool {
         let state = self.state();
+        state.is_used && state.terminal.progress == Progress::Running && !self.closed.is_cancelled()
+    }
+
+    pub fn write(&self, tab: usize, keys: Bytes) {
+        let mut state = self.state();
         if state.user == tab {
+            // The mouse, the focus and the answers of xterm.js to questions start with an escape character too.
+            state.is_used |= !keys.starts_with(b"\x1b") || keys.starts_with(PASTE);
             state.order(Order::Write(keys));
         }
     }
@@ -183,7 +195,8 @@ impl Pane {
     /// Gives sai what was pasted besides text, and the key for it. An image that is too large has only its size.
     pub fn paste(&self, bytes: usize, data: &[u8]) {
         let news = News::Paste { bytes, data: BASE64_STANDARD.encode(data), at: SystemTime::now() };
-        let state = self.state();
+        let mut state = self.state();
+        state.is_used = true;
         state.order(Order::Tell(news));
         state.order(Order::Write(Bytes::from_static(CTRL_V)));
     }
@@ -209,7 +222,7 @@ impl Pane {
         if self.closed.is_cancelled() || state.terminal.progress == Progress::Running {
             return;
         }
-        state.user = tab;
+        (state.user, state.is_used) = (tab, false);
         state.terminal = Terminal { is_dark, progress: Progress::Running, ..state.terminal };
         self.announce(&state);
         self.show(&mut state, RESET);

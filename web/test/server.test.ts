@@ -4,6 +4,8 @@ import { createRoot, createSignal } from "solid-js"
 import type { ToPage } from "../src/types/ToPage.ts"
 
 const stored = new Map([["token", "right"]])
+/** The user has gone on with the sai of the project 7 in this folder. */
+const ofTab = new Map([["sai /work", '"7"']])
 /** The server at the address: whether it answers, its token, the ID of each open folder, and those that were closed. */
 const status = { now: 200, refusal: 0, token: "right", open: new Map([["/work", "1"]]), closed: new Set<string>() }
 const asked: string[] = []
@@ -44,6 +46,7 @@ Object.assign(globalThis, {
     document: { visibilityState: "visible", addEventListener: () => {} },
     history: { replaceState: (_: unknown, __: string, address: string) => Object.assign(location, { hash: "", search: address.slice(1) }) },
     localStorage: { getItem: (key: string) => stored.get(key), setItem: (key: string, value: string) => stored.set(key, value) },
+    sessionStorage: { getItem: (key: string) => ofTab.get(key), removeItem: (key: string) => ofTab.delete(key) },
     location: {
         hash: "#token=wrong",
         pathname: "/",
@@ -98,6 +101,8 @@ test("the page connects again and says anew what it shows", async (context) => {
     sockets[0].say(terminal)
     assert.equal(connection(), "open")
     assert.deepEqual(sockets[0].sent[1], { type: "show", paths: ["a", "b", "src"], isVisible: true })
+    assert.equal(sockets[0].address, "wss://a/project/1/socket?sai=7")
+    sockets[0].say({ type: "sai", id: "7", folder: "/before" })
     setPaths(["c"])
     assert.deepEqual(sockets[0].sent[2], { type: "show", paths: ["c", "b", "src"], isVisible: true })
 
@@ -120,6 +125,9 @@ test("the page connects again and says anew what it shows", async (context) => {
     await settle()
     sockets[1].say(terminal)
     assert.equal(connection(), "open")
+    // After a lost connection, the page asks for the same sai, and forgets it when the server does not have it any more.
+    assert.equal(sockets[1].address, "wss://a/project/1/socket?sai=7")
+    sockets[1].say({ type: "sai", id: "1", folder: "/work" })
     assert.deepEqual(sockets[1].sent, [{ type: "show", paths: ["c", "b", "src"], isVisible: true }])
     stop()
 
@@ -143,7 +151,7 @@ test("the page connects again and says anew what it shows", async (context) => {
     hashchange()
     const second = logIn(`Token\nhttps://a/#token=${fresh.slice(0, 40)}\n  ${fresh.slice(40)}.\n`)
     assert.deepEqual([await first, await second, await logIn(fresh)], [true, true, true])
-    assert.deepEqual([stored.get("token"), sockets.length], [fresh, 3])
+    assert.deepEqual([stored.get("token"), sockets.length, sockets[2].address], [fresh, 3, "wss://a/project/1/socket"])
 
     // Another server gets the address, and another tab has stored its token already.
     Object.assign(status, { token: "other", open: new Map([["/other", "2"]]) })

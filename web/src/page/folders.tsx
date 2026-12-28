@@ -6,7 +6,7 @@ import { Button } from "../parts/button.tsx"
 import { Dialog, EndDialog } from "../parts/dialog.tsx"
 import { Picker } from "../parts/picker.tsx"
 import { Problem } from "../parts/problem.tsx"
-import { addressOf, connection, isOffline, project, request } from "../server.ts"
+import { addressOf, connection, isOffline, keepSai, project, request } from "../server.ts"
 import type { Close } from "../types/Close.ts"
 import type { ClosedFolder } from "../types/ClosedFolder.ts"
 import type { Folder } from "../types/Folder.ts"
@@ -47,11 +47,15 @@ export default function Folders() {
     }
     const open = async ({ folder }: Folder, isElsewhere: boolean) => {
         setWaiting(undefined)
-        if (!(await act<Welcome>("open", { folder, isWanted: true }))) return
+        const opened = await act<Welcome>("open", { folder, isWanted: true })
+        if (!opened) return
         close()
         // A tab that knows this one would start with a copy of its unsaved text.
         if (isElsewhere) window.open(addressOf(folder), "_blank", "noopener")
-        else location.assign(addressOf(folder))
+        else {
+            keepSai(opened.folder)
+            location.assign(addressOf(folder))
+        }
     }
     const choose = (item: Folder, isElsewhere: boolean) => {
         if (!isElsewhere && item.folder === project()?.folder) return close()

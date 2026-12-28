@@ -574,6 +574,11 @@ web/src/terminal/      sai and the shells
   Every xterm.js answers the questions of a program, so a shell would get each answer several times.
 - `pane.rs` runs both sai and a shell.
   sai draws everything again for a tab that joins, and a shell does not, so the end of its output stays, see `Past`.
+- A tab can show the sai of another folder than its own, because the user goes on with the one that he has used, see `Pane::is_used`.
+  Nothing moves then: only the tab remembers the ID of that project, and all else on its connection belongs to its own folder.
+  The ID gives nothing that the token does not give, and only a choice in the list stores it, never an address.
+- What the pane of sai does with a path has to ask `isOwnSai`.
+  The same relative path can be another file there, such as in two worktrees, so only whole paths count then.
 - No program waits for a slow page, which misses some of the output then and gets the end of it again.
 - What runs in a pane is in `Project::running`, and the end of the server waits for that, also for a folder that was closed.
 - The output of a program can be anything, such as a file from a cloned repository.
@@ -956,6 +961,8 @@ Ask before you change one.
   So all of sai works there, and the engine needs no protocol for a page.
 - One `sai serve` has all folders, each with its own sai, terminals and language servers, because the owner works in several at once.
   Their commands share the environment of the server, and its end or a crash ends all of them.
+- Another folder in the page changes nothing in sai, not even its working directory.
+  A sai that followed the page had to wait for its work and explain itself to the user and the model, which the owner did not want.
 - What `sai serve` sets for sai is not set in a terminal, and no environment of Python is activated there.
   So a command does the same as in the terminal in which the server was started.
 - `sai serve` never takes another port by itself and opens no browser.

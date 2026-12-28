@@ -3,7 +3,7 @@ import { nameOf } from "../page/keys.ts"
 import { hasRung, setHasRung, showSai, showsSai } from "../page/panes.ts"
 import { isDark } from "../page/theme.ts"
 import { nameIn } from "../paths.ts"
-import { connection, listen, project, say, sendPart, write } from "../server.ts"
+import { connection, isOwnSai, listen, project, say, sendPart, takeOwnSai, wholePath, write } from "../server.ts"
 import type { FromPage } from "../types/FromPage.ts"
 import type { Terminal } from "../types/Terminal.ts"
 import { sendImages, takePaste } from "./paste.ts"
@@ -17,10 +17,11 @@ let paste = (_: string) => {}
 /** Shows sai and names a file or a folder in its input, as if the user had pasted it. `lines` are such as `#10-20`. */
 export function addToSai(path: string, lines = "") {
     showSai()
-    paste(`@${/\s/.test(path) ? `"${path}"` : path}${lines} `)
+    const name = isOwnSai() ? path : wholePath(path)
+    paste(`@${/\s/.test(name) ? `"${name}"` : name}${lines} `)
 }
 
-/** The terminal of sai. The server runs sai, and all tabs show the same one. */
+/** The terminal of sai. The server runs sai, and all tabs with it show the same one. */
 export function Sai() {
     let pane!: HTMLElement
     let container!: HTMLDivElement
@@ -35,6 +36,13 @@ export function Sai() {
 
     let focus = () => {}
     const start = () => say({ type: "start" })
+    /** Whether the sai of this folder starts, also when it has ended. */
+    let isWanted = false
+    const startAgain = () => {
+        if (isOwnSai()) return start()
+        isWanted = true
+        takeOwnSai()
+    }
     const sayColors = () => say({ type: "colors", isDark: isDark() })
 
     onMount(() => {
@@ -43,6 +51,7 @@ export function Sai() {
             container,
             scrollback: 0,
             isShown: showsSai,
+            isHere: isOwnSai,
             use: (size) => say({ type: "use", size }),
         })
         const { xterm } = shared
@@ -61,8 +70,9 @@ export function Sai() {
             xterm.reset()
             shared.measure()
             sayColors()
-            if (next.progress !== "waiting") return shared.useInFront()
+            if (next.progress !== "waiting" && !isWanted) return shared.useInFront()
             shared.use()
+            isWanted = false
             start()
         }
         createEffect(sayColors)
@@ -78,7 +88,9 @@ export function Sai() {
         xterm.attachCustomKeyEventHandler((event) => {
             if (event.type !== "keydown") return true
             if (event.key === "Enter" && terminal()?.progress === "ended") {
-                start()
+                // Otherwise, the new sai gets this key too.
+                event.preventDefault()
+                startAgain()
                 return false
             }
             // xterm.js sends the same for enter with and without shift. sai adds a line for alt+enter too.
@@ -120,7 +132,7 @@ export function Sai() {
                     type="button"
                     class="notice"
                     onClick={() => {
-                        start()
+                        startAgain()
                         focus()
                     }}
                 >
