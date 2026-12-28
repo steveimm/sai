@@ -10,6 +10,7 @@ use crate::web::api::Failure;
 use crate::web::files::names::{Links, Name, Names};
 use crate::web::files::search::{Found, Replace, Replaced, Search};
 use crate::web::files::{Entry, Location, NewEntry, Opening, Rename, Save, Saved, TextFile, Together, Wanted};
+use crate::web::git::blame::Blame;
 use crate::web::git::branches::{Branches, Target};
 use crate::web::git::changes::{Changes, OfChange, Sides};
 use crate::web::git::commits::{CommitFile, More, OfCommit, SideOfCommit, Undone};
@@ -43,7 +44,7 @@ fn the_types_of_the_page_are_up_to_date() {
     }
     export! {
         Failure FromPage ToPage Welcome Open Close ClosedFolder Typed Folder Changes Branches Target Sides OfChange SideOfCommit Undone More
-        CommitFile OfCommit Location Entry Opening TextFile Save Saved NewEntry Rename Found Replace Replaced Search Name Names Links Wanted
+        CommitFile OfCommit Blame Location Entry Opening TextFile Save Saved NewEntry Rename Found Replace Replaced Search Name Names Links Wanted
         Together Ended WantedServer Programs Part Environments Choice CloseTerminal Closed
     }
     fs::write(folder.path().join("widths.ts"), widths()).unwrap();

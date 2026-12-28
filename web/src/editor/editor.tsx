@@ -4,10 +4,11 @@ import { Compartment, EditorState, type Extension, type StateEffect, type Text }
 import { EditorView } from "@codemirror/view"
 import { createEffect, createMemo, on, onCleanup, onMount, Show } from "solid-js"
 import { mayTakeFocus } from "../page/focus.ts"
+import { blameOf } from "./blame.ts"
 import { codeMenu } from "./code-menu.ts"
 import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf, wrap } from "./codemirror.ts"
-import { diffConfig, readOnly, revertWith, wrapInPlace } from "./columns.tsx"
-import { changesTo } from "./compare.ts"
+import { readOnly, revertWith, wrapInPlace } from "./columns.tsx"
+import { changesTo, diffConfig } from "./compare.ts"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
 // It has to know each place that the user leaves.
@@ -31,6 +32,7 @@ const atTop = EditorView.scrollIntoView(0, { y: "start" })
 const language = new Compartment()
 const comparison = new Compartment()
 const features = new Compartment()
+const blame = new Compartment()
 
 /** Shows what is on disk above each place where the text differs. */
 const compareWith = (original: Text) => [unifiedMergeView({ original, mergeControls: revertWith("Load"), diffConfig }), inOneColumn]
@@ -68,7 +70,7 @@ export default function Editor() {
         const show = (document: Document, text: Text) => {
             if (shown) places.set(shown, { state: view.state, scroll })
             shown = document
-            const parts = [language, comparison, features].map((part) => part.of(none))
+            const parts = [language, comparison, features, blame].map((part) => part.of(none))
             const extensions = [common, find, codeMenu, indentationOf(text), parts, listener, isOutside(document.path()) ? readOnly : []]
             const place: Place = places.get(document) ?? { state: EditorState.create({ doc: text, extensions }), scroll: atTop }
             view.setState(place.state)
@@ -107,6 +109,7 @@ export default function Editor() {
         }
         load(language, (document) => syntaxOf(document.path()))
         load(features, featuresOf)
+        load(blame, blameOf)
         createEffect(() => {
             const [document, original] = [current(), current()?.compared()]
             // Until a file is read, the view has the one before it.

@@ -8,12 +8,9 @@ import { Border } from "../page/border.tsx"
 import { sizes } from "../page/panes.ts"
 import { alignLines, borders, spaces } from "./aligned-lines.ts"
 import { wrap } from "./codemirror.ts"
-import { changesTo, compare, takeBack } from "./compare.ts"
+import { changesTo, diffConfig, takeBack } from "./compare.ts"
 import { inOneColumn, marksInLines } from "./marks-in-lines.ts"
 import { isWrapping } from "./wrapping.ts"
-
-/** How the package compares two texts. */
-export const diffConfig = { override: compare }
 
 export interface Texts {
     before: Text

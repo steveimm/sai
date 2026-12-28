@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::web::files::{self, names, search};
-use crate::web::git::{branches, changes, commits, hidden, remote};
+use crate::web::git::{blame, branches, changes, commits, hidden, remote};
 use crate::web::language::{environment, programs};
 use crate::web::project::Project;
 use crate::web::projects::{self, Projects};
@@ -90,6 +90,8 @@ pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming
         (&Method::GET, "/api/commits/files") => run_async(project, request, commits::files).await,
         (&Method::GET, "/api/commits/file") => run_async(project, request, commits::file).await,
         (&Method::GET, "/api/commits/bytes") => commits::bytes(project, read(request).await?).await,
+        // Without a page that waits for it, it ends.
+        (&Method::GET, "/api/blame") => Ok(json(StatusCode::OK, &blame::blame(project, read(request).await?).await?)),
         (&Method::GET, "/api/branches") => run_async(project, request, branches::list).await,
         (&Method::POST, "/api/branches/switch") => run_async(project, request, branches::switch).await,
         (&Method::POST, "/api/branches/create") => run_async(project, request, branches::create).await,

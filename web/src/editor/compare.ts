@@ -87,6 +87,9 @@ export function compare(before: string, after: string, max = Number.POSITIVE_INF
     return leaveEmptyLines(inTexts, before, after)
 }
 
+/** For the package, which uses its own algorithm otherwise. */
+export const diffConfig = { override: compare }
+
 /**
  * Moves each insertion and deletion down until it does not start at an empty line that follows it too.
  * It is still the same one. But an empty line starts and ends at the same place, so the package would not see that it is new or gone.

@@ -113,6 +113,7 @@ src/web/terminal/pty.rs   opens a pseudo-terminal, and reads and writes it
 src/web/git/mod.rs       runs git, and its state for all tabs
 src/web/git/hidden.rs    the repository below ~/.sai for a folder that has none
 src/web/git/changes.rs   lists, compares, stages and discards changes
+src/web/git/blame.rs     finds the commit that has changed each line of a file last
 src/web/git/commits.rs   lists commits and their files, commits, and takes the latest one back
 src/web/git/remote.rs    pushes, pulls, and does both
 src/web/git/branches.rs  lists, switches and creates branches
@@ -172,6 +173,7 @@ web/src/editor/        texts on screen
   diff.tsx             the view of a change, with columns.tsx for its editors and compare.ts, which finds what differs
   aligned-lines.ts     keeps the lines of both columns next to each other
   marks-in-lines.ts    marks what has changed in a line, but not a line that is new or gone as a whole
+  blame.ts             says behind the line with the cursor which commit has changed it last
   scroll-marks.ts      shows on the scroll bar where the changes and the matches are
   documents.ts         the open files: their text, saving and conflicts
   unsaved.ts           which files have unsaved text, and its copy in the browser
@@ -620,6 +622,8 @@ web/src/terminal/      sai and the shells
 - An action of git has no terminal, so it fails when it needs a password.
   It goes on when the tab or the project is closed, and stops when the server ends, see `git::end`.
   So a git that writes always runs through `git::run`, and `read` is for all others.
+- With a long history, a blame takes seconds, so git is asked once for each file and commit, and always about the whole file.
+  The answer is about the version in the commit, and the page finds the lines that are different now, also in unsaved text, see `blameIn`.
 - A list moves while the agent works.
   So a button in it is a `Small`, which acts on what it had when it was pressed, and does nothing right after it got something else.
   The one button for commits and the remote repository is like that too, see `createPress`, or a double click would commit and push.
