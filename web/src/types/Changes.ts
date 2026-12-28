@@ -9,7 +9,7 @@ export type Changes = {
  */
 branch: string | null, upstream: string | null, 
 /**
- * How many commits are not pushed. Null when the branch is not in its upstream yet, so its next push publishes it.
+ * How many commits are not pushed. Null when the branch is not in its upstream yet, so it has to be published.
  */
 ahead: number | null, behind: number, 
 /**

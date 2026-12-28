@@ -35,6 +35,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 
 - A click on the folder in the bar at the top lists the open folders with `●`, and below them those in which sai has worked before.
   Type a part of the name, or a path such as `~/projects/`, which also lists the folders below it.
+  **tab** puts the selected folder into the field.
 - **enter** opens a folder in this tab, and **ctrl+enter** or the middle button in a new one.
   The sai of the folder before goes on.
 - The `✕` of an open folder closes it and ends its sai and its terminals, after a question when a program runs in one of them.
@@ -335,7 +336,7 @@ The button below the message does what comes next:
 | --- | --- |
 | **Commit** | Commits what is staged. |
 | **Commit all** | Nothing is staged: stages all changes of the list and commits them, with the text that the files have at this moment. When the kind of a change is another one by now, or something outside of this folder is staged, it does nothing and says so. |
-| **Publish branch** | Creates the branch in the remote repository. |
+| **Publish branch** | Creates the branch in the remote repository, and leaves your new commits for the next push. When the remote repository has none of the commits, or the branch was deleted there, all are pushed at once. |
 | **Push ↑2** | Pushes your 2 commits. |
 | **Pull ↓1** | Runs `git pull` with your settings. |
 | **Sync ↓1 ↑2** | Pulls and then pushes, but only when the pull has worked. |

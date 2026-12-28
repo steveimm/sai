@@ -30,7 +30,7 @@ test("the button says what comes next", () => {
 test("a branch without anything new can still ask the remote repository", () => {
     assert.deepEqual(exchangeOf(base, true), { step: "sync", name: "Sync" })
     assert.equal(countsOf(base), "")
-    assert.deepEqual(exchangeOf({ ...base, ahead: null }, true), { step: "push", name: "Publish branch" })
+    assert.deepEqual(exchangeOf({ ...base, ahead: null }, true), { step: "publish", name: "Publish branch" })
     assert.equal(exchangeOf({ ...base, branch: "" }, true), undefined)
     assert.equal(exchangeOf({ ...base, ahead: null }, false), undefined)
 })
