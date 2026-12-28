@@ -72,9 +72,9 @@ export async function committedOf(document: Document): Promise<Extension> {
     // With a long history, git can take seconds.
     const cancel = new AbortController()
     onCleanup(() => cancel.abort())
-    const blame = await request<Blame>("GET", "/api/blame", { path } satisfies Location, cancel).catch(() => undefined)
-    if (!blame) return none
-    const extension = blame.lines.length > 0 ? [committedAs(blame, document.linesOf(blame.text)), follow] : none
+    const blame = await request<Blame | null>("GET", "/api/blame", { path } satisfies Location, cancel).catch(() => undefined)
+    if (blame === undefined) return none
+    const extension = blame ? [committedAs(blame, document.linesOf(blame.text)), follow] : none
     known.set(document, { key, extension })
     return extension
 }

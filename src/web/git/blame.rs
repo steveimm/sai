@@ -13,7 +13,7 @@ use crate::web::work;
 /// The page asks for no file with more than 500,000 characters, and each line has some words about its commit.
 const MAX_OUTPUT: u64 = 64 << 20;
 
-/// Which commit has changed each line of a file last, in the version of the latest commit. Empty when that does not have the file.
+/// Which commit has changed each line of a file last, in the version of the latest commit.
 #[derive(Debug, Default, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Blame {
@@ -33,22 +33,24 @@ pub struct LastChange {
     time: i64,
 }
 
-pub async fn blame(project: Arc<Project>, Location { path }: Location) -> Result<Blame, Failure> {
+/// None when the latest commit does not have the file.
+pub async fn blame(project: Arc<Project>, Location { path }: Location) -> Result<Option<Blame>, Failure> {
     let file = work::on_disk(move || project.resolve(&path)).await?;
-    let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else { return Ok(Blame::default()) };
+    let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else { return Ok(None) };
     // From the folder of the file, git finds the repository that has it, such as a submodule.
     // A converter in its config would run a program and give another text.
     let args = ["blame", "--no-textconv", "--porcelain", "--encoding=UTF-8", "HEAD", "--"].map(OsStr::new).into_iter().chain([name]);
     let output = in_time(output_of(Place::from(folder), args, MAX_OUTPUT)).await;
-    Ok(output.ok().filter(|output| (output.len() as u64) < MAX_OUTPUT).map(|output| parse(&output)).unwrap_or_default())
+    Ok(output.ok().filter(|output| (output.len() as u64) < MAX_OUTPUT).map(|output| parse(&output)))
 }
 
 /// Each line comes with the ID of its commit in front and its text behind a tab. What git says about a commit is only at its first line.
 fn parse(output: &[u8]) -> Blame {
     let mut blame = Blame::default();
+    let Some(output) = output.strip_suffix(b"\n") else { return blame };
     let mut known = HashMap::new();
     let mut is_start = true;
-    for line in output.strip_suffix(b"\n").unwrap_or_default().split(|byte| *byte == b'\n') {
+    for line in output.split(|byte| *byte == b'\n') {
         let line = String::from_utf8_lossy(line);
         if let Some(text) = line.strip_prefix('\t') {
             blame.text.extend([text, "\n"]);
@@ -82,7 +84,8 @@ mod tests {
 
     /// The lines of a file with the subjects of their commits, such as `one: First`.
     async fn lines_of(trial: &Trial, path: &str) -> Vec<String> {
-        let Blame { text, commits, lines } = blame(trial.project.clone(), Location { path: path.into() }).await.unwrap();
+        let blame = blame(trial.project.clone(), Location { path: path.into() }).await.unwrap();
+        let Some(Blame { text, commits, lines }) = blame else { return vec!["none".into()] };
         assert_eq!(text.split_terminator('\n').count(), lines.len());
         assert!(commits.iter().all(|commit| commit.author == "Ann" && commit.time > 1_700_000_000));
         text.split_terminator('\n').zip(lines).map(|(line, commit)| format!("{line}: {}", commits[commit].subject)).collect()
@@ -105,7 +108,7 @@ mod tests {
         symlink("a ü", trial.project.folder().join("link")).unwrap();
         assert_eq!(lines_of(&trial, "a ü").await, committed);
         assert_eq!(lines_of(&trial, "link").await, committed);
-        assert_eq!(lines_of(&trial, "new").await, [""; 0]);
+        assert_eq!(lines_of(&trial, "new").await, ["none"]);
 
         let module = trial.project.folder().join("module");
         init(&module);
@@ -120,8 +123,13 @@ mod tests {
     async fn a_folder_without_a_commit_has_nothing_to_show() {
         let trial = Trial::without_git();
         trial.write("a", "one\n");
-        assert_eq!(lines_of(&trial, "a").await, [""; 0]);
+        assert_eq!(lines_of(&trial, "a").await, ["none"]);
         init(trial.project.folder());
+        assert_eq!(lines_of(&trial, "a").await, ["none"]);
+
+        // In an empty file, each line is new, and none has a commit.
+        trial.write("a", "");
+        trial.commit_all("Empty");
         assert_eq!(lines_of(&trial, "a").await, [""; 0]);
     }
 }

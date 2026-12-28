@@ -28,6 +28,8 @@ test("a changed line has a mark, also the first and the last one, and it moves a
     assert.deepEqual(after("one\ntwo\n", "one\n"), ["2 removed"])
     assert.deepEqual(after("one\ntwo\n", "one"), ["1 removed below"])
     assert.deepEqual(after("one\ntwo\n", ""), ["1 removed"])
+    assert.deepEqual(after("", "one\ntwo"), ["1 added", "2 added"])
+    assert.deepEqual(after("", ""), [])
 
     const state = start("one\ntwo\n", "one\nTWO\n").update({ changes: { from: 0, insert: "new\n" } }).state
     assert.deepEqual(marked(state), ["3 edited"])

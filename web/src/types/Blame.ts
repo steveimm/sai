@@ -2,7 +2,7 @@
 import type { LastChange } from "./LastChange.ts";
 
 /**
- * Which commit has changed each line of a file last, in the version of the latest commit. Empty when that does not have the file.
+ * Which commit has changed each line of a file last, in the version of the latest commit.
  */
 export type Blame = { 
 /**
