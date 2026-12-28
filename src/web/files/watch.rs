@@ -95,7 +95,7 @@ async fn follow_repository(project: &Project, mut shown: watch::Receiver<Shown>,
 
 fn look(project: &Project, paths: Vec<String>) -> HashMap<String, Stamp> {
     let look = |path: String| {
-        let stamp = project.resolve(&path).ok().and_then(|path| stamp(&path));
+        let stamp = project.reach(&path).ok().and_then(|path| stamp(&path));
         (path, stamp)
     };
     paths.into_iter().map(look).collect()

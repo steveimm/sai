@@ -6,7 +6,7 @@ import { createEffect, createMemo, on, onCleanup, onMount, Show } from "solid-js
 import { mayTakeFocus } from "../page/focus.ts"
 import { codeMenu } from "./code-menu.ts"
 import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf, wrap } from "./codemirror.ts"
-import { readOnly, revertWith, wrapInPlace } from "./columns.tsx"
+import { revertWith, wrapInPlace } from "./columns.tsx"
 import { changesTo, compare } from "./compare.ts"
 import { type Document, documentAt } from "./documents.ts"
 import { find } from "./find.tsx"
@@ -14,7 +14,6 @@ import { find } from "./find.tsx"
 import "../page/jumps.ts"
 import { showsMedia } from "../media/media.ts"
 import { selectedTab, target } from "../page/tabs.ts"
-import { isOutside } from "../paths.ts"
 import { Notices } from "./notices.tsx"
 import { Question } from "./question.tsx"
 import { isWrapping } from "./wrapping.ts"
@@ -68,7 +67,7 @@ export default function Editor() {
             if (shown) places.set(shown, { state: view.state, scroll })
             shown = document
             const parts = [language, comparison, features].map((part) => part.of(none))
-            const extensions = [common, find, codeMenu, indentationOf(text), parts, listener, isOutside(document.path()) ? readOnly : []]
+            const extensions = [common, find, codeMenu, indentationOf(text), parts, listener]
             const place: Place = places.get(document) ?? { state: EditorState.create({ doc: text, extensions }), scroll: atTop }
             view.setState(place.state)
             wrap(view)

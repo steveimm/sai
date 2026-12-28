@@ -1,4 +1,5 @@
 import { type Component, createSignal } from "solid-js"
+import { isOutside } from "../paths.ts"
 import { project, request } from "../server.ts"
 import type { LanguageServer } from "../types/LanguageServer.ts"
 import type { Part } from "../types/Part.ts"
@@ -52,9 +53,10 @@ export const askParts = () => Promise.all([...parts().keys()].map(askPart))
 
 const endingOf = (path: string) => /\.(\w+)$/.exec(path)?.[1] ?? ""
 
-/** The language server that knows a file. It can be one that is not installed. */
+/** The language server that knows a file. It can be one that is not installed. A file outside has only the one that has led there. */
 export function serverOf(path: string): LanguageServer | undefined {
-    return led.get(path)?.known ?? project()?.languageServers.find(({ files }) => Object.hasOwn(files, endingOf(path)))
+    if (isOutside(path)) return led.get(path)?.known
+    return project()?.languageServers.find(({ files }) => Object.hasOwn(files, endingOf(path)))
 }
 
 /** What a server calls the language of a file. Only headers of C++ have no known ending, and that is the last one of its server. */

@@ -3,6 +3,7 @@ import { ClipboardAddon } from "@xterm/addon-clipboard"
 import { FitAddon } from "@xterm/addon-fit"
 import { type ITheme, Terminal as Xterm } from "@xterm/xterm"
 import { onCleanup } from "solid-js"
+import { project } from "../server.ts"
 import type { Size } from "../types/Size.ts"
 import { followLinks } from "./links.ts"
 import { pasteText } from "./paste.ts"
@@ -50,12 +51,12 @@ interface Options {
     use: (size: Size) => void
     /** Whether what the program copies now goes to the clipboard. */
     canCopy?: () => boolean
-    /** Whether the program is in the folder of the page. */
-    isHere?: () => boolean
+    /** The folder of the program, when it is not that of the page. */
+    folder?: () => string | undefined
 }
 
 /** A terminal whose program the server runs, and which all tabs of the browser show. It has the size of the tab that was used last. */
-export function createTerminal({ pane, container, scrollback, isShown, use: say, canCopy = () => true, isHere = () => true }: Options) {
+export function createTerminal({ pane, container, scrollback, isShown, use: say, canCopy = () => true, folder }: Options) {
     const font = (name: string) => getComputedStyle(pane).getPropertyValue(name)
     const xterm = new Xterm({
         fontFamily: font("--code-font"),
@@ -112,7 +113,7 @@ export function createTerminal({ pane, container, scrollback, isShown, use: say,
         xterm.dispose()
     })
 
-    followLinks(xterm, container, signal, isHere)
+    followLinks(xterm, container, signal, folder ?? (() => project()?.folder))
     // In a tab of another size, this place is another row by the time the program hears of the press.
     const takeOver = (event: MouseEvent) => {
         if (!size || (xterm.cols === size.columns && xterm.rows === size.rows)) return

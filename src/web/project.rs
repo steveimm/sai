@@ -16,20 +16,28 @@ use crate::web::language::{Languages, disk};
 use crate::web::terminal::Terminals;
 use crate::web::terminal::pane::Pane;
 
-/// The folders in which a request changes files.
+/// The folders in which a request changes files, and the files outside of a project that one changes.
 static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static FREED: Condvar = Condvar::new();
 
 pub struct FilesLock(PathBuf);
 
+impl FilesLock {
+    fn new(place: PathBuf) -> Self {
+        let is_held = |held: &mut Vec<PathBuf>| held.iter().any(|one| one.starts_with(&place) || place.starts_with(one));
+        FREED.wait_while(HELD.lock().unwrap(), is_held).unwrap().push(place.clone());
+        Self(place)
+    }
+}
+
 impl Drop for FilesLock {
     fn drop(&mut self) {
-        HELD.lock().unwrap().retain(|folder| *folder != self.0);
+        HELD.lock().unwrap().retain(|place| *place != self.0);
         FREED.notify_all();
     }
 }
 
-/// A folder that is open, with all that belongs to it. All paths of its pages are relative to it.
+/// A folder that is open, with all that belongs to it. All paths of its pages are relative to it, apart from those of files outside.
 pub struct Project {
     /// Another one each time the folder is opened. So a request of a page that belongs to a closed project reaches no other one.
     id: String,
@@ -88,10 +96,12 @@ impl Project {
     /// Held by a request that changes files, so that no other one gets between its look at a file and its change.
     /// It counts for projects inside of this one too, and not for others, because the drive can hang.
     pub fn lock_files(&self) -> FilesLock {
-        let is_held = |held: &mut Vec<PathBuf>| held.iter().any(|one| one.starts_with(&self.folder) || self.folder.starts_with(one));
-        let held = HELD.lock().unwrap();
-        FREED.wait_while(held, is_held).unwrap().push(self.folder.clone());
-        FilesLock(self.folder.clone())
+        FilesLock::new(self.folder.clone())
+    }
+
+    /// The same for a change of the file at a place from `reach`. Outside of the project, it counts for this file alone.
+    pub fn lock_file(&self, place: &Path) -> FilesLock {
+        if place.starts_with(&self.folder) { self.lock_files() } else { FilesLock::new(place.into()) }
     }
 
     pub fn folder(&self) -> &Path {
@@ -108,6 +118,25 @@ impl Project {
         let place = self.folder.join(path);
         let real = follow_links(&place).unwrap_or(place);
         if real.starts_with(&self.folder) { Ok(real) } else { Err(outside()) }
+    }
+
+    /// The same for a path that can also be a whole one, for a file that the user has opened from anywhere on the disk.
+    pub fn reach(&self, path: &str) -> Result<PathBuf, Failure> {
+        let place = Path::new(path);
+        if place.is_absolute() { Ok(follow_links(place).unwrap_or_else(|| place.into())) } else { self.resolve(path) }
+    }
+
+    /// How the page names what is at a place: relative to the project, also when a link from outside leads into it, or else by its whole path.
+    /// None when nothing is there, and for a link in the project that leads out of it.
+    pub fn path_of(&self, place: &Path) -> Option<String> {
+        let real = place.canonicalize().ok()?;
+        let has_dots = place.components().any(|part| part == Component::ParentDir);
+        let place = if has_dots { &place.parent()?.canonicalize().ok()?.join(place.file_name()?) } else { place };
+        let path = match place.strip_prefix(&self.folder) {
+            Ok(path) => real.starts_with(&self.folder).then_some(path)?,
+            Err(_) => real.strip_prefix(&self.folder).unwrap_or(place),
+        };
+        path.to_str().map(String::from)
     }
 
     /// The place of a path itself, also when it is a link, which `resolve` would follow. The project itself has none.
@@ -147,6 +176,29 @@ mod tests {
             drop(held);
             got.recv().unwrap();
         });
+    }
+
+    #[test]
+    fn each_file_has_one_name_in_the_page() {
+        let root = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let at = |path: &str| root.path().join(path);
+        fs::create_dir_all(at("work/src")).unwrap();
+        for path in ["work/src/a", "secret"] {
+            fs::write(at(path), "").unwrap();
+        }
+        for (target, link) in [("src", "work/code"), ("../secret", "work/out"), ("work", "way"), ("secret", "other")] {
+            symlink(target, at(link)).unwrap();
+        }
+        let project = Project::new(at("work")).unwrap();
+        let name = |path: &str| project.path_of(&at(path));
+        for (path, expected) in [("work/src/a", "src/a"), ("work/code/a", "code/a"), ("way/src/a", "src/a"), ("work/../way/src/a", "src/a")]
+        {
+            assert_eq!(name(path).as_deref(), Some(expected), "{path}");
+        }
+        for (path, expected) in [("secret", "secret"), ("other", "other"), ("work/../secret", "secret")] {
+            assert_eq!(name(path).as_deref(), at(expected).to_str(), "{path}");
+        }
+        assert_eq!((name("work/out"), name("gone")), (None, None));
     }
 
     #[test]

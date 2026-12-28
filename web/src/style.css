@@ -518,6 +518,14 @@ dialog .choices {
     white-space: nowrap;
 }
 
+/* The folder of a file from outside. */
+.tab .path {
+    display: inline-block;
+    max-width: 160px;
+    margin-left: 4px;
+    vertical-align: bottom;
+}
+
 .picker .path {
     flex: 1;
     padding: 0 12px 0 4px;

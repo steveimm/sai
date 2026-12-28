@@ -16,7 +16,7 @@ use crate::text::composed;
 
 /// Files and folders that a `FileIndex` knows.
 pub const MAX_FILES: usize = 50_000;
-const MAX_ITEMS: usize = 100;
+pub const MAX_ITEMS: usize = 100;
 const MAX_AGE: Duration = Duration::from_secs(5);
 /// How much the rules for a folder and all folders above it can cost, see `cost_of`. The library needs up to 3 KB of memory for each unit.
 /// All templates of gitignore.io together cost 17,000.
