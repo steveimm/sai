@@ -121,6 +121,9 @@ It runs your shell, which is the program in `SHELL`.
 - **Add to sai** in this menu puts the file or the folder into the input of sai, such as `@src/main.rs` or `@src/`.
 - **Copy path** copies the whole path, and **Copy relative path** the one in this folder.
   A right click on a tab of the middle has both too.
+- A changed file has the color and the letter of its change, see "Changes" below, and the folders around it have the color.
+  A folder with several kinds of changes has the color of a conflict, or else that of a modified file.
+  A deleted file is only in the list of changes.
 - Files that git ignores are dim, and `.git` is not shown.
 - The page changes only files in this folder.
   A link that leads out of it can only be renamed or deleted.

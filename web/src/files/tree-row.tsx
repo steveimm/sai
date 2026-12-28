@@ -13,6 +13,8 @@ interface Props {
     /** Whether actions beside the tree are about it. */
     isChosen?: boolean
     isDim?: boolean
+    /** The name of a color in style.css, when something in it has changed. */
+    color?: string
     /** Whether it is the one at the top of the list, which the keyboard does not need. */
     isCopy?: boolean
     /** Without one, the name is shown when it is cut. */
@@ -31,6 +33,7 @@ export function TreeRow(props: Props) {
                 type="button"
                 class="name"
                 classList={{ dim: props.isDim, chosen: props.isChosen }}
+                style={{ color: props.color && `var(--${props.color})` }}
                 tabIndex={props.isCopy ? -1 : undefined}
                 title={props.title}
                 aria-expanded={props.item.isFolder ? props.item.isOpen : undefined}

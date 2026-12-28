@@ -10,7 +10,7 @@
     --selected: light-dark(#e6eefa, #263449);
     --accent: light-dark(#1c64c8, #63a8f8);
 
-    /* What these mean is the same everywhere: an error, success and a warning. */
+    /* What these mean is the same everywhere: an error, success and a warning, or the kind of a change. */
     --red: light-dark(#c62828, #f2777a);
     --green: light-dark(#1a7f37, #7ec384);
     --yellow: light-dark(#8a6100, #e0b95b);

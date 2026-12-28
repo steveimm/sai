@@ -209,7 +209,8 @@ web/src/git/           changes and commits
   changes.tsx          the view on the left, with commits.tsx for the commits below the changes and their files
   next.ts              what the one button for commits and the remote repository does next, with remote.ts for what runs
   branches.tsx         switches to a branch
-  letter.tsx           the kind of a change
+  changed.ts           the changes from the server, for the view on the left and the tree of files
+  marks.ts             the letters and colors of changes, for files and the folders around them, with letter.tsx to show one
 
 web/src/terminal/      sai and the shells
   sai.tsx              the pane of sai, with paste.ts for what is pasted there

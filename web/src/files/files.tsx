@@ -1,8 +1,11 @@
 import CopyMinus from "lucide-solid/icons/copy-minus"
 import FilePlus from "lucide-solid/icons/file-plus"
 import FolderPlus from "lucide-solid/icons/folder-plus"
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack } from "solid-js"
+import { type ComponentProps, createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack } from "solid-js"
 import { unsaved } from "../editor/unsaved.ts"
+import { marks } from "../git/changed.ts"
+import { Letter } from "../git/letter.tsx"
+import { markOf } from "../git/marks.ts"
 import { isFocusLost, mayTakeFocus } from "../page/focus.ts"
 import { setSought, setWanted, showsView, sought, wanted } from "../page/panes.ts"
 import { closeTab, goTo, openTab, previewTab, selectedTab, type Tab, tabs } from "../page/tabs.ts"
@@ -48,6 +51,16 @@ function NameField(props: { name: string; isFolder: boolean; finish: (name: stri
     // Another window can take the focus for a moment.
     const leave = () => !isGone && document.hasFocus() && props.finish(field.value, true)
     return <input ref={field} aria-label="Name" spellcheck={false} onKeyDown={press} onBlur={leave} />
+}
+
+/** A row with what has changed in it. */
+function FileRow(props: ComponentProps<typeof TreeRow>) {
+    const mark = createMemo(() => markOf(props.item, marks()))
+    return (
+        <TreeRow {...props} color={mark().color}>
+            <Show when={mark().letter}>{(letter) => <Letter letter={letter()} />}</Show>
+        </TreeRow>
+    )
 }
 
 /** The files of the project. A folder is read when it is opened. */
@@ -355,7 +368,7 @@ export default function FilesView() {
                         when={!isCopy && row().isNamed && naming()}
                         keyed
                         fallback={
-                            <TreeRow
+                            <FileRow
                                 item={row()}
                                 isCopy={isCopy}
                                 isPressed={row().path === selectedTab()?.path}
