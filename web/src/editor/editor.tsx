@@ -15,6 +15,7 @@ import "../page/jumps.ts"
 import { showsMedia } from "../media/media.ts"
 import { selectedTab, target } from "../page/tabs.ts"
 import { isOutside } from "../paths.ts"
+import { inOneColumn } from "./marks-in-lines.ts"
 import { Notices } from "./notices.tsx"
 import { Question } from "./question.tsx"
 import { isWrapping } from "./wrapping.ts"
@@ -32,7 +33,10 @@ const comparison = new Compartment()
 const features = new Compartment()
 
 /** Shows what is on disk above each place where the text differs. */
-const compareWith = (original: Text) => unifiedMergeView({ original, mergeControls: revertWith("Load"), diffConfig: { override: compare } })
+const compareWith = (original: Text) => [
+    unifiedMergeView({ original, mergeControls: revertWith("Load"), diffConfig: { override: compare } }),
+    inOneColumn,
+]
 
 /** Shows the file of the selected tab. One editor serves all of them, with a state for each. */
 export default function Editor() {

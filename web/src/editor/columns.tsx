@@ -14,14 +14,10 @@ import { BlockType, Decoration, type DecorationSet, EditorView, WidgetType } fro
 import Undo2 from "lucide-solid/icons/undo-2"
 import { wrap } from "./codemirror.ts"
 import { changesTo, compare, takeBack } from "./compare.ts"
+import { inOneColumn, marksInLines } from "./marks-in-lines.ts"
 import { isWrapping } from "./wrapping.ts"
 
-/** Of a new or a deleted file, everything has changed, so nothing in its lines stands out. */
-const optionsFor = ({ before, after }: Texts) => ({
-    diffConfig: { override: compare },
-    collapseUnchanged: {},
-    highlightChanges: before.length > 0 && after.length > 0,
-})
+const options = { diffConfig: { override: compare }, collapseUnchanged: {} }
 
 export interface Texts {
     before: Text
@@ -174,9 +170,9 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
     const shared = [extensions, borders, align, scrollBoth]
     const view: MergeView = new MergeView({
         parent,
-        a: { doc: texts.before, extensions: [shared, readOnly] },
-        b: { doc: texts.after, extensions: [shared, main, unfoldAtCursor], selection },
-        ...optionsFor(texts),
+        a: { doc: texts.before, extensions: [shared, readOnly, marksInLines("a")] },
+        b: { doc: texts.after, extensions: [shared, main, unfoldAtCursor, marksInLines("b")], selection },
+        ...options,
         ...(canEdit && { revertControls: "a-to-b", renderRevertControl: revert }),
     })
     const update = (editor: EditorView, text: Text) => {
@@ -201,8 +197,8 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
 
 export function oneColumn(parent: HTMLElement, texts: Texts, start: Start): Shown {
     const mergeControls = start.canEdit && revertWith("Revert")
-    const merge = unifiedMergeView({ original: texts.before, mergeControls, ...optionsFor(texts) })
-    const extensions = [start.extensions, start.main, unfoldAtCursor, EditorView.lineWrapping, merge]
+    const merge = unifiedMergeView({ original: texts.before, mergeControls, ...options })
+    const extensions = [start.extensions, start.main, unfoldAtCursor, EditorView.lineWrapping, merge, inOneColumn]
     const main = new EditorView({ parent, doc: texts.after, selection: start.selection, extensions })
     const update = ({ before, after }: Texts) => {
         const original = changesTo(getOriginalDoc(main.state), before)

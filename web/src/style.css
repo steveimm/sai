@@ -18,8 +18,12 @@
     /* Changed lines, and what has changed in them. */
     --removed: light-dark(#ffebe9, #4a221d);
     --added: light-dark(#dafbe1, #213a2b);
-    --removed-text: light-dark(#ffc9c4, #7d3830);
-    --added-text: light-dark(#a6ecb5, #356647);
+    --removed-text: light-dark(rgb(255 60 50 / 22%), rgb(242 119 122 / 30%));
+    --added-text: light-dark(rgb(30 180 70 / 28%), rgb(126 195 132 / 30%));
+
+    /* In the code, also in changed lines: what is selected, and the same text elsewhere. */
+    --selection: light-dark(#add6ff, #264f78);
+    --same: light-dark(rgb(0 0 0 / 12%), rgb(255 255 255 / 16%));
 
     /* The other colors of the terminal. */
     --black: light-dark(#1f1f1f, #353535);

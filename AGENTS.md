@@ -170,6 +170,7 @@ web/src/parts/         what several views are made of
 web/src/editor/        texts on screen
   editor.tsx           the view of a file, with notices.tsx for what is said about it, such as a conflict
   diff.tsx             the view of a change, with columns.tsx for its editors and compare.ts, which finds what differs
+  marks-in-lines.ts    marks what has changed in a line, but not a line that is new or gone as a whole
   documents.ts         the open files: their text, saving and conflicts
   unsaved.ts           which files have unsaved text, and its copy in the browser
   wrapping.ts          whether long lines are wrapped
@@ -632,6 +633,9 @@ web/src/terminal/      sai and the shells
   Each request has a limit and ends with a dead connection, see `endRequests`.
 - With wrapped lines, the two columns of a diff are aligned with estimates of what is off the screen, see `borders`.
   To check a change of this, scroll through a diff with thousands of long lines: afterwards, both sides are aligned and nothing is drawn any more.
+- The selection is drawn behind the text, so a background in the text hides it.
+  That of a changed line lies below the selection, and all others in the text let it through, such as `--added-text`.
+  To check a color, select it, search for it and look at it on a normal, a new and a deleted line, light and dark.
 - A file is saved with the bytes that it had, apart from what the user has changed, see `contentOf`.
   Text from another version goes through `linesOf` and is put in with `takeBack`, or saving writes `\r\r\n`.
 - Files come and go while the user is in the tree, and a key there is only ever for the file that was selected.
