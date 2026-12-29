@@ -1,6 +1,6 @@
 import Moon from "lucide-solid/icons/moon"
 import Sun from "lucide-solid/icons/sun"
-import { For } from "solid-js"
+import { For, Show } from "solid-js"
 import { Button } from "../parts/button.tsx"
 import { project } from "../server.ts"
 import { sessionName } from "../terminal/sai.tsx"
@@ -27,7 +27,7 @@ function PaneButton(props: { pane: Pane; isOpen: boolean; mark?: string }) {
     return <Button name={name} shortcut={keys[0]} icon={Icon} size={16} isPressed={props.isOpen} mark={props.mark} press={run} />
 }
 
-/** The bar at the top: which folder and session the page shows, and what of it. */
+/** The bar at the top: which folder and session the page shows, and what of it, and the version of sai. */
 export function Bar() {
     return (
         <header class="bar">
@@ -43,6 +43,7 @@ export function Bar() {
                 <PaneButton pane="bottom" isOpen={showsBottom()} />
                 <PaneButton pane="sai" isOpen={showsSai()} mark={hasRung() ? "●" : undefined} />
             </div>
+            <Show when={project()}>{(project) => <span class="version">sai v{project().version}</span>}</Show>
             <Button name={isDark() ? "Switch to light" : "Switch to dark"} icon={isDark() ? Moon : Sun} size={16} press={switchTheme} />
             <div class="switch">
                 <For each={["code", "chat"] as const}>
