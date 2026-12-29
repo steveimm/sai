@@ -46,7 +46,7 @@ Each tab of the browser shows one, which its address names, so you can bookmark 
 
 ## Page
 
-- The bar at the top names the folder and the session of sai, when it has a name from `/rename`.
+- The bar at the top names the folder, the session of sai when it has a name from `/rename`, and the version of sai.
 - **Code** has a strip of icons, the pane on the left, the middle with a pane at its bottom, and sai on the right.
   **Chat** has only sai.
 - The first three icons in the bar show or hide the pane on the left, that at the bottom, and sai.
