@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.1.1](https://github.com/steveimm/sai/compare/v2.1.0...v2.1.1) (2026-12-29)
+
+
+### Features
+
+* mark changes and errors on the scroll bar of the editor ([#168](https://github.com/steveimm/sai/issues/168)) ([b43ba70](https://github.com/steveimm/sai/commit/b43ba701f04a455b450050612856c8b2be5062dd))
+* show the version of sai in the top bar of the browser ([#167](https://github.com/steveimm/sai/issues/167)) ([4f8d8ae](https://github.com/steveimm/sai/commit/4f8d8aedd1575cbcc614607a792692789a02b9c6))
+
+
+### Bug Fixes
+
+* update the marks of changed lines after a commit or branch switch ([b43ba70](https://github.com/steveimm/sai/commit/b43ba701f04a455b450050612856c8b2be5062dd))
+
 ## [2.1.0](https://github.com/steveimm/sai/compare/v2.0.2...v2.1.0) (2026-12-28)
 
 
