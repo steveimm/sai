@@ -82,7 +82,6 @@ export const problems = StateField.define<Problem[]>({
     create: problemsIn,
     update: (found, { state, docChanged, effects }) =>
         docChanged || effects.some((effect) => effect.is(setDiagnosticsEffect)) ? problemsIn(state) : found,
-    compare: (one, other) => one === other || one.length + other.length === 0,
     provide: (field) => marked.from(field, (found) => Object.groupBy(found, ({ severity }) => severity)),
 })
 

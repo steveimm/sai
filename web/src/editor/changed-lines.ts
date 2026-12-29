@@ -1,3 +1,4 @@
+import type { Chunk } from "@codemirror/merge"
 import { type EditorState, type Extension, type Range, RangeSet, StateField } from "@codemirror/state"
 import { EditorView, GutterMarker, gutter } from "@codemirror/view"
 import { committed } from "./committed.ts"
@@ -39,16 +40,15 @@ export const marks = StateField.define<RangeSet<Mark>>({
 /** The changes as a whole, for the scroll bar. */
 function rangesIn(state: EditorState): Marked {
     const chunks = chunksIn(state) ?? []
-    const now = chunks.filter(({ fromB, toB }) => fromB < toB)
-    const rangesOf = (some: typeof chunks) => some.map(({ fromB, endB }) => ({ from: fromB, to: endB }))
+    const rangesOf = (isKind: (chunk: Chunk) => boolean) => chunks.filter(isKind).map(({ fromB, endB }) => ({ from: fromB, to: endB }))
     return {
-        added: rangesOf(now.filter(({ fromA, toA }) => fromA === toA)),
-        edited: rangesOf(now.filter(({ fromA, toA }) => fromA < toA)),
-        removed: rangesOf(chunks.filter(({ fromB, toB }) => fromB === toB)),
+        added: rangesOf(({ fromA, toA }) => fromA === toA),
+        edited: rangesOf(({ fromA, toA, fromB, toB }) => fromA < toA && fromB < toB),
+        removed: rangesOf(({ fromB, toB }) => fromB === toB),
     }
 }
 
-/** They follow when the user has stopped typing, so the scroll bar is not drawn for each key. */
+/** They follow when the user has stopped typing, because the text is compared only then. */
 const onScrollBar = StateField.define<Marked>({
     create: rangesIn,
     update: (ranges, { state, startState }) => (chunksIn(state) === chunksIn(startState) ? ranges : rangesIn(state)),

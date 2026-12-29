@@ -1010,12 +1010,12 @@ dialog .choices {
     fill: var(--yellow);
 }
 
-/* In a diff, the old lines have the left half and the new ones the right half. */
-.diff .scroll-marks .removed {
+/* In a comparison, the old lines have the left half and the new ones the right half. */
+:is(.diff, .cm-merge-b) .scroll-marks .removed {
     transform: scaleX(7);
 }
 
-.diff .scroll-marks .added {
+:is(.diff, .cm-merge-b) .scroll-marks .added {
     transform: translateX(7px) scaleX(7);
 }
 

@@ -44,11 +44,14 @@ export const committedAs = (blame: Blame, text: Text): Extension =>
 /** Compares again when the user has stopped typing. */
 const follow = ViewPlugin.define((view) => {
     let timer: ReturnType<typeof setTimeout> | undefined
-    const wait = () => {
+    const compare = () => {
+        // Another commit can have come in the meantime.
         const { text, isCurrent } = view.state.field(committed) ?? {}
+        if (text && !isCurrent) view.dispatch({ effects: setChunks.of(compareWith(text, view.state.doc)) })
+    }
+    const wait = () => {
         clearTimeout(timer)
-        if (!text || isCurrent) return
-        timer = setTimeout(() => view.dispatch({ effects: setChunks.of(compareWith(text, view.state.doc)) }), PAUSE)
+        timer = setTimeout(compare, PAUSE)
     }
     wait()
     return { update: ({ docChanged }) => docChanged && wait(), destroy: () => clearTimeout(timer) }
