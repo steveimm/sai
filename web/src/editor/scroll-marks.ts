@@ -1,11 +1,11 @@
 import { type Chunk, getChunks } from "@codemirror/merge"
 import { getSearchQuery, SearchQuery, searchPanelOpen } from "@codemirror/search"
-import type { EditorState } from "@codemirror/state"
+import { type EditorState, Facet } from "@codemirror/state"
 import { type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view"
 import { textOf } from "./aligned-lines.ts"
 
 /** The last one is above the others. */
-const KINDS = ["removed", "added", "found"] as const
+const KINDS = ["added", "edited", "removed", "found", "warning", "error"] as const
 const MIN_HEIGHT = 3
 
 /** The search waits so long for the next key, in milliseconds, and never holds up the page for much longer than a step. */
@@ -21,6 +21,12 @@ export interface Range {
     from: number
     to: number
 }
+
+/** The ranges of each kind, in the order of the text. Removed lines are above the line at their position. */
+export type Marked = Partial<Record<(typeof KINDS)[number], readonly Range[]>>
+
+/** What other parts mark while the view shows no comparison, such as the errors, which the editor does not know itself. */
+export const marked = Facet.define<Marked>()
 
 /** The search of the panel, and the selected text. With several cursors, it counts when all have the same. */
 function queriesOf(state: EditorState): SearchQuery[] {
@@ -47,7 +53,7 @@ export function findIn(state: EditorState, query: SearchQuery, start: number, fo
 }
 
 /** The first range from `start` on that ends at this position or behind it. */
-function indexAt(ranges: Range[], position: number, start: number): number {
+function indexAt(ranges: readonly Range[], position: number, start: number): number {
     let end = ranges.length
     while (start < end) {
         const middle = (start + end) >> 1
@@ -57,7 +63,7 @@ function indexAt(ranges: Range[], position: number, start: number): number {
     return start
 }
 
-/** Shows on the scroll bar where the changes and the matches are. They are at the places to which the bar scrolls. */
+/** Shows on the scroll bar where the changes, the matches and the errors are. They are at the places to which the bar scrolls. */
 class ScrollMarks {
     private readonly dom = document.createElementNS("http://www.w3.org/2000/svg", "svg")
     private readonly paths = KINDS.map((kind) => {
@@ -70,6 +76,7 @@ class ScrollMarks {
     /** What scrolls: the text itself, or both columns of a diff together. It is known when the view is in the page. */
     private scroller?: HTMLElement
     private chunks?: readonly Chunk[]
+    private marked: readonly Marked[]
     private queries: SearchQuery[] = []
     private matches: Range[][] = []
     private timer?: ReturnType<typeof setTimeout>
@@ -77,6 +84,7 @@ class ScrollMarks {
     constructor(view: EditorView) {
         this.view = view
         this.chunks = getChunks(view.state)?.chunks
+        this.marked = view.state.facet(marked)
         this.dom.classList.add("scroll-marks")
         this.dom.append(...this.paths)
         this.search(view.state)
@@ -85,9 +93,10 @@ class ScrollMarks {
 
     update({ state, docChanged, geometryChanged }: ViewUpdate) {
         this.search(state, docChanged)
-        const chunks = getChunks(state)?.chunks
-        if (chunks === this.chunks && !(geometryChanged && (chunks?.length || this.matches.length))) return
+        const [chunks, others] = [getChunks(state)?.chunks, state.facet(marked)]
+        if (chunks === this.chunks && others === this.marked && !geometryChanged) return
         this.chunks = chunks
+        this.marked = others
         this.redraw()
     }
 
@@ -131,22 +140,24 @@ class ScrollMarks {
     /** The shape of each kind. */
     private read(): string[] {
         this.scroller ??= this.view.dom.closest<HTMLElement>(".cm-mergeView") ?? this.view.scrollDOM
-        const { chunks, side } = getChunks(this.view.state) ?? { chunks: [], side: null }
+        const comparison = getChunks(this.view.state)
+        const isOld = comparison?.side === "a"
+        const changes = comparison ? [this.compared(comparison.chunks, isOld)] : this.marked
+        const all: Marked[] = [...changes, ...this.matches.map((found) => ({ found }))]
+        return KINDS.map((kind) => all.map((ranges) => this.draw(ranges[kind] ?? [], kind === "removed" && !isOld)).join(""))
+    }
+
+    /** What this side of a comparison shows. In one column, it has the removed lines too. */
+    private compared(chunks: readonly Chunk[], isOld: boolean): Marked {
         const old = chunks.filter(({ fromA, toA }) => fromA < toA)
-        const now = chunks.filter(({ fromB, toB }) => fromB < toB)
-        // In one column, deleted lines are above the line that follows them.
-        const isAbove = side === "b" && this.scroller === this.view.scrollDOM
-        const removed = old.map(({ fromA, endA, fromB }) => (isAbove ? { from: fromB, to: fromB } : { from: fromA, to: endA }))
-        const added = now.map(({ fromB, endB }) => ({ from: fromB, to: endB }))
-        return [
-            side === "a" || isAbove ? this.draw(removed, isAbove) : "",
-            side === "b" ? this.draw(added) : "",
-            this.matches.map((matches) => this.draw(matches)).join(""),
-        ]
+        if (isOld) return { removed: old.map(({ fromA, endA }) => ({ from: fromA, to: endA })) }
+        const added = chunks.filter(({ fromB, toB }) => fromB < toB).map(({ fromB, endB }) => ({ from: fromB, to: endB }))
+        if (this.scroller !== this.view.scrollDOM) return { added }
+        return { removed: old.map(({ fromB }) => ({ from: fromB, to: fromB })), added }
     }
 
     /** Goes from mark to mark and not from range to range, so 100,000 matches take no longer than there are pixels. */
-    private draw(ranges: Range[], isAbove = false): string {
+    private draw(ranges: readonly Range[], isAbove = false): string {
         const { view, scroller } = this
         if (!scroller || ranges.length === 0) return ""
         const { scrollHeight, clientHeight, scrollTop } = scroller
@@ -166,8 +177,9 @@ class ScrollMarks {
     }
 
     private above({ from }: Range): [number, number] {
-        const block = this.view.lineBlockAt(Math.min(from, this.view.state.doc.length))
-        return [block.top, textOf(block).top]
+        const { length } = this.view.state.doc
+        const block = this.view.lineBlockAt(Math.min(from, length))
+        return from > length ? [block.bottom, block.bottom] : [block.top, textOf(block).top]
     }
 
     private rowsOf({ from, to }: Range): [number, number] {

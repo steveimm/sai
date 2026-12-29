@@ -205,7 +205,8 @@ You can open, edit and save any text file that you may write on this computer, a
   Above 5 MB, **Keep my text** takes the place of **Compare**, so that **Save** overwrites the version on disk.
 - Behind the line with the cursor stands the commit that has changed it last, with its author and its age.
   Next to the line numbers, a green bar marks new lines, a blue one edited lines, and a red triangle a place where lines were removed.
-  Files above 500 KB and new files have neither.
+  The scroll bar has marks in the same colors at its left edge.
+  Files above 500 KB and new files have nothing of this.
 - A right click on selected text has **Add to sai**, which does the same as **ctrl+l**.
   **shift** and a right click opens the menu of the browser.
 - A file above 10 MB opens after a click on **Open anyway**, and one above 100 MB cannot be opened.
@@ -243,6 +244,7 @@ With the language server of a language, the editor shows errors, documentation a
 renames, and fixes errors.
 It also colors names by what they stand for, such as a parameter wherever it is used.
 This works in the diff too.
+In the editor, the scroll bar has a red mark for each error and a yellow one for each warning at its right edge.
 A file above 500 KB gets nothing of this, and the line at the bottom says so.
 The server starts with the first file of its language.
 When it is missing, the line at the bottom offers to install it.

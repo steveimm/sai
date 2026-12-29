@@ -1,8 +1,9 @@
-import { type Diagnostic, diagnosticCount, forEachDiagnostic, setDiagnostics } from "@codemirror/lint"
+import { type Diagnostic, diagnosticCount, forEachDiagnostic, setDiagnostics, setDiagnosticsEffect } from "@codemirror/lint"
 import { LSPPlugin } from "@codemirror/lsp-client"
-import type { Text } from "@codemirror/state"
+import { type EditorState, StateField, type Text } from "@codemirror/state"
 import { type Command, EditorView } from "@codemirror/view"
 import type * as lsp from "vscode-languageserver-protocol"
+import { marked, type Range } from "../editor/scroll-marks.ts"
 import type { OpenFile } from "./language.ts"
 import { showNote } from "./note.ts"
 
@@ -62,16 +63,34 @@ export function showErrors(view: EditorView, file: OpenFile, errors: lsp.Diagnos
     if (found.length > 0 || diagnosticCount(view.state) > 0) view.dispatch(setDiagnostics(view.state, found))
 }
 
+interface Problem extends Range {
+    message: string
+    severity: "error" | "warning"
+}
+
+/** Where the errors and the warnings start, in the order of the text. */
+function problemsIn(state: EditorState): Problem[] {
+    const found: Problem[] = []
+    forEachDiagnostic(state, ({ message, severity }, from) => {
+        if (severity === "error" || severity === "warning") found.push({ from, to: from, message, severity })
+    })
+    return found.sort((one, other) => one.from - other.from)
+}
+
+/** They are on the scroll bar too. */
+export const problems = StateField.define<Problem[]>({
+    create: problemsIn,
+    update: (found, { state, docChanged, effects }) =>
+        docChanged || effects.some((effect) => effect.is(setDiagnosticsEffect)) ? problemsIn(state) : found,
+    provide: (field) => marked.from(field, (found) => Object.groupBy(found, ({ severity }) => severity)),
+})
+
 /** Goes to the next or the previous error in the file and shows it. */
 const goToError =
     (by: 1 | -1): Command =>
     (view) => {
-        const found: { from: number; message: string; severity: string }[] = []
-        forEachDiagnostic(view.state, ({ message, severity }, from) => {
-            if (severity !== "info") found.push({ from, message, severity })
-        })
+        const found = view.state.field(problems)
         if (found.length === 0) return false
-        found.sort((one, other) => one.from - other.from)
         const { head } = view.state.selection.main
         const next = by > 0 ? found.find(({ from }) => from > head) : found.findLast(({ from }) => from < head)
         const { from, message, severity } = next ?? (by > 0 ? found[0] : found[found.length - 1])

@@ -1,6 +1,8 @@
+import type { Chunk } from "@codemirror/merge"
 import { type EditorState, type Extension, type Range, RangeSet, StateField } from "@codemirror/state"
 import { EditorView, GutterMarker, gutter } from "@codemirror/view"
 import { committed } from "./committed.ts"
+import { type Marked, marked } from "./scroll-marks.ts"
 
 class Mark extends GutterMarker {
     override readonly elementClass: string
@@ -35,6 +37,24 @@ export const marks = StateField.define<RangeSet<Mark>>({
     update: (marks, { state, startState, changes }) => (chunksIn(state) === chunksIn(startState) ? marks.map(changes) : marksIn(state)),
 })
 
+/** The changes as a whole, for the scroll bar. */
+function rangesIn(state: EditorState): Marked {
+    const chunks = chunksIn(state) ?? []
+    const rangesOf = (isKind: (chunk: Chunk) => boolean) => chunks.filter(isKind).map(({ fromB, endB }) => ({ from: fromB, to: endB }))
+    return {
+        added: rangesOf(({ fromA, toA }) => fromA === toA),
+        edited: rangesOf(({ fromA, toA, fromB, toB }) => fromA < toA && fromB < toB),
+        removed: rangesOf(({ fromB, toB }) => fromB === toB),
+    }
+}
+
+/** They follow when the user has stopped typing, because the text is compared only then. */
+const onScrollBar = StateField.define<Marked>({
+    create: rangesIn,
+    update: (ranges, { state, startState }) => (chunksIn(state) === chunksIn(startState) ? ranges : rangesIn(state)),
+    provide: (field) => marked.from(field),
+})
+
 const theme = EditorView.baseTheme({
     // It is there without a change too, or the text would move with the first one.
     ".cm-changed-lines": { width: "4px" },
@@ -52,5 +72,10 @@ const theme = EditorView.baseTheme({
     ".cm-changed-lines .cm-below::before": { top: "auto", bottom: "-4px" },
 })
 
-/** The changed lines next to their numbers. */
-export const changedLines: Extension = [marks, gutter({ class: "cm-changed-lines", markers: ({ state }) => state.field(marks) }), theme]
+/** The changed lines, next to their numbers and on the scroll bar. */
+export const changedLines: Extension = [
+    marks,
+    gutter({ class: "cm-changed-lines", markers: ({ state }) => state.field(marks) }),
+    onScrollBar,
+    theme,
+]

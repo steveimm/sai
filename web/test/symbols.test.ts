@@ -1,11 +1,13 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { Text } from "@codemirror/state"
+import { type Diagnostic, setDiagnostics } from "@codemirror/lint"
+import { EditorState, Text } from "@codemirror/state"
 import type * as lsp from "vscode-languageserver-protocol"
 import "./browser.ts"
 
 const { matchIn, placeNow } = await import("../src/language/symbols.ts")
-const { offsetOf, withoutRepeated } = await import("../src/language/errors.ts")
+const { offsetOf, problems, withoutRepeated } = await import("../src/language/errors.ts")
+const { marked } = await import("../src/editor/scroll-marks.ts")
 
 const range = (line: number, from: number, to: number, end = line): lsp.Range => {
     return { start: { line, character: from }, end: { line: end, character: to } }
@@ -52,4 +54,23 @@ test("an error that the compiler has found too is shown once", () => {
     assert.deepEqual(withoutRepeated([...own, ...compiled, ...others]), [...own, ...others])
     const unnamed = [error("a", undefined, 1, 4), error("b", undefined, 1, 4)]
     assert.deepEqual(withoutRepeated(unnamed), unnamed)
+})
+
+test("the scroll bar marks where errors start, also one inside of another, and the marks move along", () => {
+    const error = (severity: Diagnostic["severity"], from: number, to: number) => ({ from, to, severity, message: "" })
+    const start = EditorState.create({ doc: "0123456789", extensions: problems })
+    const errors = [error("error", 0, 9), error("error", 2, 3), error("info", 4, 5), error("warning", 6, 6), error("error", 7, 8)]
+    const { state } = start.update(setDiagnostics(start, errors))
+    const placesIn = (state: EditorState) =>
+        state.facet(marked).map(({ error, warning }) => [error, warning].map((some) => some?.map(({ from }) => from)))
+    assert.deepEqual(placesIn(state), [[[0, 2, 7], [6]]])
+
+    const later = state.update({
+        changes: [
+            { from: 1, insert: "new" },
+            { from: 2, to: 4 },
+        ],
+    }).state
+    assert.deepEqual(placesIn(later), [[[0, 8], [7]]])
+    assert.deepEqual(placesIn(later.update(setDiagnostics(later, [])).state), [[undefined, undefined]])
 })
