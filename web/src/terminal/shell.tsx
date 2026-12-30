@@ -1,7 +1,7 @@
 import { createEffect, onCleanup, onMount } from "solid-js"
 import { mayTakeFocus } from "../page/focus.ts"
 import { nameOf } from "../page/keys.ts"
-import { showsBottom } from "../page/panes.ts"
+import { isTerminal, showsShell } from "../page/panes.ts"
 import { isDark } from "../page/theme.ts"
 import { connection, openSocket, RETRY, type Socket } from "../server.ts"
 import type { ToPage } from "../types/ToPage.ts"
@@ -18,7 +18,7 @@ const CONTRAST = 4.5
 /** A terminal with a shell. It is made when it is shown for the first time, and gets the end of the output then. */
 export default function ShellView(props: { id: string }) {
     let container!: HTMLDivElement
-    const isShown = () => showsBottom() && shownTab() === props.id
+    const isShown = () => showsShell() && shownTab() === props.id
 
     onMount(() => {
         let socket: Socket | undefined
@@ -43,7 +43,7 @@ export default function ShellView(props: { id: string }) {
         createEffect(() => {
             if (!isShown() || wantsFocus() !== props.id) return
             setWantsFocus(undefined)
-            if (mayTakeFocus(".bottom")) xterm.focus()
+            if (mayTakeFocus(".terminals")) xterm.focus()
         })
 
         const write = (keys: string) => !isOld && socket?.write(keys)
@@ -113,8 +113,8 @@ export default function ShellView(props: { id: string }) {
         onCleanup(() => {
             disconnect()
             // The tab with its cross can have it too.
-            const hadFocus = document.activeElement?.closest(".bottom") != null
-            if (showsBottom()) queueMicrotask(() => goOn(hadFocus))
+            const hadFocus = document.activeElement?.closest(".terminals") != null
+            if (showsShell() && (!isTerminal() || shownTab())) queueMicrotask(() => goOn(hadFocus))
         })
     })
 

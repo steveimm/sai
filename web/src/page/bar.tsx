@@ -48,19 +48,28 @@ export function Bar() {
             <span class="version one-line">sai v{project()?.version}</span>
             <div class="controls">
                 <Show when={isCode()}>
-                    <PaneButton pane="left" isOpen={showsLeft()} />
-                    <PaneButton pane="bottom" isOpen={showsBottom()} />
-                    <PaneButton pane="sai" isOpen={showsSai()} mark={hasRung() ? "●" : undefined} />
+                    <div class="panes">
+                        <PaneButton pane="left" isOpen={showsLeft()} />
+                        <PaneButton pane="bottom" isOpen={showsBottom()} />
+                        <PaneButton pane="sai" isOpen={showsSai()} mark={hasRung() ? "●" : undefined} />
+                    </div>
                 </Show>
-                <Button name={isDark() ? "Switch to light" : "Switch to dark"} icon={isDark() ? Moon : Sun} size={16} press={switchTheme} />
-                <div class="switch">
-                    <For each={["code", "chat"] as const}>
-                        {(name) => (
-                            <button type="button" aria-pressed={mode() === name} onClick={() => setMode(name)}>
-                                {name === "code" ? "Code" : "Chat"}
-                            </button>
-                        )}
-                    </For>
+                <div class="modes">
+                    <Button
+                        name={isDark() ? "Switch to light" : "Switch to dark"}
+                        icon={isDark() ? Moon : Sun}
+                        size={16}
+                        press={switchTheme}
+                    />
+                    <div class="switch">
+                        <For each={["code", "chat", "terminal"] as const}>
+                            {(name) => (
+                                <button type="button" aria-pressed={mode() === name} onClick={() => setMode(name)}>
+                                    {name === "code" ? "Code" : name === "chat" ? "Chat" : "Terminal"}
+                                </button>
+                            )}
+                        </For>
+                    </div>
                 </div>
             </div>
         </header>

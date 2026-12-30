@@ -150,7 +150,7 @@ web/src/page/          the frame around the views, and where the user is in it
   bar.tsx              the bar at the top, with bar.css, which also has the pane at the bottom
   border.tsx           the line between two panes, which changes their size
   middle.tsx           the tabs in the middle and the view of the selected one, with path.tsx for its path
-  bottom.tsx           the pane at the bottom and its tabs
+  bottom.tsx           the shell tabs in Terminal and the pane with shells and lists in Code
   line.tsx             the line at the bottom, with the branch and the state of a language server
   tabs.ts              the open tabs, one of which can be the preview, with tab-bar.tsx for each row of tabs
   panes.ts             mode, view, and which panes are open and how large
@@ -237,7 +237,7 @@ web/src/terminal/      sai and the shells
   links.ts             the paths in the output of sai that open a file
   shell.tsx            a terminal with a shell
   terminal.ts          what this one and the pane of sai have in common, with widths.ts for the columns of each character
-  terminals.ts         which terminal is shown at the bottom, and starts and closes them
+  terminals.ts         the selected terminal of each folder, and what starts and closes a shell
 ```
 
 ### Where code belongs
@@ -618,6 +618,9 @@ web/src/terminal/      sai and the shells
 
 #### sai and the terminals
 
+- Code and Terminal share the same terminals of a folder.
+  A switch between them keeps the shell and its xterm.js instance, so it keeps the scrollback too.
+  The pane in Code keeps its height and whether the user had opened it.
 - The terminal has the size and the colors of the tab that was used last, and only the input of this tab counts.
   Every xterm.js answers the questions of a program, so a shell would get each answer several times.
 - `pane.rs` runs both sai and a shell.

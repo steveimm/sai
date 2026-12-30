@@ -61,7 +61,9 @@ A bookmark opens the folder in the editor.
 - The bar at the top names the folder, the attached agent and the version of sai.
 - **Code** has a strip of icons, the pane on the left, the middle with a pane at its bottom, and sai on the right.
   **Chat** has only sai.
-- The first three icons in the bar show or hide the pane on the left, that at the bottom, and sai.
+  **Terminal** fills the space below the bar with the shell and its tabs.
+  Returning to **Code** restores the panes and their sizes.
+- In **Code**, the first three icons in the bar show or hide the pane on the left, that at the bottom, and sai.
   A filled part means that the pane is open.
   The one of sai has a `●` when sai has finished or needs an answer while you do not see it.
 - A click on the icon of the open view closes the pane on the left.
@@ -110,14 +112,21 @@ This counts for all pages.
 
 ## Terminals
 
-**ctrl+`** opens the pane at the bottom with a terminal in this folder, and goes back when you press it again.
-It runs your shell, which is the program in `SHELL`.
+Click **Terminal** in the top bar to use the selected terminal on its own.
+If the folder has no terminals, sai starts your shell, the program in `SHELL`.
+In **Code**, **ctrl+`** opens a terminal in the pane at the bottom and goes back when you press it again.
+In **Terminal**, the same key returns to **Code**.
 
+- Both views use the same terminals.
+  Switching views keeps running commands and scrollback.
+- Each folder remembers which terminal you selected.
+  When you return, sai shows that terminal if it is still running.
 - `+` starts another one, and each tab has the name of the program that runs in it.
 - A terminal goes on when you close the pane or the page, and all tabs of the browser with this folder show it.
   After a reload, you see the end of its output.
 - `exit` or the `✕` of a tab ends the terminal, and the `✕` asks first when a program runs in it.
   What the shell has started in the background and what you have stopped with **ctrl+z** count too, and end with it, also with `nohup`.
+  Closing the last terminal in **Terminal** takes you back to **Code**.
 - **ctrl+shift+c** copies the selected text, and **ctrl+shift+v** pastes, on macOS **cmd+c** and **cmd+v**.
   A right click has both in the menu of the browser.
 - After an output that is faster than the page can show, only its end is there.

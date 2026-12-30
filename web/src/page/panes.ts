@@ -6,7 +6,7 @@ export type Pane = "left" | "bottom" | "sai"
 /** What a border can resize. */
 export type Part = Pane | "commits" | "before"
 
-const [mode, setMode] = remembered<"code" | "chat">("mode", "code", oneOf("code", "chat"))
+const [mode, setMode] = remembered<"code" | "chat" | "terminal">("mode", "code", oneOf("code", "chat", "terminal"))
 const [view, setView] = remembered<View>("view", "files", oneOf("files", "search", "changes", "languages"))
 const [isLeftOpen, setLeftOpen] = remembered("left", true, oneOf(true, false))
 const [isSaiOpen, setSaiOpen] = remembered("sai", true, oneOf(true, false))
@@ -63,9 +63,11 @@ export {
 }
 
 export const isCode = () => mode() === "code"
+export const isTerminal = () => mode() === "terminal"
 export const showsLeft = () => isCode() && isLeftOpen()
 export const showsBottom = () => isCode() && isBottomOpen()
-export const showsSai = () => !isCode() || isSaiOpen()
+export const showsShell = () => isTerminal() || showsBottom()
+export const showsSai = () => (isCode() ? isSaiOpen() : mode() === "chat")
 export const showsView = (name: View) => showsLeft() && view() === name
 
 function openView(name: View) {
@@ -96,7 +98,10 @@ export function switchLeft() {
 }
 
 export const showMiddle = () => setMode("code")
-export const showSai = () => setSaiOpen(true)
+export function showSai() {
+    if (isTerminal()) setMode("chat")
+    else setSaiOpen(true)
+}
 
 export function switchSai() {
     if (isCode()) setSaiOpen(!isSaiOpen())

@@ -291,7 +291,7 @@ dialog .choices {
 /* They have the focus only until what is in them can take it. */
 .left:focus,
 .views:focus,
-.bottom:focus {
+.terminals:focus {
     outline: none;
 }
 

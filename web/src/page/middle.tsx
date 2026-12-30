@@ -1,5 +1,5 @@
 import X from "lucide-solid/icons/x"
-import { createEffect, createRenderEffect, For, lazy, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createRenderEffect, For, lazy, onMount, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { close, closing, forgetDraft, hasUnsavedText, setClosing } from "../editor/unsaved.ts"
 import { below } from "../language/languages.ts"
@@ -14,15 +14,15 @@ import { Problem } from "../parts/problem.tsx"
 import { folderOf, isOutside, nameIn } from "../paths.ts"
 import { shortPath } from "../server.ts"
 import { addToSai } from "../terminal/sai.tsx"
-import { Bottom } from "./bottom.tsx"
 import { isFocusLost } from "./focus.ts"
 import { actions } from "./keys.ts"
 import { Line } from "./line.tsx"
-import { isCode } from "./panes.ts"
+import { isCode, mode, showsShell } from "./panes.ts"
 import { Path } from "./path.tsx"
 import { TabBar } from "./tab-bar.tsx"
 import { closeTab, focusTab, isPreview, isSame, keepTab, selectedTab, selectTab, type Tab, tabs, target } from "./tabs.ts"
 
+const Terminals = lazy(() => import("./bottom.tsx"))
 const EditorView = lazy(() => import("../editor/editor.tsx"))
 const DiffView = lazy(() => import("../editor/diff.tsx"))
 const MediaView = lazy(() => import("../media/media-view.tsx"))
@@ -83,6 +83,8 @@ export function Middle() {
         const tab = selectedTab()
         return tab !== undefined && (showsMedia(tab) ? "media" : tab.kind === "file" ? "file" : "diff") === view
     }
+    // Keep the shells and their scrollback when another view covers them.
+    const loaded = createMemo<boolean>((before) => before || showsShell(), false)
     let middle!: HTMLElement
     let views!: HTMLDivElement
     // The keys after enter must not go to where the user was before. The editor takes the focus from here when it has the text.
@@ -102,8 +104,8 @@ export function Middle() {
         ])
     }
     return (
-        <section class="middle" ref={middle} hidden={!isCode()}>
-            <Show when={tabs().length > 0}>
+        <section class="middle" ref={middle} hidden={mode() === "chat"}>
+            <Show when={isCode() && tabs().length > 0}>
                 <TabBar>
                     <For each={tabs()}>
                         {(tab) => (
@@ -143,9 +145,11 @@ export function Middle() {
                     </For>
                 </TabBar>
             </Show>
-            <Problem text={problem()} close={() => setProblem(undefined)} />
-            <Show when={selectedTab()}>{(tab) => <Path tab={tab()} />}</Show>
-            <div class="views" ref={views} tabIndex={-1}>
+            <Show when={isCode()}>
+                <Problem text={problem()} close={() => setProblem(undefined)} />
+                <Show when={selectedTab()}>{(tab) => <Path tab={tab()} />}</Show>
+            </Show>
+            <div class="views" ref={views} tabIndex={-1} hidden={!isCode()}>
                 <Kept isShown={shows("file")}>
                     <EditorView />
                 </Kept>
@@ -156,9 +160,13 @@ export function Middle() {
                     <MediaView />
                 </Kept>
             </div>
-            <Bottom />
-            <Dynamic component={below()?.Over} />
-            <Line />
+            <Show when={loaded()}>
+                <Terminals />
+            </Show>
+            <Show when={isCode()}>
+                <Dynamic component={below()?.Over} />
+                <Line />
+            </Show>
             <Show when={closing()}>{(tab) => <CloseDialog tab={tab()} />}</Show>
         </section>
     )

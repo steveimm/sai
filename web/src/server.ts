@@ -28,8 +28,8 @@ const [connection, setConnection] = createSignal<Connection>("starting")
 const [project, setProject] = createSignal<Welcome>()
 /** Null when git has failed, and undefined until the server has looked. */
 const [git, setGit] = createSignal<Git | null>()
-/** The terminals in the pane at the bottom. */
-const [terminals, setTerminals] = createSignal<Shell[]>([])
+/** Before the first list, the page cannot tell whether to start a shell. */
+const [terminals, setTerminals] = createSignal<Shell[]>()
 /** Whether the folder is still on disk. */
 const [exists, setExists] = createSignal(true)
 /** The folder about which the page asks, or why it cannot be opened. */

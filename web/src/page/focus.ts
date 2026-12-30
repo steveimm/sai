@@ -1,4 +1,4 @@
-import { isCode } from "./panes.ts"
+import { isCode, isTerminal } from "./panes.ts"
 import { focusTab, selectedTab } from "./tabs.ts"
 
 /** Whether nothing has the focus that the user can see, such as after the pane with it was closed. */
@@ -24,6 +24,7 @@ export function listenForPresses() {
 /** Gives a lost focus to the text. Without one, the middle gets it, where the keys of the page work, and not sai, which has its own. */
 export function keepFocus() {
     if (!isFocusLost()) return
+    if (isTerminal()) return document.querySelector<HTMLElement>(".terminals .view:not([hidden]) textarea")?.focus()
     const tab = selectedTab()
     if (isCode() && tab) focusTab(tab)
     else document.querySelector<HTMLElement>(isCode() ? ".views" : ".sai textarea")?.focus()
