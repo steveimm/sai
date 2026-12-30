@@ -56,7 +56,7 @@ pub async fn run(args: Value, context: &Context) -> Result<Output> {
         timeout: time_limit(args.timeout),
         by_user: false,
     };
-    let job = context.agent.background.start(spec, false)?;
+    let job = context.agent.background.start(spec, Some(&context.id))?;
     if watch(&job, context).await == Ending::Moved {
         let view = job.view();
         let log = view.log_path.map(|path| format!("Log: {}\n", path.display())).unwrap_or_default();
@@ -165,7 +165,7 @@ pub struct ShellEnd {
 pub async fn shell(command: &str, context: &Context) -> Result<ShellEnd> {
     let spec =
         CommandSpec { command: command.into(), cwd: context.cwd.clone(), label: None, instruction: None, timeout: None, by_user: true };
-    let job = context.agent.background.start(spec, false)?;
+    let job = context.agent.background.start(spec, Some(&context.id))?;
     if watch(&job, context).await == Ending::Moved {
         let output = tail_str(job.view().output.trim_end(), MOVED_BYTES).into();
         return Ok(ShellEnd { output, exit_code: None, moved_to: Some(job.id.clone()) });

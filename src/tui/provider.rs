@@ -9,12 +9,11 @@ use crate::setup::{self, Entry, addresses, find_models, has};
 use crate::text::{display_path, format_tokens, new_id, plain};
 use crate::tui::app::{App, Done};
 use crate::tui::cell::Icon;
-use crate::tui::commands::{Dialog, Kind};
+use crate::tui::commands::{Dialog, DialogHits, Kind};
 use crate::tui::composer::is_system_key;
 use crate::tui::dialog::{Item, List, frame_rows};
 use crate::tui::draft::paste_line;
-use crate::tui::form::{Field, Form};
-use crate::tui::theme::hints;
+use crate::tui::form::{Field, FieldHit, Form};
 
 const OPENAI: &str = ProviderKind::OpenaiChatCompletions.id();
 const CLAUDE_CODE: &str = ProviderKind::ClaudeCode.id();
@@ -42,7 +41,7 @@ pub type Found = (String, Result<Vec<Model>>);
 
 /// The form that describes a model and its server.
 pub struct Setup {
-    form: Form,
+    pub(super) form: Form,
     /// The models of the server while the user chooses one.
     pub list: Option<List>,
     known: Option<Known>,
@@ -246,9 +245,9 @@ impl Setup {
     }
 
     /// Returns whether the server has to be asked, because the user has come to the field for the ID.
-    fn key(&mut self, key: KeyEvent) -> bool {
+    fn change(&mut self, input: impl FnOnce(&mut Form) -> bool) -> bool {
         let (entered, field) = (self.entered(), self.form.focus());
-        if self.form.key(key) || self.form.focus() != field {
+        if input(&mut self.form) || self.form.focus() != field {
             self.changed(&entered);
         }
         let has_come = self.form.focus() == ID && field != ID;
@@ -283,10 +282,10 @@ impl Setup {
         }
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, hits: &mut DialogHits) {
         if let Some(list) = &mut self.list {
             let found = (list.count() > 0).then_some([("↑/↓", "select"), ("enter", "choose")]);
-            let keys = hints(found.into_iter().flatten().chain([("esc", "back")]));
+            let keys = hits.hints(area, found.into_iter().flatten().chain([("esc", "back")]));
             return list.draw(frame, area, "Model ID", keys);
         }
 
@@ -294,7 +293,8 @@ impl Setup {
         let is_choosing = self.form.focus() == ID && self.form.text(ID).is_empty();
         let keys =
             options.into_iter().flatten().chain([("tab", "next"), ("enter", if is_choosing { "choose" } else { "add" }), ("esc", "close")]);
-        self.form.draw(frame, area, "Add a provider", hints(keys));
+        let keys = hits.hints(area, keys);
+        self.form.draw(frame, area, "Add a provider", keys, &mut hits.fields);
     }
 }
 
@@ -352,6 +352,14 @@ impl App {
         }
     }
 
+    pub fn press_setup(&mut self, field: FieldHit) {
+        let Some(Dialog::Setup(mut setup)) = self.dialog.take() else { return };
+        if setup.change(|form| form.press(field)) {
+            self.ask_server(&mut setup, false);
+        }
+        self.dialog = Some(Dialog::Setup(setup));
+    }
+
     pub fn setup_key(&mut self, mut setup: Box<Setup>, key: KeyEvent) {
         match (&mut setup.list, key.code) {
             (Some(_), KeyCode::Esc) => setup.list = None,
@@ -368,7 +376,7 @@ impl App {
             (None, KeyCode::Enter) if !is_system_key(key) => return self.submit_setup(setup),
             (None, KeyCode::Char('v')) if key.modifiers == KeyModifiers::CONTROL => self.paste_clipboard(),
             (None, _) => {
-                if setup.key(key) {
+                if setup.change(|form| form.key(key)) {
                     self.ask_server(&mut setup, false);
                 }
             }
@@ -449,11 +457,11 @@ mod tests {
     }
 
     fn press(setup: &mut Setup, code: KeyCode) -> bool {
-        setup.key(KeyEvent::new(code, KeyModifiers::NONE))
+        setup.change(|form| form.key(KeyEvent::new(code, KeyModifiers::NONE)))
     }
 
     fn note(setup: &Setup) -> String {
-        let ([_, note], _) = setup.form.lines(200, 20);
+        let ([_, note], _) = setup.form.lines(200, 20, &mut Default::default());
         note.iter().map(|line| line.to_string()).collect::<String>()
     }
 

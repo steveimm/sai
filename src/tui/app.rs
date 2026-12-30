@@ -32,16 +32,16 @@ use crate::llm::{claude, codex};
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, new_id, plural, single_line};
 use crate::tui::cell::{Cell, FROM_MAIN, Icon};
-use crate::tui::click::DOUBLE_CLICK;
+use crate::tui::click::{self, DOUBLE_CLICK};
 use crate::tui::clipboard::{self, Copied, PASTE_TIME, Pasted};
-use crate::tui::commands::{Dialog, Next, USAGE, is_builtin, split_command};
+use crate::tui::commands::{Dialog, DialogHit, DialogHits, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
-use crate::tui::dialog::{Item, LEAST_ROWS, Pager, Question, Reply, SETTLE, item_line};
+use crate::tui::dialog::{Item, LEAST_ROWS, Pager, Question, QuestionHit, Reply, SETTLE, item_line};
 use crate::tui::draft::{Prompt, paste_line};
 use crate::tui::editor;
 use crate::tui::highlight;
 use crate::tui::history;
-use crate::tui::panel::{MIN_PANEL_ROWS, Panel};
+use crate::tui::panel::{ConversationHit, MIN_PANEL_ROWS, Panel};
 use crate::tui::provider::{Found, Setup};
 use crate::tui::row::{self, MARGIN, inset, truncate};
 use crate::tui::terminal::Terminal;
@@ -172,6 +172,33 @@ enum Twice {
     Sent,
 }
 
+/// The control that was under the pointer when the button went down.
+#[derive(PartialEq)]
+enum Action {
+    Question(QuestionHit),
+    Dialog(DialogHit),
+    Conversation(ConversationHit),
+    Status(StatusHit),
+    Below(Focus),
+    More,
+}
+
+impl Action {
+    fn is_step(&self) -> bool {
+        match self {
+            Self::Dialog(hit) => hit.is_step(),
+            Self::Question(QuestionHit::Hint(key)) | Self::Conversation(ConversationHit::Pin { key, .. }) => click::is_step(*key),
+            _ => false,
+        }
+    }
+}
+
+struct Press {
+    at: (u16, u16),
+    viewing: String,
+    action: Action,
+}
+
 pub struct App {
     pub shared: Arc<Shared>,
     pub agent: Arc<Agent>,
@@ -201,6 +228,8 @@ pub struct App {
     /// Skills that cannot be used, with the reason.
     pub skipped: Vec<(PathBuf, String)>,
     pub dialog: Option<Dialog>,
+    pub dialog_hits: DialogHits,
+    status_hits: StatusHits,
     /// The form of /provider when it was closed before the model was added.
     pub setup: Option<Box<Setup>>,
     pub questions: VecDeque<Question>,
@@ -235,7 +264,10 @@ pub struct App {
     below: Vec<(Rect, Focus)>,
     /// Where the list of agents said how many more there are.
     more_area: Rect,
-    /// The last click on an item of a list.
+    held: Option<Press>,
+    /// A resize or a key can make the controls of the last frame obsolete.
+    drawn: bool,
+    /// The last click on a control.
     clicked: Option<((u16, u16), Instant)>,
     pub requests: Vec<Request>,
     pub exit: Option<u8>,
@@ -311,7 +343,10 @@ pub async fn run(options: Options) -> Result<ExitCode> {
             // What is typed after ctrl+v comes after what it pastes.
             event = input.next(), if app.pasting.is_none() => match event {
                 Some(Ok(Input::Mouse(mouse))) if mouse.kind == MouseEventKind::Moved => {
-                    app.restart_question();
+                    app.held = None;
+                    if !app.expire_question() {
+                        app.restart_question();
+                    }
                     // No button is down. tmux does not report that it was released in another pane.
                     let was_held = app.release();
                     // Most of the screen looks the same under the pointer, so nothing is drawn.
@@ -395,6 +430,8 @@ impl App {
             skill_files: Skills::default(),
             skipped: Vec::new(),
             dialog: None,
+            dialog_hits: DialogHits::default(),
+            status_hits: StatusHits::default(),
             setup: None,
             questions: VecDeque::new(),
             expired: None,
@@ -416,6 +453,8 @@ impl App {
             below: Vec::new(),
             more_area: Rect::default(),
             clicked: None,
+            held: None,
+            drawn: false,
             requests: Vec::new(),
             exit: None,
             shared,
@@ -638,6 +677,8 @@ impl App {
         self.load_transcript();
         self.viewing = self.agent.id.clone();
         self.questions.clear();
+        self.held = None;
+        self.drawn = false;
         self.expired = None;
         self.focus = Focus::Input;
         self.list_problem.clear();
@@ -773,9 +814,7 @@ impl App {
         if ticked.elapsed().is_ok_and(|elapsed| elapsed > PAUSE) {
             self.restart_question();
         }
-        if self.question().is_some_and(|question| question.time_left() == Some(Duration::ZERO)) {
-            self.answer(Answer::Missing);
-        }
+        self.expire_question();
     }
 
     fn work_done(&mut self, done: Done) {
@@ -942,6 +981,13 @@ impl App {
     // Input.
 
     fn input(&mut self, event: Input) {
+        if !matches!(event, Input::Mouse(_)) {
+            self.held = None;
+            self.drawn = false;
+        }
+        if matches!(event, Input::Mouse(_)) && self.expire_question() {
+            return;
+        }
         if matches!(event, Input::Key(_) | Input::Paste(_) | Input::Mouse(_)) {
             self.last_input = Instant::now();
             self.restart_question();
@@ -1021,8 +1067,20 @@ impl App {
 
     /// The question on screen. A dialog that the user has opened is finished first.
     fn question(&mut self) -> Option<&mut Question> {
+        if self.questions.front().is_some_and(|question| question.approval.reply.is_closed()) {
+            self.held = None;
+        }
         self.questions.retain(|question| !question.approval.reply.is_closed());
         if self.dialog.is_some() { None } else { self.questions.front_mut() }
+    }
+
+    /// The deadline can pass between the last tick and a mouse event.
+    fn expire_question(&mut self) -> bool {
+        let expired = self.question().is_some_and(|question| question.time_left() == Some(Duration::ZERO));
+        if expired {
+            self.answer(Answer::Missing);
+        }
+        expired
     }
 
     /// Gives the user the whole time again to answer the question on screen.
@@ -1038,6 +1096,7 @@ impl App {
     }
 
     fn answer(&mut self, answer: Answer) {
+        self.held = None;
         if let Some(question) = self.questions.pop_front() {
             let _ = question.approval.reply.send(answer);
         }
@@ -1049,7 +1108,7 @@ impl App {
         }
     }
 
-    fn key(&mut self, pressed: KeyEvent) {
+    pub(super) fn key(&mut self, pressed: KeyEvent) {
         let key = plain_key(pressed);
         let ctrl = |c| key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c);
         // Keys that were meant for the question that has just gone. More of them can follow.
@@ -1258,6 +1317,12 @@ impl App {
         true
     }
 
+    pub fn move_command(&mut self, expected: Option<&str>) -> bool {
+        let Some(id) = self.agent.background.move_latest(expected) else { return false };
+        self.notify(format!("Moved to the background as {id}"));
+        true
+    }
+
     pub fn shortcut(&mut self, key: KeyEvent) -> bool {
         let alt = key.modifiers == KeyModifiers::ALT;
         let ctrl = key.modifiers == KeyModifiers::CONTROL;
@@ -1269,10 +1334,7 @@ impl App {
             KeyCode::Up | KeyCode::Down => return self.pin_key(key),
             KeyCode::Char('s') if alt => drop(self.shown().force_send()),
             // On macOS, option+← arrives as alt+b too, and goes back a word in a draft.
-            KeyCode::Char('b') if alt && self.typing().is_empty() => {
-                let Some(id) = self.agent.background.move_latest() else { return false };
-                self.notify(format!("Moved to the background as {id}"));
-            }
+            KeyCode::Char('b') if alt && self.typing().is_empty() => return self.move_command(None),
             KeyCode::Char('d') if ctrl && self.typing().is_empty() => {
                 if !self.close_panel() {
                     self.leave(Next::Quit).unwrap_or_else(|error| self.report(&error));
@@ -1574,44 +1636,88 @@ impl App {
         true
     }
 
-    /// Does what enter does on an item in a dialog or below the input box. Returns whether the click was on one.
+    fn action_at(&self, at: (u16, u16)) -> Option<Action> {
+        if !self.drawn {
+            return None;
+        }
+        if self.dialog.is_some() {
+            return self.dialog_hit(at).map(Action::Dialog);
+        }
+        if let Some(question) = self.questions.front() {
+            if self.expired.is_some_and(|time| time.elapsed() < SETTLE) {
+                return None;
+            }
+            return question.hit(at).map(Action::Question);
+        }
+        if self.popup_area.contains(at.into()) {
+            return self.conversation_hit(at).map(Action::Conversation);
+        }
+        if let Some(action) = self.status_hit(at) {
+            return Some(Action::Status(action));
+        }
+        if self.more_area.contains(at.into()) {
+            return Some(Action::More);
+        }
+        if let Some((_, focus)) = self.below.iter().find(|(area, _)| area.contains(at.into())) {
+            return Some(Action::Below(focus.clone()));
+        }
+        self.conversation_hit(at).map(Action::Conversation)
+    }
+
     fn press_item(&mut self, at: (u16, u16)) -> bool {
-        // Quick clicks at the same place are not for what the first one has brought there.
-        let is_repeated = self.clicked.take().is_some_and(|(place, time)| place == at && time.elapsed() < DOUBLE_CLICK);
-        if is_repeated {
+        let action = self.action_at(at);
+        // A second click must not act on a control that has just taken the first one's place.
+        if self.clicked.take().is_some_and(|(place, time)| place == at && time.elapsed() < DOUBLE_CLICK)
+            && !action.as_ref().is_some_and(Action::is_step)
+        {
             self.clicked = Some((at, Instant::now()));
             return true;
         }
-        let enter = KeyEvent::from(KeyCode::Enter);
-        if let Some(dialog) = &mut self.dialog {
-            if !dialog.list().is_some_and(|list| list.press(at)) {
-                return false;
-            }
-            self.dialog_key(enter);
-        } else if self.question().is_some() {
-            return false;
-        } else if self.more_area.contains(at.into()) {
-            self.open_agents();
-        } else if let Some((_, focus)) = self.below.iter().find(|(area, _)| area.contains(at.into())) {
-            self.focus = focus.clone();
-            self.focus_key(enter);
-        } else {
-            return false;
+        let Some(action) = action else { return false };
+        self.held = Some(Press { at, viewing: self.viewing.clone(), action });
+        true
+    }
+
+    /// The list, call or conversation can have changed while the mouse was down.
+    fn release_item(&mut self, at: (u16, u16)) {
+        let Some(held) = self.held.take() else { return };
+        if held.at != at || held.viewing != self.viewing || self.action_at(at).as_ref() != Some(&held.action) {
+            return;
         }
         self.clicked = Some((at, Instant::now()));
-        true
+        self.drawn = false;
+        match held.action {
+            Action::Question(hit) => {
+                if let Some(question) = self.questions.front_mut()
+                    && let Reply::Answer(answer) = question.click(hit)
+                {
+                    self.answer(answer);
+                }
+            }
+            Action::Dialog(hit) => self.activate_dialog(hit),
+            Action::Conversation(hit) => self.activate_conversation(hit),
+            Action::Status(hit) => self.activate_status(hit),
+            Action::More => self.open_agents(),
+            Action::Below(focus) => {
+                self.focus = focus;
+                self.focus_key(KeyCode::Enter.into());
+            }
+        }
     }
 
     fn mouse(&mut self, mouse: MouseEvent) {
         let at = (mouse.column, mouse.row);
         self.panel.point(at);
+        if !matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
+            self.held = None;
+        }
         match mouse.kind {
+            MouseEventKind::Up(MouseButton::Left) if self.held.is_some() => self.release_item(at),
             _ if self.move_pager_bar(mouse) => {}
             MouseEventKind::ScrollUp => self.wheel(at, -1),
             MouseEventKind::ScrollDown => self.wheel(at, 1),
-            // The list above an input covers what is behind it.
-            MouseEventKind::Down(MouseButton::Left) if self.popup_area.contains(at.into()) => {}
-            MouseEventKind::Down(MouseButton::Left) if self.press_panel(at) || self.press_item(at) => {}
+            MouseEventKind::Down(MouseButton::Left) if self.press_item(at) || self.popup_area.contains(at.into()) => {}
+            MouseEventKind::Down(MouseButton::Left) if self.press_panel(at) => {}
             MouseEventKind::Drag(MouseButton::Left) if self.drag_panel(at.0) => {}
             MouseEventKind::Down(MouseButton::Left) => {
                 self.clear_selections();
@@ -1639,7 +1745,9 @@ impl App {
     // Drawing.
 
     fn draw(&mut self, frame: &mut Frame) {
-        if frame.area().is_empty() {
+        self.status_hits = StatusHits::default();
+        self.drawn = !frame.area().is_empty();
+        if !self.drawn {
             return;
         }
         let mut rest = frame.area();
@@ -1670,8 +1778,9 @@ impl App {
 
         // What is said about the conversation is only below it, so that it does not move the text in the panel.
         let split = self.split(width);
-        let queue = self.queue_lines();
-        let status = self.status_lines(split.map_or(width, |(conversation, _)| conversation).saturating_sub(MARGIN).into());
+        let force = format!("{ALT}+s");
+        let (queue, keys) = self.queue_lines(&force);
+        let (status, escape) = self.status_lines(split.map_or(width, |(conversation, _)| conversation).saturating_sub(MARGIN).into());
         let status_rows = if status.is_empty() { 1 } else { status.len() + 2 };
 
         let most = height.saturating_sub(4);
@@ -1710,19 +1819,36 @@ impl App {
         }
         let text = inset(rest);
         let queue_area = take_rows(&mut rest, queue.len());
+        // The keys are just above the last blank row. A short window can cut them off.
+        if !keys.is_empty() && usize::from(queue_area.height) >= queue.len() - 1 && text.width > 2 {
+            let y = queue_area.y + (queue.len() - 2) as u16;
+            self.status_hits.queue.add(Rect::new(text.x + 2, y, text.width - 2, 1), keys);
+        }
         for (y, line) in (queue_area.y..queue_area.bottom()).zip(queue) {
             frame.buffer_mut().set_line(text.x, y, &truncate(&line, text.width.into()), text.width);
         }
         // A blank row stays above and below them.
         let status_area = take_rows(&mut rest, status_rows);
         for (y, line) in (status_area.y + 1..status_area.bottom().saturating_sub(1)).zip(status) {
+            if y == status_area.y + 1
+                && let Some(action) = &escape
+            {
+                let width = row::line_width(&line);
+                let key = hints([("esc", action.label())]).width();
+                if width <= usize::from(text.width) && key <= width {
+                    let area = Rect::new(text.x + (width - key) as u16, y, key as u16, 1);
+                    self.status_hits.buttons.push((area, StatusHit::Escape(action.clone())));
+                }
+            }
             frame.buffer_mut().set_line(text.x, y, &truncate(&line, text.width.into()), text.width);
         }
 
         if split.is_none() {
             rest = self.draw_panel(frame, rest);
         }
-        if !rest.is_empty() {
+        if rest.is_empty() {
+            self.current().hide();
+        } else {
             self.current().draw(frame.buffer_mut(), rest);
         }
         self.draw_notice(frame, input);
@@ -1733,8 +1859,8 @@ impl App {
 
     /// Tells all transcripts what this frame shows.
     fn prepare_transcripts(&mut self) {
-        let movable = !self.is_covered() && self.typing().is_empty() && self.agent.background.latest_foreground().is_some();
-        self.main().set_movable(movable);
+        let movable = if !self.is_covered() && self.typing().is_empty() { self.agent.background.latest_foreground() } else { None };
+        self.main().set_movable(movable.as_ref().and_then(|job| Some((job.call.as_deref()?, job.id.as_str()))));
         let titles = self.agent.subagents.list().iter().map(|child| (child.id().into(), child.title.clone())).collect();
         self.main().set_titles(titles);
         let is_icon_off = self.step / BLINK % 2 == 1;
@@ -1746,23 +1872,44 @@ impl App {
         }
     }
 
+    fn escape_action(&self) -> Option<Escape> {
+        if self.is_covered() || self.focus != Focus::Input || self.composer.completing() {
+            return None;
+        }
+        let view = &self.views[&self.viewing];
+        let action = if self.is_connecting() && self.is_main() {
+            Escape::Cancel
+        } else if self.is_main()
+            && let Some(run) = &view.run
+        {
+            Escape::Run(run.started)
+        } else if self.is_main()
+            && let Some(shell) = self.shells.last()
+        {
+            Escape::Shell(shell.id.clone())
+        } else if self.is_main()
+            && let Some(recap) = self.agent.current_recap()
+        {
+            Escape::Recap(recap.started)
+        } else if !view.transcript.is_following() {
+            Escape::Follow
+        } else if !self.is_main() {
+            Escape::Main
+        } else {
+            return None;
+        };
+        Some(if self.composer.is_shell() { Escape::LeaveShell } else { action })
+    }
+
     /// What the agent on screen is doing, and below it the recap that is being made. The key is where it acts.
-    fn status_lines(&mut self, width: usize) -> Vec<Line<'static>> {
-        let scrolled = !self.current().is_following();
+    fn status_lines(&self, width: usize) -> (Vec<Line<'static>>, Option<Escape>) {
         let is_main = self.is_main();
         let recap = self.agent.current_recap().filter(|_| is_main);
         let view = &self.views[&self.viewing];
         let is_asked = self.questions.iter().any(|question| !question.is_of_side());
         let is_connecting = is_main && self.is_connecting();
-        let escape = match () {
-            _ if is_connecting => Some("cancel"),
-            _ if is_main && (view.run.is_some() || !self.shells.is_empty() || recap.is_some()) => Some("interrupt"),
-            _ if scrolled => Some("back to the end"),
-            _ => (!is_main).then_some("back to Main"),
-        };
-        let has_keys = !self.is_covered() && self.focus == Focus::Input && !self.composer.completing();
-        let is_shell = self.composer.is_shell();
-        let mut escape = escape.filter(|_| has_keys).map(|action| hint("esc", if is_shell { "leave shell mode" } else { action }).to_vec());
+        let action = self.escape_action();
+        let mut escape = action.as_ref().map(|action| hint("esc", action.label()).to_vec());
 
         let label = match view.activity() {
             _ if is_asked => Some("Waiting for approval".into()),
@@ -1786,7 +1933,7 @@ impl App {
             let progress = (recap.started.elapsed(), 0);
             lines.push(self.progress_line(label, Some(progress), escape, width));
         }
-        lines
+        (lines, action)
     }
 
     /// What is being done, for how long, how many tokens the model has written for it and the key that acts on it.
@@ -1817,7 +1964,7 @@ impl App {
         Line::from(facts.join(&Span::styled(" · ", dim())))
     }
 
-    fn queue_lines(&mut self) -> Vec<Line<'static>> {
+    fn queue_lines<'a>(&mut self, force: &'a str) -> (Vec<Line<'static>>, Vec<(&'a str, &'static str)>) {
         let is_empty = self.typing().is_empty();
         let is_starting = match self.shown_child() {
             Some(child) => child.progress().status == Status::Running,
@@ -1835,26 +1982,28 @@ impl App {
             if !lines.is_empty() {
                 lines.push(Line::default());
             }
-            return lines;
+            return (lines, Vec::new());
         }
         lines.extend(waiting_lines(&queue.messages, Delivery::name));
+        let mut keys = Vec::new();
         if !self.is_covered() {
-            let force = format!("{ALT}+s");
-            let other = if queue.other_delivery() == Delivery::FollowUp { "follow up" } else { "steer" };
-            let mut keys = Vec::new();
+            let delivery = queue.other_delivery();
+            let other = if delivery == Delivery::FollowUp { "follow up" } else { "steer" };
+            let run = self.views[&self.viewing].run.as_ref().map(|run| run.started);
+            self.status_hits.waiting = Some((queue.messages.len(), delivery, run));
             if is_running && is_empty {
                 keys.push(("tab", other));
             }
             if is_running {
-                keys.push((force.as_str(), "send now"));
+                keys.push((force, "send now"));
             }
             keys.push((EDIT_KEY, "edit"));
-            let mut hint = hints(keys);
+            let mut hint = hints(keys.iter().copied());
             hint.spans.insert(0, Span::raw("  "));
             lines.push(hint);
         }
         lines.push(Line::default());
-        lines
+        (lines, keys)
     }
 
     fn draw_agents(&mut self, frame: &mut Frame, area: Rect, items: &[Item]) {
@@ -1865,13 +2014,28 @@ impl App {
         let kept = selected.or_else(|| items.iter().position(|item| item.is_shown)).unwrap_or(0);
         let (first, rows) = visible_rows(items.len(), area.height.into(), kept);
         for (y, (index, item)) in (area.y..area.bottom()).zip(items.iter().enumerate().skip(first).take(rows)) {
+            let chosen = selected == Some(index);
+            let width = usize::from(area.width);
             let mut keys = Line::default();
-            if selected == Some(index) {
-                let is_open = self.child(&item.id).is_some_and(|child| child.progress().status.is_open());
-                keys = hints([("enter", "view")].into_iter().chain(is_open.then_some(("ctrl+x", "stop"))));
+            let mut stop_width = 0;
+            if chosen {
+                let view = ("enter", "view");
+                let stop = ("ctrl+x", "stop");
+                let active = self.child(&item.id).is_some_and(|child| child.progress().status.is_open());
+                keys = hints([view].into_iter().chain(active.then_some(stop)));
+                if keys.width() + 2 > width {
+                    keys = hints([view]);
+                } else if active {
+                    stop_width = hints([stop]).width();
+                }
                 keys.spans.insert(0, Span::raw("  "));
             }
-            let mut line = item_line(item, selected == Some(index), true, usize::from(area.width).saturating_sub(keys.width()));
+            let mut line = item_line(item, chosen, true, width.saturating_sub(keys.width()));
+            if stop_width > 0 {
+                let x = row::line_width(&line) + keys.width() - stop_width;
+                let stop = Rect::new(area.x + x as u16, y, stop_width as u16, 1);
+                self.status_hits.buttons.push((stop, StatusHit::Stop(item.id.clone())));
+            }
             line.spans.extend(keys.spans);
             frame.buffer_mut().set_line(area.x, y, &line, area.width);
             self.below.push((Rect { y, height: 1, ..area }, Focus::Agents(item.id.clone())));
@@ -1909,8 +2073,11 @@ impl App {
             Mode::Auto => accent(),
             Mode::Yolo => warning(),
         };
-        right.push(Span::styled(format!("{} mode", mode.name()), style));
-        if right.iter().map(Span::width).sum::<usize>() + 20 >= width {
+        let permission = format!("{} mode", mode.name());
+        let mode_width = row::width(&permission);
+        right.push(Span::styled(permission, style));
+        let has_mode = right.iter().map(Span::width).sum::<usize>() + 20 < width;
+        if !has_mode {
             right.truncate(kept);
         }
 
@@ -1918,13 +2085,18 @@ impl App {
         let room = if right.spans.is_empty() { width } else { width.saturating_sub(right.width() + 3) };
         let start = area.right().saturating_sub(1 + right.width() as u16);
         self.below.push((Rect { x: start, width: tasks_width.min(right.width()) as u16, ..area }, Focus::Tasks));
+        if has_mode {
+            let x = area.right() - 1 - mode_width as u16;
+            self.status_hits.buttons.push((Rect::new(x, area.y, mode_width as u16, 1), StatusHit::Command("permissions")));
+        }
+        let facts = self.footer_facts(Rect { width: room as u16, ..area });
         let buffer = frame.buffer_mut();
         buffer.set_line(start, area.y, &right, area.width);
-        buffer.set_line(area.x, area.y, &truncate(&self.footer_facts(room), room), area.width);
+        buffer.set_line(area.x, area.y, &truncate(&facts, room), area.width);
     }
 
     /// The row above the input box is always empty, so nothing moves when a message appears there.
-    fn draw_notice(&self, frame: &mut Frame, input: Rect) {
+    fn draw_notice(&mut self, frame: &mut Frame, input: Rect) {
         let notice = match (&self.pressed, &self.notice) {
             (Some((Twice::Quit, _)), _) => hints([("ctrl+c again", "quit")]),
             (Some((Twice::Back, _)), _) => hints([("esc again", "go back")]),
@@ -1934,39 +2106,56 @@ impl App {
         let Some(y) = input.y.checked_sub(1) else { return };
         let input = inset(input);
         let room = input.width.saturating_sub(1);
+        let cut = row::line_width(&notice) > usize::from(room);
         let notice = truncate(&notice, room.into());
-        frame.buffer_mut().set_line(input.x + room - row::line_width(&notice) as u16, y, &notice, room);
+        let width = row::line_width(&notice) as u16;
+        let x = input.x + room - width;
+        self.status_hits.notice = Rect::new(x, y, width, 1);
+        if let Some((twice, time)) = &self.pressed
+            && !cut
+        {
+            let key = match twice {
+                Twice::Back => Some(KeyEvent::from(KeyCode::Esc)),
+                Twice::Quit => Some(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+                Twice::Sent => None,
+            };
+            if let Some(key) = key {
+                self.status_hits.buttons.push((self.status_hits.notice, StatusHit::Again(*time, key)));
+            }
+        }
+        frame.buffer_mut().set_line(x, y, &notice, room);
     }
 
     /// The name of the session, the model, the folder, and what the session uses.
     /// Without enough room, the folder is cut at its start or left out, and then the end of the line is cut.
-    fn footer_facts(&self, room: usize) -> Line<'static> {
+    fn footer_facts(&mut self, area: Rect) -> Line<'static> {
+        let room = usize::from(area.width);
         let agent = self.shown();
-        let model = match agent.choice() {
-            Some(choice) => single_line(&choice.label()),
-            None if self.is_listed => "no model".into(),
-            None => "connecting".into(),
+        let (model, name_width) = match agent.choice() {
+            Some(choice) => (single_line(&choice.label()), row::width(&single_line(choice.model.label()))),
+            None if self.is_listed => ("no model".into(), room),
+            None => ("connecting".into(), room),
         };
-        let mut parts = vec![vec![Span::styled(model, accent().patch(bold()))]];
-        parts.extend(usage::context(&agent).map(Vec::from));
+        let mut parts = vec![("model", vec![Span::styled(model, accent().patch(bold()))])];
+        parts.extend(usage::context(&agent).map(|usage| ("usage", Vec::from(usage))));
         let cost = agent.cost();
         if cost > 0.0 {
-            parts.push(vec![Span::styled(format_cost(cost), Style::new().fg(theme().cost))]);
+            parts.push(("usage", vec![Span::styled(format_cost(cost), Style::new().fg(theme().cost))]));
         }
-        let mut taken: usize = parts.iter().map(|part| row::line_width(&Line::from(part.clone())) + 3).sum();
+        let mut taken: usize = parts.iter().map(|(_, part)| row::line_width(&Line::from(part.clone())) + 3).sum();
         let limits = agent.provider_kind().and_then(|kind| self.shared.limits(kind)).map(|plan| plan.current()).unwrap_or_default();
         if !limits.is_empty() {
             let limit = |limit: &Limit| vec![Span::styled(format!("{} ", limit.short), dim()), usage::percent(limit)];
             let shown = limits.iter().map(limit).collect::<Vec<_>>().join(&Span::raw(" "));
             let width = row::line_width(&Line::from(shown.clone()));
             if taken + width > room && width + 3 < room {
-                let mut line = truncate(&Line::from(parts.remove(0)), room - width - 3);
-                line.push_span(Span::styled(" · ", dim()));
-                line.spans.extend(shown);
-                return line;
+                parts.truncate(1);
+                parts[0].1 = truncate(&Line::from(std::mem::take(&mut parts[0].1)), room - width - 3).spans;
+                taken = room + 3;
+            } else {
+                taken += width + 3;
             }
-            taken += width + 3;
-            parts.push(shown);
+            parts.push(("usage", shown));
         }
 
         let name = self.agent.session().name().map(|name| Line::styled(single_line(name), bold()));
@@ -1977,10 +2166,138 @@ impl App {
         let shorter = path.match_indices('/').map(|(start, _)| format!("…{}", &path[start..]));
         let folder = std::iter::once(path.clone()).chain(shorter).find(|folder| row::width(folder) + taken <= room);
         if let Some(folder) = folder {
-            parts.insert(1, vec![Span::styled(folder, Style::new().fg(theme().folder))]);
+            parts.insert(1, ("cd", vec![Span::styled(folder, Style::new().fg(theme().folder))]));
         }
-        parts.splice(..0, name.map(|name| name.spans));
-        Line::from(parts.join(&Span::styled(" · ", dim())))
+        parts.splice(..0, name.map(|name| ("rename", name.spans)));
+
+        let mut line = Line::default();
+        let mut column = 0;
+        for (command, spans) in parts {
+            if column > 0 {
+                line.push_span(Span::styled(" · ", dim()));
+                column += 3;
+            }
+            let width = spans.iter().map(|span| row::width(&span.content)).sum::<usize>();
+            let mut target = |offset, count: usize, command| {
+                let width = count.min(room.saturating_sub(column + offset));
+                if width > 0 {
+                    let area = Rect::new(area.x + (column + offset) as u16, area.y, width as u16, 1);
+                    self.status_hits.buttons.push((area, StatusHit::Command(command)));
+                }
+            };
+            if command == "model" && width > name_width {
+                target(0, name_width, "model");
+                target(name_width + 1, width - name_width - 1, "effort");
+            } else {
+                target(0, width, command);
+            }
+            column += width;
+            line.spans.extend(spans);
+        }
+        line
+    }
+
+    fn status_hit(&self, at: (u16, u16)) -> Option<StatusHit> {
+        let hits = &self.status_hits;
+        if !hits.notice.contains(at.into())
+            && let Some(key) = hits.queue.at(at)
+            && let Some((count, delivery, run)) = hits.waiting
+        {
+            return Some(StatusHit::Queue { key, count, delivery, run });
+        }
+        hits.buttons.iter().find(|(area, _)| area.contains(at.into())).map(|(_, hit)| hit.clone())
+    }
+
+    fn activate_status(&mut self, hit: StatusHit) {
+        match hit {
+            StatusHit::Escape(action) => {
+                if self.escape_action().as_ref() == Some(&action)
+                    && (!self.is_main() || self.agent.is_running() == self.views[&self.viewing].run.is_some())
+                {
+                    if matches!(action, Escape::Follow | Escape::Main) {
+                        self.clear_selections();
+                    }
+                    self.key(KeyCode::Esc.into());
+                }
+            }
+            StatusHit::Queue { key, count, delivery, run } => {
+                let agent = self.shown();
+                let queue = agent.queue();
+                let current = self.views[&self.viewing].run.as_ref().map(|run| run.started);
+                if current != run
+                    || agent.is_running() != run.is_some()
+                    || queue.messages.len() != count
+                    || queue.other_delivery() != delivery
+                {
+                    return;
+                }
+                drop(queue);
+                self.shortcut(key);
+            }
+            StatusHit::Stop(id) => {
+                if self.focus == Focus::Agents(id) {
+                    self.focus_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+                }
+            }
+            StatusHit::Again(time, key) => {
+                if self.pressed.as_ref().is_some_and(|(_, pressed)| *pressed == time) && time.elapsed() < TWICE {
+                    self.key(key);
+                }
+            }
+            StatusHit::Command(command @ ("cd" | "rename")) => {
+                if self.composer.is_empty() {
+                    self.focus = Focus::Input;
+                    self.composer.paste(&format!("/{command} "), false);
+                } else {
+                    self.notify(format!("Finish your draft before /{command}"));
+                }
+            }
+            StatusHit::Command(command) => {
+                if let Some(Err(error)) = self.command(command, "", &[]) {
+                    self.report(&error);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct StatusHits {
+    buttons: Vec<(Rect, StatusHit)>,
+    queue: crate::tui::click::Hints,
+    notice: Rect,
+    waiting: Option<(usize, Delivery, Option<Instant>)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum StatusHit {
+    Command(&'static str),
+    Stop(String),
+    Escape(Escape),
+    Again(Instant, KeyEvent),
+    Queue { key: KeyEvent, count: usize, delivery: Delivery, run: Option<Instant> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Escape {
+    Cancel,
+    Run(Instant),
+    Shell(String),
+    Recap(Instant),
+    Follow,
+    Main,
+    LeaveShell,
+}
+
+impl Escape {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Cancel => "cancel",
+            Self::Run(_) | Self::Shell(_) | Self::Recap(_) => "interrupt",
+            Self::Follow => "back to the end",
+            Self::Main => "back to Main",
+            Self::LeaveShell => "leave shell mode",
+        }
     }
 }
 
@@ -2194,6 +2511,94 @@ mod tests {
         draw(&mut app);
         wait(&mut app, LIMIT * 9);
         assert_eq!((answer.try_recv(), app.questions.len()), (Err(TryRecvError::Empty), 1));
+    }
+
+    fn point(app: &mut App, label: &str) -> (u16, u16) {
+        let frame = draw(app);
+        let offset = frame.rfind(label).unwrap_or_else(|| panic!("No {label} in {frame}"));
+        let cells = frame[..offset].chars().count() as u16;
+        (cells % 80, cells / 80)
+    }
+
+    fn mouse(app: &mut App, kind: MouseEventKind, (column, row): (u16, u16)) {
+        app.input(Input::Mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE }));
+    }
+
+    fn click(app: &mut App, at: (u16, u16)) {
+        mouse(app, MouseEventKind::Down(MouseButton::Left), at);
+        mouse(app, MouseEventKind::Up(MouseButton::Left), at);
+    }
+
+    #[tokio::test]
+    async fn approval_clicks_need_a_settled_question_and_a_matching_release() {
+        let mut app = app("approval-click");
+        let mut answer = ask(&mut app, None);
+        let allow = point(&mut app, "Allow");
+        let reject = point(&mut app, "Reject");
+        click(&mut app, allow);
+        assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+
+        app.questions[0].quiet_since = Instant::now().checked_sub(SETTLE);
+        let down = MouseEventKind::Down(MouseButton::Left);
+        let up = MouseEventKind::Up(MouseButton::Left);
+        click(&mut app, (allow.0 + 5, allow.1));
+        mouse(&mut app, down, allow);
+        mouse(&mut app, up, reject);
+        mouse(&mut app, down, allow);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), reject);
+        mouse(&mut app, up, allow);
+        mouse(&mut app, down, allow);
+        app.input(Input::Resize(90, 24));
+        mouse(&mut app, up, allow);
+        assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+
+        app.input(Input::Paste("unrelated draft".into()));
+        let allow = point(&mut app, "Allow");
+        app.questions[0].quiet_since = Instant::now().checked_sub(SETTLE);
+        mouse(&mut app, down, allow);
+        assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+        draw(&mut app);
+        mouse(&mut app, up, allow);
+        assert_eq!(answer.try_recv(), Ok(Answer::Allow));
+        assert_eq!(app.composer.input().text, "unrelated draft");
+    }
+
+    #[tokio::test]
+    async fn a_press_cannot_answer_a_replacement_question() {
+        let mut app = app("replacement-question");
+        let first = ask(&mut app, None);
+        let mut next = ask(&mut app, None);
+        let at = point(&mut app, "Allow");
+        app.questions[0].quiet_since = Instant::now().checked_sub(SETTLE);
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), at);
+        drop(first);
+        draw(&mut app);
+        app.questions[0].quiet_since = Instant::now().checked_sub(SETTLE);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), at);
+        assert_eq!(next.try_recv(), Err(TryRecvError::Empty));
+
+        let arrow = point(&mut app, "↓ select");
+        click(&mut app, arrow);
+        assert!(draw(&mut app).contains("› Reject"));
+        let confirm = point(&mut app, "confirm");
+        click(&mut app, confirm);
+        assert_eq!(next.try_recv(), Ok(Answer::Reject));
+    }
+
+    #[tokio::test]
+    async fn a_click_cannot_revive_an_expired_question() {
+        let mut app = app("expired-click");
+        let mut answer = ask(&mut app, Some(LIMIT));
+        let mut next = ask(&mut app, None);
+        let at = point(&mut app, "Allow");
+        app.questions[0].quiet_since = Instant::now().checked_sub(SETTLE);
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), at);
+        app.questions[0].waiting_since = Instant::now().checked_sub(LIMIT);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), at);
+        assert_eq!(answer.try_recv(), Ok(Answer::Missing));
+        draw(&mut app);
+        click(&mut app, at);
+        assert_eq!(next.try_recv(), Err(TryRecvError::Empty));
     }
 
     /// Presses a key when the last one was long enough ago.

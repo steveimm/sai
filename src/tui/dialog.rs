@@ -15,6 +15,7 @@ use crate::agent::{Answer, Approval, Caller};
 use crate::diff::DiffLine;
 use crate::text::{display_path, single_line, without_period};
 use crate::tui::cell::Icon;
+use crate::tui::click::Hints;
 use crate::tui::diff;
 use crate::tui::highlight::{highlight, language_of};
 use crate::tui::row::{self, truncate, width, wrap};
@@ -66,7 +67,7 @@ pub fn draw_frame(frame: &mut Frame, area: Rect, title: Line<'static>, sections:
         lines.extend(section);
         first.get_or_insert(start..lines.len().min(room));
     }
-    lines.truncate(room);
+    lines.resize_with(room, Line::default);
     lines.push(divider(inner.width));
     lines.push(hints);
     for (y, line) in (inner.y..inner.bottom()).zip(lines) {
@@ -76,6 +77,12 @@ pub fn draw_frame(frame: &mut Frame, area: Rect, title: Line<'static>, sections:
     }
     let first = first.unwrap_or_default();
     Rect { y: inner.y + first.start as u16, height: first.len() as u16, ..inner }
+}
+
+/// Where the keys were drawn. A window with just one inner row shows only the divider.
+pub fn hint_area(area: Rect) -> Rect {
+    let inner = area.inner(Margin::new(SIDE_COLUMNS, 1));
+    if inner.height < 2 { Rect::default() } else { Rect { y: inner.bottom() - 1, height: 1, ..inner } }
 }
 
 fn divider(width: u16) -> Line<'static> {
@@ -291,18 +298,22 @@ impl List {
         self.move_to(shown.get(target).map(|item| item.id.clone()));
     }
 
+    /// A switch acts on its icon. The rest of the row opens the item as before.
+    pub fn item_at(&self, at: (u16, u16)) -> Option<(&Item, bool)> {
+        if !self.area.contains(at.into()) {
+            return None;
+        }
+        let id = self.drawn.get(usize::from(at.1 - self.area.y))?.as_ref()?;
+        let item = self.shown().into_iter().find(|item| item.id == *id)?;
+        let switch = item.is_on.is_some() && at.0 == self.area.x + 2 && self.area.width > 3;
+        Some((item, switch))
+    }
+
     /// Puts the cursor on the item under the pointer. Returns whether there is one.
     pub fn press(&mut self, at: (u16, u16)) -> bool {
-        if !self.area.contains(at.into()) {
-            return false;
-        }
-        let row = usize::from(at.1 - self.area.y);
-        let id = self.drawn.get(row).and_then(Option::as_ref).filter(|id| self.shown().iter().any(|item| item.id == **id)).cloned();
-        let is_item = id.is_some();
-        if is_item {
-            self.move_to(id);
-        }
-        is_item
+        let Some((item, _)) = self.item_at(at) else { return false };
+        self.move_to(Some(item.id.clone()));
+        true
     }
 
     /// Moves the cursor without going around the ends.
@@ -584,6 +595,8 @@ fn reveal_name(text: &str) -> String {
 /// A question whether a tool call may run.
 pub struct Question {
     pub approval: Approval,
+    choices: [Rect; 2],
+    hints: Hints,
     pub pager: Pager,
     /// The width that the pager was filled for.
     width: Option<usize>,
@@ -598,6 +611,12 @@ pub struct Question {
     pub waiting_since: Option<Instant>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum QuestionHit {
+    Choice(bool),
+    Hint(KeyEvent),
+}
+
 /// What a key did to a question.
 #[derive(Debug, PartialEq)]
 pub enum Reply {
@@ -609,7 +628,18 @@ pub enum Reply {
 impl Question {
     pub fn new(approval: Approval) -> Self {
         let (pager, allow) = (Pager::default(), Some(true));
-        Self { approval, pager, width: None, allow, has_typed: false, fits: false, quiet_since: None, waiting_since: None }
+        Self {
+            approval,
+            choices: [Rect::default(); 2],
+            hints: Hints::default(),
+            pager,
+            width: None,
+            allow,
+            has_typed: false,
+            fits: false,
+            quiet_since: None,
+            waiting_since: None,
+        }
     }
 
     /// Describes the call again, for other colors.
@@ -747,7 +777,33 @@ impl Question {
         u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(QUESTION_ROWS).min(max).max(least)
     }
 
+    pub fn hit(&self, at: (u16, u16)) -> Option<QuestionHit> {
+        if !self.is_ready() || self.approval.reply.is_closed() {
+            return None;
+        }
+        if let Some(index) = self.choices.iter().position(|area| area.contains(at.into())) {
+            return Some(QuestionHit::Choice(index == 0));
+        }
+        self.hints.at(at).map(QuestionHit::Hint)
+    }
+
+    /// A click on a choice selects and confirms it, even if typing cleared the selection.
+    pub fn click(&mut self, hit: QuestionHit) -> Reply {
+        let key = match hit {
+            QuestionHit::Choice(allow) if self.is_ready() && self.fits => {
+                self.allow = Some(allow);
+                KeyCode::Enter.into()
+            }
+            QuestionHit::Choice(_) => return Reply::Handled,
+            QuestionHit::Hint(key) => key,
+        };
+        self.key(key)
+    }
+
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        self.hints.clear();
+        self.choices = [Rect::default(); 2];
+        let buttons = hint_area(area);
         self.quiet_since.get_or_insert_with(Instant::now);
         self.waiting_since.get_or_insert_with(Instant::now);
         let inner = inner_width(area.width);
@@ -763,7 +819,9 @@ impl Question {
         let heading = title(&reveal(&heading));
         if !self.fits {
             let body = self.pager.view(inner, area.height.saturating_sub(frame_rows(1)).into());
-            let mut keys = hints([("esc", "reject")]);
+            let reject = [("esc", "reject")];
+            self.hints.add(Rect { width: buttons.width.saturating_sub(1), ..buttons }, reject);
+            let mut keys = hints(reject);
             keys.extend(self.countdown().into_iter().flatten());
             keys.extend([Span::styled(" · ", dim()), Span::styled("Enlarge the window to allow", warning())]);
             draw_frame(frame, area, heading, vec![body], keys);
@@ -782,9 +840,20 @@ impl Question {
             keys.push(("pgup/pgdn", "scroll"));
         }
         keys.push(("esc", "reject"));
+        let has_note = self.allow.is_none() && self.has_typed;
+        let room = Rect { width: buttons.width.saturating_sub(u16::from(has_note)), ..buttons };
+        self.hints.add(room, keys.iter().copied());
         let mut keys = hints(keys);
-        if self.allow.is_none() && self.has_typed {
+        if has_note {
             keys.push_span(Span::styled(" · Your text is in the input", dim()));
+        }
+        // Only the marker and labels answer the question, never the countdown or the empty space to their right.
+        for (index, label) in ["Allow", "Reject"].iter().enumerate() {
+            let length = 2 + width(label);
+            let has_countdown = index == 1 && self.time_left().is_some();
+            if length + usize::from(has_countdown) <= inner {
+                self.choices[index] = Rect::new(buttons.x, buttons.y - 3 + index as u16, length as u16, 1);
+            }
         }
         draw_frame(frame, area, heading, vec![body, choices], keys);
         self.pager.draw_bar(frame, area);

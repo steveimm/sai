@@ -1,7 +1,10 @@
 //! Runs the real program against a scripted model server.
 
+mod approvals;
 mod claude;
 mod codex;
+mod conversation_clicks;
+mod dialog_clicks;
 mod home;
 mod language;
 mod mcp;
@@ -15,6 +18,7 @@ mod serve;
 mod sessions;
 mod side_chat;
 mod skill_command;
+mod status_clicks;
 mod subagents;
 mod terminal;
 mod tools;

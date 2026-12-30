@@ -89,7 +89,7 @@ src/tui/usage.rs       content of /usage
 src/tui/tree.rs        content of /tree, and where the conversation continues from each row
 src/tui/transcript.rs  list of cells with scrolling, selection and the live response
 src/tui/cell.rs        how each kind of cell looks
-src/tui/click.rs       counts double and triple clicks, for the transcript and the input box
+src/tui/click.rs       clicks on hints, and double and triple clicks in the transcript and input box
 src/tui/panel.rs       the column on the right with the side chat or the pinned message
 src/tui/dialog.rs      dialog frame, list, pager, approval question
 src/tui/form.rs        fields to fill in
@@ -814,8 +814,11 @@ web/src/terminal/      sai and the shells
   For the same reason, a second tab right after one that has sent does nothing, see `App::input_key`,
   and one from before the start only completes, because it can be part of a pasted text.
   From a row below the input box, it only goes back to the draft.
-- A click on an item does what enter does, with the same code, see `App::press_item`.
-  Lists of dialogs are drawn with `List::draw`, which remembers where each item is.
+- Every visible action hint has a click target where the interface draws it.
+  Use the same handlers as for keys, and never turn text from a file, a model or a tool into a button.
+  A click on a list item does what enter does, except for switches, and a click on a suggestion only completes it.
+- The control under the pointer must still be the same when the button comes up, see `App::release_item`.
+  A question has to be ready when the button goes down, and a later question must never get this answer.
 - `›` marks the cursor of a list and the input.
   In shell mode, the `!` that starts the draft is drawn in its place, see `Composer::start`.
   `│` and `╰` frame the output of a tool.

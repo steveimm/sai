@@ -72,7 +72,7 @@ impl Field {
     }
 
     /// The value in one row, and the column of the cursor.
-    fn view(&self, is_focused: bool, width: usize) -> (Line<'static>, Option<usize>) {
+    fn view(&self, is_focused: bool, width: usize, mut option_at: impl FnMut(usize, usize, usize)) -> (Line<'static>, Option<usize>) {
         match &self.input {
             Input::Text { draft, .. } if draft.text.is_empty() => (Line::styled(self.placeholder, dim()), Some(0)),
             Input::Text { draft, cursor, is_secret } => {
@@ -103,7 +103,18 @@ impl Field {
                 // The options in front give way until the one with the cursor fits.
                 let is_cut = |first: &usize| is_focused && first < at && line(&options[*first..=*at]).width() > width;
                 let first = (0..).find(|first| !is_cut(first)).unwrap_or(0);
-                (line(&options[first..]), None)
+                let shown = line(&options[first..]);
+                let visible = width.saturating_sub(usize::from(shown.width() > width));
+                let mut x = 0;
+                for (index, option) in options.iter().enumerate().skip(first) {
+                    let size = option.iter().map(Span::width).sum::<usize>();
+                    if x + size > visible {
+                        break;
+                    }
+                    option_at(index, x, size);
+                    x += size + 2;
+                }
+                (shown, None)
             }
         }
     }
@@ -163,6 +174,29 @@ fn edit(draft: &mut Draft, cursor: &mut usize, key: KeyEvent) -> bool {
     let has_changed = !cut.is_empty();
     draft.cut(cut);
     has_changed
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FieldHit {
+    field: usize,
+    option: Option<usize>,
+}
+
+/// Whole fields and their visible options, relative to the part of the form that was drawn.
+#[derive(Default)]
+pub struct FormHits {
+    area: Rect,
+    fields: Vec<(Rect, FieldHit)>,
+}
+
+impl FormHits {
+    pub fn at(&self, at: (u16, u16)) -> Option<FieldHit> {
+        if !self.area.contains(at.into()) {
+            return None;
+        }
+        let point = (at.0 - self.area.x, at.1 - self.area.y);
+        self.fields.iter().find(|(area, _)| area.contains(point.into())).map(|(_, hit)| *hit)
+    }
 }
 
 /// Fields to fill in, with a text below them.
@@ -246,6 +280,18 @@ impl Form {
         false
     }
 
+    /// A click on an option moves to it and does what space does.
+    pub fn press(&mut self, hit: FieldHit) -> bool {
+        self.go_to(hit.field);
+        if let Some(option) = hit.option
+            && let Input::Options { at, .. } = &mut self.fields[hit.field].input
+        {
+            *at = option;
+            return self.key(KeyEvent::from(KeyCode::Char(' ')));
+        }
+        false
+    }
+
     pub fn paste(&mut self, text: &str) -> bool {
         self.insert(&paste_line(text))
     }
@@ -282,12 +328,12 @@ impl Form {
     }
 
     /// Draws the dialog with the form.
-    pub fn draw(&self, frame: &mut Frame, area: Rect, name: &str, hints: Line<'static>) {
+    pub fn draw(&self, frame: &mut Frame, area: Rect, name: &str, hints: Line<'static>, hits: &mut FormHits) {
         // In a very low window, the text gets the row of the divider above it.
         let is_low = area.height < frame_rows(2) + 2;
         let height = area.height.saturating_sub(frame_rows(if is_low { 1 } else { 2 }));
-        let ([fields, note], cursor) = self.lines(inner_width(area.width), height.into());
-        draw_frame(frame, area, title(name), vec![fields, note], hints);
+        let ([fields, note], cursor) = self.lines(inner_width(area.width), height.into(), hits);
+        hits.area = draw_frame(frame, area, title(name), vec![fields, note], hints);
         if let Some((x, y)) = cursor {
             frame.set_cursor_position((area.x + SIDE_COLUMNS + x, area.y + TOP_ROWS + y));
         }
@@ -300,7 +346,7 @@ impl Form {
 
     /// The fields and the text below them in at most `height` rows, and the column and the row of the cursor.
     /// In a low window, the field with the cursor stays in view, and in one row what the user has to know.
-    pub fn lines(&self, width: usize, height: usize) -> ([Vec<Line<'static>>; 2], Option<(u16, u16)>) {
+    pub fn lines(&self, width: usize, height: usize, hits: &mut FormHits) -> ([Vec<Line<'static>>; 2], Option<(u16, u16)>) {
         let least = usize::from(height > 1 || self.note.is_none());
         let mut note = self.note(width);
         let hidden = note.split_off(note.len().min(height.saturating_sub(least)));
@@ -314,14 +360,22 @@ impl Form {
         let shown = (height - note.len()).min(self.fields.len());
         let first = (self.focus + 1).saturating_sub(shown);
 
+        hits.fields.clear();
         let labels = self.fields.iter().map(|field| row::width(field.label)).max().unwrap_or(0);
         let left = 2 + labels + GAP;
         let mut cursor = None;
         let mut line = |(index, field): (usize, &Field)| {
             let is_focused = index == self.focus;
-            let (value, column) = field.view(is_focused, width.saturating_sub(left));
+            let y = (index - first) as u16;
+            let mut remember = |x: usize, width: usize, option| {
+                hits.fields.push((Rect::new(x as u16, y, width as u16, 1), FieldHit { field: index, option }));
+            };
+            let (value, column) = field.view(is_focused, width.saturating_sub(left), |option, x, size| {
+                remember(left + x, size, Some(option));
+            });
+            remember(0, width, None);
             if is_focused {
-                cursor = column.map(|column| ((left + column) as u16, (index - first) as u16));
+                cursor = column.map(|column| ((left + column) as u16, y));
             }
             let style = if is_focused { accent() } else { Style::new() };
             let label = format!("{:<1$}", field.label, labels + GAP);
@@ -355,7 +409,7 @@ mod tests {
     }
 
     fn shown(form: &Form, width: usize, height: usize) -> (Vec<String>, Option<(u16, u16)>) {
-        let ([fields, note], cursor) = form.lines(width, height);
+        let ([fields, note], cursor) = form.lines(width, height, &mut FormHits::default());
         (fields.iter().chain(&note).map(|line| line.to_string().trim_end().to_string()).collect(), cursor)
     }
 
@@ -390,6 +444,30 @@ mod tests {
             })
         );
         press(&mut form, KeyCode::Char(' '));
+        assert_eq!(form.chosen(2), ["mid"]);
+    }
+
+    #[test]
+    fn clicks_follow_visible_fields_and_skip_cut_options() {
+        let mut form = form();
+        form.go_to(2);
+        press(&mut form, KeyCode::Right);
+        press(&mut form, KeyCode::Right);
+
+        let draw = |form: &Form, width| {
+            let mut hits = FormHits::default();
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 10)).unwrap();
+            terminal.draw(|frame| form.draw(frame, frame.area(), "Model", Line::default(), &mut hits)).unwrap();
+            hits
+        };
+        // Only the last field fits, and only its last two options.
+        let hits = draw(&form, 27);
+        assert!(form.press(hits.at((12, 3)).unwrap()));
+        assert_eq!(form.chosen(2), ["mid"]);
+        assert!(hits.at((12, 4)).is_none());
+
+        let hits = draw(&form, 18);
+        assert!(!form.press(hits.at((12, 3)).unwrap()));
         assert_eq!(form.chosen(2), ["mid"]);
     }
 

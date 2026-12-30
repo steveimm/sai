@@ -25,6 +25,14 @@ pub enum Join {
     Decoration,
 }
 
+/// A hint supplied by sai itself, never by the text of a message or a command.
+#[derive(Debug, Clone, Copy)]
+pub enum Hint {
+    Help,
+    Expand,
+    Background,
+}
+
 /// One screen row of the transcript.
 #[derive(Debug, Clone)]
 pub struct Row {
@@ -34,11 +42,12 @@ pub struct Row {
     pub gutter: usize,
     /// Whether a click here shows or hides the details of the cell.
     pub toggles: bool,
+    pub hint: Option<Hint>,
 }
 
 impl Row {
     pub fn new(line: impl Into<Line<'static>>) -> Self {
-        Self { line: line.into(), join: Join::Newline, gutter: 0, toggles: false }
+        Self { line: line.into(), join: Join::Newline, gutter: 0, toggles: false, hint: None }
     }
 
     /// A row that is never copied.
@@ -55,6 +64,17 @@ impl Row {
         self.gutter += prefix.width();
         self.line.spans.insert(0, prefix);
         self
+    }
+
+    /// The help line can wrap. Other hints are the last two spans of their row.
+    pub fn hint_at(&self, column: usize, width: usize) -> Option<Hint> {
+        let hint = self.hint?;
+        let end = line_width(&self.line);
+        let start = match hint {
+            Hint::Help => self.gutter,
+            Hint::Expand | Hint::Background => end - self.line.spans.iter().rev().take(2).map(Span::width).sum::<usize>(),
+        };
+        (end <= width && (start..end).contains(&column)).then_some(hint)
     }
 
     pub fn toggling(mut self) -> Self {

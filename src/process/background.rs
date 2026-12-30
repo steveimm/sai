@@ -200,6 +200,8 @@ struct JobState {
 /// A shell command of the agent or the user. One of the tool bash or with `!` starts in the foreground and can move to the background.
 pub struct Job {
     pub id: String,
+    /// The call of bash or the command with `!` that started this job in the foreground.
+    pub call: Option<String>,
     pub spec: CommandSpec,
     pub started: DateTime<Local>,
     state: Mutex<JobState>,
@@ -469,7 +471,7 @@ impl Background {
         self.changed.subscribe()
     }
 
-    pub fn start(self: &Arc<Self>, spec: CommandSpec, background: bool) -> Result<Arc<Job>> {
+    pub fn start(self: &Arc<Self>, spec: CommandSpec, call: Option<&str>) -> Result<Arc<Job>> {
         if spec.command.trim().is_empty() {
             bail!("Provide a non-empty command.");
         }
@@ -479,7 +481,7 @@ impl Background {
             let (number, id, log) = tasks.create_log("process");
             let state = JobState {
                 status: Status::Running,
-                background,
+                background: call.is_none(),
                 exit_code: None,
                 error: None,
                 finished: None,
@@ -488,6 +490,7 @@ impl Background {
             };
             let job = Arc::new(Job {
                 id,
+                call: call.map(String::from),
                 spec,
                 started: Local::now(),
                 state: Mutex::new(state),
@@ -573,11 +576,14 @@ impl Background {
     }
 
     /// Moves the most recently started foreground command to the background.
-    pub fn move_latest(&self) -> Option<String> {
+    pub fn move_latest(&self, expected: Option<&str>) -> Option<String> {
         let job = self.latest_foreground()?;
+        if expected.is_some_and(|id| id != job.id) {
+            return None;
+        }
         {
             let mut state = job.state();
-            if state.status != Status::Running {
+            if state.status != Status::Running || state.background {
                 return None;
             }
             state.background = true;
@@ -801,10 +807,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_click_on_an_older_command_cannot_move_the_new_one() {
+        let folder = std::env::temp_dir().join(format!("sai-background-{}", new_id()));
+        let background = Background::new(folder.clone());
+        let first = background.start(spec("sleep 300"), Some("first")).unwrap();
+        let second = background.start(spec("sleep 300"), Some("second")).unwrap();
+        assert_eq!(background.latest_foreground().unwrap().call.as_deref(), Some("second"));
+        assert_eq!(background.move_latest(Some(&first.id)), None);
+        assert_eq!(background.move_latest(Some(&second.id)).as_deref(), Some(second.id.as_str()));
+        assert_eq!(background.latest_foreground().unwrap().call.as_deref(), Some("first"));
+        background.shutdown().await;
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
     async fn the_end_of_a_command_of_the_user_is_no_work_for_the_agent() {
         let folder = std::env::temp_dir().join(format!("sai-background-{}", new_id()));
         let background = Background::new(folder.clone());
-        background.start(spec("true"), true).unwrap().done.cancelled().await;
+        background.start(spec("true"), None).unwrap().done.cancelled().await;
 
         assert!(!background.has_updates() && background.take_updates().is_empty());
         assert_eq!(background.take_user_updates().len(), 1);
@@ -814,7 +834,7 @@ mod tests {
     #[tokio::test]
     async fn a_log_that_could_not_be_written_is_not_named() {
         let background = Background::new("/dev/null/logs".into());
-        let job = background.start(spec("echo a"), true).unwrap();
+        let job = background.start(spec("echo a"), None).unwrap();
         job.done.cancelled().await;
 
         assert_eq!((job.view().output.as_str(), job.view().log_path), ("a\n", None));
@@ -825,9 +845,9 @@ mod tests {
     async fn a_finished_process_stays_in_the_list_without_an_open_file() {
         let folder = std::env::temp_dir().join(format!("sai-finished-{}", new_id()));
         let background = Background::new(folder.clone());
-        let first = background.start(spec("sleep 300"), true).unwrap();
+        let first = background.start(spec("sleep 300"), None).unwrap();
         for _ in 0..LISTED_FINISHED {
-            background.start(spec("true"), true).unwrap().done.cancelled().await;
+            background.start(spec("true"), None).unwrap().done.cancelled().await;
         }
         first.stop();
         first.done.cancelled().await;
@@ -846,7 +866,7 @@ mod tests {
         let background = Background::new(folder.clone());
         let spec =
             CommandSpec { command: "true".into(), cwd: folder.clone(), label: None, instruction: None, timeout: None, by_user: false };
-        let job = background.start(spec.clone(), true).unwrap();
+        let job = background.start(spec.clone(), None).unwrap();
         job.done.cancelled().await;
 
         for value in [job.info(), json!(background.take_updates()), background.watch(WatchMode::OnChange, Duration::from_secs(60), spec)] {

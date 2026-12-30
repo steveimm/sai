@@ -807,6 +807,17 @@ impl Composer {
         Key::Submit(Delivery::FollowUp)
     }
 
+    pub fn completion_at(&self, at: (u16, u16)) -> Option<(usize, String)> {
+        self.popup.as_ref()?.hit(at)
+    }
+
+    /// A click only completes, as tab does. Enter could submit the command.
+    pub fn choose_completion(&mut self, index: usize, insert: &str) {
+        if self.popup.as_mut().is_some_and(|popup| popup.choose(index, insert)) {
+            self.accept(false);
+        }
+    }
+
     fn accept(&mut self, enter: bool) -> Key {
         let Some(popup) = self.popup.take() else { return Key::Ignored };
         let Some(item) = popup.selected() else { return Key::Ignored };
@@ -1585,6 +1596,35 @@ mod tests {
             Line::from(vec![Span::raw("   /resume   "), Span::styled("About resume", dim())]),
             Line::from(" ".repeat(25)),
         ]);
+    }
+
+    #[test]
+    fn a_click_on_a_suggestion_completes_only_the_item_that_was_shown() {
+        let mut composer = with_commands("/");
+        let mut terminal = Terminal::new(TestBackend::new(25, 4)).unwrap();
+        let area = Rect::new(0, 0, 25, 3);
+        terminal
+            .draw(|frame| {
+                composer.draw_popup(frame, area);
+            })
+            .unwrap();
+        let (index, insert) = composer.completion_at((5, 2)).unwrap();
+        assert_eq!(insert, "/resume");
+        assert!(composer.completion_at((0, 2)).is_none());
+        write(&mut composer, "m");
+        assert!(composer.completion_at((5, 2)).is_none());
+        composer.choose_completion(index, &insert);
+        assert_eq!(composer.text(), "/m");
+
+        terminal
+            .draw(|frame| {
+                composer.draw_popup(frame, area);
+            })
+            .unwrap();
+        let (index, insert) = composer.completion_at((5, 1)).unwrap();
+        composer.choose_completion(index, &insert);
+        assert_eq!(composer.text(), "/model ");
+        assert_eq!(press(&mut composer, "tab"), Key::Ignored);
     }
 
     #[test]

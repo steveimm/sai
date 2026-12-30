@@ -20,7 +20,7 @@ use crate::text::{count_freed, format_duration, plain, plural, single_line};
 use crate::tui::cell::{self, Cell, FROM_MAIN, Icon, Tool, skill_title};
 use crate::tui::click::Click;
 use crate::tui::markdown::Stream;
-use crate::tui::row::{self, Join, Row};
+use crate::tui::row::{self, Hint, Join, Row};
 use crate::tui::scrollbar::ScrollBar;
 use crate::tui::theme::{bold, dim, reversed, theme};
 
@@ -120,6 +120,13 @@ impl Block {
 
 /// The file and the name of each skill.
 pub type Skills = Arc<Vec<(PathBuf, String)>>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TranscriptHit {
+    Help,
+    Expand(usize),
+    Background(String),
+}
 
 /// A scrollable list of cells. Only the cells on screen are laid out.
 #[derive(Default)]
@@ -241,6 +248,10 @@ impl Transcript {
     /// Shows the start of the conversation, in place of an earlier version of it.
     /// The first one has to be there before anything is drawn, because positions count blocks.
     pub fn set_header(&mut self, lines: Vec<Line<'static>>) {
+        // The model list can arrive between a press on the help hint and its release.
+        if matches!(self.blocks.first().map(|block| &block.cell), Some(Cell::Header(current)) if *current == lines) {
+            return;
+        }
         let header = Block::new(Cell::Header(lines), false);
         match self.blocks.first_mut() {
             Some(first) if matches!(first.cell, Cell::Header(_)) => *first = header,
@@ -541,17 +552,14 @@ impl Transcript {
         }
     }
 
-    /// Marks the running command that alt+b would move to the background, which is the one that was started last.
-    pub fn set_movable(&mut self, movable: bool) {
-        let started = |block: &Block| match &block.cell {
-            Cell::Tool(tool) if movable && tool.is_command() && tool.is_running() => tool.started,
-            _ => None,
-        };
-        let latest = self.blocks.iter().filter_map(started).max();
+    /// Only the command that alt+b would move has the hint, even if two calls started out of order.
+    pub fn set_movable(&mut self, job: Option<(&str, &str)>) {
         for block in &mut self.blocks {
-            let can_move = latest.is_some() && started(block) == latest;
             if let Cell::Tool(tool) = &mut block.cell {
-                tool.can_move = can_move;
+                let id = job.filter(|(call, _)| *call == tool.id && tool.is_running()).map(|(_, id)| id);
+                if tool.movable.as_deref() != id {
+                    tool.movable = id.map(String::from);
+                }
             }
         }
     }
@@ -804,6 +812,12 @@ impl Transcript {
         self.rows(block).iter().enumerate().map(|(index, row)| if Some(index) == label { 0 } else { text(row) }).collect()
     }
 
+    /// A panel or the input can take the whole window. The last rows no longer answer clicks.
+    pub fn hide(&mut self) {
+        self.area.height = 0;
+        self.visible.clear();
+    }
+
     pub fn draw(&mut self, buffer: &mut Buffer, area: Rect) {
         // The column of the scroll bar is always reserved, so that nothing is laid out again when it appears.
         let column = Rect { x: area.right().saturating_sub(1), width: area.width.min(1), ..area };
@@ -907,6 +921,24 @@ impl Transcript {
             Some(&at) if y >= self.area.y => Some(Point { at, column }),
             Some(&at) => Some(Point { at, column: 0 }),
             None => self.visible.last().map(|&at| Point { at, column: BELOW }),
+        }
+    }
+
+    /// Look only at the layout of the last frame. A replaced block can no longer answer a click.
+    pub fn hint_at(&self, (x, y): (u16, u16)) -> Option<TranscriptHit> {
+        if !self.area.contains((x, y).into()) || self.is_covered && y == self.area.y {
+            return None;
+        }
+        let at = self.visible.get(usize::from(y - self.area.y))?;
+        let block = self.blocks.get(at.block)?;
+        let (width, _, rows) = block.layout.as_ref()?;
+        match rows.get(at.row)?.hint_at(usize::from(x - self.area.x), *width)? {
+            Hint::Help => Some(TranscriptHit::Help),
+            Hint::Expand => Some(TranscriptHit::Expand(at.block)),
+            Hint::Background => match &block.cell {
+                Cell::Tool(tool) if tool.is_running() => tool.movable.clone().map(TranscriptHit::Background),
+                _ => None,
+            },
         }
     }
 
@@ -1400,6 +1432,7 @@ mod tests {
         let shown = draw(&mut transcript, 20);
         assert_eq!((shown[1].as_str(), shown[7].as_str()), ("│ … 20 earlier lines · ctrl+o expand", "│ line-25"));
 
+        assert_eq!(transcript.hint_at((25, 1)), Some(TranscriptHit::Expand(0)));
         for _ in 0..2 {
             press(&mut transcript, 5, 7);
             transcript.drag(5, 7);
@@ -1589,6 +1622,39 @@ mod tests {
     }
 
     #[test]
+    fn only_the_hints_sai_drew_are_clickable() {
+        let mut transcript = Transcript::default();
+        transcript.set_header(vec![cell::help_hint()]);
+        transcript.push(Cell::Prompt("/help show keys and commands".into()));
+        transcript.start_shell("mine", "sleep 1");
+        transcript.set_output("mine", "ctrl+o expand\nsend to background".into());
+        transcript.set_movable(Some(("mine", "process-1")));
+        let rows = draw_at(&mut transcript, 80, 30);
+        let at = |text: &str| {
+            rows.iter()
+                .enumerate()
+                .find_map(|(y, line)| {
+                    let x = line.find(text)?;
+                    Some((row::width(&line[..x]) as u16 + 1, y as u16))
+                })
+                .unwrap()
+        };
+        let help = at("show keys");
+        assert_eq!(transcript.hint_at(help), Some(TranscriptHit::Help));
+        assert_eq!(transcript.hint_at((1, help.1)), None);
+        assert_eq!(transcript.hint_at(at("› /help")), None);
+        assert_eq!(transcript.hint_at(at("ctrl+o")), None);
+        assert_eq!(transcript.hint_at(at("send to background")), None);
+
+        let move_it = at(&format!("{}+b", crate::tui::theme::ALT));
+        assert_eq!(transcript.hint_at(move_it), Some(TranscriptHit::Background("process-1".into())));
+        transcript.finish_tool(finished("mine", "!", ToolStatus::Completed));
+        assert_eq!(transcript.hint_at(move_it), None);
+        transcript.hide();
+        assert_eq!(transcript.hint_at(help), None);
+    }
+
+    #[test]
     fn the_command_that_was_started_last_can_move_to_the_background() {
         let mut transcript = Transcript::default();
         transcript.text("I will build it.");
@@ -1603,13 +1669,17 @@ mod tests {
         transcript.finish_response(&Assistant { text: "I will build it.".into(), tool_calls: vec![call], ..Assistant::default() });
         transcript.start_tool("call");
 
-        transcript.set_movable(true);
-        assert!(transcript.tool("call").unwrap().can_move && !transcript.tool("mine").unwrap().can_move);
+        transcript.set_movable(Some(("mine", "process-1")));
+        assert_eq!(transcript.tool("mine").unwrap().movable.as_deref(), Some("process-1"));
+        assert!(transcript.tool("call").unwrap().movable.is_none());
+        transcript.set_movable(Some(("call", "process-2")));
+        assert_eq!(transcript.tool("call").unwrap().movable.as_deref(), Some("process-2"));
+        assert!(transcript.tool("mine").unwrap().movable.is_none());
         transcript.finish_tool(finished("call", "bash", ToolStatus::Completed));
-        transcript.set_movable(true);
-        assert!(transcript.tool("mine").unwrap().can_move);
-        transcript.set_movable(false);
-        assert!(!transcript.tool("mine").unwrap().can_move);
+        transcript.set_movable(Some(("mine", "process-1")));
+        assert_eq!(transcript.tool("mine").unwrap().movable.as_deref(), Some("process-1"));
+        transcript.set_movable(None);
+        assert!(transcript.tool("mine").unwrap().movable.is_none());
     }
 
     #[test]
