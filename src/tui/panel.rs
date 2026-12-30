@@ -11,13 +11,14 @@ use tokio::task::JoinHandle;
 use crate::agent::prompt::as_typed;
 use crate::agent::{Agent, Delivery};
 use crate::tui::app::{App, Focus, NO_PROVIDER, View, check_images, drive, take_back, take_rows, waiting_lines};
+use crate::tui::click::Hints;
 use crate::tui::commands::{is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::Question;
 use crate::tui::draft::Prompt;
 use crate::tui::row::{MARGIN, inset, truncate};
 use crate::tui::theme::{accent, bold, dim, hints, reversed};
-use crate::tui::transcript::Transcript;
+use crate::tui::transcript::{Transcript, TranscriptHit};
 
 /// Narrower windows have no room for two columns.
 pub const SPLIT_WIDTH: u16 = 90;
@@ -27,6 +28,15 @@ const MIN_WIDTHS: (u16, u16) = (30, 40);
 pub const MIN_PANEL_ROWS: usize = 3;
 /// The part of the window that the panel takes until the user drags its line.
 const SHARE: f32 = 0.42;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConversationHit {
+    Completion { owner: String, index: usize, insert: String },
+    Transcript { owner: String, hit: TranscriptHit },
+    Pin { index: usize, key: KeyEvent },
+    Side { id: String, key: KeyEvent, busy: bool },
+    Ask(String),
+}
 
 /// The column on the right. It shows the side chat, or the pinned message while that is closed.
 #[derive(Default)]
@@ -41,6 +51,10 @@ pub struct Panel {
     area: Rect,
     line: Rect,
     close: Rect,
+    hints: Hints,
+    ask: Rect,
+    /// The same escape key can mean interrupt or back.
+    busy: bool,
     /// The input of the side chat.
     pub input: Rect,
     pointer: Position,
@@ -107,6 +121,83 @@ impl App {
         }
     }
 
+    /// The popup can cover both columns. A click on an item must still belong to the same input on release.
+    pub fn conversation_hit(&self, at: (u16, u16)) -> Option<ConversationHit> {
+        if self.is_covered() {
+            return None;
+        }
+        if self.popup_area.contains(at.into()) {
+            let (owner, composer) = match self.focus {
+                Focus::Input => (&self.viewing, &self.composer),
+                Focus::Side => {
+                    let side = self.panel.side.as_ref()?;
+                    (&side.agent.id, &side.composer)
+                }
+                _ => return None,
+            };
+            let (index, insert) = composer.completion_at(at)?;
+            return Some(ConversationHit::Completion { owner: owner.clone(), index, insert });
+        }
+
+        let panel = &self.panel;
+        let owner = if panel.contains(at) {
+            let key = if panel.close.contains(at.into()) {
+                Some(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL))
+            } else {
+                panel.hints.at(at)
+            };
+            if panel.shows_pin() {
+                return Some(ConversationHit::Pin { index: panel.pin.as_ref()?.0, key: key? });
+            }
+            let side = panel.side.as_ref()?;
+            let id = &side.agent.id;
+            if panel.ask.contains(at.into()) {
+                return Some(ConversationHit::Ask(id.clone()));
+            }
+            if let Some(key) = key {
+                if key.code == KeyCode::Esc && panel.busy != (side.agent.is_running() || self.is_side_connecting()) {
+                    return None;
+                }
+                return Some(ConversationHit::Side { id: id.clone(), key, busy: panel.busy });
+            }
+            id
+        } else {
+            &self.viewing
+        };
+        let hit = self.views.get(owner)?.transcript.hint_at(at)?;
+        Some(ConversationHit::Transcript { owner: owner.clone(), hit })
+    }
+
+    pub fn activate_conversation(&mut self, hit: ConversationHit) {
+        match hit {
+            ConversationHit::Completion { index, insert, .. } => self.typing().choose_completion(index, &insert),
+            ConversationHit::Ask(_) => self.focus = Focus::Side,
+            ConversationHit::Pin { key, .. } | ConversationHit::Side { key, .. } if key.code == KeyCode::Char('d') => {
+                self.close_panel();
+            }
+            ConversationHit::Pin { key, .. } => {
+                self.pin_key(key);
+            }
+            ConversationHit::Side { key, .. } if self.focus == Focus::Side => self.key(key),
+            ConversationHit::Side { .. } => {}
+            ConversationHit::Transcript { owner, hit } => match hit {
+                TranscriptHit::Help => {
+                    let _ = self.command("help", "", &[]);
+                }
+                TranscriptHit::Expand(_) => {
+                    if let Some(view) = self.views.get_mut(&owner) {
+                        view.transcript.toggle_details();
+                    }
+                }
+                TranscriptHit::Background(id) => {
+                    if self.typing().is_empty() {
+                        self.move_command(Some(&id));
+                    }
+                }
+            },
+        }
+    }
+
     /// The widths of the conversation and of the panel next to it. None when the panel is not there or has no room.
     pub fn split(&self, window: u16) -> Option<(u16, u16)> {
         let is_shown = window >= SPLIT_WIDTH && (self.panel.is_side_open || self.panel.pin.is_some());
@@ -118,6 +209,8 @@ impl App {
     /// Draws the panel and returns the room that is left for the conversation.
     pub fn draw_panel(&mut self, frame: &mut Frame, area: Rect) -> Rect {
         (self.panel.area, self.panel.line, self.panel.close, self.panel.input) = Default::default();
+        self.panel.hints.clear();
+        self.panel.ask = Rect::default();
         let is_split = area.width >= SPLIT_WIDTH;
         let alone = (!is_split && self.reads_side()).then_some((0, area.width));
         let Some((conversation, width)) = self.split(area.width).or(alone) else { return area };
@@ -154,13 +247,10 @@ impl App {
         Rect { width: conversation, ..area }
     }
 
-    /// Handles a click on the frame of the panel. Returns whether it was one.
+    /// Starts dragging the border of the panel.
     pub fn press_panel(&mut self, at: (u16, u16)) -> bool {
         // Replaces a drag whose end was never reported.
         self.panel.resizing = self.panel.line.contains(at.into()).then(|| at.0 - self.panel.line.x);
-        if self.panel.close.contains(at.into()) {
-            return self.close_panel();
-        }
         self.panel.resizing.is_some()
     }
 
@@ -211,9 +301,15 @@ impl App {
         if !keys.is_empty() {
             let text = inset(keys);
             let browse = (!self.is_covered()).then_some(("shift+↑/↓", "browse"));
-            let all = hints(browse.into_iter().chain(self.close_key()));
+            let all = browse.into_iter().chain(self.close_key());
             // The x in the corner closes it too.
-            let shown = if all.width() <= text.width.into() { all } else { hints(browse) };
+            let shown = if hints(all.clone()).width() <= text.width.into() {
+                self.panel.hints.add(text, all.clone());
+                hints(all)
+            } else {
+                self.panel.hints.add(text, browse);
+                hints(browse)
+            };
             frame.buffer_mut().set_line(text.x, text.y, &shown, text.width);
         }
         if let Some((_, pin)) = &mut self.panel.pin {
@@ -390,6 +486,7 @@ impl App {
         let activity = view.activity().or_else(|| self.is_side_connecting().then(|| "Connecting".into()));
         let activity = activity.map(|activity| if is_asking { "Waiting for approval".into() } else { activity });
         let is_busy = activity.is_some();
+        self.panel.busy = is_busy;
         let status = activity.map(|activity| self.progress_line(activity, view.progress(), None, text.width.into()));
         // Between sending and the start of the run, a question would only flash up.
         let mut waiting = if is_busy { waiting_lines(&side.agent.queue().messages, |_| "next") } else { Vec::new() };
@@ -397,8 +494,9 @@ impl App {
             waiting.push(Line::default());
         }
 
+        let ask_side = ("/btw", "ask");
         let keys = match self.focus {
-            _ if is_covered || side.composer.completing() => Line::default(),
+            _ if is_covered || side.composer.completing() => Vec::new(),
             Focus::Side => {
                 let ask = ("enter", "ask");
                 let escape = ("esc", if is_busy { "interrupt" } else { "back" });
@@ -408,16 +506,25 @@ impl App {
                 // Whoever has asked something knows enter, so this gives way first.
                 let lines =
                     [vec![ask, escape, close, clear], vec![escape, close, clear], vec![if is_busy { escape } else { close }, clear]];
-                let mut lines = lines.into_iter().filter(|_| !view.transcript.is_empty()).map(hints);
-                lines.find(|line| line.width() <= text.width.into()).unwrap_or_else(|| hints([ask, escape, close]))
+                let mut lines = lines.into_iter().filter(|_| !view.transcript.is_empty());
+                lines.find(|pairs| hints(pairs.iter().copied()).width() <= text.width.into()).unwrap_or_else(|| vec![ask, escape, close])
             }
-            _ => hints([("/btw", "ask")].into_iter().chain(close_key)),
+            _ => [ask_side].into_iter().chain(close_key).collect(),
         };
 
         let Some(side) = &mut self.panel.side else { return };
         let mut rest = body;
         // In a low window, the input is more useful than its keys.
         let keys_area = take_rows(&mut rest, usize::from(body.height > 3));
+        let keys_rect = Rect { y: keys_area.y, height: keys_area.height, ..text };
+        self.panel.hints.add(keys_rect, keys.iter().copied());
+        if keys.first() == Some(&ask_side) {
+            let width = hints([ask_side]).width() as u16;
+            if width <= text.width {
+                self.panel.ask = Rect { width, ..keys_rect };
+            }
+        }
+        let keys = hints(keys);
         let input = take_rows(&mut rest, side.composer.height(body.width, (body.height / 2).max(3)).into());
         side.composer.draw(frame, input, has_keys, "Ask a side question");
         self.panel.input = input;

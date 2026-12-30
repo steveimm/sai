@@ -77,6 +77,22 @@ impl Terminal {
         self.write(&format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m"));
     }
 
+    /// The first cell of the last occurrence, because the transcript can name a key too.
+    pub fn place_of(&mut self, text: &str) -> (u16, u16) {
+        self.wait_for(text);
+        let cells: Vec<char> = text.chars().collect();
+        let find = |(row, line): (usize, &Vec<char>)| {
+            let column = line.windows(cells.len()).rposition(|part| part == cells)?;
+            Some((column as u16 + 1, row as u16 + 1))
+        };
+        self.screen.iter().enumerate().rev().find_map(find).unwrap()
+    }
+
+    pub fn click_text(&mut self, text: &str) {
+        let (column, row) = self.place_of(text);
+        self.click(column, row);
+    }
+
     /// Waits until sai has written this text, or until a row that it has changed has it.
     /// sai skips each character that is already in its place.
     fn read_until(&mut self, text: &str) {
@@ -300,7 +316,7 @@ fn view_subagent(sandbox: &Sandbox) -> Terminal {
 }
 
 /// What the main agent and the subagent do until the user writes something.
-fn start_subagent(request: &Value) -> Reply {
+pub fn start_subagent(request: &Value) -> Reply {
     match last(request) {
         "Go" => calls(&[("subagent", json!({ "action": "start", "title": "Look", "task": "Find it" }))]),
         "<task>\nFind it\n</task>" => calls(&[("bash", json!({ "command": "until [ -e go ]; do sleep 0.05; done" }))]),

@@ -10,11 +10,10 @@ use crate::config::{Config, check_variable};
 use crate::text::{display_path, single_line};
 use crate::tui::app::App;
 use crate::tui::cell::Icon;
-use crate::tui::commands::{Dialog, Kind, text_lines};
+use crate::tui::commands::{Dialog, DialogHits, Kind, text_lines};
 use crate::tui::composer::is_system_key;
 use crate::tui::dialog::{Item, List};
 use crate::tui::form::{Field, Form};
-use crate::tui::theme::hints;
 use crate::variables;
 
 // The fields of the form.
@@ -30,7 +29,7 @@ const MIN_CHARS: usize = 16;
 
 /// The form for one variable in `[env]` of the config. It was opened from the list and goes back to it.
 pub struct Variable {
-    form: Form,
+    pub(super) form: Form,
     /// The name and the value that the user has seen, or None for a new one.
     old: Option<(String, String)>,
     /// The item of the list with the cursor.
@@ -82,9 +81,10 @@ impl Variable {
         self.form.height(width)
     }
 
-    pub fn draw(&self, frame: &mut Frame, area: Rect) {
+    pub fn draw(&self, frame: &mut Frame, area: Rect, hits: &mut DialogHits) {
         let title = if self.old.is_some() { "Change a variable" } else { "Add a variable" };
-        self.form.draw(frame, area, title, hints([("tab", "next"), ("enter", "save"), ("esc", "back")]));
+        let keys = hits.hints(area, [("tab", "next"), ("enter", "save"), ("esc", "back")]);
+        self.form.draw(frame, area, title, keys, &mut hits.fields);
     }
 }
 

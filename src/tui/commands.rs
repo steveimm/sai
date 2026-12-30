@@ -27,12 +27,15 @@ use crate::text::{
 };
 use crate::tui::app::{App, Focus, Request, View};
 use crate::tui::cell::{Cell, Icon, status_icon};
+use crate::tui::click::{self, Hints};
 use crate::tui::complete::{Command, typed_path};
-use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, inner_width, title};
+use crate::tui::dialog::{Item, List, Pager, draw_frame, frame_rows, hint_area, inner_width, title};
 use crate::tui::draft::{Image, Prompt};
+use crate::tui::form::{FieldHit, FormHits};
 use crate::tui::history;
 use crate::tui::panel::SPLIT_WIDTH;
 use crate::tui::provider::Setup;
+use crate::tui::row;
 use crate::tui::theme::{ALT, ANSWER_KEYS, EDIT_KEY, bold, dim, error, hints};
 use crate::tui::transcript::{Transcript, prompt_text};
 use crate::tui::tree::Tree;
@@ -125,7 +128,70 @@ pub enum Dialog {
     Variable(Box<Variable>),
 }
 
+/// Which action the user saw, even when a list or a form changes before the release.
+#[derive(Debug, Clone, PartialEq)]
+enum Page {
+    List(Kind, Option<String>),
+    Text(String, Option<Source>),
+    Confirm(Next),
+    Models(Option<String>),
+    Setup(usize, Option<Icon>),
+    Variable(usize, Option<Icon>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Action {
+    Key(KeyEvent),
+    Item { at: (u16, u16), id: String, key: KeyCode },
+    Field(FieldHit),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DialogHit {
+    page: Page,
+    action: Action,
+}
+
+impl DialogHit {
+    pub fn is_step(&self) -> bool {
+        matches!(&self.action, Action::Key(key) if click::is_step(*key))
+    }
+}
+
+#[derive(Default)]
+pub struct DialogHits {
+    page: Option<Page>,
+    keys: Hints,
+    pub fields: FormHits,
+}
+
+impl DialogHits {
+    pub fn hints<'a>(&mut self, area: Rect, pairs: impl IntoIterator<Item = (&'a str, &'a str)> + Clone) -> Line<'static> {
+        // With only one row, a warning replaces the field.
+        let warning = matches!(self.page, Some(Page::Setup(_, Some(_)) | Page::Variable(_, Some(_))));
+        let has_body = area.height > frame_rows(1) + u16::from(warning);
+        let shown = |(key, _): &(&str, &str)| has_body || *key == "esc";
+        self.keys.clear();
+        self.keys.add(hint_area(area), pairs.clone().into_iter().filter(shown));
+        hints(pairs.into_iter().filter(shown))
+    }
+}
+
 impl Dialog {
+    fn page(&self) -> Page {
+        let id = |list: &List| list.selected().map(|item| item.id.clone());
+        match self {
+            Self::List { kind, list, .. } => Page::List(*kind, id(list)),
+            Self::Text { title, source, .. } => Page::Text(title.clone(), source.clone()),
+            Self::Confirm { then, .. } => Page::Confirm(then.clone()),
+            Self::Setup(setup) => match &setup.list {
+                Some(list) => Page::Models(id(list)),
+                None => Page::Setup(setup.form.focus(), setup.form.told()),
+            },
+            Self::Variable(variable) => Page::Variable(variable.form.focus(), variable.form.told()),
+        }
+    }
+
     /// The list on screen, if the dialog shows one.
     pub fn list(&mut self) -> Option<&mut List> {
         match self {
@@ -137,6 +203,7 @@ impl Dialog {
 }
 
 /// A background task by its ID, or an MCP server by its name.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Source {
     Task(String),
     Server(String),
@@ -183,6 +250,7 @@ pub fn is_alias(name: &str) -> bool {
 }
 
 /// What happens once the user accepts that background work ends, or that a note or a variable is deleted.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Next {
     New,
     Open(PathBuf),
@@ -753,7 +821,7 @@ impl App {
             facts.push(fact(format!("MCP servers: {}", first_names(&servers))));
         }
         let version = Line::styled(concat!("v", env!("CARGO_PKG_VERSION")), bold());
-        let mut lines = vec![version, Line::styled(display_path(cwd), dim()), hints([("/help", "show keys and commands")])];
+        let mut lines = vec![version, Line::styled(display_path(cwd), dim()), crate::tui::cell::help_hint()];
         if !facts.is_empty() {
             lines.push(Line::default());
         }
@@ -1083,6 +1151,53 @@ impl App {
 
     // Dialogs.
 
+    pub fn dialog_hit(&self, at: (u16, u16)) -> Option<DialogHit> {
+        let dialog = self.dialog.as_ref()?;
+        let page = dialog.page();
+        if self.dialog_hits.page.as_ref() != Some(&page) {
+            return None;
+        }
+        let action = if let Some(key) = self.dialog_hits.keys.at(at) {
+            Action::Key(key)
+        } else if matches!(page, Page::Setup(..) | Page::Variable(..)) {
+            Action::Field(self.dialog_hits.fields.at(at)?)
+        } else {
+            let list = match dialog {
+                Dialog::List { list, .. } => list,
+                Dialog::Setup(setup) => setup.list.as_ref()?,
+                _ => return None,
+            };
+            let (item, icon) = list.item_at(at)?;
+            let toggle = icon || (matches!(page, Page::List(Kind::Memory, _)) && item.is_on.is_some());
+            let key = if toggle { KeyCode::Char(' ') } else { KeyCode::Enter };
+            Action::Item { at, id: item.id.clone(), key }
+        };
+        Some(DialogHit { page, action })
+    }
+
+    pub fn activate_dialog(&mut self, hit: DialogHit) {
+        let Some(dialog) = self.dialog.as_mut().filter(|dialog| dialog.page() == hit.page) else { return };
+        self.dialog_hits.page = None;
+        match hit.action {
+            Action::Key(key) => self.dialog_key(key),
+            Action::Item { at, id, key } => {
+                if let Some(list) = dialog.list()
+                    && list.press(at)
+                    && list.selected().is_some_and(|item| item.id == id)
+                {
+                    self.dialog_key(key.into());
+                }
+            }
+            Action::Field(field) => match dialog {
+                Dialog::Setup(_) => self.press_setup(field),
+                Dialog::Variable(variable) => {
+                    variable.form.press(field);
+                }
+                _ => {}
+            },
+        }
+    }
+
     pub fn dialog_key(&mut self, key: KeyEvent) {
         let Some(mut dialog) = self.dialog.take() else { return };
         if let Dialog::Setup(setup) = dialog {
@@ -1332,6 +1447,8 @@ impl App {
     pub fn draw_dialog(&mut self, frame: &mut Frame, area: Rect) {
         let pinned = self.panel.pin.as_ref().map(|(index, _)| index.to_string());
         let Some(dialog) = &mut self.dialog else { return };
+        let hits = &mut self.dialog_hits;
+        hits.page = Some(dialog.page());
         match dialog {
             Dialog::List { kind, title: name, list } => {
                 let selected = list.selected();
@@ -1384,7 +1501,7 @@ impl App {
                 if hints(keys.iter().copied()).width() > inner_width(area.width) {
                     keys.retain(|(key, _)| *key != "↑/↓");
                 }
-                list.draw(frame, area, name, hints(keys));
+                list.draw(frame, area, name, hits.hints(area, keys));
             }
             Dialog::Text { title: name, pager, list, source } => {
                 let body = pager.view(inner_width(area.width), area.height.saturating_sub(frame_rows(1)).into());
@@ -1396,15 +1513,22 @@ impl App {
                     keys.push(("x", "stop"));
                 }
                 keys.push(("esc", if list.is_some() { "back" } else { "close" }));
-                draw_frame(frame, area, title(name), vec![body], hints(keys));
+                draw_frame(frame, area, title(name), vec![body], hits.hints(area, keys));
                 pager.draw_bar(frame, area);
             }
             Dialog::Confirm { title: name, lines, then, .. } => {
                 let action = if matches!(then, Next::DeleteNote(_) | Next::DeleteVariable(_)) { "delete" } else { "leave" };
-                draw_frame(frame, area, title(name), vec![lines.clone()], hints([("enter", action), ("esc", "cancel")]));
+                // A click must not delete a variable or note whose name was cut.
+                let width = inner_width(area.width);
+                let fits = area.height >= frame_rows(1).saturating_add(lines.len() as u16)
+                    && row::width(name) <= width
+                    && lines.iter().all(|line| row::line_width(line) <= width);
+                let confirm = fits.then_some(("enter", action));
+                let keys = hits.hints(area, confirm.into_iter().chain([("esc", "cancel")]));
+                draw_frame(frame, area, title(name), vec![lines.clone()], keys);
             }
-            Dialog::Setup(setup) => setup.draw(frame, area),
-            Dialog::Variable(variable) => variable.draw(frame, area),
+            Dialog::Setup(setup) => setup.draw(frame, area, hits),
+            Dialog::Variable(variable) => variable.draw(frame, area, hits),
         }
     }
 }

@@ -19,8 +19,8 @@ use crate::tools::read::{EMPTY_FILE, EMPTY_FOLDER};
 use crate::tools::{MAX_LINES, given};
 use crate::tui::diff;
 use crate::tui::markdown::{self, Stream};
-use crate::tui::row::{Join, Row, wrap};
-use crate::tui::theme::{ALT, accent, bold, dim, error, hint, success, theme, warning};
+use crate::tui::row::{Hint, Join, Row, wrap};
+use crate::tui::theme::{ALT, accent, bold, dim, error, hint, hints, success, theme, warning};
 
 /// Rows of output in a collapsed cell.
 const PREVIEW_ROWS: usize = 10;
@@ -118,8 +118,8 @@ pub struct Tool {
     pub result: Option<ToolResult>,
     pub output: String,
     pub note: Option<String>,
-    /// Whether alt+b would move this command to the background.
-    pub can_move: bool,
+    /// The ID of the process that alt+b would move to the background.
+    pub movable: Option<String>,
     /// The name of the skill whose file this call reads.
     pub skill: Option<String>,
     memory: Option<Target>,
@@ -148,7 +148,7 @@ impl Tool {
             result: None,
             output: String::new(),
             note: None,
-            can_move: false,
+            movable: None,
             skill: None,
             memory,
             subagent: None,
@@ -250,8 +250,8 @@ impl Tool {
         let mut rows: Vec<Row> = self.header(width, expanded).into_iter().map(Row::toggling).collect();
         let mut body = self.body(width.saturating_sub(2).max(1), expanded);
         let status = self.status();
-        if !status.spans.is_empty() {
-            body.push(Row::new(status).toggling());
+        if !status.line.spans.is_empty() {
+            body.push(status.toggling());
         }
         let last = body.len().saturating_sub(1);
         rows.extend(body.into_iter().enumerate().map(|(index, row)| {
@@ -386,7 +386,7 @@ impl Tool {
         rows
     }
 
-    fn status(&self) -> Line<'static> {
+    fn status(&self) -> Row {
         let mut parts: Vec<Vec<Span<'static>>> = Vec::new();
         let mut text = |text: String| parts.push(vec![Span::styled(text, dim())]);
         match (&self.result, self.started) {
@@ -413,10 +413,11 @@ impl Tool {
         if let Some(note) = self.result.as_ref().map_or(self.note.as_ref(), |result| result.note.as_ref()) {
             text(note.clone());
         }
-        if self.can_move && self.result.is_none() {
+        let movable = self.movable.is_some() && self.result.is_none();
+        if movable {
             parts.push(hint(&format!("{ALT}+b"), "send to background").to_vec());
         }
-        Line::from(parts.join(&Span::styled(" · ", dim())))
+        Row { hint: movable.then_some(Hint::Background), ..Row::new(parts.join(&Span::styled(" · ", dim()))) }
     }
 }
 
@@ -553,7 +554,7 @@ pub fn fold_row<'a>(cells: impl Iterator<Item = &'a Cell>) -> Row {
 fn more(indent: &str, what: &str) -> Row {
     let mut spans = vec![Span::styled(format!("{indent}… {what} · "), dim())];
     spans.extend(hint("ctrl+o", "expand"));
-    Row::decoration(spans).toggling()
+    Row { hint: Some(Hint::Expand), ..Row::decoration(spans).toggling() }
 }
 
 /// About how many rows a text of this length needs.
@@ -623,9 +624,25 @@ fn logo_rows() -> impl Iterator<Item = Vec<Span<'static>>> {
     colors::logo_rows().map(move |row| row.into_iter().map(letter).collect())
 }
 
+pub fn help_hint() -> Line<'static> {
+    hints([("/help", "show keys and commands")])
+}
+
 fn header_rows(lines: &[Line<'static>], width: usize) -> Vec<Row> {
     let indent = |width: usize| [Span::raw(" ".repeat(width))];
-    let text = |width: usize, margin: &[Span<'static>]| lines.iter().flat_map(|line| wrap(line, width, margin, margin)).collect::<Vec<_>>();
+    let help = help_hint();
+    let text = |width: usize, margin: &[Span<'static>]| {
+        lines
+            .iter()
+            .flat_map(|line| {
+                let mut rows = wrap(line, width, margin, margin);
+                if *line == help {
+                    rows.iter_mut().for_each(|row| row.hint = Some(Hint::Help));
+                }
+                rows
+            })
+            .collect::<Vec<_>>()
+    };
     if width < LOGO_WIDTH + MIN_BESIDE {
         let logo = logo_rows().filter(|_| width >= LOGO_WIDTH).map(Row::decoration);
         return logo.chain([Row::blank()]).chain(text(width, &indent(2))).collect();

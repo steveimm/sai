@@ -106,7 +106,7 @@ pub async fn process(args: Value, context: &Context) -> Result<Output> {
     let background = &context.agent.background;
     let value = match args.action.as_str() {
         "start" => {
-            let job = background.start(args.spec(context)?, true)?;
+            let job = background.start(args.spec(context)?, None)?;
             let message = "Running in the background. You will be notified when it ends.";
             json!({ "id": job.id, "log_path": job.view().log_path.map(|path| path.display().to_string()), "message": message })
         }

@@ -29,7 +29,9 @@ An approved command can do anything that you can do.
 
 ## Answer a question
 
-Choose with **↑** or **↓** and press **enter**.
+Click **Allow** or **Reject** to answer, or choose with **↑** or **↓** and press **enter**.
+A click answers only when you press and release on the same choice after the question has been visible for half a second.
+If the window is too small to show the choices, enlarge it to allow the call.
 **esc** or **ctrl+c** rejects.
 Rejecting a call stops the run, so you can say what to do instead.
 Text that you type while a question is open goes to the input box.

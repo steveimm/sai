@@ -169,11 +169,12 @@ pub struct Popup {
     items: Vec<Item>,
     selected: usize,
     scroll: usize,
+    drawn: Rect,
 }
 
 impl Popup {
     pub fn new(source: Source, range: Range<usize>, items: Vec<Item>) -> Self {
-        Self { source, range, items, selected: 0, scroll: 0 }
+        Self { source, range, items, selected: 0, scroll: 0, drawn: Rect::default() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -185,6 +186,7 @@ impl Popup {
         let label = self.items.get(self.selected).map(|item| &item.label);
         self.selected = items.iter().position(|item| Some(&item.label) == label).unwrap_or(0);
         self.items = items;
+        self.drawn = Rect::default();
     }
 
     pub fn selected(&self) -> Option<&Item> {
@@ -199,6 +201,22 @@ impl Popup {
         self.selected = if self.selected + 1 < self.items.len() { self.selected + 1 } else { 0 };
     }
 
+    pub fn hit(&self, at: (u16, u16)) -> Option<(usize, String)> {
+        if !self.drawn.contains(at.into()) {
+            return None;
+        }
+        let index = self.scroll + usize::from(at.1 - self.drawn.y);
+        Some((index, self.items.get(index)?.insert.clone()))
+    }
+
+    pub fn choose(&mut self, index: usize, insert: &str) -> bool {
+        if self.drawn.is_empty() || self.items.get(index).is_none_or(|item| item.insert != insert) {
+            return false;
+        }
+        self.selected = index;
+        true
+    }
+
     pub fn draw(&mut self, frame: &mut Frame, above: Rect) -> Rect {
         let above = above.intersection(frame.area());
         let height = POPUP_ROWS.min(above.height).min(self.items.len() as u16);
@@ -210,6 +228,7 @@ impl Popup {
         let rows = usize::from(height);
         self.scroll = self.scroll.min(self.items.len() - rows).clamp((self.selected + 1).saturating_sub(rows), self.selected);
         let text = row::inset(area);
+        self.drawn = text;
         let width = usize::from(text.width);
         let described = self.items.iter().any(|item| !item.description.is_empty());
         let longest = self.items.iter().map(|item| row::width(&item.label)).max().unwrap_or(0);

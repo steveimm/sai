@@ -44,6 +44,24 @@ To use them there, add both to the keys of your profile, with the texts `\033[1;
 
 There are no themes and no options for keys.
 
+## Clicks
+
+Click a key or the action beside it, such as **esc interrupt**, to do what the key does.
+For paired keys such as **↑/↓** or **+/-**, click the one you want.
+Press and release on the same control.
+Dragging away cancels the click.
+
+- Click a command, skill, file or folder suggestion to complete it.
+  Press **enter** to send.
+- In a list, click a row to do what **enter** does.
+  Click the switch icon to toggle a skill or MCP server, or the first row of `/memory` to turn memory on or off.
+  The hints below the list act on the selected row.
+- In a form, click a field to focus it or an option to switch it.
+- Click **Allow** or **Reject** to answer an [approval question](permissions.md).
+- On the status line, click the model, effort or permission mode to choose another.
+  Click tokens, cost or a plan limit to open `/usage`.
+  With an empty input, click the folder to start `/cd` or the session name to start `/rename`.
+
 ## Commands
 
 | Command | Action |
@@ -127,7 +145,6 @@ A recap that is being made goes on too, until you press **esc** again.
   A click on it shows the text.
 - A click on the first or last row of a call or thought shows its details, and a click anywhere in them closes them.
   **ctrl+o** shows or hides the details of all.
-- A click on an item of a list in a dialog does the same as **enter**.
 
 ## The panel on the right
 

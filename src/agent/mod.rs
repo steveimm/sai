@@ -1607,7 +1607,7 @@ mod tests {
         };
         agent.shell("echo part; sleep 300".into(), "a".into(), CancellationToken::new());
         while !matches!(events.recv().await, (_, Event::ToolProgress { .. })) {}
-        agent.background.move_latest();
+        agent.background.move_latest(None);
         let moved = r#"{"command":"echo part; sleep 300","moved_to_background_as":"process-1","output_so_far":"part"}"#;
         assert!(told().await.ends_with(moved));
         agent.shell("sleep 300 &".into(), "b".into(), CancellationToken::new());
@@ -1889,7 +1889,7 @@ mod tests {
         let mut changes = agent.background.subscribe();
         let cwd = std::env::temp_dir();
         let nap = CommandSpec { command: "true".into(), cwd, label: None, instruction: None, timeout: None, by_user: false };
-        agent.background.start(nap, true).unwrap();
+        agent.background.start(nap, None).unwrap();
         agent.go_to(0);
         while !agent.background.has_updates() {
             changes.changed().await.unwrap();
