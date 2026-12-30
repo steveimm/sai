@@ -9,6 +9,7 @@ import { setShowsFolders, showsFolders } from "./page/panes.ts"
 import { restoreTabs } from "./page/tabs.ts"
 import { Dialog } from "./parts/dialog.tsx"
 import { connection, exists, openAgain, project, reason, start } from "./server.ts"
+import { restoreTerminals } from "./terminal/terminals.ts"
 
 const Folders = lazy(() => import("./page/folders.tsx"))
 const Login = lazy(() => import("./page/login.tsx"))
@@ -19,6 +20,7 @@ function Page() {
             <Show when={project()} keyed>
                 {({ folder }) => {
                     restoreTabs(folder)
+                    restoreTerminals(folder)
                     restoreUnsaved(folder)
                     return <Layout />
                 }}

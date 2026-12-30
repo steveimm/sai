@@ -18,7 +18,7 @@ export const posted: string[] = []
 export const listeners = new Map<string, () => void>()
 /** The connections to the language server, the latest one last. */
 export const connections: Socket[] = []
-let main!: Socket
+export let main!: Socket
 
 interface Message {
     id?: number

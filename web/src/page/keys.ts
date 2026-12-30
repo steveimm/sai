@@ -1,7 +1,7 @@
 import { close } from "../editor/unsaved.ts"
 import { switchWrapping } from "../editor/wrapping.ts"
 import { switchTerminal } from "../terminal/terminals.ts"
-import { setAround, setShowsNames, showsNames, showView, switchBottom, switchLeft, switchSai } from "./panes.ts"
+import { isTerminal, setAround, setShowsNames, showsNames, showView, switchBottom, switchLeft, switchSai } from "./panes.ts"
 import { goToChange, selectedTab } from "./tabs.ts"
 
 interface Action {
@@ -69,7 +69,9 @@ export function actionFor(name: string, isInTerminal: boolean): Action | undefin
     const own: Action[] = [actions.sai, actions.terminal, actions.changes]
     const isForPage = name.startsWith(isMac ? "cmd+" : "ctrl+shift+") || own.some(({ keys }) => keys.includes(name))
     if (isInTerminal && !isForPage) return undefined
-    return Object.values<Action>(actions).find((action) => action.keys.includes(name))
+    const { terminal, names, files, search, changes, languages } = actions
+    const available: Action[] = isTerminal() ? [terminal, names, files, search, changes, languages] : Object.values(actions)
+    return available.find((action) => action.keys.includes(name))
 }
 
 /** After a list is closed, the editor has the focus again at once, but CodeMirror brings its selection back only 10 milliseconds later. */
