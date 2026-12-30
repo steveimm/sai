@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.2.0](https://github.com/steveimm/sai/compare/v2.1.1...v2.2.0) (2026-12-30)
+
+
+### Features
+
+* add files to sai from editor tabs ([5665894](https://github.com/steveimm/sai/commit/5665894a0f5f02d79876c3d634388eb19a209578))
+* group running and finished background tasks ([5665894](https://github.com/steveimm/sai/commit/5665894a0f5f02d79876c3d634388eb19a209578))
+* show memory activity and improve editor search ([#173](https://github.com/steveimm/sai/issues/173)) ([5665894](https://github.com/steveimm/sai/commit/5665894a0f5f02d79876c3d634388eb19a209578))
+* switch agents independently of folders in the browser ([#174](https://github.com/steveimm/sai/issues/174)) ([c3d4341](https://github.com/steveimm/sai/commit/c3d43410a7b6a3ed94a549cbf4e18597c9030041))
+* use Codex as a model provider ([#171](https://github.com/steveimm/sai/issues/171)) ([d99c081](https://github.com/steveimm/sai/commit/d99c08134851d7fc8daa17aaae032e9382957501))
+* use shell terminals in a dedicated browser view ([#175](https://github.com/steveimm/sai/issues/175)) ([3baab20](https://github.com/steveimm/sai/commit/3baab20de56a4ea8e4059d6e64c6e84f3a77a2bd))
+
+
+### Bug Fixes
+
+* center the version in the browser ([5665894](https://github.com/steveimm/sai/commit/5665894a0f5f02d79876c3d634388eb19a209578))
+* restore the selected shell when returning to a folder ([3baab20](https://github.com/steveimm/sai/commit/3baab20de56a4ea8e4059d6e64c6e84f3a77a2bd))
+* show errors and warnings on the diff scroll bar ([5665894](https://github.com/steveimm/sai/commit/5665894a0f5f02d79876c3d634388eb19a209578))
+
 ## [2.1.1](https://github.com/steveimm/sai/compare/v2.1.0...v2.1.1) (2026-12-29)
 
 
