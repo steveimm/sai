@@ -1074,6 +1074,34 @@ fn keys_pin_the_message_before_and_after() {
 }
 
 #[test]
+fn a_stopped_task_moves_below_running_tasks_and_keeps_the_cursor() {
+    let sandbox = Sandbox::new("task-sections", |_, request| match last(request) {
+        "Go" => calls(&[
+            ("bg_process", json!({ "action": "start", "command": "sleep 60", "label": "First build" })),
+            ("bg_process", json!({ "action": "start", "command": "sleep 61", "label": "Second build" })),
+            ("bg_watch", json!({ "action": "create", "mode": "interval", "interval_seconds": 600, "instruction": "Check builds" })),
+        ]),
+        _ => text("Started."),
+    });
+    let mut terminal = Terminal::start(sandbox.command(&[]), "");
+    terminal.write("Go\r");
+    terminal.wait_for("Started.");
+    terminal.write("/bg\r");
+    terminal.wait_for("› ● First build");
+    terminal.write("x");
+    terminal.wait_for("› ■ First build");
+    let rows = terminal.rows();
+    let at = |label: &str| rows.iter().rposition(|row| row.contains(label)).unwrap_or_else(|| panic!("{label} in {rows:#?}"));
+    let places = ["Running", "● Second build", "● Check builds", "Finished", "› ■ First build"].map(at);
+    assert!(places.is_sorted(), "{rows:#?}");
+    terminal.write("\x1b[A");
+    terminal.wait_for("› ● Check builds");
+    terminal.write("\x1b[B\r");
+    terminal.wait_for("sleep 60");
+    terminal.close();
+}
+
+#[test]
 fn a_click_opens_background_tasks_and_what_a_dialog_lists() {
     let sandbox = Sandbox::new("clicks", |_, request| match last(request) {
         "Go" => calls(&[

@@ -362,6 +362,52 @@ fn write(path: String) -> Reply {
 }
 
 #[test]
+fn memory_activity_stays_visible_after_the_answer_and_on_reopening() {
+    let sandbox = Sandbox::new("notes-shown", |index, request| {
+        if index > 0 {
+            return text("Finished.");
+        }
+        let folder = section(request).unwrap().1;
+        let path = format!("{folder}/build.md");
+        calls(&[
+            ("write", json!({ "path": path, "content": "Run tests." })),
+            ("edit", json!({ "path": path, "edits": [{ "old_text": "tests", "new_text": "checks" }] })),
+            ("read", json!({ "path": path, "limit": 1 })),
+            ("grep", json!({ "path": folder, "pattern": "checks" })),
+            ("read", json!({ "path": format!("{folder}/gone.md") })),
+            ("read", json!({ "path": "build.md" })),
+        ])
+    });
+    sandbox.write("work/build.md", "Local file.");
+    for args in [&[][..], &["-c"]] {
+        let mut command = sandbox.command(args);
+        command.env("SAI_HOME", "../home");
+        let mut terminal = Terminal::start(command, "");
+        terminal.resize(90, 60);
+        if args.is_empty() {
+            terminal.write("Go\r");
+        }
+        terminal.wait_for("Finished.");
+        terminal.wait_until_gone("Working");
+        for label in [
+            "✓ Saved memory · build.md",
+            "✓ Updated memory · build.md",
+            "✓ Recalled memory · build.md:1-1",
+            "✓ Searched memory · checks",
+            "✗ Read memory · gone.md",
+            "Read 1 file",
+        ] {
+            assert!(terminal.has(label), "{label} in {:#?}", terminal.rows());
+        }
+        terminal.close();
+        if args.is_empty() {
+            let folder = section(&sandbox.requests()[0]).unwrap().1.to_string();
+            std::fs::remove_file(sandbox.path("work").join(folder).join("build.md")).unwrap();
+        }
+    }
+}
+
+#[test]
 fn the_agent_writes_its_own_notes_without_approval_until_memory_is_turned_off() {
     let (is_asked, can_answer) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (asked, answers) = (is_asked.clone(), can_answer.clone());
@@ -387,7 +433,7 @@ fn the_agent_writes_its_own_notes_without_approval_until_memory_is_turned_off() 
     terminal.write("Save\r");
     terminal.wait_for("Done.");
     terminal.wait_until_gone("Working");
-    assert!(terminal.has("own.md"));
+    assert!(terminal.has("Saved memory · own.md"));
     let folder = section(&sandbox.requests()[0]).unwrap().1.to_string();
     let own = Path::new(&folder).join("own.md");
     assert!(own.exists());

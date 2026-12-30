@@ -47,7 +47,8 @@ When that is not all, the output is saved in the folder of the session, up to 50
 
 The model can start a command in the background, such as a server or a long build, and is told when it ends.
 It can also watch a condition: until a check succeeds or 30 minutes have passed, whenever its output changes, or as a reminder at an interval of at least a minute.
-`/bg` shows all tasks and their output, and **x** stops one.
+`/bg` lists running processes and watchers first, then finished, failed or stopped processes.
+Press **enter** to see the output or **x** to stop a running task.
 Background tasks end with sai, and when you change to another session.
 In `sai -p` there are none.
 

@@ -922,6 +922,10 @@ impl App {
             let detail = format!("{} · {} every {}", watcher.id, watcher.mode.name(), format_interval(watcher.interval));
             items.push(Item::new(&watcher.id, watcher.label(), detail).icon(Icon::Running));
         }
+        items.sort_by_key(|item| !item.is_active());
+        for item in &mut items {
+            item.section = if item.is_active() { "Running" } else { "Finished" };
+        }
         items
     }
 

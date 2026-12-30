@@ -8,6 +8,7 @@ use ratatui::text::{Line, Span};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use crate::agent::memory::{self, Target};
 use crate::agent::prompt::split_header;
 use crate::agent::subagent::Status;
 use crate::colors::{self, LOGO, LOGO_WIDTH};
@@ -121,12 +122,23 @@ pub struct Tool {
     pub can_move: bool,
     /// The name of the skill whose file this call reads.
     pub skill: Option<String>,
+    memory: Option<Target>,
     /// The title of the subagent that this call resumes, pauses or stops.
     pub subagent: Option<String>,
 }
 
 impl Tool {
     pub fn new(id: &str, name: &str, arguments: &str, cwd: &Path) -> Self {
+        let memory = match name {
+            "read" | "write" | "edit" | "grep" | "find" => {
+                let path = argument(arguments, "path").map(|path| resolve(&path, cwd));
+                match path.as_deref().and_then(memory::target) {
+                    Some(Target::Folder) if matches!(name, "write" | "edit") => None,
+                    target => target,
+                }
+            }
+            _ => None,
+        };
         Self {
             id: id.into(),
             name: name.into(),
@@ -138,20 +150,49 @@ impl Tool {
             note: None,
             can_move: false,
             skill: None,
+            memory,
             subagent: None,
         }
     }
 
     /// The file that this call reads.
     pub fn read_path(&self) -> Option<PathBuf> {
-        let path = argument(&self.arguments, "path").filter(|_| self.name == "read")?;
+        if self.name != "read" {
+            return None;
+        }
+        let path = argument(&self.arguments, "path")?;
         Some(resolve(&path, &self.cwd))
+    }
+
+    fn with_lines(&self, name: &str) -> String {
+        format!("{name}{}", line_range(&serde_json::from_str(&self.arguments).unwrap_or_default()))
     }
 
     /// The name of the skill, with the lines when the call does not read all of it.
     fn skill_title(&self) -> Option<Line<'static>> {
-        let name = self.skill.as_ref()?;
-        Some(skill_title(&format!("{name}{}", line_range(&serde_json::from_str(&self.arguments).unwrap_or_default()))))
+        Some(skill_title(&self.with_lines(self.skill.as_ref()?)))
+    }
+
+    fn memory_title(&self, expanded: bool) -> Option<Line<'static>> {
+        let target = self.memory.as_ref()?;
+        let done = self.icon() == Icon::Done;
+        let action = match (self.name.as_str(), target, done) {
+            ("read", Target::Note(_), true) => "Recalled memory",
+            ("read", Target::Folder, true) => "Listed memory",
+            ("write", _, true) => "Saved memory",
+            ("edit", _, true) => "Updated memory",
+            ("grep" | "find", _, true) => "Searched memory",
+            ("read", _, _) => "Read memory",
+            ("write", _, _) => "Write memory",
+            ("edit", _, _) => "Edit memory",
+            _ => "Search memory",
+        };
+        let detail = match target {
+            Target::Note(name) if !expanded && self.name == "read" => self.with_lines(name),
+            Target::Note(name) if !expanded && matches!(self.name.as_str(), "edit" | "write") => name.clone(),
+            _ => single_line(&self.summary(expanded)),
+        };
+        Some(Line::from(vec![Span::styled(action, accent().patch(bold())), Span::raw(format!(" · {detail}"))]))
     }
 
     /// Whether a call of read asks for line numbers.
@@ -266,7 +307,7 @@ impl Tool {
     }
 
     fn header(&self, width: usize, expanded: bool) -> Vec<Row> {
-        if let Some(title) = self.skill_title() {
+        if let Some(title) = self.skill_title().or_else(|| self.memory_title(expanded)) {
             return wrap(&title, width, &[self.icon().span(), Span::raw(" ")], &[Span::raw("  ")]);
         }
         let summary = self.summary(expanded);
@@ -626,7 +667,12 @@ impl Cell {
         let is_shown = |result: &ToolResult| matches!(result.status, ToolStatus::Rejected | ToolStatus::NotRun);
         match self {
             Self::Thinking { .. } => true,
-            Self::Tool(tool) => counted(&tool.name).is_some() && !tool.result.as_ref().is_some_and(is_shown) && tool.skill.is_none(),
+            Self::Tool(tool) => {
+                counted(&tool.name).is_some()
+                    && !tool.result.as_ref().is_some_and(is_shown)
+                    && tool.skill.is_none()
+                    && tool.memory.is_none()
+            }
             _ => false,
         }
     }
