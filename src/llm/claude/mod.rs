@@ -300,10 +300,6 @@ fn again(error: anyhow::Error) -> Attempt {
     Attempt::again(format!("{error:#}"))
 }
 
-fn fatal(error: anyhow::Error) -> Attempt {
-    Attempt::Final(Failure::Fatal { status: None, message: format!("{error:#}") })
-}
-
 /// A conversation in the format of Chat Completions, without its system prompt.
 struct Conversation<'a> {
     system: String,
@@ -557,7 +553,7 @@ async fn begin(
             }
             // Claude Code deletes old sessions, and the end of one is missing when it was stopped too early.
             Err(error) if ["No conversation found", "No message found"].iter().any(|text| error.to_string().contains(text)) => {}
-            Err(error) => return Err(fatal(error)),
+            Err(error) => return Err(error.into()),
         }
     }
     let count = |known: Option<&Known>| known.map_or(0, |known| known.messages);
@@ -566,7 +562,7 @@ async fn begin(
     }
     let (process, known) = match found {
         Some(found) => found,
-        None => (start(None).await.map_err(fatal)?.0, None),
+        None => (start(None).await?.0, None),
     };
 
     let (model, level) = (request.model.config.id.clone(), level.to_string());

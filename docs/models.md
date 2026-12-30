@@ -1,8 +1,8 @@
 # Models
 
-How to add a model and its server or Claude Code, and how effort levels and request options work.
+How to add a provider and choose effort levels and request options.
 
-sai works with every server that has an OpenAI-compatible Chat Completions endpoint, and with Claude Code.
+sai works with every server that has an OpenAI-compatible Chat Completions endpoint, Claude Code and Codex.
 
 ## Add a model
 
@@ -76,6 +76,27 @@ extra_body = { chat_template_kwargs = { enable_thinking = "$thinking", preserve_
 
 When neither the config nor the server says how large the context window is, sai assumes 128000 tokens, and `/model` shows it as `assumed`.
 Set `context_window` to the real size then.
+
+## Codex
+
+Install the [Codex CLI](https://developers.openai.com/codex/cli/) and sign in with `codex login`.
+Run `/provider codex` in sai and choose a model.
+The command adds these lines to `config.toml`.
+
+```toml
+[providers.codex]
+type = "codex"
+```
+
+sai runs `codex app-server` with the login of Codex.
+Use a version that supports isolated dynamic tools, such as 0.180.0.
+Tools, permissions, skills and MCP servers are those of sai.
+sai saves the conversation in its session and starts a fresh Codex thread for each turn.
+
+Leave out `base_url`, `api_key`, `api_key_env` and `headers`.
+To list only some models, set `models` with their IDs, effort levels and image support.
+You can also set `name`, `context_window` and `price`.
+Codex reports token counts after a tool gets its result, so an interrupted call can be missing from the total.
 
 ## Claude Code
 

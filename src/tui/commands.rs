@@ -84,7 +84,7 @@ const COMMANDS: [(&str, &str, Argument); 23] = [
     ("new", "start a new session", Argument::None),
     ("permissions", "choose which tool calls need approval", Argument::Optional("[mode]")),
     ("pin", "keep a message in view", Argument::None),
-    ("provider", "add a model provider", Argument::Optional("[openai-chat-completions or claude-code]")),
+    ("provider", "add a model provider", Argument::Optional("[openai-chat-completions, claude-code or codex]")),
     ("quit", "quit sai", Argument::None),
     ("recap", "show a short summary of the session", Argument::None),
     ("reload", "load the configuration again", Argument::None),

@@ -299,6 +299,7 @@ pub struct Agent {
     closed: AtomicBool,
     pub repeats: Mutex<Repeats>,
     pub claude: Arc<Worker>,
+    codex: llm::codex::Worker,
     /// Why the session cannot be saved, as the user was last told.
     save_error: Mutex<String>,
 }
@@ -369,6 +370,7 @@ impl Agent {
             closed: AtomicBool::new(false),
             repeats: Mutex::default(),
             claude: Arc::new(Worker::new(is_subagent)),
+            codex: llm::codex::Worker::default(),
             save_error: Mutex::default(),
         };
         let agent = Arc::new(agent);
@@ -1026,6 +1028,7 @@ impl Agent {
             cancel.cancel();
         }
         let outcome = self.steps(&cancel).await;
+        self.codex.stop();
         self.claude.stop_alone().await;
         let interrupted = matches!(outcome, Outcome::Interrupted | Outcome::Rejected);
         {
@@ -1315,6 +1318,7 @@ impl Agent {
             compaction: &config.compaction,
             cwd: self.cwd(),
             worker: Some(&self.claude),
+            codex: Some(&self.codex),
         };
         let mut message = self.stream(request, cancel).await?;
         self.make_ids_unique(&mut message);

@@ -49,7 +49,7 @@ There are no themes and no options for keys.
 | Command | Action |
 | --- | --- |
 | `/model`, `/effort` | Choose the model or its effort. |
-| `/provider` | Add a model and its server, or Claude Code, see [models.md](models.md). |
+| `/provider` | Add a model and its server, Claude Code or Codex, see [models.md](models.md). |
 | `/env` | Show the environment variables in `config.toml`. **enter** changes one, **a** adds one, and **x** deletes one, see [configuration.md](configuration.md). |
 | `/permissions` | Choose which tool calls need approval, see [permissions.md](permissions.md). |
 | `/new`, `/resume` | Start or continue a session. `/clear` does the same as `/new`. |

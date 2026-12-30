@@ -236,6 +236,7 @@ async fn ask_model(agent: &Agent, model: &Arc<Model>, question: &str, cancel: &C
         compaction: &config.compaction,
         cwd: agent.cwd(),
         worker: None,
+        codex: None,
     };
     let mut reply = agent.complete(request(supported.then_some(format)), cancel, |_| {}).await;
     if let Err(Failure::Fatal { status: Some(Status::Code(400 | 422)), .. }) = &reply

@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use serde_json::Map;
 
-use crate::config::{Config, LEVELS, Model, Price};
+use crate::config::{Config, Kind as ProviderKind, LEVELS, Model, Price};
 use crate::setup::{self, Entry, addresses, find_models, has};
 use crate::text::{display_path, format_tokens, new_id, plain};
 use crate::tui::app::{App, Done};
@@ -16,12 +16,14 @@ use crate::tui::draft::paste_line;
 use crate::tui::form::{Field, Form};
 use crate::tui::theme::hints;
 
-const OPENAI: &str = "openai-chat-completions";
-const CLAUDE_CODE: &str = "claude-code";
+const OPENAI: &str = ProviderKind::OpenaiChatCompletions.id();
+const CLAUDE_CODE: &str = ProviderKind::ClaudeCode.id();
+const CODEX: &str = ProviderKind::Codex.id();
 /// What `/provider` can add.
-const KINDS: [(&str, &str); 2] = [
+const KINDS: [(&str, &str); 3] = [
     (OPENAI, "any server with an OpenAI-compatible Chat Completions endpoint"),
     (CLAUDE_CODE, "the models of Claude Code, which has to be installed and signed in"),
+    (CODEX, "the models of Codex, which has to be installed and signed in"),
 ];
 
 // The fields of the form.
@@ -309,24 +311,29 @@ impl App {
                 let setup = self.setup.take().map_or_else(|| Box::new(Setup::new()), Setup::reopen);
                 self.dialog = Some(Dialog::Setup(setup));
             }
-            CLAUDE_CODE if self.shared.config().has_claude_code() => self.open_models(),
-            CLAUDE_CODE => {
+            CLAUDE_CODE | CODEX => {
+                let kind = if kind == CODEX { ProviderKind::Codex } else { ProviderKind::ClaudeCode };
+                if self.shared.config().has_provider(kind) {
+                    self.open_models();
+                    return Ok(());
+                }
                 let done = self.done.clone();
-                self.notify("Asking Claude Code for its models");
-                tokio::spawn(async move { done.send(Done::ClaudeCode(setup::check_claude_code().await)) });
+                self.notify(format!("Asking {} for its models", kind.name()));
+                tokio::spawn(async move { done.send(Done::Program(kind, setup::check_program(kind).await)) });
             }
-            _ => bail!("There is no provider {kind}. sai knows {}", KINDS.map(|(name, _)| name).join(" and ")),
+            _ => bail!("There is no provider {kind}. sai knows {}", KINDS.map(|(name, _)| name).join(", ")),
         }
         Ok(())
     }
 
-    /// Adds Claude Code after it was found to work, and lets the user choose one of its models.
-    pub fn claude_code_answered(&mut self, tried: Result<()>) {
+    /// Adds the program after it was found to work, and lets the user choose one of its models.
+    pub fn program_answered(&mut self, kind: ProviderKind, tried: Result<()>) {
+        let name = kind.name();
         let added = tried.and_then(|()| {
             if self.check_idle().is_err() {
-                bail!("The agent is working, so Claude Code was not added. Run /provider claude-code again when it is done.");
+                bail!("The agent is working, so {name} was not added. Run /provider {} again when it is done.", kind.id());
             }
-            let is_new = setup::add_claude_code()?;
+            let is_new = setup::add_program(kind)?;
             self.use_config(Config::load()?);
             Ok(is_new)
         });
@@ -338,7 +345,7 @@ impl App {
         let is_busy = self.dialog.is_some() || !self.typing().is_empty();
         if is_new {
             let next = if is_busy { ". Choose a model with /model" } else { "" };
-            self.notify(format!("Added Claude Code to {}{next}", display_path(&Config::path())));
+            self.notify(format!("Added {name} to {}{next}", display_path(&Config::path())));
         }
         if !is_busy {
             self.open_models();

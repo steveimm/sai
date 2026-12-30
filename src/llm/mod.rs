@@ -1,4 +1,5 @@
 pub mod claude;
+pub mod codex;
 pub mod message;
 
 use std::borrow::Cow;
@@ -57,6 +58,7 @@ pub struct Request<'a> {
     pub cwd: PathBuf,
     /// The Claude Code of the agent. A request that is no part of its conversation, such as a summary, has none.
     pub worker: Option<&'a Arc<claude::Worker>>,
+    pub codex: Option<&'a codex::Worker>,
 }
 
 pub enum Delta<'a> {
@@ -121,6 +123,12 @@ enum Attempt {
     Again { status: Option<Status>, error: String, after: Option<Duration> },
 }
 
+impl From<anyhow::Error> for Attempt {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Final(Failure::Fatal { status: None, message: format!("{error:#}") })
+    }
+}
+
 impl Attempt {
     fn again(error: impl Into<String>) -> Self {
         Self::Again { status: None, error: error.into(), after: None }
@@ -136,7 +144,7 @@ impl Attempt {
 /// Sends the request and reads the stream, retrying temporary failures.
 pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut on: impl FnMut(Delta)) -> Result<Assistant, Failure> {
     let mut post = match request.model.server.kind {
-        Kind::ClaudeCode => None,
+        Kind::ClaudeCode | Kind::Codex => None,
         // Only the bytes stay in memory while the answer arrives.
         Kind::OpenaiChatCompletions => Some(request.post().map_err(|error| {
             let message = format!("Cannot send a request to {}. {error}", request.model.provider);
@@ -158,10 +166,11 @@ pub async fn complete(mut request: Request<'_>, cancel: &CancellationToken, mut 
         };
         let reply = match &post {
             Some(post) => stream(&request, post, cancel, &mut forward).await,
+            None if request.model.server.kind == Kind::Codex => codex::stream(&request, cancel, &mut forward).await,
             None => claude::stream(&request, cancel, &mut forward).await,
         };
         // Claude Code says itself what it cost.
-        if post.is_some() {
+        if request.model.server.kind != Kind::ClaudeCode {
             usage.cost = request.model.config.price.of(&usage);
         }
         on(Delta::Usage(usage));
@@ -690,6 +699,11 @@ fn classify(status: Option<Status>, body: &str, after: Option<Duration>) -> Atte
 
 /// Asks the server which models it has. Used for providers without configured models.
 pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> {
+    if provider.kind == Kind::Codex {
+        return tokio::time::timeout(LIST_TIMEOUT, codex::list_models(name, provider))
+            .await
+            .context("Codex did not list its models in time.")?;
+    }
     if provider.kind == Kind::ClaudeCode {
         return claude::within(LIST_TIMEOUT, claude::list_models(name, provider)).await;
     }

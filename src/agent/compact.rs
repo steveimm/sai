@@ -109,6 +109,7 @@ impl Agent {
                 compaction: &config.compaction,
                 cwd: self.cwd(),
                 worker: None,
+                codex: None,
             };
             match self.summarize(request, cancel, on).await {
                 // A history that is still larger than its room cannot get any shorter.

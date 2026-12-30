@@ -97,6 +97,25 @@ pub enum Kind {
     OpenaiChatCompletions,
     /// The Claude Code of this computer, with the account that is signed in there.
     ClaudeCode,
+    Codex,
+}
+
+impl Kind {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::OpenaiChatCompletions => "openai-chat-completions",
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OpenaiChatCompletions => "Chat Completions",
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -348,10 +367,13 @@ impl Config {
         for (name, provider) in &self.providers {
             // Claude Code ignores a level that it does not have.
             let levels: Vec<&str> = LEVELS.into_iter().filter(|level| provider.kind != Kind::ClaudeCode || *level != "minimal").collect();
-            if provider.kind == Kind::ClaudeCode {
+            if provider.kind != Kind::OpenaiChatCompletions {
                 let has_access = provider.api_key.is_some() || provider.api_key_env.is_some() || !provider.headers.is_empty();
                 if has_access || !provider.base_url.is_empty() {
-                    bail!("{name} is Claude Code, which uses its own account. Remove base_url, api_key, api_key_env and headers");
+                    bail!(
+                        "{name} is {}, which uses its own account. Remove base_url, api_key, api_key_env and headers",
+                        provider.kind.name()
+                    );
                 }
             } else if !has_scheme(&provider.base_url) {
                 bail!("The base_url of {name} must start with http:// or https://");
@@ -391,8 +413,8 @@ impl Config {
         fitting.min_by_key(|provider| provider.models.is_empty())
     }
 
-    pub fn has_claude_code(&self) -> bool {
-        self.providers.values().any(|provider| provider.kind == Kind::ClaudeCode)
+    pub fn has_provider(&self, kind: Kind) -> bool {
+        self.providers.values().any(|provider| provider.kind == kind)
     }
 
     pub fn models(&self) -> Vec<Model> {

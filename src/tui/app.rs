@@ -149,7 +149,7 @@ pub enum Done {
     /// The answer to a question of the form of /provider, with its ID.
     Setup(String, Found),
     /// Whether Claude Code can be used.
-    ClaudeCode(Result<()>),
+    Program(crate::config::Kind, Result<()>),
     /// The limits of its plan are known.
     Limits,
 }
@@ -795,7 +795,7 @@ impl App {
                 }
             }
             Done::Setup(id, found) => self.setup_answered(&id, found),
-            Done::ClaudeCode(tried) => self.claude_code_answered(tried),
+            Done::Program(kind, tried) => self.program_answered(kind, tried),
             Done::Limits => {
                 if let Some(Dialog::Text { title, pager, .. }) = &mut self.dialog
                     && title == USAGE

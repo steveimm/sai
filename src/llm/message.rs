@@ -520,7 +520,7 @@ pub fn to_wire<'a>(system: &str, messages: impl IntoIterator<Item = &'a Message>
                 text = if has_image { "(see the attached image)".into() } else { "(no output)".into() };
             }
             let mut content = json!(text);
-            if has_image && is_claude_code {
+            if has_image && model.server.kind != Kind::OpenaiChatCompletions {
                 content = parts_wire(&result.content);
             } else if has_image {
                 images.extend(result.content.iter().filter_map(|part| match part {
@@ -528,7 +528,11 @@ pub fn to_wire<'a>(system: &str, messages: impl IntoIterator<Item = &'a Message>
                     Part::Text { .. } => None,
                 }));
             }
-            wire.push(json!({ "role": "tool", "tool_call_id": result.call_id, "content": content }));
+            let mut tool = json!({ "role": "tool", "tool_call_id": result.call_id, "content": content });
+            if model.server.kind == Kind::Codex {
+                tool["success"] = json!(matches!(result.status, ToolStatus::Completed | ToolStatus::InBackground));
+            }
+            wire.push(tool);
             continue;
         }
         if matches!(message, Message::Assistant(message) if !message.is_replayed()) {

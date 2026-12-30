@@ -14,7 +14,7 @@ Read it before you change anything.
 - **Any OpenAI-compatible endpoint.**
   Never require a feature that only one server has.
   What a server may lack has a fallback.
-  Claude Code is the only other kind of provider, and its process and protocol stay in `src/llm/claude`.
+  The processes and protocols of Claude Code and Codex stay in `src/llm/claude` and `src/llm/codex`.
 - **The prompt prefix is stable.**
   A request repeats the previous one and adds to its end.
   This keeps the KV cache of local servers valid.
@@ -72,6 +72,9 @@ src/llm/claude/process.rs  a running `claude`, its options and its protocol
 src/llm/claude/convert.rs  messages, tools and instructions in the format of Claude
 src/llm/claude/reply.rs    reads an answer from its events
 src/llm/claude/limits.rs   how much of the limits of the plan is used up
+src/llm/codex/mod.rs      Codex as a provider: models, answers and the call that waits for a result
+src/llm/codex/process.rs  the app server of Codex and its messages
+src/llm/codex/convert.rs  tools, messages and results in the format of Codex
 src/process/exec.rs    runs shell commands in their own session
 src/process/background.rs  background processes and watchers
 src/process/log.rs     the logs of MCP and language servers
@@ -446,6 +449,16 @@ web/src/terminal/      sai and the shells
   ```
   `input_transformations` in a response names what the server has dropped, so it has to be missing or empty.
   Inside Claude Code, unset all variables that start with `CLAUDE` first, or sai removes these too.
+
+### Codex
+
+- sai starts `codex app-server` and leaves the login to it.
+  Before it sends the conversation, it checks that the new thread has only the tools of sai.
+- Codex waits for the result of a tool call and keeps the reasoning of the turn.
+  A result goes back to this process only when the conversation, the model and the tools still agree, see `codex::start`.
+  Otherwise a fresh thread gets the visible history, as it does at the start of a run.
+- The usage of a call comes after its result.
+  The last count is for the size of the conversation, and the sum of the new counts is for the cost.
 
 ### Processes
 

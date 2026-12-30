@@ -130,28 +130,30 @@ impl Entry {
     }
 }
 
-/// Whether somebody is signed in to Claude Code, and whether this version works with sai.
-pub async fn check_claude_code() -> Result<()> {
-    claude::check_login().await?;
-    list_models("", &Provider { kind: Kind::ClaudeCode, ..Provider::default() }).await.map(drop)
+/// Checks the login and asks the program for its models.
+pub async fn check_program(kind: Kind) -> Result<()> {
+    if kind == Kind::ClaudeCode {
+        claude::check_login().await?;
+    }
+    list_models("", &Provider { kind, ..Provider::default() }).await.map(drop)
 }
 
-/// Adds Claude Code to the end of the config. Returns whether it was not there yet.
-pub fn add_claude_code() -> Result<bool> {
+/// Adds a program to the end of the config. Returns whether it was not there yet.
+pub fn add_program(kind: Kind) -> Result<bool> {
     let _lock = lock_sai_dir()?;
     let text = Config::read()?;
-    let Some(lines) = claude_code(&text)? else { return Ok(false) };
+    let Some(lines) = program(&text, kind)? else { return Ok(false) };
     append(&text, &lines, false)?;
     Ok(true)
 }
 
-/// What adds Claude Code to the text of a config, unless it is there already.
-fn claude_code(text: &str) -> Result<Option<String>> {
+fn program(text: &str, kind: Kind) -> Result<Option<String>> {
     let config = Config::parse(text)?;
-    if config.has_claude_code() {
+    if config.has_provider(kind) {
         return Ok(None);
     }
-    Ok(Some(format!("{}[providers.{}]\ntype = \"claude-code\"\n", gap(text), free_name("claude-code", &config.providers))))
+    let id = kind.id();
+    Ok(Some(format!("{}[providers.{}]\ntype = \"{id}\"\n", gap(text), free_name(id, &config.providers))))
 }
 
 /// What stands between the text of the config and new lines at its end.
@@ -300,9 +302,9 @@ mod tests {
     #[test]
     fn claude_code_is_added_once() {
         let mut text = "[providers.claude-code]\nbase_url = \"http://a\"".to_string();
-        text += &claude_code(&text).unwrap().unwrap();
+        text += &program(&text, Kind::ClaudeCode).unwrap().unwrap();
         assert!(text.ends_with("\"http://a\"\n\n[providers.claude-code-2]\ntype = \"claude-code\"\n"), "{text}");
-        assert_eq!(claude_code(&text).unwrap(), None);
+        assert_eq!(program(&text, Kind::ClaudeCode).unwrap(), None);
     }
 
     #[test]
