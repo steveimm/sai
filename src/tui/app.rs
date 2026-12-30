@@ -159,6 +159,7 @@ pub enum Done {
 pub enum Request {
     Write(String),
     Title(String),
+    Report,
     Edit,
     Suspend,
 }
@@ -249,7 +250,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let session = start::open_session(&options.open, &cwd)?;
     let (done, mut finished) = unbounded_channel();
 
-    let mut page = Page::new(options.pipe);
+    let mut page = Page::new(options.page)?;
     let background = match page.next().await {
         Some(News::Colors { is_dark }) => Some(browser::background(is_dark)),
         _ => None,
@@ -281,7 +282,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
     let mut dirty = true;
     while app.exit.is_none() {
         for request in std::mem::take(&mut app.requests) {
-            input = app.serve(request, &mut terminal, input);
+            input = app.serve(request, &mut terminal, &page, input);
         }
         if app.exit.is_some() {
             break;
@@ -427,9 +428,13 @@ impl App {
     }
 
     /// Does what needs the terminal. The reader thread of `input` would take the keys that another program should get.
-    fn serve(&mut self, request: Request, terminal: &mut Terminal, mut input: EventStream) -> EventStream {
+    fn serve(&mut self, request: Request, terminal: &mut Terminal, page: &Page, mut input: EventStream) -> EventStream {
         let served = match request {
             Request::Write(sequence) => terminal.write(&sequence).map_err(Into::into),
+            Request::Report => {
+                page.report(&self.agent.session());
+                Ok(())
+            }
             Request::Title(title) => terminal.set_title(title).map_err(Into::into),
             Request::Edit => {
                 drop(input);

@@ -101,8 +101,17 @@ impl Server {
     }
 
     fn tab_of(&self, project: &str) -> Tab {
-        let mut tab = self.connect(project, "/socket");
-        tab.wait("the terminal", |tab| !tab.heard.is_empty());
+        self.page(project, "/socket")
+    }
+
+    fn attach(&self, project: &str, id: &str) -> Tab {
+        self.page(project, &format!("/socket?sai={id}"))
+    }
+
+    fn page(&self, project: &str, path: &str) -> Tab {
+        let mut tab = self.connect(project, path);
+        tab.wait("the agent of the tab", |tab| tab.last("sai").is_object());
+        assert_eq!(tab.heard[0]["type"], "terminal");
         tab
     }
 
@@ -186,8 +195,20 @@ impl Tab {
         self.wait_for("Ask anything");
     }
 
+    fn last(&self, kind: &str) -> &Value {
+        self.heard.iter().rfind(|message| message["type"] == kind).unwrap_or(&Value::Null)
+    }
+
     fn terminal(&self) -> &Value {
-        self.heard.iter().rfind(|message| message["type"] == "terminal").unwrap()
+        self.last("terminal")
+    }
+
+    fn agent(&self) -> &str {
+        self.last("sai")["id"].as_str().unwrap()
+    }
+
+    fn agents(&self) -> &Value {
+        &self.last("agents")["agents"]
     }
 
     fn wait_for_progress(&mut self, progress: &str) {
@@ -241,7 +262,7 @@ fn only_the_page_itself_needs_no_login() {
 }
 
 #[test]
-fn all_tabs_show_the_same_sai_until_the_server_ends() {
+fn tabs_attached_to_one_agent_share_it_until_the_server_ends() {
     let sandbox = Sandbox::new("serve-tabs", |_, _| text("Hello."));
     let server = Server::start(&sandbox);
     let mut first = server.tab();
@@ -249,11 +270,12 @@ fn all_tabs_show_the_same_sai_until_the_server_ends() {
     first.turn_to(100, 30);
     first.wait_for_sai();
     let sai = server.sai().unwrap();
+    let id = first.agent().to_string();
 
     // The second tab gets the modes that are on and then everything on the screen.
     first.paste("one");
     first.wait_for("one");
-    let mut second = server.tab();
+    let mut second = server.attach(&server.project, &id);
     second.wait("the modes", |tab| tab.output.contains("\x1b[?1049h") && tab.output.contains("\x1b[?2004h"));
     second.wait_for("one");
 
@@ -267,7 +289,7 @@ fn all_tabs_show_the_same_sai_until_the_server_ends() {
     }
 
     drop((first, second));
-    let mut third = server.tab();
+    let mut third = server.attach(&server.project, &id);
     third.wait_for("onetwo");
     assert_eq!(server.sai().as_ref(), Some(&sai));
 
@@ -286,7 +308,7 @@ fn all_tabs_show_the_same_sai_until_the_server_ends() {
 fn sai_has_the_colors_of_the_tab_in_use_and_never_asks_for_them() {
     let sandbox = Sandbox::new("serve-colors", |_, _| text("```rust\nfn main() {}\n```"));
     let server = Server::start(&sandbox);
-    let (mut first, mut second) = (server.tab(), server.tab());
+    let mut first = server.tab();
     let colors = |is_dark: bool| json!({ "type": "colors", "isDark": is_dark });
     // `fn` in the colors for code.
     let (light, dark) = ("38;2;136;57;239;49mfn", "38;2;203;166;247;49mfn");
@@ -308,6 +330,7 @@ fn sai_has_the_colors_of_the_tab_in_use_and_never_asks_for_them() {
     assert!(!first.output.contains("\x1b]11;?"), "{:?}", first.output);
 
     // The colors of another tab count when it is used.
+    let mut second = server.attach(&server.project, first.agent());
     second.say(colors(true));
     second.say(colors(false));
     first.output.clear();
@@ -326,13 +349,26 @@ fn sai_can_be_left_and_started_again() {
     let mut tab = server.tab();
     tab.turn_to(100, 30);
     tab.wait_for_sai();
+    let old = tab.agent().to_string();
     tab.keys("\x04");
     tab.wait_for_progress("ended");
-    assert_eq!((server.sai(), server.tab().terminal()["progress"].as_str()), (None, Some("ended")));
+    tab.wait("the end of the agent", |tab| tab.agent().is_empty() && tab.agents() == &json!([]));
 
-    tab.turn_to(100, 30);
-    tab.wait_for_sai();
-    assert_eq!(tab.terminal()["progress"], "running");
+    // A new tab gets a fresh agent. An old connection never starts a replacement.
+    let mut fresh = server.tab();
+    assert_ne!(fresh.agent(), old);
+    fresh.turn_to(100, 30);
+    fresh.wait_for_sai();
+    tab.wait("the new agent", |tab| tab.agents()[0]["id"] == fresh.agent());
+    for id in ["", &old] {
+        let mut stale = server.attach(&server.project, id);
+        assert_eq!((stale.agent(), &stale.terminal()["progress"]), ("", &json!("ended")));
+        stale.turn_to(80, 24);
+        stale.say(json!({ "type": "show", "paths": ["."], "isVisible": true }));
+        stale.wait("the folder", |tab| tab.last("changed").is_object());
+        assert_eq!(stale.terminal()["progress"], "ended");
+        assert_eq!(stale.agents().as_array().unwrap().len(), 1);
+    }
 }
 
 #[test]
@@ -351,6 +387,12 @@ fn an_image_that_is_pasted_in_the_page_goes_to_the_model() {
     tab.wait_for("larger");
 
     let image = [b"\x89PNG".as_slice(), &[7; 200_000]].concat();
+    // An image from a tab without the focus must not go into the other tab's message.
+    let mut idle = server.attach(&server.project, tab.agent());
+    announce(&mut idle, 10);
+    idle.send(&image[..10]);
+    idle.wait("the receipt", |tab| tab.last("received").is_object());
+
     tab.keys("before");
     announce(&mut tab, image.len());
     image.chunks(64 << 10).for_each(|part| tab.send(part));
@@ -364,7 +406,7 @@ fn an_image_that_is_pasted_in_the_page_goes_to_the_model() {
 
     // More than announced, and an image within another one. The keys behind it do not count either.
     for parts in [&[11][..], &[9, 9]] {
-        let mut tab = server.tab();
+        let mut tab = server.attach(&server.project, tab.agent());
         tab.turn_to(100, 30);
         for bytes in parts {
             announce(&mut tab, 10);
@@ -580,20 +622,19 @@ fn a_visible_page_hears_what_has_changed_on_disk() {
     sandbox.write("work/a", "a");
     let server = Server::start(&sandbox);
     let mut tab = server.tab();
-    let last = |tab: &Tab, kind: &str| tab.heard.iter().rfind(|message| message["type"] == kind).cloned().unwrap_or_default();
 
     tab.say(json!({ "type": "show", "paths": ["a", "../home"], "isVisible": true }));
-    tab.wait("the state of git", |tab| last(tab, "git")["state"]["files"] == 1);
+    tab.wait("the state of git", |tab| tab.last("git")["state"]["files"] == 1);
     // What the page shows from now on can have changed since it was read.
-    tab.wait("both paths", |tab| last(tab, "changed")["paths"].as_array().is_some_and(|paths| paths.len() == 2));
+    tab.wait("both paths", |tab| tab.last("changed")["paths"].as_array().is_some_and(|paths| paths.len() == 2));
 
     sandbox.write("work/a", "a new text");
     sandbox.write("work/b", "b");
-    tab.wait("the file", |tab| last(tab, "changed")["paths"] == json!(["a"]));
-    tab.wait("the new state of git", |tab| last(tab, "git")["state"]["files"] == 2);
+    tab.wait("the file", |tab| tab.last("changed")["paths"] == json!(["a"]));
+    tab.wait("the new state of git", |tab| tab.last("git")["state"]["files"] == 2);
     std::fs::remove_dir_all(sandbox.path("work/.git")).unwrap();
     // Without a repository, the changes count from this moment on.
-    tab.wait("the hidden repository", |tab| last(tab, "git")["state"]["isHidden"] == true);
+    tab.wait("the hidden repository", |tab| tab.last("git")["state"]["isHidden"] == true);
     let ask = |method: &str, path: &str, input: Value| server.ask(method, path, input);
     let changes = || ask("GET", "/api/changes", json!(null)).1;
     let started = Instant::now();
@@ -602,11 +643,11 @@ fn a_visible_page_hears_what_has_changed_on_disk() {
         std::thread::sleep(Duration::from_millis(50));
     }
     sandbox.write("work/a", "changed again");
-    tab.wait("a change without a repository", |tab| last(tab, "git")["state"]["files"] == 1);
+    tab.wait("a change without a repository", |tab| tab.last("git")["state"]["files"] == 1);
     assert_eq!(ask("POST", "/api/changes/accept", json!({ "files": changes()["changed"] })).0, 200);
-    tab.wait("no more changes", |tab| last(tab, "git")["state"]["files"] == 0);
+    tab.wait("no more changes", |tab| tab.last("git")["state"]["files"] == 0);
     assert_eq!(ask("POST", "/api/changes/init", json!({})).0, 200);
-    tab.wait("the new repository", |tab| last(tab, "git")["state"]["isHidden"] == false);
+    tab.wait("the new repository", |tab| tab.last("git")["state"]["isHidden"] == false);
 }
 
 #[test]
@@ -833,17 +874,17 @@ fn a_request_reaches_only_its_own_project() {
 }
 
 #[test]
-fn each_folder_has_its_own_sai_until_it_is_closed() {
+fn closing_a_folder_leaves_its_agent_running() {
     let (sandbox, server, other) = two_folders("serve-two");
     let (mut first, mut second) = (server.tab(), server.tab_of(&other));
     first.turn_to(100, 30);
     first.wait_for_sai();
-    let sai = server.sai().unwrap();
+    let kept = second.agent().to_string();
     second.turn_to(90, 20);
     second.wait_for_sai();
     assert_eq!(server.children("sai").len(), 2);
 
-    // Both work at the same time, and no tab hears of the other project.
+    // Both work at the same time, and each tab watches the files of its own project.
     first.paste("in work");
     second.paste("in other");
     first.wait_for("in work");
@@ -865,13 +906,9 @@ fn each_folder_has_its_own_sai_until_it_is_closed() {
     let id = other.trim_start_matches("/project/");
     assert_eq!(server.ask_all("POST", "/api/projects/close", json!({ "id": id, "isSure": false })).0, 200);
     second.wait("that it was closed", |tab| tab.heard.last().is_some_and(|message| message["type"] == "closed"));
-    let started = Instant::now();
-    while server.children("sai") != [sai.clone()] {
-        assert!(started.elapsed() < PATIENCE, "The sai of the closed folder still runs.");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    // It has ended as in a terminal that was closed, and the other one goes on.
-    assert!(std::fs::read_to_string(sandbox.path("home/history.jsonl")).unwrap().contains("in other"));
+    let mut attached = server.attach(&server.project, &kept);
+    attached.wait_for("in other");
+    assert_eq!(server.children("sai").len(), 2);
     first.paste("later");
     first.wait_for("later");
     for path in ["/api/file?path=a", "/api/project"] {
@@ -888,7 +925,8 @@ fn each_folder_has_its_own_sai_until_it_is_closed() {
     third.turn_to(90, 20);
     third.wait_for_sai();
     let all = server.children("sai");
-    assert_eq!(all.len(), 2);
+    assert_eq!(all.len(), 3);
+    drop((first, attached, third));
     server.stop();
     let started = Instant::now();
     let is_running = |id: &String| Command::new("kill").args(["-0", id]).stderr(Stdio::null()).status().unwrap().success();
@@ -899,49 +937,97 @@ fn each_folder_has_its_own_sai_until_it_is_closed() {
 }
 
 #[test]
-fn a_page_in_another_folder_keeps_the_sai_that_was_used() {
-    let (_sandbox, server, other) = two_folders("serve-keep");
-    let id = |project: &str| project.trim_start_matches("/project/").to_string();
-    let (own, there) = (id(&server.project), id(&other));
-    // The page in the other folder, which has shown the sai of this project before.
-    let keep = |sai: &str| {
-        let mut tab = server.connect(&other, &format!("/socket?sai={sai}"));
-        let owner = |tab: &Tab| tab.heard.iter().find(|message| message["type"] == "sai").map(|message| message["id"].clone());
-        tab.wait("the owner of sai", |tab| owner(tab).is_some());
-        (owner(&tab).unwrap(), tab)
-    };
-
+fn the_working_directory_and_name_follow_the_agent_across_folders_and_sessions() {
+    let (sandbox, server, other) = two_folders("serve-keep");
     let mut first = server.tab();
     first.turn_to(100, 30);
     first.wait_for_sai();
-    // The focus, the mouse and an answer to a question of a program are no use of it.
-    ["\x1b[I", "\x1b[<35;5;5M", "\x1b[?1;2c"].iter().for_each(|keys| first.keys(keys));
-    assert_eq!(keep(&own).0, *there);
-    first.paste("draft");
-    first.wait_for("draft");
+    let id = first.agent().to_string();
+    let sai = server.sai().unwrap();
+    let folder = |path: &str| sandbox.path(path).canonicalize().unwrap();
+    let listed = |name: &str, path: &str| json!([{ "id": id, "folder": folder(path), "name": name }]);
+    let unnamed = |tab: &mut Tab| {
+        tab.wait("the new session", |tab| tab.agents()[0]["name"].as_str().is_some_and(|name| name.starts_with("sai-")));
+        let name = tab.agents()[0]["name"].as_str().unwrap().to_string();
+        assert_eq!(tab.agents(), &listed(&name, "work"));
+        name
+    };
 
-    let (owner, mut tab) = keep(&own);
-    assert_eq!((owner, tab.terminal()["progress"].as_str()), (json!(own), Some("running")));
-    tab.wait_for("draft");
+    // Even before there is a draft, the agent follows the tab to a different project.
+    let mut tab = server.attach(&other, &id);
+    assert_eq!(tab.agent(), id);
+    assert_eq!(tab.last("sai")["folder"], json!(folder("work")));
+    let before = unnamed(&mut tab);
     tab.turn_to(90, 20);
-    tab.paste("-there");
-    first.wait_for("-there");
-    assert_eq!(keep("none").0, *there);
+    tab.keys("First question\r");
+    tab.wait_for("Hello.");
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    let header: Value = serde_json::from_str(session.lines().next().unwrap()).unwrap();
+    assert_eq!(before, format!("sai-{}", header["id"].as_str().unwrap()));
+    let mut reloaded = server.attach(&server.project, &id);
+    reloaded.wait("the same name after a prompt", |tab| tab.agents() == &listed(&before, "work"));
+    tab.keys("/rename Notes\r");
+    first.wait("the chosen name", |tab| tab.agents() == &listed("Notes", "work"));
 
-    // Its folder is closed, and then the tab gets the sai of the folder that it shows.
-    assert_eq!(server.ask_all("POST", "/api/projects/close", json!({ "id": own, "isSure": false })).0, 200);
-    tab.wait_for_progress("ended");
-    let (owner, mut tab) = keep(&own);
-    assert_eq!((owner, tab.terminal()["progress"].as_str()), (json!(there), Some("waiting")));
+    tab.keys("/new\r");
+    let after = unnamed(&mut first);
+    assert_ne!(after, before);
+    assert_eq!(server.sai(), Some(sai));
+    tab.keys("/cd ../other\r");
+    for page in [&mut first, &mut tab] {
+        page.wait("the new working directory", |tab| {
+            tab.last("sai")["folder"] == json!(folder("other")) && tab.agents() == &listed(&after, "other")
+        });
+        assert_eq!(page.agent(), id);
+    }
 
-    // One that has ended was used for nothing that goes on.
-    tab.turn_to(100, 30);
-    tab.wait_for_sai();
-    tab.keys("\x04");
-    tab.wait_for_progress("ended");
-    let again = server.open(json!({ "folder": null, "isWanted": true }));
-    let mut tab = server.connect(&again, &format!("/socket?sai={there}"));
-    tab.wait("its own sai", |tab| tab.heard.iter().any(|message| message["type"] == "sai" && message["id"] == id(&again)));
+    tab.keys("/quit\r");
+    for page in [&mut first, &mut tab, &mut reloaded] {
+        page.wait_for_progress("ended");
+        page.wait("no attached agent", |tab| tab.agent().is_empty() && tab.agents() == &json!([]));
+    }
+}
+
+#[test]
+fn an_agent_can_be_stopped_without_disturbing_another_in_the_same_folder() {
+    let sandbox = Sandbox::new("serve-agents", |_, _| text("Hello."));
+    let server = Server::start(&sandbox);
+    let (mut first, mut second) = (server.tab(), server.tab());
+    assert_ne!(first.agent(), second.agent());
+    for tab in [&mut first, &mut second] {
+        tab.turn_to(100, 30);
+        tab.wait_for_sai();
+    }
+    first.paste("first draft");
+    first.wait_for("first draft");
+    second.paste("second draft");
+    second.wait_for("second draft");
+    second.wait("both agents", |tab| tab.agents().as_array().is_some_and(|agents| agents.len() == 2));
+
+    let id = first.agent().to_string();
+    let mut shared = server.attach(&server.project, &id);
+    shared.wait_for("first draft");
+    let login = format!("Bearer {}", server.token);
+    let input = json!({ "id": id }).to_string();
+    assert_eq!(server.request("POST", "/api/agents/close", &[("authorization", &login)], &input).0, 403);
+    let close = || server.ask_all("POST", "/api/agents/close", json!({ "id": id })).0;
+    assert_eq!(close(), 200);
+    let stale = server.attach(&server.project, &id);
+    assert_eq!(stale.agent(), "");
+    for page in [&mut first, &mut shared] {
+        page.wait_for_progress("ended");
+        page.wait("no attached agent", |tab| tab.agent().is_empty());
+    }
+    assert_eq!(close(), 404);
+    second.wait("only the second agent", |tab| {
+        tab.agents().as_array().is_some_and(|agents| agents.len() == 1 && agents[0]["id"] == tab.agent())
+    });
+    second.paste(" remains");
+    second.wait_for("remains");
+    let mut reloaded = server.attach(&server.project, second.agent());
+    reloaded.wait_for("second draft remains");
+    server.stop();
+    assert!(std::fs::read_to_string(sandbox.path("home/history.jsonl")).unwrap().contains("first draft"));
 }
 
 #[test]

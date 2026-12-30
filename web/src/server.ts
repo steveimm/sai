@@ -1,6 +1,7 @@
 import { type Accessor, createEffect, createSignal, onCleanup, untrack } from "solid-js"
 import { isOutside, isWithin } from "./paths.ts"
 import { storedItem, storeItem } from "./remembered.ts"
+import type { Agent } from "./types/Agent.ts"
 import type { Failure } from "./types/Failure.ts"
 import type { FromPage } from "./types/FromPage.ts"
 import type { Git } from "./types/Git.ts"
@@ -15,7 +16,7 @@ export const RETRY = 2000
 const SILENCE = 20_000
 const PROJECTS = "/api/projects"
 /** Requests with these starts are about no single project. All others go to the one of this page. */
-const SHARED = [PROJECTS, "/api/programs"]
+const SHARED = [PROJECTS, "/api/programs", "/api/agents"]
 
 /**
  * `refused`: this server has another token. `outdated`: sai has another version, and unsaved text keeps the page open.
@@ -36,23 +37,28 @@ const [reason, setReason] = createSignal("")
 
 let mayReload = () => true
 
-/** The project whose sai this page shows. It is another one when the user has opened this folder while he used that sai. */
+/** The attachment belongs to the tab and stays when its folder changes. An empty ID means the agent has ended. */
 const [sai, setSai] = createSignal<{ id: string; folder: string }>()
+const [agents, setAgents] = createSignal<Agent[]>([])
+const stored = storedItem("sessionStorage", "agent")
+let kept = typeof stored === "string" ? stored : undefined
 
-export { connection, exists, git, project, reason, sai, terminals }
+export { agents, connection, exists, git, project, reason, sai, terminals }
+export const attached = () => agents().find((agent) => agent.id === sai()?.id)
 
-export const isOwnSai = () => sai()?.folder === project()?.folder
+function remember(id?: string) {
+    kept = id
+    storeItem("sessionStorage", "agent", JSON.stringify(id ?? null))
+}
 
-const saiKey = (folder?: string) => `sai ${folder}`
-
-/** Goes on with the present sai in another folder that the user opens in this tab. An address alone never does that. */
-export const keepSai = (folder: string) => storeItem("sessionStorage", saiKey(folder), JSON.stringify(sai()?.id ?? null))
-
-/** Connects again, with the sai of this folder. */
-export function takeOwnSai() {
-    sessionStorage.removeItem(saiKey(project()?.folder))
+/** Only the page socket changes. The editor, its unsaved text and the other terminals stay. */
+export function attach(id?: string) {
+    if (connection() !== "open" || (id && id === sai()?.id)) return false
     disconnect()
-    connect()
+    setSai(undefined)
+    remember(id)
+    open()
+    return true
 }
 
 /** The whole path of a file. One outside of the project has it already. */
@@ -342,6 +348,7 @@ function open() {
         lose()
     }
     let silence = setTimeout(giveUp, SILENCE)
+    let waiting = false
     const hearAny = (data: Data, isFirst: boolean) => {
         clearTimeout(silence)
         silence = setTimeout(giveUp, SILENCE)
@@ -352,13 +359,20 @@ function open() {
         }
         if (typeof data !== "string") return listener?.output(new Uint8Array(data))
         const message: ToPage = JSON.parse(data)
-        if (message.type !== "closed") return hear(message, isFirst)
-        end()
-        endRequests()
-        setConnection("closed")
+        if (message.type === "closed") {
+            end()
+            endRequests()
+            return setConnection("closed")
+        }
+        hear(message, isFirst)
+        // Save the ID before starting, so a reload cannot start a second process.
+        if (isFirst && message.type === "terminal") waiting = message.progress === "waiting"
+        if (waiting && message.type === "sai" && message.id) {
+            waiting = false
+            say({ type: "start" })
+        }
     }
-    const kept = storedItem("sessionStorage", saiKey(project()?.folder))
-    socket = openSocket(kept ? `/socket?sai=${kept}` : "/socket", hearAny, lose)
+    socket = openSocket(kept === undefined ? "/socket" : `/socket?sai=${encodeURIComponent(kept)}`, hearAny, lose)
 }
 
 function hear(message: ToPage, isFirst: boolean) {
@@ -366,11 +380,17 @@ function hear(message: ToPage, isFirst: boolean) {
     else if (message.type === "terminals") setTerminals(message.terminals)
     else if (message.type === "folder") setExists(message.exists)
     else if (message.type === "received") listener?.received()
+    else if (message.type === "agents") setAgents(message.agents)
     else if (message.type === "sai") {
+        remember(message.id)
         setSai(message)
-        if (isOwnSai()) sessionStorage.removeItem(saiKey(message.folder))
-    } else if (message.type === "terminal") listener?.terminal(message, isFirst)
-    else if (message.type === "changed") {
+    } else if (message.type === "terminal") {
+        if (message.progress === "ended") {
+            remember("")
+            setSai(undefined)
+        }
+        listener?.terminal(message, isFirst)
+    } else if (message.type === "changed") {
         const changed = new Set(message.paths)
         for (const watcher of watchers) {
             const paths = untrack(watcher.paths).filter((path) => changed.has(path))

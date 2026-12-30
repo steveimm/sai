@@ -11,42 +11,54 @@ sai serve --host 10.0.0.5  # listen on another address than 127.0.0.1, see below
 Open the address that it prints.
 It has a token, which is a new one after each start, and whoever has it can run commands on this computer.
 When the token of a page is out of date, the page asks for the new one.
-**ctrl+c** ends the server, and with it sai and the terminals of all folders.
+**ctrl+c** ends the server, all its agents and all terminals.
 When a script has started it with `&`, use `kill`, because the shell turns **ctrl+c** off for it.
 
 - The page shows the same interface as sai in a terminal, with its [keys and commands](interface.md).
-- sai goes on when you close the page.
-  All tabs with this address show the same sai, in the size and the colors of the tab that you have used last.
-  In a tab of another size, the first click only turns to it.
 - **ctrl+v** pastes an image or text from the computer with the browser, and **ctrl+shift+v** only the text, such as that of cells in a spreadsheet.
   On macOS, use **cmd** in place of **ctrl**.
   While an image is on its way, all keys wait for it, also **esc**.
-- After `/quit`, **enter** starts sai again, with a new session.
 - The terminal shows what happens: pages that come and go, a login with a wrong token, files, commits and branches that have changed,
   what starts and ends, and what has failed.
   Changes on disk, also those of sai, appear while a page with this folder is visible.
 - `serve` is a command only when nothing but options follow.
   Everything else is a prompt, such as `sai serve the page`.
 
-## Folders
+## Folders and agents
 
-One `sai serve` can have several folders open, each with its own sai.
-Each tab of the browser shows one, which its address names, so you can bookmark it.
+The two buttons at the top left choose the folder in the editor and the agent in the chat.
+They can work in different folders.
+A bookmark opens the folder in the editor.
 
-- A click on the folder in the bar at the top lists the open folders with `●`, and below them those in which sai has worked before.
-  Type a part of the name, or a path such as `~/projects/`, which also lists the folders below it.
+- Click the folder to open another one.
+  Type a part of its name, or a path such as `~/projects/` to list the folders below it.
   **tab** puts the selected folder into the field.
-- **enter** opens a folder in this tab, and **ctrl+enter** or the middle button in a new one.
-  In this tab, the sai that you have used stays as it is, in its own folder.
-  After it has ended, **enter** starts the one of the new folder, and **ctrl+enter** in the list shows that one at any time.
-- The `✕` of an open folder closes it and ends its sai and its terminals, after a question when a program runs in one of them.
-  Its tabs stay with their unsaved text, and **Open again** goes on there.
+- **enter** opens the folder in this tab and keeps the same agent, even before its first message.
+  **ctrl+enter** (**cmd+enter** on macOS) or the middle mouse button opens a new tab with a new agent in that folder.
+- The `✕` of an open folder closes it and its shell terminals, after a question when a program runs in one of them.
+  Agents keep running.
+  The tabs of the closed folder keep their unsaved text and **Open again** brings the folder back.
+- Click the agent to list the running agents and their working directories.
+  `●` marks the one in this tab.
+  Choose another to continue its conversation or **New agent** to start one in the folder of the editor.
+  The previous agent keeps its conversation, draft and tasks.
+- An agent shows `sai-<session ID>` until you give the session a name with `/rename`.
+  `/new` starts a new session in the same agent and working directory.
+  `/cd` changes the working directory of the agent and leaves the editor where it is.
+- Reloading the page keeps the same agent.
+  Closing a tab leaves the agent running.
+  Several tabs can use the same agent.
+  They share the conversation and draft, and the last tab used sets the size and colors and handles input.
+  In a tab of another size, the first click only turns to it.
+- `/quit` stops the attached agent for every tab using it.
+  To stop any agent, click its `✕` in the agent list and confirm.
+  With no agent attached, press **enter** in the chat to start one or choose **Attach existing agent**.
 - The commands of sai and the terminals have the environment in which you have started `sai serve`, in all folders.
   The variables of `[env]` in `config.toml` are only for sai and its commands.
 
 ## Page
 
-- The bar at the top names the folder, the session of sai when it has a name from `/rename`, and the version of sai.
+- The bar at the top names the folder, the attached agent and the version of sai.
 - **Code** has a strip of icons, the pane on the left, the middle with a pane at its bottom, and sai on the right.
   **Chat** has only sai.
 - The first three icons in the bar show or hide the pane on the left, that at the bottom, and sai.

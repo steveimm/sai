@@ -608,12 +608,14 @@ impl App {
 
     /// Names the session or its folder in the title of the terminal.
     fn show_title(&mut self) {
+        if browser::is_in_browser() {
+            self.requests.push(Request::Report);
+            return;
+        }
         let cwd = self.agent.cwd();
         let folder = || cwd.file_name().map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned());
-        let name = self.agent.session().name().map(String::from);
-        // The page shows the folder itself, and could not tell the two apart.
-        let name = if browser::is_in_browser() { name } else { name.or_else(|| Some(folder())) };
-        let title = name.map_or("sai".into(), |name| format!("sai · {}", name.replace(char::is_control, " ")));
+        let name = self.agent.session().name().map(String::from).unwrap_or_else(folder);
+        let title = format!("sai · {}", name.replace(char::is_control, " "));
         self.requests.push(Request::Title(title));
     }
 

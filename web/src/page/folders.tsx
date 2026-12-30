@@ -6,7 +6,7 @@ import { Button } from "../parts/button.tsx"
 import { Dialog, EndDialog } from "../parts/dialog.tsx"
 import { Picker } from "../parts/picker.tsx"
 import { Problem } from "../parts/problem.tsx"
-import { addressOf, connection, isOffline, keepSai, project, request } from "../server.ts"
+import { addressOf, connection, isOffline, project, request } from "../server.ts"
 import type { Close } from "../types/Close.ts"
 import type { ClosedFolder } from "../types/ClosedFolder.ts"
 import type { Folder } from "../types/Folder.ts"
@@ -52,10 +52,7 @@ export default function Folders() {
         close()
         // A tab that knows this one would start with a copy of its unsaved text.
         if (isElsewhere) window.open(addressOf(folder), "_blank", "noopener")
-        else {
-            keepSai(opened.folder)
-            location.assign(addressOf(folder))
-        }
+        else location.assign(addressOf(folder))
     }
     const choose = (item: Folder, isElsewhere: boolean) => {
         if (!isElsewhere && item.folder === project()?.folder) return close()
@@ -98,14 +95,13 @@ export default function Folders() {
             >
                 {({ name, id }) => (
                     <>
-                        <span class="state">{id ? "●" : "○"}</span>
                         <span class="path">
                             <bdi>{name}</bdi>
                         </span>
                         <Show when={id}>
                             {(id) => (
                                 <span class="actions">
-                                    <Button name="Close, which ends its sai and its terminals" icon={X} size={14} press={() => end(id())} />
+                                    <Button name="Close folder and its terminals" icon={X} size={14} press={() => end(id())} />
                                 </span>
                             )}
                         </Show>

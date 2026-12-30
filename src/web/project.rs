@@ -14,7 +14,6 @@ use crate::web::api::Failure;
 use crate::web::git::Repository;
 use crate::web::language::{Languages, disk};
 use crate::web::terminal::Terminals;
-use crate::web::terminal::pane::Pane;
 
 /// The folders in which a request changes files, and the files outside of a project that one changes.
 static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -42,10 +41,8 @@ pub struct Project {
     /// Another one each time the folder is opened. So a request of a page that belongs to a closed project reaches no other one.
     id: String,
     folder: PathBuf,
-    /// sai itself.
-    pub pane: Arc<Pane>,
     pub terminals: Terminals,
-    /// What runs in the pane and in the terminals. It can go on for a moment after the project was closed.
+    /// What runs in the terminals. It can go on for a moment after the project was closed.
     pub running: TaskTracker,
     pub repository: Repository,
     closed: CancellationToken,
@@ -58,9 +55,8 @@ impl Project {
         let folder = start::find_folder(&folder)?;
         let names = Mutex::new(FileIndex::new(folder.clone()));
         let running = TaskTracker::new();
-        let pane = Arc::new(Pane::sai(&folder, running.clone())?);
         let (repository, languages, closed) = (Repository::default(), Languages::default(), CancellationToken::new());
-        Ok(Self { id: new_id(), folder, pane, terminals: Terminals::new(running.clone()), running, repository, closed, names, languages })
+        Ok(Self { id: new_id(), folder, terminals: Terminals::new(running.clone()), running, repository, closed, names, languages })
     }
 
     /// Runs what goes on without a request, until the project is closed.
@@ -74,14 +70,8 @@ impl Project {
     }
 
     pub fn close(&self) {
-        self.close_terminals();
-        self.closed.cancel();
-    }
-
-    /// Ends sai and all other terminals for good. The pages do not hear that the folder was closed.
-    pub fn close_terminals(&self) {
-        self.pane.close();
         self.terminals.close_all();
+        self.closed.cancel();
     }
 
     /// Waits until the project is closed.

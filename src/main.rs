@@ -72,7 +72,7 @@ pub struct Options {
     /// The variables that sai has set, see `Config::set_env`.
     pub set_env: BTreeSet<String>,
     /// From `sai serve`, for the sai in its page.
-    pub pipe: Option<OwnedFd>,
+    pub page: Option<OwnedFd>,
 }
 
 enum Command {
@@ -151,7 +151,7 @@ fn run() -> Result<ExitCode> {
     let set_env = config.map(|config| unsafe { config.set_env() }).unwrap_or_default();
     let options = match command {
         // SAFETY: As above.
-        Command::Run(options) => Options { set_env, pipe: unsafe { browser::take_pipe() }, ..options },
+        Command::Run(options) => Options { set_env, page: unsafe { browser::take_socket() }, ..options },
         Command::Help => {
             let help = format!("{HELP}\n\nConfig: {}", display_path(&Config::path()));
             return print::show(&help).map(|()| ExitCode::SUCCESS);

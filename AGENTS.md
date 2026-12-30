@@ -50,7 +50,7 @@ src/find.rs            lists the files of a folder without the ignored ones, and
 src/http.rs            HTTP client and event streams, for models, MCP servers and web pages
 src/diff.rs            compares two texts by line
 src/colors.rs          the background color of the terminal, and the logo in colors that fit it
-src/browser.rs         what sai serve tells the sai in its page through a pipe
+src/browser.rs         the colors, pasted images and session details that sai and sai serve exchange
 src/text.rs            small text helpers, always look here first
 
 src/agent/mod.rs       the agent loop, message queue, interruption
@@ -106,6 +106,7 @@ src/web/mod.rs         sai serve
 src/web/server.rs      connections, the login and the rules of security
 src/web/page.rs        the files of the page, which build.rs embeds
 src/web/api.rs         the requests of the page and their handlers
+src/web/agents.rs      all running agents, their terminals and the tabs attached to them
 src/web/projects.rs    all open projects: opens, lists and closes them
 src/web/project.rs     one project: its folder, its paths and what runs for it
 src/web/tab.rs         the WebSocket of one tab and its messages
@@ -154,6 +155,7 @@ web/src/page/          the frame around the views, and where the user is in it
   tabs.ts              the open tabs, one of which can be the preview, with tab-bar.tsx for each row of tabs
   panes.ts             mode, view, and which panes are open and how large
   folders.tsx          the list of folders, to open and close them
+  agents.tsx           the list of agents, to start, attach and stop them
   login.tsx            asks for the token when it is out of date
   keys.ts              every shortcut of the page, and shortcuts.tsx has the list of these and all others for the user, with words.ts to filter it
   jumps.ts             the places before each jump, to go back to them
@@ -225,6 +227,7 @@ web/src/files/         finding files
 web/src/git/           changes and commits
   changes.tsx          the view on the left, with commits.tsx for the commits below the changes and their files
   next.ts              what the one button for commits and the remote repository does next, with remote.ts for what runs
+  exchange.tsx         the button for a remote repository beside the branch in the status line
   branches.tsx         switches to a branch
   changed.ts           the changes from the server, for the view on the left and the tree of files
   marks.ts             the letters and colors of changes, for files and the folders around them, with letter.tsx to show one
@@ -619,24 +622,27 @@ web/src/terminal/      sai and the shells
   Every xterm.js answers the questions of a program, so a shell would get each answer several times.
 - `pane.rs` runs both sai and a shell.
   sai draws everything again for a tab that joins, and a shell does not, so the end of its output stays, see `Past`.
-- A tab can show the sai of another folder than its own, because the user goes on with the one that he has used, see `Pane::is_used`.
-  Nothing moves then: only the tab remembers the ID of that project, and all else on its connection belongs to its own folder.
-  The ID gives nothing that the token does not give, and only a choice in the list stores it, never an address.
-- What the pane of sai does with a path has to respect the folder of that sai, see `sai` and `isOwnSai` in `server.ts`.
-  The same relative path can be another file in the folder of the page, such as in two worktrees.
+- The project of a tab and the agent it shows are independent.
+  The tab remembers the agent ID in `sessionStorage`, so opening another folder there keeps even an unused agent.
+  A new tab from the folder picker starts without this ID and gets a new agent.
+  An ID that no longer exists leaves the tab without an agent.
+- The ID of an agent lasts for the process, also across `/new` and `/resume`.
+  Its working directory is the one that sai reports, so a file from the editor can need its whole path, see `addToSai`.
 - No program waits for a slow page, which misses some of the output then and gets the end of it again.
-- What runs in a pane is in `Project::running`, and the end of the server waits for that, also for a folder that was closed.
+- `Project::running` tracks shells and `Agents::running` tracks agents.
+  The end of the server waits for both, also for folders that were closed and agents without tabs.
 - The output of a program can be anything, such as a file from a cloned repository.
   So the work and the memory for it in `modes.rs` have a limit for each byte.
 - xterm.js has to count the columns of each character as sai does, or letters stay behind a wide one, see `widths.ts`.
   The table comes from the crate that ratatui uses, because the addons of xterm.js differ from it for thousands of characters.
 - xterm.js gives its own element the class `terminal`, so no other element may have it.
 - sai never asks the page for anything, because a late answer would be read as keys.
-  What it has to know comes through a pipe, see `browser.rs`: the colors before it starts and when they change, and pasted images.
+  The colors and pasted images come through a socket, see `browser.rs`.
+  The name and folder of the session go back the same way, because a command can write any title to the terminal.
   What keeps colors between two frames has to be made anew in `App::hear`.
 - An image that is pasted goes through the same WebSocket as the keys, in small parts, and never with a request.
   Only so an `enter` behind it can neither send the message without it nor answer a question that has opened meanwhile.
-  The server gives it to the pipe and writes ctrl+v into the terminal, so sai does what it does in any other terminal.
+  The server sends it through the socket and writes ctrl+v into the terminal, so sai does what it does in any other terminal.
   The two arrive in any order, see `App::paste_from_page`.
 - `bufferedAmount` of a WebSocket does not count what waits in the system or in a tunnel, so the server says when an image has arrived.
 - A text that nobody has typed goes to sai only through `pasteText`, also the name of a file, which can come from a cloned repository.
@@ -1029,7 +1035,8 @@ Ask before you change one.
   Only subagents change files at the same time, and a change is quick.
 - The page shows sai's own interface in xterm.js, and no second chat.
   So all of sai works there, and the engine needs no protocol for a page.
-- One `sai serve` has all folders, each with its own sai, terminals and language servers, because the owner works in several at once.
+- One `sai serve` has all agents and all folders.
+  A folder has its own shells and language servers, and closing it leaves every agent running.
   Their commands share the environment of the server, and its end or a crash ends all of them.
 - Another folder in the page changes nothing in sai, not even its working directory.
   A sai that followed the page had to wait for its work and explain itself to the user and the model, which the owner did not want.

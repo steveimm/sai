@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use crate::llm::message::MAX_IMAGE_BYTES;
+use crate::web::agents::{self, Agent};
 use crate::web::files::watch::{self as disk, Shown};
 use crate::web::git::Git;
 use crate::web::journal::Visit;
@@ -49,7 +50,7 @@ pub enum FromPage {
     /// The user has pasted an image of this size, which follows as binary messages, unless it is too large.
     /// 0 stands for neither an image nor a text.
     Image { bytes: usize },
-    /// Starts sai for the first time or after its end, or the shell of a new terminal.
+    /// Starts a new agent or the shell of a new terminal.
     Start,
     /// The page has shown so much more of the output of a terminal.
     Read { bytes: usize },
@@ -61,7 +62,11 @@ pub enum FromPage {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub enum ToPage {
     Terminal(Terminal),
-    /// Whose sai this tab shows: the ID of the project and its folder.
+    /// The running agents of this server, also those with no tab.
+    Agents {
+        agents: Vec<Agent>,
+    },
+    /// Which agent the tab shows and its working directory. Both are empty after it ends.
     Sai {
         id: String,
         folder: String,
@@ -140,7 +145,7 @@ impl Image {
 
 #[derive(Deserialize)]
 pub struct Kept {
-    /// The project whose sai the tab has shown before the user has opened this folder.
+    /// Without an ID, the tab gets a new agent in the folder of this project.
     sai: Option<String>,
 }
 
@@ -148,12 +153,13 @@ pub struct Kept {
 pub async fn talk(server: Arc<Server>, project: Arc<Project>, Kept { sai }: Kept, stream: Stream) -> Result<()> {
     let (mut sink, mut source) = login(&server, stream).await?.split();
     let _visit = Visit::new(project.folder());
-    let before = sai.and_then(|id| server.projects.find(&id).ok()).filter(|before| before.pane.is_used());
-    let owner = before.unwrap_or_else(|| project.clone());
-    let pane = &owner.pane;
+    let attached = server.agents.attach(project.folder(), sai);
+    let pane = &attached.pane;
     let (tab, first, mut output) = pane.join();
-    let sai = ToPage::Sai { id: owner.id().into(), folder: owner.folder().display().to_string() };
-    for message in first.into_iter().chain([sai.message()]) {
+    let mut agents = server.agents.watch();
+    let snapshot = |open: &[Agent]| (attached.owner(open).message(), agents::list(open).message());
+    let (mut owner, list) = snapshot(&agents.borrow_and_update());
+    for message in first.into_iter().chain([owner.clone(), list]) {
         send(&mut sink, message).await?;
     }
     let (shown, on_shown) = watch::channel(Shown::default());
@@ -174,6 +180,14 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, Kept { sai }: Kept
                 return Ok(sink.close().await?);
             }
             Some(news) = news.recv() => news.message(),
+            Ok(()) = agents.changed() => {
+                let (next, list) = snapshot(&agents.borrow_and_update());
+                if owner != next {
+                    owner = next;
+                    send(&mut sink, owner.clone()).await?;
+                }
+                list
+            }
             Ok(()) = terminals.changed() => ToPage::Terminals { terminals: terminals.borrow_and_update().shells.clone() }.message(),
             message = source.next() => {
                 let message = message.context("The tab is gone")??;
@@ -195,14 +209,14 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, Kept { sai }: Kept
                             ensure!(image.is_none(), "The image before this one is not complete");
                             image = Some(Image { bytes, data: Vec::new() });
                         }
-                        FromPage::Start => pane.start(tab, has_dark),
+                        FromPage::Start => attached.start(tab, has_dark),
                         FromPage::Login { .. } | FromPage::Read { .. } => bail!("This is not for sai"),
                     },
                     Message::Close(_) => return Ok(()),
                     _ => {}
                 }
                 let Some(image) = image.take_if(|image| image.is_complete()) else { continue };
-                pane.paste(image.bytes, &image.data);
+                pane.paste(tab, image.bytes, &image.data);
                 ToPage::Received.message()
             }
             _ = signs.tick() => {

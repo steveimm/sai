@@ -32,6 +32,7 @@ const [around, setAround] = createSignal<{ path: string; left: number }>()
 const [showsNames, setShowsNames] = createSignal(false)
 const [showsBranches, setShowsBranches] = createSignal(false)
 const [showsFolders, setShowsFolders] = createSignal(false)
+const [showsAgents, setShowsAgents] = createSignal(false)
 const [showsShortcuts, setShowsShortcuts] = createSignal(false)
 /** Whether sai has rung the bell and nobody has looked at it since. */
 const [hasRung, setHasRung] = createSignal(false)
@@ -44,12 +45,14 @@ export {
     setBottomOpen,
     setHasRung,
     setMode,
+    setShowsAgents,
     setShowsBranches,
     setShowsFolders,
     setShowsNames,
     setShowsShortcuts,
     setSought,
     setWanted,
+    showsAgents,
     showsBranches,
     showsFolders,
     showsNames,

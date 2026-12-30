@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::browser::{self, News};
+use crate::browser::{self, Info, News};
 use crate::process::exec::{Group, hang_up_or_kill, name_of_group};
 use crate::start;
 use crate::web::journal;
@@ -44,8 +44,6 @@ const END_TIME: Duration = Duration::from_secs(5);
 /// Clears a terminal and turns off its modes.
 const RESET: &[u8] = b"\x1bc";
 const CTRL_V: &[u8] = b"\x16";
-/// Comes before a pasted text.
-const PASTE: &[u8] = b"\x1b[200~";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,7 +68,7 @@ pub struct Terminal {
 /// What runs in a pane.
 pub enum Program {
     /// The file is found at the start, because an update replaces it, and Linux then names one that is gone.
-    Sai(PathBuf),
+    Sai(PathBuf, Arc<dyn Fn(Option<Info>) + Send + Sync>),
     /// The shell of the user. This hears the name of the program in front when it changes, and None when nothing is left.
     Shell(Box<dyn Fn(Option<String>) + Send + Sync>),
 }
@@ -95,8 +93,6 @@ struct State {
     /// The tab that was used last. Only its input counts, or each tab would answer the questions of the program.
     user: usize,
     tabs: usize,
-    /// Whether the user has typed or pasted something since the program was started.
-    is_used: bool,
 }
 
 enum Order {
@@ -109,18 +105,14 @@ enum Order {
 }
 
 impl Pane {
-    pub fn sai(folder: &Path, running: TaskTracker) -> Result<Self> {
-        Ok(Self::new(folder, Program::Sai(std::env::current_exe().context("Cannot find the program of sai")?), running))
-    }
-
     pub fn new(folder: &Path, program: Program, running: TaskTracker) -> Self {
         let terminal = Terminal { size: Size { columns: 80, rows: 24 }, is_dark: true, progress: Progress::Waiting };
         let (max_waiting, max_past) = match program {
-            Program::Sai(_) => (MAX_WAITING, 0),
+            Program::Sai(..) => (MAX_WAITING, 0),
             Program::Shell(_) => (MAX_LINES_WAITING, MAX_PAST),
         };
         let past = Past::new(max_past);
-        let state = Mutex::new(State { terminal, past, orders: None, user: 0, tabs: 0, is_used: false });
+        let state = Mutex::new(State { terminal, past, orders: None, user: 0, tabs: 0 });
         Self { program, folder: folder.into(), running, output: broadcast::channel(max_waiting).0, state, closed: CancellationToken::new() }
     }
 
@@ -143,7 +135,7 @@ impl Pane {
 
     fn picture(&self, state: &State) -> ([Message; 2], broadcast::Receiver<Message>) {
         // A shell does not draw its lines again, but a program that fills the screen does.
-        if matches!(self.program, Program::Sai(_)) || state.past.fills_screen() {
+        if matches!(self.program, Program::Sai(..)) || state.past.fills_screen() {
             state.order(Order::Redraw);
         }
         ([ToPage::Terminal(state.terminal).message(), Message::binary(state.past.output())], self.output.subscribe())
@@ -177,34 +169,30 @@ impl Pane {
         }
     }
 
-    /// Whether the user has begun something here that goes on.
-    pub fn is_used(&self) -> bool {
-        let state = self.state();
-        state.is_used && state.terminal.progress == Progress::Running && !self.closed.is_cancelled()
-    }
-
     pub fn write(&self, tab: usize, keys: Bytes) {
-        let mut state = self.state();
+        let state = self.state();
         if state.user == tab {
-            // The mouse, the focus and the answers of xterm.js to questions start with an escape character too.
-            state.is_used |= !keys.starts_with(b"\x1b") || keys.starts_with(PASTE);
             state.order(Order::Write(keys));
         }
     }
 
     /// Gives sai what was pasted besides text, and the key for it. An image that is too large has only its size.
-    pub fn paste(&self, bytes: usize, data: &[u8]) {
+    pub fn paste(&self, tab: usize, bytes: usize, data: &[u8]) {
         let news = News::Paste { bytes, data: BASE64_STANDARD.encode(data), at: SystemTime::now() };
-        let mut state = self.state();
-        state.is_used = true;
-        state.order(Order::Tell(news));
-        state.order(Order::Write(Bytes::from_static(CTRL_V)));
+        let state = self.state();
+        if state.user == tab {
+            state.order(Order::Tell(news));
+            state.order(Order::Write(Bytes::from_static(CTRL_V)));
+        }
     }
 
     /// Ends the program for good. Returns whether one was running.
     pub fn close(&self) -> bool {
-        let state = self.state();
+        let mut state = self.state();
         self.closed.cancel();
+        if state.terminal.progress == Progress::Waiting {
+            self.end(&mut state);
+        }
         state.orders.is_some()
     }
 
@@ -222,7 +210,7 @@ impl Pane {
         if self.closed.is_cancelled() || state.terminal.progress == Progress::Running {
             return;
         }
-        (state.user, state.is_used) = (tab, false);
+        state.user = tab;
         state.terminal = Terminal { is_dark, progress: Progress::Running, ..state.terminal };
         self.announce(&state);
         self.show(&mut state, RESET);
@@ -239,7 +227,7 @@ impl Pane {
         tokio::select! {
             started = work::on_disk(move || pane.spawn(size)) => match started {
                 Ok((child, side, page)) => {
-                    let name = if matches!(self.program, Program::Sai(_)) { "sai" } else { "terminal" };
+                    let name = if matches!(self.program, Program::Sai(..)) { "sai" } else { "terminal" };
                     journal::tell(&self.folder, format!("{name} started"));
                     self.clone().attend(child, side, page, orders, size).await;
                     return journal::tell(&self.folder, format!("{name} ended"));
@@ -252,6 +240,7 @@ impl Pane {
             // When it starts later, it finds its terminal closed.
             () = self.closed.cancelled() => {}
         }
+        self.unlist();
         self.end(&mut self.state());
         if let Program::Shell(report) = &self.program
             && self.closed.is_cancelled()
@@ -265,9 +254,10 @@ impl Pane {
         // Without it, the error would look as if the program did not exist.
         start::find_folder(&self.folder)?;
         let (mut command, page) = match &self.program {
-            Program::Sai(program) => {
+            Program::Sai(program, report) => {
                 let mut command = Command::new(program);
-                let page = browser::connect(&mut command).context("Cannot open a pipe to sai")?;
+                let report = report.clone();
+                let page = browser::connect(&mut command, move |info| report(Some(info))).context("Cannot connect to sai")?;
                 (command, Some(page))
             }
             Program::Shell(_) => {
@@ -294,7 +284,7 @@ impl Pane {
         // sai ends what it has started itself, unless it hangs.
         let shell = match &self.program {
             Program::Shell(report) => Some((Group::of(&child), report)),
-            Program::Sai(_) => None,
+            Program::Sai(..) => None,
         };
         let own_id = child.id().map(|id| id as i32);
         let mut front = own_id;
@@ -363,6 +353,7 @@ impl Pane {
             }
         }
 
+        self.unlist();
         {
             let mut state = self.state();
             // What a shell has left in the background can write forever.
@@ -386,6 +377,13 @@ impl Pane {
     fn show(&self, state: &mut State, output: &[u8]) -> bool {
         let _ = self.output.send(Message::binary(Bytes::copy_from_slice(output)));
         state.past.follow(output)
+    }
+
+    /// Before announcing the end, so a joining tab sees no agent that has already ended.
+    fn unlist(&self) {
+        if let Program::Sai(_, report) = &self.program {
+            report(None);
+        }
     }
 
     fn end(&self, state: &mut State) {

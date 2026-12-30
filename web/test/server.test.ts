@@ -4,8 +4,8 @@ import { createRoot, createSignal } from "solid-js"
 import type { ToPage } from "../src/types/ToPage.ts"
 
 const stored = new Map([["token", "right"]])
-/** The user has gone on with the sai of the project 7 in this folder. */
-const ofTab = new Map([["sai /work", '"7"']])
+/** The user has gone on with the agent from another folder. */
+const ofTab = new Map([["agent", '"7"']])
 /** The server at the address: whether it answers, its token, the ID of each open folder, and those that were closed. */
 const status = { now: 200, refusal: 0, token: "right", open: new Map([["/work", "1"]]), closed: new Set<string>() }
 const asked: string[] = []
@@ -46,7 +46,7 @@ Object.assign(globalThis, {
     document: { visibilityState: "visible", addEventListener: () => {} },
     history: { replaceState: (_: unknown, __: string, address: string) => Object.assign(location, { hash: "", search: address.slice(1) }) },
     localStorage: { getItem: (key: string) => stored.get(key), setItem: (key: string, value: string) => stored.set(key, value) },
-    sessionStorage: { getItem: (key: string) => ofTab.get(key), removeItem: (key: string) => ofTab.delete(key) },
+    sessionStorage: { getItem: (key: string) => ofTab.get(key), setItem: (key: string, value: string) => ofTab.set(key, value) },
     location: {
         hash: "#token=wrong",
         pathname: "/",
@@ -122,11 +122,12 @@ test("the page connects again and says anew what it shows", async (context) => {
     status.now = 200
     context.mock.timers.tick(2000)
     await settle()
-    sockets[1].say(terminal)
+    sockets[1].say({ ...terminal, progress: "ended" })
     assert.equal(connection(), "open")
     // After a lost connection, the page asks for the same sai, and forgets it when the server does not have it any more.
     assert.equal(sockets[1].address, "wss://a/project/1/socket?sai=7")
-    sockets[1].say({ type: "sai", id: "1", folder: "/work" })
+    sockets[1].say({ type: "sai", id: "", folder: "" })
+    assert.equal(ofTab.get("agent"), '""')
     assert.deepEqual(sockets[1].sent, [{ type: "show", paths: ["c", "b", "src"], isVisible: true }])
     stop()
 
@@ -150,7 +151,7 @@ test("the page connects again and says anew what it shows", async (context) => {
     hashchange()
     const second = logIn(`Token\nhttps://a/#token=${fresh.slice(0, 40)}\n  ${fresh.slice(40)}.\n`)
     assert.deepEqual([await first, await second, await logIn(fresh)], [true, true, true])
-    assert.deepEqual([stored.get("token"), sockets.length, sockets[2].address], [fresh, 3, "wss://a/project/1/socket"])
+    assert.deepEqual([stored.get("token"), sockets.length, sockets[2].address], [fresh, 3, "wss://a/project/1/socket?sai="])
 
     // Another server gets the address, and another tab has stored its token already.
     Object.assign(status, { token: "other", open: new Map([["/other", "2"]]) })
@@ -166,7 +167,7 @@ test("the page connects again and says anew what it shows", async (context) => {
     checkBeforeReload(() => false)
     context.mock.timers.tick(2000)
     await settle()
-    assert.deepEqual([sockets.length, sockets[3].address, status.open.get("/work")], [4, "wss://a/project/10/socket", "10"])
+    assert.deepEqual([sockets.length, sockets[3].address, status.open.get("/work")], [4, "wss://a/project/10/socket?sai=", "10"])
     await request("PUT", "/api/file")
     assert.equal(asked.at(-1), "/project/10/api/file")
 
@@ -180,11 +181,46 @@ test("the page connects again and says anew what it shows", async (context) => {
     await settle()
     assert.deepEqual([connection(), sockets.length, isReloaded], ["closed", 4, false])
     await openAgain()
-    sockets[4].say(terminal)
-    assert.deepEqual([connection(), sockets[4].address], ["open", "wss://a/project/11/socket"])
+    sockets[4].say({ ...terminal, progress: "ended" })
+    assert.deepEqual([connection(), sockets[4].address], ["open", "wss://a/project/11/socket?sai="])
+
+    // A new agent starts only after the page has its ID, so a reload will find it again.
+    const { attach, attached, project, sai } = await import("../src/server.ts")
+    assert.ok(attach())
+    const firstAgent = sockets[5]
+    assert.equal(firstAgent.address, "wss://a/project/11/socket")
+    firstAgent.say({ ...terminal, progress: "waiting" })
+    assert.equal(firstAgent.sent.length, 1)
+    firstAgent.say({ type: "sai", id: "8", folder: "/work" })
+    assert.deepEqual(firstAgent.sent[1], { type: "start" })
+    assert.equal(ofTab.get("agent"), '"8"')
+    firstAgent.say(terminal)
+    firstAgent.say({ type: "sai", id: "8", folder: "/other" })
+    assert.equal(firstAgent.sent.length, 2)
+    const agent = { id: "8", folder: "/other", name: "Changed" }
+    firstAgent.say({ type: "agents", agents: [agent] })
+    assert.deepEqual(attached(), agent)
+    assert.equal(sai()?.folder, "/other")
+    assert.equal(project()?.folder, "/work")
+    assert.equal(attach("8"), false)
+
+    // A late message cannot reset a new attachment. Both agents use the same project socket path.
+    assert.ok(attach("9"))
+    firstAgent.say({ ...terminal, progress: "ended" })
+    assert.equal(ofTab.get("agent"), '"9"')
+    const secondAgent = sockets[6]
+    assert.equal(secondAgent.address, "wss://a/project/11/socket?sai=9")
+    secondAgent.say(terminal)
+    secondAgent.say({ type: "sai", id: "9", folder: "/work" })
+    assert.equal(secondAgent.sent.length, 1)
+    await request("POST", "/api/agents/close", { id: "8" })
+    assert.equal(asked.at(-1), "/api/agents/close")
+    secondAgent.say({ ...terminal, progress: "ended" })
+    assert.equal(ofTab.get("agent"), '""')
+    assert.equal(attached(), undefined)
 
     // A proxy that changes the address leads to an error, and only a folder that sai does not know to a question.
-    sockets[4].say({ type: "closed" })
+    secondAgent.say({ type: "closed" })
     status.open.delete("/work")
     for (const [refusal, state] of [
         [403, "missing"],

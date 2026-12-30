@@ -17,6 +17,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 
+use crate::web::agents::Agents;
 use crate::web::api::{self, Failure, Reply};
 use crate::web::journal;
 use crate::web::language::{self, Joining, kind_of};
@@ -37,6 +38,7 @@ const CONTENT_POLICY: &str = "default-src 'none'; script-src 'self'; style-src '
 pub struct Server {
     token: String,
     pub projects: Arc<Projects>,
+    pub agents: Arc<Agents>,
 }
 
 impl Server {
@@ -45,12 +47,12 @@ impl Server {
         let mut random = [0; 32];
         File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut random)).context("Cannot make a token")?;
         let token = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        Ok(Self { token, projects: Arc::new(Projects::new(folder)?) })
+        Ok(Self { token, projects: Arc::new(Projects::new(folder)?), agents: Arc::new(Agents::new()?) })
     }
 
     /// Ends sai and all that runs in the terminals.
     pub async fn end(&self) {
-        self.projects.end().await;
+        tokio::join!(self.projects.end(), self.agents.end());
     }
 
     pub fn token(&self) -> &str {
@@ -145,7 +147,7 @@ impl Server {
                 journal::answered(project.folder(), &method, path, &result);
                 result
             }
-            None => api::answer_all(self.projects.clone(), request).await,
+            None => api::answer_all(self.projects.clone(), self.agents.clone(), request).await,
         }
     }
 }

@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::web::agents::{self, Agents};
 use crate::web::files::{self, names, search};
 use crate::web::git::{blame, branches, changes, commits, hidden, remote};
 use crate::web::language::{environment, programs};
@@ -47,7 +48,7 @@ impl Failure {
 }
 
 /// The input of a request without any.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Nothing {}
 
 /// Answers a request that comes from the page. Each handler gets the project and its input, and may block.
@@ -110,9 +111,10 @@ pub async fn answer(project: Arc<Project>, path: &str, request: Request<Incoming
 }
 
 /// Answers a request that is about no single project.
-pub async fn answer_all(projects: Arc<Projects>, request: Request<Incoming>) -> Result<Reply, Failure> {
+pub async fn answer_all(projects: Arc<Projects>, agents: Arc<Agents>, request: Request<Incoming>) -> Result<Reply, Failure> {
     match (request.method(), request.uri().path()) {
         (&Method::GET, "/api/projects") => run(projects, request, projects::list).await,
+        (&Method::POST, "/api/agents/close") => run(agents, request, agents::close).await,
         (&Method::POST, "/api/projects/open") => run(projects, request, projects::open).await,
         (&Method::POST, "/api/projects/close") => run_async(projects, request, projects::close).await,
         (&Method::POST, "/api/programs/install") => run_async(projects, request, programs::install).await,

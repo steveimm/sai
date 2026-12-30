@@ -542,7 +542,7 @@ dialog .choices {
     text-align: left;
 }
 
-.picker .state {
+.picker .path:first-child {
     padding-left: 12px;
 }
 
@@ -1103,6 +1103,16 @@ dialog .choices {
 .sai .notice {
     position: absolute;
     bottom: 0;
+}
+
+.sai .detached {
+    inset: 0;
+    z-index: 1;
+    display: grid;
+    place-content: center;
+    text-align: center;
+    gap: 8px;
+    border: none;
 }
 
 /* It would only flash for what is soon over. */

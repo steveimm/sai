@@ -151,7 +151,7 @@ impl Projects {
         let running: Vec<TaskTracker> = {
             let mut state = self.state();
             state.is_ending = true;
-            state.open.iter().for_each(|project| project.close_terminals());
+            state.open.iter().for_each(|project| project.terminals.close_all());
             state.open.iter().map(|project| project.running.clone()).chain(state.closed.values().cloned()).collect()
         };
         let programs = join_all(running.iter().map(|running| {

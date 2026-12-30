@@ -15,6 +15,11 @@ export function pasteText(xterm: { paste: (text: string) => void }, text: string
     xterm.paste(text.replace(/[^\P{Cc}\t\r\n]/gu, ""))
 }
 
+/** sai always reads bracketed pastes, even before xterm.js has received the first frame. */
+export function pasteToSai(write: (keys: string) => void, text: string) {
+    pasteText({ paste: (clean) => write(`\x1b[200~${clean}\x1b[201~`) }, text)
+}
+
 /** Gives pasted text to the terminal. With `send`, images come before a text, and it gets none when there is nothing at all. */
 export function takePaste(event: ClipboardEvent, paste: (text: string) => void, send?: (images: File[]) => void) {
     event.preventDefault()
