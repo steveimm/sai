@@ -31,28 +31,31 @@ function PaneButton(props: { pane: Pane; isOpen: boolean; mark?: string }) {
 export function Bar() {
     return (
         <header class="bar">
-            <button type="button" class="folder path" title="Open another folder" onClick={() => setShowsFolders(true)}>
-                <bdi>{project()?.name}</bdi>
-            </button>
-            <span class="session one-line" title={sessionName()}>
-                {sessionName()}
-            </span>
-            <span class="space" />
-            <div class="panes" hidden={!isCode()}>
-                <PaneButton pane="left" isOpen={showsLeft()} />
-                <PaneButton pane="bottom" isOpen={showsBottom()} />
-                <PaneButton pane="sai" isOpen={showsSai()} mark={hasRung() ? "●" : undefined} />
+            <div class="names">
+                <button type="button" class="folder path" title="Open another folder" onClick={() => setShowsFolders(true)}>
+                    <bdi>{project()?.name}</bdi>
+                </button>
+                <span class="session one-line" title={sessionName()}>
+                    {sessionName()}
+                </span>
             </div>
-            <Show when={project()}>{(project) => <span class="version">sai v{project().version}</span>}</Show>
-            <Button name={isDark() ? "Switch to light" : "Switch to dark"} icon={isDark() ? Moon : Sun} size={16} press={switchTheme} />
-            <div class="switch">
-                <For each={["code", "chat"] as const}>
-                    {(name) => (
-                        <button type="button" aria-pressed={mode() === name} onClick={() => setMode(name)}>
-                            {name === "code" ? "Code" : "Chat"}
-                        </button>
-                    )}
-                </For>
+            <span class="version one-line">sai v{project()?.version}</span>
+            <div class="controls">
+                <Show when={isCode()}>
+                    <PaneButton pane="left" isOpen={showsLeft()} />
+                    <PaneButton pane="bottom" isOpen={showsBottom()} />
+                    <PaneButton pane="sai" isOpen={showsSai()} mark={hasRung() ? "●" : undefined} />
+                </Show>
+                <Button name={isDark() ? "Switch to light" : "Switch to dark"} icon={isDark() ? Moon : Sun} size={16} press={switchTheme} />
+                <div class="switch">
+                    <For each={["code", "chat"] as const}>
+                        {(name) => (
+                            <button type="button" aria-pressed={mode() === name} onClick={() => setMode(name)}>
+                                {name === "code" ? "Code" : "Chat"}
+                            </button>
+                        )}
+                    </For>
+                </div>
             </div>
         </header>
     )
