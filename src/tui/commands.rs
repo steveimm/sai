@@ -15,7 +15,7 @@ use crate::agent::prompt::{self, SKILL_COMMAND};
 use crate::agent::subagent::{self, Subagent};
 use crate::agent::{Choice, Role};
 use crate::browser;
-use crate::config::{Config, Mode, Model, State};
+use crate::config::{Config, Kind as ProviderKind, Mode, Model, State};
 use crate::files::read_text;
 use crate::llm::message::Message;
 use crate::mcp;
@@ -84,7 +84,7 @@ const COMMANDS: [(&str, &str, Argument); 23] = [
     ("new", "start a new session", Argument::None),
     ("permissions", "choose which tool calls need approval", Argument::Optional("[mode]")),
     ("pin", "keep a message in view", Argument::None),
-    ("provider", "add a model provider", Argument::Optional("[openai-chat-completions or claude-code]")),
+    ("provider", "add a model provider", Argument::Optional("[openai-chat-completions, claude-code or codex]")),
     ("quit", "quit sai", Argument::None),
     ("recap", "show a short summary of the session", Argument::None),
     ("reload", "load the configuration again", Argument::None),
@@ -256,9 +256,11 @@ impl App {
             "tree" => return Some(self.open_tree()),
             "usage" => {
                 self.open_text(USAGE, usage::lines(&self.agent), None);
-                let has_limits = !self.shared.limits.current().is_empty();
-                if has_limits || self.agent.uses_claude_code() || self.agent.has_used_claude_code() {
-                    self.ask_limits();
+                for kind in [ProviderKind::ClaudeCode, ProviderKind::Codex] {
+                    let has_limits = self.shared.limits(kind).is_some_and(|plan| !plan.current().is_empty());
+                    if has_limits || self.agent.provider_kind() == Some(kind) || self.agent.has_used(kind) {
+                        self.ask_limits(kind);
+                    }
                 }
             }
             _ => return None,

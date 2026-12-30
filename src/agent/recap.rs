@@ -87,6 +87,7 @@ impl Agent {
             compaction: &config.compaction,
             cwd: self.cwd(),
             worker: None,
+            codex: None,
         };
         let on = |delta: Delta| {
             if let Delta::Retry { attempt, delay, error } = delta

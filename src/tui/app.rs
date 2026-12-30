@@ -25,9 +25,10 @@ use crate::agent::subagent::{self, Status, Subagent};
 use crate::agent::{Agent, Answer, Delivery, Event, Outcome, Retry, Shared, Waiting};
 use crate::browser::{self, News, Page};
 use crate::colors;
-use crate::config::{Config, Mode};
-use crate::llm::claude::{self, Limit};
+use crate::config::{Config, Kind as ProviderKind, Mode};
+use crate::llm::limits::Limit;
 use crate::llm::message::Part;
+use crate::llm::{claude, codex};
 use crate::session::{Entry, Session};
 use crate::text::{count_tokens, display_path, format_cost, format_duration, new_id, plural, single_line};
 use crate::tui::cell::{Cell, FROM_MAIN, Icon};
@@ -149,7 +150,7 @@ pub enum Done {
     /// The answer to a question of the form of /provider, with its ID.
     Setup(String, Found),
     /// Whether Claude Code can be used.
-    ClaudeCode(Result<()>),
+    Program(crate::config::Kind, Result<()>),
     /// The limits of its plan are known.
     Limits,
 }
@@ -539,20 +540,26 @@ impl App {
         self.settled.cancel();
     }
 
-    /// Fills in the limits in the line below the input, which has them only with a model of Claude Code.
+    /// Fills in the limits in the line below the input.
     pub fn show_limits(&self) {
-        if self.shown().uses_claude_code() {
-            self.ask_limits();
+        if let Some(kind) = self.shown().provider_kind() {
+            self.ask_limits(kind);
         }
     }
 
-    /// Asks Claude Code how much of its plan is used up. Its requests bring that too.
-    pub fn ask_limits(&self) {
+    pub fn ask_limits(&self, kind: ProviderKind) {
+        if self.shared.limits(kind).is_none() {
+            return;
+        }
         let (shared, done) = (self.shared.clone(), self.done.clone());
         tokio::spawn(async move {
-            // Without an answer, only the numbers are missing.
-            if let Ok(limits) = claude::limits().await {
-                shared.limits.update(limits);
+            let answer = match kind {
+                ProviderKind::ClaudeCode => claude::limits().await,
+                ProviderKind::Codex => codex::limits().await,
+                ProviderKind::OpenaiChatCompletions => return,
+            };
+            if let (Some(plan), Ok(limits)) = (shared.limits(kind), answer) {
+                plan.update(limits);
                 let _ = done.send(Done::Limits);
             }
         });
@@ -795,7 +802,7 @@ impl App {
                 }
             }
             Done::Setup(id, found) => self.setup_answered(&id, found),
-            Done::ClaudeCode(tried) => self.claude_code_answered(tried),
+            Done::Program(kind, tried) => self.program_answered(kind, tried),
             Done::Limits => {
                 if let Some(Dialog::Text { title, pager, .. }) = &mut self.dialog
                     && title == USAGE
@@ -1396,7 +1403,7 @@ impl App {
             if self.shown().cwd() != self.composer.cwd() {
                 self.enter_shown_folder();
             }
-            if self.shared.limits.current().is_empty() {
+            if self.shown().provider_kind().and_then(|kind| self.shared.limits(kind)).is_some_and(|plan| plan.current().is_empty()) {
                 self.show_limits();
             }
         }
@@ -1941,15 +1948,25 @@ impl App {
         if cost > 0.0 {
             parts.push(vec![Span::styled(format_cost(cost), Style::new().fg(theme().cost))]);
         }
-        let limits = if agent.uses_claude_code() { self.shared.limits.current() } else { Vec::new() };
+        let mut taken: usize = parts.iter().map(|part| row::line_width(&Line::from(part.clone())) + 3).sum();
+        let limits = agent.provider_kind().and_then(|kind| self.shared.limits(kind)).map(|plan| plan.current()).unwrap_or_default();
         if !limits.is_empty() {
             let limit = |limit: &Limit| vec![Span::styled(format!("{} ", limit.short), dim()), usage::percent(limit)];
-            parts.push(limits.iter().map(limit).collect::<Vec<_>>().join(&Span::raw(" ")));
+            let shown = limits.iter().map(limit).collect::<Vec<_>>().join(&Span::raw(" "));
+            let width = row::line_width(&Line::from(shown.clone()));
+            if taken + width > room && width + 3 < room {
+                let mut line = truncate(&Line::from(parts.remove(0)), room - width - 3);
+                line.push_span(Span::styled(" · ", dim()));
+                line.spans.extend(shown);
+                return line;
+            }
+            taken += width + 3;
+            parts.push(shown);
         }
 
         let name = self.agent.session().name().map(|name| Line::styled(single_line(name), bold()));
-        let name = name.map(|name| truncate(&name, MAX_NAME.min(room / 3)));
-        let taken: usize = parts.iter().map(|part| row::line_width(&Line::from(part.clone())) + 3).sum();
+        let available = if limits.is_empty() { room / 3 } else { (room / 3).min(room.saturating_sub(taken)) };
+        let name = name.filter(|_| available > 0).map(|name| truncate(&name, MAX_NAME.min(available)));
         let taken = taken + name.as_ref().map_or(0, |name| row::line_width(name) + 3);
         let path = display_path(&agent.cwd());
         let shorter = path.match_indices('/').map(|(start, _)| format!("…{}", &path[start..]));

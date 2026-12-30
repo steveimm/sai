@@ -1,7 +1,7 @@
 # sai
 
 A lean coding agent for the terminal and the browser.
-It works with any OpenAI-compatible endpoint, and with a Claude subscription through Claude Code.
+It works with any OpenAI-compatible endpoint, Claude Code and Codex.
 Subagents, background tasks, side questions, MCP servers, skills, memory, web search and permissions are built in.
 
 ## Install
@@ -29,7 +29,7 @@ To uninstall, delete `~/.local/bin/sai`, or run `cargo uninstall sai` if you bui
 
 Start `sai` in your project and run `/provider` to add a model.
 It asks for the address of the server, the API key and what the model supports, and saves them in `~/.sai/config.toml`.
-For Claude Code, you only have to be signed in there.
+For Claude Code or Codex, sign in with the program and run `/provider claude-code` or `/provider codex` in sai.
 [Models](docs/models.md) has the settings of each server and how to write the file yourself.
 
 ```bash

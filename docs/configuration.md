@@ -36,7 +36,7 @@ An unknown option or a wrong value is an error, and sai does not start until it 
 | `skills` | More folders with skills. Relative paths start at the working directory. |
 | `[env]` | Environment variables for sai and everything that it starts, see below. |
 | `[compaction]` | When and how a long conversation is summarized, see [sessions.md](sessions.md). |
-| `[providers.<name>]` | A server with models, or Claude Code, see [models.md](models.md). |
+| `[providers.<name>]` | A server with models, Claude Code or Codex, see [models.md](models.md). |
 
 TOML needs the plain keys, such as `model`, before the first `[table]`.
 
@@ -47,7 +47,7 @@ TOML needs the plain keys, such as `model`, before the first `[table]`.
 EXA_API_KEY = "..."
 ```
 
-These variables are set for sai, the commands of the agent, MCP servers and Claude Code.
+These variables are set for sai, the commands of the agent, MCP servers, Claude Code and Codex.
 Claude Code gets none that start with `ANTHROPIC_`, except those for services such as Bedrock and Vertex.
 Each value is a text in quotes, also a number.
 One that is already set in the shell that starts sai keeps its value.

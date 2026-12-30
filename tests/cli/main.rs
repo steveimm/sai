@@ -1,6 +1,7 @@
 //! Runs the real program against a scripted model server.
 
 mod claude;
+mod codex;
 mod home;
 mod language;
 mod mcp;

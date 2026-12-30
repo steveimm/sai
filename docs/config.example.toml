@@ -25,6 +25,10 @@ keep_tokens = 20000
 [providers.lmstudio]
 base_url = "http://localhost:1234/v1"
 
+# Codex, signed in with codex login.
+[providers.codex]
+type = "codex"
+
 # Claude Code, which has to be installed and signed in.
 [providers.claude-code]
 type = "claude-code"
