@@ -25,12 +25,24 @@ interface Props {
     press: (event: KeyboardEvent, isReplacement: boolean) => void
 }
 
-/** What to search for and to replace it with, for the project and for one file. */
-export function Fields(props: Props) {
+/** The same switches for a search and for adding another selection. */
+export function Options(props: Pick<Props, "query" | "setQuery">) {
     const change = (part: Partial<Query>) => props.setQuery({ ...props.query, ...part })
     const option = (name: "isCaseSensitive" | "isWholeWord" | "isRegex", title: string, icon: typeof Regex) => (
         <Button name={title} icon={icon} size={16} isPressed={props.query[name]} press={() => change({ [name]: !props.query[name] })} />
     )
+    return (
+        <>
+            {option("isCaseSensitive", "Match case", CaseSensitive)}
+            {option("isWholeWord", "Whole word", WholeWord)}
+            {option("isRegex", "Regular expression", Regex)}
+        </>
+    )
+}
+
+/** What to search for and to replace it with, for the project and for one file. */
+export function Fields(props: Props) {
+    const change = (part: Partial<Query>) => props.setQuery({ ...props.query, ...part })
     let replacement: HTMLInputElement | undefined
     return (
         // biome-ignore lint/a11y/noStaticElementInteractions: its fields and buttons have the focus
@@ -45,9 +57,7 @@ export function Fields(props: Props) {
                         value={props.query.text}
                         onInput={(event) => change({ text: event.currentTarget.value })}
                     />
-                    {option("isCaseSensitive", "Match case", CaseSensitive)}
-                    {option("isWholeWord", "Whole word", WholeWord)}
-                    {option("isRegex", "Regular expression", Regex)}
+                    <Options query={props.query} setQuery={props.setQuery} />
                 </div>
                 {props.children}
             </div>

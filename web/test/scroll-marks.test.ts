@@ -15,10 +15,24 @@ test("a search in steps finds the same matches as one in the whole text", () => 
         { search: "x*", regexp: true },
     ].map((query) => new SearchQuery({ literal: true, ...query }))) {
         const inSteps: Range[] = []
-        for (let position = 0; position < state.doc.length; ) position = findIn(state, query, position, inSteps)
+        Array.from(findIn(state, query, inSteps))
         const atOnce: Range[] = []
-        for (const { from, to } of { [Symbol.iterator]: () => query.getCursor(state) }) if (from < to) atOnce.push({ from, to })
+        for (const { from, to } of { [Symbol.iterator]: () => query.getCursor(state) }) atOnce.push({ from, to })
         assert.deepEqual(inSteps, atOnce, query.search)
-        assert.equal(atOnce.length > 0, query.search !== "x*")
+        assert.ok(atOnce.length > 0)
     }
+})
+
+test("the count includes zero-width matches and long matches across steps", () => {
+    const matches = (doc: string, search: string, regexp = true) => {
+        const found: Range[] = []
+        Array.from(findIn(EditorState.create({ doc }), new SearchQuery({ search, regexp }), found))
+        return found
+    }
+    assert.deepEqual(matches("X".repeat(100_000), "X+"), [{ from: 0, to: 100_000 }])
+    assert.deepEqual(matches("a".repeat(49_999) + "b".repeat(2000), "b".repeat(2000), false), [{ from: 49_999, to: 51_999 }])
+    const text = "a\nb\nc"
+    assert.equal(matches(text, "^").length, 3)
+    assert.equal(matches(text, "$").length, 3)
+    assert.deepEqual(matches(text, "(?=b)"), [{ from: 2, to: 2 }])
 })

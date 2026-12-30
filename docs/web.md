@@ -128,7 +128,7 @@ It runs your shell, which is the program in `SHELL`.
 - A right click has **New file**, **New folder**, **Rename** and **Delete**.
   The name of a new one can have a `/`, which creates the folders too.
   A deleted file cannot be brought back here, and a folder is deleted with its content.
-- **Add to sai** in this menu puts the file or the folder into the input of sai, such as `@src/main.rs` or `@src/`.
+- **Add to sai** in this menu or on a tab puts the file or the folder into the input of sai, such as `@src/main.rs` or `@src/`.
 - **Copy path** copies the whole path, and **Copy relative path** the one in this folder.
   A right click on a tab of the middle has both too.
 - A changed file has the color and the letter of its change, see "Changes" below, and the folders around it have the color.
@@ -226,17 +226,21 @@ The changes and the commits show such files before and after.
 
 | Key | Action |
 | --- | --- |
-| **ctrl+f** | Search and replace in the file, and **esc** to close it. Gray marks on the scroll bar show where the matches are. |
+| **ctrl+f** | Search and replace in the file, and **esc** to close it. The count shows the current match and the total. |
 | **f3**, **shift+f3** | Go to the next or the previous match. |
 | **ctrl+alt+g** | Go to a line. |
 | **alt+z** | Switch word wrap on or off, in all files. A diff in one column always wraps long lines. |
 | **ctrl+z**, **ctrl+y** | Undo and redo. On macOS: **cmd+z**, **cmd+shift+z**. |
-| **ctrl+d** | Select the next place with the same text too. The scroll bar has a mark for each place with the selected text. |
+| **ctrl+d** | Select the word at the cursor, or add the next match to the selection. |
 | **alt+click** | Add a cursor. |
 | **shift+alt+↑**, **shift+alt+↓** | Add a cursor above or below. On macOS: **cmd+alt+↑**, **cmd+alt+↓**. |
 | **ctrl+shift+alt+↑**, **ctrl+shift+alt+↓** | Copy the lines. On macOS: **shift+alt+↑**, **shift+alt+↓**. |
 | **ctrl+/** | Turn the lines into a comment, or back. |
 | **alt+↑**, **alt+↓** | Move the lines. |
+
+The switches next to the search and above the selection with **ctrl+d** match case, match whole words or use a regular expression.
+With **ctrl+d**, they apply to the next selections.
+The scroll bar marks the matches.
 
 ## Language servers
 
@@ -244,7 +248,7 @@ With the language server of a language, the editor shows errors, documentation a
 renames, and fixes errors.
 It also colors names by what they stand for, such as a parameter wherever it is used.
 This works in the diff too.
-In the editor, the scroll bar has a red mark for each error and a yellow one for each warning at its right edge.
+In the editor and in editable diffs, the scroll bar has a red mark for each error and a yellow one for each warning at its right edge.
 A file above 500 KB gets nothing of this, and the line at the bottom says so.
 The server starts with the first file of its language.
 When it is missing, the line at the bottom offers to install it.
@@ -345,7 +349,8 @@ For a folder without a repository, see the end of this section.
 
 - A click on a file shows it before and after its change.
   When there are fewer than 900 pixels for them, both are in one column, so hide sai to see them side by side.
-  Marks on the scroll bar show where the changes are: red for deleted lines and green for new ones.
+  At the left edge of the scroll bar, red marks show deleted lines and green ones show new lines.
+  The marks at the right edge show errors and warnings in the text after the change.
 - You can edit the text after the change and save it, as in the editor.
   The button **Revert** at a change takes back this one, and **ctrl+z** undoes that.
   Staged and deleted files, links and submodules can only be read.
