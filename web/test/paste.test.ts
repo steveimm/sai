@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { pasteText, sendImages, takePaste } from "../src/terminal/paste.ts"
+import { pasteText, pasteToSai, sendImages, takePaste } from "../src/terminal/paste.ts"
 import type { FromPage } from "../src/types/FromPage.ts"
 
 const png = new File(["pixels"], "image.png", { type: "image/png" })
@@ -25,6 +25,12 @@ test("a text cannot end its own paste and type keys", () => {
     // This character starts a sequence too.
     assert.deepEqual(paste("@a\x9b201~\x7fb "), ["@a201~b "])
     assert.deepEqual(paste("a\tb\r\n한국 é 😀"), ["a\tb\r\n한국 é 😀"])
+})
+
+test("a paste for an agent that is still starting cannot submit a line", () => {
+    const sent: string[] = []
+    pasteToSai((keys) => sent.push(keys), "one\n\x1b[201~\x15!echo test\r")
+    assert.deepEqual(sent, ["\x1b[200~one\n[201~!echo test\r\x1b[201~"])
 })
 
 test("images go to sai one after the other and before a text, and a shell gets only the text", () => {

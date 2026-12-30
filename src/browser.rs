@@ -1,22 +1,24 @@
-//! What `sai serve` tells the sai in its page besides the keys: lines of JSON in a pipe.
+//! What `sai serve` and the sai in its page tell each other besides the keys.
 //! Through the terminal, a slow answer of the page would be read as keys.
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::net::unix::pipe::{Receiver, Sender};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::process::Command;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::colors::Rgb;
+use crate::session::Session;
 
 /// The name of the terminal in the page, as `TERM_PROGRAM` has it.
 const NAME: &str = "sai";
-/// The variable with the descriptor of the pipe.
-const PIPE: &str = "SAI_PAGE";
+/// The variable with the descriptor of the socket.
+const SOCKET: &str = "SAI_PAGE";
 
 /// The backgrounds of the page, as in web/src/style.css.
 const LIGHT: Rgb = (255, 255, 255);
@@ -32,6 +34,13 @@ pub enum News {
     Paste { bytes: usize, data: String, at: SystemTime },
 }
 
+/// The session that a running sai shows. Its name and folder can both change.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct Info {
+    pub folder: String,
+    pub name: String,
+}
+
 /// Whether sai runs in the page, which can be on another computer.
 pub fn is_in_browser() -> bool {
     std::env::var("TERM_PROGRAM").is_ok_and(|name| name == NAME)
@@ -41,54 +50,82 @@ pub fn background(is_dark: bool) -> Rgb {
     if is_dark { DARK } else { LIGHT }
 }
 
-/// Makes the program that this command starts the one in the page. What is sent to the result arrives there.
-pub fn connect(command: &mut Command) -> io::Result<UnboundedSender<News>> {
-    let (its, ours) = io::pipe()?;
-    let mut ours = Sender::from_owned_fd(ours.into())?;
-    let (sender, mut news) = unbounded_channel();
+fn split(stream: UnixStream) -> io::Result<(Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf)> {
+    stream.set_nonblocking(true)?;
+    let (input, output) = tokio::net::UnixStream::from_std(stream)?.into_split();
+    Ok((BufReader::new(input).lines(), output))
+}
+
+fn writer<T: Serialize + Send + 'static>(mut output: OwnedWriteHalf) -> UnboundedSender<T> {
+    let (sender, mut messages) = unbounded_channel::<T>();
     tokio::spawn(async move {
-        while let Some(news) = news.recv().await {
-            let line = serde_json::to_string(&news).expect("these types have only text as keys") + "\n";
-            // The program has ended.
-            if ours.write_all(line.as_bytes()).await.is_err() {
+        while let Some(message) = messages.recv().await {
+            let line = serde_json::to_string(&message).expect("these types have only text as keys") + "\n";
+            if output.write_all(line.as_bytes()).await.is_err() {
                 break;
             }
         }
     });
+    sender
+}
 
-    command.env("TERM_PROGRAM", NAME).env(PIPE, its.as_raw_fd().to_string());
+/// The program gets the colors and pasted images, and reports its session even while no tab shows it.
+pub fn connect(command: &mut Command, report: impl Fn(Info) + Send + 'static) -> io::Result<UnboundedSender<News>> {
+    let (its, ours) = UnixStream::pair()?;
+    let (mut input, output) = split(ours)?;
+    tokio::spawn(async move {
+        while let Ok(Some(line)) = input.next_line().await {
+            if let Ok(info) = serde_json::from_str(&line) {
+                report(info);
+            }
+        }
+    });
+
+    command.env("TERM_PROGRAM", NAME).env(SOCKET, its.as_raw_fd().to_string());
     let keep =
         move || if unsafe { libc::fcntl(its.as_raw_fd(), libc::F_SETFD, 0) } == -1 { Err(io::Error::last_os_error()) } else { Ok(()) };
     unsafe { command.pre_exec(keep) };
-    Ok(sender)
+    Ok(writer(output))
 }
 
-/// The pipe from `sai serve`, if there is one. No program that sai starts gets it.
+/// The socket from `sai serve`, if there is one. No program that sai starts gets it.
 ///
 /// # Safety
 /// There can be no other thread yet, and it can be called only once.
-pub unsafe fn take_pipe() -> Option<OwnedFd> {
+pub unsafe fn take_socket() -> Option<OwnedFd> {
     // The first three are those of the terminal.
-    let number = std::env::var(PIPE).ok()?.parse().ok().filter(|number| *number > 2)?;
+    let number = std::env::var(SOCKET).ok()?.parse().ok().filter(|number| *number > 2)?;
     unsafe {
-        std::env::remove_var(PIPE);
+        std::env::remove_var(SOCKET);
         // Fails when the descriptor is not open.
         (libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) != -1).then(|| OwnedFd::from_raw_fd(number))
     }
 }
 
-/// What sai hears from the page. Without a pipe, that is nothing.
-pub struct Page(Option<Lines<BufReader<Receiver>>>);
+/// The connection to the server, absent in a normal terminal.
+#[derive(Default)]
+pub struct Page {
+    input: Option<Lines<BufReader<OwnedReadHalf>>>,
+    output: Option<UnboundedSender<Info>>,
+}
 
 impl Page {
-    pub fn new(pipe: Option<OwnedFd>) -> Self {
-        let receiver = pipe.and_then(|pipe| Receiver::from_owned_fd(pipe).ok());
-        Self(receiver.map(|receiver| BufReader::new(receiver).lines()))
+    pub fn new(socket: Option<OwnedFd>) -> io::Result<Self> {
+        let Some(socket) = socket else { return Ok(Self::default()) };
+        let (input, output) = split(socket.into())?;
+        Ok(Self { input: Some(input), output: Some(writer(output)) })
+    }
+
+    pub fn report(&self, session: &Session) {
+        if let Some(output) = &self.output {
+            let name = session.name().map_or_else(|| format!("sai-{}", session.id), String::from);
+            let _ = output.send(Info { folder: session.cwd.display().to_string(), name });
+        }
     }
 
     /// Can be cancelled without losing anything.
     pub async fn next(&mut self) -> Option<News> {
-        let line = self.0.as_mut()?.next_line().await.ok()??;
+        let line = self.input.as_mut()?.next_line().await.ok()??;
         serde_json::from_str(&line).ok()
     }
 }

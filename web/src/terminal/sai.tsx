@@ -1,28 +1,63 @@
 import { createEffect, createSignal, onMount, Show } from "solid-js"
 import { nameOf } from "../page/keys.ts"
-import { hasRung, setHasRung, showSai, showsSai } from "../page/panes.ts"
+import { hasRung, setHasRung, setShowsAgents, showSai, showsSai } from "../page/panes.ts"
 import { isDark } from "../page/theme.ts"
 import { nameIn } from "../paths.ts"
-import { connection, isOwnSai, listen, project, sai, say, sendPart, takeOwnSai, wholePath, write } from "../server.ts"
+import { attach, attached, connection, listen, project, sai, say, sendPart, wholePath, write } from "../server.ts"
 import type { FromPage } from "../types/FromPage.ts"
 import type { Terminal } from "../types/Terminal.ts"
-import { sendImages, takePaste } from "./paste.ts"
+import { pasteToSai, sendImages, takePaste } from "./paste.ts"
 import { createTerminal } from "./terminal.ts"
 
-/** Empty when the session has none. */
-export const [sessionName, setSessionName] = createSignal("")
+export const nameOfAgent = () => (sai()?.id ? attached()?.name || "sai" : undefined)
 
+/** The file the user asked to add when no agent was attached. */
+let mention: { path: string; lines: string } | undefined
+const [generation, setGeneration] = createSignal(1)
 let paste = (_: string) => {}
+let focus = () => {}
+
+export function cancelMention() {
+    mention = undefined
+}
+
+export function chooseAgent(id?: string) {
+    showSai()
+    if (attach(id)) setGeneration(generation() + 1)
+    else focus()
+}
 
 /** Shows sai and names a file or a folder in its input, as if the user had pasted it. `lines` are such as `#10-20`. */
 export function addToSai(path: string, lines = "") {
     showSai()
-    const name = isOwnSai() ? path : wholePath(path)
+    if (!sai()?.id) {
+        mention = { path, lines }
+        return setShowsAgents(true)
+    }
+    const name = sai()?.folder === project()?.folder ? path : wholePath(path)
     paste(`@${/\s/.test(name) ? `"${name}"` : name}${lines} `)
 }
 
-/** The terminal of sai. The server runs sai, and all tabs with it show the same one. */
+/** The terminal of the agent attached to this tab. */
 export function Sai() {
+    addEventListener("focus", () => isSeen() && setHasRung(false))
+    createEffect(() => isSeen() && setHasRung(false))
+    createEffect(() => {
+        const title = [nameIn(project()?.folder ?? "") || "sai", nameOfAgent()].filter(Boolean).join(" · ")
+        document.title = hasRung() ? `● ${title}` : title
+    })
+
+    // A new terminal drops any queued output and responses of the old one.
+    return (
+        <Show when={generation()} keyed>
+            {(_key) => <AgentPane />}
+        </Show>
+    )
+}
+
+const isSeen = () => showsSai() && document.hasFocus()
+
+function AgentPane() {
     let pane!: HTMLElement
     let container!: HTMLDivElement
     const [terminal, setTerminal] = createSignal<Terminal>()
@@ -34,15 +69,6 @@ export function Sai() {
         say(message)
     }
 
-    let focus = () => {}
-    const start = () => say({ type: "start" })
-    /** Whether the sai of this folder starts, also when it has ended. */
-    let isWanted = false
-    const startAgain = () => {
-        if (isOwnSai()) return start()
-        isWanted = true
-        takeOwnSai()
-    }
     const sayColors = () => say({ type: "colors", isDark: isDark() })
 
     onMount(() => {
@@ -56,8 +82,25 @@ export function Sai() {
         })
         const { xterm } = shared
         focus = () => xterm.focus()
-        paste = shared.paste
 
+        // Keys and pastes can follow a click on New agent before its terminal has started.
+        const pending: Array<() => void> = []
+        const send = (action: () => void) => {
+            if (terminal()?.progress === "running") action()
+            else if (terminal()?.progress !== "ended") pending.push(action)
+        }
+        const type = (keys: string) => send(() => write(keys))
+        paste = (text) => {
+            shared.use()
+            pasteToSai(type, text)
+            focus()
+        }
+        createEffect(() => {
+            if (!sai()?.id || !mention) return
+            const { path, lines } = mention
+            cancelMention()
+            addToSai(path, lines)
+        })
         const show = (next: Terminal, isFirst: boolean) => {
             if (terminal()?.isDark !== next.isDark) {
                 pane.style.colorScheme = next.isDark ? "dark" : "light"
@@ -65,60 +108,57 @@ export function Sai() {
             }
             xterm.resize(next.size.columns, next.size.rows)
             setTerminal(next)
-            if (!isFirst) return
-            setSending(0)
-            xterm.reset()
-            shared.measure()
-            sayColors()
-            if (next.progress !== "waiting" && !isWanted) return shared.useInFront()
-            shared.use()
-            isWanted = false
-            start()
+            if (next.progress === "ended") {
+                cancelMention()
+                setSending(0)
+                // The last bytes of a process can still be in the write queue.
+                xterm.write("", () => xterm.reset())
+                return
+            }
+            if (isFirst) {
+                setSending(0)
+                xterm.reset()
+                shared.measure()
+                sayColors()
+                if (next.progress === "waiting") shared.use()
+                else shared.useInFront()
+            }
+            if (next.progress === "running") for (const action of pending.splice(0)) action()
         }
         createEffect(sayColors)
         listen({ terminal: show, output: shared.write, received: () => setSending(sending() - 1) })
 
-        xterm.onData(write)
-        // A program that has the terminal for a while, such as an editor, has other titles.
-        xterm.onTitleChange((title) => {
-            const found = /^sai(?: · (.*))?$/.exec(title)
-            if (found) setSessionName(found[1] ?? "")
-        })
+        xterm.onData(type)
         xterm.onBell(() => setHasRung(!isSeen()))
         xterm.attachCustomKeyEventHandler((event) => {
             if (event.type !== "keydown") return true
             if (event.key === "Enter" && terminal()?.progress === "ended") {
                 // Otherwise, the new sai gets this key too.
                 event.preventDefault()
-                startAgain()
+                if (!event.repeat) chooseAgent()
                 return false
             }
             // xterm.js sends the same for enter with and without shift. sai adds a line for alt+enter too.
             if (event.key === "Enter" && event.shiftKey) {
                 event.preventDefault()
-                write("\x1b\r")
+                type("\x1b\r")
                 return false
             }
             // The browser pastes, because sai would take the clipboard of its own computer.
             return nameOf(event) !== "ctrl+v"
         })
-        container.addEventListener("paste", (event) => takePaste(event, paste, (images) => sendImages(images, announce, sendPart)), {
-            capture: true,
-        })
+        container.addEventListener(
+            "paste",
+            (event) => takePaste(event, paste, (images) => send(() => sendImages(images, announce, sendPart))),
+            {
+                capture: true,
+            },
+        )
 
         createEffect(() => {
             if (showsSai()) focus()
             else xterm.blur()
         })
-    })
-
-    const isSeen = () => showsSai() && document.hasFocus()
-    const look = () => isSeen() && setHasRung(false)
-    addEventListener("focus", look)
-    createEffect(look)
-    createEffect(() => {
-        const title = [nameIn(project()?.folder ?? "") || "sai", sessionName()].filter(Boolean).join(" · ")
-        document.title = hasRung() ? `● ${title}` : title
     })
 
     return (
@@ -128,16 +168,15 @@ export function Sai() {
                 <div class="notice late">Sending the image</div>
             </Show>
             <Show when={terminal()?.progress === "ended" && connection() === "open"}>
-                <button
-                    type="button"
-                    class="notice"
-                    onClick={() => {
-                        startAgain()
-                        focus()
-                    }}
-                >
-                    sai has ended. <b>enter</b> <span class="dim">start again</span>
-                </button>
+                <div class="notice detached">
+                    No agent attached
+                    <button type="button" class="action" onClick={() => chooseAgent()}>
+                        New agent
+                    </button>
+                    <button type="button" class="action" onClick={() => setShowsAgents(true)}>
+                        Attach existing agent
+                    </button>
+                </div>
             </Show>
         </section>
     )

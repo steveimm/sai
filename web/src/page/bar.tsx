@@ -2,10 +2,10 @@ import Moon from "lucide-solid/icons/moon"
 import Sun from "lucide-solid/icons/sun"
 import { For, Show } from "solid-js"
 import { Button } from "../parts/button.tsx"
-import { project } from "../server.ts"
-import { sessionName } from "../terminal/sai.tsx"
+import { connection, project, sai, shortPath } from "../server.ts"
+import { nameOfAgent } from "../terminal/sai.tsx"
 import { actions } from "./keys.ts"
-import { hasRung, isCode, mode, type Pane, setMode, setShowsFolders, showsBottom, showsLeft, showsSai } from "./panes.ts"
+import { hasRung, isCode, mode, type Pane, setMode, setShowsAgents, setShowsFolders, showsBottom, showsLeft, showsSai } from "./panes.ts"
 import { isDark, switchTheme } from "./theme.ts"
 
 /** Where each pane is in its icon, on whole pixels: the area that is filled while it is open, and the line in front of it. */
@@ -27,7 +27,7 @@ function PaneButton(props: { pane: Pane; isOpen: boolean; mark?: string }) {
     return <Button name={name} shortcut={keys[0]} icon={Icon} size={16} isPressed={props.isOpen} mark={props.mark} press={run} />
 }
 
-/** The bar at the top: which folder and session the page shows, and what of it, and the version of sai. */
+/** The bar at the top: which folder and agent the page shows, and what of it, and the version of sai. */
 export function Bar() {
     return (
         <header class="bar">
@@ -35,9 +35,15 @@ export function Bar() {
                 <button type="button" class="folder path" title="Open another folder" onClick={() => setShowsFolders(true)}>
                     <bdi>{project()?.name}</bdi>
                 </button>
-                <span class="session one-line" title={sessionName()}>
-                    {sessionName()}
-                </span>
+                <button
+                    type="button"
+                    class="agent one-line"
+                    title={sai()?.folder ? `Agents · ${shortPath(sai()?.folder ?? "")}` : "Agents"}
+                    disabled={connection() !== "open"}
+                    onClick={() => setShowsAgents(true)}
+                >
+                    {nameOfAgent() ?? "No agent"}
+                </button>
             </div>
             <span class="version one-line">sai v{project()?.version}</span>
             <div class="controls">

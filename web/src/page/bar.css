@@ -31,8 +31,9 @@
     color: var(--text);
 }
 
-.bar .session {
-    flex: 0 4 auto;
+.bar .agent {
+    flex: 0 1 auto;
+    min-width: 60px;
     margin-left: 12px;
 }
 
@@ -41,7 +42,8 @@
     flex: none;
 }
 
-.bar .folder:hover {
+.bar .folder:hover,
+.bar .agent:hover {
     color: var(--accent);
 }
 

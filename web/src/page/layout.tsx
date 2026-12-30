@@ -18,6 +18,7 @@ import {
     isCode,
     setShowsShortcuts,
     setWanted,
+    showsAgents,
     showsBottom,
     showsBranches,
     showsLeft,
@@ -36,6 +37,7 @@ const FilesView = lazy(() => import("../files/files.tsx"))
 const SearchView = lazy(() => import("../files/search.tsx"))
 const ChangesView = lazy(() => import("../git/changes.tsx"))
 const ServersView = lazy(() => import("../language/servers.tsx"))
+const Agents = lazy(() => import("./agents.tsx"))
 const Names = lazy(() => import("../files/names.tsx"))
 const Branches = lazy(() => import("../git/branches.tsx"))
 const Shortcuts = lazy(() => import("./shortcuts.tsx"))
@@ -110,6 +112,9 @@ export function Layout() {
                 <Middle />
                 <Border pane="sai" isShown={isCode() && showsSai()} />
                 <Sai />
+                <Show when={showsAgents()}>
+                    <Agents />
+                </Show>
                 <Show when={showsNames()}>
                     <Names />
                 </Show>
