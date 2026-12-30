@@ -1,5 +1,6 @@
 pub mod claude;
 pub mod codex;
+pub mod limits;
 pub mod message;
 
 use std::borrow::Cow;
@@ -82,8 +83,8 @@ pub enum Delta<'a> {
     Usage(Usage),
     /// Something that the user has to know, but that does not end the request.
     Warning(&'a str),
-    /// How much of the plan of Claude Code is used up.
-    Limits(Vec<claude::Limit>),
+    /// How much of the plan is used up.
+    Limits(Vec<limits::Limit>),
 }
 
 #[derive(Debug)]

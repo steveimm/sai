@@ -4,9 +4,10 @@ use std::path::Path;
 use chrono::{DateTime, Local};
 use ratatui::text::{Line, Span};
 
+use crate::agent::Agent;
 use crate::agent::prompt;
-use crate::agent::{Agent, Shared};
-use crate::llm::claude::Limit;
+use crate::config::Kind;
+use crate::llm::limits::Limit;
 use crate::llm::message::{Message, ToolResult, Usage};
 use crate::mcp::ServerInfo;
 use crate::session::{self, Session};
@@ -48,18 +49,20 @@ pub fn lines(agent: &Agent) -> Vec<Line<'static>> {
         lines.push(vec![Span::raw(single_line(&model)), Span::styled(count, dim())].into());
         lines.push(Line::styled(used, dim()));
     }
-    lines.extend(limit_lines(&agent.shared));
+    for (kind, title) in [(Kind::ClaudeCode, "Limits of the Claude plan"), (Kind::Codex, "Limits of the Codex plan")] {
+        if let Some(limits) = agent.shared.limits(kind) {
+            lines.extend(limit_lines(title, &limits.current()));
+        }
+    }
     lines
 }
 
-/// How much of the plan of Claude Code is used up.
-fn limit_lines(shared: &Shared) -> Vec<Line<'static>> {
-    let limits = shared.limits.current();
+fn limit_lines(title: &'static str, limits: &[Limit]) -> Vec<Line<'static>> {
     if limits.is_empty() {
         return Vec::new();
     }
     let width = limits.iter().map(|limit| row::width(&limit.name)).max().unwrap_or(0);
-    let mut lines = vec![Line::default(), Line::styled("Limits of the Claude plan", bold())];
+    let mut lines = vec![Line::default(), Line::styled(title, bold())];
     lines.extend(limits.iter().map(|limit| {
         let today = Local::now().date_naive();
         let time = |reset: DateTime<Local>| reset.format(if reset.date_naive() == today { "%-I:%M %p" } else { "%b %-d, %-I:%M %p" });

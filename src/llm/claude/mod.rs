@@ -22,7 +22,7 @@ mod limits;
 mod process;
 mod reply;
 
-pub use limits::{Limit, Limits};
+use super::limits::Limit;
 pub use process::{check_login, within};
 
 /// How long the process of an agent waits for the next request. It needs much memory, and another one starts quickly.

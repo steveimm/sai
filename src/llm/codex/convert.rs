@@ -1,12 +1,25 @@
 use serde_json::{Value, json};
 
 use crate::llm::Request;
+use crate::tools::name_of;
+
+/// Codex reserves mcp__ for its own servers. The same length keeps even the longest names valid.
+fn alias(name: &str) -> String {
+    match name.strip_prefix("mcp__") {
+        Some(tool) => format!("sai__{tool}"),
+        None => name.into(),
+    }
+}
+
+pub fn original<'a>(name: &str, tools: &'a [Value]) -> Option<&'a str> {
+    tools.iter().map(name_of).find(|tool| alias(tool) == name)
+}
 
 pub fn tools(request: &Request<'_>) -> Value {
     let tool = |definition: &Value| {
         let function = &definition["function"];
         json!({
-            "type": "function", "name": function["name"], "description": function["description"],
+            "type": "function", "name": alias(name_of(definition)), "description": function["description"],
             "inputSchema": function["parameters"]
         })
     };
@@ -47,7 +60,8 @@ pub fn history(messages: &[Value]) -> Vec<Value> {
                 for call in calls {
                     let function = &call["function"];
                     items.push(json!({
-                        "type": "function_call", "call_id": call["id"], "name": function["name"], "arguments": function["arguments"]
+                        "type": "function_call", "call_id": call["id"],
+                        "name": alias(name_of(call)), "arguments": function["arguments"]
                     }));
                 }
             }

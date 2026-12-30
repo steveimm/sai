@@ -66,6 +66,7 @@ src/agent/memory.rs    the notes of a project: their folder, their list and what
 src/agent/prompts/*.md texts for the model
 
 src/llm/mod.rs         request body, streaming, retries, error classes
+src/llm/limits.rs      the latest limits of a plan, shared with the interface
 src/llm/message.rs     conversation types and their conversion to Chat Completions messages
 src/llm/claude/mod.rs  Claude Code as a provider: which of its sessions goes on and what it still has to get
 src/llm/claude/process.rs  a running `claude`, its options and its protocol
@@ -75,6 +76,7 @@ src/llm/claude/limits.rs   how much of the limits of the plan is used up
 src/llm/codex/mod.rs      Codex as a provider: models, answers and the call that waits for a result
 src/llm/codex/process.rs  the app server of Codex and its messages
 src/llm/codex/convert.rs  tools, messages and results in the format of Codex
+src/llm/codex/limits.rs   the limits that Codex reports for each window
 src/process/exec.rs    runs shell commands in their own session
 src/process/background.rs  background processes and watchers
 src/process/log.rs     the logs of MCP and language servers
@@ -457,8 +459,13 @@ web/src/terminal/      sai and the shells
 - Codex waits for the result of a tool call and keeps the reasoning of the turn.
   A result goes back to this process only when the conversation, the model and the tools still agree, see `codex::start`.
   Otherwise a fresh thread gets the visible history, as it does at the start of a run.
-- The usage of a call comes after its result.
-  The last count is for the size of the conversation, and the sum of the new counts is for the cost.
+- Codex reserves `mcp__`, so a tool with this prefix has `sai__` in its place only in Codex.
+  The limit on the size of a tool result in Codex is higher than that of sai, so Codex does not cut it again.
+- Codex can ask for the calls of one response in any order.
+  The raw response events give their order and say when all calls are known, so sai reviews them together.
+  The token count comes with the end of the response, because the one that arrives after a tool result is for the previous response.
+- `account/rateLimits/read` asks for the limits of the plan without asking a model.
+  An update can name just one limit, so the others stay until they reset.
 
 ### Processes
 

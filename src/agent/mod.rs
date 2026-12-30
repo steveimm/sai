@@ -30,7 +30,8 @@ use crate::agent::prompt::System;
 use crate::agent::recap::Recap;
 use crate::agent::subagent::Subagents;
 use crate::config::{Config, Kind, Mode, Model, State};
-use crate::llm::claude::{Limits, Worker};
+use crate::llm::claude::Worker;
+use crate::llm::limits::Limits;
 use crate::llm::message::{Assistant, Message, Part, Reasoning, Stop, Usage, first_unseen, leave_out_new_images, shell_result, to_wire};
 use crate::llm::{self, Delta, Failure, Request, Status};
 use crate::mcp::Mcp;
@@ -65,14 +66,22 @@ pub struct Shared {
     pub web: Web,
     /// Held while a file is changed, because subagents work at the same time.
     pub files: tokio::sync::Mutex<()>,
-    /// Those of the plan of Claude Code.
-    pub limits: Limits,
+    pub claude_limits: Limits,
+    pub codex_limits: Limits,
     pub events: Events,
     /// False in print mode, where nobody can answer an approval.
     pub interactive: bool,
 }
 
 impl Shared {
+    pub fn limits(&self, kind: Kind) -> Option<&Limits> {
+        match kind {
+            Kind::ClaudeCode => Some(&self.claude_limits),
+            Kind::Codex => Some(&self.codex_limits),
+            Kind::OpenaiChatCompletions => None,
+        }
+    }
+
     pub fn config(&self) -> Arc<Config> {
         self.config.read().unwrap().clone()
     }
@@ -474,18 +483,18 @@ impl Agent {
         self.choice.lock().unwrap().clone()
     }
 
-    pub fn uses_claude_code(&self) -> bool {
-        self.choice().is_some_and(|choice| choice.model.server.kind == Kind::ClaudeCode)
+    pub fn provider_kind(&self) -> Option<Kind> {
+        self.choice().map(|choice| choice.model.server.kind)
     }
 
-    /// Whether some request of the session went to Claude Code, also when another model is chosen now.
-    pub fn has_used_claude_code(&self) -> bool {
+    /// Whether some request of the session went to this kind of provider, also when another model is chosen now.
+    pub fn has_used(&self, kind: Kind) -> bool {
         let config = self.shared.config();
-        let is_claude_code = |model: &str| {
+        let matches_kind = |model: &str| {
             let provider = model.split_once('/').and_then(|(name, _)| config.providers.get(name));
-            provider.is_some_and(|provider| provider.kind == Kind::ClaudeCode)
+            provider.is_some_and(|provider| provider.kind == kind)
         };
-        self.session().entries().iter().any(|entry| matches!(entry, Entry::Usage { model, .. } if is_claude_code(model)))
+        self.session().entries().iter().any(|entry| matches!(entry, Entry::Usage { model, .. } if matches_kind(model)))
     }
 
     pub fn set_choice(&self, choice: Choice) {
@@ -1333,10 +1342,15 @@ impl Agent {
         mut on: impl FnMut(Delta),
     ) -> Result<Assistant, Failure> {
         let model = request.model.name();
+        let plan = self.shared.limits(request.model.server.kind);
         let store = |delta: Delta| {
             match &delta {
                 Delta::Usage(usage) => self.count(model.clone(), *usage, false),
-                Delta::Limits(limits) => self.shared.limits.update(limits.clone()),
+                Delta::Limits(limits) => {
+                    if let Some(plan) = plan {
+                        plan.update(limits.clone());
+                    }
+                }
                 Delta::Window(window) => self.learn_window(&model, *window),
                 _ => {}
             }
@@ -1413,7 +1427,7 @@ impl Agent {
     /// Gives a call a new ID when an earlier one has the same, because some servers count from zero in every response.
     /// In a side chat, each one gets it, because the main agent can use the same ID later. Claude Code needs its own IDs back.
     fn make_ids_unique(&self, message: &mut Assistant) {
-        let is_side = matches!(self.role, Role::Side(_)) && !self.uses_claude_code();
+        let is_side = matches!(self.role, Role::Side(_)) && self.provider_kind() != Some(Kind::ClaudeCode);
         let session = self.session();
         let mut used: HashSet<&str> = HashSet::new();
         for entry in session.entries() {

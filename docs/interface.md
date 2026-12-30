@@ -56,7 +56,7 @@ There are no themes and no options for keys.
 | `/tree` | Go back to a message or another branch of the conversation, see [sessions.md](sessions.md). Files stay as they are. `/fork` and `/rewind` do the same. |
 | `/rename <name>` | Name the session, see [sessions.md](sessions.md). |
 | `/cd <folder>` | Continue the session in another folder. |
-| `/usage` | Show what fills the context window, the requests, tokens and cost of this session by model, with its subagents and side chats, and the limits of the Claude plan. |
+| `/usage` | Show what fills the context window, the requests, tokens and cost of this session by model, with its subagents and side chats, and the limits and reset times of Claude and Codex plans. |
 | `/compact [focus]` | Summarize the conversation to free context. |
 | `/recap` | Show a short summary of the session, also while the agent works. |
 | `/agents` | View subagents. **x** stops one, and **+** and **-** change how many run at once. |
@@ -111,7 +111,9 @@ A recap that is being made goes on too, until you press **esc** again.
 - The line below the input shows the name that you gave the session with `/rename`, the model, its effort, the folder, the tokens in the context window with its size, what the session has cost, and the permission mode.
   The cost includes the subagents and side chats of the session.
   It needs the prices of the model, except with Claude Code, see [models.md](models.md).
-  With a model of Claude Code, it also shows how much of the plan is used up: of the session of 5 hours, of the week, and of a model with a limit of its own.
+  With Claude Code or Codex, it also shows how much of each reported limit is used up.
+  For example, `5h 37% 7d 81%` means 37% of the five-hour limit and 81% of the weekly limit.
+  Open `/usage` for the reset times.
 - Subagents that run, wait or are paused are listed below the input, with `●` for the conversation on screen.
   Each row shows the model of the subagent, how long it has worked, and the tokens in its context window.
   A click on one shows it, and a click on "… more" lists all.

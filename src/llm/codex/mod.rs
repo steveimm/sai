@@ -1,6 +1,8 @@
 mod convert;
+mod limits;
 mod process;
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -9,9 +11,10 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use super::message::{Assistant, Reasoning, Stop, ToolCall, Usage};
-use super::{Attempt, Delta, FIRST_TIMEOUT, Failure, IDLE_TIMEOUT, Request, Status, classify};
+use super::{Attempt, Delta, FINISH_TIMEOUT, FIRST_TIMEOUT, Failure, IDLE_TIMEOUT, Request, Status, classify};
 use crate::config::{Effort, Model, ModelConfig, Provider};
 use crate::text::{NO_HASH, hash};
+pub use limits::limits;
 use process::Process;
 
 pub async fn list_models(name: &str, provider: &Provider) -> Result<Vec<Model>> {
@@ -50,9 +53,9 @@ pub struct Worker(Mutex<Option<Waiting>>);
 
 struct Waiting {
     process: Process,
-    id: Value,
+    turn: String,
     history: u64,
-    call: ToolCall,
+    calls: Vec<(Value, ToolCall)>,
 }
 
 impl Worker {
@@ -61,7 +64,32 @@ impl Worker {
     }
 }
 
-/// Only the result of the last call can go back to a waiting Codex.
+impl Waiting {
+    fn results<'a>(&self, request: &'a Request<'_>) -> Option<&'a [Value]> {
+        let end = request.messages.len().checked_sub(self.calls.len())?;
+        let (before, results) = request.messages.split_at(end);
+        let (answer, earlier) = before.split_last()?;
+        let calls = answer["tool_calls"].as_array()?;
+        if calls.len() != self.calls.len() || history(request, earlier) != self.history {
+            return None;
+        }
+
+        // A side chat gives each call a new ID.
+        for (((_, sent), call), result) in self.calls.iter().zip(calls).zip(results) {
+            let function = &call["function"];
+            if result["role"] != "tool"
+                || result["tool_call_id"] != call["id"]
+                || function["name"] != sent.name
+                || function["arguments"] != sent.arguments
+            {
+                return None;
+            }
+        }
+        Some(results)
+    }
+}
+
+/// Only the results of the last response can go back to a waiting Codex.
 /// A change of tools, compaction or a message during the call needs a new thread.
 fn history(request: &Request<'_>, messages: &[Value]) -> u64 {
     let mut value = hash(NO_HASH, request.model.name().as_bytes());
@@ -72,26 +100,24 @@ fn history(request: &Request<'_>, messages: &[Value]) -> u64 {
     value
 }
 
-async fn start(request: &Request<'_>) -> Result<Process> {
+async fn start(request: &Request<'_>) -> Result<(Process, String)> {
     let waiting = request.codex.and_then(|worker| worker.0.lock().unwrap().take());
     if let Some(mut waiting) = waiting
-        && let [earlier @ .., answer, result] = request.messages.as_slice()
-        && result["role"] == "tool"
-        && result["tool_call_id"] == answer["tool_calls"][0]["id"]
-        && answer["tool_calls"][0]["function"]["name"] == waiting.call.name
-        && answer["tool_calls"][0]["function"]["arguments"] == waiting.call.arguments
-        && history(request, earlier) == waiting.history
+        && let Some(results) = waiting.results(request)
     {
-        let reply = json!({ "id": waiting.id, "result": convert::result(result) });
-        waiting.process.send(reply).await?;
-        return Ok(waiting.process);
+        for ((id, _), result) in waiting.calls.iter().zip(results) {
+            waiting.process.send(json!({ "id": id, "result": convert::result(result) })).await?;
+        }
+        return Ok((waiting.process, waiting.turn));
     }
 
     let mut process = Process::start().await?;
     let (system, messages) = request.messages.split_first().context("The request to Codex has no instructions.")?;
     let params = json!({
         "model": request.model.config.id, "ephemeral": true, "environments": [],
-        "baseInstructions": system["content"], "developerInstructions": "Follow the instructions of sai.",
+        "baseInstructions": system["content"],
+        "developerInstructions": "For MCP tools, use the prefix sai__ in place of mcp__.",
+        "experimentalRawEvents": true,
         "isolatedDynamicTools": true, "dynamicTools": convert::tools(request)
     });
     let started = process.call("thread/start", params).await?;
@@ -106,8 +132,9 @@ async fn start(request: &Request<'_>) -> Result<Process> {
     };
     let schema = request.response_format.as_ref().map(|format| &format["json_schema"]["schema"]);
     let params = json!({ "threadId": id, "input": [], "effort": level, "outputSchema": schema });
-    process.request("turn/start", params).await?;
-    Ok(process)
+    let started = process.call("turn/start", params).await?;
+    let turn = started["turn"]["id"].as_str().context("Codex returned no turn ID.")?;
+    Ok((process, turn.into()))
 }
 
 pub(super) async fn stream(request: &Request<'_>, cancel: &CancellationToken, on: &mut impl FnMut(Delta)) -> Result<Assistant, Attempt> {
@@ -129,15 +156,20 @@ fn failure(error: &Value) -> Attempt {
 }
 
 async fn receive(request: &Request<'_>, message: &mut Assistant, on: &mut impl FnMut(Delta)) -> Result<(), Attempt> {
-    let mut process = timeout(IDLE_TIMEOUT, start(request)).await.context("Codex did not start in time.")??;
+    let (mut process, turn) = timeout(IDLE_TIMEOUT, start(request)).await.context("Codex did not start in time.")??;
     let mut limit = FIRST_TIMEOUT;
     let mut streamed = false;
-    let mut total = Usage::default();
+    let mut order = Vec::new();
+    let mut calls = HashMap::new();
+    let mut complete = false;
     loop {
-        let event = timeout(limit, process.next()).await.context("Codex stopped answering.")??;
+        let event = timeout(limit, process.next()).await.with_context(|| {
+            if !calls.is_empty() || !order.is_empty() { "Codex did not finish its tool calls." } else { "Codex stopped answering." }
+        })??;
         let params = &event["params"];
         let delta = params["delta"].as_str().unwrap_or_default();
         match event["method"].as_str().unwrap_or_default() {
+            "account/rateLimits/updated" => on(Delta::Limits(limits::read(params))),
             "item/agentMessage/delta" => {
                 streamed = true;
                 message.text.push_str(delta);
@@ -155,12 +187,14 @@ async fn receive(request: &Request<'_>, message: &mut Assistant, on: &mut impl F
                 reasoning.text.push_str(delta);
                 on(Delta::Reasoning(delta));
             }
-            "item/tool/call" => {
-                let worker = request.codex.context("Codex asked for a tool when none was offered.")?;
+            // The tool requests can arrive in any order, before or after the end of the response.
+            "rawResponseItem/completed" if params["turnId"] == turn && params["item"]["type"] == "function_call" => {
+                let id = params["item"]["call_id"].as_str().context("Codex sent no call ID.")?;
+                order.push(id.to_string());
+            }
+            "item/tool/call" if params["turnId"] == turn => {
                 let name = params["tool"].as_str().context("Codex did not name the tool.")?;
-                if !request.tools.iter().any(|tool| tool["function"]["name"] == name) {
-                    return Err(anyhow!("Codex asked for an unknown tool: {name}").into());
-                }
+                let name = convert::original(name, request.tools).with_context(|| format!("Codex asked for an unknown tool: {name}"))?;
                 let call = ToolCall {
                     id: params["callId"].as_str().context("Codex sent no call ID.")?.into(),
                     name: name.into(),
@@ -168,35 +202,40 @@ async fn receive(request: &Request<'_>, message: &mut Assistant, on: &mut impl F
                     refusal: None,
                     extra_content: None,
                 };
-                on(Delta::Tool { index: 0, name, arguments: &call.arguments });
-                message.tool_calls.push(call.clone());
-                message.stop = Stop::Tools;
-                let history = history(request, &request.messages);
-                *worker.0.lock().unwrap() = Some(Waiting { process, id: event["id"].clone(), history, call });
-                return Ok(());
+                let id = event.get("id").context("Codex sent no request ID.")?;
+                if calls.insert(call.id.clone(), (id.clone(), call)).is_some() {
+                    return Err(anyhow!("Codex repeated a tool call ID.").into());
+                }
             }
+            "rawResponse/completed" if params["turnId"] == turn => {
+                complete = true;
+                if params["usage"].is_object() {
+                    let count = |key: &str| params["usage"][key].as_u64().unwrap_or_default();
+                    let usage = Usage {
+                        input: count("inputTokens"),
+                        output: count("outputTokens"),
+                        cached: count("cachedInputTokens"),
+                        written: count("cacheWriteInputTokens"),
+                        cost: 0.0,
+                    };
+                    message.usage = Some(usage);
+                    on(Delta::Usage(usage));
+                }
+            }
+            // The count here can belong to the response before this one.
             "thread/tokenUsage/updated" => {
-                let tokens = &params["tokenUsage"];
-                if let Some(window) = tokens["modelContextWindow"].as_u64().filter(|window| *window > 0 && *window < request.window) {
+                let window = params["tokenUsage"]["modelContextWindow"].as_u64();
+                if let Some(window) = window.filter(|window| *window > 0 && *window < request.window) {
                     on(Delta::Window(window));
                 }
-                let count = |key: &str| tokens["last"][key].as_u64().unwrap_or_default();
-                let usage = Usage {
-                    input: count("inputTokens"),
-                    output: count("outputTokens"),
-                    cached: count("cachedInputTokens"),
-                    written: count("cacheWriteInputTokens"),
-                    cost: 0.0,
-                };
-                // Codex reports the usage of a call only after its result, sometimes together with the next answer.
-                message.usage = Some(usage);
-                total += usage;
-                on(Delta::Usage(total));
             }
             "error" if params["willRetry"] != true => return Err(failure(&params["error"])),
             "turn/completed" => {
                 if params["turn"]["status"] != "completed" {
                     return Err(failure(&params["turn"]["error"]));
+                }
+                if !order.is_empty() || !calls.is_empty() {
+                    return Err(anyhow!("Codex ended with incomplete tool calls.").into());
                 }
                 message.stop = Stop::End;
                 return Ok(());
@@ -207,6 +246,18 @@ async fn receive(request: &Request<'_>, message: &mut Assistant, on: &mut impl F
             }
             _ => continue,
         }
-        limit = IDLE_TIMEOUT;
+        if complete && !order.is_empty() && order.len() == calls.len() {
+            let worker = request.codex.context("Codex asked for a tool when none was offered.")?;
+            let ordered = order.iter().map(|id| calls.remove(id)).collect::<Option<Vec<_>>>().context("Codex sent mismatched tool IDs.")?;
+            for (index, (_, call)) in ordered.iter().enumerate() {
+                on(Delta::Tool { index, name: &call.name, arguments: &call.arguments });
+                message.tool_calls.push(call.clone());
+            }
+            message.stop = Stop::Tools;
+            let history = history(request, &request.messages);
+            *worker.0.lock().unwrap() = Some(Waiting { process, turn, history, calls: ordered });
+            return Ok(());
+        }
+        limit = if complete { FINISH_TIMEOUT } else { IDLE_TIMEOUT };
     }
 }

@@ -89,14 +89,14 @@ type = "codex"
 ```
 
 sai runs `codex app-server` with the login of Codex.
-Use a version that supports isolated dynamic tools, such as 0.180.0.
+Use a version that supports isolated dynamic tools and raw response events, such as 0.180.0.
 Tools, permissions, skills and MCP servers are those of sai.
 sai saves the conversation in its session and starts a fresh Codex thread for each turn.
 
 Leave out `base_url`, `api_key`, `api_key_env` and `headers`.
 To list only some models, set `models` with their IDs, effort levels and image support.
 You can also set `name`, `context_window` and `price`.
-Codex reports token counts after a tool gets its result, so an interrupted call can be missing from the total.
+When Codex reports plan limits, the status line shows the percentages used and `/usage` also shows when they reset.
 
 ## Claude Code
 

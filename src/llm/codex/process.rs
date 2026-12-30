@@ -19,7 +19,12 @@ pub struct Process {
 impl Process {
     pub async fn start() -> Result<Self> {
         let mut command = Command::new("codex");
-        command.arg("app-server").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        // sai already limits tool results. A second cut can hide the middle of a file, also on replay.
+        command
+            .args(["app-server", "-c", "tool_output_token_limit=100000"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
         let (mut child, group) = Group::spawn(&mut command).context("Cannot start codex app-server")?;
         let input = child.stdin.take().context("Codex has no standard input")?;
         let output = BufReader::new(child.stdout.take().context("Codex has no standard output")?).lines();
