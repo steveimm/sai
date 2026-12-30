@@ -13,6 +13,7 @@ import { openMenu } from "../parts/menu.tsx"
 import { Problem } from "../parts/problem.tsx"
 import { folderOf, isOutside, nameIn } from "../paths.ts"
 import { shortPath } from "../server.ts"
+import { addToSai } from "../terminal/sai.tsx"
 import { Bottom } from "./bottom.tsx"
 import { isFocusLost } from "./focus.ts"
 import { actions } from "./keys.ts"
@@ -95,7 +96,10 @@ export function Middle() {
     const { attempt, problem, setProblem } = createAttempt()
     const showMenu = (event: MouseEvent, tab: Tab) => {
         event.preventDefault()
-        openMenu({ x: event.clientX, y: event.clientY }, copyItems(tab.path, attempt))
+        openMenu({ x: event.clientX, y: event.clientY }, [
+            { name: "Add to sai", run: () => addToSai(tab.path) },
+            ...copyItems(tab.path, attempt),
+        ])
     }
     return (
         <section class="middle" ref={middle} hidden={!isCode()}>

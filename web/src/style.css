@@ -1010,13 +1010,17 @@ dialog .choices {
     fill: var(--yellow);
 }
 
-/* In a comparison, the old lines have the left half and the new ones the right half. */
+/* In a comparison, removed and added lines share the left edge. */
 :is(.diff, .cm-merge-b) .scroll-marks .removed {
-    transform: scaleX(7);
+    transform: scaleX(3);
 }
 
 :is(.diff, .cm-merge-b) .scroll-marks .added {
-    transform: translateX(7px) scaleX(7);
+    transform: translateX(3px) scaleX(3);
+}
+
+:is(.diff, .cm-merge-b) .scroll-marks .found {
+    transform: translateX(6px) scaleX(4);
 }
 
 .editor .cm-scroller {

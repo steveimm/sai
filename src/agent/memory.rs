@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -117,6 +117,25 @@ pub fn names_folder(call: &ToolCall) -> bool {
     // A model can escape any letter, so it is written again.
     let arguments = call.parsed().map(|arguments| json!(arguments).to_string()).unwrap_or_default();
     arguments.contains(&end) || arguments.contains(&display_path(&sai_dir().join(FOLDER)))
+}
+
+pub enum Target {
+    Folder,
+    Note(String),
+}
+
+/// The path in a saved call still names the note after a move or deletion. Only for display, never for approval.
+pub fn target(path: &Path) -> Option<Target> {
+    let home = std::path::absolute(sai_dir()).ok()?;
+    let relative = path.strip_prefix(home.join(FOLDER)).ok()?;
+    let mut parts = relative.components();
+    match (parts.next(), parts.next(), parts.next()) {
+        (None | Some(Component::Normal(_)), None, None) => Some(Target::Folder),
+        (Some(Component::Normal(_)), Some(Component::Normal(file)), None) if path.extension()? == "md" => {
+            Some(Target::Note(single_line(file.to_str()?)))
+        }
+        _ => None,
+    }
 }
 
 /// All notes in the folder of a project, sorted by name.

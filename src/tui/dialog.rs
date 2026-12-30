@@ -99,6 +99,8 @@ pub fn title(text: &str) -> Line<'static> {
 #[derive(Debug, Clone, Default)]
 pub struct Item {
     pub id: String,
+    /// Shown above the first visible item of each section.
+    pub section: &'static str,
     /// Dim lines in front of the icon that join the items to a tree, one part for each level.
     pub branches: Vec<&'static str>,
     pub icon: Option<Icon>,
@@ -169,8 +171,8 @@ pub struct List {
     height: usize,
     /// The rows of items that were on screen last.
     visible: usize,
-    /// The items that were on screen last, and where.
-    drawn: Vec<String>,
+    /// The items that were on screen last, with no ID for a heading.
+    drawn: Vec<Option<String>>,
     area: Rect,
     /// Shown when there are no items.
     pub empty: &'static str,
@@ -295,7 +297,7 @@ impl List {
             return false;
         }
         let row = usize::from(at.1 - self.area.y);
-        let id = self.drawn.get(row).filter(|id| self.shown().iter().any(|item| item.id == **id)).cloned();
+        let id = self.drawn.get(row).and_then(Option::as_ref).filter(|id| self.shown().iter().any(|item| item.id == **id)).cloned();
         let is_item = id.is_some();
         if is_item {
             self.move_to(id);
@@ -347,7 +349,12 @@ impl List {
     }
 
     pub fn rows(&self) -> u16 {
-        self.count().clamp(1, self.height) as u16 + u16::from(self.filter.is_some())
+        let shown = self.shown();
+        (shown.len() + Self::headings(&shown)).clamp(1, self.height) as u16 + u16::from(self.filter.is_some())
+    }
+
+    fn headings(shown: &[&Item]) -> usize {
+        shown.chunk_by(|a, b| a.section == b.section).filter(|group| !group[0].section.is_empty()).count()
     }
 
     /// Draws the dialog of the list.
@@ -379,19 +386,48 @@ impl List {
         }
         let selected = self.position(&shown);
         let has_icons = shown.iter().any(|item| item.icon.is_some());
-        let lowest = shown.len().saturating_sub(height);
-        let scroll = selected.map_or(self.scroll, |index| self.scroll.clamp((index + 1).saturating_sub(height), index)).min(lowest);
+        let mut start = selected.unwrap_or(self.scroll).min(shown.len() - 1);
+        let mut end = start + 1;
+        let mut used = 1 + usize::from(!shown[start].section.is_empty());
+        // Fill around the selected item. When a heading would not fit above, another item can still fit below.
+        let cost = |next: usize, adjacent: usize| {
+            let section = shown[next].section;
+            1 + usize::from(!section.is_empty() && section != shown[adjacent].section)
+        };
+        while used < height {
+            let fits = |rows: &usize| used + rows <= height;
+            let above = (start > 0).then(|| cost(start - 1, start)).filter(fits);
+            let below = (end < shown.len()).then(|| cost(end, end - 1)).filter(fits);
+            match (above, below) {
+                (Some(rows), _) if start > self.scroll || below.is_none() => {
+                    used += rows;
+                    start -= 1;
+                }
+                (_, Some(rows)) => {
+                    used += rows;
+                    end += 1;
+                }
+                _ => break,
+            }
+        }
         // The lines of a tree take a third of the width at most in front of the selected item, whose text has to stay readable.
         // A filter leaves out rows that the lines would join.
         let depth = selected.map_or(0, |index| shown[index].branches.len());
         let hidden = if self.filter().is_empty() { depth.saturating_sub(width / 3 / BRANCH_WIDTH) } else { usize::MAX };
-        let visible = shown.iter().enumerate().skip(scroll).take(height);
-        lines.extend(visible.map(|(index, item)| {
+        let mut drawn = Vec::new();
+        for (index, item) in shown.iter().enumerate().take(end).skip(start) {
+            if height > 1 && !item.section.is_empty() && (index == start || item.section != shown[index - 1].section) {
+                lines.push(Line::styled(item.section, bold().patch(dim())));
+                drawn.push(None);
+            }
             let item = Item { branches: item.branches.iter().skip(hidden).copied().collect(), ..Item::clone(item) };
-            item_line(&item, selected == Some(index), has_icons, width)
-        }));
-        self.drawn = shown.iter().skip(scroll).take(height).map(|item| item.id.clone()).collect();
-        self.scroll = scroll;
+            lines.push(item_line(&item, selected == Some(index), has_icons, width));
+            drawn.push(Some(item.id));
+        }
+        // A page can cross a section boundary even when the current one does not. Leave room for its heading.
+        self.visible = height.saturating_sub(Self::headings(&shown)).max(1);
+        self.drawn = drawn;
+        self.scroll = start;
         lines
     }
 }
@@ -821,15 +857,20 @@ mod tests {
 
     #[test]
     fn a_click_hits_the_item_that_is_drawn_there() {
-        let items = || (0..30).map(|id| Item::new(id.to_string(), format!("#{id}#"), "")).collect();
+        let items = || (0..30).map(|id| Item::new(id.to_string(), format!("#{id}#"), "")).collect::<Vec<_>>();
         let last = |list: List| list.select("29");
+        let mut tasks = items();
+        for (index, item) in tasks.iter_mut().enumerate() {
+            item.section = if index < 3 { "Running" } else { "Finished" };
+        }
         let lists = [
             List::new(items(), ""),
             List::new(items(), "").filterable(),
             last(List::new(items(), "")),
             last(List::new(items(), "").filterable()),
+            List::new(tasks, "").select("3"),
         ];
-        for (mut list, filter) in lists.into_iter().zip(["", "2", "", "1"]) {
+        for (mut list, filter) in lists.into_iter().zip(["", "2", "", "1", ""]) {
             list.type_filter(filter);
             // The first sizes are too low for a whole dialog.
             for (width, height) in [(20, 3), (20, 5), (20, 6), (16, 7), (20, LEAST_ROWS), (12, 12), (80, 24)] {
@@ -871,6 +912,17 @@ mod tests {
         assert_eq!(hits(&mut list), 0);
         draw(&mut list);
         assert_eq!(hits(&mut list), 0);
+    }
+
+    #[test]
+    fn a_heading_moves_with_its_items_and_leaves_the_other_rows_for_them() {
+        let task =
+            |id: usize| Item { section: if id == 0 { "Running" } else { "Finished" }, ..Item::new(id.to_string(), id.to_string(), "") };
+        let mut list = List::new((0..11).map(task).collect(), "").select("8");
+        let lines = list.lines(40, 10);
+        assert_eq!(lines[0].to_string(), "Finished");
+        assert_eq!(lines[8].to_string(), "› 8");
+        assert_eq!(lines[9].to_string(), "  9");
     }
 
     #[test]

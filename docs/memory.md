@@ -11,6 +11,9 @@ At the start of a session, the model gets a list with the name and the descripti
 Of many notes, the list has those that were changed last, up to 25 KB.
 The line "Memory" in the conversation shows what the model got.
 The start of a conversation shows whether memory is on, and then how many notes the project has.
+When the agent reads a note, the conversation shows "Recalled memory" and the file name.
+Writing a note shows "Saved memory" and editing it shows "Updated memory".
+Click the line to see the path and the text read or changed.
 
 `~/.sai/AGENTS.md` and the `AGENTS.md` of a project are separate from this, see [skills.md](skills.md).
 You write them yourself and the model always gets all of their text, so put rules there that have to be followed every time.

@@ -190,7 +190,8 @@ web/src/editor/        texts on screen
   codemirror.ts        colors and extensions of every view with code
   syntaxes.ts          the language of a file by its name, with own-syntaxes.ts for those that CodeMirror does not have
   name-colors.ts       colors names by the code around them, and has the kinds that tokens.ts takes from a language server
-  find.tsx             searches in one file
+  find.tsx             searches in one file, with find-actions.tsx for the buttons
+  occurrences.ts       adds the next match to the selection, with switches.tsx for the options of ctrl+d
   code-menu.ts         the menu of a right click in the code
   mention.ts           names the selected lines in the input of sai
 
@@ -534,7 +535,7 @@ web/src/terminal/      sai and the shells
 - Terminals disagree about the width of symbols with several characters, such as emoji and letters with vowel signs.
   So a row with one is cleared and printed as a whole when it changes, see `take_uncertain_rows`.
 - Finished calls fold into one line once something else follows them, see `Transcript::fold`.
-  Changes of files, rejected calls and the reading of a skill stay in view.
+  File changes, rejected calls, skill reads and calls that read, search or change memory stay in view.
 - A recap that arrives during a response is shown below it, because it could be off the screen above a long one.
   A loaded session shows it above, where its entry is.
 - What the user opened or closed stays like that until ctrl+o, or ctrl+t for thoughts.
@@ -689,7 +690,7 @@ web/src/terminal/      sai and the shells
   These get better while the user scrolls, so a mark can move a little.
   `draw` goes from mark to mark and never through all matches, and the search for them runs in small steps, see `ScrollMarks`.
 - What else has marks there, such as the errors, says so with `marked`, because the editor loads nothing of the language servers.
-  A diff shows none of these, because red is the color of its removed lines.
+  In a diff, red and green marks for the changes stay on the left, and errors and warnings of the new text on the right.
 - The selection is drawn behind the text, so a background in the text hides it.
   That of a changed line lies below the selection, and all others in the text let it through, such as `--added-text`.
   To check a color, select it, search for it and look at it on a normal, a new and a deleted line, light and dark.

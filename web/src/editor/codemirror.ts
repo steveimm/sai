@@ -17,7 +17,15 @@ import {
     indentUnit,
     syntaxHighlighting,
 } from "@codemirror/language"
-import { highlightSelectionMatches, searchKeymap } from "@codemirror/search"
+import {
+    closeSearchPanel,
+    findNext,
+    findPrevious,
+    gotoLine,
+    highlightSelectionMatches,
+    openSearchPanel,
+    selectSelectionMatches,
+} from "@codemirror/search"
 import { Compartment, EditorState, type Extension, type Text } from "@codemirror/state"
 import {
     type Command,
@@ -55,6 +63,7 @@ const theme = EditorView.theme({
     },
     ".cm-selectionMatch, &.cm-focused .cm-matchingBracket": { backgroundColor: "var(--same)", outline: "1px solid var(--same)" },
     ".cm-searchMatch, .cm-searchMatch-selected": { backgroundColor: "transparent", outline: "1px solid var(--accent)" },
+    ".cm-panels .caption": { margin: "0 6px", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" },
     ".cm-panels": { color: "var(--text)", backgroundColor: "var(--background)", fontFamily: "var(--font)" },
     ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--line)" },
     ".cm-panels.cm-panels-bottom": { borderTop: "1px solid var(--line)" },
@@ -134,6 +143,33 @@ const lineKeys: KeyBinding[] = [
     { key: "Ctrl-Shift-Alt-ArrowDown", mac: "Shift-Alt-ArrowDown", run: only(copyLineDown) },
 ]
 
+/** Count presses while the switches load. They belong only to the selection that had the focus. */
+const pending = new WeakMap<EditorState["selection"], number>()
+const addSelection: Command = (view) => {
+    const { doc, selection } = view.state
+    const count = pending.get(selection) ?? 0
+    pending.set(selection, count + 1)
+    if (!count) {
+        void import("./switches.tsx").then(({ addSelection }) => {
+            const presses = pending.get(selection) ?? 0
+            pending.delete(selection)
+            if (!view.hasFocus || view.state.doc !== doc || view.state.selection !== selection) return
+            for (let i = 0; i < presses; i++) addSelection(view)
+        })
+    }
+    return true
+}
+
+const searchKeys: KeyBinding[] = [
+    { key: "Mod-f", run: openSearchPanel, scope: "editor search-panel" },
+    { key: "F3", run: findNext, shift: findPrevious, scope: "editor search-panel", preventDefault: true },
+    { key: "Mod-g", run: findNext, shift: findPrevious, scope: "editor search-panel", preventDefault: true },
+    { key: "Escape", run: closeSearchPanel, scope: "editor search-panel" },
+    { key: "Mod-Shift-l", run: selectSelectionMatches },
+    { key: "Mod-Alt-g", run: gotoLine },
+    { key: "Mod-d", run: addSelection },
+]
+
 const wrapping = new Compartment()
 
 /** Wraps long lines or not, as the user has chosen. */
@@ -161,7 +197,7 @@ export const common: Extension = [
     // Below the scroll bar, nobody would see the cursor.
     EditorView.scrollMargins.of(() => ({ right: 15 })),
     EditorState.phrases.of(phrases),
-    keymap.of([...lineKeys, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]),
+    keymap.of([...lineKeys, ...defaultKeymap, ...searchKeys, ...historyKeymap, ...foldKeymap, indentWithTab]),
     theme,
     syntaxHighlighting(highlighting),
 ]

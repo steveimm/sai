@@ -1,13 +1,14 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { type Diagnostic, setDiagnostics } from "@codemirror/lint"
+import { Chunk } from "@codemirror/merge"
 import { EditorState, Text } from "@codemirror/state"
 import type * as lsp from "vscode-languageserver-protocol"
 import "./browser.ts"
 
 const { matchIn, placeNow } = await import("../src/language/symbols.ts")
 const { offsetOf, problems, withoutRepeated } = await import("../src/language/errors.ts")
-const { marked } = await import("../src/editor/scroll-marks.ts")
+const { comparisonMarks, marked } = await import("../src/editor/scroll-marks.ts")
 
 const range = (line: number, from: number, to: number, end = line): lsp.Range => {
     return { start: { line, character: from }, end: { line: end, character: to } }
@@ -73,4 +74,27 @@ test("the scroll bar marks where errors start, also one inside of another, and t
     }).state
     assert.deepEqual(placesIn(later), [[[0, 8], [7]]])
     assert.deepEqual(placesIn(later.update(setDiagnostics(later, [])).state), [[undefined, undefined]])
+})
+
+test("a diff keeps problems of the new text when lines move and leaves out marks of another comparison", () => {
+    const before = Text.of(["old", "one", "two"])
+    const initial = EditorState.create({ doc: "one\nnew\ntwo", extensions: [problems, marked.of({ edited: [{ from: 0, to: 3 }] })] })
+    const { state } = initial.update(
+        setDiagnostics(initial, [
+            { from: 4, to: 6, severity: "error", message: "On the added line" },
+            { from: 8, to: 9, severity: "warning", message: "On the last line" },
+        ]),
+    )
+    const places = (state: EditorState, side: "old" | "new" | "both") => {
+        const marks = comparisonMarks(Chunk.build(before, state.doc), side, state.facet(marked))
+        const starts = (kind: keyof (typeof marks)[number]) => marks.flatMap((part) => part[kind]?.map(({ from }) => from) ?? [])
+        return [starts("removed"), starts("added"), starts("edited"), starts("error"), starts("warning")]
+    }
+    assert.deepEqual(places(state, "old"), [[0], [], [], [], []])
+    assert.deepEqual(places(state, "new"), [[], [4], [], [4], [8]])
+    assert.deepEqual(places(state, "both"), [[0], [4], [], [4], [8]])
+
+    const later = state.update({ changes: { from: 0, insert: "old\n" } }).state
+    assert.deepEqual(places(later, "both"), [[], [8], [], [8], [12]])
+    assert.deepEqual(places(later.update(setDiagnostics(later, [])).state, "new"), [[], [8], [], [], []])
 })
