@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.2.1](https://github.com/steveimm/sai/compare/v2.2.0...v2.2.1) (2026-12-31)
+
+
+### Features
+
+* click action hints and approval choices in the terminal ([#177](https://github.com/steveimm/sai/issues/177)) ([545da1b](https://github.com/steveimm/sai/commit/545da1b6b3d65d8d82b157a925dd1ecf9f88af5e))
+* shorten the prompts that sai sends to the model ([#179](https://github.com/steveimm/sai/issues/179)) ([e6ec363](https://github.com/steveimm/sai/commit/e6ec3637d819636ccbdbbe5c79221f3a55b946f4))
+
 ## [2.2.0](https://github.com/steveimm/sai/compare/v2.1.1...v2.2.0) (2026-12-30)
 
 
