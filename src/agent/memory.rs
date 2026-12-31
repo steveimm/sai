@@ -113,9 +113,13 @@ pub fn news(memory: Option<&Memory>, with_section: bool) -> String {
 /// Whether a call names the folder with the notes of all projects, in any form such as `~/.sai/memory` or `$HOME/.sai/memory`.
 pub fn names_folder(call: &ToolCall) -> bool {
     let end = format!("{}/{FOLDER}", sai_dir().file_name().unwrap_or_default().to_string_lossy());
-    // A model can escape any letter, so it is written again.
-    let arguments = call.parsed().map(|arguments| json!(arguments).to_string()).unwrap_or_default();
-    arguments.contains(&end) || arguments.contains(&display_path(&sai_dir().join(FOLDER)))
+    let display = display_path(&sai_dir().join(FOLDER));
+    // A model can escape any letter, but only a backslash in the raw text can hide one.
+    if call.arguments.contains('\\') {
+        let arguments = call.parsed().map(|arguments| json!(arguments).to_string()).unwrap_or_default();
+        return arguments.contains(&end) || arguments.contains(&display);
+    }
+    call.arguments.contains(&end) || call.arguments.contains(&display)
 }
 
 pub enum Target {
