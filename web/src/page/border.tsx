@@ -16,9 +16,11 @@ export function Border(props: { pane: Part; isShown: boolean }) {
         const both = sizeOf(pane) + sizeOf(other)
         const max = both - Number.parseFloat(isBelow() ? minHeight : minWidth)
         const size = sizeOf(pane) + (isFirst() ? distance : -distance)
-        setSize(props.pane, Math.max(0, Math.min(size, max)), both)
-        // The pane does not get smaller than style.css allows.
-        setSize(props.pane, sizeOf(pane), both)
+        const set = Math.max(0, Math.min(size, max))
+        setSize(props.pane, set, both)
+        // The pane does not get smaller than style.css allows, and only then is the size set again.
+        const settled = sizeOf(pane)
+        if (settled !== set) setSize(props.pane, settled, both)
     }
     const drag = (event: PointerEvent & { currentTarget: HTMLElement }) => {
         const border = event.currentTarget

@@ -28,12 +28,17 @@ export function wordsIn(rowAt: (y: number) => Row | undefined, y: number, width:
         const found = row?.text.matchAll(/[^\s"'`()[\]{}<>|│]+/g) ?? []
         return [...found].map(({ 0: text, index }) => ({ text, y, columns: (row as Row).columns.slice(index, index + text.length) }))
     }
-    const joined = (y: number) => {
-        const [first, second] = [parts(y).at(-1), parts(y + 1)[0]]
+    // The row under the pointer is a part of both joins and stands for itself, so it is read once.
+    const middle = parts(y)
+    const joined = (first: (typeof middle)[number] | undefined, second: (typeof middle)[number] | undefined) => {
         return first && second && (first.columns.at(-1) ?? 0) > width - EDGE ? [[first, second]] : []
     }
     // The first one at a place counts.
-    const candidates = [...joined(y - 1), ...joined(y), ...parts(y).map((part) => [part])]
+    const candidates = [
+        ...joined(parts(y - 1).at(-1), middle[0]),
+        ...joined(middle.at(-1), parts(y + 1)[0]),
+        ...middle.map((part) => [part]),
+    ]
     return candidates.flatMap((parts) => {
         const whole = parts.map((part) => part.text).join("")
         const [name, path, line, column] = /^([^:]*[^:.,;!?])(?::(\d+)(?::(\d+))?)?/.exec(whole) ?? []

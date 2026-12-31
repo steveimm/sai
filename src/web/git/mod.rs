@@ -566,17 +566,32 @@ impl State {
 }
 
 impl Git {
+    /// What the page shows of the repository as a whole, from the headers of the status and how many files it names.
     pub fn new(look: &Look) -> Self {
-        let state = look.state();
+        let mut state = State::default();
+        let mut files = 0;
+        let mut entries = look.status.split(|byte| *byte == 0);
+        while let Some(entry) = entries.next() {
+            match entry.first() {
+                Some(b'#') => state.read_header(&String::from_utf8_lossy(&entry[2..])),
+                // The old path of a renamed file follows in a field of its own and is not a file.
+                Some(b'2') => {
+                    files += 1;
+                    entries.next();
+                }
+                Some(b'1' | b'u' | b'?') => files += 1,
+                _ => {}
+            }
+        }
         Self {
-            files: state.files.len(),
+            files,
             branch: state.branch,
             commit: state.commit.map(|id| id.chars().take(7).collect()),
-            unfinished: state.unfinished,
+            unfinished: look.unfinished,
             ahead: state.ahead_behind.map(|(ahead, _)| ahead),
             behind: state.ahead_behind.map_or(0, |(_, behind)| behind),
-            has_remote: state.has_remote,
-            is_hidden: state.hidden.is_some(),
+            has_remote: look.has_remote,
+            is_hidden: look.hidden.is_some(),
         }
     }
 }
@@ -593,5 +608,32 @@ mod tests {
             ? notes\0";
         assert_eq!(State::new(status, b"").files.len(), 3);
         assert!(State::new(b"# branch.oid (initial)\0# branch.head main\0", b"").files.is_empty());
+    }
+
+    #[test]
+    fn the_summary_of_a_look_reads_the_headers_and_counts_the_renamed_once() {
+        let status = b"# branch.oid 1234abc\0# branch.head main\0# branch.ab +2 -3\0\
+            1 .M N... 100644 100644 100644 1234 1234 src/main.rs\0\
+            2 R. N... 100644 100644 100644 1234 1234 R100 new name\0? old name\0\
+            ? notes\0";
+        let look = Look {
+            status: status.as_slice().into(),
+            places: Bytes::new(),
+            unfinished: Some("merging"),
+            config: None,
+            has_remote: true,
+            hidden: None,
+        };
+        let git = Git::new(&look);
+        let state = look.state();
+        assert_eq!(git.files, state.files.len());
+        assert_eq!(git.files, 3);
+        assert_eq!(git.branch, state.branch);
+        assert_eq!(git.commit.as_deref(), Some("1234abc"));
+        assert_eq!(git.ahead, Some(2));
+        assert_eq!(git.behind, 3);
+        assert_eq!(git.unfinished, Some("merging"));
+        assert!(git.has_remote);
+        assert!(!git.is_hidden);
     }
 }
