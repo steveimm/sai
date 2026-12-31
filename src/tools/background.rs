@@ -62,14 +62,13 @@ pub fn process_definition() -> Value {
     fields["id"] = json!({ "type": "string", "description": "Process ID returned by start." });
     tool(
         "bg_process",
-        "Run long or slow commands in the background when you do not need the result right away.\n\
+        "Run a command in the background.\n\
          Actions:\n\
          - start: needs command. Returns an ID at once.\n\
          - list: shows running and recently finished processes.\n\
          - read: needs id. Returns the status and recent output.\n\
          - stop: needs id. Stops the process and its children.\n\
-         You are notified when a process ends, so do not poll, sleep, or add a watcher for that. You can finish your reply while it runs. \
-         Use bash when you need the result before you continue, and bg_watch for health checks and retry loops.",
+         You are notified when a process ends, so do not add a watcher for that.",
         fields,
         &["action"],
     )
@@ -85,7 +84,7 @@ pub fn watch_definition() -> Value {
     fields["timeout_seconds"] = json!({ "type": "integer", "description": "Limit for each check. Defaults to 10." });
     tool(
         "bg_watch",
-        "Get notified about a condition instead of polling or sleeping.\n\
+        "Get notified about a condition.\n\
          Actions:\n\
          - create: needs mode. Returns an ID.\n\
          - list: shows active watchers and their last results.\n\
@@ -94,8 +93,7 @@ pub fn watch_definition() -> Value {
          - until_success: repeats command until it exits with 0, notifies once, and ends. It gives up after 30 minutes. \
          Example: start a server with bg_process, then watch `curl -fsS http://localhost:3000/health`.\n\
          - on_change: notifies when the output or exit code of command changes.\n\
-         - interval: a repeating reminder. Needs interval_seconds and instruction, and takes no command.\n\
-         Delete a watcher when its goal is reached.",
+         - interval: a repeating reminder. Needs interval_seconds and instruction, and takes no command.",
         fields,
         &["action"],
     )
