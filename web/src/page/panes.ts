@@ -115,7 +115,10 @@ export const sizes = (): Record<Part, number> => ({ ...lengths(), sai: share(), 
 
 const percentOf = (size: number, whole: number) => Math.round((size / whole) * 10_000) / 100
 
-/** Takes sizes in pixels: that of the pane, and that of it with its neighbor. A size it already holds is not stored again, which a drag names again and again. */
+/**
+ * Takes sizes in pixels: that of the pane, and that of it with its neighbor.
+ * A size that it already holds is not stored again, because a drag names it again and again.
+ */
 export function setSize(pane: Part, size: number, both: number) {
     if (pane === "sai") {
         const percent = percentOf(size, innerWidth)
