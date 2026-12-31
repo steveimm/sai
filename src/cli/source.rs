@@ -46,7 +46,12 @@ impl Source {
         }
         if text.contains("://") {
             // The address is stored next to the skill, and `sai skill list` shows it.
-            let has_secret = |url: Url| url.password().is_some() || (url.scheme().starts_with("http") && !url.username().is_empty());
+            let has_secret = |url: Url| {
+                url.password().is_some()
+                    || (url.scheme().starts_with("http") && !url.username().is_empty())
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+            };
             if Url::parse(text).is_ok_and(has_secret) {
                 bail!("The address has a user name or a key, which sai would store. Leave it out and set up git to sign in.");
             }
@@ -231,6 +236,8 @@ mod tests {
             ("", None),
             ("https://token@github.com/owner/repo", None),
             ("https://user:key@example.com/repo", None),
+            ("https://github.com/owner/repo.git?token=secret", None),
+            ("https://github.com/owner/repo.git#secret", None),
         ] {
             assert_eq!(Source::parse(text, cwd).ok(), source, "{text}");
         }
