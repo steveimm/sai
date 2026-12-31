@@ -235,13 +235,21 @@ pub fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> (bool, b
             };
         }
         Some(']' | 'P' | '_' | '^') => {
-            while let Some(c) = chars.next() {
-                if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
-                    break;
+            while chars.next_if(|c| !['\u{7}', '\u{1b}', '\n', '\r'].contains(c)).is_some() {}
+            match chars.peek() {
+                Some('\u{7}') => drop(chars.next()),
+                Some('\u{1b}') => {
+                    let mut rest = (*chars).clone();
+                    rest.next();
+                    if rest.next_if_eq(&'\\').is_some() {
+                        chars.next();
+                        chars.next();
+                    }
                 }
+                _ => {}
             }
         }
-        Some('(' | ')') => drop(chars.next()),
+        Some('(' | ')') => drop(chars.next_if(|c| !c.is_control())),
         _ => {}
     }
     (false, false)
@@ -294,6 +302,17 @@ mod tests {
             }
         }
         assert_eq!(clean("\u{1b}[3é \u{1b}[?25lb"), "é b");
+    }
+
+    #[test]
+    fn a_cut_osc_or_charset_escape_takes_nothing_of_the_next_line() {
+        for code in ["\u{1b}]", "\u{1b}]8;;https://example.com", "\u{1b}P", "\u{1b}_", "\u{1b}^", "\u{1b}("] {
+            let output = format!("fix{code}\nnext line");
+            assert_eq!(clean(&output), "fix\nnext line", "{code:?}");
+        }
+        assert_eq!(clean("a\u{1b}]0;title\u{1b}[31mred\u{1b}[0m"), "ared");
+        assert_eq!(clean("a\u{1b}(Bafter"), "aafter");
+        assert_eq!(clean("a\u{1b}]0;title\u{1b}\\after"), "aafter");
     }
 
     #[test]
