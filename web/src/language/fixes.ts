@@ -14,13 +14,12 @@ const LOOK_AFTER = 400
 /** More would not fit on the screen. The best ones come first. */
 const MAX_FIXES = 20
 
-/** The errors in this line, as the places that decide whether it can have a fix. */
-const errorsIn = (state: EditorState, line: { from: number; to: number }) => {
-    let found = ""
+const hasError = (state: EditorState, line: { from: number; to: number }) => {
+    let isThere = false
     forEachDiagnostic(state, (_, from, to) => {
-        if (from <= line.to && to >= line.from) found += ` ${from}:${to}`
+        if (from <= line.to && to >= line.from) isThere = true
     })
-    return found
+    return isThere
 }
 
 /** The question for fixes at the cursor. Those for an error in its line count too, also when the cursor is next to it. */
@@ -122,8 +121,6 @@ const look = ViewPlugin.fromClass(
     class {
         readonly view: EditorView
         timer: ReturnType<typeof setTimeout> | undefined
-        /** The line of the cursor and its errors, as the last scheduled look saw them. */
-        looked: string | undefined
 
         constructor(view: EditorView) {
             this.view = view
@@ -139,19 +136,12 @@ const look = ViewPlugin.fromClass(
         }
 
         update({ view, docChanged, selectionSet, transactions }: ViewUpdate) {
-            // The lamp of this plugin is its own answer and asks for nothing again.
-            if (!docChanged && !selectionSet && !transactions.some(({ effects }) => effects.some((effect) => !effect.is(setLamp)))) return
-            const { state } = view
-            const line = state.doc.lineAt(state.selection.main.head)
-            // The same line with the same errors gets the same answer, so the last look still holds.
-            const seen = line.from + errorsIn(state, line)
-            if (!docChanged && seen === this.looked) return
-            this.looked = seen
+            if (!docChanged && !selectionSet && !transactions.some(({ effects }) => effects.length > 0)) return
             clearTimeout(this.timer)
             this.timer = setTimeout(async () => {
                 const { state } = view
                 const line = state.doc.lineAt(state.selection.main.head)
-                const server = errorsIn(state, line) && serverOfView(view)
+                const server = hasError(state, line) && serverOfView(view)
                 const isThere = server && (await fixesFor(server, questionAt(view, ["quickfix"])).catch(() => [])).length > 0
                 if (view.state.doc !== state.doc || !view.state.selection.eq(state.selection)) return
                 const now = view.state.field(lamps)
