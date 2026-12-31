@@ -1042,9 +1042,13 @@ impl App {
             return;
         }
         let agent = self.agent.clone();
-        let label = self.tasks().into_iter().find(|item| item.id == id).map(|item| item.label).unwrap_or_default();
+        let job = background.job(id).ok();
+        let label = match &job {
+            Some(job) => job.label(),
+            None => background.watcher(id).map(|watcher| watcher.label()).unwrap_or_default(),
+        };
         let mut text = format!("The user stopped the background task {id}: {label}");
-        if let Ok(job) = background.job(id) {
+        if let Some(job) = job {
             tokio::spawn(async move {
                 if background.stop_process(&job.id).await.is_ok() {
                     text.extend(job.view().error.map(|error| format!("\n{error}")));
