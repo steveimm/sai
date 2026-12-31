@@ -45,6 +45,11 @@ export function forgetDraft(path: string) {
     setUnsaved(new Set([...unsaved()].filter((other) => other !== path)))
 }
 
+/** Removes the stored draft, and keeps the note that the text is unsaved. */
+export function dropDraft(path: string) {
+    sessionStorage.removeItem(prefix + path)
+}
+
 export function draftOf(path: string): Draft | undefined {
     const draft = storedItem("sessionStorage", prefix + path) as Partial<Draft> | null
     const isValid = [draft?.text, draft?.separator, draft?.hash].every(isText)

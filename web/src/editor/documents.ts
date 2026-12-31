@@ -9,7 +9,7 @@ import type { Save } from "../types/Save.ts"
 import type { Saved } from "../types/Saved.ts"
 import type { TextFile } from "../types/TextFile.ts"
 import { isAllowed } from "./large.ts"
-import { draftOf, forgetDraft, hasUnsavedText, isEditable, markUnsaved, storeDraft, unsaved } from "./unsaved.ts"
+import { draftOf, dropDraft, forgetDraft, hasUnsavedText, isEditable, markUnsaved, storeDraft, unsaved } from "./unsaved.ts"
 
 /** How long it can take until the browser keeps a change. */
 const STORE_AFTER = 500
@@ -90,8 +90,11 @@ function createDocument(firstPath: string) {
         clearTimeout(timer)
         timer = undefined
         const now = content()
-        if (now && now.text.length > MAX_DRAFT) setKept(!isUnsaved())
-        else if (now && isUnsaved()) setKept(storeDraft(path(), { text: stringOf(now), separator: now.separator, hash: base().hash }))
+        if (now && now.text.length > MAX_DRAFT) {
+            // An older draft would come back after a reload as if it were this text.
+            dropDraft(path())
+            setKept(!isUnsaved())
+        } else if (now && isUnsaved()) setKept(storeDraft(path(), { text: stringOf(now), separator: now.separator, hash: base().hash }))
     }
     let isDropped = false
     const mark = () => {
