@@ -148,20 +148,9 @@ fn edit(draft: &mut Draft, cursor: &mut usize, key: KeyEvent) -> bool {
                     KeyCode::End => end,
                     KeyCode::Char('a') if ctrl => 0,
                     KeyCode::Char('e') if ctrl => end,
-                    KeyCode::Char('b') if ctrl || alt => {
-                        if ctrl {
-                            draft.previous(at)
-                        } else {
-                            draft.word(at, Draft::previous)
-                        }
-                    }
-                    KeyCode::Char('f') if ctrl || alt => {
-                        if ctrl {
-                            draft.next(at)
-                        } else {
-                            draft.word(at, Draft::next)
-                        }
-                    }
+                    // Only ctrl+alt is left here, which moves by a character as ctrl does.
+                    KeyCode::Char('b') if ctrl => draft.previous(at),
+                    KeyCode::Char('f') if ctrl => draft.next(at),
                     _ => return false,
                 };
                 return false;
