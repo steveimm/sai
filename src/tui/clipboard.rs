@@ -8,7 +8,7 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 
 use crate::browser::is_in_browser;
-use crate::llm::message::MAX_IMAGE_BYTES;
+use crate::llm::message::{MAX_IMAGE_BYTES, image_mime};
 use crate::tui::draft::Image;
 
 /// Over SSH, this reaches the clipboard of the user when the display is forwarded.
@@ -72,10 +72,11 @@ pub fn copy(text: &str) -> Result<Copied, &'static str> {
         return Ok(Copied::ByTerminal(None));
     }
 
-    let encoded = BASE64_STANDARD.encode(text);
-    if encoded.len() > MAX_OSC52 {
+    // Four characters for every three bytes, so that a text that is too long is not encoded in vain.
+    if text.len().div_ceil(3) * 4 > MAX_OSC52 {
         return Err("The text is too long for the terminal's clipboard.");
     }
+    let encoded = BASE64_STANDARD.encode(text);
     let sequence = format!("\x1b]52;c;{encoded}\x07");
     // tmux passes the sequence on only when it is wrapped.
     let sequence = if has("TMUX") { format!("\x1bPtmux;{}\x1b\\", sequence.replace('\x1b', "\x1b\x1b")) } else { sequence };
@@ -136,8 +137,12 @@ pub fn paste() -> Result<Pasted, &'static str> {
     let mut has_image_tool = false;
     for Output { stdout: data, stderr, .. } in images.iter().filter_map(read) {
         has_image_tool = true;
-        if let Some(image) = Image::new(&data) {
-            return if data.len() as u64 <= MAX_IMAGE_BYTES { Ok(Pasted::Image(image)) } else { Err(TOO_LARGE) };
+        if image_mime(&data).is_some() {
+            if data.len() as u64 > MAX_IMAGE_BYTES {
+                return Err(TOO_LARGE);
+            }
+            let Some(image) = Image::new(&data) else { continue };
+            return Ok(Pasted::Image(image));
         }
         // An empty clipboard makes xclip fail too.
         if is_remote() && String::from_utf8_lossy(&stderr).contains("open display") {
