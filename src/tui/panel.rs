@@ -411,6 +411,12 @@ impl App {
         if key.code == KeyCode::Char('x') && key.modifiers == KeyModifiers::CONTROL {
             return self.clear_side();
         }
+        // Tab, alt+↑ and alt+s act on the queue of the main agent, which the side chat does not steer.
+        if key.modifiers == KeyModifiers::ALT && matches!(key.code, KeyCode::Up | KeyCode::Char('s'))
+            || key.code == KeyCode::Tab && key.modifiers.is_empty() && self.typing().is_empty()
+        {
+            return;
+        }
         if self.shortcut(key) || (!self.typing().completing() && self.scroll_key(key)) {
             return;
         }

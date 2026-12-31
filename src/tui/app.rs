@@ -2741,4 +2741,31 @@ mod tests {
         assert_eq!(input.text, "/skill:review [Image 1]\n\nLook at [Image 2].\n\n/skill:coding Fix it.\n\nMy draft");
         assert_eq!(input.images.iter().map(|image| image.data.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     }
+
+    #[tokio::test]
+    async fn the_side_chat_leaves_the_queue_of_the_main_agent_alone() {
+        let keys = [
+            ("tab", Input::Key(KeyCode::Tab.into())),
+            ("alt-up", Input::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT))),
+            ("alt-s", Input::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT))),
+        ];
+        for (name, key) in keys {
+            let mut app = app(name);
+            app.shared.set_config(toml::from_str("[providers.p]\nbase_url = \"http://a\"\nmodels = [{ id = \"m\" }]").unwrap());
+            app.ask_aside(Prompt { text: String::new(), images: Vec::new() }).unwrap();
+            assert_eq!(app.focus, Focus::Side);
+
+            app.agent.submit(vec![Part::text("Queued.")], Delivery::FollowUp);
+            app.agent.submit(vec![Part::text("Also queued.")], Delivery::FollowUp);
+            app.composer.set(Prompt { text: "Draft.".into(), images: Vec::new() });
+            // The first message of an empty queue starts the run, so it is steering. The second keeps what was asked for.
+            let waiting = |app: &App| app.agent.queue().messages.iter().map(|message| message.delivery).collect::<Vec<_>>();
+
+            app.input(key);
+            assert_eq!(waiting(&app), [Delivery::Steer, Delivery::FollowUp]);
+            assert_eq!(app.composer.input().text, "Draft.");
+            assert_eq!(app.focus, Focus::Side);
+            assert!(app.typing().is_empty());
+        }
+    }
 }
