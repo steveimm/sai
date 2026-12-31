@@ -1138,10 +1138,6 @@ dialog .choices {
     color: var(--yellow);
 }
 
-.notice .dim {
-    color: var(--dim);
-}
-
 /* Those of the editor are above the text. */
 .middle .notice {
     border: 0;
