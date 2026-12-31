@@ -263,9 +263,9 @@ impl Composer {
     pub fn paste(&mut self, text: &str, takes_images: bool) -> Option<&'static str> {
         let text = clean_paste(text);
         let label = self.draft.label_before(self.cursor, &text);
-        // Pasted text is a message. Only a typed `!` runs a command.
+        // Pasted text is a message. Only a typed `!` or `/` runs a command.
         let start = label.as_ref().map_or(self.cursor, |label| label.start);
-        let space = if start == 0 && text.starts_with('!') { " " } else { "" };
+        let space = if start == 0 && text.starts_with(['/', '!']) { " " } else { "" };
 
         if let Some(label) = label {
             self.replace(label, Draft::plain(format!("{space}{text}")), Change::Other);
@@ -324,8 +324,8 @@ impl Composer {
     /// The draft as it would be sent.
     pub fn input(&self) -> Prompt {
         let mut input = self.draft.expand();
-        // A paste behind its label is a message, so its `!` may not run a command.
-        if input.text.starts_with('!') && !self.draft.text.starts_with('!') {
+        // A paste behind its label is a message, so its first `!` or `/` may not run a command.
+        if input.text.starts_with(['/', '!']) && !self.draft.text.starts_with(['/', '!']) {
             input.text.insert(0, ' ');
         }
         input
@@ -413,7 +413,8 @@ impl Composer {
         }
     }
 
-    fn type_text(&mut self, text: &str) -> Key {
+    /// Inserts text as if the user had typed it, which keeps a command a command.
+    pub fn type_text(&mut self, text: &str) -> Key {
         self.insert(Draft::plain(text), Change::Typing);
         self.refresh_popup();
         Key::Handled
@@ -1472,10 +1473,11 @@ mod tests {
         }
         assert!(!send("/mcp", "home tab"));
 
-        // The label of a paste stands for its text.
+        // The label of a paste stands for its text. The space in front has made it a message, so tab sends it.
         let mut composer = with_commands("");
         composer.paste(&format!("/compact {}", "line\n".repeat(12)), true);
-        assert_eq!(press(&mut composer, "tab"), Key::Ignored);
+        assert_eq!(press(&mut composer, "tab"), Key::Submit(Delivery::FollowUp));
+        assert_eq!(composer.input().text, format!(" /compact {}", "line\n".repeat(12)));
     }
 
     #[test]
@@ -1575,6 +1577,23 @@ mod tests {
             composer.paste(&long, true);
             assert_eq!(composer.take().text, format!(" {long}"));
         }
+    }
+
+    #[test]
+    fn a_paste_that_starts_with_a_command_is_a_message() {
+        for text in ["/new", "!ls"] {
+            let mut composer = with_commands("");
+            composer.paste(text, true);
+            assert_eq!(composer.take().text, format!(" {text}"), "{text}");
+        }
+
+        // The label of a large paste lands at the start when the text in front of it is gone.
+        let long = format!("/new\n{}", "line\n".repeat(11));
+        let mut composer = with_commands("say ");
+        composer.paste(&long, true);
+        press(&mut composer, "home delete delete delete delete");
+        assert_eq!(composer.draft.text, "[Pasted 12 lines]");
+        assert_eq!(composer.input().text, format!(" {long}"));
     }
 
     #[test]
@@ -1771,7 +1790,7 @@ mod tests {
         let complete = |text: &str, keys: &[&str]| {
             let mut composer = Composer::new();
             composer.set_cwd(root.clone());
-            composer.paste(text, true);
+            write(&mut composer, text);
             for key in keys {
                 press(&mut composer, key);
                 wait(&mut composer);

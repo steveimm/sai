@@ -43,6 +43,8 @@ pub enum Cell {
     Thinking {
         text: String,
         live: bool,
+        /// What a live thought has already cleaned, so a delta cleans only what is new.
+        cleaned: Cleaned,
     },
     Answer {
         source: String,
@@ -63,6 +65,47 @@ pub enum Cell {
         severe: bool,
     },
     Timing(String),
+}
+
+/// The text for the screen of a live thought, kept between frames so a delta cleans only what is new.
+#[derive(Default)]
+pub struct Cleaned {
+    /// The text on screen: the lines that are complete, then the one that is still growing.
+    text: String,
+    /// How much of `text` is complete, and how much of the source it holds.
+    stable: usize,
+    done: usize,
+    /// The line breaks in the complete part, those in the spaces at its end, and whether it has text.
+    breaks: usize,
+    tail: usize,
+    has_text: bool,
+}
+
+impl Cleaned {
+    /// The text of the source for the screen, and how many lines it shows.
+    /// The lines before the last one are complete, unless an escape sequence reaches over their line break.
+    fn clean(&mut self, source: &str) -> (&str, usize) {
+        let end = source.rfind('\n').map_or(0, |at| at + 1);
+        self.text.truncate(self.stable);
+        if end > self.done {
+            let part = plain(&source[self.done..end]);
+            let trimmed = part.trim_end();
+            if trimmed.is_empty() {
+                self.tail += part.matches('\n').count();
+            } else {
+                self.tail = part[trimmed.len()..].matches('\n').count();
+                self.has_text = true;
+            }
+            self.breaks += part.matches('\n').count();
+            self.text.push_str(&part);
+            self.stable = self.text.len();
+            self.done = end;
+        }
+        let chunk = plain(&source[self.done..]);
+        let lines = if chunk.trim_end().is_empty() { self.breaks - self.tail + usize::from(self.has_text) } else { self.breaks + 1 };
+        self.text.push_str(&chunk);
+        (&self.text, lines)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,7 +254,10 @@ impl Tool {
 
     /// What the main agent writes to a subagent.
     fn task(&self) -> Option<String> {
-        let action = argument(&self.arguments, "action").filter(|_| self.name == "subagent")?;
+        if self.name != "subagent" {
+            return None;
+        }
+        let action = argument(&self.arguments, "action")?;
         argument(&self.arguments, "task").filter(|task| matches!(action.as_str(), "start" | "resume") && !task.trim().is_empty())
     }
 
@@ -592,8 +638,12 @@ fn cut(rows: &mut Vec<Row>, limit: usize, left: usize) {
 
 /// The last rows of an output, because that is where commands report their result.
 fn tail_rows(text: &str, width: usize, limit: usize, style: Style) -> Vec<Row> {
+    tail(text, text.trim_end().lines().count(), width, limit, style)
+}
+
+/// The last rows, with the number of lines given when it is known.
+fn tail(text: &str, mut left: usize, width: usize, limit: usize, style: Style) -> Vec<Row> {
     let mut lines = text.trim_end().lines().rev();
-    let mut left = lines.clone().count();
     let mut rows: Vec<Row> = Vec::new();
     while rows.len() < limit
         && let Some(line) = lines.next()
@@ -738,16 +788,22 @@ impl Cell {
         match self {
             Self::Prompt(text) => prompt_rows(text, width, None),
             Self::Task(text) => prompt_rows(text, width, Some(FROM_MAIN)),
-            Self::Thinking { text, live } => {
+            Self::Thinking { text, live, cleaned } => {
                 let label = if *live { "Thinking".into() } else { format!("Thought · {}", count_tokens(tokens(text.len()))) };
                 let mut rows = vec![Row::new(Span::styled(label, dim())).toggling()];
-                let text = plain(text);
-                if expanded {
+                if *live {
+                    // A delta only cleans the line that is still growing.
+                    let (text, lines) = cleaned.clean(text);
+                    if expanded {
+                        rows.extend(text.trim().lines().flat_map(|line| text_rows(line, inner, dim())));
+                    } else {
+                        let mut tail = tail(text, lines, inner, THINKING_ROWS, dim());
+                        tail.retain(|row| row.join != Join::Decoration);
+                        rows.extend(tail);
+                    }
+                } else if expanded {
+                    let text = plain(text);
                     rows.extend(text.trim().lines().flat_map(|line| text_rows(line, inner, dim())));
-                } else if *live {
-                    let mut tail = tail_rows(&text, inner, THINKING_ROWS, dim());
-                    tail.retain(|row| row.join != Join::Decoration);
-                    rows.extend(tail);
                 }
                 indented(rows, Span::styled("• ", dim()))
             }
@@ -861,7 +917,7 @@ mod tests {
         let open = shown(&mut command, true);
         assert!(open.contains(";LAST") && open.contains("START") && open.ends_with("END"));
 
-        let mut thought = Cell::Thinking { text: long("START ", "END"), live: true };
+        let mut thought = Cell::Thinking { text: long("START ", "END"), live: true, cleaned: Default::default() };
         assert!(shown(&mut thought, false).ends_with("END") && shown(&mut thought, true).contains("START"));
     }
 
@@ -905,5 +961,35 @@ mod tests {
         let first = |source: &str| Cell::answer(source).rows(40, false)[0].line.to_string();
         assert_eq!([first("- one\n- two"), first("1. one"), first("- [ ] one")], ["  • one", "  1. one", "  ☐ one"]);
         assert_eq!([first("One. Two"), first("2 of 3"), first("## 1. One")], ["• One. Two", "• 2 of 3", "• 1. One"]);
+    }
+
+    #[test]
+    fn a_live_thought_shows_the_text_that_cleaning_it_at_once_would_give() {
+        let deltas = [
+            "Th",
+            "inking\n",
+            "hard\tly\n",
+            "  \n",
+            "a\rb\n",
+            "\x1b[31mred\x1b[0m\n",
+            "\x1b]8;;x\x07link\n",
+            "end\n\x1b[3",
+            "more\n\n",
+            "\n",
+            // A sequence that is cut at the end of a frame and reaches over the line break of the next one.
+            "\x1b]8;;cut",
+            "ted\n",
+            " \n",
+            "over \n",
+            "and\n\nout\n",
+        ];
+        let mut cleaned = Cleaned::default();
+        let mut source = String::new();
+        for delta in deltas {
+            source.push_str(delta);
+            let (text, lines) = cleaned.clean(&source);
+            assert_eq!(text, plain(&source));
+            assert_eq!(lines, text.trim_end().lines().count());
+        }
     }
 }

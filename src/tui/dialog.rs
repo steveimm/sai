@@ -160,10 +160,19 @@ impl Item {
     }
 }
 
+/// The lowercase text that each item is matched against.
+fn search_of(items: &[Item]) -> Vec<String> {
+    items.iter().map(|item| format!("{} {} {} {}", item.label, item.detail, item.problem, item.more).to_lowercase()).collect()
+}
+
 /// Items with a cursor. It stays on its item when the list changes.
 #[derive(Default)]
 pub struct List {
     items: Vec<Item>,
+    /// The text that the filter matches, parallel to the items.
+    search: Vec<String>,
+    /// Where the items that match the filter are, kept until the items or the filter change.
+    matching: Vec<usize>,
     /// What the user typed to narrow the list down.
     filter: Option<String>,
     selected: Option<String>,
@@ -188,7 +197,9 @@ pub struct List {
 impl List {
     pub fn new(items: Vec<Item>, empty: &'static str) -> Self {
         let selected = items.first().map(|item| item.id.clone());
-        Self { items, selected, empty, height: LIST_ROWS, visible: LIST_ROWS, ..Self::default() }
+        let mut list = Self { search: search_of(&items), items, selected, empty, height: LIST_ROWS, visible: LIST_ROWS, ..Self::default() };
+        list.reshown();
+        list
     }
 
     pub fn filterable(mut self) -> Self {
@@ -233,8 +244,10 @@ impl List {
 
     /// When the selected item is gone, nothing is selected until the next arrow key.
     pub fn set_items(&mut self, items: Vec<Item>) {
-        let had_none = self.shown().is_empty();
+        let had_none = self.matching.is_empty();
+        self.search = search_of(&items);
         self.items = items;
+        self.reshown();
         if had_none {
             self.restart();
         }
@@ -249,15 +262,15 @@ impl List {
     }
 
     fn shown(&self) -> Vec<&Item> {
-        let filter = self.filter().to_lowercase();
-        let matches = |item: &&Item| {
-            let text = format!("{} {} {} {}", item.label, item.detail, item.problem, item.more).to_lowercase();
-            filter.split_whitespace().all(|word| text.contains(word))
-        };
-        if filter.is_empty() {
-            return self.items.iter().collect();
-        }
-        self.items.iter().filter(matches).collect()
+        self.matching.iter().map(|at| &self.items[*at]).collect()
+    }
+
+    /// Finds the items that match the filter again, in the order of the list.
+    fn reshown(&mut self) {
+        let words: Vec<String> = self.filter().to_lowercase().split_whitespace().map(String::from).collect();
+        let search = &self.search;
+        self.matching =
+            self.items.iter().enumerate().filter(|(at, _)| words.iter().all(|word| search[*at].contains(word))).map(|(at, _)| at).collect();
     }
 
     pub fn selected(&self) -> Option<&Item> {
@@ -272,7 +285,7 @@ impl List {
 
     /// How many items match the filter.
     pub fn count(&self) -> usize {
-        self.shown().len()
+        self.matching.len()
     }
 
     /// Handles the keys that move the cursor or change the filter.
@@ -341,6 +354,7 @@ impl List {
     fn edit_filter(&mut self, edit: impl FnOnce(&mut String)) {
         let Some(filter) = &mut self.filter else { return };
         edit(filter);
+        self.reshown();
         if self.selected().is_none() {
             self.restart();
         }
@@ -353,8 +367,9 @@ impl List {
     /// The title of the dialog, with the number of items when they do not all fit.
     fn title(&self, text: &str) -> Line<'static> {
         let mut line = title(text);
-        if self.count() > self.visible {
-            line.push_span(Span::styled(format!(" · {}", self.count() - usize::from(self.has_switch)), dim()));
+        let count = self.count();
+        if count > self.visible {
+            line.push_span(Span::styled(format!(" · {}", count - usize::from(self.has_switch)), dim()));
         }
         line
     }
