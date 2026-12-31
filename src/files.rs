@@ -14,7 +14,7 @@ use crate::text::{NO_HASH, composed, hash, head_str, new_id};
 const MAX_TEXT_BYTES: u64 = 10_000_000;
 /// Bytes of the name of a project in that of its folder. Most drives allow 255 for the whole.
 const MAX_NAME: usize = 60;
-/// Links that `follow_links` follows, as many as Linux. More are a circle.
+/// Links that `follow_links` follows, as many as Linux.
 const MAX_LINKS: usize = 40;
 
 /// Creates a folder that other users cannot read.
@@ -154,7 +154,8 @@ pub fn is_folder(entry: &DirEntry) -> bool {
     entry.file_type().is_ok_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()))
 }
 
-/// Where the links in a path lead, also when nothing is there yet. None for a path without links.
+/// Where the links in a path lead, also when nothing is there yet.
+/// None for a path without links, and for one with more links than Linux follows.
 pub fn follow_links(path: &Path) -> Option<PathBuf> {
     let parts = |path: &Path| path.components().rev().map(|part| part.as_os_str().to_owned()).collect::<Vec<_>>();
     let mut rest = parts(path);
@@ -166,9 +167,10 @@ pub fn follow_links(path: &Path) -> Option<PathBuf> {
             continue;
         }
         real.push(part);
-        if links < MAX_LINKS
-            && let Ok(target) = std::fs::read_link(&real)
-        {
+        if let Ok(target) = std::fs::read_link(&real) {
+            if links == MAX_LINKS {
+                return None;
+            }
             real.pop();
             rest.extend(parts(&target));
             links += 1;
@@ -219,6 +221,18 @@ mod tests {
 
         let expected = [Some("other/new"), Some("other/a/b"), Some("other/file"), Some("other/new"), None];
         assert_eq!(followed, expected.map(|path| path.map(|path| root.join(path))));
-        assert_eq!(circle, Some(root.join("work/circle")));
+        assert_eq!(circle, None);
+    }
+
+    #[test]
+    fn a_chain_of_more_links_than_linux_follows_is_not_resolved() {
+        let root = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let work = root.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        for number in 1..=40 {
+            std::os::unix::fs::symlink(format!("l{}", number + 1), work.join(format!("l{number}"))).unwrap();
+        }
+        std::os::unix::fs::symlink("../secret", work.join("l41")).unwrap();
+        assert_eq!(follow_links(&work.join("l1")), None);
     }
 }

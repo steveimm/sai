@@ -144,6 +144,7 @@ mod tests {
 
     use super::*;
     use crate::files::TemporaryFolder;
+    use crate::web::files::{self, Opening};
 
     #[test]
     fn a_change_of_files_holds_up_only_folders_with_the_same_files() {
@@ -213,5 +214,20 @@ mod tests {
         for path in ["..", "../work-old", "src/../../work-old", "/etc/passwd", "old", "old/a", "new"] {
             assert_eq!(project.resolve(path).unwrap_err().status, StatusCode::FORBIDDEN, "{path}");
         }
+    }
+
+    #[test]
+    fn a_long_chain_of_links_does_not_lead_out_of_the_project() {
+        let root = TemporaryFolder::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let work = root.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(root.path().join("secret"), "secret").unwrap();
+        for number in 1..=40 {
+            symlink(format!("l{}", number + 1), work.join(format!("l{number}"))).unwrap();
+        }
+        symlink("../secret", work.join("l41")).unwrap();
+        let project = Project::new(work).unwrap();
+        let opened = files::open(&project, Opening { path: "l1".into(), known: String::new(), is_wanted: false });
+        assert!(opened.is_err());
     }
 }
