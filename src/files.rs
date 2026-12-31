@@ -155,7 +155,7 @@ pub fn is_folder(entry: &DirEntry) -> bool {
 }
 
 /// Where the links in a path lead, also when nothing is there yet.
-/// None for a path without links, and for one with more links than Linux follows.
+/// None for a path without links, and for one with more links than Linux follows, which the system does not open either.
 pub fn follow_links(path: &Path) -> Option<PathBuf> {
     let parts = |path: &Path| path.components().rev().map(|part| part.as_os_str().to_owned()).collect::<Vec<_>>();
     let mut rest = parts(path);
