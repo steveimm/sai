@@ -114,12 +114,14 @@ pub fn news(memory: Option<&Memory>, with_section: bool) -> String {
 pub fn names_folder(call: &ToolCall) -> bool {
     let end = format!("{}/{FOLDER}", sai_dir().file_name().unwrap_or_default().to_string_lossy());
     let display = display_path(&sai_dir().join(FOLDER));
-    // A model can escape any letter, but only a backslash in the raw text can hide one.
-    if call.arguments.contains('\\') {
-        let arguments = call.parsed().map(|arguments| json!(arguments).to_string()).unwrap_or_default();
-        return arguments.contains(&end) || arguments.contains(&display);
+    // A model can escape any letter, so the text as sent decides only when it has no backslash and neither path.
+    // A folder that holds a quote or a backslash can appear in the parsed form alone, so then the parse decides.
+    let plain = !end.contains(['"', '\\']) && !display.contains(['"', '\\']);
+    if plain && !call.arguments.contains('\\') && !call.arguments.contains(&end) && !call.arguments.contains(&display) {
+        return false;
     }
-    call.arguments.contains(&end) || call.arguments.contains(&display)
+    let arguments = call.parsed().map(|arguments| json!(arguments).to_string()).unwrap_or_default();
+    arguments.contains(&end) || arguments.contains(&display)
 }
 
 pub enum Target {
@@ -398,5 +400,26 @@ mod tests {
         }
         // The folder of the notes itself leads to another one.
         assert!(!memory(home.join("memory/linked")).is_note(&home.join("memory/linked/a.md")));
+    }
+
+    fn call(arguments: &str) -> ToolCall {
+        ToolCall { id: "1".into(), name: "bash".into(), arguments: arguments.into(), extra_content: None, refusal: None }
+    }
+
+    #[test]
+    fn only_the_parsed_arguments_name_the_folder() {
+        let folder = display_path(&sai_dir().join(FOLDER));
+
+        // The parsed form names it, also when the model escaped a letter or a slash.
+        assert!(names_folder(&call(&format!("{{\"path\":\"{folder}\"}}"))));
+        assert!(names_folder(&call(&format!("{{\"path\":\"{}\"}}", folder.replace('/', "\\/")))));
+        assert!(names_folder(&call("{\"path\":\"~/.sai/memo\\u0072y\"}")));
+
+        // What the model sent is not enough: not an object, broken, or hidden by a second value of the key.
+        assert!(!names_folder(&call(&format!("\"{folder}\""))));
+        assert!(!names_folder(&call(&format!("{{\"path\":\"{folder}\""))));
+        assert!(!names_folder(&call(&format!("{{\"path\":\"{folder}\",\"path\":\"notes\"}}"))));
+        assert!(!names_folder(&call("{\"cmd\":\"a\\nb\"}")));
+        assert!(!names_folder(&call("")));
     }
 }
