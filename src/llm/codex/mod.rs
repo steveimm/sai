@@ -90,14 +90,26 @@ impl Waiting {
 }
 
 /// Only the results of the last response can go back to a waiting Codex.
-/// A change of tools, compaction or a message during the call needs a new thread.
+/// A change of tools, compaction, folder or a message during the call needs a new thread.
 fn history(request: &Request<'_>, messages: &[Value]) -> u64 {
     let mut value = hash(NO_HASH, request.model.name().as_bytes());
     value = hash(value, request.level.as_bytes());
+    value = hash(value, request.cwd.to_string_lossy().as_bytes());
     for part in request.tools.iter().chain(messages) {
         value = hash(value, part.to_string().as_bytes());
     }
     value
+}
+
+fn thread_params(request: &Request<'_>, instructions: &Value) -> Value {
+    json!({
+        "model": request.model.config.id, "ephemeral": true, "environments": [],
+        "cwd": request.cwd.display().to_string(),
+        "baseInstructions": instructions,
+        "developerInstructions": "For MCP tools, use the prefix sai__ in place of mcp__.",
+        "experimentalRawEvents": true,
+        "isolatedDynamicTools": true, "dynamicTools": convert::tools(request)
+    })
 }
 
 async fn start(request: &Request<'_>) -> Result<(Process, String)> {
@@ -113,14 +125,7 @@ async fn start(request: &Request<'_>) -> Result<(Process, String)> {
 
     let mut process = Process::start().await?;
     let (system, messages) = request.messages.split_first().context("The request to Codex has no instructions.")?;
-    let params = json!({
-        "model": request.model.config.id, "ephemeral": true, "environments": [],
-        "baseInstructions": system["content"],
-        "developerInstructions": "For MCP tools, use the prefix sai__ in place of mcp__.",
-        "experimentalRawEvents": true,
-        "isolatedDynamicTools": true, "dynamicTools": convert::tools(request)
-    });
-    let started = process.call("thread/start", params).await?;
+    let started = process.call("thread/start", thread_params(request, &system["content"])).await?;
     ensure!(started["isolatedDynamicTools"] == true, "Update Codex to a version that can use only the tools of sai.");
     let id = started["thread"]["id"].as_str().context("Codex returned no thread ID.")?;
     process.call("thread/inject_items", json!({ "threadId": id, "items": convert::history(messages) })).await?;
@@ -259,5 +264,38 @@ async fn receive(request: &Request<'_>, message: &mut Assistant, on: &mut impl F
             return Ok(());
         }
         limit = if complete { FINISH_TIMEOUT } else { IDLE_TIMEOUT };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Compaction;
+    use std::path::PathBuf;
+
+    fn request<'a>(model: &'a Model, compaction: &'a Compaction, cwd: &str) -> Request<'a> {
+        Request {
+            model,
+            level: "high",
+            messages: vec![json!({ "role": "system", "content": "The instructions." })],
+            tools: &[],
+            response_format: None,
+            allow_tools: true,
+            prompt_tokens: 0,
+            window: 128_000,
+            compaction,
+            cwd: PathBuf::from(cwd),
+            worker: None,
+            codex: None,
+        }
+    }
+
+    #[test]
+    fn a_thread_starts_in_the_folder_of_the_agent() {
+        let model = Model::new("server", &Provider::default(), ModelConfig::named("gpt-5.2"));
+        let compaction = Compaction::default();
+        let one = request(&model, &compaction, "/work/one");
+        assert_eq!(thread_params(&one, &one.messages[0])["cwd"], "/work/one");
+        assert_ne!(history(&one, &[]), history(&request(&model, &compaction, "/work/two"), &[]));
     }
 }
