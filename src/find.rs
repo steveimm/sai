@@ -210,7 +210,8 @@ impl FileIndex {
         let typed = composed(query);
         let is_folder = typed.ends_with('/') && self.paths.iter().any(|path| composed(path) == typed);
         let (folder, query) = if is_folder { (&*typed, "") } else { ("", query) };
-        let is_inside = |path: &&str| composed(path).strip_prefix(folder).is_some_and(|rest| !rest.is_empty());
+        // An empty folder has every path inside, so they need no normalizing.
+        let is_inside = |path: &&str| folder.is_empty() || composed(path).strip_prefix(folder).is_some_and(|rest| !rest.is_empty());
         let paths: Vec<&str> = self.paths.iter().map(String::as_str).filter(is_inside).collect();
 
         let ranked = rank(query, Config::DEFAULT.match_paths(), paths.iter().copied());
