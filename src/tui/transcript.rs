@@ -373,11 +373,11 @@ impl Transcript {
 
     pub fn reasoning(&mut self, delta: &str) {
         let last = self.blocks.iter_mut().rfind(|block| block.live);
-        if let Some(Block { cell: Cell::Thinking { text, live: true }, layout, .. }) = last {
+        if let Some(Block { cell: Cell::Thinking { text, live: true, .. }, layout, .. }) = last {
             text.push_str(delta);
             *layout = None;
         } else if !delta.trim().is_empty() {
-            self.push_live(Cell::Thinking { text: delta.trim_start().into(), live: true });
+            self.push_live(Cell::Thinking { text: delta.trim_start().into(), live: true, cleaned: Default::default() });
         }
     }
 
@@ -425,7 +425,7 @@ impl Transcript {
     fn finish_response(&mut self, message: &Assistant) {
         let mut cells = Vec::new();
         if let Some(reasoning) = message.reasoning.as_ref().filter(|reasoning| !reasoning.text.trim().is_empty()) {
-            cells.push(Cell::Thinking { text: reasoning.text.clone(), live: false });
+            cells.push(Cell::Thinking { text: reasoning.text.clone(), live: false, cleaned: Default::default() });
         }
         if !message.text.trim().is_empty() {
             cells.push(Cell::answer(message.text.trim()));
@@ -1794,7 +1794,7 @@ mod tests {
         };
         call(&mut transcript, "1", "read", r#"{"path":"a"}"#, ToolStatus::Completed);
         call(&mut transcript, "2", "read", r#"{"path":"a","offset":9}"#, ToolStatus::Completed);
-        transcript.push(Cell::Thinking { text: "Hm".into(), live: false });
+        transcript.push(Cell::Thinking { text: "Hm".into(), live: false, cleaned: Default::default() });
         call(&mut transcript, "3", "bash", r#"{"command":"ls"}"#, ToolStatus::Failed);
         assert!(draw(&mut transcript, 20).contains(&"✗ bash ls".to_string()));
 
@@ -2152,9 +2152,9 @@ mod tests {
     #[test]
     fn shown_thoughts_do_not_fold_together_with_calls() {
         let mut transcript = Transcript::default();
-        transcript.push(Cell::Thinking { text: "One\nuno".into(), live: false });
+        transcript.push(Cell::Thinking { text: "One\nuno".into(), live: false, cleaned: Default::default() });
         bash(&mut transcript, "a", 1);
-        transcript.push(Cell::Thinking { text: "Two\ndos".into(), live: false });
+        transcript.push(Cell::Thinking { text: "Two\ndos".into(), live: false, cleaned: Default::default() });
         bash(&mut transcript, "b", 1);
         transcript.push(Cell::answer("Done."));
         transcript.reasoning("Three\ntres");
