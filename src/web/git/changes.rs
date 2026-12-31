@@ -10,7 +10,7 @@ use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::web::api::{Failure, Nothing, Reply};
-use crate::web::files::{self, MAX_BYTES, MAX_OPEN, Opening};
+use crate::web::files::{self, MAX_BYTES, MAX_OPEN};
 use crate::web::git::commits::{self, Commit};
 use crate::web::git::hidden::Hidden;
 use crate::web::git::trash;
@@ -158,10 +158,10 @@ pub fn version_of(name: &str, path: &Path) -> OsString {
 /// One side of a change as it is, for a picture, a video or a sound.
 pub async fn bytes(project: Arc<Project>, wanted: OfChange) -> Result<Reply, Failure> {
     let OfChange { path, staged, is_before, known, is_wanted } = wanted;
-    if !staged && !is_before {
-        return files::bytes(project, Opening { path, known, is_wanted }).await;
-    }
     let (place, file) = find(&project, path, staged).await?;
+    if !staged && !is_before {
+        return files::bytes_at(project, &file.path, file.name(), known, is_wanted).await;
+    }
     let letter = file.letter(staged);
     let version = match (is_before, letter) {
         (true, Some('A' | 'U')) | (false, Some('D')) => return Err(no_version()),
@@ -1167,6 +1167,20 @@ pub mod tests {
         assert!(!can_edit(&trial, "a", true).await && can_edit(&trial, "a", false).await);
         // Here, the state still has no change of the file.
         assert_eq!(trial.sides("a", false).await, sides("two\n", "two\n"));
+    }
+
+    #[tokio::test]
+    async fn a_picture_that_is_not_utf_8_comes_from_its_own_file() {
+        use std::os::unix::ffi::OsStrExt;
+        let trial = Trial::new("work");
+        trial.write(r"caf\xe9", "other\0");
+        trial.commit_all("Start");
+        let invalid = trial.project.folder().join(OsStr::from_bytes(b"caf\xe9"));
+        if fs::write(&invalid, "one\0").is_err() {
+            return;
+        }
+        let wanted = OfChange { path: r"caf\xe9".into(), staged: false, is_before: false, known: String::new(), is_wanted: false };
+        assert_eq!(sent(bytes(trial.project.clone(), wanted).await).await, "one\0");
     }
 
     #[tokio::test]
