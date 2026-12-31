@@ -172,6 +172,9 @@ impl Reply {
         if let Some(reasoning) = &mut self.message.reasoning {
             reasoning.text.truncate(start.1);
         }
+        if self.message.reasoning.as_ref().is_some_and(|reasoning| reasoning.text.is_empty()) {
+            self.message.reasoning = None;
+        }
         self.message.tool_calls.truncate(start.2);
         self.written.truncate(start.2);
         let calls = &self.message.tool_calls;
@@ -184,7 +187,6 @@ impl Reply {
         self.ends_in_text = false;
         self.message.stop = Stop::Aborted;
         self.message.usage = None;
-        self.usage = Usage::default();
         if had_content {
             on(Delta::Retract);
             if let Some(reasoning) = &self.message.reasoning
@@ -499,10 +501,12 @@ mod tests {
     #[test]
     fn a_refused_response_is_retracted_from_the_message_and_the_live_output() {
         let mut reply = self::reply();
-        let refused = [vec![begin()], text("Refusal 1."), kept("a"), end("refusal").to_vec()].concat();
+        let thought = block(json!({ "type": "thinking" }), &[json!({ "type": "thinking_delta", "thinking": "hm" })]);
+        let refused = [vec![begin()], thought, text("Refusal 1."), kept("a"), end("refusal").to_vec()].concat();
         let (_, seen) = read(&mut reply, &refused);
-        assert!(seen.starts_with("Refusal 1.") && seen.ends_with('↺'));
+        assert!(seen.starts_with("HMRefusal 1.") && seen.ends_with('↺'));
         assert_eq!((reply.message.text.as_str(), reply.last_part.as_str()), ("", ""));
+        assert!(reply.message.reasoning.is_none());
 
         let mut reply = self::reply();
         let refused = [vec![begin()], text("No."), echo(&["{}"]), kept_call("b", true), end("refusal").to_vec()].concat();
