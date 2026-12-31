@@ -719,6 +719,25 @@ fn indented(rows: Vec<Row>, first: Span<'static>) -> Vec<Row> {
     rows.into_iter().map(|row| row.prefixed(first.take().unwrap_or(Span::raw("  ")))).collect()
 }
 
+/// The prefix of the first row of an answer: the first item of a list has a marker of its own.
+fn answer_prefix(rows: &[Row]) -> Span<'static> {
+    if rows.first().is_some_and(is_item) { Span::raw("  ") } else { Span::styled("• ", dim()) }
+}
+
+/// Lays the rows of a live answer out into `rows`, which holds `lead` rows in front of them, such as the empty row between blocks.
+/// Keeps the rows that the stream has not re-rendered, so that a delta does not copy the whole answer again.
+fn lay_live_answer(stream: &mut Stream, inner: usize, lead: usize, rows: &mut Vec<Row>) {
+    stream.render(inner);
+    let keep = stream.kept().min(rows.len().saturating_sub(lead)).min(stream.rows().len());
+    let fresh = stream.rows();
+    let first = answer_prefix(fresh);
+    rows.truncate(lead + keep);
+    for (at, row) in fresh[keep..].iter().enumerate() {
+        let prefix = if keep + at == 0 { first.clone() } else { Span::raw("  ") };
+        rows.push(row.clone().prefixed(prefix));
+    }
+}
+
 impl Cell {
     pub fn answer(source: impl Into<String>) -> Self {
         Self::Answer { source: source.into(), live: None }
@@ -783,6 +802,18 @@ impl Cell {
         }
     }
 
+    /// Lays the rows of a live answer out into `rows`, which holds `lead` rows in front of them.
+    /// Keeps the rows that the stream has not re-rendered. False when this is not a live answer with new text.
+    pub fn refresh_answer(&mut self, width: usize, lead: usize, rows: &mut Vec<Row>) -> bool {
+        let Self::Answer { live: Some(stream), .. } = self else { return false };
+        let inner = width.saturating_sub(2).max(1);
+        if !stream.is_stale(inner) {
+            return false;
+        }
+        lay_live_answer(stream, inner, lead, rows);
+        true
+    }
+
     pub fn rows(&mut self, width: usize, expanded: bool) -> Vec<Row> {
         let inner = width.saturating_sub(2).max(1);
         match self {
@@ -807,15 +838,18 @@ impl Cell {
                 }
                 indented(rows, Span::styled("• ", dim()))
             }
-            Self::Answer { source, live } => {
-                let rows = match live {
-                    Some(stream) => stream.rows(inner).to_vec(),
-                    None => markdown::render(source, inner),
-                };
-                // The first item of a list has a marker of its own.
-                let is_list = rows.first().is_some_and(is_item);
-                indented(rows, if is_list { Span::raw("  ") } else { Span::styled("• ", dim()) })
-            }
+            Self::Answer { source, live } => match live {
+                Some(stream) => {
+                    let mut rows = Vec::new();
+                    lay_live_answer(stream, inner, 0, &mut rows);
+                    rows
+                }
+                None => {
+                    let rows = markdown::render(source, inner);
+                    let first = answer_prefix(&rows);
+                    indented(rows, first)
+                }
+            },
             Self::Tool(tool) => tool.rows(width, expanded),
             Self::Event { icon, title, details } => {
                 let mut rows = wrap(title, width, &[icon.span(), Span::raw(" ")], &[Span::raw("  ")]);

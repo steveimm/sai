@@ -361,9 +361,8 @@ impl Transcript {
 
     pub fn text(&mut self, delta: &str) {
         let last = self.blocks.iter_mut().rfind(|block| block.live);
-        if let Some(Block { cell: Cell::Answer { live: Some(stream), .. }, layout, .. }) = last {
+        if let Some(Block { cell: Cell::Answer { live: Some(stream), .. }, .. }) = last {
             stream.push(delta);
-            *layout = None;
         } else if !delta.trim().is_empty() {
             let mut stream = Stream::new();
             stream.push(delta.trim_start());
@@ -606,31 +605,39 @@ impl Transcript {
         let block = &self.blocks[index];
         let expanded = block.is_expanded(self.details);
         let is_current = block.layout.as_ref().is_some_and(|layout| (layout.0, layout.1) == (width, expanded));
-        if !is_current {
-            let mut parts = Vec::new();
-            if let Fold::Start { count, .. } = block.fold {
-                // While the user reads, groups are not updated, and a response that broke off can have left this one.
-                parts.push(vec![cell::fold_row(self.blocks[index..].iter().take(count).map(|block| &block.cell))]);
+        if is_current {
+            // A live answer lays the rows that its stream has re-rendered into the rows it already has.
+            let Block { cell, layout, height, .. } = &mut self.blocks[index];
+            if let Some((laid_width, _, rows)) = layout
+                && cell.refresh_answer(*laid_width, usize::from(index > 0), rows)
+            {
+                *height = Some((*laid_width, expanded, rows.len()));
             }
-            if !matches!(block.fold, Fold::Hidden | Fold::Start { open: false, .. }) {
-                let mut rows = self.blocks[index].cell.rows(width, expanded);
-                // Open details are closed from everywhere in them.
-                if expanded && rows.first().is_some_and(|row| row.toggles) {
-                    rows.iter_mut().for_each(|row| row.toggles = true);
-                }
-                parts.push(rows);
-            }
-
-            let mut rows = Vec::new();
-            for part in parts.into_iter().filter(|part| !part.is_empty()) {
-                if index > 0 || !rows.is_empty() {
-                    rows.push(Row::blank());
-                }
-                rows.extend(part);
-            }
-            self.blocks[index].height = Some((width, expanded, rows.len()));
-            self.blocks[index].layout = Some((width, expanded, rows));
+            return &self.blocks[index].layout.as_ref().unwrap().2;
         }
+        let mut parts = Vec::new();
+        if let Fold::Start { count, .. } = block.fold {
+            // While the user reads, groups are not updated, and a response that broke off can have left this one.
+            parts.push(vec![cell::fold_row(self.blocks[index..].iter().take(count).map(|block| &block.cell))]);
+        }
+        if !matches!(block.fold, Fold::Hidden | Fold::Start { open: false, .. }) {
+            let mut rows = self.blocks[index].cell.rows(width, expanded);
+            // Open details are closed from everywhere in them.
+            if expanded && rows.first().is_some_and(|row| row.toggles) {
+                rows.iter_mut().for_each(|row| row.toggles = true);
+            }
+            parts.push(rows);
+        }
+
+        let mut rows = Vec::new();
+        for part in parts.into_iter().filter(|part| !part.is_empty()) {
+            if index > 0 || !rows.is_empty() {
+                rows.push(Row::blank());
+            }
+            rows.extend(part);
+        }
+        self.blocks[index].height = Some((width, expanded, rows.len()));
+        self.blocks[index].layout = Some((width, expanded, rows));
         &self.blocks[index].layout.as_ref().unwrap().2
     }
 
