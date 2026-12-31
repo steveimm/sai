@@ -37,6 +37,11 @@ export function withoutRepeated(errors: lsp.Diagnostic[]): lsp.Diagnostic[] {
     return kept
 }
 
+/** Whether two reports name the same errors, also when the server has built them again. */
+export function sameDiagnostics(one: lsp.Diagnostic[], other: lsp.Diagnostic[]): boolean {
+    return one.length === other.length && one.every((diagnostic, index) => JSON.stringify(diagnostic) === JSON.stringify(other[index]))
+}
+
 /** Marks the errors of a file in one of its views. One that has another text gets them when the server has the same. */
 export function showErrors(view: EditorView, file: OpenFile, errors: lsp.Diagnostic[] = []) {
     const plugin = LSPPlugin.get(view)
