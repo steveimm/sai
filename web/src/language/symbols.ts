@@ -130,10 +130,21 @@ function find(method: "definition" | "references", name: string): Command {
             if (view.state.doc !== doc || !view.state.selection.eq(selection)) return
 
             const found = new Map<string, lsp.Range[]>()
+            const known = new Map<string, Set<string>>()
             for (const { path, range } of places) {
-                const ranges = found.get(path) ?? []
-                const isKnown = ranges.some(({ start }) => start.line === range.start.line && start.character === range.start.character)
-                if (!isKnown) found.set(path, [...ranges, range])
+                let seen = known.get(path)
+                if (!seen) {
+                    seen = new Set()
+                    known.set(path, seen)
+                }
+                // The same place can come from the declaration and from the references.
+                const key = `${range.start.line}:${range.start.character}`
+                if (!seen.has(key)) {
+                    seen.add(key)
+                    const ranges = found.get(path)
+                    if (ranges) ranges.push(range)
+                    else found.set(path, [range])
+                }
                 if (isOutside(path)) leadTo(path, server)
             }
             const all = [...found].flatMap(([path, ranges]) => ranges.map((range) => ({ path, range })))
