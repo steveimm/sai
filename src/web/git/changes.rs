@@ -359,10 +359,7 @@ pub async fn stage_all(project: &Project, files: Files) -> Result<(), Failure> {
     // A commit takes what is staged in the whole repository, and the list has only this folder.
     let staged = read_bytes(&chosen.place, ["diff", "--cached", "--no-ext-diff", "--no-relative", "--name-only", "-z"]).await?;
     if let Some(path) = paths_in(&staged).next() {
-        return Err(failure(format!(
-            "{} outside of this folder is staged, so nothing was committed. Stage the changes to commit it too.",
-            shown(path)
-        )));
+        return Err(staged_outside(path));
     }
 
     let place = chosen.place.clone();
@@ -373,6 +370,21 @@ pub async fn stage_all(project: &Project, files: Files) -> Result<(), Failure> {
         change(project, &place, &RESET.concat(), removed.iter().map(PathBuf::as_path)).await?;
     }
     added
+}
+
+/// Refuses when a path outside of the project folder is staged, which a commit would take too.
+pub async fn refuse_staged_outside(folder: &Path) -> Result<(), Failure> {
+    let prefix = read(folder, ["rev-parse", "--show-prefix"]).await?;
+    let staged = read_bytes(folder, ["diff", "--cached", "--no-ext-diff", "--no-relative", "--name-only", "-z"]).await?;
+    let prefix = prefix.trim_end_matches('\n');
+    if let Some(path) = paths_in(&staged).find(|path| !path.as_os_str().as_bytes().starts_with(prefix.as_bytes())) {
+        return Err(staged_outside(path));
+    }
+    Ok(())
+}
+
+fn staged_outside(path: &Path) -> Failure {
+    failure(format!("{} outside of this folder is staged, so nothing was committed. Stage the changes to commit it too.", shown(path)))
 }
 
 /// What to say about a submodule with changes that git cannot stage here.

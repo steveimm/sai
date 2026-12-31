@@ -220,6 +220,7 @@ pub async fn commit(project: Arc<Project>, Message { message, shown, files }: Me
     if let Some(files) = files {
         changes::stage_all(&project, Files { files }).await?;
     }
+    changes::refuse_staged_outside(project.folder()).await?;
     project.repository.change(project.folder(), ["commit", "--quiet", "--file=-"], &message).await.map(drop)
 }
 
@@ -560,6 +561,22 @@ mod tests {
         assert!(trial.fails(&["stash", "pop"]));
         trial.git(&["reset", "-q", "new"]);
         assert_eq!(all(trial.files(&["other"], false).await).await.unwrap_err(), "other has a conflict. Solve and stage it first.");
+    }
+
+    #[tokio::test]
+    async fn a_commit_takes_no_staged_file_from_outside_the_project() {
+        let trial = Trial::new("work/part");
+        for path in ["a", "../other"] {
+            trial.write(path, "one\n");
+        }
+        trial.commit_all("One");
+        trial.write("a", "two\n");
+        trial.write("../other", "two\n");
+        trial.git(&["add", "a", "../other"]);
+        assert_eq!(trial.shown().await, "M a | ");
+        let error = trial.commit("Two").await.unwrap_err();
+        assert!(error.starts_with("other outside of this folder is staged, so nothing was committed."), "{error}");
+        assert_eq!(trial.git(&["log", "-1", "--format=%s"]), "One");
     }
 
     #[tokio::test]
