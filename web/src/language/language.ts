@@ -10,7 +10,7 @@ import { connection, openSocket, project, RETRY, type Socket, wholePath } from "
 import type { Ended } from "../types/Ended.ts"
 import type { LanguageServer } from "../types/LanguageServer.ts"
 import { clean, highlightLanguage } from "./documentation.ts"
-import { showErrors, withoutRepeated } from "./errors.ts"
+import { sameDiagnostics, showErrors, withoutRepeated } from "./errors.ts"
 import { askParts, languageIn } from "./languages.ts"
 import { wantedServer } from "./programs.ts"
 import { read, setTokens } from "./tokens.ts"
@@ -76,6 +76,8 @@ export class OpenFile implements WorkspaceFile {
     version = 0
     /** The text that the server knows. */
     doc: Text
+    /** The text that the errors of the server are for. It has said none for this one yet. */
+    errorsDoc: Text | undefined
     /** What the names in a text stand for. */
     tokens: { text: Text; found: DecorationSet } | undefined
 
@@ -200,11 +202,16 @@ function createServer(known: LanguageServer, folder: string) {
         if (isOutside(path)) return
         from.set(path, found)
         const all = withoutRepeated([...(answered.get(path) ?? []), ...(sent.get(path) ?? [])])
+        const file = files.files.find((file) => file.path === path)
+        // The report is for the text that the server has now, until it says again.
+        if (file) file.errorsDoc = file.doc
         const now = untrack(errors)
+        // The same report again, such as after a sync, must not reach the views again.
+        const before = now.get(path)
+        if (before && sameDiagnostics(before, all)) return
         if (all.length > 0) now.set(path, all)
         else if (!now.delete(path)) return
         setErrors(now)
-        const file = files.files.find((file) => file.path === path)
         for (const view of file?.views ?? []) showErrors(view, file as OpenFile, all)
     }
 
@@ -455,7 +462,8 @@ function createServer(known: LanguageServer, folder: string) {
         takeBack(paths = [...lent.keys()]) {
             for (const path of paths) if (lent.delete(path)) client.didClose(uriOf(path))
         },
-        pathOf: (view: EditorView) => files.files.find((file) => file.views.has(view))?.path,
+        /** The file that a view shows. */
+        fileOf: (view: EditorView) => files.files.find((file) => file.views.has(view)),
         /** The view on screen that shows a document. */
         viewOf: (document: Document) => files.files.find((file) => file.document === document)?.getView() ?? undefined,
         /** Another server has the document now. */

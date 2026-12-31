@@ -364,6 +364,21 @@ test("a text that is too long for the browser says so, and is stored again when 
     assert.deepEqual([document.isKept(), files.get("a")?.length], [true, 5_000_001])
 })
 
+test("an older draft is gone when the text becomes too long for the browser", async () => {
+    const document = await open("a", "one")
+    document.edit(Text.of(["mine"]))
+    mock.timers.tick(500)
+    assert.equal(JSON.parse(storage["unsaved /work\na"]).text, "mine")
+
+    document.edit(Text.of(["a".repeat(5_000_001)]))
+    mock.timers.tick(500)
+    assert.deepEqual([document.isKept(), document.isUnsaved(), storage["unsaved /work\na"]], [false, true, undefined])
+
+    // The older draft must not come back as the current text.
+    const after = await reload("a")
+    assert.deepEqual([after.text()?.toString(), after.isUnsaved()], ["one", false])
+})
+
 test("a large file is read only after the user has asked for it", async () => {
     const document = await open("a", "large one")
     assert.deepEqual([document.text(), document.question(), document.error()], [undefined, "a has 38 MB.", undefined])
