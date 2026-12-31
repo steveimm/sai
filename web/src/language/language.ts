@@ -455,7 +455,8 @@ function createServer(known: LanguageServer, folder: string) {
         takeBack(paths = [...lent.keys()]) {
             for (const path of paths) if (lent.delete(path)) client.didClose(uriOf(path))
         },
-        pathOf: (view: EditorView) => files.files.find((file) => file.views.has(view))?.path,
+        /** The file that a view shows. */
+        fileOf: (view: EditorView) => files.files.find((file) => file.views.has(view)),
         /** The view on screen that shows a document. */
         viewOf: (document: Document) => files.files.find((file) => file.document === document)?.getView() ?? undefined,
         /** Another server has the document now. */

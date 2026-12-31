@@ -26,13 +26,20 @@ const hasError = (state: EditorState, line: { from: number; to: number }) => {
 function questionAt(view: EditorView, only?: string[]): lsp.CodeActionParams | undefined {
     const [plugin, server] = [LSPPlugin.get(view), serverOfView(view)]
     if (!plugin || !server?.isReady() || !plugin.client.serverCapabilities?.codeActionProvider) return undefined
+    const file = server.fileOf(view)
+    // A view that the server has not caught up with has no errors in a text that it knows.
+    if (!file || plugin.syncedDoc !== file.doc) return undefined
     const { doc, selection } = view.state
     const { from, to, head } = selection.main
-    const path = server.pathOf(view)
+    // The places of the errors are in the text that the server has, and the question is sent with this one.
+    const at = (position: lsp.Position) => plugin.unsyncedChanges.mapPos(offsetOf(file.doc, position))
+    const errors = (server.errors().get(file.path) || []).map(({ range, ...error }) => {
+        const start = at(range.start)
+        return { ...error, range: { start: plugin.toPosition(start), end: plugin.toPosition(Math.max(start, at(range.end))) } }
+    })
     const isIn = (error: lsp.Diagnostic, from: number, to: number) => {
         return offsetOf(doc, error.range.start) <= to && offsetOf(doc, error.range.end) >= from
     }
-    const errors = (path && server.errors().get(path)) || []
     const here = errors.filter((error) => isIn(error, from, to))
     const line = doc.lineAt(head)
     const diagnostics = here.length > 0 ? here : errors.filter((error) => isIn(error, line.from, line.to)).slice(0, 1)
