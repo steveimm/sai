@@ -320,6 +320,20 @@ struct Known<'a> {
     tools: &'a [Value],
 }
 
+/// Folds the bytes that a value serializes to into a hash, without building a String of them.
+struct Hashing(u64);
+
+impl std::io::Write for Hashing {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = hash(self.0, bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 impl<'a> Conversation<'a> {
     fn read(system: String, messages: &'a [Value]) -> Self {
         let (mut hash_so_far, mut places, mut tools) = (NO_HASH, Vec::new(), &[][..]);
@@ -328,8 +342,11 @@ impl<'a> Conversation<'a> {
             let place = Place::deserialize(&message["place"]).ok().filter(|place| place.history == hash_so_far);
             places.extend(place.map(|place| Known { place, messages: index + 1, tools }));
             // Reasoning is left out, because it depends on the model that is chosen now.
-            let parts = ["role", "content", "tool_calls", "tool_call_id"].map(|key| message[key].to_string());
-            hash_so_far = parts.iter().fold(hash_so_far, |before, part| hash(before, part.as_bytes()));
+            let mut hasher = Hashing(hash_so_far);
+            for key in ["role", "content", "tool_calls", "tool_call_id"] {
+                serde_json::to_writer(&mut hasher, &message[key]).expect("a Value serializes without an error");
+            }
+            hash_so_far = hasher.0;
         }
         let system_hash = hash(NO_HASH, system.as_bytes());
         Self { system, system_hash, messages, hash: hash_so_far, places, tools }

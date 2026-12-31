@@ -35,7 +35,10 @@ impl Agent {
     /// Returns an outcome when the run ends with them. When the user rejects a call, none of them runs.
     pub async fn execute(self: &Arc<Self>, message: &Assistant, cancel: &CancellationToken) -> Option<Outcome> {
         let calls = &message.tool_calls;
-        let mut plans: Vec<Plan> = calls.iter().map(|call| self.plan(call, message.stop)).collect();
+        // The same for every call of the response, because only `tool_search` loads tools and that runs later.
+        let mut tools = tools::definitions(self);
+        tools.retain(|tool| tools::is_allowed(self, tools::name_of(tool)));
+        let mut plans: Vec<Plan> = calls.iter().map(|call| self.plan(call, &tools, message.stop)).collect();
         let rejected = self.review(calls, &mut plans, cancel).await;
 
         let together = |a: &ToolCall, b: &ToolCall| tools::can_overlap(self, &a.name) && tools::can_overlap(self, &b.name);
@@ -56,13 +59,11 @@ impl Agent {
         }
     }
 
-    fn plan(&self, call: &ToolCall, stop: Stop) -> Plan {
+    fn plan(&self, call: &ToolCall, tools: &[Value], stop: Stop) -> Plan {
         let refuse = |text: String| Plan::Refuse(ToolStatus::Failed, text, None);
         if let Some(refusal) = &call.refusal {
             return refuse(refusal.clone());
         }
-        let mut tools = tools::definitions(self);
-        tools.retain(|tool| tools::is_allowed(self, tools::name_of(tool)));
         let tool = tools.iter().find(|tool| tools::name_of(tool) == call.name);
         if tool.is_none() && matches!(self.role, Role::Side(_)) {
             return refuse(ONLY_READS.into());

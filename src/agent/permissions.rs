@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -298,12 +299,14 @@ fn transcript(agent: &Agent, call: &ToolCall) -> Vec<Value> {
 fn entries_of(agent: &Agent, next: &ToolCall) -> Vec<Value> {
     let session = agent.session();
     let visible = session.visible();
-    let outcome = |id: &str| {
-        visible.iter().rev().find_map(|(_, entry)| match entry {
-            Entry::Message { message: Message::Tool(result) } if result.call_id == id => Some(result.status),
+    // One pass, where a later result replaces an earlier one, as the newest would win a scan.
+    let outcomes: HashMap<&str, ToolStatus> = visible
+        .iter()
+        .filter_map(|(_, entry)| match entry {
+            Entry::Message { message: Message::Tool(result) } => Some((result.call_id.as_str(), result.status)),
             _ => None,
         })
-    };
+        .collect();
 
     // Newest first, so that the oldest entries are dropped when a budget runs out.
     let (mut user_budget, mut action_budget) = (MAX_USER_TOTAL, MAX_ACTIONS_TOTAL);
@@ -317,7 +320,7 @@ fn entries_of(agent: &Agent, next: &ToolCall) -> Vec<Value> {
                 // Calls of the same response that come first will have run by then.
                 let before = message.tool_calls.iter().position(|call| call.id == next.id).unwrap_or(0);
                 for (index, call) in message.tool_calls.iter().enumerate().rev() {
-                    let status = match outcome(&call.id) {
+                    let status = match outcomes.get(call.id.as_str()).copied() {
                         Some(status) => json!(status),
                         None if index < before => json!("pending"),
                         None => continue,

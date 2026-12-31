@@ -299,7 +299,15 @@ pub struct Model {
 
 impl Model {
     pub fn new(name: &str, provider: &Provider, config: ModelConfig) -> Self {
-        Self { provider: name.into(), server: Provider { models: Vec::new(), ..provider.clone() }, config, without_usage: Arc::default() }
+        let server = Provider {
+            kind: provider.kind,
+            base_url: provider.base_url.clone(),
+            api_key: provider.api_key.clone(),
+            api_key_env: provider.api_key_env.clone(),
+            headers: provider.headers.clone(),
+            models: Vec::new(),
+        };
+        Self { provider: name.into(), server, config, without_usage: Arc::default() }
     }
 
     /// What identifies it, in the interface, the config and the sessions.
