@@ -95,7 +95,6 @@ struct Running {
     /// Tools that are new to the session. Before the first request, they would change its start.
     new_tools: Vec<Value>,
     model: String,
-    provider: String,
     level: String,
     has_warned: bool,
     /// What its session has cost so far in dollars, with all earlier processes. None until it has said so.
@@ -514,6 +513,7 @@ impl Running {
                     }
                 }
                 Some("assistant") => reply.keep(&event),
+                Some("user") if event["refusal_retry"] == true => reply.retract(on),
                 Some("control_response") if event["response"]["request_id"] == USAGE => {
                     let usage = &event["response"]["response"];
                     reply.add_cost(self.new_cost(&usage["session"]["total_cost_usd"]), on);
@@ -538,16 +538,17 @@ impl Running {
                     reply.retry(attempt, delay, &error, on);
                 }
                 Some("system") if event["subtype"] == "model_refusal_fallback" => {
+                    reply.retract(on);
                     let warning = refusal_warning(&event, &self.model);
                     on(Delta::Warning(&warning));
-                    if let Some(fallback) = event["fallback_model"].as_str() {
-                        reply.message.model = format!("{}/{fallback}", self.provider);
-                        if event["scope"] != "local" {
-                            self.model = fallback.into();
-                        }
+                    if event["scope"] != "local"
+                        && let Some(fallback) = event["fallback_model"].as_str()
+                    {
+                        self.model = fallback.into();
                     }
                 }
                 Some("system") if event["subtype"] == "model_refusal_no_fallback" => {
+                    reply.retract(on);
                     let warning = refusal_warning(&event, &self.model);
                     on(Delta::Warning(&warning));
                 }
@@ -612,7 +613,6 @@ async fn begin(
     };
 
     let (model, level) = (request.model.config.id.clone(), level.to_string());
-    let provider = request.model.provider.clone();
     // Only a new session has cost nothing yet for sure.
     let cost = known.is_none().then_some(0.0);
     let (tools, new_tools) = (process.tools.len(), tools(request.tools, false));
@@ -625,7 +625,6 @@ async fn begin(
         tools,
         new_tools,
         model,
-        provider,
         level,
         has_warned: false,
         cost,

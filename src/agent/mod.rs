@@ -1401,6 +1401,13 @@ impl Agent {
                         attempts.push(Assistant::default());
                         self.emit(Event::Retry { attempt, delay, error: error.into() });
                     }
+                    Delta::Retract => {
+                        bytes = 0;
+                        drafts.clear();
+                        attempts.clear();
+                        attempts.push(Assistant::default());
+                        self.emit(Event::Retract);
+                    }
                     Delta::Warning(text) => self.emit(Event::Warning(text.into())),
                     Delta::Window(_) | Delta::Usage(_) | Delta::Limits(_) => {}
                 }

@@ -77,6 +77,8 @@ pub enum Delta<'a> {
         delay: Duration,
         error: &'a str,
     },
+    /// Claude Code retracted what it had shown, so the answer starts over.
+    Retract,
     /// The server has named its window, and the request is sent again with less room for the answer.
     Window(u64),
     /// Comes once for each request that was sent, with zeros when the server reported nothing.

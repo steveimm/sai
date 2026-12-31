@@ -33,6 +33,10 @@ pub struct Reply {
     unread: Vec<String>,
     /// Lengths of the text, the reasoning and the calls that Claude Code keeps. It asks for everything else again.
     kept: (usize, usize, usize),
+    /// Lengths of the answer before the current response began.
+    start: (usize, usize, usize),
+    /// The last part that Claude Code kept before the current response began.
+    start_part: String,
     usage: Usage,
     stop: String,
     /// Whether the next text goes on in the middle of the last one.
@@ -55,6 +59,8 @@ impl Reply {
                 if self.lengths() != self.kept {
                     self.retry(1, Duration::ZERO, "the connection broke", on);
                 }
+                self.start = self.lengths();
+                self.start_part = self.last_part.clone();
                 self.calls.clear();
                 self.goes_on = self.stop == "max_tokens" && (self.goes_on || self.ends_in_text);
                 self.stop.clear();
@@ -80,6 +86,10 @@ impl Reply {
                     self.message.usage = Some(self.usage);
                     self.total += self.usage;
                     on(Delta::Usage(self.total));
+                }
+                if self.stop == "refusal" {
+                    self.retract(on);
+                    return false;
                 }
                 // Claude Code makes the calls that are complete, also when something has ended the message after them.
                 if self.kept.2 > 0 {
@@ -151,6 +161,41 @@ impl Reply {
     fn lengths(&self) -> (usize, usize, usize) {
         let reasoning = self.message.reasoning.as_ref().map_or(0, |reasoning| reasoning.text.len());
         (self.message.text.len(), reasoning, self.message.tool_calls.len())
+    }
+
+    /// Drops the response that Claude Code retracted, back to the answer before it began.
+    pub fn retract(&mut self, on: &mut impl FnMut(Delta)) {
+        self.has_retried = true;
+        let start = self.start;
+        let had_content = self.lengths() != start;
+        self.message.text.truncate(start.0);
+        if let Some(reasoning) = &mut self.message.reasoning {
+            reasoning.text.truncate(start.1);
+        }
+        self.message.tool_calls.truncate(start.2);
+        self.written.truncate(start.2);
+        let calls = &self.message.tool_calls;
+        self.unread.retain(|id| calls.iter().any(|call| &call.id == id));
+        self.calls.clear();
+        self.kept = start;
+        self.last_part = self.start_part.clone();
+        self.stop.clear();
+        self.goes_on = false;
+        self.ends_in_text = false;
+        self.message.stop = Stop::Aborted;
+        self.message.usage = None;
+        self.usage = Usage::default();
+        if had_content {
+            on(Delta::Retract);
+            if let Some(reasoning) = &self.message.reasoning
+                && !reasoning.text.is_empty()
+            {
+                on(Delta::Reasoning(&reasoning.text));
+            }
+            if !self.message.text.is_empty() {
+                on(Delta::Text(&self.message.text));
+            }
+        }
     }
 
     /// Reports that Claude Code asks again, and repeats what stays of the answer.
@@ -296,6 +341,7 @@ mod tests {
             Delta::Usage(usage) => seen.push_str(&format!("[{} {} {}]", usage.input, usage.cached, usage.output)),
             Delta::Warning(_) => seen.push('!'),
             Delta::Retry { .. } => seen.push('↻'),
+            Delta::Retract => seen.push('↺'),
             Delta::Window(_) | Delta::Limits(_) => {}
         };
         let mut waits = false;
@@ -448,6 +494,28 @@ mod tests {
         reply.refuse(&tools);
         let refusal = reply.message.tool_calls[0].refusal.as_deref().unwrap();
         assert!(reply.message.stop == Stop::Length && refusal.contains("output limit"), "{refusal}");
+    }
+
+    #[test]
+    fn a_refused_response_is_retracted_from_the_message_and_the_live_output() {
+        let mut reply = self::reply();
+        let refused = [vec![begin()], text("Refusal 1."), kept("a"), end("refusal").to_vec()].concat();
+        let (_, seen) = read(&mut reply, &refused);
+        assert!(seen.starts_with("Refusal 1.") && seen.ends_with('↺'));
+        assert_eq!((reply.message.text.as_str(), reply.last_part.as_str()), ("", ""));
+
+        let mut reply = self::reply();
+        let refused = [vec![begin()], text("No."), echo(&["{}"]), kept_call("b", true), end("refusal").to_vec()].concat();
+        let (waits, seen) = read(&mut reply, &refused);
+        assert!(!waits && seen.contains('↺') && reply.message.text.is_empty() && reply.message.tool_calls.is_empty());
+
+        let fallback = [vec![begin()], text("Yes."), kept("c"), end("end_turn").to_vec()].concat();
+        let (waits, _) = read(&mut reply, &fallback);
+        assert!(!waits && reply.end(&json!({})).is_ok());
+        assert_eq!(
+            (reply.message.text.as_str(), reply.message.tool_calls.len(), reply.last_part.as_str(), reply.message.stop),
+            ("Yes.", 0, "c", Stop::End)
+        );
     }
 
     #[test]

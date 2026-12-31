@@ -86,6 +86,7 @@ impl Agent {
                 self.generated.fetch_add(tokens(text.len()), Ordering::Relaxed);
             }
             Delta::Retry { attempt, delay, error } => self.emit(Event::Retry { attempt, delay, error: error.into() }),
+            Delta::Retract => self.emit(Event::Retract),
             // The next request of the conversation says it too.
             Delta::Warning(_) | Delta::Tool { .. } | Delta::Usage(_) | Delta::Limits(_) | Delta::Window(_) => {}
         };
