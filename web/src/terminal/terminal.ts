@@ -97,7 +97,8 @@ export function createTerminal({ pane, container, scrollback, isShown, use: say,
 
     const end = new AbortController()
     const { signal } = end
-    for (const event of ["focus", "keydown", "pointerdown", "wheel", "paste"]) {
+    // A key counts only when the tab has the focus, which focus and pointerdown have already said.
+    for (const event of ["focus", "pointerdown", "wheel", "paste"]) {
         container.addEventListener(event, use, { capture: true, passive: true })
     }
     const observer = new ResizeObserver(() => {
