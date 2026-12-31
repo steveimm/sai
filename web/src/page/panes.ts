@@ -115,10 +115,19 @@ export const sizes = (): Record<Part, number> => ({ ...lengths(), sai: share(), 
 
 const percentOf = (size: number, whole: number) => Math.round((size / whole) * 10_000) / 100
 
-/** Takes sizes in pixels: that of the pane, and that of it with its neighbor. */
+/** Takes sizes in pixels: that of the pane, and that of it with its neighbor. A size it already holds is not stored again, which a drag names again and again. */
 export function setSize(pane: Part, size: number, both: number) {
-    if (pane === "sai") setShare(percentOf(size, innerWidth))
-    else if (pane === "before") setBefore(percentOf(size, both))
-    else if (pane === "commits") setCommits(Math.round(size))
-    else setLengths({ ...lengths(), [pane]: Math.round(size) })
+    if (pane === "sai") {
+        const percent = percentOf(size, innerWidth)
+        if (share() !== percent) setShare(percent)
+    } else if (pane === "before") {
+        const percent = percentOf(size, both)
+        if (before() !== percent) setBefore(percent)
+    } else if (pane === "commits") {
+        const height = Math.round(size)
+        if (commits() !== height) setCommits(height)
+    } else {
+        const length = Math.round(size)
+        if (lengths()[pane] !== length) setLengths({ ...lengths(), [pane]: length })
+    }
 }
