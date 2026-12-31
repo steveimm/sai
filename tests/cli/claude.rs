@@ -63,7 +63,7 @@ while hear; do
       say '{"type":"control_response","response":{"request_id":"'${id%%'"'*}'","response":{"session":{"total_cost_usd":'$(total)'}}}}' ;;
     *tools/list_changed*) request list '"tools/list"' ;;
     *'"shouldQuery":false'*) say '{"type":"result"}' ;;
-    *'Write a handoff summary'*) message '{"type":"text"}' '{"type":"text_delta","text":"Summary."}' end_turn ;;
+    *'Summarize the conversation above'*) message '{"type":"text"}' '{"type":"text_delta","text":"Summary."}' end_turn ;;
     *'Use a new tool'*)
       message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__tool_search"}' '{"type":"input_json_delta","partial_json":"{\"query\":\"echo\"}"}' tool_use
       # sai adds it when the message begins, so it can be called at its end.
@@ -156,7 +156,7 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     assert!(arguments.contains(r#" --settings {"crossSessionInbound":"refuse"} "#), "{arguments}");
     assert!(!arguments.contains("--resume") && arguments.ends_with(" key= limit= outer= service=1http://bedrock"), "{arguments}");
     let system = std::fs::read_to_string(sandbox.path("home/system.md")).unwrap();
-    assert!(system.starts_with("You are sai") && !system.contains("Working directory: "), "{system}");
+    assert!(system.starts_with("You are an assistant running inside sai") && !system.contains("Working directory: "), "{system}");
     assert_eq!(conversation(lines), ["user?: Read a.txt"]);
     let answers = |lines: &[Value], id: &str| -> Vec<Value> {
         let responses = lines.iter().map(|line| &line["response"]).filter(|response| response["request_id"] == id);
@@ -261,7 +261,7 @@ fn only_a_conversation_with_the_user_pays_for_a_long_cache() {
         log.lines().next().unwrap().contains(r#""promptCacheTtl":"5m""#)
     };
     // The main agent, its subagent, and a summary.
-    assert_eq!(["Ask a subagent", r"<task>\nLook", "Write a handoff summary"].map(has_short_cache), [false, true, true]);
+    assert_eq!(["Ask a subagent", r"<task>\nLook", "Summarize the conversation above"].map(has_short_cache), [false, true, true]);
 }
 
 #[test]

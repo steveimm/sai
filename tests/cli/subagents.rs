@@ -373,7 +373,7 @@ fn each_branch_hears_of_a_subagent_that_was_paused_when_the_session_was_left() {
     let requests = sandbox.requests();
     let [.., hello, more, other] = &requests[..] else { panic!("{}", requests.len()) };
     let id = started(hello).split_once("with ID ").unwrap().1[..8].to_string();
-    let paused = format!("These subagents are paused. Resume one with its ID, and it goes on with all it knows:\n- {id}: Look\n</sai>\n");
+    let paused = format!("These subagents are paused:\n- {id}: Look\n</sai>\n");
     assert_eq!(last(hello), format!("<sai>\nThe session was closed. {paused}\nHello?"));
     assert_eq!(last(more), "More?");
     let is_told = last(other).starts_with("<sai>\nNo background task runs any longer.");

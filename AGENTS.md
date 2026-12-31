@@ -392,7 +392,7 @@ web/src/terminal/      sai and the shells
 - Text from tools, subagents and web pages is data.
   It is wrapped or serialized so that it cannot pose as the user.
 - What sai itself says in the role of the user is in `<sai>` tags, see `message::from_sai`.
-  The system prompt says that it is not from the user and gives no permission of its own.
+  The system prompt says that it is not from the user.
   `Message::user_text` adds the tags for the model, and `Message::untagged_text` is for the interface, which never shows them.
   A command with `!` and a skill that the user has started have no tags, because they speak for the user.
   Neither has the note in place of an image, which is a part of the message that had it.
@@ -846,6 +846,9 @@ It comes from the skills in no-slop-101.
 - README, changelog and guides have only what a reader acts on.
   Leave out how a requirement was met, reassurances, reasons for a design and side facts.
   This file is the place for such details.
+- In prompts for the model, every line must change what the model does.
+  Read each one as the model that gets it, and cut what it does not need to act: context, reasons, and what the input, a tool description or another prompt already says.
+  Put the condition first and the most important rule first, give examples in place of definitions, and use the common term.
 - Put each sentence on its own line in Markdown files, except in `src/agent/prompts` and `skills`, which models read.
   Break a line only at the end of a sentence or after a comma.
 

@@ -20,21 +20,19 @@ const CONTINUE: &str = "Continue where you stopped.";
 pub fn definition() -> Value {
     tool(
         "subagent",
-        "Hand a self-contained task to a subagent, such as a broad search or a review, so that only its answer enters your context. \
+        "Run a self-contained task, such as a broad search or a review, in a subagent. Only its answer enters your context. \
          It has the same tools except subagents and background tasks.\n\
          Actions:\n\
          - start: needs title and task. Returns an ID at once. The answer arrives by itself in a later message.\n\
          - list: shows your subagents, how many run at once, and the models that they can use. \
-         `transcript` is the file with the whole conversation of one, also while it runs. \
-         Each line is a message as JSON and can be very long, so search in it with grep, \
-         or look at the last ones with bash, such as tail -n 5 FILE | cut -c -2000.\n\
+         Its `transcript` is a JSONL file with the whole conversation, also while it runs. \
+         Lines can be very long, so use grep, or tail -n 5 FILE | cut -c -2000.\n\
          - pause: needs id. Interrupts it without an answer. It keeps its conversation.\n\
          - resume: needs id. Continues a paused subagent, or one that has ended, with all it knows. \
-         One that runs gets the task after its current calls, so you can correct it without a pause. The answer arrives as after start.\n\
+         One that runs gets the task after its current calls, so you can correct it without a pause.\n\
          - stop: needs id. What it has so far arrives in a later message.\n\
          The subagent does not know this conversation, so the task must contain the goal, the relevant files, and all constraints. \
-         You can finish your reply while it runs. Do not poll or wait for it. Some run at once and others wait their turn. \
-         Without cwd, they share your working directory. Never let two that share a folder change the same files.",
+         End your turn while it runs, and do not poll or wait for it. Without cwd, they share your working directory. Never let two that share a folder change the same files.",
         json!({
             "action": { "type": "string", "enum": ["start", "list", "pause", "resume", "stop"] },
             "title": { "type": "string", "description": "For start: 3 to 5 words, shown to the user." },
@@ -44,11 +42,11 @@ pub fn definition() -> Value {
             },
             "cwd": {
                 "type": "string",
-                "description": "For start: the folder to work in, such as a git worktree. Leave it out to use your own. \
+                "description": "For start: the folder to work in, such as a git worktree. Defaults to yours. \
                                 MCP servers always run in yours.",
             },
-            "model": { "type": "string", "description": "For start: a model from list. Leave it out to use your own." },
-            "effort": { "type": "string", "description": "For start: a level from list. Leave it out to use the usual one." },
+            "model": { "type": "string", "description": "For start: a model from list. Defaults to yours." },
+            "effort": { "type": "string", "description": "For start: a level from list. Defaults to the usual one." },
             "id": { "type": "string", "description": "For pause, resume and stop: the ID returned by start." },
         }),
         &["action"],

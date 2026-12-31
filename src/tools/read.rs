@@ -30,7 +30,7 @@ struct Args {
 pub fn definition() -> Value {
     tool(
         "read",
-        "Read a text file, an image (png, jpg, gif, webp), or the entries of a folder. Use this instead of cat, sed, or ls. \
+        "Read a text file, an image (png, jpg, gif, webp), or the entries of a folder. \
          Text is cut at 2000 lines or 50 KB, and a folder at 500 entries. Continue with offset.",
         json!({
             "path": { "type": "string", "description": "File path, relative or absolute." },
@@ -38,8 +38,7 @@ pub fn definition() -> Value {
             "limit": { "type": "integer", "description": "Maximum number of lines or entries." },
             "line_numbers": {
                 "type": "boolean",
-                "description": "Put the number in front of each line of a text file, as in 12:text, for citing lines. \
-                                The numbers are not part of the file.",
+                "description": "Prefix each line with its number, as in 12:text, to cite lines. The numbers are not part of the file.",
             },
         }),
         &["path"],

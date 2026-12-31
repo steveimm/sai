@@ -28,7 +28,7 @@ pub fn grep_definition() -> Value {
     tool(
         "grep",
         "Search file contents with ripgrep. Returns file:line:text, sorted by path. \
-         Skips binary files, .git, and files ignored by .gitignore. Stops after 30 seconds, so search the most specific folder you know.",
+         Skips binary files, .git, and files ignored by .gitignore. Stops after 30 seconds.",
         json!({
             "pattern": { "type": "string", "description": "Regular expression in ripgrep syntax, without lookaround." },
             "path": { "type": "string", "description": "File or folder to search. Defaults to the working directory." },
@@ -46,7 +46,7 @@ pub fn find_definition() -> Value {
         "find",
         "Find files by glob pattern. Returns paths relative to the working directory, sorted. \
          Skips .git and files ignored by .gitignore. Shows at most 1000 files. \
-         Stops after 30 seconds, so search the most specific folder you know.",
+         Stops after 30 seconds.",
         json!({
             "pattern": { "type": "string", "description": "Glob such as *.rs, **/test_*.py, or src/**/*.ts, relative to path." },
             "path": { "type": "string", "description": "Folder to search. Defaults to the working directory." },

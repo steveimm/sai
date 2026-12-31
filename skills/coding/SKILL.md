@@ -10,7 +10,7 @@ This skill describes coding rules and instructions that you must follow. However
   - Pursue the most boring but robust solution
   - When you have multiple alternatives of implementing something, default to the simplest one unless you have a good reason not to
     - In such case, prompt the user to check first before proceeding
-- As modular and general as needed, with the emphasis on **needed**
+- As modular and general as NEEDED
   - Do not implement very specific algorithm to support just one edge case, it will break on others. It has to be robust.
   - Group related functions into one module, otherwise split into different files
 - Never duplicate code
@@ -25,6 +25,12 @@ This skill describes coding rules and instructions that you must follow. However
   - Do not add trivial tests just to make the test suite cover all lines of code
   - Test the actual use cases of the features and the edge cases
   - Quality over quantity
+- Verify your work with the project's own build, tests, and linter when applicable
+  - Report failures as they are and never claim a check you did not run
+
+# Git
+- Do not commit, push, or publish unless asked
+- Never undo changes you did not make
 
 # Project Configuration
 Utilize CLI as much as possible, do not edit project configuration and dependencies on your own unless it is necessary.
@@ -35,52 +41,20 @@ Examples:
 - Do not edit lock files directly, regenerate instead
 
 # Style
-- Your code is NOT a scratch pad
+- The code is NOT a scratch pad, by default don't add comment
   - Excessive comment blocks are strictly prohibited
-  - Only add comment when it is absolutely needed, even then 2-line comment is maximum
-- If you add comment, make it brief, concise, as long as it conveys the meaning well
-  - It does not have to be a complete full sentence
-  - The language style and wording in comment must follow the rules for language in your instructions
+  - Only add comment when it is absolutely needed, even then 2-line comment is maximum, make it brief, concise
+    - It explains why it is done that way 
+    - It does not have to be a complete full sentence
+    - The language style and wording in comment must follow the rules for language in your instructions
+  - If you have to give long-winded comment to make the code understandable, it's a sign that the code itself is not good, refactor it
+- Add single blank line to indicate sections within a code to increase readability
 - Do not split your code lines into 80 col max, 120-140 col is fine
   - When there are too many params in functions, if it exceeds the 140 col, use trailing commas and put each param on its own line
   - Same case for when calling the function
-- When writing comment, docstring, readme, never split into new line in between words. Split into newline is only allowed if:
+- When writing comment, docstring, readme, never split into new line in between words. Split into newline iff:
   - it's the end of a sentence (marked by .)
   - there is a comma (content after , goes to the next line)
-- Add single blank line to indicate sections within a code to increase readability
-
-Bad example:
-```python
-def quicksort(arr):
-    if len(arr) <= 1:
-        return arr
-    pivot = arr[len(arr) // 2]
-    left = [x for x in arr if x < pivot]
-    middle = [x for x in arr if x == pivot]
-    right = [x for x in arr if x > pivot]
-    return quicksort(left) + middle + quicksort(right)
-```
-Good example:
-```python
-def quicksort(arr: list[int]) -> list:
-    """
-    Sort a list of integers ascending using quick sort
-
-    Args:
-        arr: list of integers
-    Returns:
-        Sorted list in ascending order
-    """
-    if len(arr) <= 1:
-        return arr
-
-    pivot = arr[len(arr) // 2]
-    left = [x for x in arr if x < pivot]
-    middle = [x for x in arr if x == pivot]
-    right = [x for x in arr if x > pivot]
-
-    return quicksort(left) + middle + quicksort(right)
-```
 
 ## Python-specific
 - When writing strings,

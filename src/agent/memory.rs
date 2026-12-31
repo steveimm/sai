@@ -14,8 +14,7 @@ use crate::llm::message::ToolCall;
 use crate::text::{clip, display_path, plural, single_line};
 
 const SECTION: &str = include_str!("prompts/memory.md");
-const OFF: &str = "Memory is off now. This replaces all instructions about it: do not read or write notes any more. \
-    When the user asks you to remember something for later, say that memory is off.";
+const OFF: &str = "Memory is off now. DO NOT read or write notes. If the user asks you to remember something, say that memory is off.";
 const FOLDER: &str = "memory";
 /// Bytes of the list that the model gets.
 const MAX_BYTES: usize = 25 * 1024;
@@ -91,11 +90,11 @@ impl Memory {
     fn list(&self) -> String {
         let notes = self.notes.join("\n- ");
         match self.left_out {
-            0 if notes.is_empty() => format!("There are no notes in {} now.", self.folder),
-            0 => format!("These are all notes of this project now:\n- {notes}"),
+            0 if notes.is_empty() => format!("There are no notes in {}.", self.folder),
+            0 => format!("All notes of this project:\n- {notes}"),
             count => {
                 let others = plural(count, "other is", "others are");
-                format!("These are the latest notes of this project now. {others} only in {}.\n- {notes}", self.folder)
+                format!("The latest notes of this project. {others} only in {}.\n- {notes}", self.folder)
             }
         }
     }
@@ -106,8 +105,8 @@ impl Memory {
 pub fn news(memory: Option<&Memory>, with_section: bool) -> String {
     match memory {
         None => OFF.into(),
-        Some(memory) if with_section => format!("Memory is on now, as this section says.\n\n{}\n\n{}", memory.section(), memory.list()),
-        Some(memory) => format!("Memory is on, as the section \"Memory\" says. {}", memory.list()),
+        Some(memory) if with_section => format!("Memory is on now.\n\n{}\n\n{}", memory.section(), memory.list()),
+        Some(memory) => format!("Memory is on. {}", memory.list()),
     }
 }
 
@@ -270,7 +269,7 @@ mod tests {
         assert!(memory.notes.iter().enumerate().all(|(number, line)| line.starts_with(&format!("{number:03} ("))));
         assert_eq!(memory, Memory::read_folder(&folder));
         let others = format!("{} others are only in {}", 150 - count, folder.display());
-        assert!(memory.list().starts_with(&format!("These are the latest notes of this project now. {others}.\n- 000 (")));
+        assert!(memory.list().starts_with(&format!("The latest notes of this project. {others}.\n- 000 (")));
     }
 
     #[test]

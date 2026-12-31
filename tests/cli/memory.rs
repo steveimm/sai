@@ -9,15 +9,14 @@ use serde_json::{Value, json};
 use crate::sandbox::{Reply, Sandbox, calls, last, messages, text, wait_until};
 use crate::terminal::{Terminal, system};
 
-const OFF: &str = "Memory is off now. This replaces all instructions about it: do not read or write notes any more. \
-    When the user asks you to remember something for later, say that memory is off.";
+const OFF: &str = "Memory is off now. DO NOT read or write notes. If the user asks you to remember something, say that memory is off.";
 
 /// The section of the system prompt, and the folder that it names.
 fn section(request: &Value) -> Option<(&str, &str)> {
     let start = system(request).find("# Memory\n")?;
     let section = system(request)[start..].split("\n\n").next().unwrap();
-    let (_, rest) = section.split_once("You keep notes for later sessions in ").unwrap();
-    Some((section, rest.split_once(". Write and change").unwrap().0))
+    let (_, rest) = section.split_once("Your notes for later sessions are in ").unwrap();
+    Some((section, rest.split_once(". A `<sai>` message").unwrap().0))
 }
 
 /// What sai has said about memory in the conversation, the oldest first.
@@ -28,7 +27,7 @@ fn told(request: &Value) -> Vec<&str> {
 }
 
 fn on(list: &str) -> String {
-    format!("Memory is on, as the section \"Memory\" says. {list}")
+    format!("Memory is on. {list}")
 }
 
 fn note(folder: &str, name: &str, description: &str) -> PathBuf {
@@ -41,7 +40,7 @@ fn note(folder: &str, name: &str, description: &str) -> PathBuf {
 /// The list of these notes, which have the name as the description.
 fn list(folder: &str, names: &[&str]) -> String {
     let lines: String = names.iter().map(|name| format!("\n- {name} ({folder}/{name}.md): {name}")).collect();
-    format!("These are all notes of this project now:{lines}")
+    format!("All notes of this project:{lines}")
 }
 
 /// Sends a message and returns the request, which has to repeat everything of the one before.
@@ -93,7 +92,7 @@ fn go_back(terminal: &mut Terminal, message: &str, latest: &str) {
 
 fn echo(request: &Value) -> Reply {
     let asked = last(request);
-    if asked.contains("Write a handoff summary") {
+    if asked.contains("Summarize the conversation above") {
         return text("Summary of it.");
     }
     text(&format!("Answer to {}.", asked.rsplit("\n\n").next().unwrap()))
@@ -152,7 +151,7 @@ fn memory_that_is_off_at_the_start_leaves_no_trace_and_brings_its_section_later(
     switch(&mut terminal, true);
     note(folder, "z", "z");
     let two = send(&mut terminal, &sandbox, "two");
-    let brings = |names: &[&str]| format!("Memory is on now, as this section says.\n\n{instructions}\n\n{}", list(folder, names));
+    let brings = |names: &[&str]| format!("Memory is on now.\n\n{instructions}\n\n{}", list(folder, names));
     let brought = brings(&["a", "z"]);
     assert!(continues(&two, &one) && last(&two) == format!("<sai>\n{brought}\n</sai>\n\ntwo"), "{}", last(&two));
     // The section is in the conversation now, so only the list comes again.
@@ -313,7 +312,7 @@ fn the_system_prompt_and_the_conversation_agree_wherever_the_session_goes_on() {
     reload(&mut terminal);
     switch(&mut terminal, true);
     let seven = send(&mut terminal, &sandbox, "seven");
-    assert!(section(&seven).is_none() && told(&seven).len() == 5 && told(&seven)[4].contains("\n\n# Memory\nYou keep notes "));
+    assert!(section(&seven).is_none() && told(&seven).len() == 5 && told(&seven)[4].contains("\n\n# Memory\nYour notes "));
     check(&seven, false, Some(told(&seven)[4].into()));
 
     terminal.write("/cd ../other\r");
@@ -321,7 +320,7 @@ fn the_system_prompt_and_the_conversation_agree_wherever_the_session_goes_on() {
     let eight = send(&mut terminal, &sandbox, "eight");
     let other = section(&eight).unwrap().1.to_string();
     assert!(other.contains("/memory/other-"));
-    check(&eight, true, Some(on(&format!("There are no notes in {other} now."))));
+    check(&eight, true, Some(on(&format!("There are no notes in {other}."))));
     terminal.close();
 
     // Opened again, there is nothing to add until something has changed.
@@ -347,7 +346,7 @@ fn the_system_prompt_and_the_conversation_agree_wherever_the_session_goes_on() {
     };
     check(&print("eleven"), false, None);
     let mut terminal = Terminal::start(open(&[]), "");
-    check(&send(&mut terminal, &sandbox, "twelve"), true, Some(on(&format!("There are no notes in {other} now."))));
+    check(&send(&mut terminal, &sandbox, "twelve"), true, Some(on(&format!("There are no notes in {other}."))));
     terminal.close();
     check(&print("thirteen"), false, Some(OFF.into()));
     check(&print("fourteen"), false, None);

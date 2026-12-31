@@ -42,7 +42,7 @@ pub fn definition() -> Value {
                     "type": "object",
                     "properties": {
                         "old_text": { "type": "string", "description": "Text to replace, including its whitespace." },
-                        "new_text": { "type": "string", "description": "Replacement text." },
+                        "new_text": { "type": "string" },
                     },
                     "required": ["old_text", "new_text"],
                 },
