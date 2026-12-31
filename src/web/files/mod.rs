@@ -270,19 +270,31 @@ pub fn small(project: &Project, path: &str) -> Result<(String, String), Failure>
 
 /// Sends a file as it is, for a picture, a video or a sound. The page names its kind, because the server never does so.
 pub async fn bytes(project: Arc<Project>, Opening { path, known, is_wanted }: Opening) -> Result<Reply, Failure> {
+    let (project, wanted) = (project, path.clone());
+    let place = work::on_disk(move || project.reach(&wanted)).await?;
+    send(place, path, known, is_wanted).await
+}
+
+/// The same for a file inside the project, whose name the page has as `name`.
+pub async fn bytes_at(project: Arc<Project>, path: &Path, name: String, known: String, is_wanted: bool) -> Result<Reply, Failure> {
+    let (project, wanted) = (project, path.to_path_buf());
+    let place = work::on_disk(move || project.resolve(wanted)).await?;
+    send(place, name, known, is_wanted).await
+}
+
+async fn send(place: PathBuf, name: String, known: String, is_wanted: bool) -> Result<Reply, Failure> {
     let open = move || {
-        let place = project.reach(&path)?;
-        let failed = |error| failed("read", &path, &error);
+        let failed = |error| failed("read", &name, &error);
         let metadata = regular_file(&place).map_err(failed)?;
         let version = format!("{:x}-{:x}-{:x}", metadata.mtime(), metadata.mtime_nsec(), metadata.len());
         if version == known {
             return Ok(None);
         }
-        check_size(&path, metadata.len(), is_wanted)?;
+        check_size(&name, metadata.len(), is_wanted)?;
         let mut file = File::open(&place).map_err(failed)?;
         let mut head = Vec::new();
         file.by_ref().take(POINTER.len() as u64).read_to_end(&mut head).map_err(failed)?;
-        check_pointer(&path, &head)?;
+        check_pointer(&name, &head)?;
         Ok(Some((file, head, metadata.len(), version)))
     };
     let Some((file, head, size, version)) = work::on_disk(open).await? else { return Ok(api::unchanged()) };
