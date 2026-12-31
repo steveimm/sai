@@ -24,8 +24,20 @@ export default function ServersView() {
         view.querySelector("button")?.focus()
     })
 
-    const Icon = (own: { name: string; icon: Component<{ size: number }>; server: Listed; press: () => void }) => (
-        <Small name={own.name} icon={own.icon} on={[{ id: `${own.server.name} ${own.server.version}` }]} isOff={false} press={own.press} />
+    const Icon = (own: {
+        name: string
+        icon: Component<{ size: number }>
+        server: Listed
+        folder?: string
+        press: (pressed: { id: string; folder?: string }[]) => void
+    }) => (
+        <Small
+            name={own.name}
+            icon={own.icon}
+            on={[{ id: `${own.server.name} ${own.server.version} ${own.folder ?? ""}`, folder: own.folder }]}
+            isOff={false}
+            press={own.press}
+        />
     )
     const Text = (own: { name: string; title?: string; server: Listed }) => (
         // The second click of a double click can be meant for the button that was here before.
@@ -39,7 +51,13 @@ export default function ServersView() {
                 ● {own.part.folder || nameIn(project()?.folder ?? "")}
             </span>
             <span class="actions">
-                <Icon name="Stop" icon={Square} server={own.server} press={() => stop(own.server.name, own.part.folder)} />
+                <Icon
+                    name="Stop"
+                    icon={Square}
+                    server={own.server}
+                    folder={own.part.folder}
+                    press={(pressed) => stop(own.server.name, pressed[0].folder ?? "")}
+                />
             </span>
             <span class="letter">{sizeOf(own.part.memory)}</span>
         </div>
