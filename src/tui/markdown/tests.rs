@@ -30,13 +30,11 @@ fn streaming_ends_with_the_same_rows_as_a_full_render() {
         let mut stream = Stream::new();
         for chunk in characters.chunks(size) {
             stream.push(&chunk.iter().collect::<String>());
-            stream.render(width);
-            assert!(stream.rows().iter().all(|row| row.line.width() <= width));
+            assert!(stream.rows(width).iter().all(|row| row.line.width() <= width));
         }
         for width in [width, 50] {
-            stream.render(width);
             let expected = render(DOCUMENT, width);
-            assert_eq!(format!("{:#?}", stream.rows()), format!("{expected:#?}"), "width {width}, chunks of {size}");
+            assert_eq!(format!("{:#?}", stream.rows(width)), format!("{expected:#?}"), "width {width}, chunks of {size}");
         }
     }
 }
@@ -47,12 +45,10 @@ fn a_carriage_return_repeats_nothing_while_text_arrives() {
     let mut stream = Stream::new();
     for character in source.chars() {
         stream.push(&character.to_string());
-        stream.render(40);
-        let shown = text(stream.rows()).join("\n");
+        let shown = text(stream.rows(40)).join("\n");
         assert!(shown.matches("The steps are:").count() <= 1, "{shown}");
     }
-    stream.render(40);
-    assert_eq!(text(stream.rows()), text(&render(source, 40)));
+    assert_eq!(text(stream.rows(40)), text(&render(source, 40)));
 }
 
 #[test]
@@ -67,12 +63,9 @@ fn code_that_is_rendered_again_keeps_the_right_colors() {
         stream.push(&character.to_string());
         let mut fresh = Stream::new();
         fresh.push(&source[..=index]);
-        stream.render(40);
-        fresh.render(40);
-        assert_eq!(format!("{:?}", stream.rows()), format!("{:?}", fresh.rows()), "{:?}", &source[..=index]);
+        assert_eq!(format!("{:?}", stream.rows(40)), format!("{:?}", fresh.rows(40)), "{:?}", &source[..=index]);
     }
-    stream.render(40);
-    assert_eq!(format!("{:?}", stream.rows()), format!("{:?}", render(&source, 40)));
+    assert_eq!(format!("{:?}", stream.rows(40)), format!("{:?}", render(&source, 40)));
 }
 
 #[test]
@@ -166,8 +159,7 @@ fn endless_nesting_is_drawn() {
         let source = format!("{}text", marker.repeat(20_000));
         let mut stream = Stream::new();
         stream.push(&source);
-        stream.render(80);
-        for rows in [&render(&source, 80), stream.rows()] {
+        for rows in [&render(&source, 80), stream.rows(80)] {
             assert!(text(rows).concat().ends_with("text"), "{marker:?}");
         }
     }
@@ -196,8 +188,7 @@ fn unfinished_markers_are_never_shown() {
     let shown = |source: &str| {
         let mut stream = Stream::new();
         stream.push(source);
-        stream.render(80);
-        text(stream.rows()).join("\n")
+        text(stream.rows(80)).join("\n")
     };
     for (source, expected) in [
         ("a **bold", "a bold"),

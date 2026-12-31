@@ -25,8 +25,6 @@ pub struct Stream {
     changed: bool,
     /// Rows before this index are final.
     stable: usize,
-    /// Rows before this index are the same as in the call of `render` before.
-    kept: usize,
     /// Where the source of the rows after `stable` starts.
     start: usize,
     /// The top-level code block that `start` is in. Indented ones are rendered as any other block.
@@ -51,8 +49,7 @@ impl Stream {
         self.changed = true;
     }
 
-    /// Renders the rows for the width, when something arrived since the last call.
-    pub fn render(&mut self, width: usize) {
+    pub fn rows(&mut self, width: usize) -> &[Row] {
         if width != self.width {
             self.width = width;
             self.restart();
@@ -60,7 +57,6 @@ impl Stream {
         if self.changed {
             self.changed = false;
             self.rows.truncate(self.stable);
-            self.kept = self.rows.len();
             loop {
                 let more = if self.open_code.is_some() { self.finish_code() } else { self.finish_blocks() };
                 if !more {
@@ -68,20 +64,7 @@ impl Stream {
                 }
             }
         }
-    }
-
-    pub fn rows(&self) -> &[Row] {
         &self.rows
-    }
-
-    /// Whether text was pushed or the width changed since the last call of `render`.
-    pub fn is_stale(&self, width: usize) -> bool {
-        self.changed || self.width != width
-    }
-
-    /// How many rows the last call of `render` returned unchanged.
-    pub fn kept(&self) -> usize {
-        self.kept
     }
 
     /// Renders everything again, for other colors.
@@ -94,7 +77,6 @@ impl Stream {
         self.rows.clear();
         self.changed = true;
         self.stable = 0;
-        self.kept = 0;
         self.start = 0;
         self.open_code = None;
     }
