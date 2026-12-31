@@ -67,7 +67,7 @@ pub enum Cell {
     Timing(String),
 }
 
-/// The text for the screen of a live thought, kept between frames so a delta cleans only what is new.
+/// The text for the screen of a live thought, kept between frames so a delta cleans and wraps only what is new.
 #[derive(Default)]
 pub struct Cleaned {
     /// The text on screen: the lines that are complete, then the one that is still growing.
@@ -79,32 +79,118 @@ pub struct Cleaned {
     breaks: usize,
     tail: usize,
     has_text: bool,
+    /// The rows of the complete lines, with whether a line has no text.
+    lines: Vec<Wrapped>,
+    /// The width the rows are wrapped for, and how much of the complete text they wrap.
+    width: usize,
+    wrapped: usize,
+    /// Whether a line with text has been wrapped, so the first one loses the spaces in front of it
+    /// and blank ones before it are left out.
+    started: bool,
+}
+
+/// The rows of one complete line of a live thought.
+#[derive(Default)]
+struct Wrapped {
+    rows: Vec<Row>,
+    blank: bool,
 }
 
 impl Cleaned {
-    /// The text of the source for the screen, and how many lines it shows.
-    /// The lines before the last one are complete, unless an escape sequence reaches over their line break.
-    fn clean(&mut self, source: &str) -> (&str, usize) {
+    /// Moves the lines before the last one into `text` and returns what of them is new since the last frame.
+    /// The lines before the last one are complete, because no escape sequence reaches over a line break.
+    fn complete(&mut self, source: &str) -> String {
         let end = source.rfind('\n').map_or(0, |at| at + 1);
         self.text.truncate(self.stable);
-        if end > self.done {
-            let part = plain(&source[self.done..end]);
-            let trimmed = part.trim_end();
-            if trimmed.is_empty() {
-                self.tail += part.matches('\n').count();
-            } else {
-                self.tail = part[trimmed.len()..].matches('\n').count();
-                self.has_text = true;
-            }
-            self.breaks += part.matches('\n').count();
-            self.text.push_str(&part);
-            self.stable = self.text.len();
-            self.done = end;
+        if end <= self.done {
+            return String::new();
         }
+        let part = plain(&source[self.done..end]);
+        let trimmed = part.trim_end();
+        if trimmed.is_empty() {
+            self.tail += part.matches('\n').count();
+        } else {
+            self.tail = part[trimmed.len()..].matches('\n').count();
+            self.has_text = true;
+        }
+        self.breaks += part.matches('\n').count();
+        self.text.push_str(&part);
+        self.stable = self.text.len();
+        self.done = end;
+        part
+    }
+
+    /// The text of the source for the screen, and how many lines it shows.
+    fn clean(&mut self, source: &str) -> (&str, usize) {
+        self.complete(source);
+        self.text.truncate(self.stable);
         let chunk = plain(&source[self.done..]);
         let lines = if chunk.trim_end().is_empty() { self.breaks - self.tail + usize::from(self.has_text) } else { self.breaks + 1 };
         self.text.push_str(&chunk);
         (&self.text, lines)
+    }
+
+    /// The rows of the thought with every line shown, each prefixed with the indent of the text.
+    /// Complete lines keep their rows, and only the line that is still growing is wrapped again.
+    fn expanded(&mut self, source: &str, width: usize) -> Vec<Row> {
+        if self.width != width {
+            self.width = width;
+            self.lines.clear();
+            self.started = false;
+            self.wrapped = 0;
+        }
+        if self.wrapped < self.stable {
+            // The thought was collapsed since the last frame, and its complete lines are not wrapped yet.
+            let rest = self.text[self.wrapped..self.stable].to_string();
+            for line in rest.lines() {
+                self.wrap_line(line);
+            }
+        }
+        for line in self.complete(source).lines() {
+            self.wrap_line(line);
+        }
+        self.wrapped = self.stable;
+
+        let chunk = plain(&source[self.done..]);
+        let blank_chunk = chunk.trim_end().is_empty();
+        let mut end = self.lines.len();
+        if blank_chunk {
+            // The spaces at the end of the text hide the blank lines before them and the line that has them.
+            while end > 0 && self.lines[end - 1].blank {
+                end -= 1;
+            }
+        }
+        let cut = usize::from(blank_chunk && end > 0);
+        let mut rows: Vec<Row> = Vec::new();
+        for line in &self.lines[..end - cut] {
+            rows.extend(line.rows.iter().cloned());
+        }
+        if blank_chunk && end > 0 {
+            // The last line with text is the end of the text now, so the spaces at its end are wrapped away.
+            let trimmed = self.text[..self.stable].trim_end();
+            let last = &trimmed[trimmed.rfind('\n').map_or(0, |at| at + 1)..];
+            let last = if end == 1 { last.trim_start() } else { last };
+            rows.extend(text_rows(last, width, dim()).into_iter().map(|row| row.prefixed(Span::raw("  "))));
+        }
+        if !blank_chunk {
+            let line = if self.started { chunk.trim_end() } else { chunk.trim() };
+            if !line.is_empty() {
+                rows.extend(text_rows(line, width, dim()).into_iter().map(|row| row.prefixed(Span::raw("  "))));
+            }
+        }
+        rows
+    }
+
+    /// Wraps a complete line and keeps its rows.
+    fn wrap_line(&mut self, line: &str) {
+        let blank = line.trim().is_empty();
+        if !self.started && blank {
+            return;
+        }
+        let line = if self.started { line } else { line.trim_start() };
+        self.started = true;
+        let rows = text_rows(line, self.width, dim()).into_iter().map(|row| row.prefixed(Span::raw("  "))).collect();
+        self.lines.push(Wrapped { rows, blank });
     }
 }
 
@@ -790,22 +876,27 @@ impl Cell {
             Self::Task(text) => prompt_rows(text, width, Some(FROM_MAIN)),
             Self::Thinking { text, live, cleaned } => {
                 let label = if *live { "Thinking".into() } else { format!("Thought · {}", count_tokens(tokens(text.len()))) };
-                let mut rows = vec![Row::new(Span::styled(label, dim())).toggling()];
+                let label = Row::new(Span::styled(label, dim())).toggling();
                 if *live {
-                    // A delta only cleans the line that is still growing.
-                    let (text, lines) = cleaned.clean(text);
+                    let mut rows = vec![label.prefixed(Span::styled("• ", dim()))];
                     if expanded {
-                        rows.extend(text.trim().lines().flat_map(|line| text_rows(line, inner, dim())));
+                        rows.extend(cleaned.expanded(text, inner));
                     } else {
+                        // A delta only cleans and wraps the line that is still growing.
+                        let (text, lines) = cleaned.clean(text);
                         let mut tail = tail(text, lines, inner, THINKING_ROWS, dim());
                         tail.retain(|row| row.join != Join::Decoration);
-                        rows.extend(tail);
+                        rows.extend(tail.into_iter().map(|row| row.prefixed(Span::raw("  "))));
                     }
+                    rows
                 } else if expanded {
+                    let mut rows = vec![label];
                     let text = plain(text);
                     rows.extend(text.trim().lines().flat_map(|line| text_rows(line, inner, dim())));
+                    indented(rows, Span::styled("• ", dim()))
+                } else {
+                    vec![label.prefixed(Span::styled("• ", dim()))]
                 }
-                indented(rows, Span::styled("• ", dim()))
             }
             Self::Answer { source, live } => {
                 let rows = match live {
@@ -966,7 +1057,7 @@ mod tests {
     #[test]
     fn a_live_thought_shows_the_text_that_cleaning_it_at_once_would_give() {
         let deltas = [
-            "Th",
+            "  Th",
             "inking\n",
             "hard\tly\n",
             "  \n",
@@ -976,6 +1067,12 @@ mod tests {
             "end\n\x1b[3",
             "more\n\n",
             "\n",
+            // A sequence that is cut at the end of a frame and reaches over the line break of the next one.
+            "\x1b]8;;cut",
+            "ted\n",
+            " \n",
+            "over \n",
+            "and\n\nout\n",
         ];
         let mut cleaned = Cleaned::default();
         let mut source = String::new();
@@ -984,6 +1081,15 @@ mod tests {
             let (text, lines) = cleaned.clean(&source);
             assert_eq!(text, plain(&source));
             assert_eq!(lines, text.trim_end().lines().count());
+
+            let shown: Vec<String> = cleaned.expanded(&source, 40).iter().map(|row| row.line.to_string()).collect();
+            let reference: Vec<String> = plain(&source)
+                .trim()
+                .lines()
+                .flat_map(|line| text_rows(line, 40, dim()))
+                .map(|row| row.prefixed(Span::raw("  ")).line.to_string())
+                .collect();
+            assert_eq!(shown, reference);
         }
     }
 }
