@@ -41,10 +41,9 @@ pub fn lines(agent: &Agent) -> Vec<Line<'static>> {
     }
     for (model, requests, usage) in models {
         let count = format!(" · {}", plural(requests, "request", "requests"));
-        let [input, cached, output] = [usage.input, usage.cached, usage.output].map(format_tokens);
         let used = match usage.total() {
             0 => "  The server reported no tokens.".into(),
-            _ => format!("  {input} input, {cached} of it cached · {output} output{}", cost_of(usage.cost)),
+            _ => used_line(&usage),
         };
         lines.push(vec![Span::raw(single_line(&model)), Span::styled(count, dim())].into());
         lines.push(Line::styled(used, dim()));
@@ -55,6 +54,13 @@ pub fn lines(agent: &Agent) -> Vec<Line<'static>> {
         }
     }
     lines
+}
+
+/// The line about the tokens of one model. The cache is left out when the server reported none of it.
+fn used_line(usage: &Usage) -> String {
+    let [input, cached, written, output] = [usage.input, usage.cached, usage.written, usage.output].map(format_tokens);
+    let cache = if usage.cached + usage.written == 0 { String::new() } else { format!(", {cached} cached, {written} written") };
+    format!("  {input} input{cache} · {output} output{}", cost_of(usage.cost))
 }
 
 fn limit_lines(title: &'static str, limits: &[Limit]) -> Vec<Line<'static>> {
@@ -196,5 +202,12 @@ mod tests {
             session.push(Entry::Usage { model: "m".into(), usage, late }).unwrap();
         }
         assert_eq!(by_model(&session), [("m".into(), 2, Usage { cost: 2.0, ..answered })]);
+    }
+
+    #[test]
+    fn the_cache_is_shown_only_when_the_server_reported_it() {
+        let usage = |cached, written| Usage { input: 120_000, cached, written, output: 4_000, cost: 0.0 };
+        assert_eq!(used_line(&usage(0, 0)), "  120k input · 4.0k output");
+        assert_eq!(used_line(&usage(90_000, 8_000)), "  120k input, 90k cached, 8.0k written · 4.0k output");
     }
 }
