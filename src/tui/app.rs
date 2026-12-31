@@ -903,6 +903,7 @@ impl App {
                     run.retry = Some((attempt, Instant::now() + delay, error));
                 }
             }
+            Event::Retract => view.transcript.discard_live(),
             Event::ToolStarted { id } => view.transcript.start_tool(&id),
             Event::ToolFinished(result) => {
                 self.shells.retain(|shell| shell.id != result.call_id);

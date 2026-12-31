@@ -44,6 +44,97 @@ refuse() {
   message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__gone"}' '{"type":"input_json_delta","partial_json":"{}"}' $1 "$result"
   message '{"type":"text"}' '{"type":"text_delta","text":"Yes."}' end_turn
 }
+start_refusal() {
+  count=$((count + 1))
+  echo >> "$spent"
+  say '{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":10}}}}'
+  say '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'
+  say '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$1"'"}}}'
+  say '{"type":"assistant","session_id":"session-'$$'","uuid":"'"$2"'","message":{"content":[{"type":"text","text":"'"$1"'"}]}}'
+}
+end_refusal() {
+  say '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
+  say '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"category":"cyber"}},"usage":{"output_tokens":2}}}'
+  say '{"type":"stream_event","event":{"type":"message_stop"}}'
+}
+retry_notice() {
+  say '{"type":"system","subtype":"informational","content":"The safeguards stopped the response above.","level":"notice"}'
+  say '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Your response was stopped by a safety classifier."}]},"refusal_retry":true,"refused_message_id":"msg-1"}'
+}
+fallback_text() {
+  start_refusal "Refusal 1." "refusal-1"
+  end_refusal
+  retry_notice
+  start_refusal "Refusal 2." "refusal-2"
+  retracted='["refusal-2"]'
+  say '{"type":"system","subtype":"model_refusal_fallback","scope":"'"$1"'","original_model":"haiku","fallback_model":"claude-opus-4-8","api_refusal_category":"cyber","retracted_message_uuids":'"$retracted"',"content":"flagged"}'
+  end_refusal
+  count=$((count + 1))
+  echo >> "$spent"
+  say '{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":10}}}}'
+  say '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'
+  say '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$2"'"}}}'
+  say '{"type":"assistant","session_id":"session-'$$'","uuid":"answer-'$$-$count'","supersedes":'"$retracted"',"message":{"content":[{"type":"text","text":"'"$2"'"}]}}'
+  say '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
+  say '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}}'
+  say '{"type":"stream_event","event":{"type":"message_stop"}}'
+  say '{"type":"result","total_cost_usd":'$(total)'}'
+}
+fallback_tool() {
+  start_refusal "Refusal 1." "refusal-1"
+  end_refusal
+  retry_notice
+  start_refusal "Refusal 2." "refusal-2"
+  say '{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"refused-call","name":"mcp__sai__read","input":{}}}}'
+  say '{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\"}"}}}'
+  say '{"type":"assistant","session_id":"session-'$$'","uuid":"refusal-call","message":{"content":[{"type":"tool_use","id":"refused-call","name":"mcp__sai__read","input":{"path":"a.txt"}}]}}'
+  retracted='["refusal-2","refusal-call"]'
+  say '{"type":"system","subtype":"model_refusal_fallback","scope":"session","original_model":"haiku","fallback_model":"claude-opus-4-8","api_refusal_category":"cyber","retracted_message_uuids":'"$retracted"',"content":"flagged"}'
+  say '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
+  say '{"type":"stream_event","event":{"type":"content_block_stop","index":1}}'
+  say '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"category":"cyber"}},"usage":{"output_tokens":2}}}'
+  say '{"type":"stream_event","event":{"type":"message_stop"}}'
+  count=$((count + 1))
+  echo >> "$spent"
+  say '{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":10}}}}'
+  say '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'
+  say '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Fallback."}}}'
+  say '{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__read","input":{}}}}'
+  say '{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\"}"}}}'
+  say '{"type":"assistant","session_id":"session-'$$'","uuid":"answer-'$$-$count'","supersedes":'"$retracted"',"message":{"content":[{"type":"text","text":"Fallback."},{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__read","input":{"path":"a.txt"}}]}}'
+  say '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
+  say '{"type":"stream_event","event":{"type":"content_block_stop","index":1}}'
+  say '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}}'
+  say '{"type":"stream_event","event":{"type":"message_stop"}}'
+  request call '"tools/call","params":{"name":"read","_meta":{"claudecode/toolUseId":"call-'$$'"}}'
+}
+no_fallback() {
+  start_refusal "Refusal 1." "refusal-1"
+  end_refusal
+  retry_notice
+  start_refusal "Refusal 2." "refusal-2"
+  say '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
+  say '{"type":"system","subtype":"model_refusal_no_fallback","original_model":"haiku","api_refusal_category":"cyber","content":""}'
+  say '{"type":"assistant","session_id":"session-'$$'","uuid":"error-'$$'","message":{"content":[{"type":"text","text":"API Error: flagged."}]}}'
+  say '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"category":"cyber"}},"usage":{"output_tokens":2}}}'
+  say '{"type":"stream_event","event":{"type":"message_stop"}}'
+  say '{"type":"result","is_error":true,"result":"API Error: flagged."}'
+}
+retry_success() {
+  start_refusal "Refusal 1." "refusal-1"
+  end_refusal
+  retry_notice
+  count=$((count + 1))
+  echo >> "$spent"
+  say '{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":10}}}}'
+  say '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'
+  say '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Retried."}}}'
+  say '{"type":"assistant","session_id":"session-'$$'","uuid":"answer-'$$-$count'","message":{"content":[{"type":"text","text":"Retried."}]}}'
+  say '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
+  say '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}}'
+  say '{"type":"stream_event","event":{"type":"message_stop"}}'
+  say '{"type":"result","total_cost_usd":'$(total)'}'
+}
 request() { say '{"type":"control_request","request_id":"'$1'","request":{"subtype":"mcp_message","message":{"id":7,"method":'"$2"'}}}'; }
 call() {
   message '{"type":"tool_use","id":"call-'$$'","name":"mcp__sai__'$1'"}' '{"type":"input_json_delta","partial_json":"'"$2"'"}' tool_use
@@ -61,6 +152,8 @@ while hear; do
       # The answer during a request can take a while, because it has the limits of the plan too.
       [ -e "$HOME/busy" ] && [ "${id%%'"'*}" = usage ] && continue
       say '{"type":"control_response","response":{"request_id":"'${id%%'"'*}'","response":{"session":{"total_cost_usd":'$(total)'}}}}' ;;
+    *'"subtype":"set_model"'*)
+      say '{"type":"control_response","response":{"request_id":"'${id%%'"'*}'","subtype":"success","response":{}}}' ;;
     *tools/list_changed*) request list '"tools/list"' ;;
     *'"shouldQuery":false'*) say '{"type":"result"}' ;;
     *'Summarize the conversation above'*) message '{"type":"text"}' '{"type":"text_delta","text":"Summary."}' end_turn ;;
@@ -75,6 +168,11 @@ while hear; do
     *'Wait for go'*) call bash '{\"command\":\"until [ -e go ]; do sleep 0.05; done\"}' ;;
     *'Fetch it'*) call web_fetch '{\"url\":\"http://127.0.0.1:1/\"}' ;;
     *'Ask a subagent'*) call subagent '{\"action\":\"start\",\"task\":\"Look\"}' ;;
+    *'Fall back locally'*) fallback_text local "Local." ;;
+    *'Fall back'*) fallback_text session "Fallback." ;;
+    *'Refuse a tool'*) fallback_tool ;;
+    *'Retry once'*) retry_success ;;
+    *'No fallback'*) no_fallback ;;
     *'"mcp_response"'*) [ -e "$HOME/busy" ] || message '{"type":"text"}' '{"type":"text_delta","text":"It says walrus."}' end_turn ;;
     *'"type":"user"'*'Read a.txt'* | *'Read a.txt'*'"type":"user"'*)
       case "$line" in *'fill the window'*) tokens=990000 ;; esac
@@ -153,7 +251,7 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
     assert_eq!(answer, "It says walrus.\n");
     let (arguments, lines) = starts.last().unwrap();
     assert!(arguments.contains(" --model haiku ") && arguments.contains(" --tools  --setting-sources  "), "{arguments}");
-    assert!(arguments.contains(r#" --settings {"crossSessionInbound":"refuse"} "#), "{arguments}");
+    assert!(arguments.contains(r#" --settings {"crossSessionInbound":"refuse","switchModelsOnFlag":true} "#), "{arguments}");
     assert!(!arguments.contains("--resume") && arguments.ends_with(" key= limit= outer= service=1http://bedrock"), "{arguments}");
     let system = std::fs::read_to_string(sandbox.path("home/system.md")).unwrap();
     assert!(system.starts_with("You are an assistant running inside sai") && !system.contains("Working directory: "), "{system}");
@@ -249,6 +347,91 @@ fn claude_code_keeps_the_conversation_and_sai_runs_the_tools() {
 }
 
 #[test]
+fn claude_code_reports_a_refusal_fallback_and_returns_to_the_chosen_model() {
+    let sandbox = sandbox("claude-fallback");
+    let output = command(&sandbox, &["-p", "Fall back"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Fallback.\n");
+    let warning = "Claude Code switched from haiku to claude-opus-4-8 after a safeguard flagged the request (cyber).";
+    assert!(String::from_utf8_lossy(&output.stderr).contains(warning), "{}", String::from_utf8_lossy(&output.stderr));
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    let answers: Vec<Value> = session
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .filter(|entry: &Value| entry["type"] == "message" && entry["role"] == "assistant")
+        .collect();
+    assert_eq!(answers.last().unwrap()["model"], "claude-code/haiku", "{session}");
+    assert!(!session.contains("Refusal") && !session.contains("claude-opus-4-8"), "{session}");
+    assert_eq!(sandbox.usage(), [(30, 6)]);
+}
+
+#[test]
+fn claude_code_counts_the_tokens_of_one_refusal_once() {
+    let sandbox = sandbox("claude-one-refusal");
+    let output = command(&sandbox, &["-p", "Retry once"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Retried.\n", "{}", String::from_utf8_lossy(&output.stderr));
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    assert!(!session.contains("Refusal"), "{session}");
+    assert_eq!(sandbox.usage(), [(20, 4)]);
+}
+
+#[test]
+fn claude_code_drops_a_refused_tool_call_and_resets_before_the_tool_result() {
+    let sandbox = sandbox("claude-fallback-tool");
+    let output = command(&sandbox, &["-p", "Refuse a tool"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "It says walrus.\n", "{}", String::from_utf8_lossy(&output.stderr));
+    let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
+    assert!(!session.contains("Refusal") && !session.contains("refused-call") && !session.contains("claude-opus-4-8"), "{session}");
+    assert!(session.contains("Fallback.") && session.contains("It says walrus."), "{session}");
+    let log = logs(&sandbox).into_iter().find(|log| log.contains("Refuse a tool")).unwrap();
+    let reset = log.find(r#""subtype":"set_model","model":"haiku""#).unwrap_or_else(|| panic!("No set_model in {log}"));
+    let result = log.rfind(r#""mcp_response""#).unwrap_or_else(|| panic!("No tool result in {log}"));
+    assert!(reset < result, "{log}");
+    assert_eq!(log.matches(r#""subtype":"set_model""#).count(), 1, "{log}");
+    assert_eq!(sandbox.usage(), [(30, 7), (5, 3)]);
+}
+
+#[test]
+fn a_fallback_resets_the_model_before_the_next_request() {
+    let sandbox = sandbox("claude-fallback-next");
+    let mut terminal = Terminal::start(command(&sandbox, &[]), "");
+    terminal.write("Fall back\r");
+    terminal.wait_for("Fallback.");
+    assert!(!terminal.has("Refusal 1.") && !terminal.has("Refusal 2."));
+    terminal.wait_until_gone("Working");
+    terminal.write("Sure?\r");
+    terminal.wait_for("Yes.");
+    terminal.wait_until_gone("Working");
+    let log = logs(&sandbox).join("\n");
+    assert_eq!(log.matches(r#""subtype":"set_model""#).count(), 1, "{log}");
+    let reset = log.find(r#""subtype":"set_model","model":"haiku""#).unwrap_or_else(|| panic!("No set_model in {log}"));
+    let next_user = log.find("Sure?").unwrap_or_else(|| panic!("No next user message in {log}"));
+    assert!(reset < next_user, "{log}");
+
+    terminal.write("Fall back locally\r");
+    terminal.wait_for("Local.");
+    terminal.wait_until_gone("Working");
+    terminal.write("Sure?\r");
+    terminal.wait_for("Yes.");
+    terminal.wait_until_gone("Working");
+    let log = logs(&sandbox).join("\n");
+    assert_eq!(log.matches(r#""subtype":"set_model""#).count(), 1, "{log}");
+    terminal.close();
+}
+
+#[test]
+fn claude_code_reports_when_no_fallback_runs() {
+    let sandbox = sandbox("claude-no-fallback");
+    let output = command(&sandbox, &["-p", "No fallback"]).output().unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("Claude Code did not switch from haiku after a safeguard flagged the request (cyber)."), "{error}");
+    assert!(error.contains("API Error: flagged."), "{error}");
+    assert!(!error.contains("Refusal 1.") && !error.contains("Refusal 2."), "{error}");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Refusal"), "{}", String::from_utf8_lossy(&output.stdout));
+    assert_eq!(sandbox.usage(), [(20, 4)]);
+}
+
+#[test]
 fn only_a_conversation_with_the_user_pays_for_a_long_cache() {
     let sandbox = sandbox("claude-cache");
     sandbox.write("home/config.toml", "[compaction]\nkeep_tokens = 1\n[providers.claude-code]\ntype = \"claude-code\"\n");
@@ -258,7 +441,8 @@ fn only_a_conversation_with_the_user_pays_for_a_long_cache() {
     let logs = logs(&sandbox);
     let has_short_cache = |message: &str| {
         let log = logs.iter().find(|log| log.contains(message)).unwrap();
-        log.lines().next().unwrap().contains(r#""promptCacheTtl":"5m""#)
+        let arguments = log.lines().next().unwrap();
+        arguments.contains(r#""promptCacheTtl":"5m""#) && arguments.contains(r#""switchModelsOnFlag":true"#)
     };
     // The main agent, its subagent, and a summary.
     assert_eq!(["Ask a subagent", r"<task>\nLook", "Summarize the conversation above"].map(has_short_cache), [false, true, true]);

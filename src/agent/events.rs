@@ -41,6 +41,8 @@ pub enum Event {
         delay: Duration,
         error: String,
     },
+    /// Claude Code took back the response that was arriving.
+    Retract,
     ToolStarted {
         id: String,
     },

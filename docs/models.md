@@ -111,6 +111,9 @@ type = "claude-code"
 sai runs `claude` only to talk to the model.
 Tools, permissions, skills and MCP servers are those of sai.
 The settings and hooks of Claude Code do not apply.
+If a safeguard flags a request, Claude Code may answer once on a fallback model.
+sai shows a warning with both models and the category when Claude Code reports one.
+The next request goes back to the chosen model.
 
 Requests count against the limits of your plan.
 They use the account that is signed in, also when `ANTHROPIC_API_KEY` is set.
