@@ -2247,7 +2247,7 @@ impl App {
             StatusHit::Command(command @ ("cd" | "rename")) => {
                 if self.composer.is_empty() {
                     self.focus = Focus::Input;
-                    self.composer.paste(&format!("/{command} "), false);
+                    self.composer.type_text(&format!("/{command} "));
                 } else {
                     self.notify(format!("Finish your draft before /{command}"));
                 }

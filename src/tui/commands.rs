@@ -1328,7 +1328,7 @@ impl App {
             }
             Kind::Effort => self.set_level(&item.id)?,
             // A command means the same in the side chat, where the help can be opened too.
-            Kind::Help if is_command(&item) => drop(self.typing().paste(&format!("{} ", item.id), true)),
+            Kind::Help if is_command(&item) => drop(self.typing().type_text(&format!("{} ", item.id))),
             Kind::Permissions if item.id == "classifier" => self.open_classifier(),
             Kind::Permissions => self.set_mode(Mode::named(&item.id)?),
             Kind::Pins => {
