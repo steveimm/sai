@@ -23,7 +23,8 @@ pub fn tools(request: &Request<'_>) -> Value {
             "inputSchema": function["parameters"]
         })
     };
-    request.tools.iter().filter(|_| request.allow_tools).map(tool).collect()
+    // A summary sends the tools too, so that the prompt stays the same. It has no worker for their results.
+    request.tools.iter().map(tool).collect()
 }
 
 pub fn result(message: &Value) -> Value {

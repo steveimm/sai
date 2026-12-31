@@ -34,9 +34,30 @@ while IFS= read -r line; do
     *'"method":"thread/start"'*)
       result='{"thread":{"id":"thread"},"isolatedDynamicTools":true}'
       [ ! -e "$HOME/old" ] || result='{"thread":{"id":"thread"}}' ;;
-    *'"method":"thread/inject_items"'*) result='{}' ;;
+    *'"method":"thread/inject_items"'*)
+      printf '%s\n' "$line" > "$HOME/items"
+      result='{}' ;;
     *'"method":"turn/start"'*)
       say '{"id":'$id',"result":{"turn":{"id":"turn"}}}'
+      if [ -e "$HOME/full" ]; then
+        rm "$HOME/full"
+        say '{"method":"error","params":{"error":{"message":"The request does not fit the context window.","codexErrorInfo":"contextWindowExceeded"}}}'
+        exit
+      fi
+      if grep -q "do not call any tool" "$HOME/items" 2>/dev/null; then
+        if [ -e "$HOME/calls" ]; then
+          item first
+          completed 9 3
+          say '{"method":"item/tool/call","id":91,"params":{"turnId":"turn","tool":"read","callId":"first","arguments":{"path":"a.txt"}}}'
+          hear || exit 1
+          exit
+        fi
+        say '{"method":"item/agentMessage/delta","params":{"delta":"Summary."}}'
+        say '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"Summary."}}}'
+        completed 14 1
+        say '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'
+        exit
+      fi
       item first
       if [ -e "$HOME/writes" ]; then
         item second
@@ -235,4 +256,35 @@ fn rejecting_the_second_codex_write_also_stops_the_first() {
     assert!(!sandbox.path("work/b").exists());
     let session = std::fs::read_to_string(sandbox.session_file()).unwrap();
     assert!(session.contains("the user rejected another call of this response"));
+}
+
+#[test]
+fn a_summary_sends_the_same_tools_as_the_conversation() {
+    let sandbox = Sandbox::new("codex-summary", |_, _| text("Not asked."));
+    sandbox.write("home/config.toml", CONFIG);
+    sandbox.write("work/a.txt", "walrus");
+    sandbox.write("home/full", "");
+    let output = command(&sandbox, &["-p", "Read a.txt"]).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"Done.\n");
+
+    let log = std::fs::read_to_string(sandbox.path("home/log")).unwrap();
+    let requests: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let starts: Vec<&Value> = requests.iter().filter(|request| request["method"] == "thread/start").collect();
+    assert_eq!(starts.len(), 3, "conversation, summary and the conversation again");
+    assert_eq!(starts[1]["params"]["dynamicTools"], starts[0]["params"]["dynamicTools"]);
+    assert!(starts[1]["params"]["dynamicTools"].as_array().unwrap().iter().any(|tool| tool["name"] == "read"));
+}
+
+#[test]
+fn a_tool_call_during_a_summary_gives_the_error_of_the_summary() {
+    let sandbox = Sandbox::new("codex-summary-call", |_, _| text("Not asked."));
+    sandbox.write("home/config.toml", CONFIG);
+    sandbox.write("work/a.txt", "walrus");
+    sandbox.write("home/full", "");
+    sandbox.write("home/calls", "");
+    let output = command(&sandbox, &["-p", "Read a.txt"]).output().unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("The model called a tool instead of answering."), "{error}");
 }

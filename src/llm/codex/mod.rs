@@ -252,15 +252,17 @@ async fn receive(request: &Request<'_>, message: &mut Assistant, on: &mut impl F
             _ => continue,
         }
         if complete && !order.is_empty() && order.len() == calls.len() {
-            let worker = request.codex.context("Codex asked for a tool when none was offered.")?;
             let ordered = order.iter().map(|id| calls.remove(id)).collect::<Option<Vec<_>>>().context("Codex sent mismatched tool IDs.")?;
             for (index, (_, call)) in ordered.iter().enumerate() {
                 on(Delta::Tool { index, name: &call.name, arguments: &call.arguments });
                 message.tool_calls.push(call.clone());
             }
             message.stop = Stop::Tools;
-            let history = history(request, &request.messages);
-            *worker.0.lock().unwrap() = Some(Waiting { process, turn, history, calls: ordered });
+            // A summary has no worker for the results, so its thread ends with the process, as in Claude Code.
+            if let Some(worker) = request.codex {
+                let history = history(request, &request.messages);
+                *worker.0.lock().unwrap() = Some(Waiting { process, turn, history, calls: ordered });
+            }
             return Ok(());
         }
         limit = if complete { FINISH_TIMEOUT } else { IDLE_TIMEOUT };
