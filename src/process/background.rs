@@ -712,7 +712,9 @@ impl Background {
                     Ok(result) => {
                         // Failed checks leave `previous` alone, so recovering to the same output is not a change.
                         previous_error = None;
-                        previous.replace(result.clone()).is_some_and(|old| old != result).then_some("changed")
+                        let changed = previous.is_some() && previous.as_ref() != Some(&result);
+                        previous = Some(result);
+                        changed.then_some("changed")
                     }
                 }
             };
