@@ -109,22 +109,25 @@ pub struct ToolCall {
 
 impl ToolCall {
     pub fn parsed(&self) -> Result<Map<String, Value>, serde_json::Error> {
-        serde_json::from_str(&self.valid_json())
+        if let Ok(arguments) = serde_json::from_str(&self.arguments) {
+            return Ok(arguments);
+        }
+        serde_json::from_str(&self.valid_json().0)
     }
 
-    /// The arguments as sent, or with invalid characters escaped when that makes them valid JSON.
-    fn valid_json(&self) -> Cow<'_, str> {
-        let is_object = |text: &str| serde_json::from_str::<Map<String, Value>>(text).is_ok();
+    /// The arguments as sent, or with invalid characters escaped when that makes them valid JSON, and whether that text is an object.
+    fn valid_json(&self) -> (Cow<'_, str>, bool) {
         if self.arguments.trim().is_empty() {
-            return "{}".into();
+            return ("{}".into(), true);
         }
-        if !is_object(&self.arguments) {
-            let repaired = escape_strings(&self.arguments);
-            if is_object(&repaired) {
-                return repaired.into();
-            }
+        if serde_json::from_str::<Map<String, Value>>(&self.arguments).is_ok() {
+            return (self.arguments.as_str().into(), true);
         }
-        self.arguments.as_str().into()
+        let repaired = escape_strings(&self.arguments);
+        if serde_json::from_str::<Map<String, Value>>(&repaired).is_ok() {
+            return (repaired.into(), true);
+        }
+        (self.arguments.as_str().into(), false)
     }
 }
 
@@ -612,7 +615,8 @@ fn assistant_wire(message: &Assistant, model: &Model) -> Value {
     if !message.tool_calls.is_empty() {
         let call = |call: &ToolCall| {
             // Chat templates parse the arguments, so invalid JSON would fail every later request.
-            let arguments = if call.parsed().is_ok() { call.valid_json() } else { "{}".into() };
+            let (json, is_object) = call.valid_json();
+            let arguments = if is_object { json } else { "{}".into() };
             let mut wire = json!({ "id": call.id, "type": "function", "function": { "name": call.name, "arguments": arguments } });
             if let Some(extra) = call.extra_content.as_ref().filter(|_| message.model == model.name()) {
                 wire["extra_content"] = extra.clone();
