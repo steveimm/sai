@@ -1,5 +1,39 @@
 # Changelog
 
+## [2.2.2](https://github.com/steveimm/sai/compare/v2.2.1...v2.2.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* ask for quick fixes with the errors at their current places ([d8b70e8](https://github.com/steveimm/sai/commit/d8b70e8b9ac95420d8307203cadb04a51a084e70))
+* keep a long chain of links from leading out of a project ([9d631dc](https://github.com/steveimm/sai/commit/9d631dcc32cb082422c07830fc5f98b574155816))
+* keep an older draft from replacing a newer unsaved text ([#184](https://github.com/steveimm/sai/issues/184)) ([d8b70e8](https://github.com/steveimm/sai/commit/d8b70e8b9ac95420d8307203cadb04a51a084e70))
+* keep the output after a cut escape sequence ([#181](https://github.com/steveimm/sai/issues/181)) ([86a64fe](https://github.com/steveimm/sai/commit/86a64fed25f735db4e3c750b0bcc759c77d24344))
+* leave the queue of the main agent alone in the side chat ([#190](https://github.com/steveimm/sai/issues/190)) ([f9463f2](https://github.com/steveimm/sai/commit/f9463f25718586adb51cf12fff0c8a97af2fb4a8))
+* name no lines of a mention in the staged side of a diff ([d8b70e8](https://github.com/steveimm/sai/commit/d8b70e8b9ac95420d8307203cadb04a51a084e70))
+* refuse a commit with staged files outside of the project folder ([9d631dc](https://github.com/steveimm/sai/commit/9d631dcc32cb082422c07830fc5f98b574155816))
+* refuse a skill address with a query or a fragment ([86a64fe](https://github.com/steveimm/sai/commit/86a64fed25f735db4e3c750b0bcc759c77d24344))
+* report when Claude Code falls back to another model after a safeguard flag ([#191](https://github.com/steveimm/sai/issues/191)) ([f4a6f93](https://github.com/steveimm/sai/commit/f4a6f93c8db68e10aa93fbdb0b99730a9ca6e0c8)), refs [#170](https://github.com/steveimm/sai/issues/170)
+* send a pasted text that starts with / as a message ([77b7364](https://github.com/steveimm/sai/commit/77b7364d63c45551a6664fb3b9bf86a872b659e5))
+* send the tools of the conversation to Codex for summaries too ([#189](https://github.com/steveimm/sai/issues/189)) ([2419990](https://github.com/steveimm/sai/commit/2419990873427eb034683f76e33f18d8c18e5ce5))
+* show a changed picture whose name is not UTF-8 from its own file ([9d631dc](https://github.com/steveimm/sai/commit/9d631dcc32cb082422c07830fc5f98b574155816))
+* show cache writes in /usage and leave out what the server did not report ([#185](https://github.com/steveimm/sai/issues/185)) ([77b7364](https://github.com/steveimm/sai/commit/77b7364d63c45551a6664fb3b9bf86a872b659e5))
+* start Codex threads in the folder of the agent ([77b7364](https://github.com/steveimm/sai/commit/77b7364d63c45551a6664fb3b9bf86a872b659e5))
+* stop the part of a language server that the button was pressed for ([d8b70e8](https://github.com/steveimm/sai/commit/d8b70e8b9ac95420d8307203cadb04a51a084e70))
+
+
+### Performance Improvements
+
+* check the size of a clipboard text or image before encoding it ([b23e815](https://github.com/steveimm/sai/commit/b23e815a068367eff2e6ea1d1d931bdc8fb1a650))
+* clean and wrap a streaming thought one line at a time ([77b7364](https://github.com/steveimm/sai/commit/77b7364d63c45551a6664fb3b9bf86a872b659e5))
+* collect the places of a symbol without copying them for each one ([d8b70e8](https://github.com/steveimm/sai/commit/d8b70e8b9ac95420d8307203cadb04a51a084e70))
+* keep one copy of the output of a watcher ([86a64fe](https://github.com/steveimm/sai/commit/86a64fed25f735db4e3c750b0bcc759c77d24344))
+* leave the views alone when the errors have not changed ([d8b70e8](https://github.com/steveimm/sai/commit/d8b70e8b9ac95420d8307203cadb04a51a084e70))
+* match the filter of a dialog once per change ([77b7364](https://github.com/steveimm/sai/commit/77b7364d63c45551a6664fb3b9bf86a872b659e5))
+* skip repeated work in the git summary, terminal links and pane sizes ([#186](https://github.com/steveimm/sai/issues/186)) ([ebfba7d](https://github.com/steveimm/sai/commit/ebfba7d85aa3587167bf1ff9f6844210eac6b6fd))
+* skip repeated work when tool calls run and requests are built ([#187](https://github.com/steveimm/sai/issues/187)) ([567c47e](https://github.com/steveimm/sai/commit/567c47ef8d7776cf4202c904c5912466b27e56ee))
+* take the label of a stopped task from the task itself ([b23e815](https://github.com/steveimm/sai/commit/b23e815a068367eff2e6ea1d1d931bdc8fb1a650))
+
 ## [2.2.1](https://github.com/steveimm/sai/compare/v2.2.0...v2.2.1) (2026-12-31)
 
 
