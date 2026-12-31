@@ -407,7 +407,7 @@ fn tab_sends_a_follow_up_that_waits_until_the_agent_is_done() {
 
 /// Answers a recap once it is allowed to, and says how many there were before it.
 fn recap(request: &Value, can_answer: &AtomicBool, count: &AtomicUsize) -> Option<Reply> {
-    if !last(request).contains("Write a recap") {
+    if !last(request).contains("Recap the conversation above") {
         return None;
     }
     let number = count.fetch_add(1, Ordering::Relaxed);

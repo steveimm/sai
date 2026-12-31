@@ -16,8 +16,8 @@ const OFF: &str = "Memory is off now. This replaces all instructions about it: d
 fn section(request: &Value) -> Option<(&str, &str)> {
     let start = system(request).find("# Memory\n")?;
     let section = system(request)[start..].split("\n\n").next().unwrap();
-    let (_, rest) = section.split_once("You keep notes for later sessions in ").unwrap();
-    Some((section, rest.split_once(". Write and change").unwrap().0))
+    let (_, rest) = section.split_once("Your notes for later sessions are in ").unwrap();
+    Some((section, rest.split_once(". A `<sai>` message").unwrap().0))
 }
 
 /// What sai has said about memory in the conversation, the oldest first.
@@ -93,7 +93,7 @@ fn go_back(terminal: &mut Terminal, message: &str, latest: &str) {
 
 fn echo(request: &Value) -> Reply {
     let asked = last(request);
-    if asked.contains("Write a handoff summary") {
+    if asked.contains("Summarize the conversation above") {
         return text("Summary of it.");
     }
     text(&format!("Answer to {}.", asked.rsplit("\n\n").next().unwrap()))
@@ -313,7 +313,7 @@ fn the_system_prompt_and_the_conversation_agree_wherever_the_session_goes_on() {
     reload(&mut terminal);
     switch(&mut terminal, true);
     let seven = send(&mut terminal, &sandbox, "seven");
-    assert!(section(&seven).is_none() && told(&seven).len() == 5 && told(&seven)[4].contains("\n\n# Memory\nYou keep notes "));
+    assert!(section(&seven).is_none() && told(&seven).len() == 5 && told(&seven)[4].contains("\n\n# Memory\nYour notes "));
     check(&seven, false, Some(told(&seven)[4].into()));
 
     terminal.write("/cd ../other\r");
