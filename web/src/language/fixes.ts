@@ -27,8 +27,8 @@ function questionAt(view: EditorView, only?: string[]): lsp.CodeActionParams | u
     const [plugin, server] = [LSPPlugin.get(view), serverOfView(view)]
     if (!plugin || !server?.isReady() || !plugin.client.serverCapabilities?.codeActionProvider) return undefined
     const file = server.fileOf(view)
-    // A view that the server has not caught up with has no errors in a text that it knows.
-    if (!file || plugin.syncedDoc !== file.doc) return undefined
+    // The server does not have this text yet, and its last errors can be for the one before.
+    if (!file || file.errorsDoc !== file.doc || plugin.syncedDoc !== file.doc) return undefined
     const { doc, selection } = view.state
     const { from, to, head } = selection.main
     // The places of the errors are in the text that the server has, and the question is sent with this one.
