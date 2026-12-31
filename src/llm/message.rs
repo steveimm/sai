@@ -670,7 +670,7 @@ mod tests {
                     memory: Some(Memory { folder: "/notes".into(), notes: vec![foreign()], left_out: 0 }),
                     with_section: false,
                 },
-                "Memory is on, as the section ",
+                "Memory is on. ",
             ),
             (Message::Interrupted, "The work was interrupted here on request."),
             (Message::Updates { updates: vec![serde_json::from_value(update).unwrap()] }, "Background updates."),

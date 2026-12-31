@@ -943,7 +943,7 @@ impl Agent {
         let subagents = self.subagents.list();
         let paused = subagents.iter().filter(|child| child.progress().status == subagent::Status::Paused);
         let labels: Vec<String> = paused.map(|child| format!("{}: {}", child.id(), child.title)).collect();
-        let intro = "These subagents are paused. Resume one with its ID, and it goes on with all it knows:";
+        let intro = "These subagents are paused:";
         (!labels.is_empty()).then(|| format!("{intro}\n- {}", labels.join("\n- ")))
     }
 
