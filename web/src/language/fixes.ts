@@ -136,7 +136,8 @@ const look = ViewPlugin.fromClass(
         }
 
         update({ view, docChanged, selectionSet, transactions }: ViewUpdate) {
-            if (!docChanged && !selectionSet && !transactions.some(({ effects }) => effects.length > 0)) return
+            // The lamp of this plugin is its own answer and asks for nothing again.
+            if (!docChanged && !selectionSet && !transactions.some(({ effects }) => effects.some((effect) => !effect.is(setLamp)))) return
             clearTimeout(this.timer)
             this.timer = setTimeout(async () => {
                 const { state } = view
