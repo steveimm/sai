@@ -27,16 +27,20 @@ function questionAt(view: EditorView, only?: string[]): lsp.CodeActionParams | u
     const [plugin, server] = [LSPPlugin.get(view), serverOfView(view)]
     if (!plugin || !server?.isReady() || !plugin.client.serverCapabilities?.codeActionProvider) return undefined
     const file = server.fileOf(view)
-    // The server does not have this text yet, and its last errors can be for the one before.
-    if (!file || file.errorsDoc !== file.doc || plugin.syncedDoc !== file.doc) return undefined
+    // A view that the server has not caught up with has no errors in a text that it knows.
+    if (!file || plugin.syncedDoc !== file.doc) return undefined
     const { doc, selection } = view.state
     const { from, to, head } = selection.main
     // The places of the errors are in the text that the server has, and the question is sent with this one.
     const at = (position: lsp.Position) => plugin.unsyncedChanges.mapPos(offsetOf(file.doc, position))
-    const errors = (server.errors().get(file.path) || []).map(({ range, ...error }) => {
-        const start = at(range.start)
-        return { ...error, range: { start: plugin.toPosition(start), end: plugin.toPosition(Math.max(start, at(range.end))) } }
-    })
+    // Errors that the server has not said for this text yet would go out at the wrong places, so the question names none.
+    const errors =
+        file.errorsDoc === file.doc
+            ? (server.errors().get(file.path) || []).map(({ range, ...error }) => {
+                  const start = at(range.start)
+                  return { ...error, range: { start: plugin.toPosition(start), end: plugin.toPosition(Math.max(start, at(range.end))) } }
+              })
+            : []
     const isIn = (error: lsp.Diagnostic, from: number, to: number) => {
         return offsetOf(doc, error.range.start) <= to && offsetOf(doc, error.range.end) >= from
     }
