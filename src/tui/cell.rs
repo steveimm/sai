@@ -211,7 +211,10 @@ impl Tool {
 
     /// What the main agent writes to a subagent.
     fn task(&self) -> Option<String> {
-        let action = argument(&self.arguments, "action").filter(|_| self.name == "subagent")?;
+        if self.name != "subagent" {
+            return None;
+        }
+        let action = argument(&self.arguments, "action")?;
         argument(&self.arguments, "task").filter(|task| matches!(action.as_str(), "start" | "resume") && !task.trim().is_empty())
     }
 
