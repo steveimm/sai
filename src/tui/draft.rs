@@ -4,6 +4,7 @@ use std::sync::{Arc, LazyLock};
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
+use crossterm::event::KeyCode;
 use ratatui::style::Style;
 use regex::Regex;
 use unicode_segmentation::UnicodeSegmentation;
@@ -397,5 +398,40 @@ impl Draft {
             }
             start = line_end + 1;
         }
+    }
+}
+
+/// What a key does with the text at the cursor, for the keys that the composer and the one-line fields of a form share.
+pub enum Editing {
+    /// Puts a character before the cursor.
+    Type(char),
+    /// Removes a range. `kills` keeps what is removed for pasting it back in the composer.
+    Cut { range: Range<usize>, kills: bool },
+    /// Moves the cursor.
+    Move(usize),
+}
+
+/// Maps the keys that both the composer and the fields of a form edit with. None for a key of only one of them.
+pub fn shared_edit(draft: &Draft, at: usize, code: KeyCode, ctrl: bool, alt: bool) -> Option<Editing> {
+    let word = ctrl || alt;
+    let cut = |range: Range<usize>, kills| Some(Editing::Cut { range, kills });
+    match code {
+        KeyCode::Char(c) if !word => Some(Editing::Type(c)),
+        KeyCode::Backspace if word => cut(draft.word(at, Draft::previous)..at, true),
+        KeyCode::Delete if word => cut(at..draft.word(at, Draft::next), true),
+        KeyCode::Backspace => cut(draft.previous(at)..at, false),
+        KeyCode::Delete => cut(at..draft.next(at), false),
+        KeyCode::Char('w') if ctrl && !alt => cut(draft.word(at, Draft::previous)..at, true),
+        KeyCode::Char('d') if ctrl && !alt => cut(at..draft.next(at), false),
+        KeyCode::Char('d') if alt && !ctrl => cut(at..draft.word(at, Draft::next), true),
+        KeyCode::Left if word => Some(Editing::Move(draft.word(at, Draft::previous))),
+        KeyCode::Right if word => Some(Editing::Move(draft.word(at, Draft::next))),
+        KeyCode::Left => Some(Editing::Move(draft.previous(at))),
+        KeyCode::Right => Some(Editing::Move(draft.next(at))),
+        KeyCode::Char('b') if ctrl && !alt => Some(Editing::Move(draft.previous(at))),
+        KeyCode::Char('f') if ctrl && !alt => Some(Editing::Move(draft.next(at))),
+        KeyCode::Char('b') if alt && !ctrl => Some(Editing::Move(draft.word(at, Draft::previous))),
+        KeyCode::Char('f') if alt && !ctrl => Some(Editing::Move(draft.word(at, Draft::next))),
+        _ => None,
     }
 }

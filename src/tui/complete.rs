@@ -58,7 +58,7 @@ pub fn match_files(files: &FileIndex, query: &str) -> Vec<Item> {
 }
 
 /// Puts a path with spaces in quotes.
-pub fn quote(path: &str) -> String {
+fn quote(path: &str) -> String {
     if path.contains(char::is_whitespace) { format!("\"{path}\"") } else { path.into() }
 }
 

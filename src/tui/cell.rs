@@ -265,7 +265,7 @@ impl Tool {
         json!({ "command": command }).to_string()
     }
 
-    pub fn is_command(&self) -> bool {
+    fn is_command(&self) -> bool {
         self.name == "bash" || self.name == SHELL
     }
 

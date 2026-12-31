@@ -9,7 +9,7 @@ use crate::text::{plain, single_line};
 use crate::tui::cell::Icon;
 use crate::tui::composer::is_system_key;
 use crate::tui::dialog::{SIDE_COLUMNS, TOP_ROWS, draw_frame, frame_rows, inner_width, title};
-use crate::tui::draft::{Draft, paste_line};
+use crate::tui::draft::{Draft, Editing, paste_line, shared_edit};
 use crate::tui::row::{self, truncate, wrap};
 use crate::tui::theme::{accent, dim};
 
@@ -124,51 +124,38 @@ impl Field {
 fn edit(draft: &mut Draft, cursor: &mut usize, key: KeyEvent) -> bool {
     let at = *cursor;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    let by_word = ctrl || key.modifiers.contains(KeyModifiers::ALT);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
     let end = draft.text.len();
-    let cut = match key.code {
-        KeyCode::Char(c) if !by_word => {
+    let cut = match shared_edit(draft, at, key.code, ctrl, alt) {
+        Some(Editing::Type(c)) => {
             draft.insert(at, Draft::plain(c));
             *cursor += c.len_utf8();
             return true;
         }
-        KeyCode::Backspace if by_word => draft.word(at, Draft::previous)..at,
-        KeyCode::Delete if by_word => at..draft.word(at, Draft::next),
-        KeyCode::Backspace => draft.previous(at)..at,
-        KeyCode::Delete => at..draft.next(at),
-        KeyCode::Char('w') if ctrl => draft.word(at, Draft::previous)..at,
-        KeyCode::Char('d') if ctrl => at..draft.next(at),
-        KeyCode::Char('d') if by_word => at..draft.word(at, Draft::next),
-        KeyCode::Char('u') if ctrl => 0..at,
-        KeyCode::Char('k') if ctrl => at..end,
-        code => {
-            *cursor = match code {
-                KeyCode::Left if by_word => draft.word(at, Draft::previous),
-                KeyCode::Right if by_word => draft.word(at, Draft::next),
-                KeyCode::Left => draft.previous(at),
-                KeyCode::Right => draft.next(at),
-                KeyCode::Home => 0,
-                KeyCode::End => end,
-                KeyCode::Char('a') if ctrl => 0,
-                KeyCode::Char('e') if ctrl => end,
-                KeyCode::Char('b') if by_word => {
-                    if ctrl {
-                        draft.previous(at)
-                    } else {
-                        draft.word(at, Draft::previous)
-                    }
-                }
-                KeyCode::Char('f') if by_word => {
-                    if ctrl {
-                        draft.next(at)
-                    } else {
-                        draft.word(at, Draft::next)
-                    }
-                }
-                _ => at,
-            };
+        Some(Editing::Cut { range, .. }) => range,
+        Some(Editing::Move(to)) => {
+            *cursor = to;
             return false;
         }
+        None => match key.code {
+            KeyCode::Char('w') if ctrl => draft.word(at, Draft::previous)..at,
+            KeyCode::Char('d') if ctrl => at..draft.next(at),
+            KeyCode::Char('u') if ctrl => 0..at,
+            KeyCode::Char('k') if ctrl => at..end,
+            code => {
+                *cursor = match code {
+                    KeyCode::Home => 0,
+                    KeyCode::End => end,
+                    KeyCode::Char('a') if ctrl => 0,
+                    KeyCode::Char('e') if ctrl => end,
+                    // Only ctrl+alt is left here, which moves by a character as ctrl does.
+                    KeyCode::Char('b') if ctrl => draft.previous(at),
+                    KeyCode::Char('f') if ctrl => draft.next(at),
+                    _ => return false,
+                };
+                return false;
+            }
+        },
     };
     *cursor = cut.start;
     let has_changed = !cut.is_empty();

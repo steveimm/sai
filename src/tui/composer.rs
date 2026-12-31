@@ -16,7 +16,7 @@ use crate::text::composed;
 use crate::tui::click::Click;
 use crate::tui::commands::{is_alias, is_builtin};
 use crate::tui::complete::{self, Command, Folders, Popup, Source};
-use crate::tui::draft::{Draft, Image, Prompt, TAB, TextRow, clean_paste, pasted_image};
+use crate::tui::draft::{Draft, Editing, Image, Prompt, TAB, TextRow, clean_paste, pasted_image, shared_edit};
 use crate::tui::row;
 use crate::tui::theme::{accent, bold, dim, reversed, theme};
 
@@ -214,36 +214,23 @@ impl Composer {
     }
 
     fn edit_key(&mut self, code: KeyCode, ctrl: bool, alt: bool) -> Key {
-        let word = ctrl || alt;
         let at = self.cursor;
+        if let Some(editing) = shared_edit(&self.draft, at, code, ctrl, alt) {
+            return match editing {
+                Editing::Type(c) => self.type_text(c.encode_utf8(&mut [0; 4])),
+                Editing::Cut { range, kills: true } => self.kill(if range.end == at { range.start } else { range.end }),
+                Editing::Cut { range, .. } => self.delete(range),
+                Editing::Move(to) => self.go(to),
+            };
+        }
         let draft = &self.draft;
         match code {
-            KeyCode::Char(c) if !word => self.type_text(c.encode_utf8(&mut [0; 4])),
-            KeyCode::Left if word => self.go(draft.word(at, Draft::previous)),
-            KeyCode::Right if word => self.go(draft.word(at, Draft::next)),
-            KeyCode::Backspace if word => self.kill(draft.word(at, Draft::previous)),
-            KeyCode::Delete if word => self.kill(draft.word(at, Draft::next)),
-            KeyCode::Left => self.go(draft.previous(at)),
-            KeyCode::Right => self.go(draft.next(at)),
             KeyCode::Home => self.go(draft.line_start(at)),
             KeyCode::End => self.go(draft.line_end(at)),
-            KeyCode::Backspace => self.delete(draft.previous(at)..at),
-            KeyCode::Delete => self.delete(at..draft.next(at)),
-
-            KeyCode::Char(c) if !ctrl => match c {
-                'b' => self.go(draft.word(at, Draft::previous)),
-                'f' => self.go(draft.word(at, Draft::next)),
-                'd' => self.kill(draft.word(at, Draft::next)),
-                _ => Key::Ignored,
-            },
             KeyCode::Char(c) if !alt => match c {
                 'j' => self.type_text("\n"),
-                'b' => self.go(draft.previous(at)),
-                'f' => self.go(draft.next(at)),
                 'a' => self.go(draft.line_start(at)),
                 'e' => self.go(draft.line_end(at)),
-                'd' => self.delete(at..draft.next(at)),
-                'w' => self.kill(draft.word(at, Draft::previous)),
                 // At the edge of a line the line break itself is removed.
                 'u' if draft.line_start(at) == at => self.kill(draft.previous(at)),
                 'u' => self.kill(draft.line_start(at)),
