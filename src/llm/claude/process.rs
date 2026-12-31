@@ -27,9 +27,9 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How much of its standard error is kept for the message when it ends.
 const MAX_ERROR: usize = 1000;
 /// Without this, other sessions of Claude Code can put messages into the conversation.
-const SETTINGS: &str = r#"{"crossSessionInbound":"refuse"}"#;
+const SETTINGS: &str = r#"{"crossSessionInbound":"refuse","switchModelsOnFlag":true}"#;
 /// The same for a conversation that does not wait for the user. With a subscription, the default is an hour, which costs more to write.
-const SETTINGS_SHORT_CACHE: &str = r#"{"crossSessionInbound":"refuse","promptCacheTtl":"5m"}"#;
+const SETTINGS_SHORT_CACHE: &str = r#"{"crossSessionInbound":"refuse","promptCacheTtl":"5m","switchModelsOnFlag":true}"#;
 /// The services that some users have in place of an account. All of their variables have such a name in them.
 const SERVICES: [&str; 6] = ["BEDROCK", "MANTLE", "VERTEX", "FOUNDRY", "AWS", "GOOGLE"];
 /// The most that a result can have, see also `convert::tools`.

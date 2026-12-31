@@ -95,6 +95,7 @@ struct Running {
     /// Tools that are new to the session. Before the first request, they would change its start.
     new_tools: Vec<Value>,
     model: String,
+    provider: String,
     level: String,
     has_warned: bool,
     /// What its session has cost so far in dollars, with all earlier processes. None until it has said so.
@@ -536,9 +537,37 @@ impl Running {
                     };
                     reply.retry(attempt, delay, &error, on);
                 }
+                Some("system") if event["subtype"] == "model_refusal_fallback" => {
+                    let warning = refusal_warning(&event, &self.model);
+                    on(Delta::Warning(&warning));
+                    if let Some(fallback) = event["fallback_model"].as_str() {
+                        reply.message.model = format!("{}/{fallback}", self.provider);
+                        if event["scope"] != "local" {
+                            self.model = fallback.into();
+                        }
+                    }
+                }
+                Some("system") if event["subtype"] == "model_refusal_no_fallback" => {
+                    let warning = refusal_warning(&event, &self.model);
+                    on(Delta::Warning(&warning));
+                }
                 _ => {}
             }
         }
+    }
+}
+
+fn refusal_warning(event: &Value, model: &str) -> String {
+    let details = event["api_refusal_category"]
+        .as_str()
+        .filter(|category| !category.is_empty())
+        .map_or_else(String::new, |category| format!(" ({category})"));
+    let original = event["original_model"].as_str().unwrap_or(model);
+    match (event["subtype"].as_str(), event["fallback_model"].as_str()) {
+        (Some("model_refusal_fallback"), Some(fallback)) => {
+            format!("Claude Code switched from {original} to {fallback} after a safeguard flagged the request{details}.")
+        }
+        _ => format!("Claude Code did not switch from {original} after a safeguard flagged the request{details}."),
     }
 }
 
@@ -583,6 +612,7 @@ async fn begin(
     };
 
     let (model, level) = (request.model.config.id.clone(), level.to_string());
+    let provider = request.model.provider.clone();
     // Only a new session has cost nothing yet for sure.
     let cost = known.is_none().then_some(0.0);
     let (tools, new_tools) = (process.tools.len(), tools(request.tools, false));
@@ -595,6 +625,7 @@ async fn begin(
         tools,
         new_tools,
         model,
+        provider,
         level,
         has_warned: false,
         cost,
@@ -658,6 +689,39 @@ mod tests {
         let conversation = read(&messages);
         let known: Vec<usize> = conversation.places.iter().map(|known| known.tools.len()).collect();
         assert_eq!((known, conversation.tools.len()), (vec![1, 1, 2, 2], 2));
+    }
+
+    #[test]
+    fn refusal_warnings_name_the_models_and_omit_a_missing_category() {
+        let fallback = json!({
+            "subtype": "model_refusal_fallback",
+            "original_model": "claude-opus-5",
+            "fallback_model": "claude-opus-4-8",
+            "api_refusal_category": "cyber",
+        });
+        assert_eq!(
+            refusal_warning(&fallback, "default"),
+            "Claude Code switched from claude-opus-5 to claude-opus-4-8 after a safeguard flagged the request (cyber)."
+        );
+        let no_category = json!({
+            "subtype": "model_refusal_fallback",
+            "original_model": "claude-opus-5",
+            "fallback_model": "claude-opus-4-8",
+            "api_refusal_category": null,
+        });
+        assert_eq!(
+            refusal_warning(&no_category, "default"),
+            "Claude Code switched from claude-opus-5 to claude-opus-4-8 after a safeguard flagged the request."
+        );
+        let no_fallback = json!({
+            "subtype": "model_refusal_no_fallback",
+            "original_model": "claude-opus-4-8",
+            "api_refusal_category": "cyber",
+        });
+        assert_eq!(
+            refusal_warning(&no_fallback, "default"),
+            "Claude Code did not switch from claude-opus-4-8 after a safeguard flagged the request (cyber)."
+        );
     }
 
     #[test]
