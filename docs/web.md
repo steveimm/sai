@@ -97,7 +97,7 @@ When Firefox is in full screen there, **cmd+shift+f** ends that.
 | **f7**, **shift+f7** | Go to the next or the previous change of the selected file. |
 | **alt+←**, **alt+→** | Go back to the place before the last jump, or forward again. On macOS: **ctrl+-**, **ctrl+shift+-**. |
 
-While sai or a terminal has the focus, it gets every key, except **alt+1** to **alt+3** (**cmd+1** to **cmd+3** on macOS), **ctrl+`**, **ctrl+alt+b** and those with **ctrl+shift**.
+While sai or a terminal has the focus, it gets every key, except **alt+1** to **alt+3**, **ctrl+`**, **ctrl+alt+b** and those with **ctrl+shift**.
 So **ctrl+p** and **ctrl+l** open a file and name one only when the focus is elsewhere.
 On macOS, all shortcuts with **cmd** work there too.
 

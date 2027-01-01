@@ -72,7 +72,10 @@ export function nameOf(event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "
     return [...held.filter(Boolean), key.toLowerCase()].join("+")
 }
 
-/** sai and other programs use many keys, so only those with cmd or with ctrl and shift are for the page there, and those in `own`, although a program could use them too. */
+/**
+ * sai and other programs use many keys, so the page takes only those with cmd there, or with ctrl and shift on other systems.
+ * Those in `own` are for the page too, although a program could use them.
+ */
 export function actionFor(name: string, isInTerminal: boolean): Action | undefined {
     const modes: Action[] = [actions.codeMode, actions.chatMode, actions.terminalMode]
     const own: Action[] = [actions.sai, actions.terminal, actions.changes, ...modes]
