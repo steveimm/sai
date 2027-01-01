@@ -23,6 +23,18 @@ fn a_model_is_renamed_and_removed_together_with_the_choices_of_all_agents() {
     terminal.write("/provider mock/m\r");
     terminal.wait_for("Edit mock/m");
     assert!(terminal.has("Also used by 1 other model of"), "{:#?}", terminal.rows());
+    // A key that was given up is named as a change before it can be saved, and esc drops it.
+    terminal.write("\x1b[Bsk-half");
+    terminal.wait_for("› API key             •••••••");
+    for note in ["esc close", "esc drop"] {
+        terminal.wait_for(note);
+        terminal.write("\x1b");
+        terminal.wait_until_gone("Edit mock/m");
+        terminal.write("/provider mock/m\r");
+        terminal.wait_for("Edit mock/m");
+        assert_eq!(terminal.has("○ These changes are not saved yet. Press esc to drop them."), note == "esc close");
+    }
+    terminal.wait_for("  API key             none");
     terminal.write("\x1b[B\x1b[B");
     terminal.wait_for("› Model ID");
     terminal.write("\x15n");
@@ -37,6 +49,13 @@ fn a_model_is_renamed_and_removed_together_with_the_choices_of_all_agents() {
     terminal.wait_until_gone("Add a provider");
     terminal.write("/provider mock/m\r");
     terminal.wait_for("› Model ID            n");
+    // After another key, esc keeps the changes again.
+    terminal.write("\x1b[D");
+    terminal.wait_until_gone("These changes are not saved yet.");
+    terminal.write("\x1b");
+    terminal.wait_until_gone("Edit mock/m");
+    terminal.write("/provider mock/m\r");
+    terminal.wait_for("These changes are not saved yet.");
     terminal.write("\r");
     // The server of the test has no list of models.
     terminal.wait_for("Press enter again to save the model anyway.");
@@ -82,7 +101,8 @@ fn a_model_is_renamed_and_removed_together_with_the_choices_of_all_agents() {
     terminal.resize(100, 40);
     terminal.wait_for("enter remove");
     terminal.write("\r");
-    terminal.wait_for("Removed mock/n. Auto mode uses the session model now.");
+    terminal.wait_for("Removed mock/n ");
+    terminal.wait_for("■ Auto mode uses the session model now.");
     terminal.wait_for("The model mock/n is not available.");
     terminal.wait_for("Using mock/other");
     terminal.wait_for("› mock/other");

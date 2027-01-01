@@ -300,7 +300,21 @@ impl Setup {
     /// Goes on with a form that was closed. Only what was entered counts, because the server may have changed.
     fn reopen(mut self, closed: Self) -> Self {
         self.form.take_over(closed.form);
+        if self.edited.is_some() {
+            // Otherwise a change that the user has given up could be saved later, and a key is only dots.
+            self.form.tell(Icon::Waiting, "These changes are not saved yet. Press esc to drop them.");
+        }
         self
+    }
+
+    /// Whether the note about changes of a form that was closed is shown.
+    fn offers_to_drop(&self) -> bool {
+        matches!(self.form.told(), Some(Icon::Waiting))
+    }
+
+    /// Whether the user has entered something else than the config says. What is not valid is never in the config.
+    fn is_changed(&self) -> bool {
+        self.entry().ok().as_ref() != self.old()
     }
 
     /// The model that the form changes, as the user has seen it.
@@ -387,7 +401,11 @@ impl Setup {
         let options = self.form.is_on_options().then_some([("←/→", "select"), ("space", "toggle")]);
         let is_choosing = self.form.focus() == ID && self.form.text(ID).is_empty();
         let enter = if is_choosing { "choose" } else { self.action() };
-        let esc = if self.edited.as_ref().is_some_and(|edited| edited.from_list) { "back" } else { "close" };
+        let esc = match &self.edited {
+            _ if self.offers_to_drop() => "drop",
+            Some(edited) if edited.from_list => "back",
+            _ => "close",
+        };
         let keys = hits.hints(area, options.into_iter().flatten().chain([("tab", "next"), ("enter", enter), ("esc", esc)]));
         let title = self.edited.as_ref().map(|edited| format!("Edit {}", edited.described.seen.name));
         self.form.draw(frame, area, title.as_deref().unwrap_or("Add a provider"), keys, &mut hits.fields);
@@ -474,8 +492,10 @@ impl App {
         let is_gone = |model: &str| seen.has_model(&old, model);
         let state = self.shared.state.read().unwrap().clone();
         let [had_model, had_classifier] = [&state.model, &state.classifier].map(|model| model.as_deref().is_some_and(is_gone));
-        let next = if had_classifier { ". Auto mode uses the session model now." } else { "" };
-        self.notify(format!("Removed {}{next}", seen.name));
+        self.notify(format!("Removed {}", seen.name));
+        if had_classifier {
+            self.warn("Auto mode uses the session model now.".into());
+        }
         if had_model || had_classifier {
             self.save(|state| {
                 state.model.take_if(|model| is_gone(model));
@@ -542,14 +562,20 @@ impl App {
         self.dialog = Some(Dialog::Setup(setup));
     }
 
-    /// What was entered is still there when the form opens again.
+    /// What was entered is still there when the form opens again. Without a change, there is nothing to keep.
     pub fn close_setup(&mut self, setup: Box<Setup>) {
         let name = |setup: &Setup| setup.seen().map(|seen| seen.name.clone());
         self.setups.retain(|closed| name(closed) != name(&setup));
-        self.setups.push(*setup);
+        if setup.edited.is_none() || setup.is_changed() {
+            self.setups.push(*setup);
+        }
     }
 
     pub fn setup_key(&mut self, mut setup: Box<Setup>, key: KeyEvent) {
+        let is_dropped = setup.offers_to_drop() && key.code == KeyCode::Esc;
+        if setup.offers_to_drop() {
+            setup.form.go_to(setup.form.focus());
+        }
         match (&mut setup.list, key.code) {
             (Some(_), KeyCode::Esc) => setup.list = None,
             (Some(list), KeyCode::Enter) => {
@@ -562,7 +588,9 @@ impl App {
             (Some(list), _) => list.key(key),
             (None, KeyCode::Esc) => {
                 let listed = setup.edited.as_ref().filter(|edited| edited.from_list).map(|edited| edited.described.seen.name.clone());
-                self.close_setup(setup);
+                if !is_dropped {
+                    self.close_setup(setup);
+                }
                 return listed.map_or(Ok(()), |name| self.open_providers(&name)).unwrap_or_else(|error| self.report(&error));
             }
             (None, KeyCode::Enter) if !is_system_key(key) => return self.submit_setup(setup),
@@ -876,8 +904,26 @@ mod tests {
         }
         let (again, _) = edited("local/one");
         assert_eq!(again.seen(), closed.seen());
+        assert!(closed.is_changed() && !again.is_changed());
         let mut again = again.reopen(closed);
+        assert!(note(&again).starts_with("○ These changes are not saved yet."));
         assert!(matches!(again.submit(), Step::Save(entry) if entry.name == "Typed" && entry.price.input == 0.28));
+    }
+
+    #[test]
+    fn only_a_form_with_changes_is_kept() {
+        for (field, text, is_changed) in [
+            (ADDRESS, "http://a/v1", false),
+            (WINDOW, "5_00", false),
+            (PRICES[1], "0", false),
+            (WINDOW, "many", true),
+            (KEY, "${KEY", true),
+            (ID, "", true),
+        ] {
+            let (mut setup, _) = edited("local/one");
+            setup.form.set_text(field, text);
+            assert_eq!(setup.is_changed(), is_changed, "{text:?}");
+        }
     }
 
     #[test]

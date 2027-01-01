@@ -22,7 +22,8 @@ Read it before you change anything.
   What the user typed returns to the input box when it was not sent.
   What the agent did is in the session file.
   Only the form of `/env` drops what was typed after `esc`, because it can be a key.
-  That of `/provider` keeps it, and drops it only when another program has changed this model in `config.toml`.
+  That of `/provider` keeps it, and drops it when the config says something else about the model or its provider since then.
+  Changes of a model that were kept are named when its form opens again, and `esc` drops them then.
 - **Boring code.**
   Take the simplest solution that is robust.
   No special case for one server, model or input.
@@ -990,7 +991,7 @@ Ask before you change one.
 - The last model of a provider takes the provider with it, because one without described models offers all of its server.
 - A new ID is a new name, which the choices in `state.json` and the agents get before the new config is used, see `App::rename_model`.
   `model` in `config.toml` stays, because the user wrote it, and the choice in `state.json` comes first.
-- A removed model is no choice any more, so `state.json` forgets it as the last model and as the classifier, and a notice says the latter.
+- A removed model is no choice any more, so `state.json` forgets it as the last model and as the classifier, and a warning says the latter.
   A classifier that is only missing, for example because its server is down, stays, and auto mode asks.
 - `/env` and `/provider` change `config.toml` through `config_text::edit`, which gets the places from the parser of `toml`.
   Then the new text is parsed and compared: it has to say what the user wanted, and everything else as before.

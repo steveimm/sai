@@ -58,7 +58,7 @@ The list has at most the last 4 characters of each value, and **enter** shows al
 A variable without effect has a yellow `■` that says why: a restart is required, or it is overridden by the shell.
 `/env` leaves the rest of `config.toml` as it is, but deletes the comment behind a variable together with it.
 After a change, only you can read and write the file.
-Change the file by hand for a value with line breaks or tabs, and to add or delete one in `env = { ... }`.
+Change the file by hand for a value with line breaks or tabs.
 
 `${NAME}` in `api_key` and `headers` is replaced by the environment variable, also in `mcp.json`.
 The variable comes from the shell or from `[env]`.
