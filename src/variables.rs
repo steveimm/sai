@@ -1,12 +1,7 @@
-use std::fs::File;
-use std::os::unix::fs::OpenOptionsExt;
-
 use anyhow::{Context, Result, bail};
-use toml::de::DeTable;
 
 use crate::config::{Config, lock_sai_dir};
-use crate::files::{follow_links, replace_file_with_mode};
-use crate::setup::{gap, key, quote};
+use crate::config_text::{self, Draft, Step, gap, line_end, quote};
 use crate::text::display_path;
 
 /// A name and a value.
@@ -16,14 +11,7 @@ type Variable<'a> = (&'a str, &'a str);
 /// Without `old` it is added, and without `new` it is deleted. Fails when the file no longer has what the user has seen.
 pub fn change(old: Option<Variable>, new: Option<Variable>) -> Result<()> {
     let _lock = lock_sai_dir()?;
-    let text = changed(&Config::read()?, old, new)?;
-
-    let path = Config::path();
-    let file = follow_links(&path).unwrap_or_else(|| path.clone());
-    // This fails when the user cannot write the file, which could be replaced all the same.
-    let opened = File::options().append(true).create(true).mode(0o600).open(&file);
-    let written = opened.and_then(|_| replace_file_with_mode(&file, text, Some(0o600)));
-    written.with_context(|| format!("Cannot write {}", display_path(&path)))
+    config_text::write(&changed(&Config::read()?, old, new)?, true)
 }
 
 /// What the user has to do when sai cannot change a variable.
@@ -33,75 +21,35 @@ pub fn by_hand() -> String {
 
 /// The text of the config after the change.
 fn changed(text: &str, old: Option<Variable>, new: Option<Variable>) -> Result<String> {
-    let mut wanted = Config::parse(text)?.env;
+    let mut env = Config::parse(text)?.env;
     if let Some((name, value)) = old
-        && wanted.remove(name).as_deref() != Some(value)
+        && env.remove(name).as_deref() != Some(value)
     {
         bail!("{name} has changed in the config.");
     }
-    if let Some((name, value)) = new
-        && wanted.insert(name.into(), value.into()).is_some()
+    if let Some((name, _)) = new
+        && env.contains_key(name)
     {
         bail!("{name} has changed in the config.");
     }
 
-    // This makes the change safe, so `edit` does not have to know every form of TOML.
-    let is_right = |changed: &String| {
-        Config::parse(changed).is_ok_and(|config| config.env == wanted)
-            && without_env(changed).is_some_and(|rest| Some(rest) == without_env(text))
-    };
-    edit(text, old, new).filter(is_right).with_context(by_hand)
+    let has_table = toml::from_str::<toml::Table>(text)?.contains_key("env");
+    let end = line_end(text);
+    let table = if has_table { String::new() } else { format!("{}[env]{end}", gap(text).replace('\n', end)) };
+    config_text::edit(&format!("{text}{table}"), |draft| edit(draft, old, new)).with_context(by_hand)
 }
 
-fn without_env(text: &str) -> Option<toml::Table> {
-    let mut table: toml::Table = toml::from_str(text).ok()?;
-    table.remove("env");
-    Some(table)
-}
-
-/// Changes only the text of this variable, which `changed` checks. None when there is no simple place for it.
-fn edit(text: &str, old: Option<Variable>, new: Option<Variable>) -> Option<String> {
-    let config = DeTable::parse(text).ok()?;
-    let line_end = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let line = new.map(|(name, value)| format!("{} = {}", key(name), quote(value)));
-    let Some(table) = config.get_ref().get("env") else {
-        let gap = gap(text).replace('\n', line_end);
-        return Some(format!("{text}{gap}[env]{line_end}{}{line_end}", line?));
-    };
-
-    // The place of a table is its header, the braces with all in them, or the key in front of the first dot.
-    let place = table.span();
-    let is_inline = text[place.clone()].starts_with('{');
-    let entries = table.get_ref().as_table()?;
-    let entry = old.and_then(|(old, _)| entries.get_key_value(old));
-    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |end| end + 1);
-    let mut changed = text.to_string();
-    match (entry, new) {
-        (Some((name, value)), Some((new_name, new_value))) => {
-            // The value comes first, because it is behind the name.
-            if value.get_ref().as_str() != Some(new_value) {
-                changed.replace_range(value.span(), &quote(new_value));
-            }
-            if name.get_ref() != new_name {
-                changed.replace_range(name.span(), &key(new_name));
-            }
+fn edit(draft: &mut Draft, old: Option<Variable>, new: Option<Variable>) -> Option<()> {
+    let env = [Step::Name("env")];
+    let value = new.map(|(_, value)| quote(value));
+    match (old, new) {
+        (Some((old, _)), Some((name, _))) => {
+            draft.set(&env, old, value.as_deref())?;
+            draft.rename(&env, old, name)
         }
-        // Commas and comments would have to change too.
-        _ if is_inline => return None,
-        (Some((name, value)), None) => {
-            let length = text[value.span().end..].split_inclusive('\n').next().map_or(0, str::len);
-            changed.replace_range(line_start(name.span().start)..value.span().end + length, "");
-        }
-        (None, _) => {
-            let last = entries.iter().map(|(name, value)| (name.span().start, value.span().end)).max();
-            // What is in front of the last name can be spaces or `env.`, which the new line needs too.
-            let start = last.map_or("", |(name, _)| &text[line_start(name)..name]);
-            let end = last.map_or(place.end, |(_, value)| value);
-            let length = text[end..].lines().next().map_or(0, str::len);
-            changed.insert_str(end + length, &format!("{line_end}{start}{}", line?));
-        }
+        (Some((name, _)), None) | (None, Some((name, _))) => draft.set(&env, name, value.as_deref()),
+        (None, None) => Some(()),
     }
-    Some(changed)
 }
 
 #[cfg(test)]
@@ -129,6 +77,8 @@ mod tests {
             ("[env]\r\nA = \"a\"\r\n[compaction]\r\n", "[env]\r\nA = \"a\"\r\nN = \"v\"\r\n[compaction]\r\n"),
             ("[env]\nA = '''\na\nb''' # c\n", "[env]\nA = '''\na\nb''' # c\nN = \"v\"\n"),
             ("env.A = \"a\"\neffort = \"low\"\n", "env.A = \"a\"\nenv.N = \"v\"\neffort = \"low\"\n"),
+            ("env = {}", "env = { N = \"v\" }"),
+            ("env = { B = \"b\", A = 'a' } # c\n", "env = { B = \"b\", A = 'a', N = \"v\" } # c\n"),
         ] {
             check(before, None, Some(("N", "v")), after);
         }
@@ -180,6 +130,9 @@ mod tests {
             ("# x\n[env]\n# about A\nA = \"a\" # c\nB = \"b\"\n", "# x\n[env]\n# about A\nB = \"b\"\n"),
             ("[env]\r\nB = \"b\"\r\nA = \"a\"", "[env]\r\nB = \"b\"\r\n"),
             ("env.A = \"a\"\neffort = \"low\"\n", "effort = \"low\"\n"),
+            ("env = { A = \"a\" }\n", "env = {}\n"),
+            ("env = { A = \"a\", B = '#' }", "env = { B = '#' }"),
+            ("env = { B = '#', A = \"a\" }", "env = { B = '#' }"),
         ] {
             check(before, OLD, None, after);
         }
@@ -202,8 +155,6 @@ mod tests {
         let new = Some(("N", "secret"));
         // Rare forms have no simple place for the change, or the file cannot be compared.
         for (text, old, new) in [
-            ("env = {}", None, new),
-            ("env = { B = \"secret\" }", None, new),
             ("env = { A = \"a\", # one, two\n  B = \"b\" }", OLD, None),
             ("\u{feff}env.B = \"secret\"", None, new),
             ("[providers.a]\nbase_url = \"http://a\"\nmodels = [{ id = \"m\", extra_body = { x = nan } }]", None, new),

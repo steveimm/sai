@@ -1,6 +1,6 @@
 # Models
 
-How to add a provider and choose effort levels and request options.
+How to add, change and remove a model and choose effort levels and request options.
 
 sai works with every server that has an OpenAI-compatible Chat Completions endpoint, Claude Code and Codex.
 
@@ -23,7 +23,26 @@ sai continues with the new model.
 
 The level `off` is sent as `none`, unless the template kwargs have `$thinking`.
 Then a key with `$effort` is left out for `off`.
-To change or remove a model, edit the file.
+
+## Change or remove a model
+
+`/provider` lists the models that `config.toml` describes for a server.
+**enter** opens the form of one, and **x** removes it.
+`/provider local/qwen3` opens the form of this model directly.
+
+- The address and the API key belong to the provider, so a change counts for all its models.
+- An empty API key field removes the key from `config.toml`.
+- A new model ID changes the full name of the model.
+  The agents that use it and what you have chosen in sai follow, but not `model` in `config.toml`.
+- The last model of a provider takes the provider with it, with its address and key.
+- **x** on Claude Code or Codex removes its entry, and **enter** adds it again.
+- When an agent used a removed model, sai continues with another one, see "Which model is used" below.
+  `model` in `config.toml` stays, so change it when it names the removed model, or choose another one with `/model`.
+- When the classifier of auto mode was removed, the model of the session takes its place.
+
+Changing and removing has to wait until no agent works.
+The rest of `config.toml` stays as it is, but the comments inside a removed entry go with it.
+Some changes, such as removing one model from a list in brackets, have to be made in the file, and sai says so.
 
 ## Add a server to config.toml
 

@@ -3,6 +3,7 @@ mod browser;
 mod cli;
 mod colors;
 mod config;
+mod config_text;
 mod diff;
 mod docs;
 mod files;

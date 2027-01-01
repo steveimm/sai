@@ -22,6 +22,9 @@ Read it before you change anything.
   What the user typed returns to the input box when it was not sent.
   What the agent did is in the session file.
   Only the form of `/env` drops what was typed after `esc`, because it can be a key.
+  That of `/provider` keeps it, and drops it when the config says something else about the model or its provider since then.
+  Changes of a model that were kept are named when its form opens again, and `esc` drops them then.
+  `enter` does nothing until another key was pressed, or a double press would save them unread.
 - **Boring code.**
   Take the simplest solution that is robust.
   No special case for one server, model or input.
@@ -41,8 +44,9 @@ src/cli/source.rs      finds the skills in a folder or a git repository
 src/cli/installed.rs   copies a skill, replaces it as a whole, and knows where it came from
 
 src/config.rs          config.toml (written by the user, /provider and /env) and state.json (written by sai)
-src/setup.rs           what /provider does: finds the server and adds the model to config.toml
-src/variables.rs       what /env does: changes one variable in the text of config.toml
+src/config_text.rs     changes values and entries in the text of config.toml, and checks that all else stays
+src/setup.rs           what /provider does: finds the server, and adds, changes and removes models in config.toml
+src/variables.rs       what /env does: changes one variable in config.toml
 src/session.rs         session files
 src/docs.rs            puts the guides of docs/ into ~/.sai/docs and the skills of skills/ into ~/.sai/skills
 src/files.rs           private folders and files, and safe ways to read and replace a file
@@ -93,7 +97,7 @@ src/tui/click.rs       clicks on hints, and double and triple clicks in the tran
 src/tui/panel.rs       the column on the right with the side chat or the pinned message
 src/tui/dialog.rs      dialog frame, list, pager, approval question
 src/tui/form.rs        fields to fill in
-src/tui/provider.rs    the form of /provider
+src/tui/provider.rs    the list and the form of /provider
 src/tui/variables.rs   the list and the form of /env
 src/tui/scrollbar.rs   scroll bar of the transcript and the pager
 src/tui/composer.rs    input box, draft.rs has its text and images, complete.rs its popup
@@ -981,12 +985,20 @@ Ask before you change one.
   Without a key, Exa takes about three searches per second from one address, which the gap between them keeps to.
   It also refuses single ones when the key that all users without one share is busy, and only waiting helps against that.
   Each of these tries counts for the limit of the day.
-- `/provider` only adds text to the end of `config.toml`, so the rest stays as the user wrote it, with its comments.
-  It does not edit or remove models, and has no list of known services, because such a list goes out of date.
-- `/env` changes only the text of one variable in `[env]`, whose place the parser of `toml` gives.
-  Then the new text is parsed and compared: `env` has to be what the user wanted, and everything else as before.
-  Otherwise nothing is written, so `variables::edit` does not have to know every form of TOML.
-  Nothing is written either when another program has changed the variable since the user opened it.
+- `/provider` is the one place that adds, edits and removes what `/model` shows, so nobody has to edit `config.toml` for that.
+  It has no list of known services, because such a list goes out of date.
+  A new model goes to the end of the file, and an edit changes only the text of the values that the user has changed in the form.
+  So the rest stays as the user wrote it, with its comments and the keys that the form does not have.
+- The last model of a provider takes the provider with it, because one without described models offers all of its server.
+- A new ID is a new name, which the choices in `state.json` and the agents get before the new config is used, see `App::rename_model`.
+  `model` in `config.toml` stays, because the user wrote it, and the choice in `state.json` comes first.
+- A removed model is no choice any more, so `state.json` forgets it as the last model and as the classifier, and a warning says the latter.
+  A classifier that is only missing, for example because its server is down, stays, and auto mode asks.
+- `/env` and `/provider` change `config.toml` through `config_text::edit`, which gets the places from the parser of `toml`.
+  Then the new text is parsed and compared: it has to say what the user wanted, and everything else as before.
+  Otherwise nothing is written, so `config_text::Draft` does not have to know every form of TOML.
+  This does not see a lost comment, so a change in braces that would take one is refused.
+  Nothing is written either when another program has changed the variable or the entry since the user opened it.
   `/provider` and `/env` read and write the file under one lock, see `config::lock_sai_dir`.
 - `/env` shows a whole value only when the user opens it.
   Its list and notices never have one.

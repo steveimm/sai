@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -29,22 +31,22 @@ pub struct Field {
     label: &'static str,
     /// What an empty field means.
     placeholder: &'static str,
-    help: &'static str,
+    help: Cow<'static, str>,
     input: Input,
 }
 
 impl Field {
-    pub fn text(label: &'static str, placeholder: &'static str, help: &'static str) -> Self {
-        Self { label, placeholder, help, input: Input::Text { draft: Draft::default(), cursor: 0, is_secret: false } }
+    pub fn text(label: &'static str, placeholder: &'static str, help: impl Into<Cow<'static, str>>) -> Self {
+        Self { label, placeholder, help: help.into(), input: Input::Text { draft: Draft::default(), cursor: 0, is_secret: false } }
     }
 
     /// The text is not shown, unless it names an environment variable.
     pub fn secret(label: &'static str, placeholder: &'static str, help: &'static str) -> Self {
-        Self { label, placeholder, help, input: Input::Text { draft: Draft::default(), cursor: 0, is_secret: true } }
+        Self { label, placeholder, help: help.into(), input: Input::Text { draft: Draft::default(), cursor: 0, is_secret: true } }
     }
 
     pub fn options(label: &'static str, names: &'static [&'static str], help: &'static str) -> Self {
-        Self { label, placeholder: "", help, input: Input::Options { names, on: Vec::new(), at: 0 } }
+        Self { label, placeholder: "", help: help.into(), input: Input::Options { names, on: Vec::new(), at: 0 } }
     }
 
     /// Returns whether the value has changed.
@@ -218,12 +220,27 @@ impl Form {
         }
     }
 
+    /// Turns on exactly these options.
+    pub fn choose(&mut self, field: usize, chosen: &[&str]) {
+        if let Input::Options { names, on, .. } = &mut self.fields[field].input {
+            *on = names.iter().copied().filter(|name| chosen.contains(name)).collect();
+        }
+    }
+
     /// The options that are on, in the order of the field.
     pub fn chosen(&self, field: usize) -> Vec<&'static str> {
         match &self.fields[field].input {
             Input::Options { names, on, .. } => names.iter().copied().filter(|name| on.contains(name)).collect(),
             Input::Text { .. } => Vec::new(),
         }
+    }
+
+    /// Goes on with what was entered in another form with the same fields.
+    pub fn take_over(&mut self, other: Self) {
+        for (field, other) in self.fields.iter_mut().zip(other.fields) {
+            field.input = other.input;
+        }
+        self.focus = other.focus;
     }
 
     pub fn focus(&self) -> usize {
@@ -295,7 +312,7 @@ impl Form {
     fn note(&self, width: usize) -> Vec<Line<'static>> {
         let (icon, text, style) = match &self.note {
             Some((icon, text)) => (Some(icon.span()), text.as_str(), icon.style_or(Style::new())),
-            None => (None, self.fields[self.focus].help, dim()),
+            None => (None, self.fields[self.focus].help.as_ref(), dim()),
         };
         let indent = Span::raw(if icon.is_some() { "  " } else { "" });
         let mut first = icon.map_or(vec![indent.clone()], |icon| vec![icon, Span::raw(" ")]);

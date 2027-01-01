@@ -224,7 +224,8 @@ pub fn serve(mut stream: TcpStream, requests: &Mutex<Vec<Value>>, reply: &dyn Fn
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
-    let body: Value = serde_json::from_slice(&body).unwrap();
+    // A question for the list of models gets no answer.
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else { return };
     let number = {
         let mut requests = requests.lock().unwrap();
         requests.push(body.clone());

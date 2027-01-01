@@ -230,8 +230,8 @@ pub struct App {
     pub dialog: Option<Dialog>,
     pub dialog_hits: DialogHits,
     status_hits: StatusHits,
-    /// The form of /provider when it was closed before the model was added.
-    pub setup: Option<Box<Setup>>,
+    /// The forms of /provider that were closed before they were saved, one for each model and one for a new one.
+    pub setups: Vec<Setup>,
     pub questions: VecDeque<Question>,
     /// When the time to answer the last question has ended, or a later key that was still meant for it. None when the user has answered.
     expired: Option<Instant>,
@@ -432,7 +432,7 @@ impl App {
             dialog: None,
             dialog_hits: DialogHits::default(),
             status_hits: StatusHits::default(),
-            setup: None,
+            setups: Vec::new(),
             questions: VecDeque::new(),
             expired: None,
             focus: Focus::Input,
@@ -1208,7 +1208,7 @@ impl App {
         }
         if let Some(dialog) = self.dialog.take() {
             if let Dialog::Setup(setup) = dialog {
-                self.setup = Some(setup);
+                self.close_setup(setup);
             }
             return;
         }
