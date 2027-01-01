@@ -18,7 +18,7 @@ use crate::text::{clip, count_tokens, display_path, format_seconds, plain, plura
 use crate::tools::read::{EMPTY_FILE, EMPTY_FOLDER};
 use crate::tools::{MAX_LINES, given};
 use crate::tui::diff;
-use crate::tui::markdown::{self, Stream};
+use crate::tui::markdown::{self, Stream, styles};
 use crate::tui::row::{Hint, Join, Row, wrap};
 use crate::tui::theme::{ALT, accent, bold, dim, error, hint, hints, success, theme, warning};
 
@@ -706,9 +706,13 @@ fn header_rows(lines: &[Line<'static>], width: usize) -> Vec<Row> {
     rows
 }
 
-/// Whether a row of markdown is the first of a list item. A numbered heading looks similar, but its number is bold.
+/// Whether the row starts with the marker of a list item, which only the renderer draws in its marker styles.
 fn is_item(row: &Row) -> bool {
-    let Some(first) = row.line.spans.first().filter(|span| span.style == Style::new()) else { return false };
+    let style = styles();
+    let Some(first) = row.line.spans.first() else { return false };
+    if first.style != style.bullet && first.style != style.number {
+        return false;
+    }
     let is_numbered =
         first.content.split_once(". ").is_some_and(|(number, _)| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
     is_numbered || first.content.starts_with(['•', '☐', '☑'])

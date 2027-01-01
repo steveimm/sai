@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use syntect::highlighting::{Color as Rgba, FontStyle, HighlightIterator, HighlightState, Highlighter as Painter, Theme};
-use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 use two_face::theme::EmbeddedThemeName;
 
 use super::theme::{bold, dim, theme};
@@ -20,6 +20,17 @@ static LIGHT_PAINTER: LazyLock<Painter<'static>> = LazyLock::new(|| Painter::new
 
 fn painter() -> &'static Painter<'static> {
     if theme().dark { &DARK_PAINTER } else { &LIGHT_PAINTER }
+}
+
+/// The foreground of the first of these scopes that has one, in one of the two syntax themes.
+pub(super) fn scope_foreground(dark: bool, scopes: &[&str]) -> Option<Rgba> {
+    let painter = if dark { &*DARK_PAINTER } else { &*LIGHT_PAINTER };
+    scopes.iter().find_map(|scope| Scope::new(scope).ok().and_then(|scope| painter.style_mod_for_stack(&[scope]).foreground))
+}
+
+/// The color of the theme for the terminal: RGB when it has tints, otherwise the nearest of the 16 colors.
+pub(super) fn theme_color(color: Rgba, tints: bool) -> Style {
+    if tints { Style::new().fg(Color::Rgb(color.r, color.g, color.b)) } else { nearest_ansi(color) }
 }
 
 /// Loads the syntax set and the theme, which would otherwise delay the first code block.
@@ -102,13 +113,12 @@ fn syntax(language: &str) -> Option<&'static SyntaxReference> {
 
 fn convert(style: syntect::highlighting::Style) -> Style {
     let base = if style.font_style.contains(FontStyle::BOLD) { bold() } else { Style::new() };
-    let color = style.foreground;
-    let colors = if theme().dark { &DARK } else { &LIGHT };
-    if colors.settings.foreground == Some(color) {
+    let theme = theme();
+    let colors = if theme.dark { &DARK } else { &LIGHT };
+    if colors.settings.foreground == Some(style.foreground) {
         return base;
     }
-    // Without tints, the theme has only the colors of the terminal.
-    if theme().added_bg.is_some() { base.fg(Color::Rgb(color.r, color.g, color.b)) } else { base.patch(nearest_ansi(color)) }
+    base.patch(theme_color(style.foreground, theme.added_bg.is_some()))
 }
 
 /// Maps a theme color by its hue to one of the 16 terminal colors. Grays, used for comments and punctuation, become dim.
