@@ -169,11 +169,12 @@ fn with_value(text: &str, path: &[Step], name: &str, value: Option<&str>) -> Opt
             let inside = table.span().start + 1..table.span().end - 1;
             let before = ends().map(|(_, end)| end).filter(|end| *end < start).max();
             let after = ends().map(|(start, _)| start).filter(|start| *start > end).min();
-            // A comment behind the last key would get to the one before it.
+            // A comment behind the last key would get to the one before it, unless both are in one line.
             let line_end = text[end..inside.end].find('\n').map_or(inside.end, |length| end + length);
             let (range, seen) = match (before, after) {
                 (_, Some(after)) => (start..after, start..after),
-                (Some(before), None) => (before..end, before..line_end),
+                (Some(before), None) if text[before..start].contains('\n') => (before..end, before..line_end),
+                (Some(before), None) => (before..end, before..end),
                 (None, None) => (inside.clone(), inside),
             };
             if has_comment(text, seen, old) {

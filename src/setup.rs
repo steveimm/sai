@@ -718,7 +718,9 @@ mod tests {
         let added = "chat_template_kwargs = { a = 1 }";
 
         let body = config("extra_body = {\n  top_p = 0.90, # measured\n  x.y = 0x10,\n  temperature = 1e0, # never above 1\n}");
-        assert_eq!(edit(&body, "a/m", kwargs).unwrap(), body.replace("1e0,", &format!("1e0, {added},")));
+        let full = edit(&body, "a/m", kwargs).unwrap();
+        assert_eq!(full, body.replace("1e0,", &format!("1e0, {added},")));
+        assert_eq!(edit(&full, "a/m", clear).unwrap(), body);
         assert_eq!(edit(&body, "a/m", key).unwrap(), body.replace("api_key_env = \"K\"", "api_key = \"k\""));
         let dotted = config("extra_body = { temperature = 1e0, x.y = 0x10 }");
         assert_eq!(edit(&dotted, "a/m", kwargs).unwrap(), dotted.replace("0x10", &format!("0x10, {added}")));
