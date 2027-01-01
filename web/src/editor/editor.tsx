@@ -80,11 +80,10 @@ export default function Editor(props: { group: Group }) {
         })
 
         const listener = EditorView.updateListener.of((update) => {
-            if (update.docChanged) {
-                scroll = scroll.map(update.changes) ?? atTop
-                shown?.document.edit(update.state.doc)
-            }
+            if (update.docChanged) scroll = scroll.map(update.changes) ?? atTop
+            // Before the document has the change, or this view would take its older place for one from another group.
             keep()
+            if (update.docChanged) shown?.document.edit(update.state.doc)
         })
         const show = (next: typeof shown & {}, text: Text) => {
             shown = next
