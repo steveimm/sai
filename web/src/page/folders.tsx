@@ -14,7 +14,7 @@ import type { Open } from "../types/Open.ts"
 import type { Typed } from "../types/Typed.ts"
 import type { Welcome } from "../types/Welcome.ts"
 import { setShowsFolders } from "./panes.ts"
-import { closeTab, focusTab, tabs } from "./tabs.ts"
+import { closeTabs, focusTab, tabs } from "./tabs.ts"
 
 /** Opens another folder, in this tab of the browser or in a new one, and closes those that are open. */
 export default function Folders() {
@@ -74,7 +74,7 @@ export default function Folders() {
     const drop = async (item: Folder) => {
         // Closing them forgets their text, as when each one is closed.
         await import("../editor/documents.ts")
-        unsavedTabs().forEach(closeTab)
+        closeTabs(hasUnsavedText)
         await open(item, false)
     }
     return (

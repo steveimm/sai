@@ -47,7 +47,7 @@ export function showErrors(view: EditorView, file: OpenFile, errors: lsp.Diagnos
     const plugin = LSPPlugin.get(view)
     if (plugin?.uri !== file.uri) return
     file.behind.delete(view)
-    if (plugin.syncedDoc !== file.doc) return file.behind.add(view)
+    if (!plugin.syncedDoc.eq(file.doc)) return file.behind.add(view)
     // The user can have typed since the server got the text.
     const place = (position: lsp.Position) => plugin.unsyncedChanges.mapPos(offsetOf(file.doc, position))
     const found = errors.flatMap(({ range, severity = 1, source, code, ...error }): Diagnostic[] => {

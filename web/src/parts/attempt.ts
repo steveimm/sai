@@ -1,5 +1,7 @@
 import { createSignal } from "solid-js"
 
+export type Attempt = ReturnType<typeof createAttempt>["attempt"]
+
 /** Runs actions that can fail. `problem` says why the last one has failed, whose result is undefined then. */
 export function createAttempt() {
     const [problem, setProblem] = createSignal<string>()

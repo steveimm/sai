@@ -10,13 +10,15 @@ const Around = lazy(() => import("../files/around.tsx"))
 const TextSwitch = lazy(() => import("../media/text-switch.tsx"))
 
 /** The path of a file. A click on a part of it lists what is next to this part. A drawing can also be shown as the text that it is. */
-export function Path(props: { tab: Tab }) {
+export function Path(props: { tab: Tab; group: number }) {
     const path = () => props.tab.path
     // The top of the disk has no name.
     const parts = () => [...parentsOf(path()).filter(nameIn), path()]
-    const close = () => setAround(undefined)
+    const open = () => (around()?.group === props.group ? around() : undefined)
+    const close = () => open() && setAround(undefined)
     createEffect(on(path, close, { defer: true }))
-    const press = (part: string, { offsetLeft: left }: HTMLElement) => setAround(around()?.path === part ? undefined : { path: part, left })
+    const press = (part: string, { offsetLeft: left }: HTMLElement) =>
+        setAround(open()?.path === part ? undefined : { group: props.group, path: part, left })
     return (
         <div class="above">
             <nav class="crumbs path" aria-label="Path">
@@ -26,7 +28,7 @@ export function Path(props: { tab: Tab }) {
                             <>
                                 <button
                                     type="button"
-                                    aria-expanded={around()?.path === part}
+                                    aria-expanded={open()?.path === part}
                                     onClick={({ currentTarget }) => press(part, currentTarget)}
                                 >
                                     <Show when={part === path()}>
@@ -45,7 +47,7 @@ export function Path(props: { tab: Tab }) {
             <Show when={isTextToo(path())}>
                 <TextSwitch tab={props.tab} />
             </Show>
-            <Show when={around()} keyed>
+            <Show when={open()} keyed>
                 {({ path, left }) => <Around path={path} left={left} close={close} />}
             </Show>
         </div>

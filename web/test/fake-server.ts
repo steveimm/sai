@@ -93,7 +93,7 @@ Object.assign(globalThis, {
 const { documentAt } = await import("../src/editor/documents.ts")
 const { serverFor } = await import("../src/language/language.ts")
 const { start } = await import("../src/server.ts")
-const { closeTab, openTab, tabs } = await import("../src/page/tabs.ts")
+const { closeTabs, openTab } = await import("../src/page/tabs.ts")
 
 export const settle = async () => {
     for (let index = 0; index < 5; index++) await new Promise((done) => setImmediate(done))
@@ -136,7 +136,7 @@ export async function answer() {
 
 /** Closes everything, so that the next test starts with a new connection. */
 export async function reset() {
-    tabs().forEach(closeTab)
+    closeTabs(() => true)
     await pass(3000)
     connections.length = 0
     files.clear()

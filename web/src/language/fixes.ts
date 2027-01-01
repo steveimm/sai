@@ -3,10 +3,10 @@ import { LSPPlugin } from "@codemirror/lsp-client"
 import { type EditorState, RangeSet, StateEffect, StateField } from "@codemirror/state"
 import { type Command, type EditorView, GutterMarker, gutterLineClass, ViewPlugin, type ViewUpdate } from "@codemirror/view"
 import type * as lsp from "vscode-languageserver-protocol"
-import { type Item, openMenu } from "../parts/menu.tsx"
+import { type Item, openMenu } from "../parts/menu.ts"
 import { applyEdit } from "./edits.ts"
 import { offsetOf } from "./errors.ts"
-import { type Server, serverOfView } from "./language.ts"
+import { type Server, serverOfView, waitIn } from "./language.ts"
 import { showNote } from "./note.ts"
 
 /** How long the cursor has to stay in a line with an error before it is asked for fixes, in milliseconds. */
@@ -28,7 +28,7 @@ function questionAt(view: EditorView, only?: string[]): lsp.CodeActionParams | u
     if (!plugin || !server?.isReady() || !plugin.client.serverCapabilities?.codeActionProvider) return undefined
     const file = server.fileOf(view)
     // A view that the server has not caught up with has no errors in a text that it knows.
-    if (!file || plugin.syncedDoc !== file.doc) return undefined
+    if (!file || !plugin.syncedDoc.eq(file.doc)) return undefined
     const { doc, selection } = view.state
     const { from, to, head } = selection.main
     // The places of the errors are in the text that the server has, and the question is sent with this one.
@@ -74,6 +74,7 @@ export const showFixes: Command = (view) => {
     if (!server) return false
     const { doc, selection } = view.state
     const { head } = selection.main
+    const isWaiting = waitIn(view)
     const refuse = (reason: string, kind?: string) => showNote(view, Math.min(head, view.state.doc.length), reason, kind)
     const question = questionAt(view)
     // The one in the menu can be about an older text of another file.
@@ -85,7 +86,7 @@ export const showFixes: Command = (view) => {
     }
     const show = async () => {
         const fixes = await fixesFor(server, question)
-        if (view.state.doc !== doc || !view.state.selection.eq(selection)) return
+        if (!isWaiting()) return
         if (fixes.length === 0) return refuse(server.isReady() ? "No fixes here" : `${server.known.name} is not ready yet.`)
         const items: Item[] = fixes.slice(0, MAX_FIXES).map((action) => {
             const index = fixes.filter(({ title }) => title === action.title).indexOf(action)

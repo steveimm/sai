@@ -104,8 +104,8 @@ async function change(server: Server, edits: Map<string, lsp.TextEdit[]>, known:
         const [text, document, version] = [known.get(path)?.doc as Text, documentOf(path), closed.get(path)]
         if (isOutside(path)) throw new Error(`${path} is outside of this project.`)
         if (document?.hasChanged() || document?.isGone()) throw new Error(`${path} has changed on disk.`)
-        const isSame = now.get(path)?.doc === text && (document ? document.text() : version?.content.text) === text
-        if (!isSame) throw hasChanged(path)
+        const current = document ? document.text() : version?.content.text
+        if (now.get(path)?.doc !== text || !current?.eq(text)) throw hasChanged(path)
         // For a server, such a line has ended there.
         if (/\r(?!\n|$)/.test(text.toString())) throw new Error(`${path} has a carriage return within a line.`)
         const changes = changesOf(text, own)
@@ -118,7 +118,7 @@ async function change(server: Server, edits: Map<string, lsp.TextEdit[]>, known:
         const [wasSaved, now, view] = [!document.isUnsaved(), document.text() ?? text, server.viewOf(document)]
         // The user can have typed while the other files were written.
         const moved = now === text ? changes : changes.map(changesTo(text, now))
-        if (view?.state.doc === now) view.dispatch({ changes: moved, annotations: isolateHistory.of("full") })
+        if (view?.state.doc.eq(now)) view.dispatch({ changes: moved, annotations: isolateHistory.of("full") })
         else document.edit(moved.apply(now))
         // The other files are on disk already, and they belong together.
         if (!wasSaved || open.length + files.length === 1) return

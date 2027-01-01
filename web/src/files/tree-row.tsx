@@ -24,6 +24,7 @@ interface Props {
     title?: string
     onClick: (event: MouseEvent) => void
     onDblClick?: () => void
+    onPointerDown?: (event: PointerEvent) => void
     /** What stands behind the name, such as buttons. */
     children?: JSX.Element
 }
@@ -43,6 +44,7 @@ export function TreeRow(props: Props) {
                 aria-pressed={props.item.isFolder ? undefined : props.isPressed}
                 onClick={props.onClick}
                 onDblClick={() => props.onDblClick?.()}
+                onPointerDown={(event) => props.onPointerDown?.(event)}
                 onPointerEnter={({ currentTarget: name }) => {
                     if (props.title === undefined) name.title = name.scrollWidth > name.clientWidth ? props.item.name : ""
                 }}

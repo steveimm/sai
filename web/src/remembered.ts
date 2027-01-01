@@ -11,16 +11,20 @@ type Check<Value> = (stored: Partial<Value> | null) => boolean
  * Without a valid one, it starts with `initial`.
  */
 export function remembered<Value>(key: string, initial: Value, isValid: Check<Value>): [Accessor<Value>, (value: Value) => void] {
-    const [value, setValue] = createSignal(read(key, initial, isValid))
-    const store = (next: Value) => {
+    const [value, setValue] = createSignal(recall(key, initial, isValid))
+    const set = (next: Value) => {
         setValue(() => next)
-        // Without room, the value counts until the next reload.
-        for (const storage of STORAGES) storeItem(storage, key, JSON.stringify(next))
+        store(key, next)
     }
-    return [value, store]
+    return [value, set]
 }
 
-function read<Value>(key: string, initial: Value, isValid: Check<Value>): Value {
+/** Without room, the value counts until the next reload. */
+export function store(key: string, value: unknown) {
+    for (const storage of STORAGES) storeItem(storage, key, JSON.stringify(value))
+}
+
+export function recall<Value>(key: string, initial: Value, isValid: Check<Value>): Value {
     const stored = STORAGES.map((storage) => storedItem(storage, key) as Value | null)
     return stored.find((value): value is Value => isValid(value)) ?? initial
 }

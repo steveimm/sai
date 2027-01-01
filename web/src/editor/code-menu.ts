@@ -1,7 +1,7 @@
 import { Facet } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { mod } from "../page/keys.ts"
-import { type Item, openMenu, type Point } from "../parts/menu.tsx"
+import { type Item, openMenu, type Point } from "../parts/menu.ts"
 import { mention } from "./mention.ts"
 
 /** What the menu has in addition at a place in the text, such as from a language server. */

@@ -1,7 +1,7 @@
 import { isOutside } from "../paths.ts"
 import { wholePath } from "../server.ts"
-import type { createAttempt } from "./attempt.ts"
-import type { Item } from "./menu.tsx"
+import type { Attempt } from "./attempt.ts"
+import type { Item } from "./menu.ts"
 
 /** The browser has `navigator.clipboard` only with an encrypted connection or on the same computer, and this works everywhere. */
 async function copy(text: string) {
@@ -17,7 +17,7 @@ async function copy(text: string) {
 }
 
 /** The entries of a menu that copy the path of a file or a folder. One outside of the project has only its whole path. */
-export function copyItems(path: string, attempt: ReturnType<typeof createAttempt>["attempt"]): Item[] {
+export function copyItems(path: string, attempt: Attempt): Item[] {
     const item = (name: string, text: string) => ({ name, run: () => void attempt(() => copy(text)) })
     return [item("Copy path", wholePath(path)), ...(isOutside(path) ? [] : [item("Copy relative path", path)])]
 }

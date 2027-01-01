@@ -4,7 +4,7 @@ import { Dynamic } from "solid-js/web"
 import { isAllowed } from "../editor/large.ts"
 import { Question } from "../editor/question.tsx"
 import { isEditable } from "../editor/unsaved.ts"
-import { isSame, selectedTab, type Tab, tabs } from "../page/tabs.ts"
+import { type Group, selectedIn, type Tab } from "../page/tabs.ts"
 import { Kept } from "../parts/kept.tsx"
 import { nameIn } from "../paths.ts"
 import { connection, fail, git, isOffline, RequestError, send, watch } from "../server.ts"
@@ -220,12 +220,12 @@ function MediaTab(props: { tab: Tab; isShown: boolean }) {
     )
 }
 
-export default function MediaView() {
+export default function MediaView(props: { group: Group }) {
     return (
-        <For each={tabs().filter(showsMedia)}>
+        <For each={props.group.tabs.filter(showsMedia)}>
             {(tab) => (
-                <Kept isShown={isSame(tab, selectedTab())}>
-                    <MediaTab tab={tab} isShown={isSame(tab, selectedTab())} />
+                <Kept isShown={tab === selectedIn(props.group)}>
+                    <MediaTab tab={tab} isShown={tab === selectedIn(props.group)} />
                 </Kept>
             )}
         </For>

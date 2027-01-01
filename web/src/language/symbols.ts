@@ -7,13 +7,13 @@ import { isEditable } from "../editor/unsaved.ts"
 import { holdsMod } from "../page/keys.ts"
 import { setBottomOpen, showsBottom } from "../page/panes.ts"
 import { goTo, previewTab, selectedTab, type Tab } from "../page/tabs.ts"
-import type { Point } from "../parts/menu.tsx"
+import type { Point } from "../parts/menu.ts"
 import { isOutside } from "../paths.ts"
 import { request } from "../server.ts"
 import { shownTab, showTab } from "../terminal/terminals.ts"
 import type { Match } from "../types/Match.ts"
 import type { Wanted } from "../types/Wanted.ts"
-import { pathOf, serverOfView } from "./language.ts"
+import { pathOf, serverOfView, waitIn } from "./language.ts"
 import { leadTo, setPlaces } from "./languages.ts"
 import { showNote } from "./note.ts"
 
@@ -117,6 +117,7 @@ function find(method: "definition" | "references", name: string): Command {
         const { doc, selection } = view.state
         const { head } = selection.main
         const word = view.state.wordAt(head)
+        const isWaiting = waitIn(view)
         const search = async () => {
             const params = { textDocument: { uri: plugin.uri }, position: plugin.toPosition(head), context: { includeDeclaration: true } }
             plugin.client.sync()
@@ -126,8 +127,7 @@ function find(method: "definition" | "references", name: string): Command {
             )
             const named = [answer ?? []].flat().flatMap(({ uri, range }) => ({ path: pathOf(uri) ?? "", range }))
             const places = named.filter(({ path }) => path)
-            // The user has gone on.
-            if (view.state.doc !== doc || !view.state.selection.eq(selection)) return
+            if (!isWaiting()) return
 
             const found = new Map<string, lsp.Range[]>()
             const known = new Map<string, Set<string>>()
@@ -156,7 +156,8 @@ function find(method: "definition" | "references", name: string): Command {
                 goTo(tabFor(all[0].path), placeOf(all[0].range), previewTab)
             } else {
                 const symbol = word ? doc.sliceString(word.from, word.to) : "this"
-                showPlaces(await placesIn(`${count(all.length, name)} ${method === "references" ? "to" : "of"} ${symbol}`, found))
+                const places = await placesIn(`${count(all.length, name)} ${method === "references" ? "to" : "of"} ${symbol}`, found)
+                if (isWaiting()) showPlaces(places)
             }
         }
         search().catch((error) => showNote(view, Math.min(head, view.state.doc.length), error.message ?? String(error)))

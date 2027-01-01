@@ -1,5 +1,10 @@
 import { isCode, isTerminal } from "./panes.ts"
-import { focusTab, selectedTab } from "./tabs.ts"
+import { focusedGroup, focusTab, selectedTab } from "./tabs.ts"
+
+/** The part of a group below its tabs and the path. */
+export const textIn = (group: number) => `[data-group="${group}"] .views`
+/** Whether the keys of the page are for what is around an element, such as a view of a file. */
+export const isInFocusedGroup = (element: Element) => element.closest(textIn(focusedGroup())) !== null
 
 /** Whether nothing has the focus that the user can see, such as after the pane with it was closed. */
 export function isFocusLost(): boolean {

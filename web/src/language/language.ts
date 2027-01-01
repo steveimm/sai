@@ -1,10 +1,11 @@
 import { LSPClient, LSPPlugin, Workspace, type WorkspaceFile } from "@codemirror/lsp-client"
-import type { ChangeSet, Text } from "@codemirror/state"
+import type { Text } from "@codemirror/state"
 import type { DecorationSet, EditorView } from "@codemirror/view"
 import { createEffect, createRoot, createSignal, untrack } from "solid-js"
 import type * as lsp from "vscode-languageserver-protocol"
 import { changesTo } from "../editor/compare.ts"
 import { type Document, documents } from "../editor/documents.ts"
+import { isInFocusedGroup } from "../page/focus.ts"
 import { isOutside } from "../paths.ts"
 import { connection, openSocket, project, RETRY, type Socket, wholePath } from "../server.ts"
 import type { Ended } from "../types/Ended.ts"
@@ -69,7 +70,7 @@ export class OpenFile implements WorkspaceFile {
     readonly path: string
     readonly document: Document
     readonly languageId: string
-    /** The editor and the diffs that show it. */
+    /** The editors and the diffs that show it, in all groups. */
     readonly views = new Set<EditorView>()
     /** Those that do not show the last errors, because the server does not have their text. */
     readonly behind = new Set<EditorView>()
@@ -90,7 +91,9 @@ export class OpenFile implements WorkspaceFile {
     }
 
     getView(): EditorView | null {
-        return [...this.views].find((view) => view.dom.clientWidth > 0) ?? null
+        const shown = [...this.views].filter((view) => view.dom.clientWidth > 0)
+        // Two groups can show the same file, and the user types in the focused one.
+        return shown.find((view) => isInFocusedGroup(view.dom)) ?? shown[0] ?? null
     }
 
     showTokens() {
@@ -99,7 +102,7 @@ export class OpenFile implements WorkspaceFile {
         for (const view of this.views) {
             const plugin = LSPPlugin.get(view)
             // The user can have typed since the server got the text.
-            if (plugin?.syncedDoc === doc) view.dispatch({ effects: setTokens.of(tokens.found.map(plugin.unsyncedChanges)) })
+            if (plugin?.syncedDoc.eq(doc)) view.dispatch({ effects: setTokens.of(tokens.found.map(plugin.unsyncedChanges)) })
         }
     }
 
@@ -119,12 +122,13 @@ class Files extends Workspace {
         const files = this.isConnected ? this.files : []
         return files.flatMap((file) => {
             const [prevDoc, now] = [file.doc, file.text()]
-            if (now === prevDoc) return []
-            const plugins = [...file.views].flatMap((view) => (view.state.doc === now ? (LSPPlugin.get(view) ?? []) : []))
-            const changes: ChangeSet = plugins.find((plugin) => plugin.syncedDoc === prevDoc)?.unsyncedChanges ?? changesTo(prevDoc, now)
+            // Two views with the same text have two objects for it.
+            const plugins = [...file.views].flatMap((view) => (view.state.doc.eq(now) ? (LSPPlugin.get(view) ?? []) : []))
+            const known = plugins.find((plugin) => plugin.syncedDoc.eq(prevDoc))
+            const changes = now.eq(prevDoc) ? undefined : (known?.unsyncedChanges ?? changesTo(prevDoc, now))
             for (const plugin of plugins) plugin.clear()
+            if (!changes) return []
             file.doc = now
-            if (changes.empty) return []
             file.version++
             return [{ file, prevDoc, changes }]
         })
@@ -498,6 +502,12 @@ export function serverFor(known: LanguageServer, folder: string): Server {
         servers.set(key, server)
     }
     return server
+}
+
+/** Tells after an answer whether the user still waits for it: in the same group, with the same text and the same cursor. */
+export function waitIn(view: EditorView): () => boolean {
+    const { doc, selection } = view.state
+    return () => view.state.doc === doc && view.state.selection.eq(selection) && isInFocusedGroup(view.dom)
 }
 
 export function serverOfView(view: EditorView): Server | undefined {

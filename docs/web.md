@@ -71,7 +71,7 @@ A bookmark opens the folder in the editor.
   The first time, the colors are as the system.
 - The icon at the bottom left lists all shortcuts.
   Type words of an action to filter them, such as `next match`.
-- Drag the borders between the panes and between both columns of a diff, or select one with **tab** and move it with the arrow keys.
+- Drag the borders between the panes, between groups of files and between both columns of a diff, or select one with **tab** and move it with the arrow keys.
 - After a list of matches or changes has moved, its buttons do nothing for half a second.
 
 On macOS, use **cmd** in place of **ctrl** for the shortcuts of the page and the editor, such as **cmd+s**.
@@ -183,6 +183,29 @@ You can open, edit and save any text file that you may write on this computer, a
   A link opens the file to which it leads.
 - The page does not create, rename or delete files there.
   The list on the left, the search in all files and the changes leave them out.
+
+## Files side by side
+
+The middle can have up to four groups of tabs: two next to each other or one above the other, and each of these split once more the other way.
+
+- Drag a file from the list on the left, or a tab, over the middle.
+  The area where it would go is blue until you let go.
+- At an edge of a group, it gets a new group on that side.
+  In the middle of a group or on its tabs, it opens in that group.
+  When there is no room for another group, the edges count as the middle.
+- **esc** ends a drag, and so does letting go outside of the middle.
+  Then nothing changes.
+- A tab that you drag takes its unsaved text, its cursor and its scroll position along, and is no longer a preview.
+- The same file can be open in several groups.
+  All show the same text, each at its own place, and only the last tab asks about unsaved text when you close it.
+- Drag the border between two groups to change their size.
+- A group is gone when its last tab is closed, and the others take its space.
+
+The group in which you have clicked or typed last is the focused one, and only its selected tab is blue.
+Files open there, such as from the list, the search, the changes, **ctrl+p** and a definition.
+The shortcuts are about it too, such as **ctrl+s**, **alt+w**, **f7** and **ctrl+l**, and so is the line at the bottom.
+
+The page keeps the groups, their tabs and their sizes for each folder.
 
 ## Search
 
