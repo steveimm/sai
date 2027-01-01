@@ -26,13 +26,14 @@ fn a_model_is_renamed_and_removed_together_with_the_choices_of_all_agents() {
     // A key that was given up is named as a change before it can be saved, and esc drops it.
     terminal.write("\x1b[Bsk-half");
     terminal.wait_for("› API key             •••••••");
-    for note in ["esc close", "esc drop"] {
-        terminal.wait_for(note);
+    // With a kept change, a second enter right after the one that opens the form does nothing.
+    for (hint, enter) in [("enter save · esc close", "\r\r"), ("tab next · esc drop", "\r")] {
+        terminal.wait_for(hint);
         terminal.write("\x1b");
         terminal.wait_until_gone("Edit mock/m");
-        terminal.write("/provider mock/m\r");
+        terminal.write(&format!("/provider mock/m{enter}"));
         terminal.wait_for("Edit mock/m");
-        assert_eq!(terminal.has("○ These changes are not saved yet. Press esc to drop them."), note == "esc close");
+        assert_eq!(terminal.has("○ These changes are not saved yet. Press esc to drop them."), enter == "\r\r");
     }
     terminal.wait_for("  API key             none");
     terminal.write("\x1b[B\x1b[B");
@@ -56,6 +57,8 @@ fn a_model_is_renamed_and_removed_together_with_the_choices_of_all_agents() {
     terminal.wait_until_gone("Edit mock/m");
     terminal.write("/provider mock/m\r");
     terminal.wait_for("These changes are not saved yet.");
+    terminal.write("\x1b[D");
+    terminal.wait_for("enter save");
     terminal.write("\r");
     // The server of the test has no list of models.
     terminal.wait_for("Press enter again to save the model anyway.");

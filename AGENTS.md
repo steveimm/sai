@@ -24,6 +24,7 @@ Read it before you change anything.
   Only the form of `/env` drops what was typed after `esc`, because it can be a key.
   That of `/provider` keeps it, and drops it when the config says something else about the model or its provider since then.
   Changes of a model that were kept are named when its form opens again, and `esc` drops them then.
+  `enter` does nothing until another key was pressed, or a double press would save them unread.
 - **Boring code.**
   Take the simplest solution that is robust.
   No special case for one server, model or input.

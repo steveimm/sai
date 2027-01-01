@@ -400,13 +400,13 @@ impl Setup {
 
         let options = self.form.is_on_options().then_some([("←/→", "select"), ("space", "toggle")]);
         let is_choosing = self.form.focus() == ID && self.form.text(ID).is_empty();
-        let enter = if is_choosing { "choose" } else { self.action() };
+        let enter = (!self.offers_to_drop()).then_some(("enter", if is_choosing { "choose" } else { self.action() }));
         let esc = match &self.edited {
             _ if self.offers_to_drop() => "drop",
             Some(edited) if edited.from_list => "back",
             _ => "close",
         };
-        let keys = hits.hints(area, options.into_iter().flatten().chain([("tab", "next"), ("enter", enter), ("esc", esc)]));
+        let keys = hits.hints(area, options.into_iter().flatten().chain([("tab", "next")]).chain(enter).chain([("esc", esc)]));
         let title = self.edited.as_ref().map(|edited| format!("Edit {}", edited.described.seen.name));
         self.form.draw(frame, area, title.as_deref().unwrap_or("Add a provider"), keys, &mut hits.fields);
     }
@@ -574,6 +574,10 @@ impl App {
     pub fn setup_key(&mut self, mut setup: Box<Setup>, key: KeyEvent) {
         let is_dropped = setup.offers_to_drop() && key.code == KeyCode::Esc;
         if setup.offers_to_drop() {
+            // A second enter right after the one that has opened the form would save what the user has not read about.
+            if key.code == KeyCode::Enter {
+                return self.dialog = Some(Dialog::Setup(setup));
+            }
             setup.form.go_to(setup.form.focus());
         }
         match (&mut setup.list, key.code) {
