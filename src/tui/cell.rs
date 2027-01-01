@@ -708,7 +708,12 @@ fn header_rows(lines: &[Line<'static>], width: usize) -> Vec<Row> {
 
 /// Whether a row of markdown is the first of a list item. A numbered heading looks similar, but its number is bold.
 fn is_item(row: &Row) -> bool {
-    let Some(first) = row.line.spans.first().filter(|span| span.style == Style::new()) else { return false };
+    let style = crate::tui::highlight::markdown();
+    let Some(first) = row.line.spans.first() else { return false };
+    // Only the markers of the renderer have these styles, not text that only looks like an item.
+    if first.style != style.bullet && first.style != style.number {
+        return false;
+    }
     let is_numbered =
         first.content.split_once(". ").is_some_and(|(number, _)| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
     is_numbered || first.content.starts_with(['•', '☐', '☑'])

@@ -10,7 +10,6 @@ use crate::colors::{self, Rgb};
 pub struct Theme {
     pub dark: bool,
     pub accent: Color,
-    pub code: Color,
     /// The folder and the cost in the status line.
     pub folder: Color,
     pub cost: Color,
@@ -39,7 +38,6 @@ impl Theme {
             return Self {
                 dark,
                 accent: Color::Cyan,
-                code: Color::Cyan,
                 folder: Color::Cyan,
                 cost: Color::Magenta,
                 skill: Color::Magenta,
@@ -62,7 +60,6 @@ impl Theme {
         Self {
             dark,
             accent: rgb((99, 168, 248), (28, 100, 200)),
-            code: rgb((137, 190, 250), (28, 100, 200)),
             folder: rgb((94, 200, 190), (15, 118, 110)),
             cost: violet,
             skill: violet,

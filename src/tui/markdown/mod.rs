@@ -1,15 +1,16 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::highlight::Highlighter;
+use super::highlight::{Highlighter, markdown};
 use super::row::{Join, Row, line_width, push_text, width, wrap};
-use super::theme::{accent, bold, dim, theme};
+use super::theme::dim;
 use crate::text::plain;
 
+mod links;
 mod stream;
 mod table;
 
@@ -146,18 +147,28 @@ impl<'a> Document<'a> {
                 flow(&lines, max_width)
             }
             Event::Start(Tag::Heading { level, .. }) => {
-                let style = match level {
-                    HeadingLevel::H1 => bold().add_modifier(Modifier::ITALIC | Modifier::UNDERLINED),
-                    _ => bold(),
-                };
-                let lines = self.inline(style);
+                let lines = self.inline(markdown().heading[level as usize - 1]);
                 self.next += 1;
                 flow(&lines, max_width)
             }
-            Event::Start(Tag::BlockQuote(_)) => match room(max_width, 2) {
-                Some(room) => self.blocks(room).into_iter().map(|row| row.prefixed(Span::styled("│ ", dim()))).collect(),
-                None => self.blocks(max_width),
-            },
+            Event::Start(Tag::BlockQuote(_)) => {
+                let quote = markdown().quote;
+                let room = room(max_width, 2);
+                let mut rows = match room {
+                    Some(room) => self.blocks(room),
+                    None => self.blocks(max_width),
+                };
+                // The quote colors the text, and the styles inside it stay on top of it.
+                for row in &mut rows {
+                    for span in &mut row.line.spans {
+                        span.style = quote.patch(span.style);
+                    }
+                    if room.is_some() {
+                        *row = std::mem::replace(row, Row::blank()).prefixed(Span::styled("│ ", quote));
+                    }
+                }
+                rows
+            }
             Event::Start(Tag::CodeBlock(kind)) => {
                 let info = if let CodeBlockKind::Fenced(info) = &kind { info } else { "" };
                 let known = self.known_code.pop_front().filter(|code| code.info == *info);
@@ -172,7 +183,7 @@ impl<'a> Document<'a> {
             }
             Event::Start(Tag::List(first)) => self.list(first, max_width),
             Event::Start(Tag::Table(alignments)) => {
-                let head = self.cells(bold());
+                let head = self.cells(markdown().table_head);
                 let mut body = Vec::new();
                 while matches!(self.peek(), Some(Event::Start(Tag::TableRow))) {
                     body.push(self.cells(Style::new()));
@@ -246,6 +257,7 @@ impl<'a> Document<'a> {
             Some(number) => format!("{number}. {}", task.unwrap_or_default()),
             None => task.unwrap_or("• ").to_string(),
         };
+        let style = if number.is_some() { markdown().number } else { markdown().bullet };
         let indent = " ".repeat(width(&marker));
         let room = room(max_width, indent.len());
 
@@ -256,11 +268,11 @@ impl<'a> Document<'a> {
             if room.is_some() {
                 for (index, row) in block.iter_mut().enumerate() {
                     let first = rows.is_empty() && index == 0;
-                    let prefix = if first { &marker } else { &indent };
                     // Markers are text, and so is the indentation in front of the markers of a nested list.
                     let is_text = row.gutter == 0 && (first || nested && row.join == Join::Newline);
                     if first || !row.line.spans.is_empty() {
-                        *row = std::mem::replace(row, Row::blank()).prefixed(Span::raw(prefix.clone()));
+                        let prefix = if first { Span::styled(marker.clone(), style) } else { Span::raw(indent.clone()) };
+                        *row = std::mem::replace(row, Row::blank()).prefixed(prefix);
                     }
                     if is_text {
                         row.gutter = 0;
@@ -271,7 +283,7 @@ impl<'a> Document<'a> {
         }
         self.next += 1;
         if rows.is_empty() && room.is_some() {
-            rows.push(Row::new(marker.trim_end().to_string()));
+            rows.push(Row::new(Span::styled(marker.trim_end().to_string(), style)));
         }
         rows
     }
@@ -290,6 +302,7 @@ impl<'a> Document<'a> {
 
     /// Styled text up to the end of the block, one line for each line of the source. Never empty.
     fn inline(&mut self, base: Style) -> Vec<Line<'static>> {
+        let markdown = markdown();
         let mut lines = vec![Line::default()];
         let mut styles = vec![base];
         // The target and the label so far of each open link.
@@ -298,13 +311,13 @@ impl<'a> Document<'a> {
         while let Some(event) = self.peek().filter(|event| is_inline(event)).cloned() {
             self.next += 1;
             let style = styles.last().copied().unwrap_or(base);
-            let (text, style) = match event {
+            let (text, style, prose) = match event {
                 Event::Start(tag) => {
                     styles.push(match tag {
-                        Tag::Emphasis => style.add_modifier(Modifier::ITALIC),
-                        Tag::Strong => style.add_modifier(Modifier::BOLD),
+                        Tag::Emphasis => style.patch(markdown.italic),
+                        Tag::Strong => style.patch(markdown.bold),
                         Tag::Strikethrough => style.add_modifier(Modifier::CROSSED_OUT),
-                        _ => style.patch(accent()).add_modifier(Modifier::UNDERLINED),
+                        _ => style.patch(markdown.link),
                     });
                     if let Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } = tag {
                         links.push((dest_url.to_string(), String::new()));
@@ -321,10 +334,11 @@ impl<'a> Document<'a> {
                         continue;
                     }
                     let space = if label.is_empty() { "" } else { " " };
-                    (format!("{space}({url})"), styles.last().copied().unwrap_or(base).patch(dim()))
+                    (format!("{space}({url})"), styles.last().copied().unwrap_or(base).patch(dim()), false)
                 }
-                Event::Code(code) => (code.to_string(), style.fg(theme().code)),
-                Event::Text(text) | Event::InlineHtml(text) | Event::Html(text) => (text.to_string(), style),
+                Event::Code(code) => (code.to_string(), style.patch(markdown.code), false),
+                Event::Text(text) => (text.to_string(), style, true),
+                Event::InlineHtml(text) | Event::Html(text) => (text.to_string(), style, false),
                 Event::SoftBreak | Event::HardBreak => {
                     lines.push(Line::default());
                     continue;
@@ -335,7 +349,11 @@ impl<'a> Document<'a> {
                 label.push_str(&text);
             }
             if let Some(line) = lines.last_mut() {
-                push_text(&mut line.spans, &plain(&text), style);
+                if prose {
+                    links::push(&mut line.spans, &plain(&text), style, markdown.link);
+                } else {
+                    push_text(&mut line.spans, &plain(&text), style);
+                }
             }
         }
         lines

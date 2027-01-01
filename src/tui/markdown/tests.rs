@@ -99,11 +99,63 @@ fn wide_tables_shrink_and_narrow_ones_become_lists() {
     let source = "| id | text |\n|---:|---|\n| 7 | some words that need more than one row |\n| 12 | short |";
     assert_eq!(
         text(&render(source, 24)),
-        ["id  text", "────────────────────────", " 7  some words that need", "    more than one row", "12  short"]
+        [
+            " id    text",
+            "━━━━  ━━━━━━━━━━━━━━━━━━",
+            "  7    some words that",
+            "       need more than",
+            "       one row",
+            "────  ──────────────────",
+            " 12    short"
+        ]
     );
     assert_eq!(text(&render("| name | text |\n|---|---|\n| a | b |", 8)), ["name: a", "text: b"]);
     assert_eq!(text(&render("|  | text |\n|---|---|\n| name | a |\n|  | b |", 8)), ["name", "text: a", "", "text: b"]);
     assert_eq!(text(&render("|  |  |\n|---|---|\n| first | second |\n|  |  |\n| a | b |", 8)), ["first", "second", "", "a", "b"]);
+}
+
+#[test]
+fn table_separators_run_under_the_header_and_between_body_rows() {
+    let source = "| one | two |\n|---|---|\n| a | b |\n| c | d |";
+    assert_eq!(text(&render(source, 80)), [" one    two", "━━━━━  ━━━━━", " a      b", "─────  ─────", " c      d"]);
+    // Without room for the padding, the table becomes records without separators.
+    assert_eq!(text(&render(source, 11)), ["one: a", "two: b", "", "one: c", "two: d"]);
+}
+
+#[test]
+fn bare_addresses_are_styled_like_links() {
+    let markdown = markdown();
+    let spans =
+        |source: &str| render(source, 100)[0].line.spans.iter().map(|span| (span.content.to_string(), span.style)).collect::<Vec<_>>();
+    assert_eq!(
+        spans("see https://example.com/a, and (https://example.com/b)."),
+        [
+            ("see ".to_string(), Style::new()),
+            ("https://example.com/a".to_string(), markdown.link),
+            (", and (".to_string(), Style::new()),
+            ("https://example.com/b".to_string(), markdown.link),
+            (").".to_string(), Style::new()),
+        ]
+    );
+
+    // A bold address keeps its weight, and one in inline code stays code.
+    assert_eq!(spans("**https://example.com/c**")[0], ("https://example.com/c".to_string(), markdown.bold.patch(markdown.link)));
+    let code = &render("`https://example.com/d` stays text", 100)[0].line.spans;
+    assert_eq!(code[0].content, "https://example.com/d");
+    assert_eq!(code[0].style, markdown.code);
+}
+
+#[test]
+fn a_quote_colors_its_text_and_keeps_the_styles_inside() {
+    let markdown = markdown();
+    let rows = render("> plain **bold** `code`\n> second", 100);
+    let spans = |row: usize| rows[row].line.spans.clone();
+    assert_eq!(spans(0).iter().map(|span| span.content.as_ref()).collect::<Vec<_>>(), ["│ ", "plain ", "bold", " ", "code"]);
+    assert_eq!(spans(0)[0].style, markdown.quote);
+    assert_eq!(spans(0)[1].style, markdown.quote);
+    assert_eq!(spans(0)[2].style, markdown.quote.patch(markdown.bold));
+    assert_eq!(spans(0)[4].style, markdown.quote.patch(markdown.code));
+    assert_eq!(spans(1)[1].style, markdown.quote);
 }
 
 #[test]
@@ -130,10 +182,10 @@ fn a_word_in_a_table_stays_whole_while_columns_are_free() {
         ],
     );
     for (word, (head, body)) in [("because", because), ("duration", duration)] {
-        let rows = text(&render(&format!("{}{}{}", row(head), row(["---"; 11]), row(body)), 86));
+        let rows = text(&render(&format!("{}{}{}", row(head), row(["---"; 11]), row(body)), 108));
         assert!(rows[0].contains(word), "{rows:#?}");
-        let divider = rows.iter().find(|row| row.starts_with('─')).unwrap();
-        assert_eq!(divider.chars().count(), 86, "{rows:#?}");
+        let divider = rows.iter().find(|row| row.starts_with('━')).unwrap();
+        assert_eq!(divider.chars().count(), 108, "{rows:#?}");
     }
 }
 
@@ -146,7 +198,7 @@ fn table_columns_are_as_wide_as_their_text() {
             let column = |text: &str| crate::tui::row::width(text.split(['b', 'y']).next().unwrap_or_default());
             assert_eq!(
                 text(&rows).iter().map(|row| column(row)).collect::<Vec<_>>(),
-                [width + 2, width + 3, width + 2],
+                [width + 5, width + 7, width + 5],
                 "{cell} {alignment}"
             );
         }
@@ -173,8 +225,8 @@ fn headings_are_shown_without_number_signs() {
     let rows = render("# One `two`\n#\n### [three](http://a.b) four five\n- #\n", 16);
     assert_eq!(text(&rows), ["One two", "", "three", "(http://a.b)", "four five", "", "•"]);
     let modifiers = |row: usize| rows[row].line.spans.iter().map(|span| span.style.add_modifier).collect::<Vec<_>>();
-    assert_eq!(modifiers(0), [Modifier::BOLD | Modifier::ITALIC | Modifier::UNDERLINED; 2]);
-    assert_eq!(modifiers(4), [Modifier::BOLD]);
+    assert_eq!(modifiers(0), [Modifier::BOLD | Modifier::UNDERLINED; 2]);
+    assert_eq!(modifiers(4), [Modifier::BOLD | Modifier::ITALIC]);
     assert!(render("#", 16).is_empty());
 }
 
@@ -227,9 +279,9 @@ fn unfinished_markers_are_never_shown() {
         ("> ```\n> code\n> ``", "│   code"),
         ("text\n\n| a | b |\n|--", "text"),
         ("|x| is short.\n|y", "|x| is short.\n|y"),
-        ("| a | b |\n|---|---|\n| 1 | 2 |\n| 3 ", "a  b\n────\n1  2"),
-        ("- | a | b |\n  |---|---|\n  | 1 | 2 |\n  | 3 ", "• a  b\n  ────\n  1  2"),
-        ("a | b\n---|---\n| 1 | 2 |\n| 3 | 4 |\n|", "a  b\n────\n1  2\n3  4"),
+        ("| a | b |\n|---|---|\n| 1 | 2 |\n| 3 ", " a    b\n━━━  ━━━\n 1    2"),
+        ("- | a | b |\n  |---|---|\n  | 1 | 2 |\n  | 3 ", "•  a    b\n  ━━━  ━━━\n   1    2"),
+        ("a | b\n---|---\n| 1 | 2 |\n| 3 | 4 |\n|", " a    b\n━━━  ━━━\n 1    2\n───  ───\n 3    4"),
         ("- one\n- [ ", "• one\n•"),
         ("text\n\n```ru", "text"),
         ("```rust\nlet a = 1;\n``", "  let a = 1;"),

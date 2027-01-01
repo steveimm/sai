@@ -1129,7 +1129,7 @@ impl Transcript {
 
 /// The number of characters that are there at every width. Rules and the lines and padding of tables are not.
 fn text_length(text: &str) -> usize {
-    text.chars().filter(|&c| !c.is_whitespace() && c != '─').count()
+    text.chars().filter(|&c| !c.is_whitespace() && !matches!(c, '─' | '━')).count()
 }
 
 /// The selected columns of a row, without its decoration.

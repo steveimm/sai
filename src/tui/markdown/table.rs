@@ -6,8 +6,13 @@ use crate::tui::row::{Row, line_width, width, wrap};
 use crate::tui::theme::dim;
 
 const GAP: usize = 2;
+/// The space on both sides of each cell.
+const PADDING: usize = 1;
 /// Below this width per column a table is shown as one `header: value` list per row.
 const MIN_COLUMN: usize = 6;
+/// Below the header, and between two rows of the body.
+const HEADER: char = '━';
+const BODY: char = '─';
 
 pub struct Table {
     pub alignments: Vec<Alignment>,
@@ -20,11 +25,22 @@ impl Table {
         let Some(widths) = self.widths(max_width) else {
             return self.records(max_width);
         };
-        let total = widths.iter().sum::<usize>() + GAP * (widths.len() - 1);
         let mut rows = self.cells(&self.head, &widths);
-        rows.push(Row::new(Span::styled("─".repeat(total), dim())));
-        rows.extend(self.body.iter().flat_map(|cells| self.cells(cells, &widths)));
+        rows.push(Self::separator(&widths, HEADER));
+        for (index, cells) in self.body.iter().enumerate() {
+            rows.extend(self.cells(cells, &widths));
+            if index + 1 < self.body.len() {
+                rows.push(Self::separator(&widths, BODY));
+            }
+        }
         rows
+    }
+
+    /// One segment per column, as wide as the column and its padding.
+    fn separator(widths: &[usize], character: char) -> Row {
+        let gap = " ".repeat(GAP);
+        let text = widths.iter().map(|&width| character.to_string().repeat(width + 2 * PADDING)).collect::<Vec<_>>().join(&gap);
+        Row::new(Span::styled(text, dim()))
     }
 
     /// Column widths that fit, or None when the columns would become too narrow to read.
@@ -35,7 +51,8 @@ impl Table {
             (0..columns).map(|column| rows().filter_map(|cells| cells.get(column)).map(measure).max().unwrap_or(0).max(1)).collect()
         };
         let natural = widest(line_width);
-        let mut room = max_width.checked_sub(GAP * columns.checked_sub(1)?)?;
+        let overhead = GAP * columns.checked_sub(1)? + 2 * PADDING * columns;
+        let mut room = max_width.checked_sub(overhead)?;
         if natural.iter().map(|&column| column.min(MIN_COLUMN)).sum::<usize>() > room {
             return None;
         }
@@ -98,13 +115,13 @@ impl Table {
                     Some(Alignment::Center) => free / 2,
                     _ => 0,
                 };
-                pending += left;
+                pending += PADDING + left;
                 if let Some(line) = line.filter(|_| used > 0) {
                     spans.push(Span::raw(" ".repeat(pending)));
                     spans.extend(line.spans.iter().cloned());
                     pending = 0;
                 }
-                pending += free - left + GAP;
+                pending += free - left + PADDING + GAP;
             }
             spans.retain(|span| !span.content.is_empty());
             Row::new(spans)
