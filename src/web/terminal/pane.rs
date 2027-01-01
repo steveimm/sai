@@ -186,6 +186,14 @@ impl Pane {
         }
     }
 
+    /// Gives sai a message of the user, also from a tab that was not used last, because nothing but the user sends one.
+    /// Returns false when sai does not run.
+    pub fn send(&self, text: String) -> bool {
+        let state = self.state();
+        state.order(Order::Tell(News::Message { text }));
+        state.orders.is_some()
+    }
+
     /// Ends the program for good. Returns whether one was running.
     pub fn close(&self) -> bool {
         let mut state = self.state();

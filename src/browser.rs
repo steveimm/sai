@@ -32,6 +32,8 @@ pub enum News {
     /// The user has pasted an image of this size, or 0 when there was neither an image nor a text.
     /// The data is in Base64, and empty for one that is too large. ctrl+v comes through the terminal, between the keys.
     Paste { bytes: usize, data: String, at: SystemTime },
+    /// The user has sent this from the text field of the page. Empty stands for the draft in the input box.
+    Message { text: String },
 }
 
 /// The session that a running sai shows. Its name and folder can both change.
@@ -69,7 +71,7 @@ fn writer<T: Serialize + Send + 'static>(mut output: OwnedWriteHalf) -> Unbounde
     sender
 }
 
-/// The program gets the colors and pasted images, and reports its session even while no tab shows it.
+/// The program gets the news of the page, and reports its session even while no tab shows it.
 pub fn connect(command: &mut Command, report: impl Fn(Info) + Send + 'static) -> io::Result<UnboundedSender<News>> {
     let (its, ours) = UnixStream::pair()?;
     let (mut input, output) = split(ours)?;
