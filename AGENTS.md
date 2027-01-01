@@ -152,11 +152,17 @@ web/src/types/         written by src/web/types.rs
 web/src/page/          the frame around the views, and where the user is in it
   layout.tsx           the strip and the panes
   bar.tsx              the bar at the top, with bar.css, which also has the pane at the bottom
-  border.tsx           the line between two panes, which changes their size
-  middle.tsx           the tabs in the middle and the view of the selected one, with path.tsx for its path
+  border.tsx           the line between two panes or two groups, which changes their size
+  middle.tsx           the groups, the terminals and the line at the bottom
+  groups.tsx           the place of each group in the middle, and the borders between them
+  group.tsx            one group: its tabs and the view of the selected one, with path.tsx for its path
   bottom.tsx           the shell tabs in Terminal and the pane with shells and lists in Code
   line.tsx             the line at the bottom, with the branch and the state of a language server
-  tabs.ts              the open tabs, one of which can be the preview, with tab-bar.tsx for each row of tabs
+  grid.ts              which groups the middle can have, what becomes of them when a tab is closed, and the check of what was stored
+  tabs.ts              the open tabs of all groups, and the focused group, with tab-bar.tsx for each row of tabs
+  tab-menu.ts          the menu of a right click on a tab
+  close-dialog.tsx     asks about unsaved text before its last tab is closed
+  drag.ts              follows the pointer with a file or a tab, with drop.ts for where it may go and what it changes there
   panes.ts             mode, view, and which panes are open and how large
   folders.tsx          the list of folders, to open and close them
   agents.tsx           the list of agents, to start, attach and stop them
@@ -190,6 +196,7 @@ web/src/editor/        texts on screen
   scroll-bar.ts        the scroll bar of the editor and of a diff
   scroll-marks.ts      shows on it where the changes, the matches and the errors are
   documents.ts         the open files: their text, saving and conflicts
+  places.ts            the cursor, the scroll position and the history of each tab with a file
   unsaved.ts           which files have unsaved text, and its copy in the browser
   wrapping.ts          whether long lines are wrapped
   large.ts             the large files that the user has asked for, with question.tsx and question.css, which ask
@@ -689,6 +696,19 @@ web/src/terminal/      sai and the shells
 - `documents.ts` has the text of a file, and no view does.
   A view passes each change to `edit`, and follows when `text` changes by itself.
   A view that can change the text has to be in `isEditable`, and one that cannot must not, or unsaved text is closed or saved unseen.
+- What has no group of its own means the focused one, such as `selectedTab` and `openTab`, and `tabs` has those of all groups.
+  The focused group has to be the one with the keys, or a shortcut acts on another file than the one in which the user types.
+  So only the focus in a group or `focusTab` changes it, and a click on a button turns to its group first, see `turnTo` in `group.tsx`.
+- `target` and `step` name their group, and each view leaves those of the others alone.
+  A view that had to wait takes the focus only from its own group, see `textIn`.
+- What belongs to a tab is found with its object, such as its cursor, so no object is in two groups and a move keeps it.
+  An editor stores its place before it tells the document about a key, or it would go back to the older one.
+- Two views of one file have equal texts in different objects, so they are compared with `eq`.
+  The language server counts the view in the focused group, see `getView`.
+- An element that moves in the page forgets its scroll position.
+  So the groups stay in the order in which they were made, and a style puts them in their place.
+- A drag takes the path or the tab from the moment of the press, because the rows of the tree move.
+  While it goes on, an element lies over the page, and stays until after the release, or that would be a click on what was pressed.
 - The reads and saves of a document run one after the other, so one that never ends would block it.
   Each request has a limit and ends with a dead connection, see `endRequests`.
 - With wrapped lines, the two columns of a diff are aligned with estimates of what is off the screen, see `borders`.
@@ -1072,6 +1092,8 @@ Ask before you change one.
   git runs as a program, so hooks, credentials and the config of the user count.
 - The built page is not in git.
   Without it, `build.rs` embeds a page that says how to build it, so `cargo build` needs no Node.
+- The middle has at most 2x2 groups, and nothing is split deeper.
+  The page handles the pointer itself in a drag, because HTML drag events can hardly be tested.
 - Deleting a file asks first, because no git brings an untracked one back, and the key for it is easy to hit.
 - The language servers are in a table in `web/language`, and there is no setting for them and no way to add one.
   The program is the one that the user has installed in the view, or else that in `PATH`.

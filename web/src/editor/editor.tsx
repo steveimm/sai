@@ -24,6 +24,12 @@ import { Question } from "./question.tsx"
 import { addScrollBar } from "./scroll-bar.ts"
 import { isWrapping } from "./wrapping.ts"
 
+/** What an editor has. Its tab can be gone or in another group by now. */
+interface Shown {
+    tab: Tab
+    document: Document
+}
+
 const atTop = EditorView.scrollIntoView(0, { y: "start" })
 
 const language = new Compartment()
@@ -53,8 +59,7 @@ export default function Editor(props: { group: Group }) {
     onMount(() => {
         const view = new EditorView({ parent: container })
         const removeBar = addScrollBar(view.scrollDOM)
-        /** What the view has. Its tab can be gone or in another group by now. */
-        let shown: { tab: Tab; document: Document } | undefined
+        let shown: Shown | undefined
         let scroll = atTop
         // Another group can show the tab at any time, so its place is always up to date.
         const keep = () => {
@@ -85,7 +90,7 @@ export default function Editor(props: { group: Group }) {
             keep()
             if (update.docChanged) shown?.document.edit(update.state.doc)
         })
-        const show = (next: typeof shown & {}, text: Text) => {
+        const show = (next: Shown, text: Text) => {
             shown = next
             const place = placeOf(next.tab)
             const parts = [language, comparison, features, version].map((part) => part.of(none))
