@@ -4,6 +4,7 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 use reqwest::Url;
 
+use crate::http::has_scheme;
 use crate::tui::row::push_text;
 
 /// Punctuation that an address can be wrapped in, as in `(https://example.com)`.
@@ -77,9 +78,10 @@ fn trailing(candidate: &str) -> usize {
     end
 }
 
-/// Whether a candidate is an `http://` or `https://` address with a host.
+/// Whether a candidate is an `http://` or `https://` address with a host. `Url::parse` alone also
+/// takes `http:80` and `https:foo`, because it reads what follows the scheme as a host.
 fn is_address(candidate: &str) -> bool {
-    Url::parse(candidate).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+    has_scheme(candidate) && Url::parse(candidate).is_ok_and(|url| url.has_host())
 }
 
 /// Adds text to spans, coloring the bare addresses in it like links.

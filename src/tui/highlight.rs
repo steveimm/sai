@@ -25,18 +25,11 @@ fn painter() -> &'static Painter<'static> {
 /// The foreground of the first of these scopes that has one, in one of the two syntax themes.
 pub(super) fn scope_foreground(dark: bool, scopes: &[&str]) -> Option<Rgba> {
     let painter = if dark { &*DARK_PAINTER } else { &*LIGHT_PAINTER };
-    scopes
-        .iter()
-        .filter_map(|scope| {
-            let scope = Scope::new(scope).ok()?;
-            painter.style_mod_for_stack(&[scope]).foreground
-        })
-        .next()
+    scopes.iter().find_map(|scope| Scope::new(scope).ok().and_then(|scope| painter.style_mod_for_stack(&[scope]).foreground))
 }
 
 /// The color of the theme for the terminal: RGB when it has tints, otherwise the nearest of the 16 colors.
 pub(super) fn theme_color(color: Rgba, tints: bool) -> Style {
-    // Without tints, the theme has only the colors of the terminal.
     if tints { Style::new().fg(Color::Rgb(color.r, color.g, color.b)) } else { nearest_ansi(color) }
 }
 

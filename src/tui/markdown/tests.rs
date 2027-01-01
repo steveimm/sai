@@ -157,6 +157,9 @@ fn bare_addresses_are_styled_like_links() {
     let code = &render("`https://example.com/d` stays text", 100)[0].line.spans;
     assert_eq!(code[0].content, "https://example.com/d");
     assert_eq!(code[0].style, styles.code);
+
+    // Without the slashes it is not an address, as in a port or a scheme alone.
+    assert_eq!(spans("http:80 and https:foo"), [("http:80 and https:foo".to_string(), Style::new())]);
 }
 
 #[test]

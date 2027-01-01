@@ -97,7 +97,7 @@ impl<'a> Document<'a> {
 
         let mut events: Vec<(Event, Range<usize>)> = Vec::new();
         let mut depth = 0;
-        // The parser splits text at `_`, `[`, `&` and alike, and an address has to be one piece.
+        // The parser splits text at `_`, `[`, `&` and the like, and an address has to be one piece.
         for (event, range) in TextMergeWithOffset::new(parser.into_offset_iter()) {
             let is_kept = match event {
                 Event::Start(Tag::BlockQuote(_) | Tag::List(_)) => {
@@ -302,6 +302,7 @@ impl<'a> Document<'a> {
 
     /// Styled text up to the end of the block, one line for each line of the source. Never empty.
     fn inline(&mut self, base: Style) -> Vec<Line<'static>> {
+        let styles = styles();
         let mut lines = vec![Line::default()];
         // The style of each open inline element.
         let mut active = vec![base];
@@ -314,10 +315,10 @@ impl<'a> Document<'a> {
             let (text, style, prose) = match event {
                 Event::Start(tag) => {
                     active.push(match tag {
-                        Tag::Emphasis => style.patch(styles().italic),
-                        Tag::Strong => style.patch(styles().bold),
+                        Tag::Emphasis => style.patch(styles.italic),
+                        Tag::Strong => style.patch(styles.bold),
                         Tag::Strikethrough => style.add_modifier(Modifier::CROSSED_OUT),
-                        _ => style.patch(styles().link),
+                        _ => style.patch(styles.link),
                     });
                     if let Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } = tag {
                         links.push((dest_url.to_string(), String::new()));
@@ -336,7 +337,7 @@ impl<'a> Document<'a> {
                     let space = if label.is_empty() { "" } else { " " };
                     (format!("{space}({url})"), active.last().copied().unwrap_or(base).patch(dim()), false)
                 }
-                Event::Code(code) => (code.to_string(), style.patch(styles().code), false),
+                Event::Code(code) => (code.to_string(), style.patch(styles.code), false),
                 Event::Text(text) => (text.to_string(), style, true),
                 Event::InlineHtml(text) | Event::Html(text) => (text.to_string(), style, false),
                 Event::SoftBreak | Event::HardBreak => {
@@ -350,7 +351,7 @@ impl<'a> Document<'a> {
             }
             if let Some(line) = lines.last_mut() {
                 if prose {
-                    links::push(&mut line.spans, &plain(&text), style, styles().link);
+                    links::push(&mut line.spans, &plain(&text), style, styles.link);
                 } else {
                     push_text(&mut line.spans, &plain(&text), style);
                 }

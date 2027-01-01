@@ -42,12 +42,12 @@ impl Scopes {
         }
     }
 
-    /// The styles for the terminal. Only the color of the conversion is taken, so that a gray with 16
-    /// colors falls back to the color of the element, and no dim leaks into a quote.
+    /// The styles for the terminal. Only the color of the conversion is taken, so that a gray with 16 colors
+    /// falls back to the color of the element, and no dim leaks into a quote.
     fn styles(&self, accent: Color, tints: bool) -> Styles {
-        let color = |scopes: Option<Rgba>| scopes.and_then(|color| theme_color(color, tints).fg);
-        let foreground = |scopes: Option<Rgba>| color(scopes).map_or_else(Style::new, |color| Style::new().fg(color));
-        let heading = |scopes: Option<Rgba>, modifiers: Modifier| foreground(scopes).add_modifier(modifiers);
+        let converted = |color: Option<Rgba>| color.and_then(|color| theme_color(color, tints).fg);
+        let foreground = |color: Option<Rgba>| converted(color).map_or_else(Style::new, |color| Style::new().fg(color));
+        let heading = |color: Option<Rgba>, modifiers: Modifier| foreground(color).add_modifier(modifiers);
         Styles {
             heading: [
                 heading(self.heading[0], Modifier::BOLD | Modifier::UNDERLINED),
@@ -59,13 +59,12 @@ impl Scopes {
             ],
             bold: foreground(self.bold).add_modifier(Modifier::BOLD),
             italic: foreground(self.italic).add_modifier(Modifier::ITALIC),
-            code: Style::new().fg(color(self.code).unwrap_or(accent)),
+            code: Style::new().fg(converted(self.code).unwrap_or(accent)),
             bullet: foreground(self.bullet),
             number: Style::new().fg(Color::LightBlue).patch(foreground(self.numbered)),
             link: Style::new().fg(accent).patch(foreground(self.link)).add_modifier(Modifier::UNDERLINED),
             quote: Style::new().fg(Color::Green).patch(foreground(self.quote)),
-            table_head: color(self.table_head.or(self.bold))
-                .map_or_else(|| Style::new().add_modifier(Modifier::BOLD), |color| Style::new().fg(color).add_modifier(Modifier::BOLD)),
+            table_head: foreground(self.table_head.or(self.bold)).add_modifier(Modifier::BOLD),
         }
     }
 }
