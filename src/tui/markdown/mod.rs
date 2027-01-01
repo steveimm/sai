@@ -1,20 +1,22 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, TextMergeWithOffset};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::highlight::{Highlighter, markdown};
+use super::highlight::Highlighter;
 use super::row::{Join, Row, line_width, push_text, width, wrap};
 use super::theme::dim;
 use crate::text::plain;
 
 mod links;
 mod stream;
+mod styles;
 mod table;
 
 pub use stream::Stream;
+pub use styles::styles;
 
 /// Decoration is left out when it would leave less room than this for the text.
 const MIN_ROOM: usize = 4;
@@ -95,7 +97,8 @@ impl<'a> Document<'a> {
 
         let mut events: Vec<(Event, Range<usize>)> = Vec::new();
         let mut depth = 0;
-        for (event, range) in parser.into_offset_iter() {
+        // The parser splits text at `_`, `[`, `&` and alike, and an address has to be one piece.
+        for (event, range) in TextMergeWithOffset::new(parser.into_offset_iter()) {
             let is_kept = match event {
                 Event::Start(Tag::BlockQuote(_) | Tag::List(_)) => {
                     depth += 1;
@@ -147,17 +150,14 @@ impl<'a> Document<'a> {
                 flow(&lines, max_width)
             }
             Event::Start(Tag::Heading { level, .. }) => {
-                let lines = self.inline(markdown().heading[level as usize - 1]);
+                let lines = self.inline(styles().heading[level as usize - 1]);
                 self.next += 1;
                 flow(&lines, max_width)
             }
             Event::Start(Tag::BlockQuote(_)) => {
-                let quote = markdown().quote;
+                let quote = styles().quote;
                 let room = room(max_width, 2);
-                let mut rows = match room {
-                    Some(room) => self.blocks(room),
-                    None => self.blocks(max_width),
-                };
+                let mut rows = self.blocks(room.unwrap_or(max_width));
                 // The quote colors the text, and the styles inside it stay on top of it.
                 for row in &mut rows {
                     for span in &mut row.line.spans {
@@ -183,7 +183,7 @@ impl<'a> Document<'a> {
             }
             Event::Start(Tag::List(first)) => self.list(first, max_width),
             Event::Start(Tag::Table(alignments)) => {
-                let head = self.cells(markdown().table_head);
+                let head = self.cells(styles().table_head);
                 let mut body = Vec::new();
                 while matches!(self.peek(), Some(Event::Start(Tag::TableRow))) {
                     body.push(self.cells(Style::new()));
@@ -257,7 +257,7 @@ impl<'a> Document<'a> {
             Some(number) => format!("{number}. {}", task.unwrap_or_default()),
             None => task.unwrap_or("• ").to_string(),
         };
-        let style = if number.is_some() { markdown().number } else { markdown().bullet };
+        let style = if number.is_some() { styles().number } else { styles().bullet };
         let indent = " ".repeat(width(&marker));
         let room = room(max_width, indent.len());
 
@@ -302,22 +302,22 @@ impl<'a> Document<'a> {
 
     /// Styled text up to the end of the block, one line for each line of the source. Never empty.
     fn inline(&mut self, base: Style) -> Vec<Line<'static>> {
-        let markdown = markdown();
         let mut lines = vec![Line::default()];
-        let mut styles = vec![base];
+        // The style of each open inline element.
+        let mut active = vec![base];
         // The target and the label so far of each open link.
         let mut links: Vec<(String, String)> = Vec::new();
 
         while let Some(event) = self.peek().filter(|event| is_inline(event)).cloned() {
             self.next += 1;
-            let style = styles.last().copied().unwrap_or(base);
+            let style = active.last().copied().unwrap_or(base);
             let (text, style, prose) = match event {
                 Event::Start(tag) => {
-                    styles.push(match tag {
-                        Tag::Emphasis => style.patch(markdown.italic),
-                        Tag::Strong => style.patch(markdown.bold),
+                    active.push(match tag {
+                        Tag::Emphasis => style.patch(styles().italic),
+                        Tag::Strong => style.patch(styles().bold),
                         Tag::Strikethrough => style.add_modifier(Modifier::CROSSED_OUT),
-                        _ => style.patch(markdown.link),
+                        _ => style.patch(styles().link),
                     });
                     if let Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } = tag {
                         links.push((dest_url.to_string(), String::new()));
@@ -325,7 +325,7 @@ impl<'a> Document<'a> {
                     continue;
                 }
                 Event::End(tag) => {
-                    styles.pop();
+                    active.pop();
                     if !matches!(tag, TagEnd::Link | TagEnd::Image) {
                         continue;
                     }
@@ -334,9 +334,9 @@ impl<'a> Document<'a> {
                         continue;
                     }
                     let space = if label.is_empty() { "" } else { " " };
-                    (format!("{space}({url})"), styles.last().copied().unwrap_or(base).patch(dim()), false)
+                    (format!("{space}({url})"), active.last().copied().unwrap_or(base).patch(dim()), false)
                 }
-                Event::Code(code) => (code.to_string(), style.patch(markdown.code), false),
+                Event::Code(code) => (code.to_string(), style.patch(styles().code), false),
                 Event::Text(text) => (text.to_string(), style, true),
                 Event::InlineHtml(text) | Event::Html(text) => (text.to_string(), style, false),
                 Event::SoftBreak | Event::HardBreak => {
@@ -350,7 +350,7 @@ impl<'a> Document<'a> {
             }
             if let Some(line) = lines.last_mut() {
                 if prose {
-                    links::push(&mut line.spans, &plain(&text), style, markdown.link);
+                    links::push(&mut line.spans, &plain(&text), style, styles().link);
                 } else {
                     push_text(&mut line.spans, &plain(&text), style);
                 }

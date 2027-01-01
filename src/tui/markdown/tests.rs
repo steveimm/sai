@@ -124,38 +124,55 @@ fn table_separators_run_under_the_header_and_between_body_rows() {
 
 #[test]
 fn bare_addresses_are_styled_like_links() {
-    let markdown = markdown();
+    let styles = styles();
     let spans =
         |source: &str| render(source, 100)[0].line.spans.iter().map(|span| (span.content.to_string(), span.style)).collect::<Vec<_>>();
     assert_eq!(
         spans("see https://example.com/a, and (https://example.com/b)."),
         [
             ("see ".to_string(), Style::new()),
-            ("https://example.com/a".to_string(), markdown.link),
+            ("https://example.com/a".to_string(), styles.link),
             (", and (".to_string(), Style::new()),
-            ("https://example.com/b".to_string(), markdown.link),
+            ("https://example.com/b".to_string(), styles.link),
             (").".to_string(), Style::new()),
         ]
     );
 
+    // The parser splits text at `_`, `[`, `&` and `\`, and the address has to stay one piece.
+    for (source, address) in [
+        ("https://en.wikipedia.org/wiki/Rust_(programming_language)", "https://en.wikipedia.org/wiki/Rust_(programming_language)"),
+        ("https://a.b/?x=1&amp;y=2", "https://a.b/?x=1&y=2"),
+        ("https://a.b/x\\_y", "https://a.b/x_y"),
+        ("https://example.com/a[1]/b", "https://example.com/a[1]/b"),
+        ("http://[::1]:80/x", "http://[::1]:80/x"),
+    ] {
+        let spans = &render(source, 200)[0].line.spans;
+        assert_eq!(spans.len(), 1, "{source}");
+        assert_eq!(spans[0].content, address, "{source}");
+        assert_eq!(spans[0].style, styles.link, "{source}");
+    }
+
     // A bold address keeps its weight, and one in inline code stays code.
-    assert_eq!(spans("**https://example.com/c**")[0], ("https://example.com/c".to_string(), markdown.bold.patch(markdown.link)));
+    assert_eq!(spans("**https://example.com/c**")[0], ("https://example.com/c".to_string(), styles.bold.patch(styles.link)));
     let code = &render("`https://example.com/d` stays text", 100)[0].line.spans;
     assert_eq!(code[0].content, "https://example.com/d");
-    assert_eq!(code[0].style, markdown.code);
+    assert_eq!(code[0].style, styles.code);
 }
 
 #[test]
 fn a_quote_colors_its_text_and_keeps_the_styles_inside() {
-    let markdown = markdown();
+    let styles = styles();
     let rows = render("> plain **bold** `code`\n> second", 100);
     let spans = |row: usize| rows[row].line.spans.clone();
     assert_eq!(spans(0).iter().map(|span| span.content.as_ref()).collect::<Vec<_>>(), ["│ ", "plain ", "bold", " ", "code"]);
-    assert_eq!(spans(0)[0].style, markdown.quote);
-    assert_eq!(spans(0)[1].style, markdown.quote);
-    assert_eq!(spans(0)[2].style, markdown.quote.patch(markdown.bold));
-    assert_eq!(spans(0)[4].style, markdown.quote.patch(markdown.code));
-    assert_eq!(spans(1)[1].style, markdown.quote);
+    assert_eq!(spans(0)[0].style, styles.quote);
+    assert_eq!(spans(0)[1].style, styles.quote);
+    assert_eq!(spans(0)[2].style, styles.quote.patch(styles.bold));
+    assert_eq!(spans(0)[4].style, styles.quote.patch(styles.code));
+    assert_eq!(spans(1)[1].style, styles.quote);
+    // No dim of the quote may leak into the styles inside it.
+    assert!(!spans(0)[2].style.add_modifier.contains(Modifier::DIM));
+    assert!(!spans(0)[4].style.add_modifier.contains(Modifier::DIM));
 }
 
 #[test]

@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use ratatui::style::Style;
 use ratatui::text::Span;
+use reqwest::Url;
 
 use crate::tui::row::push_text;
 
@@ -11,7 +12,7 @@ fn is_leading(character: char) -> bool {
 }
 
 /// The byte ranges of bare `http://` and `https://` addresses in text, without the punctuation around them.
-pub(super) fn ranges(text: &str) -> Vec<Range<usize>> {
+fn ranges(text: &str) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     let mut search = 0;
     for token in text.split_whitespace() {
@@ -78,14 +79,7 @@ fn trailing(candidate: &str) -> usize {
 
 /// Whether a candidate is an `http://` or `https://` address with a host.
 fn is_address(candidate: &str) -> bool {
-    for scheme in ["https://", "http://"] {
-        let bytes = candidate.as_bytes();
-        if bytes.len() >= scheme.len() && bytes[..scheme.len()].eq_ignore_ascii_case(scheme.as_bytes()) {
-            let host = candidate[scheme.len()..].split(['/', '?', '#']).next().unwrap_or_default();
-            return !host.is_empty();
-        }
-    }
-    false
+    Url::parse(candidate).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
 }
 
 /// Adds text to spans, coloring the bare addresses in it like links.

@@ -99,7 +99,7 @@ src/tui/scrollbar.rs   scroll bar of the transcript and the pager
 src/tui/composer.rs    input box, draft.rs has its text and images, complete.rs its popup
 src/tui/history.rs     what the user typed, for later sessions
 src/tui/editor.rs      edits a text in $EDITOR
-src/tui/markdown/      markdown, with table.rs for tables and stream.rs for unfinished text
+src/tui/markdown/      markdown, with styles.rs for its colors, links.rs for bare addresses, table.rs for tables and stream.rs for unfinished text
 src/tui/diff.rs, highlight.rs, row.rs, theme.rs, terminal.rs, clipboard.rs
 
 src/web/mod.rs         sai serve
