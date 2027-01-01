@@ -48,19 +48,21 @@ test("a digit comes from its place on the keyboard, as a letter does", () => {
     assert.equal(press("Enter", "NumpadEnter", "ctrl"), "ctrl+enter")
     // No shortcut has ctrl and a digit, so ctrl+- stays Back on a layout with `-` on Digit6.
     assert.equal(press("-", "Digit6", "ctrl"), "ctrl+-")
+    // The key next to the three has no action, with the modifier of this platform.
+    const other = isMac ? "cmd" : "alt"
     for (const isInTerminal of [true, false]) {
-        assert.equal(actionFor("alt+4", isInTerminal), undefined)
-        assert.equal(actionFor("alt+numpad3", isInTerminal), undefined)
+        assert.equal(actionFor(`${other}+4`, isInTerminal), undefined)
+        assert.equal(actionFor(`${other}+numpad3`, isInTerminal), undefined)
     }
 })
 
-test("alt+1, alt+2 and alt+3 are for the page in a terminal and in every mode", () => {
+test("the keys of the modes are for the page in a terminal and in every mode", () => {
     for (const mode of ["code", "chat", "terminal"] as const) {
         setMode(mode)
         for (const isInTerminal of [true, false]) {
-            assert.equal(actionFor("alt+1", isInTerminal), actions.codeMode)
-            assert.equal(actionFor("alt+2", isInTerminal), actions.chatMode)
-            assert.equal(actionFor("alt+3", isInTerminal), actions.terminalMode)
+            assert.equal(actionFor(actions.codeMode.keys[0], isInTerminal), actions.codeMode)
+            assert.equal(actionFor(actions.chatMode.keys[0], isInTerminal), actions.chatMode)
+            assert.equal(actionFor(actions.terminalMode.keys[0], isInTerminal), actions.terminalMode)
         }
     }
     setMode("code")
