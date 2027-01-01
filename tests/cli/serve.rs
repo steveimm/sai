@@ -387,7 +387,8 @@ fn the_page_hears_where_sai_takes_text() {
     tab.wait("the side chat", |tab| tab.terminal()["input"].as_array().unwrap().len() == 2);
     let both = tab.terminal()["input"].clone();
     assert_eq!(both[0], json!({ "column": 0, "row": 26, "columns": 100, "rows": 3 }));
-    tab.keys("\x1b");
+    // A click into the other one. After `esc`, the next key could become one with alt.
+    tab.keys("\x1b[<0;5;28M\x1b[<0;5;28m");
     tab.keys("/permissions manual\r");
     tab.wait_for("manual mode");
     assert_eq!(tab.terminal()["input"], both);
