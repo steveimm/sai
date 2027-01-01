@@ -13,6 +13,7 @@ const GROUPS: { name: string; shortcuts: Shortcut[] }[] = [
     {
         name: "Page",
         shortcuts: [
+            ["Code, Chat, Terminal", `${keyOf("codeMode")}, ${keyOf("chatMode")}, ${keyOf("terminalMode")}`],
             ["Files", keyOf("files")],
             ["Search", keyOf("search")],
             ["Changes", keyOf("changes")],
