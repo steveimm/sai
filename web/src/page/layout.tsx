@@ -1,4 +1,5 @@
 import "./bar.css"
+import "./phone.css"
 import Blocks from "lucide-solid/icons/blocks"
 import Files from "lucide-solid/icons/files"
 import GitBranch from "lucide-solid/icons/git-branch"

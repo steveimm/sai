@@ -1,12 +1,23 @@
 import { createSignal } from "solid-js"
 import { oneOf, remembered } from "../remembered.ts"
+import { isPhone } from "./phone.ts"
 
 export type View = "files" | "search" | "changes" | "languages"
 export type Pane = "left" | "bottom" | "sai"
 /** What a border can resize. */
 export type Part = Pane | "commits" | "before"
 
-const [mode, setMode] = remembered<"code" | "chat" | "terminal">("mode", "code", oneOf("code", "chat", "terminal"))
+type Mode = "code" | "chat" | "terminal"
+
+const [wideMode, setWideMode] = remembered<Mode>("mode", "code", oneOf("code", "chat", "terminal"))
+/** A phone has one of its own, so that of a wide page comes back with the room for it. */
+const [phoneMode, setPhoneMode] = remembered<Mode>("phone-mode", "chat", oneOf("chat", "terminal"))
+const mode = () => (isPhone() ? phoneMode() : wideMode())
+function setMode(mode: Mode) {
+    if (!isPhone()) setWideMode(mode)
+    // There is no Code on a phone, and sai is what matters most there.
+    else setPhoneMode(mode === "code" ? "chat" : mode)
+}
 const [view, setView] = remembered<View>("view", "files", oneOf("files", "search", "changes", "languages"))
 const [isLeftOpen, setLeftOpen] = remembered("left", true, oneOf(true, false))
 const [isSaiOpen, setSaiOpen] = remembered("sai", true, oneOf(true, false))

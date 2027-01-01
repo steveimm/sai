@@ -1122,6 +1122,8 @@ dialog .choices {
     flex-direction: column;
     justify-content: flex-end;
     overflow: hidden;
+    /* A finger scrolls the program in it, see touch.ts. */
+    touch-action: none;
 }
 
 /* An unused element of xterm.js, which is black and has a scroll bar. */

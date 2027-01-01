@@ -11,6 +11,8 @@ Object.assign(globalThis, {
         querySelectorAll: () => [],
         documentElement: { style: {} },
     },
+    // A wide page with a mouse.
+    matchMedia: () => ({ matches: false, addEventListener: () => {} }),
     localStorage: storage,
     sessionStorage: storage,
     history: { replaceState: () => {} },

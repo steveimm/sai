@@ -1,0 +1,132 @@
+/* What a phone has in place of the styles for a computer, see phone.ts. */
+.phone {
+    /* As large as a finger needs. */
+    --row: 44px;
+    --list-row: 44px;
+    /* Safari zooms into a field with a smaller font. */
+    --field-size: 16px;
+
+    overscroll-behavior: none;
+}
+
+.phone body {
+    position: fixed;
+    inset: var(--free-top, 0) 0 auto;
+    height: var(--free, 100dvh);
+}
+
+.phone button {
+    touch-action: manipulation;
+}
+
+.phone .xterm-helper-textarea,
+.phone .picker input {
+    font-size: var(--field-size);
+}
+
+.key-row {
+    flex: none;
+    height: var(--row);
+    display: flex;
+    border-top: 1px solid var(--line);
+}
+
+.key-row button {
+    flex: 1;
+}
+
+.key-row button:active,
+.key-row button[aria-pressed="true"] {
+    background: var(--selected);
+}
+
+.message {
+    flex: none;
+    max-height: 40%;
+    padding: 8px;
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    border-top: 1px solid var(--line);
+}
+
+.message textarea {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    max-height: 100%;
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    border-radius: 0;
+    background: none;
+    color: inherit;
+    font: var(--field-size) / 1.4 var(--font);
+    resize: none;
+    field-sizing: content;
+}
+
+.message textarea:focus {
+    border-color: var(--accent);
+    outline: none;
+}
+
+.message .action {
+    flex: none;
+    height: 44px;
+}
+
+/* The version has no room here. */
+.phone .bar {
+    grid-template-columns: 1fr auto;
+}
+
+.phone .bar .version {
+    display: none;
+}
+
+.phone .bar .names button {
+    height: 100%;
+}
+
+.phone .bar .icon {
+    width: 44px;
+}
+
+.phone .bar .switch {
+    height: 100%;
+    margin: 0;
+    border-width: 0 1px;
+}
+
+.phone .bar .switch button {
+    padding: 0 12px;
+}
+
+.phone .picker {
+    margin-top: 8px;
+}
+
+.phone .picker[open] {
+    max-height: calc(var(--free, 100dvh) - 16px);
+}
+
+.phone .row .actions {
+    display: flex;
+}
+
+.phone .row .actions button {
+    width: 44px;
+}
+
+.phone .sai:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.phone .sai .screen {
+    position: relative;
+    flex: 1;
+    inset: auto;
+    min-height: 0;
+}

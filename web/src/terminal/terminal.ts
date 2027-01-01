@@ -7,6 +7,7 @@ import { project } from "../server.ts"
 import type { Size } from "../types/Size.ts"
 import { followLinks } from "./links.ts"
 import { pasteText } from "./paste.ts"
+import { followTouch } from "./touch.ts"
 import { saiWidths } from "./widths.ts"
 
 const COLORS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const
@@ -39,6 +40,8 @@ const REPEATING = ["S", "T", "L", "M", "I", "Z", "b"]
 const MAX_REPEATED = 1000
 /** Between two pieces of output, in bytes, the page can do something else. */
 const PIECE = 1024
+/** How many rows a step of the wheel scrolls in sai and in most other programs. */
+const WHEEL_ROWS = 3
 
 interface Options {
     /** Has the font and the colors. */
@@ -115,13 +118,38 @@ export function createTerminal({ pane, container, scrollback, isShown, use: say,
 
     followLinks(xterm, container, signal, folder ?? (() => project()?.folder))
     // In a tab of another size, this place is another row by the time the program hears of the press.
+    const isForeign = () => size !== undefined && (xterm.cols !== size.columns || xterm.rows !== size.rows)
     const takeOver = (event: MouseEvent) => {
-        if (!size || (xterm.cols === size.columns && xterm.rows === size.rows)) return
+        if (!isForeign()) return
         event.preventDefault()
         event.stopPropagation()
         xterm.focus()
     }
     container.addEventListener("mousedown", takeOver, { capture: true })
+
+    // xterm.js makes of a tap and a swipe what it makes of a click and the wheel.
+    const hasMouse = () => xterm.modes.mouseTrackingMode !== "none"
+    const rowHeight = () => (xterm.element?.querySelector(".xterm-screen")?.clientHeight ?? 0) / xterm.rows
+    const send = (event: MouseEvent) => xterm.element?.dispatchEvent(event)
+    followTouch(container, {
+        isForeign,
+        step: () => rowHeight() * (hasMouse() ? WHEEL_ROWS : 1),
+        tap: ({ clientX, clientY }) => {
+            for (const name of ["mousedown", "mouseup"]) send(new MouseEvent(name, { clientX, clientY, bubbles: true, cancelable: true }))
+        },
+        scroll: (steps, { clientX, clientY }) => {
+            if (!hasMouse() && xterm.buffer.active.type === "normal") return xterm.scrollLines(steps)
+            const wheel = {
+                deltaY: Math.sign(steps),
+                deltaMode: WheelEvent.DOM_DELTA_LINE,
+                clientX,
+                clientY,
+                bubbles: true,
+                cancelable: true,
+            }
+            for (let step = 0; step < Math.abs(steps); step++) send(new WheelEvent("wheel", wheel))
+        },
+    })
 
     return {
         xterm,
