@@ -1,6 +1,6 @@
 [package]
 name = "sai"
-version = "2.2.2"
+version = "2.3.0"
 edition = "2024"
 rust-version = "1.91"
 description = "A lean coding agent for the terminal and the browser"

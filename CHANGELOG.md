@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.3.0](https://github.com/steveimm/sai/compare/v2.2.2...v2.3.0) (2027-01-01)
+
+
+### Features
+
+* draw markdown in the colors and table style of Codex ([#192](https://github.com/steveimm/sai/issues/192)) ([1032b37](https://github.com/steveimm/sai/commit/1032b37e34b5012575d908aa3966de5d3fbe0e7c)), refs [#180](https://github.com/steveimm/sai/issues/180)
+* edit and remove models in /provider ([#195](https://github.com/steveimm/sai/issues/195)) ([17cf654](https://github.com/steveimm/sai/commit/17cf6543a77306fc5d963eabbca4bdb5d5324e8b))
+* open files side by side in up to four editor groups ([#196](https://github.com/steveimm/sai/issues/196)) ([2a7abe3](https://github.com/steveimm/sai/commit/2a7abe319ef61fd858ddcb8878c5085b514850d7)), refs [#176](https://github.com/steveimm/sai/issues/176)
+* switch between Code, Chat and Terminal with alt+1, alt+2 and alt+3 ([#194](https://github.com/steveimm/sai/issues/194)) ([f094e9e](https://github.com/steveimm/sai/commit/f094e9ef1b55169754968548ef9164ab47cdee94))
+* use the chat of sai serve on a phone ([#197](https://github.com/steveimm/sai/issues/197)) ([c6f98b0](https://github.com/steveimm/sai/commit/c6f98b05e55117e3156fde97ebe3779f4d4d396d)), refs [#138](https://github.com/steveimm/sai/issues/138)
+
 ## [2.2.2](https://github.com/steveimm/sai/compare/v2.2.1...v2.2.2) (2026-12-31)
 
 
