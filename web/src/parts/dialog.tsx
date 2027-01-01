@@ -1,4 +1,5 @@
 import { For, onCleanup, onMount } from "solid-js"
+import { leaveField } from "../page/phone.ts"
 
 interface Props {
     question: string
@@ -22,7 +23,10 @@ export function EndDialog(props: { running: string[]; place: "terminal" | "folde
 /** A question that has to be answered before anything else. */
 export function Dialog(props: Props) {
     let dialog!: HTMLDialogElement
-    onMount(() => dialog.showModal())
+    onMount(() => {
+        leaveField()
+        dialog.showModal()
+    })
     // This also gives the focus back.
     onCleanup(() => dialog.close())
     return (

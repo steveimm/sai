@@ -1,14 +1,15 @@
 import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
 import { createCtrl, sequenceOf } from "../src/terminal/extra-keys.ts"
-import { followTouch, isIn } from "../src/terminal/touch.ts"
+import { followFinger, isIn } from "../src/terminal/touch.ts"
 
 const container = new EventTarget()
 let isForeign = false
+let step = 20
 let heard: string[] = []
-followTouch(container, {
+followFinger(container, {
     isForeign: () => isForeign,
-    step: () => 20,
+    step: () => step,
     tap: ({ clientX, clientY }) => heard.push(`tap ${clientX},${clientY}`),
     scroll: (steps, { clientX, clientY }) => heard.push(`scroll ${steps} at ${clientX},${clientY}`),
 })
@@ -22,6 +23,7 @@ function touch(name: string, ...fingers: [number, number][]) {
 
 beforeEach(() => {
     isForeign = false
+    step = 20
     heard = []
 })
 
@@ -62,6 +64,19 @@ test("the first tap after a tab of another size does nothing, but the next one d
     touch("start", [50, 100])
     touch("end", [50, 100])
     assert.deepEqual(heard, ["tap 50,100"])
+})
+
+test("nothing happens in a terminal that is hidden before the finger lifts", () => {
+    touch("start", [50, 200])
+    touch("move", [50, 150])
+    step = 0
+    touch("move", [50, 20])
+    touch("end", [50, 20])
+    step = 20
+    touch("start", [50, 200])
+    step = 0
+    touch("end", [50, 200])
+    assert.deepEqual(heard, ["scroll 2 at 50,200"])
 })
 
 test("a second finger or a cancelled touch is no tap", () => {

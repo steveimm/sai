@@ -201,6 +201,22 @@ impl Dialog {
             Self::Text { .. } | Self::Confirm { .. } | Self::Variable(_) => None,
         }
     }
+
+    /// Where the last frame had a text to type.
+    pub fn typing_areas(&self, hits: &DialogHits) -> Vec<Rect> {
+        let (list, form) = match self {
+            Self::List { list, .. } => (Some(list), None),
+            Self::Setup(setup) => (setup.list.as_ref(), Some(&setup.form)),
+            Self::Variable(variable) => (None, Some(&variable.form)),
+            Self::Text { .. } | Self::Confirm { .. } => (None, None),
+        };
+        // The list covers the form that it was opened from.
+        match (list, form) {
+            (Some(list), _) => vec![list.filter_area],
+            (None, Some(form)) => form.text_areas(&hits.fields),
+            (None, None) => Vec::new(),
+        }
+    }
 }
 
 /// A background task by its ID, or an MCP server by its name.

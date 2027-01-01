@@ -135,7 +135,7 @@ async function reload(path: string) {
 mock.timers.enable({ apis: ["setTimeout"] })
 start()
 await settle()
-socket.say({ type: "terminal", size: { columns: 80, rows: 24 }, isDark: true, progress: "running", input: null })
+socket.say({ type: "terminal", size: { columns: 80, rows: 24 }, isDark: true, progress: "running", input: [] })
 
 beforeEach(() => {
     closeTabs(() => true)
@@ -312,7 +312,7 @@ test("a save over a dead connection fails, and the next one works", async () => 
     isConnected = true
     mock.timers.tick(2000)
     await settle()
-    socket.say({ type: "terminal", size: { columns: 80, rows: 24 }, isDark: true, progress: "running", input: null })
+    socket.say({ type: "terminal", size: { columns: 80, rows: 24 }, isDark: true, progress: "running", input: [] })
     assert.equal(await document.save(), true)
     assert.deepEqual([files.get("a"), document.error()], ["two", undefined])
 })

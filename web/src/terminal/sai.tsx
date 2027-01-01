@@ -82,13 +82,12 @@ function AgentPane() {
             scrollback: 0,
             isShown: showsSai,
             folder: () => sai()?.folder,
-            input: () => (isPhone() ? (terminal()?.input ?? null) : undefined),
+            input: () => (isPhone() ? (terminal()?.input ?? []) : undefined),
             use: (size) => say({ type: "use", size }),
         })
         setShared(shared)
         const { xterm } = shared
-        // On a phone, it opens the keyboard, so only a tap on the input box does that.
-        focus = () => !isPhone() && xterm.focus()
+        focus = shared.focus
 
         // Keys and pastes can follow a click on New agent before its terminal has started.
         const pending: Array<() => void> = []

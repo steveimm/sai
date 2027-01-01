@@ -326,6 +326,13 @@ impl Form {
         lines
     }
 
+    /// Where the fields with a text were drawn.
+    pub fn text_areas(&self, hits: &FormHits) -> Vec<Rect> {
+        let is_text = |hit: &FieldHit| hit.option.is_none() && matches!(self.fields[hit.field].input, Input::Text { .. });
+        let place = |area: &Rect| Rect { x: hits.area.x + area.x, y: hits.area.y + area.y, ..*area }.intersection(hits.area);
+        hits.fields.iter().filter(|(_, hit)| is_text(hit)).map(|(area, _)| place(area)).collect()
+    }
+
     /// The rows of the dialog with the form.
     pub fn height(&self, width: u16) -> u16 {
         self.rows(inner_width(width)) + frame_rows(2)
@@ -466,6 +473,7 @@ mod tests {
         };
         // Only the last field fits, and only its last two options.
         let hits = draw(&form, 27);
+        assert!(form.text_areas(&hits).is_empty());
         assert!(form.press(hits.at((12, 3)).unwrap()));
         assert_eq!(form.chosen(2), ["mid"]);
         assert!(hits.at((12, 4)).is_none());
@@ -473,6 +481,15 @@ mod tests {
         let hits = draw(&form, 18);
         assert!(!form.press(hits.at((12, 3)).unwrap()));
         assert_eq!(form.chosen(2), ["mid"]);
+    }
+
+    #[test]
+    fn a_text_can_be_typed_only_in_the_rows_of_its_fields() {
+        let mut hits = FormHits::default();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 14)).unwrap();
+        terminal.draw(|frame| form().draw(frame, Rect::new(0, 2, 40, 12), "Model", Line::default(), &mut hits)).unwrap();
+        // The third field has options.
+        assert_eq!(form().text_areas(&hits), [Rect::new(2, 5, 36, 1), Rect::new(2, 6, 36, 1)]);
     }
 
     #[test]

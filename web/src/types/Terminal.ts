@@ -12,6 +12,6 @@ export type Terminal = { size: Size,
  */
 isDark: boolean, progress: Progress, 
 /**
- * Where sai takes text, if it does now. A shell never says so.
+ * Where a click lets the user type a text in sai. A shell never says so.
  */
-input: Area | null, };
+input: Array<Area>, };

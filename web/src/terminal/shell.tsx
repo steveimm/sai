@@ -47,7 +47,7 @@ export default function ShellView(props: { id: string }) {
         createEffect(() => {
             if (!isShown() || wantsFocus() !== props.id) return
             setWantsFocus(undefined)
-            if (mayTakeFocus(".terminals")) xterm.focus()
+            if (mayTakeFocus(".terminals")) terminal.focus()
         })
 
         const write = (keys: string) => !isOld && socket?.write(keys)

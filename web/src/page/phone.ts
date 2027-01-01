@@ -14,6 +14,11 @@ query.addEventListener("change", () => setPhone(query.matches))
 
 export { isPhone }
 
+/** On a phone, a field keeps the focus only with its keyboard. So a dialog must not give it back when it is closed. */
+export function leaveField() {
+    if (isPhone()) (document.activeElement as HTMLElement | null)?.blur()
+}
+
 /** Gives phone.css the kind of the screen and the part of it that the keyboard leaves free, which covers the page without a resize. */
 export function followScreen() {
     const { classList, style } = document.documentElement
@@ -30,7 +35,7 @@ export function followScreen() {
         const hadKeyboard = hasKeyboard
         hasKeyboard = isPhone() && document.documentElement.clientHeight - screen.height > MIN_KEYBOARD
         // The user has closed it. With the focus, a tap anywhere could open it again, such as one on the row of keys.
-        if (hadKeyboard && !hasKeyboard) (document.activeElement as HTMLElement | null)?.blur()
+        if (hadKeyboard && !hasKeyboard) leaveField()
     }
     for (const event of ["resize", "scroll"]) screen.addEventListener(event, follow)
     follow()

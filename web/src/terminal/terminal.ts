@@ -3,13 +3,13 @@ import { ClipboardAddon } from "@xterm/addon-clipboard"
 import { FitAddon } from "@xterm/addon-fit"
 import { type ITheme, Terminal as Xterm } from "@xterm/xterm"
 import { onCleanup } from "solid-js"
+import { isPhone } from "../page/phone.ts"
 import { project } from "../server.ts"
 import type { Area } from "../types/Area.ts"
 import type { Size } from "../types/Size.ts"
 import { createCtrl } from "./extra-keys.ts"
 import { followLinks } from "./links.ts"
 import { pasteText } from "./paste.ts"
-import { followTouch, isIn } from "./touch.ts"
 import { saiWidths } from "./widths.ts"
 
 const COLORS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const
@@ -42,8 +42,6 @@ const REPEATING = ["S", "T", "L", "M", "I", "Z", "b"]
 const MAX_REPEATED = 1000
 /** Between two pieces of output, in bytes, the page can do something else. */
 const PIECE = 1024
-/** How many rows a step of the wheel scrolls in sai and in most other programs. */
-const WHEEL_ROWS = 3
 
 interface Options {
     /** Has the font and the colors. */
@@ -58,8 +56,8 @@ interface Options {
     canCopy?: () => boolean
     /** The folder of the program, when it is not that of the page. */
     folder?: () => string | undefined
-    /** Where a tap takes the focus, which opens the keyboard. Without it, every tap does, and with null none. */
-    input?: () => Area | null | undefined
+    /** Where a tap takes the focus, which opens the keyboard. Without a list, every tap does. */
+    input?: () => Area[] | undefined
 }
 
 /** A terminal whose program the server runs, and which all tabs of the browser show. It has the size of the tab that was used last. */
@@ -131,35 +129,8 @@ export function createTerminal({ pane, container, scrollback, isShown, use: say,
     }
     container.addEventListener("mousedown", takeOver, { capture: true })
 
-    // xterm.js makes of a tap and a swipe what it makes of a click and the wheel.
-    const hasMouse = () => xterm.modes.mouseTrackingMode !== "none"
-    const screen = () => (xterm.element?.querySelector(".xterm-screen") ?? container).getBoundingClientRect()
-    const send = (event: MouseEvent) => xterm.element?.dispatchEvent(event)
-    followTouch(container, {
-        isForeign,
-        step: () => (screen().height / xterm.rows) * (hasMouse() ? WHEEL_ROWS : 1),
-        tap: (at) => {
-            const { clientX, clientY } = at
-            const area = input?.()
-            const takesFocus = area === undefined || (area && isIn(area, at, screen(), { columns: xterm.cols, rows: xterm.rows }))
-            // xterm.js focuses its field with every press.
-            if (!takesFocus && xterm.textarea) xterm.textarea.focus = () => {}
-            for (const name of ["mousedown", "mouseup"]) send(new MouseEvent(name, { clientX, clientY, bubbles: true, cancelable: true }))
-            if (xterm.textarea) Reflect.deleteProperty(xterm.textarea, "focus")
-        },
-        scroll: (steps, { clientX, clientY }) => {
-            if (!hasMouse() && xterm.buffer.active.type === "normal") return xterm.scrollLines(steps)
-            const wheel = {
-                deltaY: Math.sign(steps),
-                deltaMode: WheelEvent.DOM_DELTA_LINE,
-                clientX,
-                clientY,
-                bubbles: true,
-                cancelable: true,
-            }
-            for (let step = 0; step < Math.abs(steps); step++) send(new WheelEvent("wheel", wheel))
-        },
-    })
+    // Most computers never need it.
+    if (navigator.maxTouchPoints > 0) import("./touch.ts").then(({ followTouch }) => followTouch(xterm, container, isForeign, input))
 
     const ctrl = createCtrl()
     return {
@@ -168,6 +139,8 @@ export function createTerminal({ pane, container, scrollback, isShown, use: say,
         /** Hears what the user types, and what xterm.js answers to the program. */
         onKeys: (hear: (keys: string) => void) => xterm.onData((keys) => hear(ctrl.apply(keys))),
         measure,
+        /** On a phone, it opens the keyboard, so only a tap does that. */
+        focus: () => !isPhone() && xterm.focus(),
         use,
         useInFront,
         write: (output: Uint8Array, done?: () => void) => {

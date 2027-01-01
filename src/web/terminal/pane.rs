@@ -55,7 +55,7 @@ pub enum Progress {
 }
 
 /// The terminal as all tabs show it.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Terminal {
@@ -63,8 +63,8 @@ pub struct Terminal {
     /// The colors of the tab that was used last.
     is_dark: bool,
     progress: Progress,
-    /// Where sai takes text, if it does now. A shell never says so.
-    input: Option<Area>,
+    /// Where a click lets the user type a text in sai. A shell never says so.
+    input: Vec<Area>,
 }
 
 /// What runs in a pane.
@@ -108,7 +108,7 @@ enum Order {
 
 impl Pane {
     pub fn new(folder: &Path, program: Program, running: TaskTracker) -> Self {
-        let terminal = Terminal { size: Size { columns: 80, rows: 24 }, is_dark: true, progress: Progress::Waiting, input: None };
+        let terminal = Terminal { size: Size { columns: 80, rows: 24 }, is_dark: true, progress: Progress::Waiting, input: Vec::new() };
         let (max_waiting, max_past) = match program {
             Program::Sai(..) => (MAX_WAITING, 0),
             Program::Shell(_) => (MAX_LINES_WAITING, MAX_PAST),
@@ -140,7 +140,7 @@ impl Pane {
         if matches!(self.program, Program::Sai(..)) || state.past.fills_screen() {
             state.order(Order::Redraw);
         }
-        ([ToPage::Terminal(state.terminal).message(), Message::binary(state.past.output())], self.output.subscribe())
+        ([ToPage::Terminal(state.terminal.clone()).message(), Message::binary(state.past.output())], self.output.subscribe())
     }
 
     /// Makes this tab the one whose input, size and colors count.
@@ -163,7 +163,7 @@ impl Pane {
         }
     }
 
-    fn set_input(&self, input: Option<Area>) {
+    fn set_input(&self, input: Vec<Area>) {
         let mut state = self.state();
         // sai can have ended in the meantime.
         if state.terminal.progress == Progress::Running {
@@ -222,7 +222,7 @@ impl Pane {
             return;
         }
         state.user = tab;
-        state.terminal = Terminal { is_dark, progress: Progress::Running, ..state.terminal };
+        (state.terminal.is_dark, state.terminal.progress) = (is_dark, Progress::Running);
         self.announce(&state);
         self.show(&mut state, RESET);
 
@@ -270,7 +270,7 @@ impl Pane {
                 let (pane, report) = (self.clone(), report.clone());
                 let hear = move |heard| match heard {
                     Report::Session(info) => report(Some(info)),
-                    Report::Input { area } => pane.set_input(area),
+                    Report::Input { areas } => pane.set_input(areas),
                 };
                 let page = browser::connect(&mut command, hear).context("Cannot connect to sai")?;
                 (command, Some(page))
@@ -404,12 +404,12 @@ impl Pane {
     fn end(&self, state: &mut State) {
         state.orders = None;
         state.terminal.progress = Progress::Ended;
-        state.terminal.input = None;
+        state.terminal.input.clear();
         self.announce(state);
     }
 
     fn announce(&self, state: &State) {
-        let _ = self.output.send(ToPage::Terminal(state.terminal).message());
+        let _ = self.output.send(ToPage::Terminal(state.terminal.clone()).message());
     }
 }
 

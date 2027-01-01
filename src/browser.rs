@@ -39,9 +39,9 @@ pub enum News {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Report {
     Session(Info),
-    /// Where typed text goes now, or None while a question or a dialog takes the keys.
+    /// Where a click lets the user type a text.
     Input {
-        area: Option<Area>,
+        areas: Vec<Area>,
     },
 }
 
@@ -129,14 +129,14 @@ pub struct Page {
     input: Option<Lines<BufReader<OwnedReadHalf>>>,
     output: Option<UnboundedSender<Report>>,
     /// What was reported last.
-    input_area: Option<Area>,
+    input_areas: Vec<Area>,
 }
 
 impl Page {
     pub fn new(socket: Option<OwnedFd>) -> io::Result<Self> {
         let Some(socket) = socket else { return Ok(Self::default()) };
         let (input, output) = split(socket.into())?;
-        Ok(Self { input: Some(input), output: Some(writer(output)), input_area: None })
+        Ok(Self { input: Some(input), output: Some(writer(output)), input_areas: Vec::new() })
     }
 
     pub fn report(&self, session: &Session) {
@@ -146,12 +146,12 @@ impl Page {
         }
     }
 
-    pub fn report_input(&mut self, area: Option<Area>) {
+    pub fn report_input(&mut self, areas: Vec<Area>) {
         if let Some(output) = &self.output
-            && self.input_area != area
+            && self.input_areas != areas
         {
-            self.input_area = area;
-            let _ = output.send(Report::Input { area });
+            self.input_areas.clone_from(&areas);
+            let _ = output.send(Report::Input { areas });
         }
     }
 

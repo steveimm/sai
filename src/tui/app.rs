@@ -331,7 +331,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
                 app.exit = Some(LOST);
                 break;
             }
-            page.report_input(app.typing_area());
+            page.report_input(app.typing_areas());
             drawn = Some(Instant::now());
             dirty = false;
         }
@@ -741,11 +741,15 @@ impl App {
         }
     }
 
-    /// Where the input box that gets the text was in the last frame, or None while something above it takes the keys.
-    fn typing_area(&self) -> Option<Area> {
-        let area = if self.focus == Focus::Side { self.panel.input } else { self.input_area };
-        let is_shown = !self.is_covered() && !area.is_empty();
-        is_shown.then_some(Area { column: area.x, row: area.y, columns: area.width, rows: area.height })
+    /// Where a click let the user type a text in the last frame.
+    fn typing_areas(&self) -> Vec<Area> {
+        let areas = match &self.dialog {
+            Some(dialog) => dialog.typing_areas(&self.dialog_hits),
+            None if self.questions.is_empty() => vec![self.input_area, self.panel.input],
+            None => Vec::new(),
+        };
+        let area = |area: Rect| Area { column: area.x, row: area.y, columns: area.width, rows: area.height };
+        areas.into_iter().filter(|area| !area.is_empty()).map(area).collect()
     }
 
     /// Keys go back to the input box from the lists below it.

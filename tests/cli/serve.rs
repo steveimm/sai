@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error, Message, WebSocket, client};
 
-use crate::sandbox::{Sandbox, messages, text};
+use crate::sandbox::{Sandbox, calls, messages, text};
 
 /// Longer than the longest pause between two looks at the disk, which a slow computer can get to.
 pub const PATIENCE: Duration = Duration::from_secs(40);
@@ -344,39 +344,60 @@ fn sai_has_the_colors_of_the_tab_in_use_and_never_asks_for_them() {
 
 #[test]
 fn the_page_hears_where_sai_takes_text() {
-    let sandbox = Sandbox::new("serve-input", |_, _| text("Hello."));
+    let sandbox = Sandbox::new("serve-input", |_, _| calls(&[("write", json!({ "path": "out", "content": "saved" }))]));
     let server = Server::start(&sandbox);
     let mut tab = server.tab();
-    assert_eq!(tab.terminal()["input"], Value::Null);
-    let wait_for = |tab: &mut Tab, row: u16, rows: u16| {
-        let area = json!({ "column": 0, "row": row, "columns": 100, "rows": rows });
-        tab.wait("the input box", |tab| tab.terminal()["input"] == area);
+    assert_eq!(tab.terminal()["input"], json!([]));
+    let wait_for = |tab: &mut Tab, areas: &[[u16; 4]]| {
+        let area = |[column, row, columns, rows]: &[u16; 4]| json!({ "column": column, "row": row, "columns": columns, "rows": rows });
+        let areas = Value::from_iter(areas.iter().map(area));
+        tab.wait(&areas.to_string(), |tab| tab.terminal()["input"] == areas);
     };
+    let input_box = [0, 26, 100, 3];
     tab.turn_to(100, 30);
-    wait_for(&mut tab, 26, 3);
+    wait_for(&mut tab, &[input_box]);
     tab.paste("one\ntwo");
-    wait_for(&mut tab, 25, 4);
+    wait_for(&mut tab, &[[0, 25, 100, 4]]);
     // It has not changed since this one has joined.
     let mut later = server.attach(&server.project, tab.agent());
-    wait_for(&mut later, 25, 4);
+    wait_for(&mut later, &[[0, 25, 100, 4]]);
     drop(later);
-
-    // A list takes the keys.
     tab.keys("\x03");
-    wait_for(&mut tab, 26, 3);
-    tab.keys("/permissions\r");
-    tab.wait("the list", |tab| tab.terminal()["input"].is_null());
-    tab.keys("\x1b");
-    wait_for(&mut tab, 26, 3);
+    wait_for(&mut tab, &[input_box]);
 
-    // The side chat has an input box of its own, and after `esc` the text goes to the other one again.
-    tab.keys("/btw\r");
-    tab.wait("the side chat", |tab| tab.terminal()["input"]["row"].as_u64().is_some_and(|row| row < 23));
+    // Only the filter of a list takes text, also when nothing matches it, and a list without one takes none.
+    tab.keys("/permissions\r");
+    wait_for(&mut tab, &[]);
     tab.keys("\x1b");
-    wait_for(&mut tab, 26, 3);
-    tab.keys("\x04\x04");
+    wait_for(&mut tab, &[input_box]);
+    tab.keys("/help\r");
+    let has_filter = |tab: &Tab| {
+        let areas = tab.terminal()["input"].as_array().unwrap();
+        areas.len() == 1 && areas[0]["rows"] == 1 && areas[0]["column"] == 2
+    };
+    tab.wait("the filter", has_filter);
+    let row = tab.terminal()["input"][0]["row"].clone();
+    tab.keys("nothing");
+    tab.wait("the filter of a shorter list", |tab| has_filter(tab) && tab.terminal()["input"][0]["row"] != row);
+    tab.keys("\x1b");
+    wait_for(&mut tab, &[input_box]);
+
+    // Both input boxes take text, whichever has the keys.
+    tab.keys("/btw\r");
+    tab.wait("the side chat", |tab| tab.terminal()["input"].as_array().unwrap().len() == 2);
+    let both = tab.terminal()["input"].clone();
+    assert_eq!(both[0], json!({ "column": 0, "row": 26, "columns": 100, "rows": 3 }));
+    tab.keys("\x1b");
+    tab.keys("/permissions manual\r");
+    tab.wait_for("manual mode");
+    assert_eq!(tab.terminal()["input"], both);
+    tab.keys("Save a file.\r");
+    tab.wait_for("Allow write?");
+    wait_for(&mut tab, &[]);
+
+    server.stop();
     tab.wait_for_progress("ended");
-    assert_eq!(tab.terminal()["input"], Value::Null);
+    assert_eq!(tab.terminal()["input"], json!([]));
 }
 
 #[test]
