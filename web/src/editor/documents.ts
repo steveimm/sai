@@ -1,7 +1,7 @@
 import { Text } from "@codemirror/state"
 import { batch, createEffect, createMemo, createRoot, createSignal, untrack } from "solid-js"
 import { showsMedia, showText } from "../media/media.ts"
-import { isPreview, keepTab, renameTab, selectedTab, tabs } from "../page/tabs.ts"
+import { groups, keepTab, renameTab, selectedTab, tabs } from "../page/tabs.ts"
 import { isWithin } from "../paths.ts"
 import { RequestError, request, watch } from "../server.ts"
 import type { Opening } from "../types/Opening.ts"
@@ -9,6 +9,7 @@ import type { Save } from "../types/Save.ts"
 import type { Saved } from "../types/Saved.ts"
 import type { TextFile } from "../types/TextFile.ts"
 import { isAllowed } from "./large.ts"
+import { movePlace } from "./places.ts"
 import { draftOf, dropDraft, forgetDraft, hasUnsavedText, isEditable, markUnsaved, storeDraft, unsaved } from "./unsaved.ts"
 
 /** How long it can take until the browser keeps a change. */
@@ -340,8 +341,8 @@ export function moveDocuments(from: string, to: string) {
             // A draft that nobody has looked at since the page was loaded is opened for this.
             if (unsaved().has(path)) documentAt(path)
             documentOf(path)?.rename(target)
-            // The file and its diff can both have a tab.
-            for (const tab of moved.filter((tab) => tab.path === path)) renameTab(tab, target)
+            // The file and its diff can both have a tab, and each group its own ones.
+            for (const tab of moved.filter((tab) => tab.path === path)) movePlace(tab, renameTab(tab, target))
         }
     })
 }
@@ -359,9 +360,7 @@ createRoot(() => {
     })
     // The next click on a file would close the tab of the preview.
     createEffect(() => {
-        tabs()
-            .filter((tab) => isPreview(tab) && hasUnsavedText(tab))
-            .forEach(keepTab)
+        for (const { id, preview } of groups()) if (preview && hasUnsavedText(preview)) keepTab(preview, id)
     })
     // A document stays open for as long as it has a tab.
     createEffect(() => {

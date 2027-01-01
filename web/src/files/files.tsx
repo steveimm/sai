@@ -3,10 +3,11 @@ import FilePlus from "lucide-solid/icons/file-plus"
 import FolderPlus from "lucide-solid/icons/folder-plus"
 import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, untrack } from "solid-js"
 import { unsaved } from "../editor/unsaved.ts"
+import { hold } from "../page/drag.ts"
 import { isFocusLost, mayTakeFocus } from "../page/focus.ts"
 import { deleteKey } from "../page/keys.ts"
 import { setSought, setWanted, showsView, sought, wanted } from "../page/panes.ts"
-import { closeTab, goTo, openTab, previewTab, selectedTab, type Tab, tabs } from "../page/tabs.ts"
+import { closeTabs, goTo, openTab, previewTab, selectedTab, type Tab } from "../page/tabs.ts"
 import { createAttempt } from "../parts/attempt.ts"
 import { Button } from "../parts/button.tsx"
 import { copyItems } from "../parts/copy.ts"
@@ -232,7 +233,7 @@ export default function FilesView() {
         if (!(await act("delete", { path }))) return
         // Unsaved text keeps its tab, which says that the file is gone.
         const isClosed = (tab: Tab) => tab.kind === "file" && isWithin(tab.path, path) && !unsaved().has(tab.path)
-        tabs().filter(isClosed).forEach(closeTab)
+        closeTabs(isClosed)
         // The user looks at the place of what he has deleted, and not at the file that is selected now.
         setSought(undefined)
         setOpen(open().filter((folder) => !isWithin(folder, path)))
@@ -340,6 +341,8 @@ export default function FilesView() {
                                 isDim={row().isIgnored}
                                 onClick={(event) => click(event, row())}
                                 onDblClick={() => !row().isFolder && openFile(row().path)}
+                                // The row can have another file before the drag ends.
+                                onPointerDown={(event) => !row().isFolder && hold(event, { tab: { kind: "file", path: row().path } })}
                             />
                         }
                     >

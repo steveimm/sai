@@ -456,7 +456,7 @@ test("a tab with unsaved text asks before it is closed, also next to its staged 
     assert.deepEqual([closing(), tabs()], [undefined, [file("a")]])
     openTab(diff)
     close(file("a"))
-    assert.deepEqual(closing(), file("a"))
+    assert.deepEqual(closing()?.tab, file("a"))
 
     const isAsked = () => {
         let isAsked = false
@@ -489,7 +489,7 @@ test("unsaved text has one document in the file and in its diff, and can be save
     close(file("a"))
     assert.deepEqual([tabs(), closing(), documentAt("a").text()?.toString()], [[changed], undefined, "more"])
     close(changed)
-    assert.deepEqual(closing(), changed)
+    assert.deepEqual(closing()?.tab, changed)
     setClosing(undefined)
 })
 

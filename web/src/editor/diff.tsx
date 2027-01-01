@@ -1,9 +1,9 @@
 import { historyField } from "@codemirror/commands"
 import { getChunks, goToNextChunk, goToPreviousChunk } from "@codemirror/merge"
-import { Compartment, type Extension, Text } from "@codemirror/state"
+import { Compartment, type EditorState, type Extension, Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js"
-import { mayTakeFocus } from "../page/focus.ts"
+import { mayTakeFocus, textIn } from "../page/focus.ts"
 import { codeMenu } from "./code-menu.ts"
 import { common, featuresOf, goToPlace, indentationOf, none, syntaxOf } from "./codemirror.ts"
 import {
@@ -23,7 +23,7 @@ import { find } from "./find.tsx"
 // It has to know each place that the user leaves.
 import "../page/jumps.ts"
 import { showsMedia } from "../media/media.ts"
-import { isSame, selectedTab, step, type Tab, tabs, target } from "../page/tabs.ts"
+import { type Group, isSame, selectedIn, step, type Tab, target } from "../page/tabs.ts"
 import { Kept } from "../parts/kept.tsx"
 import { connection, git, isOffline, request, watch } from "../server.ts"
 import type { OfCommit } from "../types/OfCommit.ts"
@@ -51,7 +51,10 @@ interface Loaded {
 /** What had the focus last because of `target`, in any diff. */
 let reached: ReturnType<typeof target>
 
-function Diff(props: { tab: DiffTab; isShown: boolean }) {
+/** What a view leaves behind for the next one of its tab, which is in another group then. */
+const left = new WeakMap<Tab, { document: Document | undefined; state: EditorState; scroll: Scroll | undefined }>()
+
+function Diff(props: { tab: DiffTab; group: number; isShown: boolean }) {
     let container!: HTMLDivElement
     /** Undefined until the view was on screen. */
     const [isWide, setWide] = createSignal<boolean>()
@@ -106,14 +109,18 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
     })
 
     let shown: Shown | undefined
-    let scroll: Scroll | undefined
+    let moved = left.get(props.tab)
+    let scroll = moved?.scroll
     /** What the view was made for, and the texts that it has got last. */
     let made: { isWide: boolean; document: Document | undefined; texts: Texts } | undefined
     const destroy = () => {
         shown?.destroy()
         shown = made = undefined
     }
-    onCleanup(destroy)
+    onCleanup(() => {
+        if (shown && made) left.set(props.tab, { document: made.document, state: shown.main.state, scroll })
+        destroy()
+    })
     onMount(() => {
         // A hidden view keeps its form, but the browser forgets its place.
         let wasHidden = false
@@ -135,13 +142,13 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
     const settle = (shown: Shown) => scrollTo(shown, scrollOf(shown))
     /** Also when the view is made, because it can be asked for before that. */
     const takeFocus = (goal: ReturnType<typeof target>) => {
-        if (!shown || !goal || goal === reached || !isSame(goal.tab, props.tab)) return
+        if (!shown || !goal || goal === reached || goal.group !== props.group || !isSame(goal.tab, props.tab)) return
         reached = goal
         if (goal.place) {
             goToPlace(shown.main, goal.place)
             settle(shown)
         }
-        if (goal.takesFocus && mayTakeFocus(".views")) shown.main.focus()
+        if (goal.takesFocus && mayTakeFocus(textIn(props.group))) shown.main.focus()
     }
     const follow = (shown: Shown, now: Texts) => {
         if (container.clientWidth > 0) scroll = scrollOf(shown)
@@ -152,11 +159,12 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         scrollTo(shown, scroll)
     }
     const make = (isWide: boolean, document: Document | undefined, now: Texts) => {
-        const old = shown?.main
-        const state = made?.document === document && old?.state.doc === now.after ? old.state : undefined
-        const hadFocus = old?.hasFocus
+        const old = shown && made ? { document: made.document, state: shown.main.state } : moved
+        const state = old?.document === document && old?.state.doc.eq(now.after) ? old.state : undefined
+        const hadFocus = shown?.main.hasFocus
         // When the file is gone or there again, it is another text, which starts at its top.
-        if (made && made.document !== document) scroll = undefined
+        if (old && old.document !== document) scroll = undefined
+        moved = undefined
         destroy()
 
         const listener = EditorView.updateListener.of((update) => {
@@ -204,7 +212,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         const last = made.texts
         made.texts = now
         // What the user types is in the view already.
-        const isThere = now.after === last.after || now.after === shown.main.state.doc
+        const isThere = now.after === last.after || now.after.eq(shown.main.state.doc)
         if (now.before !== last.before || !isThere) follow(shown, now)
     })
 
@@ -222,7 +230,7 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
         on(
             step,
             (step) => {
-                if (!step || !shown || !props.isShown) return
+                if (!step || step.group !== props.group || !shown || !props.isShown) return
                 shown.main.focus()
                 ;(step.by > 0 ? goToNextChunk : goToPreviousChunk)(shown.main)
                 settle(shown)
@@ -247,13 +255,13 @@ function Diff(props: { tab: DiffTab; isShown: boolean }) {
     )
 }
 
-export default function DiffView() {
-    const diffs = () => tabs().filter((tab): tab is DiffTab => tab.kind !== "file" && !showsMedia(tab))
+export default function DiffView(props: { group: Group }) {
+    const diffs = () => props.group.tabs.filter((tab): tab is DiffTab => tab.kind !== "file" && !showsMedia(tab))
     return (
         <For each={diffs()}>
             {(tab) => (
-                <Kept isShown={isSame(tab, selectedTab())}>
-                    <Diff tab={tab} isShown={isSame(tab, selectedTab())} />
+                <Kept isShown={tab === selectedIn(props.group)}>
+                    <Diff tab={tab} group={props.group.id} isShown={tab === selectedIn(props.group)} />
                 </Kept>
             )}
         </For>

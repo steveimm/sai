@@ -1,5 +1,6 @@
 import { EditorView } from "@codemirror/view"
-import { beforeJump, goTo, isSame, openTab, type Place, previewTab, selectedTab, type Tab, tabs } from "./tabs.ts"
+import { textIn } from "./focus.ts"
+import { beforeJump, focusedGroup, goTo, hasTab, isSame, openTab, type Place, previewTab, selectedTab, type Tab } from "./tabs.ts"
 
 interface Spot {
     tab: Tab
@@ -11,9 +12,9 @@ let spots: Spot[] = []
 let at = 0
 let isMoving = false
 
-/** The editor on screen. In a diff, it is the one with the text after the change. */
+/** The editor on screen in the focused group. In a diff, it is the one with the text after the change. */
 function shownView(): EditorView | null {
-    const editors = [...document.querySelectorAll<HTMLElement>(".middle .cm-editor:not(.cm-merge-a)")]
+    const editors = [...document.querySelectorAll<HTMLElement>(`${textIn(focusedGroup())} .cm-editor:not(.cm-merge-a)`)]
     const shown = editors.find((editor) => editor.clientWidth > 0)
     return shown ? EditorView.findFromDOM(shown) : null
 }
@@ -45,7 +46,6 @@ export function go(by: 1 | -1) {
     at += by
     isMoving = true
     // A tab that the next file has taken comes back in the same way.
-    const isOpen = tabs().some((tab) => isSame(tab, next.tab))
-    goTo(next.tab, next.place, isOpen ? openTab : previewTab)
+    goTo(next.tab, next.place, hasTab(next.tab) ? openTab : previewTab)
     isMoving = false
 }

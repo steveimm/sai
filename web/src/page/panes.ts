@@ -26,8 +26,8 @@ const [before, setBefore] = remembered<number>("before", 50, isPercent)
 const [wanted, setWanted] = createSignal<View>()
 /** The file that the tree has to show, until its row is there. */
 const [sought, setSought] = createSignal<string>()
-/** The part of the path above the text next to which a list is open, and how far it is from the left. */
-const [around, setAround] = createSignal<{ path: string; left: number }>()
+/** The part of the path above the text of a group next to which a list is open, and how far it is from the left. */
+const [around, setAround] = createSignal<{ group: number; path: string; left: number }>()
 /** Whether the user is opening a file by its name. */
 const [showsNames, setShowsNames] = createSignal(false)
 const [showsBranches, setShowsBranches] = createSignal(false)
@@ -113,7 +113,7 @@ export function switchBottom() {
 
 export const sizes = (): Record<Part, number> => ({ ...lengths(), sai: share(), commits: commits(), before: before() })
 
-const percentOf = (size: number, whole: number) => Math.round((size / whole) * 10_000) / 100
+export const percentOf = (size: number, whole: number) => Math.round((size / whole) * 10_000) / 100
 
 /**
  * Takes sizes in pixels: that of the pane, and that of it with its neighbor.

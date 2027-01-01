@@ -80,7 +80,7 @@ test("clicks on files share one tab until it is kept", () => {
     assert.deepEqual([state(), selectedTab()?.path], [["a", "d preview", "c"], "a"])
 
     previewTab(file("e"))
-    renameTab(file("e"), "f")
+    renameTab(tabs()[1], "f")
     assert.deepEqual(state(), ["a", "f preview", "c"])
     restoreTabs("/work")
     keepTab(file("f"))

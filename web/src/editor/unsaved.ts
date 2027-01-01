@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js"
-import { closeTab, isSame, openTab, type Tab, tabs } from "../page/tabs.ts"
+import { closeTab, focusedGroup, openTab, type Tab, tabs } from "../page/tabs.ts"
 import { isText, storedItem, storeItem } from "../remembered.ts"
 import { checkBeforeReload } from "../server.ts"
 
@@ -13,8 +13,8 @@ interface Draft {
 
 /** The paths of all files with unsaved text, also of those that nobody has looked at since the page was loaded. */
 const [unsaved, setUnsaved] = createSignal<ReadonlySet<string>>(new Set())
-/** The tab whose unsaved text would be lost. The user has to decide before it is closed. */
-const [closing, setClosing] = createSignal<Tab>()
+/** The tab whose unsaved text would be lost, and its group. The user has to decide before it is closed. */
+const [closing, setClosing] = createSignal<{ tab: Tab; group: number }>()
 
 export { closing, setClosing, unsaved }
 
@@ -69,8 +69,8 @@ export function isEditable(tab: Tab): boolean {
 export const hasUnsavedText = (tab: Tab) => isEditable(tab) && unsaved().has(tab.path)
 
 /** Closes a tab, or asks before that when its unsaved text has no other tab. */
-export function close(tab: Tab) {
-    const isShown = tabs().some((other) => other.path === tab.path && isEditable(other) && !isSame(tab, other))
-    if (hasUnsavedText(tab) && !isShown) return setClosing(tab)
-    closeTab(tab)
+export function close(tab: Tab, group = focusedGroup()) {
+    const isLast = tabs().filter((other) => other.path === tab.path && isEditable(other)).length === 1
+    if (hasUnsavedText(tab) && isLast) return setClosing({ tab, group })
+    closeTab(tab, group)
 }

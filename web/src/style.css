@@ -56,7 +56,9 @@
     --min-middle: 200px;
     --min-sai: 320px;
     --min-column: 120px;
-    --min-views: 96px;
+    --min-groups: 152px;
+    --min-group-width: 120px;
+    --min-group-height: 104px;
     --min-bottom: 72px;
     --min-list: 72px;
 }
@@ -283,9 +285,37 @@ dialog .choices {
     flex-direction: column;
 }
 
+/* Each group and each border between them has its place from groups.tsx. */
+.groups {
+    position: relative;
+    flex: 1;
+    min-height: var(--min-groups);
+}
+
+.group {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+}
+
 .views {
     flex: 1;
-    min-height: var(--min-views);
+    min-height: 0;
+}
+
+/* It catches the pointer while the user drags a file or a tab. */
+.drag {
+    position: fixed;
+    z-index: 1000;
+    inset: 0;
+    cursor: grabbing;
+}
+
+.drag .goal {
+    position: absolute;
+    border: 1px solid var(--accent);
+    background: var(--selected);
+    opacity: 0.6;
 }
 
 /* They have the focus only until what is in them can take it. */
@@ -303,6 +333,10 @@ dialog .choices {
     background: var(--line);
     cursor: col-resize;
     touch-action: none;
+}
+
+.groups > .border {
+    position: absolute;
 }
 
 .border::after {
@@ -354,6 +388,11 @@ dialog .choices {
 .tab.selected {
     background: var(--selected);
     color: var(--text);
+}
+
+/* The keys go to the focused group. */
+.group:not(.focused) .tab.selected {
+    background: var(--hover);
 }
 
 .tab .name {
@@ -801,7 +840,6 @@ dialog .choices {
 }
 
 .above {
-    position: relative;
     flex: none;
     height: var(--list-row);
     padding: 0 12px;
@@ -830,14 +868,14 @@ dialog .choices {
     margin-right: 4px;
 }
 
-/* It lies over the text, and also over the search in it. */
+/* It lies over the text, and also over the search in it, and ends with its group. */
 .around {
     position: absolute;
     z-index: 400;
-    top: 100%;
+    top: calc(var(--row) + var(--list-row));
     left: max(0px, min(var(--start), 100% - 400px));
     width: min(400px, 100%);
-    max-height: min(320px, 100vh - 100px);
+    max-height: min(320px, 100% - var(--row) - var(--list-row));
 }
 
 .around:focus {

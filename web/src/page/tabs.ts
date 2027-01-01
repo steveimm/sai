@@ -1,13 +1,9 @@
-import { createSignal } from "solid-js"
-import { remembered } from "../remembered.ts"
+import { createMemo, createRoot, createSignal } from "solid-js"
+import { recall, store } from "../remembered.ts"
+import { closeIn, empty, type Grid, type Group, groupIn, groupsOf, isGrid, isSame, type Tab, withGroup, withTab } from "./grid.ts"
 import { showMiddle } from "./panes.ts"
 
-/** Paths are relative to the folder of the project, and whole ones for files outside of it. */
-export type Tab =
-    | { kind: "file"; path: string }
-    | { kind: "diff"; path: string; staged: boolean }
-    /** A file before and after a commit. */
-    | { kind: "commit"; path: string; id: string }
+export { type Group, isSame, type Tab }
 
 /** Where the editor goes in a file. The line and the column count from 1. */
 export interface Place {
@@ -17,41 +13,47 @@ export interface Place {
     length?: number
 }
 
-interface Open {
-    tabs: Tab[]
-    selected: number
-    /** The one of these that the next click on a file takes. */
-    preview?: Tab
-}
-
-const isTab = (stored: Partial<Tab> | null) =>
-    typeof stored?.path === "string" &&
-    (stored.kind === "file" || stored.kind === "diff" || (stored.kind === "commit" && typeof stored.id === "string"))
-const isOpen = (stored: Partial<Open> | null) =>
-    Number.isInteger(stored?.selected) &&
-    Array.isArray(stored?.tabs) &&
-    stored.tabs.every(isTab) &&
-    (stored.preview === undefined || isTab(stored.preview))
-
-const none: Open = { tabs: [], selected: 0 }
-let [open, setOpen] = createSignal(none) as ReturnType<typeof remembered<Open>>
-const [target, setTarget] = createSignal<{ tab: Tab; place?: Place; takesFocus: boolean }>()
-const [step, setStep] = createSignal<{ by: 1 | -1 }>()
+const [grid, setGrid] = createSignal(empty)
+const [target, setTarget] = createSignal<{ tab: Tab; group: number; place?: Place; takesFocus: boolean }>()
+const [step, setStep] = createSignal<{ by: 1 | -1; group: number }>()
+let key = ""
+/** A new group gets another number than all before it, because what was meant for one of them must not reach it. */
+let lastId = empty.focused
+export const newId = () => ++lastId
 
 /** Comes before all others here. Each project has its own tabs, because several can have the same address one after the other. */
 export function restoreTabs(folder: string) {
-    ;[open, setOpen] = remembered(`tabs ${folder}`, none, isOpen)
+    key = `tabs ${folder}`
+    setGrid(recall(key, empty, isGrid))
+    lastId = Math.max(...groups().map(({ id }) => id))
 }
 
-export const tabs = () => open().tabs
-export const selectedTab = (): Tab | undefined => tabs()[open().selected]
-export const isPreview = (tab: Tab) => isSame(tab, open().preview)
+/** Opens, closes and moves tabs and their groups. */
+export function arrange(next: Grid) {
+    setGrid(next)
+    store(key, next)
+}
+
+export const groups = () => groupsOf(grid())
+
+const isSameList = (one: Tab[], other: Tab[]) => one.length === other.length && one.every((tab, index) => tab === other[index])
+
+/** Those of all groups. The same file can have several. */
+export const tabs = createRoot(() => createMemo(() => groups().flatMap((group) => group.tabs), [], { equals: isSameList }))
+/** Opens and closes files that are named without a group, and gets the keys of the page. */
+export const focusedGroup = () => grid().focused
+export const groupAt = (id: number): Group | undefined => groupIn(grid(), id)
+export const selectedIn = (group: Group | undefined): Tab | undefined => group?.tabs[group.selected]
+/** That of the focused group. It is a memo, because moving a border is no news for those who follow it. */
+export const selectedTab = createRoot(() => createMemo(() => selectedIn(groupAt(focusedGroup()))))
+export const isPreview = (tab: Tab, group = focusedGroup()) => isSame(tab, groupAt(group)?.preview)
+export const hasTab = (tab: Tab, group = focusedGroup()) => groupAt(group)?.tabs.some((other) => isSame(tab, other)) ?? false
 
 /**
- * The tab whose view goes to a place or gets the focus, and how the selected diff has to move between its changes.
- * Both are new each time.
+ * `target` is the tab whose view goes to a place or gets the focus, and `step` how the selected diff has to move between its changes.
+ * Both are new each time and only for the views of their group.
  */
-export { step, target }
+export { grid, step, target }
 
 let leave = () => {}
 
@@ -60,55 +62,53 @@ export function beforeJump(run: () => void) {
     leave = run
 }
 
-export const goToChange = (by: 1 | -1) => setStep({ by })
+export const goToChange = (by: 1 | -1) => setStep({ by, group: focusedGroup() })
 
-export function isSame(one: Tab | undefined, other: Tab | undefined): boolean {
-    const version = (tab: Tab | undefined) => (tab?.kind === "commit" ? tab.id : tab?.kind === "diff" && tab.staged)
-    return one?.kind === other?.kind && one?.path === other?.path && version(one) === version(other)
+export function focusGroup(id: number) {
+    if (id !== focusedGroup() && groupAt(id)) arrange({ ...grid(), focused: id })
 }
 
-const indexOf = (tab: Tab) => tabs().findIndex((other) => isSame(tab, other))
+function changeGroup(id: number, next: (group: Group) => Partial<Group>) {
+    const group = groupAt(id)
+    if (group) arrange(withGroup(grid(), { ...group, ...next(group) }))
+}
 
-const change = (next: Partial<Open>) => setOpen({ ...open(), ...next })
+const indexOf = (tab: Tab, { tabs }: Group) => tabs.findIndex((other) => isSame(tab, other))
 
 /** Opens a tab next to the selected one, or selects it when it is there already. */
 export function openTab(tab: Tab) {
-    if (indexOf(tab) < 0) {
-        const at = Math.min(open().selected + 1, tabs().length)
-        change({ tabs: tabs().toSpliced(at, 0, tab), selected: at })
-    } else {
-        selectTab(tab)
-        keepTab(tab)
-    }
+    changeGroup(focusedGroup(), (group) => withTab(group, { ...tab }))
 }
 
-/** Shows a file until the next one is shown like this, for a click in a list. All of them take the same tab. */
+/** Shows a file until the next one is shown like this, for a click in a list. All of them in a group take the same tab. */
 export function previewTab(tab: Tab, place?: Place) {
     leave()
-    if (place) setTarget({ tab, place, takesFocus: false })
-    if (indexOf(tab) >= 0) return selectTab(tab)
-    const { preview } = open()
-    const at = preview ? indexOf(preview) : -1
-    if (at < 0) openTab(tab)
-    else change({ tabs: tabs().with(at, tab), selected: at })
-    change({ preview: tab })
+    const group = focusedGroup()
+    if (place) setTarget({ tab, group, place, takesFocus: false })
+    if (hasTab(tab)) return selectTab(tab)
+    changeGroup(group, (now) => {
+        const at = now.preview ? indexOf(now.preview, now) : -1
+        const preview = { ...tab }
+        const next = at < 0 ? withTab(now, preview) : { tabs: now.tabs.with(at, preview), selected: at }
+        return { ...next, preview }
+    })
 }
 
 /** Makes a normal tab of the preview. */
-export function keepTab(tab: Tab) {
-    if (isPreview(tab)) change({ preview: undefined })
+export function keepTab(tab: Tab, group = focusedGroup()) {
+    if (isPreview(tab, group)) changeGroup(group, () => ({ preview: undefined }))
 }
 
-export function selectTab(tab: Tab) {
-    const index = indexOf(tab)
-    if (index >= 0) change({ selected: index })
+export function selectTab(tab: Tab, group = focusedGroup()) {
+    if (hasTab(tab, group)) changeGroup(group, (now) => ({ selected: indexOf(tab, now) }))
 }
 
 /** Goes to the view of an open tab, which can be hidden. */
-export function focusTab(tab: Tab, place?: Place) {
+export function focusTab(tab: Tab, place?: Place, group = focusedGroup()) {
     showMiddle()
-    selectTab(tab)
-    setTarget({ tab, place, takesFocus: true })
+    focusGroup(group)
+    selectTab(tab, group)
+    setTarget({ tab, group, place, takesFocus: true })
 }
 
 /** Opens a tab, as the preview or to stay, and goes to its view. */
@@ -118,19 +118,33 @@ export function goTo(tab: Tab, place?: Place, open = openTab) {
     focusTab(tab, place)
 }
 
-/** Does nothing when the new path has a tab already. */
-export function renameTab(tab: Tab, path: string) {
-    const [index, renamed] = [indexOf(tab), { ...tab, path }]
-    if (index < 0 || indexOf(renamed) >= 0) return
-    change({ tabs: tabs().with(index, renamed), preview: isPreview(tab) ? renamed : open().preview })
+/** Gives a tab another path and returns its new object. */
+export function renameTab(tab: Tab, path: string): Tab {
+    const renamed = { ...tab, path }
+    const group = groups().find(({ tabs }) => tabs.includes(tab))
+    if (group) {
+        const isPreviewed = isSame(tab, group.preview)
+        changeGroup(group.id, ({ tabs, preview }) => ({
+            tabs: tabs.with(tabs.indexOf(tab), renamed),
+            preview: isPreviewed ? renamed : preview,
+        }))
+    }
+    return renamed
 }
 
-/** After the selected tab, the next one is selected, or the one before it at the end. */
-export function closeTab(tab: Tab) {
-    const index = indexOf(tab)
-    if (index < 0) return
-    keepTab(tab)
-    const rest = tabs().toSpliced(index, 1)
-    const selected = index < open().selected ? open().selected - 1 : open().selected
-    change({ tabs: rest, selected: Math.max(0, Math.min(selected, rest.length - 1)) })
+export function closeTab(tab: Tab, group = focusedGroup()) {
+    const next = closeIn(grid(), group, tab)
+    if (next !== grid()) arrange(next)
+}
+
+/** Closes tabs in all groups. */
+export function closeTabs(isClosed: (tab: Tab) => boolean) {
+    for (const { id, tabs } of groups()) for (const tab of tabs.filter(isClosed)) closeTab(tab, id)
+}
+
+/** Sets how much the first one of two parts takes, or the first group in one of them, in percent. */
+export function setShare(share: number, part?: number) {
+    const now = grid()
+    if (part === undefined) arrange({ ...now, share })
+    else arrange({ ...now, parts: now.parts.with(part, { ...now.parts[part], share }) })
 }

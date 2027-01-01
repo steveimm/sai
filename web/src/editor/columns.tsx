@@ -221,19 +221,19 @@ export function scrollOf({ main, scroller }: Scrolled, isExact = false): Scroll 
 /** Two columns get the space that aligns their lines in the next frame, and again when the lines that are drawn then have another height. */
 const SETTLED_FRAMES = 4
 
-/** Only the last call goes on. */
-let latest = {}
+/** Only the last call for an editor goes on. */
+const latest = new WeakMap<EditorView, object>()
 
 /** What grows above this place does not move it, until nothing has grown for some frames. */
 export function scrollTo({ main }: Scrolled, { position, margin }: Scroll) {
     const { doc } = main.state
     const target = Math.min(position, doc.length)
     const own = {}
-    latest = own
+    latest.set(main, own)
     let [top, left] = [-1, SETTLED_FRAMES]
     const go = () => {
         // In the next frame, the editor can have another file.
-        if (latest !== own || !main.dom.isConnected || main.state.doc !== doc) return
+        if (latest.get(main) !== own || !main.dom.isConnected || main.state.doc !== doc) return
         main.dispatch({ effects: EditorView.scrollIntoView(target, { y: "start", yMargin: margin }) })
         const now = main.lineBlockAt(target).top
         left = now === top ? left - 1 : SETTLED_FRAMES
