@@ -8,10 +8,12 @@ use ratatui::text::Line;
 use serde_json::{Map, json};
 
 use crate::agent::Agent;
+use crate::agent::events::Event;
 use crate::config::{Config, Kind as ProviderKind, LEVELS, Model, Price, State};
 use crate::config_text::key;
 use crate::session::Entry as SessionEntry;
-use crate::setup::{self, Described, Entry, Seen, addresses, already_there, described, find_models, has, programs};
+use crate::setup::{self, Described, Entry, Seen, addresses, already_there, described, find_models, has, has_changed, programs};
+use crate::start;
 use crate::text::{display_path, format_tokens, new_id, plain, plural, single_line};
 use crate::tui::app::{App, Done};
 use crate::tui::cell::Icon;
@@ -296,10 +298,14 @@ impl Setup {
     }
 
     /// Goes on with a form that was closed. Only what was entered counts, because the server may have changed.
-    fn reopen(self: Box<Self>) -> Box<Self> {
-        let mut form = self.form;
-        form.go_to(form.focus());
-        Box::new(Self { form, list: None, known: None, asked: None, edited: None })
+    fn reopen(mut self, closed: Self) -> Self {
+        self.form.take_over(closed.form);
+        self
+    }
+
+    /// The model that the form changes, as the user has seen it.
+    fn seen(&self) -> Option<&Seen> {
+        self.edited.as_ref().map(|edited| &edited.described.seen)
     }
 
     /// Takes the answer of the server. Returns whether to go on as after enter.
@@ -395,8 +401,7 @@ impl App {
         match name {
             "" => self.open_providers("")?,
             OPENAI => {
-                let setup = self.setup.take().map_or_else(|| Box::new(Setup::new()), Setup::reopen);
-                self.dialog = Some(Dialog::Setup(setup));
+                self.open_setup(Setup::new());
             }
             CLAUDE_CODE | CODEX => {
                 let kind = if name == CODEX { ProviderKind::Codex } else { ProviderKind::ClaudeCode };
@@ -410,7 +415,7 @@ impl App {
             }
             _ => match Described::load(name)? {
                 Some(described) => self.edit_model(described, false),
-                None => bail!("There is no provider or model {name}. /provider lists all"),
+                None => bail!("There is no provider or model {name}. See /provider"),
             },
         }
         Ok(())
@@ -423,35 +428,42 @@ impl App {
         Ok(())
     }
 
-    /// Completes what can follow `/provider`.
-    pub fn load_providers(&mut self) {
-        self.composer.set_providers(providers(&self.shared.config()).into_iter().map(|item| item.id).collect());
-    }
-
     /// Enter on an item of the list.
     pub fn choose_provider(&mut self, name: &str) -> Result<()> {
         if !is_model(name) {
             return self.open_provider(name);
         }
         self.check_idle()?;
-        self.edit_model(Described::load(name)?.with_context(|| gone(name))?, true);
+        self.edit_model(Described::load(name)?.with_context(|| has_changed(name))?, true);
         Ok(())
     }
 
     fn edit_model(&mut self, described: Described, from_list: bool) {
-        self.dialog = Some(Dialog::Setup(Box::new(Setup::edit(described, from_list))));
+        self.open_setup(Setup::edit(described, from_list));
+    }
+
+    /// Opens a form with what was entered before it was closed, unless the config says something else about the model since then.
+    fn open_setup(&mut self, setup: Setup) {
+        let closed = self.setups.iter().position(|closed| closed.seen() == setup.seen()).map(|at| self.setups.remove(at));
+        let setup = match closed {
+            Some(closed) => setup.reopen(closed),
+            None => setup,
+        };
+        self.dialog = Some(Dialog::Setup(Box::new(setup)));
     }
 
     /// The question before an item of the list is removed: its title, more about it, and what happens then.
     pub fn removal(&self, item: &Item) -> Result<(String, Vec<Line<'static>>, Next)> {
         let config = Config::load()?;
         let is_shown = |other: &Item| other.id == item.id && other.detail == item.detail;
-        let seen = Seen::load(&item.id)?.filter(|_| providers(&config).iter().any(is_shown)).with_context(|| gone(&item.id))?;
+        let seen = Seen::load(&item.id)?.filter(|_| providers(&config).iter().any(is_shown)).with_context(|| has_changed(&item.id))?;
         let provider = seen.last_of.iter().map(|provider| format!("Also removes the provider {}", single_line(provider)));
         let address = is_model(&item.id).then(|| single_line(&item.detail));
         let programs = programs(&config, &item.id).map(|name| format!("[providers.{}]", single_line(&key(name))));
-        let lines = address.into_iter().chain(provider).chain(programs).map(|line| Line::styled(line, dim())).collect();
-        Ok((format!("Remove {} from config.toml?", item.id), lines, Next::Remove(seen)))
+        let more = address.into_iter().chain(provider).chain(programs).map(|line| Line::styled(line, dim()));
+        let lines = std::iter::once(Line::raw(single_line(&item.label))).chain(more).collect();
+        let what = if is_model(&item.id) { "model" } else { "provider" };
+        Ok((format!("Remove this {what} from config.toml"), lines, Next::Remove(seen)))
     }
 
     /// Removes a model or a program from the config, with the list on screen.
@@ -459,15 +471,32 @@ impl App {
         self.check_unused()?;
         let old = self.shared.config();
         seen.remove()?;
-        self.notify(format!("Removed {} from {}", seen.name, display_path(&Config::path())));
-
         let is_gone = |model: &str| seen.has_model(&old, model);
-        if self.shared.state.read().unwrap().model.as_deref().is_some_and(is_gone) {
-            self.save(|state| state.model = None);
+        let state = self.shared.state.read().unwrap().clone();
+        let [had_model, had_classifier] = [&state.model, &state.classifier].map(|model| model.as_deref().is_some_and(is_gone));
+        let next = if had_classifier { ". Auto mode uses the session model now." } else { "" };
+        self.notify(format!("Removed {}{next}", seen.name));
+        if had_model || had_classifier {
+            self.save(|state| {
+                state.model.take_if(|model| is_gone(model));
+                state.classifier.take_if(|model| is_gone(model));
+            });
         }
+
+        // Before the new config is used, because the servers have to list their models again after that.
+        self.shared.models.write().unwrap().retain(|model| !is_gone(&model.name()));
         for child in self.agent.subagents.list() {
-            if child.agent.choice().is_some_and(|choice| is_gone(&choice.model.name())) {
-                child.agent.forget_choice();
+            let agent = &child.agent;
+            if !agent.choice().is_some_and(|choice| is_gone(&choice.model.name())) {
+                continue;
+            }
+            let found = start::choose_for_subagent(&self.shared, &agent.session());
+            match found {
+                Some((choice, warning)) => {
+                    agent.set_choice(choice);
+                    warning.into_iter().for_each(|text| agent.emit(Event::Warning(text)));
+                }
+                None => agent.forget_choice(),
             }
         }
         let config = Config::load()?;
@@ -513,11 +542,11 @@ impl App {
         self.dialog = Some(Dialog::Setup(setup));
     }
 
-    /// What was entered for a new model is still there when the form opens again.
+    /// What was entered is still there when the form opens again.
     pub fn close_setup(&mut self, setup: Box<Setup>) {
-        if setup.edited.is_none() {
-            self.setup = Some(setup);
-        }
+        let name = |setup: &Setup| setup.seen().map(|seen| seen.name.clone());
+        self.setups.retain(|closed| name(closed) != name(&setup));
+        self.setups.push(*setup);
     }
 
     pub fn setup_key(&mut self, mut setup: Box<Setup>, key: KeyEvent) {
@@ -531,10 +560,11 @@ impl App {
                 }
             }
             (Some(list), _) => list.key(key),
-            (None, KeyCode::Esc) => match setup.edited.as_ref().filter(|edited| edited.from_list) {
-                Some(edited) => return self.open_providers(&edited.described.seen.name).unwrap_or_else(|error| self.report(&error)),
-                None => return self.close_setup(setup),
-            },
+            (None, KeyCode::Esc) => {
+                let listed = setup.edited.as_ref().filter(|edited| edited.from_list).map(|edited| edited.described.seen.name.clone());
+                self.close_setup(setup);
+                return listed.map_or(Ok(()), |name| self.open_providers(&name)).unwrap_or_else(|error| self.report(&error));
+            }
             (None, KeyCode::Enter) if !is_system_key(key) => return self.submit_setup(setup),
             (None, KeyCode::Char('v')) if key.modifiers == KeyModifiers::CONTROL => self.paste_clipboard(),
             (None, _) => {
@@ -606,9 +636,7 @@ impl App {
         self.use_config(Config::load()?);
         self.set_model(&name)
     }
-}
 
-impl App {
     /// Changes the model in the config. All agents with this model go on with it, also under another name.
     fn save_edited(&mut self, edited: &Edited, entry: &Entry) -> Result<()> {
         if self.check_unused().is_err() {
@@ -658,10 +686,6 @@ fn providers(config: &Config) -> Vec<Item> {
 /// Whether an item of the list is a model, and not what can be added.
 fn is_model(name: &str) -> bool {
     KINDS.iter().all(|(kind, _)| *kind != name)
-}
-
-fn gone(name: &str) -> String {
-    format!("{name} has changed in the config.")
 }
 
 /// The keys for an item of the list.
@@ -803,12 +827,12 @@ mod tests {
 
     #[test]
     fn only_what_was_entered_is_left_when_the_form_opens_again() {
-        let setup = Box::new(asked("", true)).reopen();
+        let setup = Setup::new().reopen(asked("", true));
         assert!(setup.asked.is_none() && !note(&setup).contains("Asking") && setup.form.text(ADDRESS) == "a");
 
         let mut setup = asked("", false);
         setup.answer(models(&["one", "two"]));
-        let mut setup = Box::new(setup).reopen();
+        let mut setup = Setup::new().reopen(setup);
         assert!(setup.list.is_none() && matches!(setup.submit(), Step::Ask));
     }
 
@@ -839,6 +863,21 @@ mod tests {
         assert_eq!((setup.form.text(KEY), setup.form.text(PRICES[0]), setup.form.text(PRICES[1])), ("${KEY}", "0.28", ""));
         assert!(setup.form.lines(200, 20, &mut Default::default()).0[1][0].to_string().ends_with("Also used by 1 other model of local."));
         assert_eq!(edited("local/two").0.form.chosen(EFFORT), ["low", "high"]);
+    }
+
+    #[test]
+    fn a_closed_form_is_for_its_model_as_long_as_the_config_says_the_same() {
+        let (mut closed, _) = edited("local/one");
+        closed.form.set_text(NAME, "Typed");
+        let other = CONFIG.replace("500", "600");
+        let changed = Setup::edit(Described::find(&other, "local/one").unwrap().unwrap(), true);
+        for other in [&Setup::new(), &edited("local/two").0, &changed] {
+            assert_ne!(other.seen(), closed.seen());
+        }
+        let (again, _) = edited("local/one");
+        assert_eq!(again.seen(), closed.seen());
+        let mut again = again.reopen(closed);
+        assert!(matches!(again.submit(), Step::Save(entry) if entry.name == "Typed" && entry.price.input == 0.28));
     }
 
     #[test]

@@ -235,6 +235,14 @@ impl Form {
         }
     }
 
+    /// Goes on with what was entered in another form with the same fields.
+    pub fn take_over(&mut self, other: Self) {
+        for (field, other) in self.fields.iter_mut().zip(other.fields) {
+            field.input = other.input;
+        }
+        self.focus = other.focus;
+    }
+
     pub fn focus(&self) -> usize {
         self.focus
     }

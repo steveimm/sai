@@ -37,10 +37,12 @@ Then a key with `$effort` is left out for `off`.
 - The last model of a provider takes the provider with it, with its address and key.
 - **x** on Claude Code or Codex removes its entry, and **enter** adds it again.
 - When an agent used a removed model, sai continues with another one, see "Which model is used" below.
+  `model` in `config.toml` stays, so change it when it names the removed model, or choose another one with `/model`.
+- When the classifier of auto mode was removed, the model of the session takes its place.
 
 Changing and removing has to wait until no agent works.
 The rest of `config.toml` stays as it is, but the comments inside a removed entry go with it.
-Some forms, such as a list of models in brackets, have to be changed in the file, and sai says so.
+Some changes, such as removing one model from a list in brackets, have to be made in the file, and sai says so.
 
 ## Add a server to config.toml
 

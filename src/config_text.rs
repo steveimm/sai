@@ -125,23 +125,70 @@ pub fn line_end(text: &str) -> &'static str {
     if text.contains("\r\n") { "\r\n" } else { "\n" }
 }
 
+/// Whether the place of a value does not have all of it.
 /// The place of a table is its header, the braces with all in them, or the key in front of the first dot.
 fn is_split(text: &str, value: &Spanned<DeValue>) -> bool {
     value.get_ref().is_table() && !text[value.span()].starts_with('{')
+}
+
+/// Where a value ends, also with a key with dots, whose own place is only its first part.
+fn end_of(text: &str, value: &Spanned<DeValue>) -> usize {
+    match value.get_ref() {
+        DeValue::Table(table) if is_split(text, value) => table.iter().map(|(_, value)| end_of(text, value)).max(),
+        _ => None,
+    }
+    .unwrap_or(value.span().end)
+}
+
+/// Whether a range with this value in it has a comment, and not only a `#` in the texts and keys of the value.
+fn has_comment(text: &str, range: Range<usize>, value: &Spanned<DeValue>) -> bool {
+    fn count_quoted(text: &str, value: &Spanned<DeValue>) -> usize {
+        let count = |range: Range<usize>| text[range].matches('#').count();
+        match value.get_ref() {
+            DeValue::Table(table) => table.iter().map(|(name, value)| count(name.span()) + count_quoted(text, value)).sum(),
+            DeValue::Array(list) => list.iter().map(|value| count_quoted(text, value)).sum(),
+            _ => count(value.span()),
+        }
+    }
+    text[range].matches('#').count() > count_quoted(text, value)
 }
 
 fn with_value(text: &str, path: &[Step], name: &str, value: Option<&str>) -> Option<String> {
     let root = DeTable::parse(text).ok()?;
     let table = find(root.get_ref(), path)?;
     let entries = table.get_ref().as_table()?;
-    let is_inline = !is_split(text, table);
+    let ends = || entries.iter().map(|(name, value)| (name.span().start, end_of(text, value)));
 
     let mut changed = text.to_string();
     match (entries.get_key_value(name), value) {
         (Some((_, old)), _) if is_split(text, old) => return None,
+        (Some((_, old)), _) if has_comment(text, old.span(), old) => return None,
         (Some((_, old)), Some(value)) => changed.replace_range(old.span(), value),
-        // Commas and comments would have to change too.
-        _ if is_inline => return None,
+        (Some((name, old)), None) if !is_split(text, table) => {
+            let (start, end) = (name.span().start, old.span().end);
+            let inside = table.span().start + 1..table.span().end - 1;
+            let before = ends().map(|(_, end)| end).filter(|end| *end < start).max();
+            let after = ends().map(|(start, _)| start).filter(|start| *start > end).min();
+            // A comment behind the last key would get to the one before it.
+            let line_end = text[end..inside.end].find('\n').map_or(inside.end, |length| end + length);
+            let (range, seen) = match (before, after) {
+                (_, Some(after)) => (start..after, start..after),
+                (Some(before), None) => (before..end, before..line_end),
+                (None, None) => (inside.clone(), inside),
+            };
+            if has_comment(text, seen, old) {
+                return None;
+            }
+            changed.replace_range(range, "");
+        }
+        (None, Some(value)) if !is_split(text, table) => {
+            let entry = format!("{} = {value}", key(name));
+            match ends().map(|(_, end)| end).max() {
+                Some(end) => changed.insert_str(end, &format!(", {entry}")),
+                None if text[table.span()].contains('#') => changed.insert_str(table.span().start + 1, &format!(" {entry}")),
+                None => changed.replace_range(table.span(), &format!("{{ {entry} }}")),
+            }
+        }
         (Some((name, old)), None) => {
             let length = text[old.span().end..].split_inclusive('\n').next().map_or(0, str::len);
             changed.replace_range(line_start(text, name.span().start)..old.span().end + length, "");
@@ -149,8 +196,7 @@ fn with_value(text: &str, path: &[Step], name: &str, value: Option<&str>) -> Opt
         (None, _) => {
             // A table below this one has a header of its own.
             let is_line = |at: usize| !text[line_start(text, at)..].trim_start().starts_with('[');
-            let places = entries.iter().map(|(name, value)| (name.span().start, value.span().end));
-            let last = places.filter(|(name, _)| is_line(*name)).max();
+            let last = ends().filter(|(name, _)| is_line(*name)).max();
             // What is in front of the last name can be spaces or `env.`, which the new line needs too.
             let start = last.map_or("", |(name, _)| &text[line_start(text, name)..name]);
             let end = last.map_or(table.span().end, |(_, value)| value);

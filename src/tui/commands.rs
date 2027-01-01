@@ -744,7 +744,6 @@ impl App {
             needs_argument: false,
         });
         self.composer.set_commands(builtin.into_iter().chain(skills).collect());
-        self.load_providers();
     }
 
     fn skill_items(&self) -> Vec<Item> {
@@ -1455,7 +1454,7 @@ impl App {
                 let rows = pager.rows(inner_width(width));
                 u16::try_from(rows).unwrap_or(u16::MAX).min(PAGER_ROWS) + frame_rows(1)
             }
-            Some(Dialog::Confirm { lines, .. }) => lines.len() as u16 + frame_rows(1),
+            Some(Dialog::Confirm { lines, then, .. }) => confirm_rows(lines, then, inner_width(width)).len() as u16 + frame_rows(1),
             Some(Dialog::Setup(setup)) => setup.height(width),
             Some(Dialog::Variable(variable)) => variable.height(width),
             None => 0,
@@ -1543,15 +1542,30 @@ impl App {
                 };
                 // A click must not delete something whose name was cut.
                 let width = inner_width(area.width);
+                let lines = confirm_rows(lines, then, width);
                 let fits = area.height >= frame_rows(1).saturating_add(lines.len() as u16)
                     && row::width(name) <= width
                     && lines.iter().all(|line| row::line_width(line) <= width);
                 let confirm = fits.then_some(("enter", action));
                 let keys = hits.hints(area, confirm.into_iter().chain([("esc", "cancel")]));
-                draw_frame(frame, area, title(name), vec![lines.clone()], keys);
+                draw_frame(frame, area, title(name), vec![lines], keys);
             }
             Dialog::Setup(setup) => setup.draw(frame, area, hits),
             Dialog::Variable(variable) => variable.draw(frame, area, hits),
+        }
+    }
+}
+
+/// The body of a question. What is deleted is named in full, and a running command can be too long for that.
+fn confirm_rows(lines: &[Line<'static>], then: &Next, width: usize) -> Vec<Line<'static>> {
+    match then {
+        Next::New | Next::Open(_) | Next::Quit => lines.to_vec(),
+        _ => {
+            let rows = |line: &Line<'static>| {
+                let style = line.style;
+                row::wrap(line, width.max(1), &[], &[]).into_iter().map(move |row| row.line.style(style))
+            };
+            lines.iter().flat_map(rows).collect()
         }
     }
 }

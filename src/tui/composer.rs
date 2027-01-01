@@ -68,8 +68,6 @@ pub struct Composer {
     click: Option<Click<Range<usize>>>,
 
     commands: Vec<Command>,
-    /// What can follow `/provider`.
-    providers: Vec<String>,
     files: FileIndex,
     /// Where a command with `!` runs, which can be another folder than that of `files`.
     shell_cwd: PathBuf,
@@ -78,8 +76,6 @@ pub struct Composer {
     /// Start of the token whose popup was closed by the user.
     dismissed: Option<usize>,
 }
-
-const PROVIDER_COMMAND: &str = "/provider ";
 
 /// Whether a path or a quoted text can begin right after this character.
 fn can_precede(c: char) -> bool {
@@ -106,7 +102,6 @@ impl Composer {
             selection: None,
             click: None,
             commands: Vec::new(),
-            providers: Vec::new(),
             files: FileIndex::new(PathBuf::from(".")),
             shell_cwd: PathBuf::from("."),
             folders: None,
@@ -130,10 +125,6 @@ impl Composer {
         if self.popup.as_ref().is_some_and(|popup| matches!(popup.source, Source::Commands)) {
             self.refresh_popup();
         }
-    }
-
-    pub fn set_providers(&mut self, names: Vec<String>) {
-        self.providers = names;
     }
 
     pub fn cwd(&self) -> &Path {
@@ -705,10 +696,6 @@ impl Composer {
         if before.starts_with('/') && !before.contains(char::is_whitespace) {
             return Some((Source::Commands, 0..space.min(self.next_label())));
         }
-        let argument = before.strip_prefix(PROVIDER_COMMAND).filter(|argument| !argument.is_empty());
-        if argument.is_some_and(|argument| !argument.contains(char::is_whitespace)) {
-            return Some((Source::Providers, PROVIDER_COMMAND.len()..space.min(self.next_label())));
-        }
         // More skills can follow the first one. Another word with a slash there is a path.
         if before.starts_with('/') && !before.contains("\n\n") {
             let word = before.split(char::is_whitespace).next_back().unwrap_or_default();
@@ -770,16 +757,13 @@ impl Composer {
             return;
         }
         self.dismissed = None;
-        let (commands, is_file) = (matches!(source, Source::Commands), matches!(source, Source::Files));
+        let commands = matches!(source, Source::Commands);
         // An alias is not in the list, which would offer other commands that enter then runs instead.
         let query = self.draft.text[range.start..self.cursor].strip_prefix('/').filter(|query| commands && !is_alias(query));
         let offered = self.commands.iter().filter(|command| range.start == 0 || command.name.starts_with(SKILL_COMMAND));
-        let items = match source {
-            Source::Providers => complete::match_names(&self.providers, &self.draft.text[range.start..self.cursor]),
-            _ => query.map(|query| complete::match_commands(offered, query)).unwrap_or_default(),
-        };
+        let items = query.map(|query| complete::match_commands(offered, query)).unwrap_or_default();
         self.popup = Some(Popup::new(source, range, items));
-        if is_file {
+        if !commands {
             if open.is_none() {
                 self.files.refresh();
             }
@@ -833,11 +817,6 @@ impl Composer {
             self.replace(range, Draft::plain(insert), change);
             self.cursor -= usize::from(quoted);
             return Key::Handled;
-        }
-
-        if matches!(popup.source, Source::Providers) {
-            self.replace(range, Draft::plain(insert), change);
-            return if enter { Key::Submit(Delivery::Steer) } else { Key::Handled };
         }
 
         if matches!(popup.source, Source::Files) {
@@ -1459,27 +1438,6 @@ mod tests {
         assert!(composer.completing());
         write(&mut composer, "r");
         assert_eq!((press(&mut composer, "enter"), composer.text()), (Key::Submit(Delivery::Steer), "/clear".into()));
-    }
-
-    #[test]
-    fn completes_what_can_follow_provider() {
-        let typed = |text: &str| {
-            let mut composer = with_commands("");
-            composer.set_providers(["codex", "local/qwen3", "local/gemma"].map(String::from).to_vec());
-            write(&mut composer, text);
-            composer
-        };
-        let mut composer = typed("/provider qw");
-        assert_eq!((press(&mut composer, "tab"), composer.text()), (Key::Handled, "/provider local/qwen3".into()));
-        assert!(!composer.completing());
-        assert_eq!(press(&mut composer, "enter"), Key::Submit(Delivery::Steer));
-
-        let mut composer = typed("/provider gem");
-        assert_eq!((press(&mut composer, "enter"), composer.text()), (Key::Submit(Delivery::Steer), "/provider local/gemma".into()));
-        // Enter opens the list then, or says that there is no such name.
-        for text in ["/provider ", "/provider nothing", "/provider local/qwen3"] {
-            assert!(!typed(text).completing(), "{text}");
-        }
     }
 
     #[test]

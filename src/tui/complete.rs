@@ -52,19 +52,6 @@ pub fn match_commands<'a>(commands: impl Iterator<Item = &'a Command>, query: &s
     ranked.into_iter().map(item).collect()
 }
 
-/// Names of which one is typed. Nothing is left to complete when it is there in full.
-pub fn match_names(names: &[String], query: &str) -> Vec<Item> {
-    if names.iter().any(|name| name == query) {
-        return Vec::new();
-    }
-    let ranked = rank(query, Config::DEFAULT, names.iter().map(String::as_str));
-    let item = |(index, matched): (usize, Vec<u32>)| {
-        let name = &names[index];
-        Item { label: name.clone(), matched, description: String::new(), insert: name.clone() }
-    };
-    ranked.into_iter().map(item).collect()
-}
-
 pub fn match_files(files: &FileIndex, query: &str) -> Vec<Item> {
     let item = |(path, matched): (&str, Vec<u32>)| Item { label: path.into(), matched, description: String::new(), insert: quote(path) };
     files.search(query).into_iter().map(item).collect()
@@ -172,8 +159,6 @@ pub enum Source {
     Commands,
     Files,
     Folders(Folders),
-    /// What can follow `/provider`.
-    Providers,
 }
 
 /// The list above the input box. It stays hidden while it has no items.

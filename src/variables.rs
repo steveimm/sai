@@ -77,6 +77,8 @@ mod tests {
             ("[env]\r\nA = \"a\"\r\n[compaction]\r\n", "[env]\r\nA = \"a\"\r\nN = \"v\"\r\n[compaction]\r\n"),
             ("[env]\nA = '''\na\nb''' # c\n", "[env]\nA = '''\na\nb''' # c\nN = \"v\"\n"),
             ("env.A = \"a\"\neffort = \"low\"\n", "env.A = \"a\"\nenv.N = \"v\"\neffort = \"low\"\n"),
+            ("env = {}", "env = { N = \"v\" }"),
+            ("env = { B = \"b\", A = 'a' } # c\n", "env = { B = \"b\", A = 'a', N = \"v\" } # c\n"),
         ] {
             check(before, None, Some(("N", "v")), after);
         }
@@ -128,6 +130,9 @@ mod tests {
             ("# x\n[env]\n# about A\nA = \"a\" # c\nB = \"b\"\n", "# x\n[env]\n# about A\nB = \"b\"\n"),
             ("[env]\r\nB = \"b\"\r\nA = \"a\"", "[env]\r\nB = \"b\"\r\n"),
             ("env.A = \"a\"\neffort = \"low\"\n", "effort = \"low\"\n"),
+            ("env = { A = \"a\" }\n", "env = {}\n"),
+            ("env = { A = \"a\", B = '#' }", "env = { B = '#' }"),
+            ("env = { B = '#', A = \"a\" }", "env = { B = '#' }"),
         ] {
             check(before, OLD, None, after);
         }
@@ -150,8 +155,6 @@ mod tests {
         let new = Some(("N", "secret"));
         // Rare forms have no simple place for the change, or the file cannot be compared.
         for (text, old, new) in [
-            ("env = {}", None, new),
-            ("env = { B = \"secret\" }", None, new),
             ("env = { A = \"a\", # one, two\n  B = \"b\" }", OLD, None),
             ("\u{feff}env.B = \"secret\"", None, new),
             ("[providers.a]\nbase_url = \"http://a\"\nmodels = [{ id = \"m\", extra_body = { x = nan } }]", None, new),

@@ -97,7 +97,6 @@ Dragging away cancels the click.
   **tab** opens a folder.
   Files that `.gitignore` ignores are not listed, but you can type their path.
 - **tab** after `/cd ` completes folders.
-- After `/provider `, sai completes the models that it can change.
 - `!` at the start turns on shell mode, in which you run a command yourself, such as `!git status`.
   The model sees the command and its output with your next message, or after its current tool calls when it is working.
   **esc**, or **backspace** at the start of the command, leaves shell mode and keeps the command as text.

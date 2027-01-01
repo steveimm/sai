@@ -166,6 +166,11 @@ pub fn already_there(provider: &str, id: &str) -> String {
     format!("{provider}/{id} is already in {}", display_path(&Config::path()))
 }
 
+/// Why nothing was written for an entry.
+pub fn has_changed(name: &str) -> String {
+    format!("{name} has changed in the config.")
+}
+
 /// What the config says about a model or a program when the user sees it, with all that goes when it is removed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Seen {
@@ -201,7 +206,7 @@ impl Seen {
     /// Reads the text of the config, which has to say the same as when the user has seen it.
     fn check(&self, text: &str) -> Result<Config> {
         if Self::find(text, &self.name)?.as_ref() != Some(self) {
-            bail!("{} has changed in the config.", self.name);
+            bail!(has_changed(&self.name));
         }
         Config::parse(text)
     }
@@ -328,6 +333,11 @@ impl Described {
             draft.set(server, "base_url", Some(&quote(&new.base_url)))?;
         }
         if new.api_key != self.entry.api_key {
+            let has = |draft: &Draft, name| draft.get(server).is_some_and(|server| server.get(name).is_some());
+            if has(draft, "api_key_env") && !has(draft, "api_key") && !new.api_key.is_empty() {
+                // So its place and its comment stay.
+                draft.rename(server, "api_key_env", "api_key")?;
+            }
             draft.set(server, "api_key_env", None)?;
             draft.set(server, "api_key", (!new.api_key.is_empty()).then(|| quote(&new.api_key)).as_deref())?;
         }
@@ -353,26 +363,26 @@ impl Described {
         let inside = |name| [model, &[Step::Name(name)]].concat();
         for ((name, new_price), (_, old_price)) in prices(&new.price).into_iter().zip(prices(&old.price)) {
             if new_price != old_price {
-                let is_set = draft.set(&inside("price"), name, Some(&new_price.to_string()));
-                // A table in braces cannot grow, but all of its keys are known.
-                is_set.or_else(|| draft.set(model, "price", new.price_text().as_deref()))?;
+                match draft.get(&inside("price")) {
+                    Some(_) => draft.set(&inside("price"), name, Some(&new_price.to_string()))?,
+                    None => draft.set(model, "price", new.price_text().as_deref())?,
+                }
             }
         }
         if new.levels != old.levels {
             draft.set(model, "effort", new.effort_text(effort).as_deref())?;
         }
         if new.template_kwargs != old.template_kwargs {
-            let mut body = draft.get(&inside(EXTRA_BODY)).and_then(toml::Value::as_table).cloned().unwrap_or_default();
-            body.remove(TEMPLATE_KWARGS);
             let value = (!new.template_kwargs.is_empty()).then_some(kwargs);
-            if value.is_none() && body.is_empty() {
-                return draft.set(model, EXTRA_BODY, None);
-            }
-            if draft.set(&inside(EXTRA_BODY), TEMPLATE_KWARGS, value).is_none() {
-                if let Some(kwargs) = value {
-                    body.extend(toml::from_str::<toml::Table>(&format!("{TEMPLATE_KWARGS} = {kwargs}")).ok()?);
+            let keys = draft.get(&inside(EXTRA_BODY)).and_then(toml::Value::as_table).map(toml::Table::len);
+            match value {
+                Some(kwargs) if keys.is_none() => draft.set(model, EXTRA_BODY, Some(&format!("{{ {TEMPLATE_KWARGS} = {kwargs} }}")))?,
+                // A table with a header of its own stays and is empty then.
+                None if keys == Some(1) => {
+                    let removed = draft.set(model, EXTRA_BODY, None);
+                    removed.or_else(|| draft.set(&inside(EXTRA_BODY), TEMPLATE_KWARGS, None))?;
                 }
-                draft.set(model, EXTRA_BODY, Some(&toml::Value::from(body).to_string()))?;
+                _ => draft.set(&inside(EXTRA_BODY), TEMPLATE_KWARGS, value)?,
             }
         }
         Some(())
@@ -471,8 +481,7 @@ pub fn addresses(typed: &str) -> Result<Vec<String>> {
     })
 }
 
-/// Asks a server which models it has, with the key and the headers that the config already has for it.
-/// `changed` is the provider whose address or key the user changes, if there is one.
+/// Asks a server which models it has, with the key and the headers that the config has for it or for `changed`, which the user edits.
 /// Also returns which of the addresses is the right one, or the most likely one when there is no answer.
 pub async fn find_models(
     addresses: Vec<String>,
@@ -629,7 +638,7 @@ mod tests {
     }
 
     const MINE: &str = "# mine\nmodel = \"gpu/a\"\n\n\
-        [providers.gpu] # the large one\nbase_url = 'http://10.0.0.1/v1/' # lab\napi_key_env = \"KEY\"\n\n\
+        [providers.gpu] # the large one\nbase_url = 'http://10.0.0.1/v1/' # lab\napi_key_env = \"KEY\" # from the vault\n\n\
         # first\n[[providers.gpu.models]]\nid = \"a\" # fast\nmax_tokens = 1000\nprice = { input = 1, output = 2.50 } # old\n\
         effort = { off = \"none\", high = \"xhigh\" }\n\
         extra_body = { temperature = 0.60, chat_template_kwargs = { think = \"$thinking\" } }\n# end of a\n\n\
@@ -644,7 +653,7 @@ mod tests {
         let changes: [(&str, Change, &str, &str); 14] = [
             ("gpu/a", Box::new(|entry| entry.id = "org/c".into()), "\"a\" # fast", "\"org/c\" # fast"),
             ("gpu/a", Box::new(|entry| entry.price.input = 0.5), "input = 1,", "input = 0.5,"),
-            ("gpu/a", Box::new(|entry| entry.price.cached_input = 0.1), "output = 2.50 }", "output = 2.5, cached_input = 0.1 }"),
+            ("gpu/a", Box::new(|entry| entry.price.cached_input = 0.1), "output = 2.50 }", "output = 2.50, cached_input = 0.1 }"),
             (
                 "gpu/a",
                 Box::new(|entry| entry.levels = vec!["high", "max"]),
@@ -657,7 +666,7 @@ mod tests {
                 "gpu/a",
                 Box::new(|entry| entry.template_kwargs.clear()),
                 "{ temperature = 0.60, chat_template_kwargs = { think = \"$thinking\" } }",
-                "{ temperature = 0.6 }",
+                "{ temperature = 0.60 }",
             ),
             ("gpu/a", Box::new(|entry| entry.context_window = Some(9)), "\"$thinking\" } }\n", "\"$thinking\" } }\ncontext_window = 9\n"),
             ("gpu/b", Box::new(|entry| entry.images = true), "\"never\"\n", "\"never\"\nimages = true\n"),
@@ -669,8 +678,8 @@ mod tests {
                 "\"never\"\nextra_body = { chat_template_kwargs = { b = [1] } }\n",
             ),
             ("gpu/b", Box::new(|entry| entry.base_url = "http://h/v1".into()), "'http://10.0.0.1/v1/' # lab", "\"http://h/v1\" # lab"),
-            ("gpu/b", Box::new(|entry| entry.api_key = "k".into()), "api_key_env = \"KEY\"", "api_key = \"k\""),
-            ("gpu/b", Box::new(|entry| entry.api_key.clear()), "api_key_env = \"KEY\"\n", ""),
+            ("gpu/b", Box::new(|entry| entry.api_key = "k".into()), "api_key_env = \"KEY\" # from", "api_key = \"k\" # from"),
+            ("gpu/b", Box::new(|entry| entry.api_key.clear()), "api_key_env = \"KEY\" # from the vault\n", ""),
         ];
         for (name, change, before, after) in changes {
             assert_eq!(MINE.matches(before).count(), 1, "{before}");
@@ -694,8 +703,52 @@ mod tests {
 
         let braces = format!("{server}models = [{{ id = \"m\" }}, {{ id = \"n\" }}]\r\n");
         assert_eq!(edit(&braces, "a/n", |entry| entry.id = "o".into()).unwrap(), braces.replace("\"n\"", "\"o\""));
-        assert_eq!(edit(&braces, "a/n", |entry| entry.images = true).unwrap_err().to_string(), by_hand());
+        assert_eq!(edit(&braces, "a/n", |entry| entry.images = true).unwrap(), braces.replace("\"n\"", "\"n\", images = true"));
         assert_eq!(remove(&braces, "a/n").unwrap_err().to_string(), by_hand());
+    }
+
+    #[test]
+    fn what_the_user_wrote_in_braces_stays_or_the_change_is_refused() {
+        let config = |model: &str| {
+            format!("[providers]\na = {{ base_url = \"http://a\", api_key_env = \"K\", models = [{{ id = \"m\", {model} }}] }}\n")
+        };
+        let kwargs = |entry: &mut Entry| entry.template_kwargs = serde_json::from_str("{\"a\": 1}").unwrap();
+        let clear = |entry: &mut Entry| entry.template_kwargs.clear();
+        let key = |entry: &mut Entry| entry.api_key = "k".into();
+        let added = "chat_template_kwargs = { a = 1 }";
+
+        let body = config("extra_body = {\n  top_p = 0.90, # measured\n  x.y = 0x10,\n  temperature = 1e0, # never above 1\n}");
+        assert_eq!(edit(&body, "a/m", kwargs).unwrap(), body.replace("1e0,", &format!("1e0, {added},")));
+        assert_eq!(edit(&body, "a/m", key).unwrap(), body.replace("api_key_env = \"K\"", "api_key = \"k\""));
+        let dotted = config("extra_body = { temperature = 1e0, x.y = 0x10 }");
+        assert_eq!(edit(&dotted, "a/m", kwargs).unwrap(), dotted.replace("0x10", &format!("0x10, {added}")));
+        for (before, after) in [("{}", format!("{{ {added} }}")), ("{ # none\n}", format!("{{ {added} # none\n}}"))] {
+            assert_eq!(edit(&config(&format!("extra_body = {before}")), "a/m", kwargs).unwrap(), config(&format!("extra_body = {after}")));
+        }
+
+        for (before, after) in [
+            ("{ b = \"#1\", chat_template_kwargs = { a = \"#2\" }, c = 1e0 }", "{ b = \"#1\", c = 1e0 }"),
+            ("{\n  b = 1, # one\n  chat_template_kwargs = { a = 1 },\n  c = 1e0, # two\n}", "{\n  b = 1, # one\n  c = 1e0, # two\n}"),
+            ("{\n  b = 1e0,\n  chat_template_kwargs = { a = 1 },\n}", "{\n  b = 1e0,\n}"),
+        ] {
+            assert_eq!(edit(&config(&format!("extra_body = {before}")), "a/m", clear).unwrap(), config(&format!("extra_body = {after}")));
+        }
+        for body in [
+            "{\n  b = 1, # one\n  chat_template_kwargs = { a = 1 }\n}",
+            "{\n  b = 1,\n  chat_template_kwargs = { a = 1 }, # two\n}",
+            "{\n  chat_template_kwargs = { a = 1 }, # two\n  b = 1\n}",
+            "{ b = 1, chat_template_kwargs = {\n  a = 1, # two\n} }",
+        ] {
+            let text = config(&format!("extra_body = {body}"));
+            assert_eq!(edit(&text, "a/m", clear).unwrap_err().to_string(), by_hand(), "{body}");
+        }
+        // A comment in the value would be lost with it.
+        let text = config("extra_body = { chat_template_kwargs = {\n  b = 1, # two\n} }");
+        assert_eq!(edit(&text, "a/m", kwargs).unwrap_err().to_string(), by_hand());
+
+        let header = "[providers.a]\nbase_url = \"http://a\"\n[[providers.a.models]]\nid = \"m\"\n[providers.a.models.extra_body]\n";
+        let full = format!("{header}{added}\n");
+        assert_eq!((edit(header, "a/m", kwargs).unwrap(), edit(&full, "a/m", clear).unwrap()), (full.clone(), header.into()));
     }
 
     #[test]
