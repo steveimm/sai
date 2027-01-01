@@ -251,7 +251,7 @@ web/src/terminal/      sai and the shells
   shell.tsx            a terminal with a shell
   terminal.ts          what this one and the pane of sai have in common, with widths.ts for the columns of each character
   touch.ts             makes clicks of taps, and turns of the wheel of swipes
-  key-row.tsx          the keys that the keyboard of a phone does not have, with extra-keys.ts for what they send
+  key-row.tsx          the keys that the keyboard of a phone does not have, below sai and a shell, with extra-keys.ts for what they send
   terminals.ts         the selected terminal of each folder, and what starts and closes a shell
 ```
 
@@ -672,7 +672,8 @@ web/src/terminal/      sai and the shells
 - `isPhone` is the only place that decides about it, for the page and as the class `phone` for the styles.
   It asks for a finger as the main pointer, so a narrow window on a computer stays as it is.
   A phone has a mode of its own, see `setMode`, so the one of a wide page is never changed there.
-- The key rows have no enter, because a question can appear right before the finger, and the one of sai has no ctrl+c, because it can end sai.
+- The key row has no enter, because a question can appear right before the finger.
+  `ctrl` counts for the next key of the row or the keyboard, and not for the answers of xterm.js, which come the same way, see `createCtrl`.
 - `touch.ts` sends nothing before the finger lifts, because only then is it certain that it was no swipe.
   The browser would add a click of its own after that, so `touchend` is always prevented.
 - `pointerdown` takes the size of the terminal over, so whether a tap counts is decided when it starts.

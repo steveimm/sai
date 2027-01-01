@@ -1,9 +1,5 @@
 /* What a phone has in place of the styles for a computer, see phone.ts. */
 .phone {
-    /* As large as a finger needs. */
-    --row: 44px;
-    --list-row: 44px;
-
     overscroll-behavior: none;
 }
 
@@ -25,7 +21,7 @@
 
 .key-row {
     flex: none;
-    height: var(--row);
+    height: 44px;
     display: flex;
     border-top: 1px solid var(--line);
 }
@@ -71,11 +67,19 @@
     padding: 0 12px;
 }
 
+.phone .terminals .title button {
+    min-width: 44px;
+}
+
 .phone .action {
     min-height: 44px;
 }
 
+/* A wrong row of a list costs more than one in the bars, which are as high as on a computer. */
 .phone .picker {
+    --row: 44px;
+    --list-row: 44px;
+
     margin-top: 8px;
 }
 

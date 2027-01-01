@@ -5,6 +5,7 @@ import { type ITheme, Terminal as Xterm } from "@xterm/xterm"
 import { onCleanup } from "solid-js"
 import { project } from "../server.ts"
 import type { Size } from "../types/Size.ts"
+import { createCtrl } from "./extra-keys.ts"
 import { followLinks } from "./links.ts"
 import { pasteText } from "./paste.ts"
 import { followTouch } from "./touch.ts"
@@ -151,8 +152,12 @@ export function createTerminal({ pane, container, scrollback, isShown, use: say,
         },
     })
 
+    const ctrl = createCtrl()
     return {
         xterm,
+        ctrl,
+        /** Hears what the user types, and what xterm.js answers to the program. */
+        onKeys: (hear: (keys: string) => void) => xterm.onData((keys) => hear(ctrl.apply(keys))),
         measure,
         use,
         useInFront,

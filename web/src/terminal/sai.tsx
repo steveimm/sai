@@ -134,7 +134,7 @@ function AgentPane() {
         createEffect(sayColors)
         listen({ terminal: show, output: shared.write, received: () => setSending(sending() - 1) })
 
-        xterm.onData(type)
+        shared.onKeys(type)
         xterm.onBell(() => setHasRung(!isSeen()))
         xterm.attachCustomKeyEventHandler((event) => {
             if (event.type !== "keydown") return true
@@ -170,7 +170,7 @@ function AgentPane() {
     return (
         <section class="sai" ref={pane} hidden={!showsSai()}>
             <div class="screen" ref={container} />
-            <Show when={isPhone() && shared()}>{(shared) => <KeyRow keys={["esc", "tab", "↑", "↓"]} terminal={shared()} />}</Show>
+            <Show when={isPhone() && shared()}>{(shared) => <KeyRow terminal={shared()} />}</Show>
             <Show when={sending() > 0 && connection() === "open"}>
                 <div class="notice late">Sending the image</div>
             </Show>

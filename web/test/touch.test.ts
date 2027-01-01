@@ -76,18 +76,26 @@ test("a second finger or a cancelled touch is no tap", () => {
     assert.deepEqual(heard, [])
 })
 
-test("ctrl counts for one letter, and not for what the terminal answers", () => {
+test("ctrl counts for one key, and not for what the terminal answers", () => {
     const ctrl = createCtrl()
     assert.equal(ctrl.apply("c"), "c")
     ctrl.press()
     assert.equal(ctrl.apply("\x1b[?1;2c"), "\x1b[?1;2c")
     assert.equal(ctrl.apply("C"), "\x03")
     assert.equal(ctrl.apply("c"), "c")
+    // Without a meaning with ctrl, the key is typed as it is, and the next one is normal again.
+    for (const key of ["한", "1", "\r"]) {
+        ctrl.press()
+        assert.deepEqual([ctrl.apply(key), ctrl.apply("c")], [key, "c"])
+    }
     ctrl.press()
     ctrl.press()
     assert.equal(ctrl.apply("c"), "c")
 })
 
-test("the arrows are those that the program has asked for", () => {
-    assert.deepEqual([sequenceOf("↑", false), sequenceOf("←", true), sequenceOf("esc", true)], ["\x1b[A", "\x1bOD", "\x1b"])
+test("the arrows are those that the program has asked for, and ctrl changes them for one press", () => {
+    const ctrl = createCtrl()
+    ctrl.press()
+    assert.deepEqual([sequenceOf("↑", true, ctrl.take()), sequenceOf("↑", true, ctrl.take())], ["\x1b[1;5A", "\x1bOA"])
+    assert.deepEqual([sequenceOf("←", false, false), sequenceOf("esc", true, true)], ["\x1b[D", "\x1b"])
 })

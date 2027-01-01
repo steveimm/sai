@@ -1,37 +1,28 @@
-import type { Terminal } from "@xterm/xterm"
-import { For, Show } from "solid-js"
-import { type createCtrl, type ExtraKey, sequenceOf } from "./extra-keys.ts"
+import { For } from "solid-js"
+import { type ExtraKey, sequenceOf } from "./extra-keys.ts"
+import type { createTerminal } from "./terminal.ts"
 
-interface Props {
-    keys: ExtraKey[]
-    /** With it, ctrl stands behind the first two keys. */
-    ctrl?: ReturnType<typeof createCtrl>
-    terminal: { xterm: Terminal; use: () => void }
-}
+const KEYS: (ExtraKey | "ctrl")[] = ["esc", "tab", "ctrl", "↑", "↓", "←", "→"]
 
 /** Keys for the terminal above them, as if they were typed there. */
-export default function KeyRow(props: Props) {
-    const press = (key: ExtraKey) => {
-        const { xterm, use } = props.terminal
+export default function KeyRow(props: { terminal: ReturnType<typeof createTerminal> }) {
+    const press = (key: ExtraKey | "ctrl") => {
+        const { xterm, use, ctrl } = props.terminal
+        if (key === "ctrl") return ctrl.press()
         use()
-        xterm.input(sequenceOf(key, xterm.modes.applicationCursorKeysMode))
+        xterm.input(sequenceOf(key, xterm.modes.applicationCursorKeysMode, ctrl.take()))
     }
     return (
         <div class="key-row">
-            <For each={props.keys}>
-                {(key, index) => (
-                    <>
-                        <Show when={index() === 2 && props.ctrl}>
-                            {(ctrl) => (
-                                <button type="button" aria-pressed={ctrl().isHeld()} onClick={() => ctrl().press()}>
-                                    ctrl
-                                </button>
-                            )}
-                        </Show>
-                        <button type="button" onClick={() => press(key)}>
-                            {key}
-                        </button>
-                    </>
+            <For each={KEYS}>
+                {(key) => (
+                    <button
+                        type="button"
+                        aria-pressed={key === "ctrl" ? props.terminal.ctrl.isHeld() : undefined}
+                        onClick={() => press(key)}
+                    >
+                        {key}
+                    </button>
                 )}
             </For>
         </div>

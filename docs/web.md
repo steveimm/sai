@@ -515,8 +515,8 @@ Open the address as in "From another computer", and tap the name of the agent at
   A swipe up or down scrolls what is under the finger, or moves the selection of a list, and never chooses anything.
 - A tap in sai or in a terminal also opens the keyboard, which types there.
   Its **enter** is the one of a keyboard: it sends your message, and it confirms the selected choice when a question or a list is open.
-- The row below sai has **esc**, **tab**, **↑** and **↓**.
-  The one below a terminal has **←**, **→** and **ctrl** too, which counts for the next letter: tap it and type `c` for **ctrl+c**.
+- The row below sai and a terminal has **esc**, **tab**, **ctrl** and the arrow keys.
+  **ctrl** counts for the next key: tap it and type `o` for **ctrl+o**, or tap it and **↑** for **ctrl+↑**.
 - The terminal takes the size of the device in use.
   When the computer was used last, the first tap in the terminal only brings back the size of the phone.
 

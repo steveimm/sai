@@ -6,7 +6,6 @@ import { isPhone } from "../page/phone.ts"
 import { isDark } from "../page/theme.ts"
 import { connection, openSocket, RETRY, type Socket } from "../server.ts"
 import type { ToPage } from "../types/ToPage.ts"
-import { createCtrl } from "./extra-keys.ts"
 import KeyRow from "./key-row.tsx"
 import { takePaste } from "./paste.ts"
 import { createTerminal } from "./terminal.ts"
@@ -22,7 +21,6 @@ const CONTRAST = 4.5
 export default function ShellView(props: { id: string }) {
     let container!: HTMLDivElement
     const isShown = () => showsShell() && shownTab() === props.id
-    const ctrl = createCtrl()
     const [shared, setShared] = createSignal<ReturnType<typeof createTerminal>>()
 
     onMount(() => {
@@ -53,7 +51,7 @@ export default function ShellView(props: { id: string }) {
         })
 
         const write = (keys: string) => !isOld && socket?.write(keys)
-        xterm.onData((keys) => write(ctrl.apply(keys)))
+        terminal.onKeys(write)
         xterm.attachCustomKeyEventHandler((event) => {
             const name = nameOf(event)
             if (event.type === "keydown" && name === "ctrl+shift+c") {
@@ -129,9 +127,7 @@ export default function ShellView(props: { id: string }) {
             <div class="shell">
                 <div class="screen" ref={container} />
             </div>
-            <Show when={isPhone() && shared()}>
-                {(terminal) => <KeyRow keys={["esc", "tab", "↑", "↓", "←", "→"]} ctrl={ctrl} terminal={terminal()} />}
-            </Show>
+            <Show when={isPhone() && shared()}>{(terminal) => <KeyRow terminal={terminal()} />}</Show>
         </>
     )
 }
