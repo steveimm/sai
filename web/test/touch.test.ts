@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
 import { createCtrl, sequenceOf } from "../src/terminal/extra-keys.ts"
-import { followTouch } from "../src/terminal/touch.ts"
+import { followTouch, isIn } from "../src/terminal/touch.ts"
 
 const container = new EventTarget()
 let isForeign = false
@@ -98,4 +98,14 @@ test("the arrows are those that the program has asked for, and ctrl changes them
     ctrl.press()
     assert.deepEqual([sequenceOf("↑", true, ctrl.take()), sequenceOf("↑", true, ctrl.take())], ["\x1b[1;5A", "\x1bOA"])
     assert.deepEqual([sequenceOf("←", false, false), sequenceOf("esc", true, true)], ["\x1b[D", "\x1b"])
+})
+
+test("a tap is in the input box only on its rows and columns", () => {
+    const area = { column: 2, row: 10, columns: 5, rows: 3 }
+    // A cell has 8 by 17 pixels.
+    const screen = { x: 4, y: 32, width: 400, height: 340 } as DOMRect
+    const at = (column: number, row: number, within = 0) =>
+        isIn(area, { clientX: 4 + (column + within) * 8, clientY: 32 + (row + within) * 17 }, screen, { columns: 50, rows: 20 })
+    assert.deepEqual([at(2, 10), at(6, 12, 0.9)], [true, true])
+    assert.deepEqual([at(2, 9, 0.9), at(2, 13), at(1, 11, 0.9), at(7, 11)], [false, false, false, false])
 })

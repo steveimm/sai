@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::prompt;
 use crate::agent::subagent::{self, Status, Subagent};
 use crate::agent::{Agent, Answer, Delivery, Event, Outcome, Retry, Shared, Waiting};
-use crate::browser::{self, News, Page};
+use crate::browser::{self, Area, News, Page};
 use crate::colors;
 use crate::config::{Config, Kind as ProviderKind, Mode};
 use crate::llm::limits::Limit;
@@ -331,6 +331,7 @@ pub async fn run(options: Options) -> Result<ExitCode> {
                 app.exit = Some(LOST);
                 break;
             }
+            page.report_input(app.typing_area());
             drawn = Some(Instant::now());
             dirty = false;
         }
@@ -738,6 +739,13 @@ impl App {
             Some(side) if self.focus == Focus::Side => &mut side.composer,
             _ => &mut self.composer,
         }
+    }
+
+    /// Where the input box that gets the text was in the last frame, or None while something above it takes the keys.
+    fn typing_area(&self) -> Option<Area> {
+        let area = if self.focus == Focus::Side { self.panel.input } else { self.input_area };
+        let is_shown = !self.is_covered() && !area.is_empty();
+        is_shown.then_some(Area { column: area.x, row: area.y, columns: area.width, rows: area.height })
     }
 
     /// Keys go back to the input box from the lists below it.

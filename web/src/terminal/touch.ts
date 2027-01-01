@@ -1,3 +1,13 @@
+import type { Area } from "../types/Area.ts"
+import type { Size } from "../types/Size.ts"
+
+/** Whether a place on the page is in this part of a terminal, whose text fills `screen`. */
+export function isIn(area: Area, { clientX, clientY }: Pick<Touch, "clientX" | "clientY">, screen: DOMRect, size: Size): boolean {
+    const column = Math.floor(((clientX - screen.x) / screen.width) * size.columns)
+    const row = Math.floor(((clientY - screen.y) / screen.height) * size.rows)
+    return column >= area.column && column < area.column + area.columns && row >= area.row && row < area.row + area.rows
+}
+
 /** How far a finger can move in a tap, in pixels. */
 const SLACK = 10
 

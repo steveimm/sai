@@ -4,11 +4,12 @@ import { FitAddon } from "@xterm/addon-fit"
 import { type ITheme, Terminal as Xterm } from "@xterm/xterm"
 import { onCleanup } from "solid-js"
 import { project } from "../server.ts"
+import type { Area } from "../types/Area.ts"
 import type { Size } from "../types/Size.ts"
 import { createCtrl } from "./extra-keys.ts"
 import { followLinks } from "./links.ts"
 import { pasteText } from "./paste.ts"
-import { followTouch } from "./touch.ts"
+import { followTouch, isIn } from "./touch.ts"
 import { saiWidths } from "./widths.ts"
 
 const COLORS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const
@@ -57,10 +58,12 @@ interface Options {
     canCopy?: () => boolean
     /** The folder of the program, when it is not that of the page. */
     folder?: () => string | undefined
+    /** Where a tap takes the focus, which opens the keyboard. Without it, every tap does, and with null none. */
+    input?: () => Area | null | undefined
 }
 
 /** A terminal whose program the server runs, and which all tabs of the browser show. It has the size of the tab that was used last. */
-export function createTerminal({ pane, container, scrollback, isShown, use: say, canCopy = () => true, folder }: Options) {
+export function createTerminal({ pane, container, scrollback, isShown, use: say, canCopy = () => true, folder, input }: Options) {
     const font = (name: string) => getComputedStyle(pane).getPropertyValue(name)
     const xterm = new Xterm({
         fontFamily: font("--code-font"),
@@ -130,13 +133,19 @@ export function createTerminal({ pane, container, scrollback, isShown, use: say,
 
     // xterm.js makes of a tap and a swipe what it makes of a click and the wheel.
     const hasMouse = () => xterm.modes.mouseTrackingMode !== "none"
-    const rowHeight = () => (xterm.element?.querySelector(".xterm-screen")?.clientHeight ?? 0) / xterm.rows
+    const screen = () => (xterm.element?.querySelector(".xterm-screen") ?? container).getBoundingClientRect()
     const send = (event: MouseEvent) => xterm.element?.dispatchEvent(event)
     followTouch(container, {
         isForeign,
-        step: () => rowHeight() * (hasMouse() ? WHEEL_ROWS : 1),
-        tap: ({ clientX, clientY }) => {
+        step: () => (screen().height / xterm.rows) * (hasMouse() ? WHEEL_ROWS : 1),
+        tap: (at) => {
+            const { clientX, clientY } = at
+            const area = input?.()
+            const takesFocus = area === undefined || (area && isIn(area, at, screen(), { columns: xterm.cols, rows: xterm.rows }))
+            // xterm.js focuses its field with every press.
+            if (!takesFocus && xterm.textarea) xterm.textarea.focus = () => {}
             for (const name of ["mousedown", "mouseup"]) send(new MouseEvent(name, { clientX, clientY, bubbles: true, cancelable: true }))
+            if (xterm.textarea) Reflect.deleteProperty(xterm.textarea, "focus")
         },
         scroll: (steps, { clientX, clientY }) => {
             if (!hasMouse() && xterm.buffer.active.type === "normal") return xterm.scrollLines(steps)

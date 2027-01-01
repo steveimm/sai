@@ -54,7 +54,7 @@ src/find.rs            lists the files of a folder without the ignored ones, and
 src/http.rs            HTTP client and event streams, for models, MCP servers and web pages
 src/diff.rs            compares two texts by line
 src/colors.rs          the background color of the terminal, and the logo in colors that fit it
-src/browser.rs         the colors, pasted images and session details that sai and sai serve exchange
+src/browser.rs         the colors, pasted images, session details and the place of the input box that sai and sai serve exchange
 src/text.rs            small text helpers, always look here first
 
 src/agent/mod.rs       the agent loop, message queue, interruption
@@ -656,7 +656,7 @@ web/src/terminal/      sai and the shells
 - xterm.js gives its own element the class `terminal`, so no other element may have it.
 - sai never asks the page for anything, because a late answer would be read as keys.
   The colors and pasted images come through a socket, see `browser.rs`.
-  The name and folder of the session go back the same way, because a command can write any title to the terminal.
+  The name and folder of the session and the place of the input box go back the same way, because a command can write any title to the terminal.
   What keeps colors between two frames has to be made anew in `App::hear`.
 - An image that is pasted goes through the same WebSocket as the keys, in small parts, and never with a request.
   Only so an `enter` behind it can neither send the message without it nor answer a question that has opened meanwhile.
@@ -678,7 +678,13 @@ web/src/terminal/      sai and the shells
   The browser would add a click of its own after that, so `touchend` is always prevented.
 - `pointerdown` takes the size of the terminal over, so whether a tap counts is decided when it starts.
   Until the finger lifts, the terminal can have its new size, and the tap would hit what the user has not seen there.
-- The focus opens the keyboard, which covers half of the conversation, so sai gets it only from a tap and never by itself, see `keepFocus`.
+- The focus opens the keyboard, which covers half of the conversation, so sai gets it only from a tap on its input box and never by itself,
+  see `keepFocus`.
+  Only sai knows where that is, so it reports the place after a frame that has changed it, see `App::typing_area` and `Report`.
+  The server keeps it in `Terminal`, because a tab that joins later gets no report.
+  The page never looks for it in the text on the screen, where a file or an answer could look the same.
+- Any other tap, also one on the key row, leaves the keyboard as it is, so it never moves the focus.
+  A browser can open the keyboard with every touch while its field has the focus, so the focus goes when the keyboard is closed, see `followScreen`.
 - The keyboard of a phone covers the page without a `resize`, so the height comes from `visualViewport`, see `followScreen`.
 
 #### Changes and git

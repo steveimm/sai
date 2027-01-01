@@ -343,6 +343,43 @@ fn sai_has_the_colors_of_the_tab_in_use_and_never_asks_for_them() {
 }
 
 #[test]
+fn the_page_hears_where_sai_takes_text() {
+    let sandbox = Sandbox::new("serve-input", |_, _| text("Hello."));
+    let server = Server::start(&sandbox);
+    let mut tab = server.tab();
+    assert_eq!(tab.terminal()["input"], Value::Null);
+    let wait_for = |tab: &mut Tab, row: u16, rows: u16| {
+        let area = json!({ "column": 0, "row": row, "columns": 100, "rows": rows });
+        tab.wait("the input box", |tab| tab.terminal()["input"] == area);
+    };
+    tab.turn_to(100, 30);
+    wait_for(&mut tab, 26, 3);
+    tab.paste("one\ntwo");
+    wait_for(&mut tab, 25, 4);
+    // It has not changed since this one has joined.
+    let mut later = server.attach(&server.project, tab.agent());
+    wait_for(&mut later, 25, 4);
+    drop(later);
+
+    // A list takes the keys.
+    tab.keys("\x03");
+    wait_for(&mut tab, 26, 3);
+    tab.keys("/permissions\r");
+    tab.wait("the list", |tab| tab.terminal()["input"].is_null());
+    tab.keys("\x1b");
+    wait_for(&mut tab, 26, 3);
+
+    // The side chat has an input box of its own, and after `esc` the text goes to the other one again.
+    tab.keys("/btw\r");
+    tab.wait("the side chat", |tab| tab.terminal()["input"]["row"].as_u64().is_some_and(|row| row < 23));
+    tab.keys("\x1b");
+    wait_for(&mut tab, 26, 3);
+    tab.keys("\x04\x04");
+    tab.wait_for_progress("ended");
+    assert_eq!(tab.terminal()["input"], Value::Null);
+}
+
+#[test]
 fn sai_can_be_left_and_started_again() {
     let sandbox = Sandbox::new("serve-again", |_, _| text("Hello."));
     let server = Server::start(&sandbox);

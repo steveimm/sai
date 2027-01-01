@@ -76,7 +76,7 @@ Object.assign(globalThis, {
 const { checkBeforeReload, connection, git, logIn, openAgain, reason, RequestError, request, latestOnly, requestLines, start, watch } =
     await import("../src/server.ts")
 const settle = () => new Promise((done) => setImmediate(done))
-const terminal: ToPage = { type: "terminal", size: { columns: 80, rows: 24 }, isDark: true, progress: "running" }
+const terminal: ToPage = { type: "terminal", size: { columns: 80, rows: 24 }, isDark: true, progress: "running", input: null }
 
 test("the page connects again and says anew what it shows", async (context) => {
     context.mock.timers.enable({ apis: ["setTimeout"] })

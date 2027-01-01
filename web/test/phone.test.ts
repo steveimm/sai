@@ -14,7 +14,11 @@ Object.assign(globalThis, {
         addEventListener: (_: string, listener: () => void) => listeners.push(listener),
     }),
 })
-const { isPhone } = await import("../src/page/phone.ts")
+const follow: (() => void)[] = []
+const visible = { height: 844, offsetTop: 0, scale: 1, addEventListener: (_: string, listener: () => void) => follow.push(listener) }
+Object.assign(globalThis, { visualViewport: visible })
+Object.assign(document, { documentElement: { clientHeight: 844, style: { setProperty: () => {} }, classList: { toggle: () => {} } } })
+const { followScreen, isPhone } = await import("../src/page/phone.ts")
 const { isCode, mode, setMode, showMiddle, showsSai } = await import("../src/page/panes.ts")
 
 function turn(width: number, height: number, isCoarse = true) {
@@ -52,4 +56,20 @@ test("a phone shows sai or the terminal, and a wide page gets its mode back", ()
     assert.equal(mode(), "code")
     turn(390, 844)
     assert.equal(mode(), "terminal")
+})
+
+test("the focus goes with the keyboard, and not with the bars of the browser", (context) => {
+    turn(390, 844)
+    followScreen()
+    const { activeElement } = document
+    let blurred = 0
+    context.after(() => Object.assign(document, { activeElement }))
+    Object.assign(document, { activeElement: { blur: () => blurred++ } })
+    const show = (height: number) => {
+        visible.height = height
+        follow[0]()
+        return blurred
+    }
+    assert.deepEqual([show(788), show(844), show(500), show(460)], [0, 0, 0, 0])
+    assert.deepEqual([show(844), show(844)], [1, 1])
 })
