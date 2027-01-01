@@ -235,24 +235,26 @@ fn by_hand() -> String {
     format!("sai cannot change this entry. Do it in {}", display_path(&Config::path()))
 }
 
+fn servers(config: &Config) -> impl Iterator<Item = (&String, &Provider)> {
+    config.providers.iter().filter(|(_, provider)| provider.kind == Kind::OpenaiChatCompletions)
+}
+
 /// The full names of the models that the config describes for servers, with their addresses.
 pub fn described(config: &Config) -> impl Iterator<Item = (String, &str)> {
-    let servers = config.providers.iter().filter(|(_, provider)| provider.kind == Kind::OpenaiChatCompletions);
-    servers
+    servers(config)
         .flat_map(|(name, provider)| provider.models.iter().map(move |model| (format!("{name}/{}", model.id), provider.base_url.as_str())))
 }
 
 /// The provider of a model by its full name, and its place in the list there.
 fn find_model<'a>(config: &'a Config, name: &str) -> Option<(&'a str, &'a Provider, usize)> {
-    let servers = config.providers.iter().filter(|(_, provider)| provider.kind == Kind::OpenaiChatCompletions);
-    servers.into_iter().find_map(|(provider, server)| {
+    servers(config).find_map(|(provider, server)| {
         let id = name.strip_prefix(provider.as_str())?.strip_prefix('/')?;
         Some((provider.as_str(), server, server.models.iter().position(|model| model.id == id)?))
     })
 }
 
 /// The names of the providers for a program.
-fn programs<'a>(config: &'a Config, kind: &str) -> impl Iterator<Item = &'a str> {
+pub fn programs<'a>(config: &'a Config, kind: &str) -> impl Iterator<Item = &'a str> {
     let is_program = move |provider: &Provider| provider.kind != Kind::OpenaiChatCompletions && provider.kind.id() == kind;
     config.providers.iter().filter(move |(_, provider)| is_program(provider)).map(|(name, _)| name.as_str())
 }

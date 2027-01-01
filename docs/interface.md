@@ -67,7 +67,7 @@ Dragging away cancels the click.
 | Command | Action |
 | --- | --- |
 | `/model`, `/effort` | Choose the model or its effort. |
-| `/provider` | Add a model and its server, Claude Code or Codex, see [models.md](models.md). |
+| `/provider` | Add a model and its server, Claude Code or Codex. **enter** on a model in the list changes it, and **x** removes one, see [models.md](models.md). |
 | `/env` | Show the environment variables in `config.toml`. **enter** changes one, **a** adds one, and **x** deletes one, see [configuration.md](configuration.md). |
 | `/permissions` | Choose which tool calls need approval, see [permissions.md](permissions.md). |
 | `/new`, `/resume` | Start or continue a session. `/clear` does the same as `/new`. |
@@ -97,6 +97,7 @@ Dragging away cancels the click.
   **tab** opens a folder.
   Files that `.gitignore` ignores are not listed, but you can type their path.
 - **tab** after `/cd ` completes folders.
+- After `/provider `, sai completes the models that it can change.
 - `!` at the start turns on shell mode, in which you run a command yourself, such as `!git status`.
   The model sees the command and its output with your next message, or after its current tool calls when it is working.
   **esc**, or **backspace** at the start of the command, leaves shell mode and keeps the command as text.

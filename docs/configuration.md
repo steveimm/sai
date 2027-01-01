@@ -6,7 +6,7 @@ Where sai keeps its files, how `config.toml` works, and how to check a change.
 
 | Path | Content |
 | --- | --- |
-| `~/.sai/config.toml` | Your config. `/provider` adds models to its end, and `/env` changes the variables in `[env]`. |
+| `~/.sai/config.toml` | Your config. `/provider` adds, changes and removes models, and `/env` changes the variables in `[env]`. |
 | `~/.sai/AGENTS.md` | Your instructions for every project, see [skills.md](skills.md). |
 | `~/.sai/skills` | Your skills and those that come with sai, see [skills.md](skills.md). |
 | `~/.sai/mcp.json` | Your MCP servers, see [mcp.md](mcp.md). |

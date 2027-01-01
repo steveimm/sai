@@ -9,8 +9,9 @@ use serde_json::{Map, json};
 
 use crate::agent::Agent;
 use crate::config::{Config, Kind as ProviderKind, LEVELS, Model, Price, State};
+use crate::config_text::key;
 use crate::session::Entry as SessionEntry;
-use crate::setup::{self, Described, Entry, Seen, addresses, already_there, described, find_models, has};
+use crate::setup::{self, Described, Entry, Seen, addresses, already_there, described, find_models, has, programs};
 use crate::text::{display_path, format_tokens, new_id, plain, plural, single_line};
 use crate::tui::app::{App, Done};
 use crate::tui::cell::Icon;
@@ -407,8 +408,10 @@ impl App {
                 self.notify(format!("Asking {} for its models", kind.name()));
                 tokio::spawn(async move { done.send(Done::Program(kind, setup::check_program(kind).await)) });
             }
-            _ if Described::load(name)?.is_some() => self.edit_model(name, false)?,
-            _ => bail!("There is no provider or model {name}. /provider lists all"),
+            _ => match Described::load(name)? {
+                Some(described) => self.edit_model(described, false),
+                None => bail!("There is no provider or model {name}. /provider lists all"),
+            },
         }
         Ok(())
     }
@@ -427,13 +430,16 @@ impl App {
 
     /// Enter on an item of the list.
     pub fn choose_provider(&mut self, name: &str) -> Result<()> {
-        if is_model(name) { self.check_idle().and_then(|()| self.edit_model(name, true)) } else { self.open_provider(name) }
+        if !is_model(name) {
+            return self.open_provider(name);
+        }
+        self.check_idle()?;
+        self.edit_model(Described::load(name)?.with_context(|| gone(name))?, true);
+        Ok(())
     }
 
-    fn edit_model(&mut self, name: &str, from_list: bool) -> Result<()> {
-        let described = Described::load(name)?.with_context(|| gone(name))?;
+    fn edit_model(&mut self, described: Described, from_list: bool) {
         self.dialog = Some(Dialog::Setup(Box::new(Setup::edit(described, from_list))));
-        Ok(())
     }
 
     /// The question before an item of the list is removed: its title, more about it, and what happens then.
@@ -443,7 +449,8 @@ impl App {
         let seen = Seen::load(&item.id)?.filter(|_| providers(&config).iter().any(is_shown)).with_context(|| gone(&item.id))?;
         let provider = seen.last_of.iter().map(|provider| format!("Also removes the provider {}", single_line(provider)));
         let address = is_model(&item.id).then(|| single_line(&item.detail));
-        let lines = address.into_iter().chain(provider).map(|line| Line::styled(line, dim())).collect();
+        let programs = programs(&config, &item.id).map(|name| format!("[providers.{}]", single_line(&key(name))));
+        let lines = address.into_iter().chain(provider).chain(programs).map(|line| Line::styled(line, dim())).collect();
         Ok((format!("Remove {} from config.toml?", item.id), lines, Next::Remove(seen)))
     }
 

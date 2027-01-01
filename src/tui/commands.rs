@@ -1455,7 +1455,7 @@ impl App {
                 let rows = pager.rows(inner_width(width));
                 u16::try_from(rows).unwrap_or(u16::MAX).min(PAGER_ROWS) + frame_rows(1)
             }
-            Some(Dialog::Confirm { lines, .. }) => lines.len() as u16 + frame_rows(u16::from(!lines.is_empty())),
+            Some(Dialog::Confirm { lines, .. }) => lines.len() as u16 + frame_rows(1),
             Some(Dialog::Setup(setup)) => setup.height(width),
             Some(Dialog::Variable(variable)) => variable.height(width),
             None => 0,
@@ -1543,7 +1543,7 @@ impl App {
                 };
                 // A click must not delete something whose name was cut.
                 let width = inner_width(area.width);
-                let fits = area.height >= frame_rows(u16::from(!lines.is_empty())).saturating_add(lines.len() as u16)
+                let fits = area.height >= frame_rows(1).saturating_add(lines.len() as u16)
                     && row::width(name) <= width
                     && lines.iter().all(|line| row::line_width(line) <= width);
                 let confirm = fits.then_some(("enter", action));
