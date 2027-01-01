@@ -1,5 +1,6 @@
 import { close } from "../editor/unsaved.ts"
 import { switchWrapping } from "../editor/wrapping.ts"
+import { closeMenu } from "../parts/menu.ts"
 import { switchTerminal } from "../terminal/terminals.ts"
 import { isTerminal, setAround, setMode, setShowsNames, showsNames, showView, switchBottom, switchLeft, switchSai } from "./panes.ts"
 import { goToChange, selectedTab } from "./tabs.ts"
@@ -26,10 +27,10 @@ export const holdsMod = (event: Pick<KeyboardEvent | MouseEvent, "ctrlKey" | "me
 
 /** Every shortcut of the page. */
 export const actions = {
-    // Firefox switches to its own tabs with alt+1 to alt+9, and the page keeps the first three of these.
-    codeMode: { keys: ["alt+1"], run: () => setMode("code") },
-    chatMode: { keys: ["alt+2"], run: () => setMode("chat") },
-    terminalMode: { keys: ["alt+3"], run: () => setMode("terminal") },
+    // Firefox switches to its own tabs with these keys, with alt on Linux and cmd on macOS, and the page keeps the first three.
+    codeMode: { keys: [`${isMac ? "cmd" : "alt"}+1`], run: () => setMode("code") },
+    chatMode: { keys: [`${isMac ? "cmd" : "alt"}+2`], run: () => setMode("chat") },
+    terminalMode: { keys: [`${isMac ? "cmd" : "alt"}+3`], run: () => setMode("terminal") },
     files: { keys: [`${mod}+shift+e`], run: () => showView("files") },
     search: { keys: [`${mod}+shift+f`], run: () => showView("search") },
     // On macOS too, as in VS Code, because cmd goes to the match before with this key there.
@@ -61,14 +62,17 @@ const BELOW_ESCAPE = "Backquote"
 /** The name of a pressed key, such as `ctrl+shift+e`. */
 export function nameOf(event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">): string {
     // Other layouts, input methods and alt on macOS give another character for a letter or a digit.
-    const fromCode = /^Key([A-Z])$/.exec(event.code)?.[1] ?? /^Digit(\d)$/.exec(event.code)?.[1]
+    // No shortcut has ctrl and a digit, so with ctrl the key keeps its character, such as - on Digit6.
+    const fromCode = /^Key([A-Z])$/.exec(event.code)?.[1] ?? (event.ctrlKey ? undefined : /^Digit(\d)$/.exec(event.code)?.[1])
+    // A digit of the numpad gets its own name, because alt with one types a character on Windows.
+    const numpad = /^Numpad(\d)$/.exec(event.code)?.[1]
     const other = event.code === BELOW_ESCAPE ? "`" : event.key
-    const key = fromCode && !/^[a-z0-9]$/i.test(event.key) ? fromCode : other
+    const key = numpad ? `numpad${numpad}` : fromCode && !/^[a-z0-9]$/i.test(event.key) ? fromCode : other
     const held = [event.metaKey && "cmd", event.ctrlKey && "ctrl", event.altKey && "alt", event.shiftKey && "shift"]
     return [...held.filter(Boolean), key.toLowerCase()].join("+")
 }
 
-/** sai and other programs use many keys, so only those that no program in a terminal can get are for the page there, such as all with cmd. */
+/** sai and other programs use many keys, so only those with cmd or with ctrl and shift are for the page there, and those in `own`, although a program could use them too. */
 export function actionFor(name: string, isInTerminal: boolean): Action | undefined {
     const modes: Action[] = [actions.codeMode, actions.chatMode, actions.terminalMode]
     const own: Action[] = [actions.sai, actions.terminal, actions.changes, ...modes]
@@ -95,6 +99,7 @@ export function listenForKeys() {
         if (action === actions.names && showsNames()) return
         // It gives the focus back, which the action can need.
         setAround(undefined)
+        closeMenu()
         const list = document.querySelector<HTMLDialogElement>(".picker")
         if (!list) return action.run()
         list.requestClose()

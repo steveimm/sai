@@ -169,7 +169,7 @@ web/src/parts/         what several views are made of
   sticky.ts            which folders of a tree stay at the top of such a list
   picker.tsx           a list with a field, over the page
   fields.tsx           the fields and switches of a search, in the project or in one file
-  menu.tsx             the menu of a right click, with copy.ts for the entries that copy a path
+  menu.tsx             the menu of a right click, with menu.ts for the one that is open and copy.ts for the entries that copy a path
   dialog.tsx           a question
   problem.tsx          says why something was not done, with attempt.ts for actions that can fail
   icons.ts             which icon a file has, with file-icon.tsx to show it

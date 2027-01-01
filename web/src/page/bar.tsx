@@ -63,11 +63,15 @@ export function Bar() {
                     />
                     <div class="switch">
                         <For each={["code", "chat", "terminal"] as const}>
-                            {(name) => (
-                                <button type="button" aria-pressed={mode() === name} onClick={actions[`${name}Mode`].run}>
-                                    {name === "code" ? "Code" : name === "chat" ? "Chat" : "Terminal"}
-                                </button>
-                            )}
+                            {(name) => {
+                                const label = name === "code" ? "Code" : name === "chat" ? "Chat" : "Terminal"
+                                const { keys, run } = actions[`${name}Mode`]
+                                return (
+                                    <button type="button" aria-pressed={mode() === name} title={`${label} · ${keys[0]}`} onClick={run}>
+                                        {label}
+                                    </button>
+                                )
+                            }}
                         </For>
                     </div>
                 </div>
