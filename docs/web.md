@@ -505,6 +505,26 @@ The connection is not encrypted, so anyone who can read it gets the token.
 Use it only in a network that encrypts itself, such as with the address of this computer in Tailscale.
 Browsers do not let sai and the programs in a terminal copy to the clipboard in such a page.
 
+## On a phone
+
+Open the address as in "From another computer", and choose the agent of your computer at the top to go on with its conversation.
+
+- The page shows only **Chat** and **Terminal**.
+  **Code** is there again on a wider screen.
+- A tap is a click, such as on **Allow** or on a hint with a key.
+  A swipe up or down scrolls what is under the finger, or moves the selection of a list, and never chooses anything.
+- The terminal takes the size of the device in use.
+  When the computer was used last, the first tap in the terminal only brings back the size of the phone.
+- Write into the field below sai, and press **Send**.
+  The enter key of the keyboard adds a line.
+- sai gets the text as if you had typed it there and pressed **enter**, so `/model` and `!ls` work.
+  While a question or a list is open, or a draft is in the input of sai, the text only goes into this input and waits.
+- **Send** with an empty field sends the draft that is in the input of sai, unless a question or a list is open.
+- The field keeps its text until sai has it, also after a reload.
+- The row above the field has **esc**, **tab**, **↑** and **↓** for sai.
+- In **Terminal**, a tap opens the keyboard, which types into the shell.
+  The row below has **ctrl** too, which counts for the next letter: tap it and type `c` for **ctrl+c**.
+
 ## Build it yourself
 
 `cargo install` gives a sai whose `sai serve` has no page.

@@ -54,7 +54,7 @@ src/find.rs            lists the files of a folder without the ignored ones, and
 src/http.rs            HTTP client and event streams, for models, MCP servers and web pages
 src/diff.rs            compares two texts by line
 src/colors.rs          the background color of the terminal, and the logo in colors that fit it
-src/browser.rs         the colors, pasted images and session details that sai and sai serve exchange
+src/browser.rs         the colors, pasted images, messages and session details that sai and sai serve exchange
 src/text.rs            small text helpers, always look here first
 
 src/agent/mod.rs       the agent loop, message queue, interruption
@@ -171,6 +171,7 @@ web/src/page/          the frame around the views, and where the user is in it
   jumps.ts             the places before each jump, to go back to them
   focus.ts             when a view may take the focus, and where a lost one goes
   theme.ts             light or dark, with public/theme.js for the first moment
+  phone.ts             whether the page is on a phone, and how much of it the keyboard leaves free, with phone.css for its look
 
 web/src/parts/         what several views are made of
   button.tsx           a button that is only an icon
@@ -249,6 +250,9 @@ web/src/terminal/      sai and the shells
   links.ts             the paths in the output of sai that open a file
   shell.tsx            a terminal with a shell
   terminal.ts          what this one and the pane of sai have in common, with widths.ts for the columns of each character
+  touch.ts             makes clicks of taps, and turns of the wheel of swipes
+  message.tsx          the text field below sai on a phone
+  key-row.tsx          the keys that the keyboard of a phone does not have, with extra-keys.ts for what they send
   terminals.ts         the selected terminal of each folder, and what starts and closes a shell
 ```
 
@@ -663,6 +667,26 @@ web/src/terminal/      sai and the shells
 - A text that nobody has typed goes to sai only through `pasteText`, also the name of a file, which can come from a cloned repository.
 - A click goes to the links of xterm.js and to the program.
   So `links.ts` only takes the link below the pointer from it, and handles the press before xterm.js does.
+
+#### On a phone
+
+- `isPhone` is the only place that decides about it, for the page and as the class `phone` for the styles.
+  It asks for a finger as the main pointer, so a narrow window on a computer stays as it is.
+  A phone has a mode of its own, see `setMode`, so the one of a wide page is never changed there.
+- The text field sends a `News::Message` and never keys.
+  Typed keys and an enter would go to whatever is open when they arrive, and could approve a call that the user has not seen.
+  Only sai knows that, so `App::message_from_page` decides, and the page never guesses from what is on the screen.
+- A message counts from any tab, and not only from the one that was used last, because it does not depend on a size.
+  Otherwise it would be lost when another tab is used at the same moment.
+- The field is emptied only when the server has passed the message on.
+  `Send` does nothing right after that, or a double tap would send the text that only waits in the input box of sai.
+- There is no key for enter, because a question can appear right before the finger, and none for ctrl+c in sai, because it can end sai.
+- `touch.ts` sends nothing before the finger lifts, because only then is it certain that it was no swipe.
+  The browser would add a click of its own after that, so `touchend` is always prevented.
+- `pointerdown` takes the size of the terminal over, so whether a tap counts is decided when it starts.
+  Until the finger lifts, the terminal can have its new size, and the tap would hit what the user has not seen there.
+- In the pane of sai, xterm.js keeps the focus with `inputMode` `none`, so a tap opens no keyboard and a connected one still works.
+- The keyboard of a phone covers the page without a `resize`, so the height comes from `visualViewport`, see `followScreen`.
 
 #### Changes and git
 

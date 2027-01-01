@@ -53,9 +53,9 @@
 .message textarea {
     flex: 1;
     min-width: 0;
-    min-height: 0;
+    min-height: 44px;
     max-height: 100%;
-    padding: 4px 8px;
+    padding: 10px 8px;
     border: 1px solid var(--line);
     border-radius: 0;
     background: none;
@@ -72,7 +72,6 @@
 
 .message .action {
     flex: none;
-    height: 44px;
 }
 
 /* The version has no room here. */
@@ -100,6 +99,10 @@
 
 .phone .bar .switch button {
     padding: 0 12px;
+}
+
+.phone .action {
+    min-height: 44px;
 }
 
 .phone .picker {

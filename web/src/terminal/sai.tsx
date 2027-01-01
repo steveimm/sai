@@ -188,7 +188,10 @@ function AgentPane() {
                         <KeyRow keys={["esc", "tab", "↑", "↓"]} terminal={shared()} />
                         <Message
                             isOff={connection() !== "open" || terminal()?.progress !== "running" || isSending("message")}
-                            send={(text, received) => announce({ type: "message", text }, received)}
+                            send={(text, received) => {
+                                shared().use()
+                                announce({ type: "message", text }, received)
+                            }}
                         />
                     </>
                 )}

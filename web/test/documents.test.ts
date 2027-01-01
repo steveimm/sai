@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { beforeEach, mock, test } from "node:test"
+import "./browser.ts"
 import { Chunk } from "@codemirror/merge"
 import { ChangeSet, Text } from "@codemirror/state"
 import { compare, takeBack } from "../src/editor/compare.ts"

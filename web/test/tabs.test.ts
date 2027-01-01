@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
+import "./browser.ts"
 import { dropTab } from "../src/page/drop.ts"
 import {
     closeTab,
