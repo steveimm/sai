@@ -70,14 +70,12 @@ export function GroupView(props: { id: number; area: string; attempt: Attempt })
         import("./tab-menu.ts").then(({ openTabMenu }) => openTabMenu(event, tab, props.attempt))
     }
     const hold = (event: PointerEvent, tab: Tab) => import("./drag.ts").then(({ hold }) => hold(event, { tab, from: id }))
-    /** Buttons take no focus, so a click on one in another group brings the keys there. */
+    /** Buttons take no focus, so a click on one in another group brings the keys there first. Then all that it does is about this group. */
     const turnTo = () => {
-        const tab = groupAt(id) && selected()
+        const tab = selected()
         if (tab && focusedGroup() !== id) focusTab(tab, undefined, id)
     }
     return (
-        // biome-ignore lint/a11y/noStaticElementInteractions: what is in it has the focus
-        // biome-ignore lint/a11y/useKeyWithClickEvents: the keyboard brings the focus here
         <section
             class="group"
             classList={{ focused: focusedGroup() === id }}
@@ -86,7 +84,7 @@ export function GroupView(props: { id: number; area: string; attempt: Attempt })
             ref={section}
             // An effect that moves the focus must not follow what is read here.
             onFocusIn={() => untrack(() => focusGroup(id))}
-            onClick={turnTo}
+            on:click={{ handleEvent: turnTo, capture: true }}
         >
             <Show when={group().tabs.length > 0}>
                 <TabBar>

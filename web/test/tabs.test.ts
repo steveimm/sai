@@ -1,8 +1,14 @@
 import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
+import { dropTab } from "../src/page/drop.ts"
 import {
     closeTab,
+    closeTabs,
+    focusedGroup,
+    focusGroup,
     focusTab,
+    goToChange,
+    groups,
     isPreview,
     keepTab,
     openTab,
@@ -11,6 +17,8 @@ import {
     restoreTabs,
     selectedTab,
     selectTab,
+    setShare,
+    step,
     type Tab,
     tabs,
     target,
@@ -94,6 +102,96 @@ test("clicks on files share one tab until it is kept", () => {
     assert.deepEqual(state(), ["a", "f", "g", "c", "h"])
 })
 
+/** Opens `a` and `b` in one group and `c` in another one, which has the focus. Returns both numbers. */
+function split(): [number, number] {
+    for (const path of ["a", "b"]) openTab(file(path))
+    const first = focusedGroup()
+    dropTab({ tab: file("c") }, { group: first, side: "right" })
+    return [first, focusedGroup()]
+}
+const state = () => groups().map((group) => group.tabs.map((tab) => tab.path + (isPreview(tab, group.id) ? " preview" : "")))
+
+test("files and keys go to the focused group, and each group has its own preview", () => {
+    const [first, second] = split()
+    assert.notEqual(first, second)
+    assert.deepEqual([state(), selectedTab()?.path], [[["a", "b"], ["c"]], "c"])
+    assert.deepEqual([target()?.group, target()?.takesFocus], [second, true])
+
+    previewTab(file("d"), { line: 3 })
+    assert.equal(target()?.group, second)
+    focusGroup(first)
+    assert.equal(selectedTab()?.path, "b")
+    previewTab(file("e"))
+    goToChange(1)
+    assert.deepEqual(
+        [state(), step()?.group],
+        [
+            [
+                ["a", "b", "e preview"],
+                ["c", "d preview"],
+            ],
+            first,
+        ],
+    )
+    focusGroup(second)
+    previewTab(file("a"))
+    assert.deepEqual(state(), [
+        ["a", "b", "e preview"],
+        ["c", "a preview"],
+    ])
+    // A file of another group is opened here too, and its tab there stays as it is.
+    openTab(file("b"))
+    assert.deepEqual([state()[1], selectedTab()?.path], [["c", "a preview", "b"], "b"])
+    closeTab(file("a"), first)
+    assert.deepEqual(
+        [state(), focusedGroup()],
+        [
+            [
+                ["b", "e preview"],
+                ["c", "a preview", "b"],
+            ],
+            second,
+        ],
+    )
+})
+
+test("the same file is another object in each group, and a rename or a deletion reaches all", () => {
+    const [first] = split()
+    const shared = file("a")
+    openTab(shared)
+    const [one, two] = tabs().filter((tab) => tab.path === "a")
+    assert(one !== two && two !== shared)
+    for (const tab of [one, two]) renameTab(tab, "z")
+    assert.deepEqual(state(), [
+        ["z", "b"],
+        ["c", "z"],
+    ])
+    closeTabs((tab) => tab.path !== "b")
+    assert.deepEqual([state(), focusedGroup(), selectedTab()?.path], [[["b"]], first, "b"])
+})
+
+test("the groups, their sizes and the focus are there after a reload, and old numbers are not used again", () => {
+    const [first, second] = split()
+    setShare(30)
+    focusGroup(first)
+    const before = state()
+    restoreTabs("/work")
+    assert.deepEqual([state(), focusedGroup()], [before, first])
+    assert.match(stored.get("tabs /work") ?? "", /"share":30/)
+    closeTab(file("c"), second)
+    dropTab({ tab: file("a"), from: first }, { group: first, side: "top" })
+    assert.deepEqual(state(), [["a"], ["b"]])
+    // What was still meant for the closed group must not reach the new one.
+    assert(focusedGroup() > second)
+})
+
+test("moving a border is no news for those who follow the selected tab", () => {
+    split()
+    const [before, all] = [selectedTab(), tabs()]
+    setShare(20)
+    assert(selectedTab() === before && tabs() === all)
+})
+
 test("each project has its own tabs after a reload", () => {
     openTab(file("a"))
     restoreTabs("/other")
@@ -135,6 +233,7 @@ test("what another version has stored does not break the page", () => {
         '{"tabs":[{"kind":"image","path":"a"}],"selected":0}',
         '{"tabs":[]}',
         '{"tabs":[],"selected":0,"preview":7}',
+        '{"isSideBySide":true,"parts":[{"groups":[null],"share":50}],"share":50,"focused":1}',
     ]
     for (const text of broken) {
         stored.set("tabs /old", text)

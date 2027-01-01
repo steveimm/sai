@@ -86,7 +86,11 @@ Object.assign(globalThis, {
     fetch: answer,
 })
 
-const { closeTab, openTab, restoreTabs, selectedTab, tabs } = await import("../src/page/tabs.ts")
+const { closeTab, closeTabs, focusedGroup, groups, isPreview, openTab, previewTab, restoreTabs, selectedTab, tabs } = await import(
+    "../src/page/tabs.ts"
+)
+const { dropTab } = await import("../src/page/drop.ts")
+const { keepPlace, placeOf } = await import("../src/editor/places.ts")
 const { close, closing, restoreUnsaved, setClosing, unsaved } = await import("../src/editor/unsaved.ts")
 const { connection, start } = await import("../src/server.ts")
 restoreTabs("/work")
@@ -133,7 +137,7 @@ await settle()
 socket.say({ type: "terminal", size: { columns: 80, rows: 24 }, isDark: true, progress: "running" })
 
 beforeEach(() => {
-    for (const tab of tabs()) closeTab(tab)
+    closeTabs(() => true)
     for (const key of Object.keys(storage)) delete storage[key]
     restoreUnsaved("/work")
     files.clear()
@@ -491,6 +495,51 @@ test("unsaved text has one document in the file and in its diff, and can be save
     close(changed)
     assert.deepEqual(closing()?.tab, changed)
     setClosing(undefined)
+})
+
+test("a file in two groups has one text, and only its last tab asks", async () => {
+    const document = await open("a", "one")
+    const first = focusedGroup()
+    dropTab({ tab: file("a") }, { group: first, side: "right" })
+    const second = focusedGroup()
+    assert.equal(documentAt("a"), document)
+    document.edit(Text.of(["two"]))
+    close(file("a"), first)
+    assert.deepEqual([closing(), groups().map(({ id }) => id), documentAt("a").text()?.toString()], [undefined, [second], "two"])
+    close(file("a"), second)
+    assert.deepEqual(closing(), { tab: file("a"), group: second })
+    setClosing(undefined)
+
+    // To another group and back, it is the same document with the same text.
+    await open("b", "other")
+    dropTab({ tab: tabs()[0], from: second }, { group: second, side: "top" })
+    assert.deepEqual([groups().length, documentAt("a") === document, document.text()?.toString(), files.get("a")], [2, true, "two", "one"])
+})
+
+test("a preview with unsaved text stays, also in a group without the focus", async () => {
+    files.set("a", "one")
+    previewTab(file("a"))
+    const document = documentAt("a")
+    await settle()
+    const first = focusedGroup()
+    dropTab({ tab: file("a") }, { group: first, side: "bottom" })
+    assert.deepEqual([focusedGroup() === first, isPreview(file("a"), first)], [false, true])
+    document.edit(Text.of(["two"]))
+    assert(!isPreview(file("a"), first))
+})
+
+test("a rename reaches the tabs of all groups and keeps the place in each", async () => {
+    const document = await open("src/a", "one")
+    const first = focusedGroup()
+    dropTab({ tab: file("src/a") }, { group: first, side: "right" })
+    const places = tabs().map((tab) => {
+        const place = {} as NonNullable<ReturnType<typeof placeOf>>
+        keepPlace(tab, place)
+        return place
+    })
+    moveDocuments("src", "lib")
+    assert.deepEqual([groups().map(({ tabs }) => tabs), document.path()], [[[file("lib/a")], [file("lib/a")]], "lib/a"])
+    assert(tabs().every((tab, index) => placeOf(tab) === places[index]))
 })
 
 test("saving in a diff does not bring a deleted file back", async () => {
