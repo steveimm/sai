@@ -11,7 +11,6 @@ import { pasteToSai, sendImages, takePaste } from "./paste.ts"
 import { createTerminal } from "./terminal.ts"
 
 const KeyRow = lazy(() => import("./key-row.tsx"))
-const Message = lazy(() => import("./message.tsx"))
 
 export const nameOfAgent = () => (sai()?.id ? attached()?.name || "sai" : undefined)
 
@@ -65,37 +64,30 @@ function AgentPane() {
     let pane!: HTMLElement
     let container!: HTMLDivElement
     const [terminal, setTerminal] = createSignal<Terminal>()
-
     const [shared, setShared] = createSignal<ReturnType<typeof createTerminal>>()
 
-    /** The images and messages that are on their way, in this order, and what follows when one is there. */
-    const [sending, setSending] = createSignal<{ type: FromPage["type"]; received?: () => void }[]>([])
-    const isSending = (type: FromPage["type"]) => sending().some((message) => message.type === type)
-    const announce = (message: FromPage, received?: () => void) => {
-        setSending([...sending(), { type: message.type, received }])
+    /** How many images are on their way. */
+    const [sending, setSending] = createSignal(0)
+    const announce = (message: FromPage) => {
+        setSending(sending() + 1)
         say(message)
-    }
-    const received = () => {
-        const [first, ...others] = sending()
-        setSending(others)
-        first?.received?.()
     }
 
     const sayColors = () => say({ type: "colors", isDark: isDark() })
 
     onMount(() => {
-        const shared = setShared(
-            createTerminal({
-                pane,
-                container,
-                scrollback: 0,
-                isShown: showsSai,
-                folder: () => sai()?.folder,
-                use: (size) => say({ type: "use", size }),
-            }),
-        )
+        const shared = createTerminal({
+            pane,
+            container,
+            scrollback: 0,
+            isShown: showsSai,
+            folder: () => sai()?.folder,
+            use: (size) => say({ type: "use", size }),
+        })
+        setShared(shared)
         const { xterm } = shared
-        focus = () => xterm.focus()
+        // On a phone, it opens the keyboard, so only a tap in the terminal does that.
+        focus = () => !isPhone() && xterm.focus()
 
         // Keys and pastes can follow a click on New agent before its terminal has started.
         const pending: Array<() => void> = []
@@ -124,13 +116,13 @@ function AgentPane() {
             setTerminal(next)
             if (next.progress === "ended") {
                 cancelMention()
-                setSending([])
+                setSending(0)
                 // The last bytes of a process can still be in the write queue.
                 xterm.write("", () => xterm.reset())
                 return
             }
             if (isFirst) {
-                setSending([])
+                setSending(0)
                 xterm.reset()
                 shared.measure()
                 sayColors()
@@ -140,7 +132,7 @@ function AgentPane() {
             if (next.progress === "running") for (const action of pending.splice(0)) action()
         }
         createEffect(sayColors)
-        listen({ terminal: show, output: shared.write, received })
+        listen({ terminal: show, output: shared.write, received: () => setSending(sending() - 1) })
 
         xterm.onData(type)
         xterm.onBell(() => setHasRung(!isSeen()))
@@ -169,10 +161,6 @@ function AgentPane() {
             },
         )
 
-        // On a phone, the field below has the keyboard. This one still hears a keyboard that is connected.
-        createEffect(() => {
-            if (xterm.textarea) xterm.textarea.inputMode = isPhone() ? "none" : ""
-        })
         createEffect(() => {
             if (showsSai()) focus()
             else xterm.blur()
@@ -182,21 +170,8 @@ function AgentPane() {
     return (
         <section class="sai" ref={pane} hidden={!showsSai()}>
             <div class="screen" ref={container} />
-            <Show when={isPhone() && shared()}>
-                {(shared) => (
-                    <>
-                        <KeyRow keys={["esc", "tab", "↑", "↓"]} terminal={shared()} />
-                        <Message
-                            isOff={connection() !== "open" || terminal()?.progress !== "running" || isSending("message")}
-                            send={(text, received) => {
-                                shared().use()
-                                announce({ type: "message", text }, received)
-                            }}
-                        />
-                    </>
-                )}
-            </Show>
-            <Show when={isSending("image") && connection() === "open"}>
+            <Show when={isPhone() && shared()}>{(shared) => <KeyRow keys={["esc", "tab", "↑", "↓"]} terminal={shared()} />}</Show>
+            <Show when={sending() > 0 && connection() === "open"}>
                 <div class="notice late">Sending the image</div>
             </Show>
             <Show when={terminal()?.progress === "ended" && connection() === "open"}>

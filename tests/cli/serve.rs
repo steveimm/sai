@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error, Message, WebSocket, client};
 
-use crate::sandbox::{Sandbox, calls, last, messages, text};
+use crate::sandbox::{Sandbox, messages, text};
 
 /// Longer than the longest pause between two looks at the disk, which a slow computer can get to.
 pub const PATIENCE: Duration = Duration::from_secs(40);
@@ -369,78 +369,6 @@ fn sai_can_be_left_and_started_again() {
         assert_eq!(stale.terminal()["progress"], "ended");
         assert_eq!(stale.agents().as_array().unwrap().len(), 1);
     }
-}
-
-#[test]
-fn a_message_from_the_page_is_sent_only_from_an_empty_input_box_in_front() {
-    let sandbox = Sandbox::new("serve-message", |index, _| match index {
-        0 => calls(&[("write", json!({ "path": "out", "content": "saved" }))]),
-        _ => text("Finished."),
-    });
-    let server = Server::start(&sandbox);
-    let mut tab = server.tab();
-    tab.turn_to(100, 30);
-    tab.wait_for_sai();
-    let received = |tab: &Tab| tab.heard.iter().filter(|message| message["type"] == "received").count();
-    let send = |tab: &mut Tab, text: &str| {
-        let count = received(tab);
-        tab.say(json!({ "type": "message", "text": text }));
-        tab.wait("the receipt", |tab| received(tab) == count + 1);
-    };
-    let wait_for_requests = |tab: &mut Tab, count: usize| tab.wait("the request", |_| sandbox.requests().len() == count);
-
-    send(&mut tab, "/permissions manual");
-    tab.wait_for("manual mode");
-    send(&mut tab, "Save a file.");
-    tab.wait_for("Allow write?");
-    // By then, the question takes keys.
-    std::thread::sleep(Duration::from_millis(700));
-    send(&mut tab, "yes");
-    tab.wait_for("Your text is in the input");
-    std::thread::sleep(Duration::from_millis(700));
-    send(&mut tab, "");
-    tab.keys("\x1b");
-    tab.wait_for("rejected by user");
-    assert!(!sandbox.path("work/out").exists());
-    assert_eq!(sandbox.requests().len(), 1);
-
-    // The text that has waited is a draft now. The last message counts from a tab that was not used last, too.
-    let mut other = server.attach(&server.project, tab.agent());
-    send(&mut other, "please\x1b[201~\r\n");
-    send(&mut other, "");
-    wait_for_requests(&mut tab, 2);
-    assert_eq!(last(&sandbox.requests()[1]), "yes\nplease");
-    tab.wait_for("Finished.");
-
-    // Behind a dialog, the text waits too, and the dialog stays.
-    send(&mut tab, "/permissions");
-    tab.wait_for("Permissions");
-    send(&mut tab, "!touch out");
-    tab.wait_for("Your text is in the input.");
-    send(&mut tab, "");
-    tab.keys("\x1b");
-    tab.wait_for("touch out");
-    assert!(!sandbox.path("work/out").exists());
-    send(&mut tab, "");
-    tab.wait("the command", |_| sandbox.path("work/out").exists());
-    assert_eq!(sandbox.requests().len(), 2);
-
-    // The side chat has an input box of its own.
-    send(&mut tab, "/btw");
-    tab.wait_for("Ask a side question");
-    send(&mut tab, "Why?");
-    wait_for_requests(&mut tab, 3);
-    assert!(sandbox.requests()[2].to_string().contains("side questions about it"));
-    tab.keys("\x1b");
-
-    // Without sai, there is no receipt, so the page keeps the text.
-    send(&mut tab, "/quit");
-    tab.wait_for_progress("ended");
-    let count = received(&tab);
-    tab.say(json!({ "type": "message", "text": "lost" }));
-    tab.say(json!({ "type": "image", "bytes": 0 }));
-    tab.wait("the receipt of the image", |tab| received(tab) > count);
-    assert_eq!(received(&tab), count + 1);
 }
 
 #[test]

@@ -50,8 +50,6 @@ pub enum FromPage {
     /// The user has pasted an image of this size, which follows as binary messages, unless it is too large.
     /// 0 stands for neither an image nor a text.
     Image { bytes: usize },
-    /// The user has sent this from the text field below sai. Empty stands for the draft in the input box of sai.
-    Message { text: String },
     /// Starts a new agent or the shell of a new terminal.
     Start,
     /// The page has shown so much more of the output of a terminal.
@@ -92,7 +90,7 @@ pub enum ToPage {
     },
     /// The user has closed the folder. This is the last message.
     Closed,
-    /// An announced image or a message is there. The page cannot see when what it sends has left its computer.
+    /// An image that the page has announced is there. The page cannot see when what it sends has left its computer.
     Received,
     /// Comes regularly, because a page cannot see a ping.
     Alive,
@@ -210,12 +208,6 @@ pub async fn talk(server: Arc<Server>, project: Arc<Project>, Kept { sai }: Kept
                         FromPage::Image { bytes } => {
                             ensure!(image.is_none(), "The image before this one is not complete");
                             image = Some(Image { bytes, data: Vec::new() });
-                        }
-                        // Without an answer, the page keeps the text.
-                        FromPage::Message { text } => {
-                            if pane.send(text) {
-                                send(&mut sink, ToPage::Received.message()).await?;
-                            }
                         }
                         FromPage::Start => attached.start(tab, has_dark),
                         FromPage::Login { .. } | FromPage::Read { .. } => bail!("This is not for sai"),

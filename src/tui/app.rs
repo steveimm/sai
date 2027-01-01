@@ -37,7 +37,7 @@ use crate::tui::clipboard::{self, Copied, PASTE_TIME, Pasted};
 use crate::tui::commands::{Dialog, DialogHit, DialogHits, Next, USAGE, is_builtin, split_command};
 use crate::tui::composer::{Composer, Key};
 use crate::tui::dialog::{Item, LEAST_ROWS, Pager, Question, QuestionHit, Reply, SETTLE, item_line};
-use crate::tui::draft::{Prompt, clean_paste, paste_line};
+use crate::tui::draft::{Prompt, paste_line};
 use crate::tui::editor;
 use crate::tui::highlight;
 use crate::tui::history;
@@ -500,39 +500,6 @@ impl App {
             News::Paste { bytes, data, at } => {
                 self.from_page.push_back((at, clipboard::from_page(bytes, &data)));
                 self.paste_from_page();
-            }
-            News::Message { text } => self.message_from_page(&text),
-        }
-    }
-
-    /// Sends the text when the input box is in front and empty, or the draft when there is no text.
-    /// Otherwise the text only waits in the input box, so a question or a dialog never gets it.
-    fn message_from_page(&mut self, text: &str) {
-        self.held = None;
-        self.drawn = false;
-        self.pressed = None;
-        self.last_input = Instant::now();
-        self.restart_question();
-
-        let text = clean_paste(text);
-        let has_text = !text.trim().is_empty();
-        let is_covered = self.question().is_some() || self.dialog.is_some();
-        let is_in_front = !is_covered && matches!(self.focus, Focus::Input | Focus::Side);
-        let sends = is_in_front && self.typing().is_empty() == has_text;
-        if has_text {
-            self.leave_list();
-            self.typing().append(&text);
-            if let Some(question) = self.question() {
-                question.typed();
-            } else if is_covered {
-                self.notify("Your text is in the input.");
-            }
-        }
-
-        if sends && !self.typing().is_blank() {
-            match self.focus {
-                Focus::Side => self.submit_side(),
-                _ => self.submit(Delivery::Steer),
             }
         }
     }

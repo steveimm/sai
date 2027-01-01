@@ -33,9 +33,11 @@ export function Bar() {
     return (
         <header class="bar">
             <div class="names">
-                <button type="button" class="folder path" title="Open another folder" onClick={() => setShowsFolders(true)}>
-                    <bdi>{project()?.name}</bdi>
-                </button>
+                <Show when={!isPhone()}>
+                    <button type="button" class="folder path" title="Open another folder" onClick={() => setShowsFolders(true)}>
+                        <bdi>{project()?.name}</bdi>
+                    </button>
+                </Show>
                 <button
                     type="button"
                     class="agent one-line"

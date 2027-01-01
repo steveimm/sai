@@ -507,23 +507,18 @@ Browsers do not let sai and the programs in a terminal copy to the clipboard in 
 
 ## On a phone
 
-Open the address as in "From another computer", and choose the agent of your computer at the top to go on with its conversation.
+Open the address as in "From another computer", and tap the name of the agent at the top to go on with the one of your computer.
 
 - The page shows only **Chat** and **Terminal**.
-  **Code** is there again on a wider screen.
+  **Code** and the list of folders are there again on a wider screen.
 - A tap is a click, such as on **Allow** or on a hint with a key.
   A swipe up or down scrolls what is under the finger, or moves the selection of a list, and never chooses anything.
+- A tap in sai or in a terminal also opens the keyboard, which types there.
+  Its **enter** is the one of a keyboard: it sends your message, and it confirms the selected choice when a question or a list is open.
+- The row below sai has **esc**, **tab**, **↑** and **↓**.
+  The one below a terminal has **←**, **→** and **ctrl** too, which counts for the next letter: tap it and type `c` for **ctrl+c**.
 - The terminal takes the size of the device in use.
   When the computer was used last, the first tap in the terminal only brings back the size of the phone.
-- Write into the field below sai, and press **Send**.
-  The enter key of the keyboard adds a line.
-- sai gets the text as if you had typed it there and pressed **enter**, so `/model` and `!ls` work.
-  While a question or a list is open, or a draft is in the input of sai, the text only goes into this input and waits.
-- **Send** with an empty field sends the draft that is in the input of sai, unless a question or a list is open.
-- The field keeps its text until sai has it, also after a reload.
-- The row above the field has **esc**, **tab**, **↑** and **↓** for sai.
-- In **Terminal**, a tap opens the keyboard, which types into the shell.
-  The row below has **ctrl** too, which counts for the next letter: tap it and type `c` for **ctrl+c**.
 
 ## Build it yourself
 

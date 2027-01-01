@@ -3,8 +3,6 @@
     /* As large as a finger needs. */
     --row: 44px;
     --list-row: 44px;
-    /* Safari zooms into a field with a smaller font. */
-    --field-size: 16px;
 
     overscroll-behavior: none;
 }
@@ -19,9 +17,10 @@
     touch-action: manipulation;
 }
 
+/* Safari zooms into a field with a smaller font. */
 .phone .xterm-helper-textarea,
 .phone .picker input {
-    font-size: var(--field-size);
+    font-size: 16px;
 }
 
 .key-row {
@@ -40,43 +39,10 @@
     background: var(--selected);
 }
 
-.message {
-    flex: none;
-    max-height: 40%;
-    padding: 8px;
-    display: flex;
-    align-items: flex-end;
-    gap: 8px;
-    border-top: 1px solid var(--line);
-}
-
-.message textarea {
-    flex: 1;
-    min-width: 0;
-    min-height: 44px;
-    max-height: 100%;
-    padding: 10px 8px;
-    border: 1px solid var(--line);
-    border-radius: 0;
-    background: none;
-    color: inherit;
-    font: var(--field-size) / 1.4 var(--font);
-    resize: none;
-    field-sizing: content;
-}
-
-.message textarea:focus {
-    border-color: var(--accent);
-    outline: none;
-}
-
-.message .action {
-    flex: none;
-}
-
-/* The version has no room here. */
+/* The name of the agent at the left, and the buttons up to the right edge. */
 .phone .bar {
     grid-template-columns: 1fr auto;
+    padding-right: 0;
 }
 
 .phone .bar .version {
@@ -87,6 +53,10 @@
     height: 100%;
 }
 
+.phone .bar .agent {
+    margin: 0;
+}
+
 .phone .bar .icon {
     width: 44px;
 }
@@ -94,7 +64,7 @@
 .phone .bar .switch {
     height: 100%;
     margin: 0;
-    border-width: 0 1px;
+    border-width: 0 0 0 1px;
 }
 
 .phone .bar .switch button {

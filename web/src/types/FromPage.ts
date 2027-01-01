@@ -4,4 +4,4 @@ import type { Size } from "./Size.ts";
 /**
  * What a tab says, also to a terminal, which has a WebSocket of its own. The keys come as binary messages.
  */
-export type FromPage = { "type": "login", token: string, } | { "type": "show", paths: Array<string>, isVisible: boolean, } | { "type": "use", size: Size, } | { "type": "colors", isDark: boolean, } | { "type": "image", bytes: number, } | { "type": "message", text: string, } | { "type": "start" } | { "type": "read", bytes: number, };
+export type FromPage = { "type": "login", token: string, } | { "type": "show", paths: Array<string>, isVisible: boolean, } | { "type": "use", size: Size, } | { "type": "colors", isDark: boolean, } | { "type": "image", bytes: number, } | { "type": "start" } | { "type": "read", bytes: number, };

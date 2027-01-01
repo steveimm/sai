@@ -150,8 +150,7 @@ impl Composer {
         self.draft.text.is_empty()
     }
 
-    /// Whether there is nothing that enter could send.
-    pub fn is_blank(&self) -> bool {
+    fn is_blank(&self) -> bool {
         self.draft.text[self.start()..].trim().is_empty()
     }
 
@@ -406,13 +405,6 @@ impl Composer {
         self.insert(Draft::plain(text), Change::Typing);
         self.refresh_popup();
         Key::Handled
-    }
-
-    /// Types a text at the end of the draft, in a line of its own unless the draft ends with a space, such as `/rename `.
-    pub fn append(&mut self, text: &str) {
-        let needs_line = !self.is_blank() && !self.draft.text.ends_with(char::is_whitespace);
-        self.go(self.draft.text.len());
-        self.type_text(&format!("{}{text}", if needs_line { "\n" } else { "" }));
     }
 
     fn delete(&mut self, range: Range<usize>) -> Key {

@@ -422,20 +422,16 @@ impl App {
         }
         // Questions wait one after the other anyway.
         if let Key::Submit(_) = self.input_key(key) {
-            self.submit_side();
-        }
-    }
-
-    pub fn submit_side(&mut self) {
-        let question = self.typing().take();
-        // A command means the same in both inputs.
-        let result = match split_command(&question.text) {
-            Some((name, argument)) if is_builtin(&question.text) => self.command(name, argument, &question.images).unwrap_or(Ok(())),
-            _ => self.ask_aside(question),
-        };
-        if let Err(error) = result {
-            self.typing().put_back();
-            self.report(&error);
+            let question = self.typing().take();
+            // A command means the same in both inputs.
+            let result = match split_command(&question.text) {
+                Some((name, argument)) if is_builtin(&question.text) => self.command(name, argument, &question.images).unwrap_or(Ok(())),
+                _ => self.ask_aside(question),
+            };
+            if let Err(error) = result {
+                self.typing().put_back();
+                self.report(&error);
+            }
         }
     }
 
