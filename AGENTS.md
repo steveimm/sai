@@ -54,7 +54,7 @@ src/find.rs            lists the files of a folder without the ignored ones, and
 src/http.rs            HTTP client and event streams, for models, MCP servers and web pages
 src/diff.rs            compares two texts by line
 src/colors.rs          the background color of the terminal, and the logo in colors that fit it
-src/browser.rs         the colors, pasted images and session details that sai and sai serve exchange
+src/browser.rs         the colors, pasted images, session details and the places for text that sai and sai serve exchange
 src/text.rs            small text helpers, always look here first
 
 src/agent/mod.rs       the agent loop, message queue, interruption
@@ -171,6 +171,7 @@ web/src/page/          the frame around the views, and where the user is in it
   jumps.ts             the places before each jump, to go back to them
   focus.ts             when a view may take the focus, and where a lost one goes
   theme.ts             light or dark, with public/theme.js for the first moment
+  phone.ts             whether the page is on a phone, and how much of it the keyboard leaves free, with phone.css for its look
 
 web/src/parts/         what several views are made of
   button.tsx           a button that is only an icon
@@ -249,6 +250,8 @@ web/src/terminal/      sai and the shells
   links.ts             the paths in the output of sai that open a file
   shell.tsx            a terminal with a shell
   terminal.ts          what this one and the pane of sai have in common, with widths.ts for the columns of each character
+  touch.ts             makes clicks of taps, and turns of the wheel of swipes, loaded only with a touch screen
+  key-row.tsx          the keys that the keyboard of a phone does not have, below sai and a shell, with extra-keys.ts for what they send
   terminals.ts         the selected terminal of each folder, and what starts and closes a shell
 ```
 
@@ -653,7 +656,7 @@ web/src/terminal/      sai and the shells
 - xterm.js gives its own element the class `terminal`, so no other element may have it.
 - sai never asks the page for anything, because a late answer would be read as keys.
   The colors and pasted images come through a socket, see `browser.rs`.
-  The name and folder of the session go back the same way, because a command can write any title to the terminal.
+  The name and folder of the session and the places for text go back the same way, because a command can write any title to the terminal.
   What keeps colors between two frames has to be made anew in `App::hear`.
 - An image that is pasted goes through the same WebSocket as the keys, in small parts, and never with a request.
   Only so an `enter` behind it can neither send the message without it nor answer a question that has opened meanwhile.
@@ -663,6 +666,28 @@ web/src/terminal/      sai and the shells
 - A text that nobody has typed goes to sai only through `pasteText`, also the name of a file, which can come from a cloned repository.
 - A click goes to the links of xterm.js and to the program.
   So `links.ts` only takes the link below the pointer from it, and handles the press before xterm.js does.
+
+#### On a phone
+
+- `isPhone` is the only place that decides about it, for the page and as the class `phone` for the styles.
+  It asks for a finger as the main pointer, so a narrow window on a computer stays as it is.
+  A phone has a mode of its own, see `setMode`, so the one of a wide page is never changed there.
+- The key row has no enter, because a question can appear right before the finger.
+  `ctrl` counts for the next key of the row or the keyboard, and not for the answers of xterm.js, which come the same way, see `createCtrl`.
+- `touch.ts` sends nothing before the finger lifts, because only then is it certain that it was no swipe.
+  The browser would add a click of its own after that, so `touchend` is always prevented.
+- `pointerdown` takes the size of the terminal over, so whether a tap counts is decided when it starts.
+  Until the finger lifts, the terminal can have its new size, and the tap would hit what the user has not seen there.
+- The focus opens the keyboard, which covers half of the screen, so sai gets it only from a tap where the user can type,
+  and a shell from any tap in it.
+  Nothing else gives it to them: not a view that opens, see `keepFocus` and `focus` in `terminal.ts`, and not a dialog that closes, see `leaveField`.
+  Only sai knows where the user can type, so it reports all these places after a frame that has changed them, see `App::typing_areas`.
+  Whatever takes text in sai has to be in there, or nobody can fill it on a phone.
+  The server keeps them in `Terminal`, because a tab that joins later gets no report.
+  The page never looks for them in the text on the screen, where a file or an answer could look the same.
+- Any other tap, also one on the key row, leaves the keyboard as it is, so it never moves the focus.
+  A browser can open the keyboard with every touch while its field has the focus, so the focus goes when the keyboard is closed, see `followScreen`.
+- The keyboard of a phone covers the page without a `resize`, so the height comes from `visualViewport`, see `followScreen`.
 
 #### Changes and git
 

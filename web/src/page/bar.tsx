@@ -6,6 +6,7 @@ import { connection, project, sai, shortPath } from "../server.ts"
 import { nameOfAgent } from "../terminal/sai.tsx"
 import { actions } from "./keys.ts"
 import { hasRung, isCode, mode, type Pane, setShowsAgents, setShowsFolders, showsBottom, showsLeft, showsSai } from "./panes.ts"
+import { isPhone } from "./phone.ts"
 import { isDark, switchTheme } from "./theme.ts"
 
 /** Where each pane is in its icon, on whole pixels: the area that is filled while it is open, and the line in front of it. */
@@ -32,9 +33,11 @@ export function Bar() {
     return (
         <header class="bar">
             <div class="names">
-                <button type="button" class="folder path" title="Open another folder" onClick={() => setShowsFolders(true)}>
-                    <bdi>{project()?.name}</bdi>
-                </button>
+                <Show when={!isPhone()}>
+                    <button type="button" class="folder path" title="Open another folder" onClick={() => setShowsFolders(true)}>
+                        <bdi>{project()?.name}</bdi>
+                    </button>
+                </Show>
                 <button
                     type="button"
                     class="agent one-line"
@@ -62,7 +65,7 @@ export function Bar() {
                         press={switchTheme}
                     />
                     <div class="switch">
-                        <For each={["code", "chat", "terminal"] as const}>
+                        <For each={isPhone() ? (["chat", "terminal"] as const) : (["code", "chat", "terminal"] as const)}>
                             {(name) => {
                                 const label = name === "code" ? "Code" : name === "chat" ? "Chat" : "Terminal"
                                 const { keys, run } = actions[`${name}Mode`]

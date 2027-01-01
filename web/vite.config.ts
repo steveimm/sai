@@ -4,7 +4,7 @@ import solid from "vite-plugin-solid"
 import { fileIcons } from "./file-icons.ts"
 
 /** What the browser may load, in bytes after compression: at the start, and with each view that comes later. */
-const MAX_START = 122_200
+const MAX_START = 123_200
 const MAX_VIEW = 143_100
 /** What comes after the editor, in addition to it: with the first file, and with the first one that has a language server. */
 const MAX_LATER: Record<string, number> = { syntaxes: 20_000, features: 72_700, "media-view": 6000, "text-switch": 2000 }

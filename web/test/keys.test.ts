@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import "./browser.ts"
 import { actionFor, actions, isMac, mod, nameOf } from "../src/page/keys.ts"
 import { setMode } from "../src/page/panes.ts"
 

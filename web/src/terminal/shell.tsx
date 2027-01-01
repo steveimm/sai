@@ -1,10 +1,12 @@
-import { createEffect, onCleanup, onMount } from "solid-js"
+import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js"
 import { mayTakeFocus } from "../page/focus.ts"
 import { nameOf } from "../page/keys.ts"
 import { isTerminal, showsShell } from "../page/panes.ts"
+import { isPhone } from "../page/phone.ts"
 import { isDark } from "../page/theme.ts"
 import { connection, openSocket, RETRY, type Socket } from "../server.ts"
 import type { ToPage } from "../types/ToPage.ts"
+import KeyRow from "./key-row.tsx"
 import { takePaste } from "./paste.ts"
 import { createTerminal } from "./terminal.ts"
 import { goOn, setWantsFocus, shownTab, wantsFocus } from "./terminals.ts"
@@ -19,6 +21,7 @@ const CONTRAST = 4.5
 export default function ShellView(props: { id: string }) {
     let container!: HTMLDivElement
     const isShown = () => showsShell() && shownTab() === props.id
+    const [shared, setShared] = createSignal<ReturnType<typeof createTerminal>>()
 
     onMount(() => {
         let socket: Socket | undefined
@@ -34,6 +37,7 @@ export default function ShellView(props: { id: string }) {
             use: (size) => socket?.say({ type: "use", size }),
             canCopy: () => !isOld,
         })
+        setShared(terminal)
         const { xterm } = terminal
         xterm.options.minimumContrastRatio = CONTRAST
         createEffect(() => {
@@ -43,11 +47,11 @@ export default function ShellView(props: { id: string }) {
         createEffect(() => {
             if (!isShown() || wantsFocus() !== props.id) return
             setWantsFocus(undefined)
-            if (mayTakeFocus(".terminals")) xterm.focus()
+            if (mayTakeFocus(".terminals")) terminal.focus()
         })
 
         const write = (keys: string) => !isOld && socket?.write(keys)
-        xterm.onData(write)
+        terminal.onKeys(write)
         xterm.attachCustomKeyEventHandler((event) => {
             const name = nameOf(event)
             if (event.type === "keydown" && name === "ctrl+shift+c") {
@@ -119,8 +123,11 @@ export default function ShellView(props: { id: string }) {
     })
 
     return (
-        <div class="shell">
-            <div class="screen" ref={container} />
-        </div>
+        <>
+            <div class="shell">
+                <div class="screen" ref={container} />
+            </div>
+            <Show when={isPhone() && shared()}>{(terminal) => <KeyRow terminal={terminal()} />}</Show>
+        </>
     )
 }

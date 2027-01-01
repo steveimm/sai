@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, type JSX, on, onCleanup, onMount, Show } from "solid-js"
 import { holdsMod } from "../page/keys.ts"
+import { leaveField } from "../page/phone.ts"
 
 interface Props<Item> {
     /** What the user chooses, for screen readers. */
@@ -55,7 +56,10 @@ export function Picker<Item>(props: Props<Item>) {
         setSelected(index)
     }
 
-    onMount(() => dialog.showModal())
+    onMount(() => {
+        leaveField()
+        dialog.showModal()
+    })
     // This also gives the focus back.
     onCleanup(() => dialog.close())
     // The list can still be that of an earlier text when enter is pressed.

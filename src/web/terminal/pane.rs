@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::browser::{self, Info, News};
+use crate::browser::{self, Area, Info, News, Report};
 use crate::process::exec::{Group, hang_up_or_kill, name_of_group};
 use crate::start;
 use crate::web::journal;
@@ -55,7 +55,7 @@ pub enum Progress {
 }
 
 /// The terminal as all tabs show it.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Terminal {
@@ -63,6 +63,8 @@ pub struct Terminal {
     /// The colors of the tab that was used last.
     is_dark: bool,
     progress: Progress,
+    /// Where a click lets the user type a text in sai. A shell never says so.
+    input: Vec<Area>,
 }
 
 /// What runs in a pane.
@@ -106,7 +108,7 @@ enum Order {
 
 impl Pane {
     pub fn new(folder: &Path, program: Program, running: TaskTracker) -> Self {
-        let terminal = Terminal { size: Size { columns: 80, rows: 24 }, is_dark: true, progress: Progress::Waiting };
+        let terminal = Terminal { size: Size { columns: 80, rows: 24 }, is_dark: true, progress: Progress::Waiting, input: Vec::new() };
         let (max_waiting, max_past) = match program {
             Program::Sai(..) => (MAX_WAITING, 0),
             Program::Shell(_) => (MAX_LINES_WAITING, MAX_PAST),
@@ -138,7 +140,7 @@ impl Pane {
         if matches!(self.program, Program::Sai(..)) || state.past.fills_screen() {
             state.order(Order::Redraw);
         }
-        ([ToPage::Terminal(state.terminal).message(), Message::binary(state.past.output())], self.output.subscribe())
+        ([ToPage::Terminal(state.terminal.clone()).message(), Message::binary(state.past.output())], self.output.subscribe())
     }
 
     /// Makes this tab the one whose input, size and colors count.
@@ -158,6 +160,15 @@ impl Pane {
         let mut state = self.state();
         if state.user == tab {
             self.set_colors(&mut state, is_dark);
+        }
+    }
+
+    fn set_input(&self, input: Vec<Area>) {
+        let mut state = self.state();
+        // sai can have ended in the meantime.
+        if state.terminal.progress == Progress::Running {
+            state.terminal.input = input;
+            self.announce(&state);
         }
     }
 
@@ -211,7 +222,7 @@ impl Pane {
             return;
         }
         state.user = tab;
-        state.terminal = Terminal { is_dark, progress: Progress::Running, ..state.terminal };
+        (state.terminal.is_dark, state.terminal.progress) = (is_dark, Progress::Running);
         self.announce(&state);
         self.show(&mut state, RESET);
 
@@ -250,14 +261,18 @@ impl Pane {
     }
 
     /// What sai has to hear goes into the last value, which a shell does not have.
-    fn spawn(&self, size: Size) -> Result<(Child, Side, Option<mpsc::UnboundedSender<News>>)> {
+    fn spawn(self: &Arc<Self>, size: Size) -> Result<(Child, Side, Option<mpsc::UnboundedSender<News>>)> {
         // Without it, the error would look as if the program did not exist.
         start::find_folder(&self.folder)?;
         let (mut command, page) = match &self.program {
             Program::Sai(program, report) => {
                 let mut command = Command::new(program);
-                let report = report.clone();
-                let page = browser::connect(&mut command, move |info| report(Some(info))).context("Cannot connect to sai")?;
+                let (pane, report) = (self.clone(), report.clone());
+                let hear = move |heard| match heard {
+                    Report::Session(info) => report(Some(info)),
+                    Report::Input { areas } => pane.set_input(areas),
+                };
+                let page = browser::connect(&mut command, hear).context("Cannot connect to sai")?;
                 (command, Some(page))
             }
             Program::Shell(_) => {
@@ -389,11 +404,12 @@ impl Pane {
     fn end(&self, state: &mut State) {
         state.orders = None;
         state.terminal.progress = Progress::Ended;
+        state.terminal.input.clear();
         self.announce(state);
     }
 
     fn announce(&self, state: &State) {
-        let _ = self.output.send(ToPage::Terminal(state.terminal).message());
+        let _ = self.output.send(ToPage::Terminal(state.terminal.clone()).message());
     }
 }
 

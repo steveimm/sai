@@ -6,6 +6,7 @@ import { listenForPresses } from "./page/focus.ts"
 import { listenForKeys } from "./page/keys.ts"
 import { Layout } from "./page/layout.tsx"
 import { setShowsFolders, showsFolders } from "./page/panes.ts"
+import { followScreen } from "./page/phone.ts"
 import { restoreTabs } from "./page/tabs.ts"
 import { Dialog } from "./parts/dialog.tsx"
 import { connection, exists, openAgain, project, reason, start } from "./server.ts"
@@ -74,5 +75,6 @@ function Page() {
 
 listenForKeys()
 listenForPresses()
+followScreen()
 render(() => <Page />, document.body)
 start()

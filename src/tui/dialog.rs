@@ -190,6 +190,8 @@ pub struct List {
     /// The items that were on screen last, with no ID for a heading.
     drawn: Vec<Option<String>>,
     area: Rect,
+    /// Where the filter was drawn. Empty without one.
+    pub filter_area: Rect,
     /// Shown when there are no items.
     pub empty: &'static str,
 }
@@ -385,20 +387,25 @@ impl List {
 
     /// Draws the dialog of the list.
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, name: &str, hints: Line<'static>) {
-        let lines = self.lines(inner_width(area.width), area.height.saturating_sub(frame_rows(1)).into());
+        let height = area.height.saturating_sub(frame_rows(1)).into();
+        let lines = self.lines(inner_width(area.width), height);
         let above = (lines.len() - self.drawn.len()) as u16;
         let body = draw_frame(frame, area, self.title(name), vec![lines], hints);
         self.area = Rect { y: body.y + above, height: body.height.saturating_sub(above), ..body };
+        self.filter_area = if self.shows_filter(height) { Rect { height: 1, ..body } } else { Rect::default() };
+    }
+
+    /// A single row is for the item.
+    fn shows_filter(&self, height: usize) -> bool {
+        self.filter.is_some() && height > 1
     }
 
     /// The visible part of the list, with the filter above it.
     fn lines(&mut self, width: usize, height: usize) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
-        // A single row is for the item.
-        if let Some(filter) = &self.filter
-            && height > 1
-        {
-            let typed = if filter.is_empty() { Span::styled("type to filter", dim()) } else { Span::raw(filter.clone()) };
+        if self.shows_filter(height) {
+            let filter = self.filter();
+            let typed = if filter.is_empty() { Span::styled("type to filter", dim()) } else { Span::raw(filter.to_string()) };
             lines.push(Line::from(vec![Span::styled("/ ", dim()), typed]));
         }
         let height = height.saturating_sub(lines.len()).clamp(1, self.height);

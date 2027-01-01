@@ -3,8 +3,11 @@ import { ClipboardAddon } from "@xterm/addon-clipboard"
 import { FitAddon } from "@xterm/addon-fit"
 import { type ITheme, Terminal as Xterm } from "@xterm/xterm"
 import { onCleanup } from "solid-js"
+import { isPhone } from "../page/phone.ts"
 import { project } from "../server.ts"
+import type { Area } from "../types/Area.ts"
 import type { Size } from "../types/Size.ts"
+import { createCtrl } from "./extra-keys.ts"
 import { followLinks } from "./links.ts"
 import { pasteText } from "./paste.ts"
 import { saiWidths } from "./widths.ts"
@@ -53,10 +56,12 @@ interface Options {
     canCopy?: () => boolean
     /** The folder of the program, when it is not that of the page. */
     folder?: () => string | undefined
+    /** Where a tap takes the focus, which opens the keyboard. Without a list, every tap does. */
+    input?: () => Area[] | undefined
 }
 
 /** A terminal whose program the server runs, and which all tabs of the browser show. It has the size of the tab that was used last. */
-export function createTerminal({ pane, container, scrollback, isShown, use: say, canCopy = () => true, folder }: Options) {
+export function createTerminal({ pane, container, scrollback, isShown, use: say, canCopy = () => true, folder, input }: Options) {
     const font = (name: string) => getComputedStyle(pane).getPropertyValue(name)
     const xterm = new Xterm({
         fontFamily: font("--code-font"),
@@ -115,17 +120,27 @@ export function createTerminal({ pane, container, scrollback, isShown, use: say,
 
     followLinks(xterm, container, signal, folder ?? (() => project()?.folder))
     // In a tab of another size, this place is another row by the time the program hears of the press.
+    const isForeign = () => size !== undefined && (xterm.cols !== size.columns || xterm.rows !== size.rows)
     const takeOver = (event: MouseEvent) => {
-        if (!size || (xterm.cols === size.columns && xterm.rows === size.rows)) return
+        if (!isForeign()) return
         event.preventDefault()
         event.stopPropagation()
         xterm.focus()
     }
     container.addEventListener("mousedown", takeOver, { capture: true })
 
+    // Most computers never need it.
+    if (navigator.maxTouchPoints > 0) import("./touch.ts").then(({ followTouch }) => followTouch(xterm, container, isForeign, input))
+
+    const ctrl = createCtrl()
     return {
         xterm,
+        ctrl,
+        /** Hears what the user types, and what xterm.js answers to the program. */
+        onKeys: (hear: (keys: string) => void) => xterm.onData((keys) => hear(ctrl.apply(keys))),
         measure,
+        /** On a phone, it opens the keyboard, so only a tap does that. */
+        focus: () => !isPhone() && xterm.focus(),
         use,
         useInFront,
         write: (output: Uint8Array, done?: () => void) => {

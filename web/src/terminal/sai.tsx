@@ -1,6 +1,7 @@
-import { createEffect, createSignal, onMount, Show } from "solid-js"
+import { createEffect, createSignal, lazy, onMount, Show } from "solid-js"
 import { nameOf } from "../page/keys.ts"
 import { hasRung, setHasRung, setShowsAgents, showSai, showsSai } from "../page/panes.ts"
+import { isPhone } from "../page/phone.ts"
 import { isDark } from "../page/theme.ts"
 import { nameIn } from "../paths.ts"
 import { attach, attached, connection, listen, project, sai, say, sendPart, wholePath, write } from "../server.ts"
@@ -8,6 +9,8 @@ import type { FromPage } from "../types/FromPage.ts"
 import type { Terminal } from "../types/Terminal.ts"
 import { pasteToSai, sendImages, takePaste } from "./paste.ts"
 import { createTerminal } from "./terminal.ts"
+
+const KeyRow = lazy(() => import("./key-row.tsx"))
 
 export const nameOfAgent = () => (sai()?.id ? attached()?.name || "sai" : undefined)
 
@@ -61,6 +64,7 @@ function AgentPane() {
     let pane!: HTMLElement
     let container!: HTMLDivElement
     const [terminal, setTerminal] = createSignal<Terminal>()
+    const [shared, setShared] = createSignal<ReturnType<typeof createTerminal>>()
 
     /** How many images are on their way. */
     const [sending, setSending] = createSignal(0)
@@ -78,10 +82,12 @@ function AgentPane() {
             scrollback: 0,
             isShown: showsSai,
             folder: () => sai()?.folder,
+            input: () => (isPhone() ? (terminal()?.input ?? []) : undefined),
             use: (size) => say({ type: "use", size }),
         })
+        setShared(shared)
         const { xterm } = shared
-        focus = () => xterm.focus()
+        focus = shared.focus
 
         // Keys and pastes can follow a click on New agent before its terminal has started.
         const pending: Array<() => void> = []
@@ -128,7 +134,7 @@ function AgentPane() {
         createEffect(sayColors)
         listen({ terminal: show, output: shared.write, received: () => setSending(sending() - 1) })
 
-        xterm.onData(type)
+        shared.onKeys(type)
         xterm.onBell(() => setHasRung(!isSeen()))
         xterm.attachCustomKeyEventHandler((event) => {
             if (event.type !== "keydown") return true
@@ -164,6 +170,7 @@ function AgentPane() {
     return (
         <section class="sai" ref={pane} hidden={!showsSai()}>
             <div class="screen" ref={container} />
+            <Show when={isPhone() && shared()}>{(shared) => <KeyRow terminal={shared()} />}</Show>
             <Show when={sending() > 0 && connection() === "open"}>
                 <div class="notice late">Sending the image</div>
             </Show>

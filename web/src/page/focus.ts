@@ -1,4 +1,5 @@
 import { isCode, isTerminal } from "./panes.ts"
+import { isPhone } from "./phone.ts"
 import { focusedGroup, focusTab, selectedTab } from "./tabs.ts"
 
 /** The part of a group below its tabs and the path. */
@@ -26,9 +27,12 @@ export function listenForPresses() {
     addEventListener("mousedown", press, { capture: true })
 }
 
-/** Gives a lost focus to the text. Without one, the middle gets it, where the keys of the page work, and not sai, which has its own. */
+/**
+ * Gives a lost focus to the text. Without one, the middle gets it, where the keys of the page work, and not sai, which has its own.
+ * On a phone, only a tap does that, because it opens the keyboard.
+ */
 export function keepFocus() {
-    if (!isFocusLost()) return
+    if (isPhone() || !isFocusLost()) return
     if (isTerminal()) return document.querySelector<HTMLElement>(".terminals .view:not([hidden]) textarea")?.focus()
     const tab = selectedTab()
     if (isCode() && tab) focusTab(tab)

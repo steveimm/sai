@@ -34,6 +34,27 @@ pub enum News {
     Paste { bytes: usize, data: String, at: SystemTime },
 }
 
+/// What a running sai tells the server, also while no tab shows it.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Report {
+    Session(Info),
+    /// Where a click lets the user type a text.
+    Input {
+        areas: Vec<Area>,
+    },
+}
+
+/// A part of the terminal. The first column and the first row are 0.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Area {
+    pub column: u16,
+    pub row: u16,
+    pub columns: u16,
+    pub rows: u16,
+}
+
 /// The session that a running sai shows. Its name and folder can both change.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Info {
@@ -69,14 +90,14 @@ fn writer<T: Serialize + Send + 'static>(mut output: OwnedWriteHalf) -> Unbounde
     sender
 }
 
-/// The program gets the colors and pasted images, and reports its session even while no tab shows it.
-pub fn connect(command: &mut Command, report: impl Fn(Info) + Send + 'static) -> io::Result<UnboundedSender<News>> {
+/// The program gets the colors and pasted images, and `hear` what it reports.
+pub fn connect(command: &mut Command, hear: impl Fn(Report) + Send + 'static) -> io::Result<UnboundedSender<News>> {
     let (its, ours) = UnixStream::pair()?;
     let (mut input, output) = split(ours)?;
     tokio::spawn(async move {
         while let Ok(Some(line)) = input.next_line().await {
-            if let Ok(info) = serde_json::from_str(&line) {
-                report(info);
+            if let Ok(report) = serde_json::from_str(&line) {
+                hear(report);
             }
         }
     });
@@ -106,20 +127,31 @@ pub unsafe fn take_socket() -> Option<OwnedFd> {
 #[derive(Default)]
 pub struct Page {
     input: Option<Lines<BufReader<OwnedReadHalf>>>,
-    output: Option<UnboundedSender<Info>>,
+    output: Option<UnboundedSender<Report>>,
+    /// What was reported last.
+    input_areas: Vec<Area>,
 }
 
 impl Page {
     pub fn new(socket: Option<OwnedFd>) -> io::Result<Self> {
         let Some(socket) = socket else { return Ok(Self::default()) };
         let (input, output) = split(socket.into())?;
-        Ok(Self { input: Some(input), output: Some(writer(output)) })
+        Ok(Self { input: Some(input), output: Some(writer(output)), input_areas: Vec::new() })
     }
 
     pub fn report(&self, session: &Session) {
         if let Some(output) = &self.output {
             let name = session.name().map_or_else(|| format!("sai-{}", session.id), String::from);
-            let _ = output.send(Info { folder: session.cwd.display().to_string(), name });
+            let _ = output.send(Report::Session(Info { folder: session.cwd.display().to_string(), name }));
+        }
+    }
+
+    pub fn report_input(&mut self, areas: Vec<Area>) {
+        if let Some(output) = &self.output
+            && self.input_areas != areas
+        {
+            self.input_areas.clone_from(&areas);
+            let _ = output.send(Report::Input { areas });
         }
     }
 
