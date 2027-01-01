@@ -100,15 +100,15 @@ async function change(server: Server, edits: Map<string, lsp.TextEdit[]>, known:
     const open: { document: Document; text: Text; changes: ChangeSet }[] = []
     const files: Save[] = []
     const now = server.texts()
-    for (const [path, wanted] of edits) {
+    for (const [path, own] of edits) {
         const [text, document, version] = [known.get(path)?.doc as Text, documentOf(path), closed.get(path)]
         if (isOutside(path)) throw new Error(`${path} is outside of this project.`)
         if (document?.hasChanged() || document?.isGone()) throw new Error(`${path} has changed on disk.`)
-        const own = document ? document.text() : version?.content.text
-        if (now.get(path)?.doc !== text || !own?.eq(text)) throw hasChanged(path)
+        const current = document ? document.text() : version?.content.text
+        if (now.get(path)?.doc !== text || !current?.eq(text)) throw hasChanged(path)
         // For a server, such a line has ended there.
         if (/\r(?!\n|$)/.test(text.toString())) throw new Error(`${path} has a carriage return within a line.`)
-        const changes = changesOf(text, wanted)
+        const changes = changesOf(text, own)
         if (document) open.push({ document, text, changes })
         else if (version) files.push({ path, text: stringOf({ ...version.content, text: changes.apply(text) }), hash: version.hash })
     }

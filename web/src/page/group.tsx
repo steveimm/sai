@@ -1,5 +1,5 @@
 import X from "lucide-solid/icons/x"
-import { createEffect, createMemo, createRenderEffect, For, lazy, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createRenderEffect, For, lazy, onCleanup, onMount, Show, untrack } from "solid-js"
 import { close, hasUnsavedText } from "../editor/unsaved.ts"
 import { showsMedia } from "../media/media.ts"
 import type { Attempt } from "../parts/attempt.ts"
@@ -84,7 +84,8 @@ export function GroupView(props: { id: number; area: string; attempt: Attempt })
             data-group={id}
             style={{ inset: props.area }}
             ref={section}
-            onFocusIn={() => focusGroup(id)}
+            // An effect that moves the focus must not follow what is read here.
+            onFocusIn={() => untrack(() => focusGroup(id))}
             onClick={turnTo}
         >
             <Show when={group().tabs.length > 0}>
