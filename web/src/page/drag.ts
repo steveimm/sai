@@ -1,11 +1,11 @@
-import { canDrop, type Dragged, dropTab, type Place, type Side, sidesAt } from "./drop.ts"
+import { canDrop, type Destination, type Dragged, dropTab, type Side, sidesAt } from "./drop.ts"
 
 /** How far the pointer moves until a press is no click any more, in pixels. */
 const MIN_DISTANCE = 5
 
-/** The place of a drop, and what it covers on the screen. */
+/** Where a drop goes, and what it covers on the screen. */
 interface Goal {
-    place: Place
+    to: Destination
     area: DOMRect
 }
 
@@ -23,9 +23,9 @@ function goalAt({ clientX, clientY }: PointerEvent, dragged: Dragged): Goal | un
         if (!isInside) continue
         const isText = clientY >= (element.querySelector(".views")?.getBoundingClientRect().top ?? 0)
         const sides = isText ? sidesAt((clientX - area.left) / area.width, (clientY - area.top) / area.height) : []
-        const places = [...sides, undefined].map((side) => ({ group: Number(element.dataset.group), side }))
-        const place = places.find((place) => canDrop(dragged, place))
-        return place && { place, area: halfOf(area, place.side) }
+        const targets = [...sides, undefined].map((side) => ({ group: Number(element.dataset.group), side }))
+        const to = targets.find((target) => canDrop(dragged, target))
+        return to && { to, area: halfOf(area, to.side) }
     }
 }
 
@@ -69,7 +69,7 @@ export function hold(start: PointerEvent, dragged: Dragged) {
         // The groups can have changed since the last move.
         if (cover.isConnected) look(event)
         end()
-        if (goal) dropTab(dragged, goal.place)
+        if (goal) dropTab(dragged, goal.to)
     }
     const cancel = () => {
         isCancelled = true

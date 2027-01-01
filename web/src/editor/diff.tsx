@@ -29,6 +29,7 @@ import { connection, git, isOffline, request, watch } from "../server.ts"
 import type { OfCommit } from "../types/OfCommit.ts"
 import type { Sides } from "../types/Sides.ts"
 import { Notices } from "./notices.tsx"
+import { stepOf } from "./steps.ts"
 import { hasUnsavedText, isEditable } from "./unsaved.ts"
 import { isWrapping } from "./wrapping.ts"
 
@@ -153,7 +154,7 @@ function Diff(props: { tab: DiffTab; group: number; isShown: boolean }) {
     const follow = (shown: Shown, now: Texts) => {
         if (container.clientWidth > 0) scroll = scrollOf(shown)
         const old = scroll
-        const changes = shown.update(now)
+        const changes = shown.update(now, made?.document?.step() ?? "full")
         if (!old) return
         scroll = { ...old, position: changes.mapPos(old.position) }
         scrollTo(shown, scroll)
@@ -170,7 +171,7 @@ function Diff(props: { tab: DiffTab; group: number; isShown: boolean }) {
         const listener = EditorView.updateListener.of((update) => {
             if (!update.docChanged) return
             if (scroll) scroll = { ...scroll, position: update.changes.mapPos(scroll.position) }
-            document?.edit(update.state.doc)
+            document?.edit(update.state.doc, stepOf(update))
         })
         const start: Start = {
             extensions: [common, find, codeMenu, loaded.latest?.language ?? []],

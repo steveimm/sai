@@ -1,4 +1,3 @@
-import { isolateHistory } from "@codemirror/commands"
 import { goToNextChunk, unifiedMergeView } from "@codemirror/merge"
 import { Compartment, EditorState, type Extension, type Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
@@ -22,6 +21,7 @@ import { Notices } from "./notices.tsx"
 import { keepPlace, placeOf } from "./places.ts"
 import { Question } from "./question.tsx"
 import { addScrollBar } from "./scroll-bar.ts"
+import { inStep, stepOf } from "./steps.ts"
 import { isWrapping } from "./wrapping.ts"
 
 /** What an editor has. Its tab can be gone or in another group by now. */
@@ -88,7 +88,7 @@ export default function Editor(props: { group: Group }) {
             if (update.docChanged) scroll = scroll.map(update.changes) ?? atTop
             // Before the document has the change, or this view would take its older place for one from another group.
             keep()
-            if (update.docChanged) shown?.document.edit(update.state.doc)
+            if (update.docChanged) shown?.document.edit(update.state.doc, stepOf(update))
         })
         const show = (next: Shown, text: Text) => {
             shown = next
@@ -118,9 +118,8 @@ export default function Editor(props: { group: Group }) {
             if (isNew) show({ tab: now, document }, text)
             shown = { tab: now, document }
             keep()
-            // This is a step of its own, so the user can undo it. The same text in another group is another object.
-            if (!view.state.doc.eq(text))
-                view.dispatch({ changes: changesTo(view.state.doc, text), annotations: isolateHistory.of("full") })
+            // The user can undo it here too. The same text in another group is another object.
+            if (!view.state.doc.eq(text)) view.dispatch({ changes: changesTo(view.state.doc, text), annotations: inStep(document.step()) })
             // An effect of its own could run before this one, and go to the place in the file that was shown before.
             const goal = target()
             if (!goal || goal === reached || goal.group !== props.group.id || !isSame(goal.tab, now)) return

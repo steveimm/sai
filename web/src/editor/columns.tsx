@@ -1,4 +1,3 @@
-import { isolateHistory } from "@codemirror/commands"
 import { type Chunk, getChunks, getOriginalDoc, MergeView, originalDocChangeEffect, unifiedMergeView } from "@codemirror/merge"
 import { type ChangeSet, type EditorSelection, EditorState, type Extension, type Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
@@ -11,6 +10,7 @@ import { wrap } from "./codemirror.ts"
 import { changesTo, diffConfig, takeBack } from "./compare.ts"
 import { inOneColumn, marksInLines } from "./marks-in-lines.ts"
 import { addScrollBar } from "./scroll-bar.ts"
+import { inStep, type Step } from "./steps.ts"
 import { isWrapping } from "./wrapping.ts"
 
 export interface Texts {
@@ -34,16 +34,14 @@ export interface Shown {
     /** The one with the text after the change, or both. */
     main: EditorView
     scroller: HTMLElement
-    /** Returns what has changed in `main`. */
-    update: (texts: Texts) => ChangeSet
+    /** Returns what has changed in `main`, where undo takes it back in this step. */
+    update: (texts: Texts, step: Step) => ChangeSet
     /** Wraps long lines or not, as the user has chosen. Missing when they are always wrapped. */
     wrap?: () => void
     destroy: () => void
 }
 
 export const readOnly = EditorState.readOnly.of(true)
-/** What comes from outside is a step of its own, so the user can undo it. */
-const ownStep = isolateHistory.of("full")
 
 /** A button in the text. The package of CodeMirror listens to the mouse too, and would insert a string, which can change line ends. */
 function buttonThat(run: () => void): HTMLButtonElement {
@@ -158,17 +156,17 @@ export function twoColumns(parent: HTMLElement, texts: Texts, { extensions, main
     })
     // The buttons for the changes, which are there when the user can edit.
     after.parentElement?.append(...view.dom.querySelectorAll(".cm-merge-revert"))
-    const update = (editor: EditorView, text: Text) => {
+    const update = (editor: EditorView, text: Text, step: Step) => {
         const changes = changesTo(editor.state.doc, text)
-        if (!changes.empty) editor.dispatch({ changes, annotations: ownStep })
+        if (!changes.empty) editor.dispatch({ changes, annotations: inStep(step) })
         return changes
     }
     return {
         ...scrolled,
-        update: ({ before, after }) => {
+        update: ({ before, after }, step) => {
             measures = ""
-            update(view.a, before)
-            return update(view.b, after)
+            update(view.a, before, "full")
+            return update(view.b, after, step)
         },
         wrap: () => {
             alignNumbers()
@@ -188,11 +186,11 @@ export function oneColumn(parent: HTMLElement, texts: Texts, start: Start): Show
     const merge = unifiedMergeView({ original: texts.before, mergeControls, diffConfig })
     const extensions = [start.extensions, start.main, EditorView.lineWrapping, merge, inOneColumn]
     const main = new EditorView({ parent, doc: texts.after, selection: start.selection, extensions })
-    const update = ({ before, after }: Texts) => {
+    const update = ({ before, after }: Texts, step: Step) => {
         const original = changesTo(getOriginalDoc(main.state), before)
         const changes = changesTo(main.state.doc, after)
         const effects = originalDocChangeEffect(main.state, original)
-        if (!original.empty || !changes.empty) main.dispatch({ changes, effects, annotations: ownStep })
+        if (!original.empty || !changes.empty) main.dispatch({ changes, effects, annotations: inStep(step) })
         return changes
     }
     addScrollBar(main.scrollDOM)

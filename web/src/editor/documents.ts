@@ -10,6 +10,7 @@ import type { Saved } from "../types/Saved.ts"
 import type { TextFile } from "../types/TextFile.ts"
 import { isAllowed } from "./large.ts"
 import { movePlace } from "./places.ts"
+import type { Step } from "./steps.ts"
 import { draftOf, dropDraft, forgetDraft, hasUnsavedText, isEditable, markUnsaved, storeDraft, unsaved } from "./unsaved.ts"
 
 /** How long it can take until the browser keeps a change. */
@@ -80,6 +81,8 @@ function createDocument(firstPath: string) {
     /** Whether the last save got no answer. The user has to see that also after the connection is back. */
     const [isUnanswered, setUnanswered] = createSignal(false)
     const [isKept, setKept] = createSignal(true)
+    /** That of the last change, for the views that follow it. */
+    let step: Step = "full"
 
     const isUnsaved = () => {
         const [now, saved] = [content(), base().content]
@@ -115,6 +118,7 @@ function createDocument(firstPath: string) {
     }
 
     const take = (version: Version) => {
+        step = "full"
         batch(() => {
             setBase(version)
             setContent(version.content)
@@ -247,9 +251,14 @@ function createDocument(firstPath: string) {
         /** Whether the unsaved text is still there after a reload. */
         isKept,
 
-        edit(text: Text) {
+        /** How the last change goes into the history of a view that follows it. A version from disk is a step of its own. */
+        step: () => step,
+
+        edit(text: Text, next: Step = "full") {
             const now = content()
             if (!now || text === now.text) return
+            // A view that only follows gives the same text back.
+            if (!text.eq(now.text)) step = next
             setContent({ ...now, text })
             mark()
         },

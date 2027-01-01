@@ -76,7 +76,7 @@ export function ShareBorder(props: { isBelow: boolean; share: number; area: stri
         }
         const wanted = Math.round(at() + distance)
         set(wanted)
-        // No group gets smaller than style.css allows, and only then is the share set again.
+        // The border stops where a group would get too small, and only then is the share set again.
         if (at() !== wanted) set(at())
     }
     return <Line isBelow={props.isBelow} size={props.share} isShown area={props.area} move={move} />

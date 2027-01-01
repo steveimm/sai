@@ -179,7 +179,7 @@ web/src/parts/         what several views are made of
   sticky.ts            which folders of a tree stay at the top of such a list
   picker.tsx           a list with a field, over the page
   fields.tsx           the fields and switches of a search, in the project or in one file
-  menu.tsx             the menu of a right click, with menu.ts for the one that is open and copy.ts for the entries that copy a path
+  menu.ts              opens and closes the menu of a right click, with menu.tsx for its look and copy.ts for the entries that copy a path
   dialog.tsx           a question
   problem.tsx          says why something was not done, with attempt.ts for actions that can fail
   icons.ts             which icon a file has, with file-icon.tsx to show it
@@ -197,6 +197,7 @@ web/src/editor/        texts on screen
   scroll-marks.ts      shows on it where the changes, the matches and the errors are
   documents.ts         the open files: their text, saving and conflicts
   places.ts            the cursor, the scroll position and the history of each tab with a file
+  steps.ts             which changes undo takes back together, also in another view of the same file
   unsaved.ts           which files have unsaved text, and its copy in the browser
   wrapping.ts          whether long lines are wrapped
   large.ts             the large files that the user has asked for, with question.tsx and question.css, which ask
@@ -705,6 +706,8 @@ web/src/terminal/      sai and the shells
   An editor stores its place before it tells the document about a key, or it would go back to the older one.
 - Two views of one file have equal texts in different objects, so they are compared with `eq`.
   The language server counts the view in the focused group, see `getView`.
+  What is typed in one of them is a step for undo in the other one too, see `stepOf`.
+- An answer that comes late must not take the keys from another group, whose text and cursor say nothing about that, see `waitIn`.
 - An element that moves in the page forgets its scroll position.
   So the groups stay in the order in which they were made, and a style puts them in their place.
 - A drag takes the path or the tab from the moment of the press, because the rows of the tree move.

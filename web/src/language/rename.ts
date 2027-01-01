@@ -1,9 +1,10 @@
 import { LSPPlugin } from "@codemirror/lsp-client"
 import type { Command, EditorView } from "@codemirror/view"
 import type * as lsp from "vscode-languageserver-protocol"
+import { isInFocusedGroup } from "../page/focus.ts"
 import { applyEdit, openUnsaved } from "./edits.ts"
 import { offsetOf } from "./errors.ts"
-import { serverOfView } from "./language.ts"
+import { serverOfView, waitIn } from "./language.ts"
 import { closeNote, showNote, showTooltip } from "./note.ts"
 
 type Prepared = lsp.Range | { range: lsp.Range; placeholder: string } | { defaultBehavior: boolean } | null
@@ -22,11 +23,13 @@ function askForName(view: EditorView, from: number, name: string, rename: (name:
     field.spellcheck = false
     field.value = name
     let [isBusy, hasLeft] = [false, false]
+    // The user can type in another group by the time a slow rename is done.
+    const focus = () => isInFocusedGroup(view.dom) && view.focus()
     const leave = () => {
         if (hasLeft) return
         hasLeft = true
         closeNote(view)
-        view.focus()
+        focus()
     }
     field.onkeydown = async (event) => {
         event.stopPropagation()
@@ -41,7 +44,7 @@ function askForName(view: EditorView, from: number, name: string, rename: (name:
             leave()
         } catch (error) {
             if (hasLeft) return
-            view.focus()
+            focus()
             showNote(view, Math.min(from, view.state.doc.length), (error as Error).message, "error")
         }
     }
@@ -59,6 +62,7 @@ export const renameSymbol: Command = (view) => {
     const { state } = view
     const { head } = state.selection.main
     const word = state.wordAt(head)
+    const isWaiting = waitIn(view)
     const start = async () => {
         const refuse = (reason: string) => showNote(view, head, reason)
         if (!server.isReady()) return refuse(`${server.known.name} is not ready yet.`)
@@ -68,7 +72,7 @@ export const renameSymbol: Command = (view) => {
         plugin.client.sync()
         const place = { textDocument: { uri: plugin.uri }, position: plugin.toPosition(head) }
         const found = await plugin.client.request<typeof place, Prepared>("textDocument/prepareRename", place)
-        if (view.state.doc !== state.doc) return
+        if (!isWaiting()) return
         if (!found) return refuse("This cannot be renamed.")
         const range = "range" in found ? found.range : "start" in found ? found : undefined
         const [from, to] = range ? [offsetOf(state.doc, range.start), offsetOf(state.doc, range.end)] : [word.from, word.to]

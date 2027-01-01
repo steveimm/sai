@@ -1,18 +1,6 @@
 import { For, onCleanup, onMount, Show } from "solid-js"
 import { render } from "solid-js/web"
-import { closeMenu, rememberClose } from "./menu.ts"
-
-export interface Item {
-    name: string
-    shortcut?: string
-    run: () => void
-}
-
-/** A place in the window. */
-export interface Point {
-    x: number
-    y: number
-}
+import { closeMenu, type Item, type Point, rememberClose } from "./menu.ts"
 
 interface Props {
     at: Point
@@ -83,8 +71,8 @@ function Menu(props: Props) {
     )
 }
 
-/** Opens a menu, such as that of a right click. */
-export function openMenu(at: Point, items: Item[]) {
+/** Use `openMenu`, which loads this. */
+export function showMenu(at: Point, items: Item[]) {
     closeMenu()
     const place = document.body.appendChild(document.createElement("div"))
     const remove = render(() => <Menu at={at} items={items} close={close} />, place)

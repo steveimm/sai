@@ -5,7 +5,7 @@ import { GroupView } from "./group.tsx"
 import { isCode } from "./panes.ts"
 import { grid, groups, setShare } from "./tabs.ts"
 
-/** Where a border is. No group gets smaller than style.css allows. */
+/** Where a border is. Both sides keep the smallest size of style.css, which is half of the middle when there is no room for both. */
 const cut = (share: number, isBelow: boolean) => {
     const min = `var(--min-group-${isBelow ? "height" : "width"})`
     return `clamp(${min}, ${share}%, 100% - ${min})`

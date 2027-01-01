@@ -1,6 +1,6 @@
 import { createMemo, createRoot, createSignal } from "solid-js"
 import { recall, store } from "../remembered.ts"
-import { closeIn, empty, type Grid, type Group, groupIn, groupsOf, isGrid, isSame, type Tab, withGroup, withTab } from "./grid.ts"
+import { closeIn, empty, type Grid, type Group, groupIn, groupsOf, indexIn, isGrid, isSame, type Tab, withGroup, withTab } from "./grid.ts"
 import { showMiddle } from "./panes.ts"
 
 export { type Group, isSame, type Tab }
@@ -47,7 +47,10 @@ export const selectedIn = (group: Group | undefined): Tab | undefined => group?.
 /** That of the focused group. It is a memo, because moving a border is no news for those who follow it. */
 export const selectedTab = createRoot(() => createMemo(() => selectedIn(groupAt(focusedGroup()))))
 export const isPreview = (tab: Tab, group = focusedGroup()) => isSame(tab, groupAt(group)?.preview)
-export const hasTab = (tab: Tab, group = focusedGroup()) => groupAt(group)?.tabs.some((other) => isSame(tab, other)) ?? false
+export function hasTab(tab: Tab, id = focusedGroup()): boolean {
+    const group = groupAt(id)
+    return group !== undefined && indexIn(group, tab) >= 0
+}
 
 /**
  * `target` is the tab whose view goes to a place or gets the focus, and `step` how the selected diff has to move between its changes.
@@ -73,8 +76,6 @@ function changeGroup(id: number, next: (group: Group) => Partial<Group>) {
     if (group) arrange(withGroup(grid(), { ...group, ...next(group) }))
 }
 
-const indexOf = (tab: Tab, { tabs }: Group) => tabs.findIndex((other) => isSame(tab, other))
-
 /** Opens a tab next to the selected one, or selects it when it is there already. */
 export function openTab(tab: Tab) {
     changeGroup(focusedGroup(), (group) => withTab(group, { ...tab }))
@@ -87,7 +88,7 @@ export function previewTab(tab: Tab, place?: Place) {
     if (place) setTarget({ tab, group, place, takesFocus: false })
     if (hasTab(tab)) return selectTab(tab)
     changeGroup(group, (now) => {
-        const at = now.preview ? indexOf(now.preview, now) : -1
+        const at = now.preview ? indexIn(now, now.preview) : -1
         const preview = { ...tab }
         const next = at < 0 ? withTab(now, preview) : { tabs: now.tabs.with(at, preview), selected: at }
         return { ...next, preview }
@@ -100,7 +101,7 @@ export function keepTab(tab: Tab, group = focusedGroup()) {
 }
 
 export function selectTab(tab: Tab, group = focusedGroup()) {
-    if (hasTab(tab, group)) changeGroup(group, (now) => ({ selected: indexOf(tab, now) }))
+    if (hasTab(tab, group)) changeGroup(group, (now) => ({ selected: indexIn(now, tab) }))
 }
 
 /** Goes to the view of an open tab, which can be hidden. */

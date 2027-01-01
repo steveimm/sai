@@ -1,6 +1,6 @@
 import type { Attempt } from "../parts/attempt.ts"
 import { copyItems } from "../parts/copy.ts"
-import { openMenu } from "../parts/menu.tsx"
+import { openMenu } from "../parts/menu.ts"
 import { addToSai } from "../terminal/sai.tsx"
 import type { Tab } from "./tabs.ts"
 

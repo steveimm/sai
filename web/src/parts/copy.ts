@@ -1,7 +1,7 @@
 import { isOutside } from "../paths.ts"
 import { wholePath } from "../server.ts"
 import type { Attempt } from "./attempt.ts"
-import type { Item } from "./menu.tsx"
+import type { Item } from "./menu.ts"
 
 /** The browser has `navigator.clipboard` only with an encrypted connection or on the same computer, and this works everywhere. */
 async function copy(text: string) {

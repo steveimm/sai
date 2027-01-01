@@ -5,8 +5,7 @@ import { createEffect, createRoot, createSignal, untrack } from "solid-js"
 import type * as lsp from "vscode-languageserver-protocol"
 import { changesTo } from "../editor/compare.ts"
 import { type Document, documents } from "../editor/documents.ts"
-import { textIn } from "../page/focus.ts"
-import { focusedGroup } from "../page/tabs.ts"
+import { isInFocusedGroup } from "../page/focus.ts"
 import { isOutside } from "../paths.ts"
 import { connection, openSocket, project, RETRY, type Socket, wholePath } from "../server.ts"
 import type { Ended } from "../types/Ended.ts"
@@ -94,7 +93,7 @@ export class OpenFile implements WorkspaceFile {
     getView(): EditorView | null {
         const shown = [...this.views].filter((view) => view.dom.clientWidth > 0)
         // Two groups can show the same file, and the user types in the focused one.
-        return shown.find((view) => view.dom.closest(textIn(focusedGroup()))) ?? shown[0] ?? null
+        return shown.find((view) => isInFocusedGroup(view.dom)) ?? shown[0] ?? null
     }
 
     showTokens() {
@@ -503,6 +502,12 @@ export function serverFor(known: LanguageServer, folder: string): Server {
         servers.set(key, server)
     }
     return server
+}
+
+/** Tells after an answer whether the user still waits for it: in the same group, with the same text and the same cursor. */
+export function waitIn(view: EditorView): () => boolean {
+    const { doc, selection } = view.state
+    return () => view.state.doc === doc && view.state.selection.eq(selection) && isInFocusedGroup(view.dom)
 }
 
 export function serverOfView(view: EditorView): Server | undefined {

@@ -516,6 +516,19 @@ test("a file in two groups has one text, and only its last tab asks", async () =
     assert.deepEqual([groups().length, documentAt("a") === document, document.text()?.toString(), files.get("a")], [2, true, "two", "one"])
 })
 
+test("a view that follows hears how undo takes a change back", async () => {
+    const document = await open("a", "one")
+    assert.equal(document.step(), "full")
+    document.edit(Text.of(["one two"]), "joined")
+    // The view that follows gives the same text back, which is no change of its own.
+    document.edit(Text.of(["one two"]), "before")
+    assert.equal(document.step(), "joined")
+    document.edit(Text.of(["one"]), "before")
+    assert.equal(document.step(), "before")
+    await change("a", "of sai")
+    assert.deepEqual([document.step(), document.text()?.toString()], ["full", "of sai"])
+})
+
 test("a preview with unsaved text stays, also in a group without the focus", async () => {
     files.set("a", "one")
     previewTab(file("a"))

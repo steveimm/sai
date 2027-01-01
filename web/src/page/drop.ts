@@ -7,7 +7,7 @@ const EDGE = 0.25
 export type Side = "left" | "right" | "top" | "bottom"
 
 /** Where a tab goes: into a group, or into a new one on a side of it. */
-export interface Place {
+export interface Destination {
     group: number
     side?: Side
 }
@@ -19,7 +19,7 @@ export interface Dragged {
 }
 
 /** Undefined when there would be more than two parts, or more than two groups in one. */
-function split(grid: Grid, { group: id, side }: Required<Place>, group: Group): Grid | undefined {
+function split(grid: Grid, { group: id, side }: Required<Destination>, group: Group): Grid | undefined {
     const isHorizontal = side === "left" || side === "right"
     const isFirst = side === "left" || side === "top"
     const inOrder = <Item>(old: Item, added: Item) => (isFirst ? [added, old] : [old, added])
@@ -33,8 +33,8 @@ function split(grid: Grid, { group: id, side }: Required<Place>, group: Group): 
 }
 
 /** The groups after a drop, with the one that has the tab in focus. Undefined when the tab cannot go there or is there already. */
-export function dropIn(grid: Grid, { tab, from }: Dragged, place: Place, newId: number): Grid | undefined {
-    const { group: id, side } = place
+export function dropIn(grid: Grid, { tab, from }: Dragged, to: Destination, newId: number): Grid | undefined {
+    const { group: id, side } = to
     const [source, target] = [groupIn(grid, from), groupIn(grid, id)]
     // It can have been closed since the user has pressed on it.
     const isGone = from !== undefined && !(source && indexIn(source, tab) >= 0)
@@ -61,11 +61,11 @@ export function sidesAt(x: number, y: number): Side[] {
         .map(([side]) => side)
 }
 
-export const canDrop = (dragged: Dragged, place: Place) => dropIn(grid(), dragged, place, 0) !== undefined
+export const canDrop = (dragged: Dragged, to: Destination) => dropIn(grid(), dragged, to, 0) !== undefined
 
 /** Opens a file at the place where the user has dropped it, or moves a tab there, and goes to it. */
-export function dropTab(dragged: Dragged, place: Place) {
-    const next = dropIn(grid(), dragged, place, newId())
+export function dropTab(dragged: Dragged, to: Destination) {
+    const next = dropIn(grid(), dragged, to, newId())
     if (!next) return
     if (dragged.from === undefined) return goTo(dragged.tab, undefined, () => arrange(next))
     arrange(next)
